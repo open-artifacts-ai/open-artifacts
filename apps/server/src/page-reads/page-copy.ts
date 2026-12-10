@@ -725,6 +725,8 @@ async function prepareCopiedComments(
   }
 
   const picStmts: D1PreparedStatement[] = [];
+  const copiedPicKeys: string[] = [];
+  const writtenBeforePics = written.length;
   for (const p of picRows) {
     const mapped = commentMap.get(p.comment_id);
     if (!mapped) continue;
@@ -734,6 +736,7 @@ async function prepareCopiedComments(
     const data = new Uint8Array(await obj.arrayBuffer());
     const newKey = `files/${toId}/${newId()}`;
     written.push(newKey);
+    copiedPicKeys.push(newKey);
     await putIdempotent(env.FILES, newKey, data, {
       httpMetadata: { contentType: p.type },
     });
@@ -760,8 +763,21 @@ async function prepareCopiedComments(
     );
   }
 
-  if (picRows.length > 0 && !(await verifySourceComments(env, proof)))
+  if (picRows.length > 0 && !(await verifySourceComments(env, proof))) {
+    if (copiedPicKeys.length > 0) {
+      let deletedAll = true;
+      for (let i = 0; i < copiedPicKeys.length; i += 1000) {
+        try {
+          await env.FILES.delete(copiedPicKeys.slice(i, i + 1000));
+        } catch (e) {
+          deletedAll = false;
+          logError("copy_discarded_comment_pictures_cleanup_failed", e);
+        }
+      }
+      if (deletedAll) written.length = writtenBeforePics;
+    }
     return null;
+  }
 
   return { toImport, picStmts, importedThrough: tick - 1 };
 }
