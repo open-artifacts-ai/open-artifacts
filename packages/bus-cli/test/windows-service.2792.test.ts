@@ -68,7 +68,7 @@ describe("Windows Task Scheduler XML, runner, and helpers (#2792, #4260)", () =>
       workDir: "C:\\Users\\Jane & Doe\\.oa-bus",
       userId: "DESKTOP-1\\Jane & Doe",
     });
-    expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(xml).toContain('<?xml version="1.0" encoding="UTF-16"?>');
     expect(xml).toContain("<LogonTrigger>");
     expect(xml).toContain("<UserId>DESKTOP-1\\Jane &amp; Doe</UserId>");
     expect(xml).toContain("<LogonType>InteractiveToken</LogonType>");
@@ -368,7 +368,11 @@ describe("systemService on win32 (Task Scheduler lifecycle)", () => {
 
     expect(existsSync(t.xmlFile)).toBe(true);
     expect(existsSync(windowsRunnerOf(t.home))).toBe(true);
-    const xmlText = readFileSync(t.xmlFile, "utf8");
+    const xmlBytes = readFileSync(t.xmlFile);
+    expect(xmlBytes[0]).toBe(0xff);
+    expect(xmlBytes[1]).toBe(0xfe);
+    const xmlText = xmlBytes.subarray(2).toString("utf16le");
+    expect(xmlText).toContain('<?xml version="1.0" encoding="UTF-16"?>');
     expect(xmlText).toContain("<LogonTrigger>");
     expect(xmlText).toContain("<RestartOnFailure>");
     expect(xmlText).toContain("<UserId>WORKSTATION\\alice</UserId>");

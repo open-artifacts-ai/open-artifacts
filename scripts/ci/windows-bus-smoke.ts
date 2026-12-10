@@ -28,6 +28,7 @@ import {
   readPipeSecret,
 } from "../../packages/bus-adapter-claude-code/src/socket-path.ts";
 import {
+  encodeWindowsTaskXml,
   renderWindowsRunner,
   renderWindowsTaskXml,
   windowsTaskUserId,
@@ -384,12 +385,14 @@ try {
   );
   writeFileSync(
     xmlPath,
-    renderWindowsTaskXml({
-      node: process.execPath,
-      runner: runnerPath,
-      workDir: busHome,
-      userId: windowsTaskUserId(userInfo().username, process.env),
-    }),
+    encodeWindowsTaskXml(
+      renderWindowsTaskXml({
+        node: process.execPath,
+        runner: runnerPath,
+        workDir: busHome,
+        userId: windowsTaskUserId(userInfo().username, process.env),
+      }),
+    ),
   );
   try {
     execFileSync(

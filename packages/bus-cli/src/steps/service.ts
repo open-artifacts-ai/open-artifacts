@@ -42,6 +42,7 @@ import {
 } from "./rescue.ts";
 import { readInstallFile, updateInstallFile } from "./step.ts";
 import {
+  encodeWindowsTaskXml,
   REVOKED_EXIT,
   renderWindowsRunner,
   renderWindowsTaskXml,
@@ -52,6 +53,7 @@ import {
 } from "./windows-service.ts";
 
 export {
+  encodeWindowsTaskXml,
   REVOKED_EXIT,
   renderWindowsRunner,
   renderWindowsTaskXml,
@@ -355,11 +357,11 @@ const present = (path: string) => {
 };
 
 /** Temp file and rename: a symlink at `path` is replaced, never written through. */
-function writeReplacing(path: string, text: string): void {
+function writeReplacing(path: string, content: string | Uint8Array): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.tmp`;
   try {
-    writeFileSync(tmp, text, { mode: 0o644 });
+    writeFileSync(tmp, content, { mode: 0o644 });
     renameSync(tmp, path);
   } catch (e) {
     rmSync(tmp, { force: true });
@@ -656,12 +658,14 @@ export function systemService(d: ServiceDeps): Service {
     writeReplacing(runner, renderWindowsRunner(u));
     writeReplacing(
       f,
-      renderWindowsTaskXml({
-        node: u.node,
-        runner,
-        workDir: home(),
-        userId: windowsTaskUserId(d.user, d.env),
-      }),
+      encodeWindowsTaskXml(
+        renderWindowsTaskXml({
+          node: u.node,
+          runner,
+          workDir: home(),
+          userId: windowsTaskUserId(d.user, d.env),
+        }),
+      ),
     );
     if ((await schtasks("/Create", "/TN", task, "/XML", f, "/F")).code !== 0) {
       rmSync(f, { force: true });

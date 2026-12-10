@@ -182,6 +182,18 @@ export type WindowsTaskXmlOpts = {
 };
 
 /**
+ * Encodes rendered Task Scheduler XML as UTF-16LE with BOM (`0xFF 0xFE`).
+ * `schtasks /Create /XML` loads the file into a UTF-16 BSTR before passing it
+ * to MSXML, which rejects `encoding="UTF-8"` with `unable to switch the encoding`.
+ */
+export function encodeWindowsTaskXml(xmlText: string): Buffer {
+  return Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from(xmlText, "utf16le"),
+  ]);
+}
+
+/**
  * Windows Task Scheduler v1.2 XML definition for a per-user daemon task that
  * starts at user logon (`LogonTrigger`) with `LeastPrivilege` (no Administrator
  * elevation). `RestartOnFailure` retries launch failures while
@@ -192,7 +204,7 @@ export function renderWindowsTaskXml(opts: WindowsTaskXmlOpts): string {
     ? `\n      <UserId>${xml(opts.userId)}</UserId>`
     : "";
   const desc = opts.description ?? "Open Artifacts bus daemon";
-  return `<?xml version="1.0" encoding="UTF-8"?>
+  return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>${xml(desc)}</Description>
