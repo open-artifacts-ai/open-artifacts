@@ -30,17 +30,19 @@ export function busCmd(o: BusCmdOpts): string {
 }
 
 /**
- * Quotes a path for a Windows PowerShell double-quoted argument without
- * doubling backslashes (`\` is literal in PowerShell; `` ` `` escapes `` ` ``,
- * `"` and `$`).
+ * Quotes a path as a Windows PowerShell verbatim single-quoted string.
+ * Inside `'...'`, backslashes, `$`, `` ` ``, and double quotes (including
+ * Unicode smart double quotes `\u201C`/`\u201D`/`\u201E`) are completely
+ * literal; only PowerShell's single-quote delimiters (`'` and Unicode
+ * `\u2018`/`\u2019`/`\u201A`/`\u201B`) are doubled to preserve them verbatim.
  */
 const quoteWinPowerShell = (p: string): string =>
-  `"${p.replace(/[`"$]/g, "`$&")}"`;
+  `'${p.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
 
 /**
  * Without an `oa-bus` shim on PATH, an installed bus is run by its own files,
  * never by npx (#2543): `<home>/bin/node <home>/bin/dist/index.js` (or
- * `& "<home>\bin\node.exe" "<home>\bin\dist\index.js"` on Windows/PowerShell
+ * `& '<home>\bin\node.exe' '<home>\bin\dist\index.js'` on Windows/PowerShell
  * so a quoted executable path is valid PowerShell syntax), absolute. undefined
  * when no bus is installed under `home` (a first run).
  */

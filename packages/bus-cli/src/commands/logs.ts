@@ -21,25 +21,28 @@ const isWinPlatform = (platform: string) => platform.startsWith("win32");
 export const checkLogDir = (
   dir: string,
   platform: string = process.platform,
-): { ok: true; dev: number; ino: number } | { ok: false; why: string } => {
+): { ok: true; dev: bigint; ino: bigint } | { ok: false; why: string } => {
   const isWin = isWinPlatform(platform);
   let fd: number | undefined;
   try {
-    const ls = lstatSync(dir);
+    const ls = lstatSync(dir, { bigint: true });
     if (ls.isSymbolicLink()) return { ok: false, why: "it is a symlink" };
     if (!ls.isDirectory()) return { ok: false, why: "it is not a folder" };
-    if (ls.ino === 0) return { ok: false, why: "it cannot be opened safely" };
+    if (ls.ino === 0n) return { ok: false, why: "it cannot be opened safely" };
     if (isWin) return { ok: true, dev: ls.dev, ino: ls.ino };
-    if (typeof process.getuid === "function" && ls.uid !== process.getuid())
+    if (
+      typeof process.getuid === "function" &&
+      ls.uid !== BigInt(process.getuid())
+    )
       return { ok: false, why: "it is not owned by you" };
-    if ((ls.mode & 0o077) !== 0)
+    if ((ls.mode & 0o077n) !== 0n)
       return { ok: false, why: "it is open to other users (want mode 0700)" };
     fd = openSync(
       dir,
       constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
     );
-    const fs = fstatSync(fd);
-    if (fs.ino === 0 || fs.dev !== ls.dev || fs.ino !== ls.ino)
+    const fs = fstatSync(fd, { bigint: true });
+    if (fs.ino === 0n || fs.dev !== ls.dev || fs.ino !== ls.ino)
       return { ok: false, why: "it changed while it was checked" };
     return { ok: true, dev: fs.dev, ino: fs.ino };
   } catch (e) {
@@ -54,15 +57,15 @@ export const checkLogDir = (
 /** The last lines of a regular file; a symlink, FIFO or device is skipped, never read. */
 const tail = (
   path: string,
-  dir: { dev: number; ino: number },
+  dir: { dev: bigint; ino: bigint },
   _platform: string = process.platform,
 ): string[] | "skipped" | undefined => {
   let fd: number | undefined;
   try {
     // Bind lstat (rejecting symlinks and non-regular files) to fstat(fd) on
     // both POSIX and Windows (where O_NOFOLLOW is absent).
-    const lsBefore = lstatSync(path);
-    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+    const lsBefore = lstatSync(path, { bigint: true });
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0n)
       return "skipped";
     fd = openSync(
       path,
@@ -70,15 +73,15 @@ const tail = (
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
     );
-    const st = fstatSync(fd);
+    const st = fstatSync(fd, { bigint: true });
     if (
       !st.isFile() ||
-      st.ino === 0 ||
+      st.ino === 0n ||
       st.dev !== lsBefore.dev ||
       st.ino !== lsBefore.ino
     )
       return "skipped";
-    const lsAfter = lstatSync(path);
+    const lsAfter = lstatSync(path, { bigint: true });
     if (
       lsAfter.isSymbolicLink() ||
       !lsAfter.isFile() ||
@@ -87,11 +90,11 @@ const tail = (
     )
       return "skipped";
     // The folder must still be the one that was checked after the file opened.
-    const after = lstatSync(dirname(path));
+    const after = lstatSync(dirname(path), { bigint: true });
     if (
       after.isSymbolicLink() ||
       !after.isDirectory() ||
-      after.ino === 0 ||
+      after.ino === 0n ||
       after.dev !== dir.dev ||
       after.ino !== dir.ino
     )

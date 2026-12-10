@@ -100,19 +100,18 @@ export type ExecInvocation = {
 };
 
 function isInvalidRelativeCmd(cmd: string, isWin: boolean): boolean {
-  const trimmed = cmd.trim();
-  if (!trimmed || trimmed === "." || trimmed === "..") return true;
+  if (!cmd || cmd !== cmd.trim() || cmd === "." || cmd === "..") return true;
   if (isWin) {
-    if (/[\\/]/.test(trimmed) || trimmed.includes(":")) {
+    if (/[\\/]/.test(cmd) || cmd.includes(":")) {
       return !(
-        /^[A-Za-z]:[\\/]/.test(trimmed) ||
-        trimmed.startsWith("\\\\") ||
-        trimmed.startsWith("/")
+        /^[A-Za-z]:[\\/]/.test(cmd) ||
+        cmd.startsWith("\\\\") ||
+        cmd.startsWith("/")
       );
     }
     return false;
   }
-  return trimmed.includes("/") && !trimmed.startsWith("/");
+  return cmd.includes("/") && !cmd.startsWith("/");
 }
 
 /**

@@ -75,21 +75,31 @@ describe("busCmd (#1998)", () => {
     writeFileSync(join(w.busHome, "bin", "dist", "index.js"), "cli");
     const form = installedForm(w.busHome, "win32 x64");
     expect(form).toBe(
-      `& "${join(w.busHome, "bin", "node.exe")}" "${join(w.busHome, "bin", "dist", "index.js")}"`,
+      `& '${join(w.busHome, "bin", "node.exe")}' '${join(w.busHome, "bin", "dist", "index.js")}'`,
     );
     expect(busCmd({ ...w, platform: "win32 x64" })).toBe(form);
 
-    // Spaces and PowerShell special characters (`$`, `` ` ``) stay valid and backslashes are never doubled
-    const spacedHome = join(tmp(), "Alice Smith $dev", ".oa-bus");
-    mkdirSync(join(spacedHome, "bin", "dist"), { recursive: true });
-    writeFileSync(join(spacedHome, "bin", "node.exe"), "bin");
-    writeFileSync(join(spacedHome, "bin", "dist", "index.js"), "cli");
-    const spacedForm = installedForm(spacedHome, "win32 x64") as string;
-    expect(spacedForm.startsWith('& "')).toBe(true);
-    expect(spacedForm).toContain("Alice Smith `$dev");
-    expect(spacedForm).not.toContain("\\\\");
+    // Spaces, `$PATH`, backticks, ASCII single quotes, and BOTH Unicode curly
+    // double quotes (\u201C/\u201D) and curly single quotes (\u2018/\u2019)
+    // stay valid verbatim single-quoted PowerShell strings without doubling backslashes
+    const trickyDir =
+      "Team \u201CBlue\u201D Team \u2018Red\u2019 $PATH `tick` 'sq'";
+    const trickyHome = join(tmp(), trickyDir, ".oa-bus");
+    const trickyNode = join(trickyHome, "bin", "node.exe");
+    const trickyEntry = join(trickyHome, "bin", "dist", "index.js");
+    mkdirSync(join(trickyHome, "bin", "dist"), { recursive: true });
+    writeFileSync(trickyNode, "bin");
+    writeFileSync(trickyEntry, "cli");
+    const trickyForm = installedForm(trickyHome, "win32 x64") as string;
+    expect(trickyForm.startsWith("& '")).toBe(true);
+    expect(trickyForm).toContain("\u201CBlue\u201D");
+    expect(trickyForm).toContain("\u2018\u2018Red\u2019\u2019");
+    expect(trickyForm).toContain("$PATH `tick` ''sq''");
+    expect(trickyForm).not.toContain("\\\\");
 
-    // When pwsh/powershell is available, verify PowerShell's AST parser accepts the emitted command with 0 syntax errors
+    // When pwsh/powershell is available, verify PowerShell's AST parser parses
+    // each emitted command as EXACTLY 1 command with exact argument count and
+    // verbatim decoded node/entry values (ZERO splitting on curly quotes).
     const psExe = (() => {
       const candidates =
         process.platform === "win32"
@@ -111,23 +121,65 @@ describe("busCmd (#1998)", () => {
       return undefined;
     })();
     if (psExe) {
-      const samples = [
-        `${form} doctor`,
-        `${spacedForm} status`,
-        `${spacedForm} install --instance https://artifacts.example.com`,
-        '& "C:\\Users\\Alice Smith\\.oa-bus\\bin\\node.exe" "C:\\Users\\Alice Smith\\.oa-bus\\bin\\dist\\index.js" doctor',
+      const samples: {
+        cmd: string;
+        wantElems: number;
+        want0?: string;
+        want1?: string;
+      }[] = [
+        {
+          cmd: `${form} doctor`,
+          wantElems: 3,
+          want0: join(w.busHome, "bin", "node.exe"),
+          want1: join(w.busHome, "bin", "dist", "index.js"),
+        },
+        {
+          cmd: `${trickyForm} status`,
+          wantElems: 3,
+          want0: trickyNode,
+          want1: trickyEntry,
+        },
+        {
+          cmd: `${trickyForm} install --instance https://artifacts.example.com`,
+          wantElems: 5,
+          want0: trickyNode,
+          want1: trickyEntry,
+        },
+        {
+          cmd: "& 'C:\\Users\\Team \u201CBlue\u201D \u2018\u2018Red\u2019\u2019 $PATH `tick`\\.oa-bus\\bin\\node.exe' 'C:\\Users\\Team \u201CBlue\u201D \u2018\u2018Red\u2019\u2019 $PATH `tick`\\.oa-bus\\bin\\dist\\index.js' doctor",
+          wantElems: 3,
+          want0:
+            "C:\\Users\\Team \u201CBlue\u201D \u2018Red\u2019 $PATH `tick`\\.oa-bus\\bin\\node.exe",
+          want1:
+            "C:\\Users\\Team \u201CBlue\u201D \u2018Red\u2019 $PATH `tick`\\.oa-bus\\bin\\dist\\index.js",
+        },
       ];
+      const checkAst = [
+        "$src = [Console]::In.ReadToEnd()",
+        "$t = $null; $e = $null",
+        "$ast = [System.Management.Automation.Language.Parser]::ParseInput($src, [ref]$t, [ref]$e)",
+        "if ($e.Count -gt 0) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 }",
+        "if ($ast.EndBlock.Statements.Count -ne 1) { Write-Error ('expected 1 statement, got ' + $ast.EndBlock.Statements.Count); exit 2 }",
+        "$pipe = $ast.EndBlock.Statements[0]",
+        "if ($pipe.PipelineElements.Count -ne 1) { Write-Error ('expected 1 command, got ' + $pipe.PipelineElements.Count); exit 3 }",
+        "$elems = $pipe.PipelineElements[0].CommandElements",
+        "if ($elems.Count -ne [int]$env:WANT_ELEMS) { Write-Error ('expected ' + $env:WANT_ELEMS + ' elements, got ' + $elems.Count); exit 4 }",
+        "$v0 = $elems[0].Value; $v1 = $elems[1].Value",
+        "if ($env:WANT0 -and ($v0 -cne $env:WANT0)) { Write-Error ('arg0 mismatch: ' + $v0); exit 5 }",
+        "if ($env:WANT1 -and ($v1 -cne $env:WANT1)) { Write-Error ('arg1 mismatch: ' + $v1); exit 6 }",
+      ].join("; ");
       for (const sample of samples) {
-        const r = spawnSync(
-          psExe,
-          [
-            "-NoProfile",
-            "-Command",
-            "$src = [Console]::In.ReadToEnd(); $t = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($src, [ref]$t, [ref]$e); if ($e.Count -gt 0) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 }",
-          ],
-          { encoding: "utf8", input: sample },
-        );
-        expect(r.status, `${sample}\n${r.stderr}`).toBe(0);
+        const r = spawnSync(psExe, ["-NoProfile", "-Command", checkAst], {
+          encoding: "utf8",
+          input: sample.cmd,
+          env: {
+            ...process.env,
+            WANT_ELEMS: String(sample.wantElems),
+            WANT0: sample.want0 ?? "",
+            WANT1: sample.want1 ?? "",
+          },
+        });
+        expect(r.status, `${sample.cmd}\n${r.stderr}`).toBe(0);
       }
     }
   });

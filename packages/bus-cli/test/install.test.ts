@@ -609,7 +609,7 @@ describe("install: transcript states 2 to 6", () => {
     expect(freshErr).not.toContain("oa-bus doctor");
     expect(freshErr).not.toContain("npx");
 
-    // Windows install where node.exe + dist/index.js exist: prints valid PowerShell `& "..." "..." doctor`
+    // Windows install where node.exe + dist/index.js exist: prints valid PowerShell `& '...' '...' doctor`
     const installed = fakeCtx({
       platform: "win32 x64",
       fetch: hub([approved]),
@@ -625,7 +625,7 @@ describe("install: transcript states 2 to 6", () => {
     expect(await run(installed)).toBe(1);
     const installedErr = installed.err().join("\n");
     expect(installedErr).toContain("The daemon did not start within");
-    expect(installedErr).toContain('& "');
+    expect(installedErr).toContain("& '");
     expect(installedErr).toContain("node.exe");
     expect(installedErr).toContain("doctor to see why.");
     expect(installedErr).not.toContain("Run oa-bus doctor");

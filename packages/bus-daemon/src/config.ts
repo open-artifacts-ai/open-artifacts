@@ -209,14 +209,18 @@ export function readMachineFileText(
   const checkMode = Boolean(opts.checkMode) && !isWin;
   let fd: number | undefined;
   try {
-    const lsBefore = lstatSync(file);
-    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0) {
+    const lsBefore = lstatSync(file, { bigint: true });
+    if (
+      lsBefore.isSymbolicLink() ||
+      !lsBefore.isFile() ||
+      lsBefore.ino === 0n
+    ) {
       throw new StartError(
         "CREDENTIALS_UNREADABLE",
         `${file} must be a regular file, not a link`,
       );
     }
-    if (checkMode && lsBefore.mode & 0o077) {
+    if (checkMode && (lsBefore.mode & 0o077n) !== 0n) {
       throw new StartError(
         "CREDENTIALS_OPEN",
         `${file} is readable by other users: run \`chmod 600 ${file}\``,
@@ -228,10 +232,10 @@ export function readMachineFileText(
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
     );
-    const st = fstatSync(fd);
+    const st = fstatSync(fd, { bigint: true });
     if (
       !st.isFile() ||
-      st.ino === 0 ||
+      st.ino === 0n ||
       st.dev !== lsBefore.dev ||
       st.ino !== lsBefore.ino
     ) {
@@ -240,13 +244,13 @@ export function readMachineFileText(
         `${file} changed while it was being read`,
       );
     }
-    if (checkMode && st.mode & 0o077) {
+    if (checkMode && (st.mode & 0o077n) !== 0n) {
       throw new StartError(
         "CREDENTIALS_OPEN",
         `${file} is readable by other users: run \`chmod 600 ${file}\``,
       );
     }
-    const lsAfter = lstatSync(file);
+    const lsAfter = lstatSync(file, { bigint: true });
     if (
       lsAfter.isSymbolicLink() ||
       !lsAfter.isFile() ||

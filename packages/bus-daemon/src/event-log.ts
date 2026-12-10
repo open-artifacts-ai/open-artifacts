@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { type BigIntStats, constants } from "node:fs";
 import { lstat, mkdir, open, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { stripTerminalControls } from "@oa/bus-ipc";
@@ -80,16 +80,16 @@ export function createEventLog(
    */
   const checkDir = async (
     dir: string,
-  ): Promise<{ dev: number; ino: number }> => {
-    const ls = await lstat(dir).catch(() => undefined);
+  ): Promise<{ dev: bigint; ino: bigint }> => {
+    const ls = await lstat(dir, { bigint: true }).catch(() => undefined);
     if (ls && ls.isSymbolicLink()) throw new Error("folder is a symlink");
     if (ls && !ls.isDirectory()) throw new Error("not a folder");
     if (!ls) await mkdir(dir, { recursive: true, mode: 0o700 });
     if (isWin) {
-      const after = await lstat(dir);
+      const after = await lstat(dir, { bigint: true });
       if (after.isSymbolicLink()) throw new Error("folder is a symlink");
       if (!after.isDirectory()) throw new Error("not a folder");
-      if (after.ino === 0) throw new Error("cannot verify folder identity");
+      if (after.ino === 0n) throw new Error("cannot verify folder identity");
       return { dev: after.dev, ino: after.ino };
     }
     const dh = await open(
@@ -97,29 +97,32 @@ export function createEventLog(
       constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
     );
     try {
-      const st = await dh.stat();
-      if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      const st = await dh.stat({ bigint: true });
+      if (
+        typeof process.getuid === "function" &&
+        st.uid !== BigInt(process.getuid())
+      )
         throw new Error("folder is not yours");
-      if (st.ino === 0) throw new Error("cannot verify folder identity");
-      const again = await lstat(dir);
+      if (st.ino === 0n) throw new Error("cannot verify folder identity");
+      const again = await lstat(dir, { bigint: true });
       if (
         again.isSymbolicLink() ||
         again.dev !== st.dev ||
         again.ino !== st.ino
       )
         throw new Error("folder changed");
-      if ((st.mode & 0o777) !== 0o700) await dh.chmod(0o700);
+      if ((st.mode & 0o777n) !== 0o700n) await dh.chmod(0o700);
       return { dev: st.dev, ino: st.ino };
     } finally {
       await dh.close();
     }
   };
-  const sameDir = async (dir: string, id: { dev: number; ino: number }) => {
-    const st = await lstat(dir);
+  const sameDir = async (dir: string, id: { dev: bigint; ino: bigint }) => {
+    const st = await lstat(dir, { bigint: true });
     if (
       st.isSymbolicLink() ||
       !st.isDirectory() ||
-      st.ino === 0 ||
+      st.ino === 0n ||
       st.dev !== id.dev ||
       st.ino !== id.ino
     )
@@ -140,9 +143,9 @@ export function createEventLog(
     const maxAttempts = allowCreate ? 4 : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      let lsBefore: Awaited<ReturnType<typeof lstat>> | undefined;
+      let lsBefore: BigIntStats | undefined;
       try {
-        lsBefore = await lstat(f);
+        lsBefore = await lstat(f, { bigint: true });
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT" || !allowCreate)
           throw e;
@@ -161,10 +164,10 @@ export function createEventLog(
           throw e;
         }
         try {
-          const st = await fh.stat();
-          if (!st.isFile() || st.ino === 0)
+          const st = await fh.stat({ bigint: true });
+          if (!st.isFile() || st.ino === 0n)
             throw new Error("not a regular file");
-          const lsAfter = await lstat(f);
+          const lsAfter = await lstat(f, { bigint: true });
           if (
             lsAfter.isSymbolicLink() ||
             !lsAfter.isFile() ||
@@ -172,7 +175,7 @@ export function createEventLog(
             lsAfter.ino !== st.ino
           )
             throw new Error("file changed");
-          if (!isWin && (st.mode & 0o777) !== 0o600) await fh.chmod(0o600);
+          if (!isWin && (st.mode & 0o777n) !== 0o600n) await fh.chmod(0o600);
           return fh;
         } catch (e) {
           await fh.close();
@@ -180,7 +183,11 @@ export function createEventLog(
         }
       }
 
-      if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+      if (
+        lsBefore.isSymbolicLink() ||
+        !lsBefore.isFile() ||
+        lsBefore.ino === 0n
+      )
         throw new Error("not a regular file");
 
       let fh: Awaited<ReturnType<typeof open>>;
@@ -194,15 +201,15 @@ export function createEventLog(
       try {
         // A symlink, a FIFO or a device is never used, and the opened handle
         // must match the lstat identity checked above.
-        const st = await fh.stat();
+        const st = await fh.stat({ bigint: true });
         if (
           !st.isFile() ||
-          st.ino === 0 ||
+          st.ino === 0n ||
           st.dev !== lsBefore.dev ||
           st.ino !== lsBefore.ino
         )
           throw new Error("not a regular file");
-        const lsAfter = await lstat(f);
+        const lsAfter = await lstat(f, { bigint: true });
         if (
           lsAfter.isSymbolicLink() ||
           !lsAfter.isFile() ||
@@ -211,7 +218,7 @@ export function createEventLog(
         )
           throw new Error("file changed");
         // Only when wrong: fchmod bumps ctime on every call.
-        if (!isWin && (st.mode & 0o777) !== 0o600) await fh.chmod(0o600);
+        if (!isWin && (st.mode & 0o777n) !== 0o600n) await fh.chmod(0o600);
         return fh;
       } catch (e) {
         await fh.close();

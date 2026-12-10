@@ -273,11 +273,33 @@ describe("cross-platform PATH resolver (#4260)", () => {
         resolveExecInvocation("nonexistent-tool", [], env, "win32"),
       ).toThrow(/command not found on PATH/i);
 
-      // POSIX also rejects relative paths with separators instead of executing them
-      for (const badPosix of ["./evil", "../evil", "sub/evil", ".", ".."]) {
+      // POSIX also rejects relative paths with separators and untrimmed leading/trailing whitespace
+      for (const badPosix of [
+        "./evil",
+        "../evil",
+        "sub/evil",
+        ".",
+        "..",
+        " /example/tool",
+        "/example/tool ",
+        " tool",
+        "tool\t",
+      ]) {
         expect(
           () => resolveExecInvocation(badPosix, [], env, "linux"),
-          `linux:${badPosix}`,
+          `linux:${JSON.stringify(badPosix)}`,
+        ).toThrow(/invalid or relative command path/i);
+      }
+
+      // Windows also rejects commands with leading/trailing whitespace
+      for (const badWinWs of [
+        " opencode",
+        "opencode ",
+        " C:\\Windows\\System32\\cmd.exe",
+      ]) {
+        expect(
+          () => resolveExecInvocation(badWinWs, [], env, "win32"),
+          `win32:${JSON.stringify(badWinWs)}`,
         ).toThrow(/invalid or relative command path/i);
       }
     });

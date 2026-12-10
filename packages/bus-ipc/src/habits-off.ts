@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -34,10 +35,10 @@ export function habitsOff(
   const file = installFile(busHome);
   let text: string;
   let fd: number;
-  let lsBefore: ReturnType<typeof lstatSync>;
+  let lsBefore: BigIntStats;
   try {
-    lsBefore = lstatSync(file);
-    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+    lsBefore = lstatSync(file, { bigint: true });
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0n)
       return false;
     fd = openSync(
       file,
@@ -49,18 +50,18 @@ export function habitsOff(
     return false;
   }
   try {
-    const st = fstatSync(fd);
+    const st = fstatSync(fd, { bigint: true });
     const uid = process.getuid?.();
     if (
       !st.isFile() ||
-      st.ino === 0 ||
+      st.ino === 0n ||
       st.dev !== lsBefore.dev ||
       st.ino !== lsBefore.ino ||
-      (!isWin && uid !== undefined && st.uid !== uid) ||
-      (!isWin && (st.mode & 0o022) !== 0)
+      (!isWin && uid !== undefined && st.uid !== BigInt(uid)) ||
+      (!isWin && (st.mode & 0o022n) !== 0n)
     )
       return false;
-    const lsAfter = lstatSync(file);
+    const lsAfter = lstatSync(file, { bigint: true });
     if (
       lsAfter.isSymbolicLink() ||
       !lsAfter.isFile() ||

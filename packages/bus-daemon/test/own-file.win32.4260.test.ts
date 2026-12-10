@@ -1,5 +1,8 @@
 import {
+  type BigIntStats,
   chmodSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   renameSync,
@@ -36,11 +39,14 @@ const CURRENT_USER_SID = "S-1-5-21-3623811015-3361044348-30300820-1001";
 const OTHER_USER_SID = "S-1-5-21-3623811015-3361044348-30300820-1002";
 const getCurrentSid = () => CURRENT_USER_SID;
 
-const safeSddl = (target: string) =>
+const safeSddl = (target: string, owner = CURRENT_USER_SID) =>
   [
     basename(target),
-    `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${CURRENT_USER_SID})`,
+    `O:${owner}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${CURRENT_USER_SID})`,
   ].join("\r\n");
+
+const withIno = (st: BigIntStats, ino: bigint): BigIntStats =>
+  Object.assign(Object.create(Object.getPrototypeOf(st)), st, { ino });
 
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -73,19 +79,19 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
 
     const badSddls = [
       // Everyone (WD) with Full/Write/GenericWrite/GenericAll/Modify hex mask
-      `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;${CURRENT_USER_SID})(A;;FA;;;WD)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;FW;;;WD)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;GW;;;WD)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;GA;;;WD)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;0x1301bf;;;WD)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;0x1201bf;;;S-1-1-0)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;SY)(A;ID;FA;;;${CURRENT_USER_SID})(A;;FA;;;WD)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;FW;;;WD)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;GW;;;WD)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;GA;;;WD)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;0x1301bf;;;WD)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;0x1201bf;;;S-1-1-0)`,
       // Built-in Users (BU) / Authenticated Users (AU) / another user SID
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;ID;0x1301bf;;;BU)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;ID;FW;;;AU)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;SD;;;BU)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;WD;;;BU)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;WO;;;BU)`,
-      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;FA;;;${OTHER_USER_SID})`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;ID;0x1301bf;;;BU)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;ID;FW;;;AU)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;SD;;;BU)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;WD;;;BU)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;WO;;;BU)`,
+      `O:${CURRENT_USER_SID}D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;FA;;;${OTHER_USER_SID})`,
     ];
 
     for (const sddl of badSddls) {
@@ -104,9 +110,24 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     }
 
     // Unrestricted / missing / unparseable DACLs fail closed
+    expect(
+      parseWinSddlAcl(
+        `O:${CURRENT_USER_SID}D:NO_ACCESS_CONTROL`,
+        CURRENT_USER_SID,
+      ),
+    ).toEqual({
+      ok: false,
+      why: "has an unrestricted Windows DACL",
+    });
     expect(parseWinSddlAcl("D:NO_ACCESS_CONTROL", CURRENT_USER_SID).ok).toBe(
       false,
     );
+    expect(
+      parseWinSddlAcl(`O:${CURRENT_USER_SID}D:AI`, CURRENT_USER_SID),
+    ).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
     expect(parseWinSddlAcl("D:AI", CURRENT_USER_SID)).toEqual({
       ok: false,
       why: "cannot verify Windows ACL",
@@ -119,6 +140,190 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
       ok: false,
       why: "cannot verify Windows ACL",
     });
+  });
+
+  it("win32 SDDL ALWAYS requires and verifies O:<ownerSid> on BOTH file and parent dir (never trusts OW without a trusted owner)", () => {
+    const dir = mkTmp();
+    const file = join(dir, "global.json");
+    writeFileSync(file, '{"dirs":["/safe"]}');
+
+    // (a) OW / S-1-3-4 write grant with MISSING O: fails closed
+    expect(parseWinSddlAcl("D:AI(A;;FA;;;OW)", CURRENT_USER_SID)).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
+    expect(parseWinSddlAcl("D:AI(A;;FA;;;S-1-3-4)", CURRENT_USER_SID)).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
+
+    // (a) OW / S-1-3-4 write grant with UNTRUSTED O:<otherUser> / O:WD / O:OW fails closed
+    for (const badOwner of [OTHER_USER_SID, "WD", "BU", "OW", "S-1-3-4"]) {
+      expect(
+        parseWinSddlAcl(
+          `O:${badOwner}D:AI(A;ID;FA;;;SY)(A;;FA;;;OW)`,
+          CURRENT_USER_SID,
+        ),
+        badOwner,
+      ).toEqual({
+        ok: false,
+        why: `is owned by ${badOwner}`,
+      });
+    }
+
+    // Plain icacls output without owner must also refuse S-1-3-4 (Owner Rights)
+    expect(
+      parseIcaclsOutput(
+        `${file} *S-1-3-4:(F)\r\nSuccessfully processed 1 files; Failed processing 0 files`,
+        file,
+        CURRENT_USER_SID,
+      ),
+    ).toEqual({
+      ok: false,
+      why: "is writable by *S-1-3-4",
+    });
+
+    // Untrusted owner on file fails closed through readOwnFile
+    const untrustedFileOwner = createWinAclChecker(
+      (p) =>
+        p === file
+          ? `O:${OTHER_USER_SID}D:AI(A;;FA;;;OW)`
+          : safeSddl(p, CURRENT_USER_SID),
+      getCurrentSid,
+    );
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: untrustedFileOwner,
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: `is owned by ${OTHER_USER_SID}`,
+    });
+
+    // Missing O: on parent dir fails closed through readOwnFile even when file is safe
+    const missingParentOwner = createWinAclChecker(
+      (p) =>
+        p === dir
+          ? `D:AI(A;OICI;FA;;;OW)(A;OICI;FA;;;${CURRENT_USER_SID})`
+          : `O:${CURRENT_USER_SID}D:AI(A;;FA;;;OW)`,
+      getCurrentSid,
+    );
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: missingParentOwner,
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: "parent folder cannot verify Windows ACL",
+    });
+
+    // Untrusted O: on parent dir fails closed through readOwnFile
+    const untrustedParentOwner = createWinAclChecker(
+      (p) =>
+        p === dir
+          ? `O:${OTHER_USER_SID}D:AI(A;OICI;FA;;;OW)`
+          : `O:${CURRENT_USER_SID}D:AI(A;;FA;;;OW)`,
+      getCurrentSid,
+    );
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: untrustedParentOwner,
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: `parent folder is owned by ${OTHER_USER_SID}`,
+    });
+
+    // (b) OW / S-1-3-4 write grant with trusted O:<currentUserSid> / O:SY / O:BA passes
+    for (const trustedOwner of [
+      CURRENT_USER_SID,
+      "SY",
+      "S-1-5-18",
+      "BA",
+      "S-1-5-32-544",
+    ]) {
+      expect(
+        parseWinSddlAcl(
+          `O:${trustedOwner}D:AI(A;;FA;;;OW)(A;;FA;;;S-1-3-4)`,
+          CURRENT_USER_SID,
+        ),
+        trustedOwner,
+      ).toEqual({ ok: true });
+    }
+    const trustedOwChecker = createWinAclChecker(
+      () => `O:${CURRENT_USER_SID}D:AI(A;;FA;;;OW)`,
+      getCurrentSid,
+    );
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: trustedOwChecker,
+      }),
+    ).toEqual({ state: "ok", text: '{"dirs":["/safe"]}' });
+  });
+
+  it("readOwnFile uses 64-bit BigInt file IDs so inode mismatches above 2^53 (9007199254740993n vs 9007199254740992n) fail closed", () => {
+    const dir = mkTmp();
+    const file = join(dir, "global.json");
+    writeFileSync(file, '{"dirs":["/safe"]}');
+    const safe = createWinAclChecker((p) => safeSddl(p), getCurrentSid);
+
+    const INO_A = 9007199254740992n; // 2^53
+    const INO_B = 9007199254740993n; // 2^53 + 1 (collides with INO_A in IEEE-754 Number!)
+    expect(Number(INO_A)).toBe(Number(INO_B));
+
+    // (c1) Pre-open lstat vs fstat mismatch above 2^53 fails closed
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: safe,
+        lstat: (p) => withIno(lstatSync(p, { bigint: true }), INO_A),
+        fstat: (fd) => withIno(fstatSync(fd, { bigint: true }), INO_B),
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: "changed while it was being read",
+    });
+
+    // (c2) Post-ACL-check lstat swap above 2^53 fails closed
+    let fileLstatCalls = 0;
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: safe,
+        lstat: (p) => {
+          const st = lstatSync(p, { bigint: true });
+          if (p !== file) return withIno(st, INO_A);
+          fileLstatCalls++;
+          return withIno(st, fileLstatCalls === 1 ? INO_A : INO_B);
+        },
+        fstat: (fd) => withIno(fstatSync(fd, { bigint: true }), INO_A),
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: "changed while it was being read",
+    });
+
+    // (c3) Matching 64-bit BigInt inode above 2^53 succeeds, and 0n fails closed
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: safe,
+        lstat: (p) => withIno(lstatSync(p, { bigint: true }), INO_B),
+        fstat: (fd) => withIno(fstatSync(fd, { bigint: true }), INO_B),
+      }),
+    ).toEqual({ state: "ok", text: '{"dirs":["/safe"]}' });
+
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: safe,
+        lstat: (p) => withIno(lstatSync(p, { bigint: true }), 0n),
+      }),
+    ).toEqual({ state: "unsafe", why: "cannot verify file identity" });
   });
 
   it("win32 icacls strict SID allowlist fails closed on localized Everyone/Users (Todos, Usuarios) and raw SIDs", () => {
@@ -176,7 +381,7 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     const checker = createWinAclChecker(
       (p) =>
         p === dir
-          ? `${basename(p)}\r\nD:AI(A;OICI;FA;;;${CURRENT_USER_SID})(A;OICI;0x1301bf;;;BU)`
+          ? `${basename(p)}\r\nO:${CURRENT_USER_SID}D:AI(A;OICI;FA;;;${CURRENT_USER_SID})(A;OICI;0x1301bf;;;BU)`
           : safeSddl(p),
       getCurrentSid,
     );
@@ -309,7 +514,7 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
 
     const safe = createWinAclChecker((p) => safeSddl(p), getCurrentSid);
     const unsafe = createWinAclChecker(
-      (p) => `${basename(p)}\r\nD:AI(A;;FA;;;WD)`,
+      (p) => `${basename(p)}\r\nO:${CURRENT_USER_SID}D:AI(A;;FA;;;WD)`,
       getCurrentSid,
     );
 

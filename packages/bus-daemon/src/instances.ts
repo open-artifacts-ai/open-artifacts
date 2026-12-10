@@ -51,7 +51,7 @@ const posix = () => process.platform !== "win32";
  * Throws a StartError; a missing folder throws ENOENT for the caller.
  */
 function checkDir(dir: string, fixMode = false): void {
-  const st = instanceChecks.lstat(dir);
+  const st = instanceChecks.lstat(dir, { bigint: true });
   if (st.isSymbolicLink() || !st.isDirectory())
     throw new StartError(
       "CREDENTIALS_UNREADABLE",
@@ -59,9 +59,9 @@ function checkDir(dir: string, fixMode = false): void {
     );
   if (!posix()) return;
   const uid = instanceChecks.uid();
-  if (uid !== undefined && st.uid !== uid)
+  if (uid !== undefined && BigInt(st.uid) !== BigInt(uid))
     throw new StartError("CREDENTIALS_UNREADABLE", `${dir} must belong to you`);
-  if (!fixMode && st.mode & 0o077)
+  if (!fixMode && (BigInt(st.mode) & 0o077n) !== 0n)
     throw new StartError(
       "CREDENTIALS_OPEN",
       `${dir} is open to other users: run \`chmod 700 ${dir}\``,
@@ -71,20 +71,22 @@ function checkDir(dir: string, fixMode = false): void {
 /** The text of one instance file, after the folder and file checks. Never follows a link. */
 function readInstanceFile(file: string): string {
   checkDir(dirname(file));
-  const st = instanceChecks.lstat(file);
-  if (st.isSymbolicLink() || !st.isFile() || st.ino === 0)
+  const st = instanceChecks.lstat(file, { bigint: true });
+  const stDev = BigInt(st.dev);
+  const stIno = BigInt(st.ino);
+  if (st.isSymbolicLink() || !st.isFile() || stIno === 0n)
     throw new StartError(
       "CREDENTIALS_UNREADABLE",
       `${file} must be a regular file, not a link`,
     );
   if (posix()) {
     const uid = instanceChecks.uid();
-    if (uid !== undefined && st.uid !== uid)
+    if (uid !== undefined && BigInt(st.uid) !== BigInt(uid))
       throw new StartError(
         "CREDENTIALS_UNREADABLE",
         `cannot read ${file}: it must belong to you`,
       );
-    if (st.mode & 0o077)
+    if ((BigInt(st.mode) & 0o077n) !== 0n)
       throw new StartError(
         "CREDENTIALS_OPEN",
         `${file} is readable by other users: run \`chmod 600 ${file}\``,
@@ -99,26 +101,27 @@ function readInstanceFile(file: string): string {
       (constants.O_NONBLOCK ?? 0),
   );
   try {
-    const fs = fstatSync(fd);
+    const fs = fstatSync(fd, { bigint: true });
     const owner = instanceChecks.uid();
     if (
       !fs.isFile() ||
-      fs.ino === 0 ||
-      fs.dev !== st.dev ||
-      fs.ino !== st.ino ||
+      fs.ino === 0n ||
+      fs.dev !== stDev ||
+      fs.ino !== stIno ||
       (posix() &&
-        ((owner !== undefined && fs.uid !== owner) || (fs.mode & 0o077) !== 0))
+        ((owner !== undefined && fs.uid !== BigInt(owner)) ||
+          (fs.mode & 0o077n) !== 0n))
     )
       throw new StartError(
         "CREDENTIALS_UNREADABLE",
         `${file} changed while it was being read: run \`${BUS_CMD} add\` again`,
       );
-    const after = instanceChecks.lstat(file);
+    const after = instanceChecks.lstat(file, { bigint: true });
     if (
       after.isSymbolicLink() ||
       !after.isFile() ||
-      after.dev !== fs.dev ||
-      after.ino !== fs.ino
+      BigInt(after.dev) !== fs.dev ||
+      BigInt(after.ino) !== fs.ino
     )
       throw new StartError(
         "CREDENTIALS_UNREADABLE",

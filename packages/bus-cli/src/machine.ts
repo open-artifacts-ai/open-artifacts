@@ -28,11 +28,11 @@ export type Machine =
 export function readMachine(home: string): Machine {
   const file = join(home, "machine.json");
   let text: string;
-  let mode: number;
+  let mode: bigint;
   let fd: number | undefined;
   try {
-    const lsBefore = lstatSync(file);
-    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+    const lsBefore = lstatSync(file, { bigint: true });
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0n)
       return { state: "bad" };
     fd = openSync(
       file,
@@ -40,15 +40,15 @@ export function readMachine(home: string): Machine {
         (constants.O_NOFOLLOW ?? 0) |
         (constants.O_NONBLOCK ?? 0),
     );
-    const st = fstatSync(fd);
+    const st = fstatSync(fd, { bigint: true });
     if (
       !st.isFile() ||
-      st.ino === 0 ||
+      st.ino === 0n ||
       st.dev !== lsBefore.dev ||
       st.ino !== lsBefore.ino
     )
       return { state: "bad" };
-    const lsAfter = lstatSync(file);
+    const lsAfter = lstatSync(file, { bigint: true });
     if (
       lsAfter.isSymbolicLink() ||
       !lsAfter.isFile() ||
@@ -77,7 +77,7 @@ export function readMachine(home: string): Machine {
         hub: m.hub,
         label: m.label,
         token: m.machine_token as string,
-        open: process.platform !== "win32" && (mode & 0o077) !== 0,
+        open: process.platform !== "win32" && (mode & 0o077n) !== 0n,
         revoked: revokedFor(m.machine_token as string, home),
       };
   } catch {}

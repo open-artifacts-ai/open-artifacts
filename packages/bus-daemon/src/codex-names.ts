@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -39,11 +40,11 @@ export const codexThreadNames = (
   const uid = "uid" in opts ? opts.uid : process.getuid?.();
   const names = new Map<string, CodexThreadName>();
   const file = join(home, "session_index.jsonl");
-  let lsBefore: ReturnType<typeof lstatSync>;
+  let lsBefore: BigIntStats;
   let fd: number;
   try {
-    lsBefore = lstatSync(file);
-    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0)
+    lsBefore = lstatSync(file, { bigint: true });
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0n)
       return names;
     fd = openSync(
       file,
@@ -56,15 +57,15 @@ export const codexThreadNames = (
   }
   let text: string;
   try {
-    const st = fstatSync(fd);
+    const st = fstatSync(fd, { bigint: true });
     if (
       !st.isFile() ||
-      st.ino === 0 ||
+      st.ino === 0n ||
       st.dev !== lsBefore.dev ||
       st.ino !== lsBefore.ino
     )
       return names;
-    const lsAfter = lstatSync(file);
+    const lsAfter = lstatSync(file, { bigint: true });
     if (
       lsAfter.isSymbolicLink() ||
       !lsAfter.isFile() ||
@@ -73,24 +74,36 @@ export const codexThreadNames = (
     )
       return names;
     if (!isWin) {
-      if (uid !== undefined && st.uid !== uid) return names;
-      if (st.mode & 0o002) return names;
-      if (st.mode & 0o020) {
+      if (uid !== undefined && st.uid !== BigInt(uid)) return names;
+      if ((st.mode & 0o002n) !== 0n) return names;
+      if ((st.mode & 0o020n) !== 0n) {
         const g = opts.group ?? ownGroup();
-        if (st.gid !== g.gid || !g.isPrivate(st.gid)) return names;
+        if (
+          g.gid === undefined ||
+          st.gid !== BigInt(g.gid) ||
+          !g.isPrivate(Number(st.gid))
+        )
+          return names;
       }
     }
-    const len = Math.min(st.size, CODEX_INDEX_MAX_BYTES);
+    const maxBig = BigInt(CODEX_INDEX_MAX_BYTES);
+    const len = Number(st.size < maxBig ? st.size : maxBig);
     const buf = Buffer.alloc(len);
     let got = 0;
     while (got < len) {
-      const n = readSync(fd, buf, got, len - got, st.size - len + got);
+      const n = readSync(
+        fd,
+        buf,
+        got,
+        len - got,
+        st.size - BigInt(len) + BigInt(got),
+      );
       if (n <= 0) break;
       got += n;
     }
     text = buf.subarray(0, got).toString("utf8");
     // A read that began mid-file starts in the middle of a line: drop it.
-    if (st.size > len) text = text.slice(text.indexOf("\n") + 1);
+    if (st.size > BigInt(len)) text = text.slice(text.indexOf("\n") + 1);
   } catch {
     return names;
   } finally {

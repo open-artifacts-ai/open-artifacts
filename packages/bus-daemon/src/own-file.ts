@@ -1,15 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
   lstatSync,
   openSync,
   readFileSync,
-  unlinkSync,
 } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 export type OwnFile =
@@ -28,17 +27,24 @@ const WIN_SID_RE = /^S-1-\d+(?:-\d+)+$/i;
  * permissions on access-control files:
  * - `SY` / `S-1-5-18`: Local System
  * - `BA` / `S-1-5-32-544`: Built-in Administrators
- * - `OW` / `S-1-3-4`: Owner Rights
  * Plus the current process user's exact SID (from `whoami /user /fo csv /nh`).
+ *
+ * Owner Rights (`OW` / `S-1-3-4`) is ONLY allowed in an SDDL DACL AFTER the
+ * SDDL Owner (`O:<ownerSid>`) has been verified against this exact owner
+ * allowlist (`WIN_ALLOWED_SDDL_OWNERS ∪ {currentUserSid}`). Plain `icacls`
+ * output omits the object owner, so `S-1-3-4` is never trusted there.
  *
  * Never denylist English principal names (on localized Windows, Everyone is
  * `Todos` / `Jeder`, Users is `Usuarios` / `Benutzer`, etc.): any trustee
  * outside this explicit SID/SDDL allowlist fails closed.
  */
-const WIN_ALLOWED_WELL_KNOWN_SIDS = new Set([
+const WIN_ALLOWED_WELL_KNOWN_SIDS = new Set(["S-1-5-18", "S-1-5-32-544"]);
+
+const WIN_ALLOWED_SDDL_OWNERS = new Set([
+  "SY",
   "S-1-5-18",
+  "BA",
   "S-1-5-32-544",
-  "S-1-3-4",
 ]);
 
 const WIN_ALLOWED_SDDL_TRUSTEES = new Set([
@@ -123,12 +129,17 @@ function isSddlReadOnlyRights(rawRights: string): boolean {
 }
 
 /**
- * Parses a Windows SDDL security descriptor (either raw SDDL or `icacls /save`
- * output) using a strict language-independent trustee allowlist: only SYSTEM
- * (`SY` / `S-1-5-18`), Built-in Administrators (`BA` / `S-1-5-32-544`), Owner
- * Rights (`OW` / `S-1-3-4`), and `currentUserSid` may hold any non-read-only
- * allow ACE. Every other trustee (including `WD`/Everyone, `BU`/Users,
- * `AU`/Authenticated Users, localized names, or other user SIDs) fails closed.
+ * Parses a Windows SDDL security descriptor using a strict language-independent
+ * owner + trustee allowlist:
+ * 1. The SDDL Owner (`O:<ownerSid>`) is ALWAYS required and must be in
+ *    `{SY, S-1-5-18, BA, S-1-5-32-544, currentUserSid}`. Missing or untrusted
+ *    owners fail closed (so `OW` / `S-1-3-4` Owner Rights is NEVER trusted
+ *    without a verified trusted owner).
+ * 2. In the DACL (`D:...`), only SYSTEM (`SY` / `S-1-5-18`), Built-in
+ *    Administrators (`BA` / `S-1-5-32-544`), Owner Rights (`OW` / `S-1-3-4`),
+ *    and `currentUserSid` may hold any non-read-only allow ACE. Every other
+ *    trustee (including `WD`/Everyone, `BU`/Users, `AU`/Authenticated Users,
+ *    localized names, or other user SIDs) fails closed.
  */
 export function parseWinSddlAcl(
   output: string,
@@ -137,17 +148,25 @@ export function parseWinSddlAcl(
   const userSid = normalizeSid(currentUserSid);
   if (!userSid) return { ok: false, why: "cannot verify Windows ACL" };
 
+  const allowedOwners = new Set(WIN_ALLOWED_SDDL_OWNERS);
+  allowedOwners.add(userSid);
+
   const allowed = new Set(WIN_ALLOWED_SDDL_TRUSTEES);
   allowed.add(userSid);
 
-  // Locate the DACL line (handles both `icacls /save` 2-line format and raw SDDL).
+  // Locate the SDDL line and require an explicit Owner (`O:<ownerSid>`) + DACL (`D:...`).
+  let rawOwner: string | undefined;
   let daclBody: string | undefined;
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || /^[A-Z]:[\\/]/i.test(line)) continue;
-    const dMatch = /^(?:O:[^\s]+?)?(?:G:[^\s]+?)?D:([^\r\n]*)$/.exec(line);
-    if (!dMatch) continue;
-    let body = dMatch[1] ?? "";
+    const sddlMatch =
+      /^O:([A-Z]{2}|S-1-\d+(?:-\d+)+)(?:G:(?:[A-Z]{2}|S-1-\d+(?:-\d+)+))?D:([^\r\n]*)$/i.exec(
+        line,
+      );
+    if (!sddlMatch) continue;
+    rawOwner = (sddlMatch[1] ?? "").trim();
+    let body = sddlMatch[2] ?? "";
     // Strip any trailing SACL (`S:...`) section.
     const saclIdx = body.search(/(?:^|\))S:/);
     if (saclIdx >= 0) {
@@ -157,7 +176,13 @@ export function parseWinSddlAcl(
     break;
   }
 
-  if (!daclBody) return { ok: false, why: "cannot verify Windows ACL" };
+  if (!rawOwner || !daclBody) {
+    return { ok: false, why: "cannot verify Windows ACL" };
+  }
+  const normalizedOwner = rawOwner.toUpperCase();
+  if (!allowedOwners.has(normalizedOwner)) {
+    return { ok: false, why: `is owned by ${rawOwner}` };
+  }
   if (/NO_ACCESS_CONTROL/i.test(daclBody)) {
     return { ok: false, why: "has an unrestricted Windows DACL" };
   }
@@ -226,8 +251,9 @@ export function parseWinSddlAcl(
 /**
  * Parses `icacls.exe <targetPath>` output using a strict language-independent
  * SID allowlist: ONLY `S-1-5-18` (SYSTEM), `S-1-5-32-544` (Administrators),
- * `S-1-3-4` (Owner Rights), and `currentUserSid` (when provided) may hold any
- * non-read-only allow ACE. Localized principal names (such as `Todos`,
+ * and `currentUserSid` (when provided) may hold any non-read-only allow ACE.
+ * `S-1-3-4` (Owner Rights) is NOT trusted here because plain `icacls` output
+ * does not report the object owner. Localized principal names (such as `Todos`,
  * `Usuarios`, `Everyone`, `BUILTIN\Users`) or unknown principals holding write
  * rights always fail closed.
  */
@@ -313,43 +339,45 @@ function defaultGetCurrentUserSid(): string | undefined {
   return sid;
 }
 
-function decodeIcaclsSaveBuffer(buf: Buffer): string {
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
-    return buf.subarray(2).toString("utf16le");
-  }
-  if (buf.includes(0)) {
-    return buf.toString("utf16le");
-  }
-  return buf.toString("utf8");
+function winPowerShellExe(): string {
+  const sysRoot = process.env.SystemRoot ?? process.env.WINDIR;
+  return sysRoot
+    ? join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    : "powershell.exe";
 }
 
-function defaultRunIcaclsSave(targetPath: string): string {
-  const tmpAcl = join(
-    tmpdir(),
-    `oa-acl-${process.pid}-${randomBytes(12).toString("hex")}.acl`,
-  );
-  try {
-    execFileSync(winSystemExe("icacls.exe"), [targetPath, "/save", tmpAcl], {
+/**
+ * Fetches the target's SDDL security descriptor including BOTH Owner (`O:`)
+ * and DACL (`D:`). `icacls /save` omits `O:`, so we query the .NET
+ * `FileSystemSecurity` descriptor via Windows PowerShell with `-LiteralPath`
+ * and an environment variable (never interpolating paths into script text).
+ */
+function defaultRunWinSddl(targetPath: string): string {
+  return execFileSync(
+    winPowerShellExe(),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$ErrorActionPreference = 'Stop'; $acl = Get-Acl -LiteralPath ('Microsoft.PowerShell.Core\\FileSystem::' + $env:OA_ACL_TARGET); [Console]::Out.WriteLine($acl.GetSecurityDescriptorSddlForm([System.Security.AccessControl.AccessControlSections]::Owner -bor [System.Security.AccessControl.AccessControlSections]::Access))",
+    ],
+    {
       encoding: "utf8",
       windowsHide: true,
       timeout: 5_000,
       stdio: ["ignore", "pipe", "pipe"],
-    });
-    return decodeIcaclsSaveBuffer(readFileSync(tmpAcl));
-  } finally {
-    try {
-      unlinkSync(tmpAcl);
-    } catch {}
-  }
+      env: { ...process.env, OA_ACL_TARGET: targetPath },
+    },
+  );
 }
 
 /**
  * Builds a fail-closed, locale-independent Windows ACL verifier backed by
- * `icacls.exe /save` (SDDL) and `whoami.exe /user /fo csv /nh` (current user
- * SID), both injectable for deterministic tests.
+ * SDDL (`O:<ownerSid>D:<dacl>`) and `whoami.exe /user /fo csv /nh` (current
+ * user SID), both injectable for deterministic tests.
  */
 export function createWinAclChecker(
-  runAcl: (targetPath: string) => string = defaultRunIcaclsSave,
+  runAcl: (targetPath: string) => string = defaultRunWinSddl,
   getCurrentUserSid: () => string | undefined = defaultGetCurrentUserSid,
 ): WinAclChecker {
   return (targetPath: string): WinAclResult => {
@@ -382,6 +410,10 @@ export type OwnFileOpts = {
   platform?: string;
   /** Override Windows ACL verification (for deterministic win32 tests). */
   checkWinAcl?: WinAclChecker;
+  /** Override bigint `lstatSync` (for deterministic 64-bit file ID tests). */
+  lstat?: (path: string) => BigIntStats;
+  /** Override bigint `fstatSync` (for deterministic 64-bit file ID tests). */
+  fstat?: (fd: number) => BigIntStats;
 };
 
 /**
@@ -451,15 +483,18 @@ export function readOwnFile(
   opts: OwnFileOpts = {},
 ): OwnFile {
   const isWin = (opts.platform ?? process.platform).startsWith("win32");
-  let lsBefore: ReturnType<typeof lstatSync>;
+  const statPath =
+    opts.lstat ?? ((p: string) => lstatSync(p, { bigint: true }));
+  const statFd = opts.fstat ?? ((d: number) => fstatSync(d, { bigint: true }));
+  let lsBefore: BigIntStats;
   let fd: number;
   try {
-    lsBefore = lstatSync(file);
+    lsBefore = statPath(file);
     if (lsBefore.isSymbolicLink())
       return { state: "unsafe", why: "is a symlink" };
     if (!lsBefore.isFile())
       return { state: "unsafe", why: "is not a regular file" };
-    if (lsBefore.ino === 0)
+    if (lsBefore.ino === 0n)
       return { state: "unsafe", why: "cannot verify file identity" };
     fd = openSync(
       file,
@@ -476,21 +511,21 @@ export function readOwnFile(
     };
   }
   try {
-    const st = fstatSync(fd);
+    const st = statFd(fd);
     if (!st.isFile()) return { state: "unsafe", why: "is not a regular file" };
-    if (st.ino === 0 || st.dev !== lsBefore.dev || st.ino !== lsBefore.ino)
+    if (st.ino === 0n || st.dev !== lsBefore.dev || st.ino !== lsBefore.ino)
       return { state: "unsafe", why: "changed while it was being read" };
-    if (!isWin && uid !== undefined && st.uid !== uid)
+    if (!isWin && uid !== undefined && st.uid !== BigInt(uid))
       return { state: "unsafe", why: "belongs to another user" };
-    if (opts.maxBytes !== undefined && st.size > opts.maxBytes)
+    if (opts.maxBytes !== undefined && st.size > BigInt(opts.maxBytes))
       return { state: "unsafe", why: "is too large" };
     if (isWin) {
       const parent = dirname(file);
-      const dirBefore = lstatSync(parent);
+      const dirBefore = statPath(parent);
       if (
         dirBefore.isSymbolicLink() ||
         !dirBefore.isDirectory() ||
-        dirBefore.ino === 0
+        dirBefore.ino === 0n
       )
         return { state: "unsafe", why: "parent folder cannot be verified" };
       const checkAcl = opts.checkWinAcl ?? defaultWinAclChecker;
@@ -501,9 +536,9 @@ export function readOwnFile(
         return { state: "unsafe", why: `parent folder ${dirAcl.why}` };
       // Re-verify fd and parent directory identity AFTER ACL checks so the
       // checked ACLs and the bytes read from `fd` are bound to the same inode.
-      const lsAfter = lstatSync(file);
-      const stAfter = fstatSync(fd);
-      const dirAfter = lstatSync(parent);
+      const lsAfter = statPath(file);
+      const stAfter = statFd(fd);
+      const dirAfter = statPath(parent);
       if (
         lsAfter.isSymbolicLink() ||
         !lsAfter.isFile() ||
@@ -520,7 +555,7 @@ export function readOwnFile(
         return { state: "unsafe", why: "changed while it was being read" };
       return { state: "ok", text: readFileSync(fd, "utf8") };
     }
-    const lsAfter = lstatSync(file);
+    const lsAfter = statPath(file);
     if (
       lsAfter.isSymbolicLink() ||
       !lsAfter.isFile() ||
@@ -529,12 +564,16 @@ export function readOwnFile(
     )
       return { state: "unsafe", why: "changed while it was being read" };
     if (opts.allowGroupWrite) {
-      if (st.mode & 0o002)
+      if ((st.mode & 0o002n) !== 0n)
         return { state: "unsafe", why: "is writable by everyone" };
       let note: string | undefined;
-      if (st.mode & 0o020) {
+      if ((st.mode & 0o020n) !== 0n) {
         const g = opts.group ?? ownGroup();
-        if (st.gid !== g.gid || !g.isPrivate(st.gid))
+        if (
+          g.gid === undefined ||
+          st.gid !== BigInt(g.gid) ||
+          !g.isPrivate(Number(st.gid))
+        )
           return {
             state: "unsafe",
             why: "is writable by a group others share",
@@ -547,7 +586,7 @@ export function readOwnFile(
         ...(note ? { note } : {}),
       };
     }
-    if (st.mode & 0o022)
+    if ((st.mode & 0o022n) !== 0n)
       return { state: "unsafe", why: "is writable by others" };
     return { state: "ok", text: readFileSync(fd, "utf8") };
   } catch (e) {
