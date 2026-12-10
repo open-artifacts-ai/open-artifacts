@@ -315,6 +315,9 @@ describe("B14 breaker", () => {
       ["/.well-known/oauth-protected-resource", {}],
       ["/oauth/authorize?client_id=x", {}],
       ["/mcp/", { method: "POST", body: "{}" }],
+      ["/memory/mcp", { method: "POST", body: "{}" }],
+      ["/memory/mcp/", { method: "POST", body: "{}" }],
+      ["/.well-known/oauth-protected-resource/memory/mcp", {}],
     ] as const) {
       const r = await callWorker(
         new Request(`${APP}${p}`, init as RequestInit),

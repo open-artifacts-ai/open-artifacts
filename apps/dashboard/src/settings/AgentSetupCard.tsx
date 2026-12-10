@@ -1,12 +1,13 @@
 import type { Me } from "@oa/shared";
-import { Button, Textarea } from "@oa/ui/shadcn";
-import { useEffect, useId, useState } from "react";
 import { useHeld, useListens } from "../api/agentAsks";
 import { useOAuthClients, useTokens } from "../api/queries";
-import { useFrozen } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
-import { toast } from "../layout/toast";
-import { muted, SettingsCard } from "./ui";
+import { muted } from "./ui";
+import {
+  ClaudeDesktopMiniStrip,
+  CopyBox,
+  FIRST_CHAT_PROMPT,
+} from "./VisualOnboarding";
 
 /** The prompt a member pastes into any AI agent, written to the agent. The
     origin is the app host, which serves /llms.txt. One line, and the URL ends
@@ -63,73 +64,106 @@ export function useNoAgentsPage() {
   );
 }
 
-/** The card's body: one line, the prompt in a read-only field (wrapped,
-    so it doesn't truncate on phones), and a Copy button. */
+/** Compact setup body with realistic Claude Desktop </> strip, selectable setup
+    prompt, and Copy button (used in empty Mine library). */
 export function AgentSetupBody({
-  intro = "Paste this into any AI agent. It connects itself and asks you to approve it in your browser.",
+  intro = "Paste this into Claude Desktop's </> Code mode or any AI agent. It connects itself and asks you to approve it in your browser.",
 }: {
-  /** The line above the prompt; the first-run checklist words it its own way. */
+  /** The line above the prompt. */
   intro?: string;
 } = {}) {
-  const id = useId();
   const me = useMe();
   // The server's own busOn from /me, as the bus pages use it (#1293).
   const bus = me.status === "authed" && me.me.busOn === true;
   const text = setupPrompt();
-  const [copied, setCopied] = useState(false);
-  // The plan lock (Design, #863): connecting is refused, so the copy is off.
-  // The prompt stays readable and selectable.
-  const frozen = useFrozen();
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-  const copy = () => {
-    const failed = () =>
-      toast({
-        title: "Couldn't copy",
-        description: "Select it and copy it yourself.",
-        tone: "danger",
-      });
-    if (!navigator.clipboard) return failed();
-    navigator.clipboard.writeText(text).then(() => setCopied(true), failed);
-  };
   return (
     <div className="grid min-w-0 gap-[var(--oa-space-2)] text-left">
-      {/* Intended: with the bus on, the setup intro wins over a caller's `intro` (the first-run checklist). */}
-      <p className={`m-0 ${muted}`}>{bus ? SETUP_INTRO_BUS : intro}</p>
-      <Textarea
-        id={id}
-        readOnly
-        aria-label="Setup prompt"
-        rows={3}
-        value={text}
-        onFocus={(e) => e.currentTarget.select()}
-        className="min-h-0 resize-none font-mono text-[length:var(--oa-text-xs)] md:text-[length:var(--oa-text-xs)]"
+      <ClaudeDesktopMiniStrip
+        showTrafficLights={false}
+        text={
+          <>
+            Click <strong>&lt;/&gt;</strong> at top-left · pick any folder
+          </>
+        }
       />
-      <div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-[30px] text-[length:var(--oa-text-sm)]"
-          aria-label={copied ? undefined : "Copy setup prompt"}
-          disabled={frozen}
-          onClick={copy}
-        >
-          {copied ? "✓ Copied" : "Copy"}
-        </Button>
-      </div>
+      <p className={`m-0 ${muted}`}>{bus ? SETUP_INTRO_BUS : intro}</p>
+      <CopyBox
+        value={text}
+        fieldLabel="Setup prompt"
+        buttonText="Copy"
+        buttonLabel="Copy setup prompt"
+      />
     </div>
   );
 }
 
-/** Settings › Connections: the card. Nothing for those who can't connect agents. */
+/** Settings › Connections (Surface 4, Design of Record v3: yjckoAdbUV3WXQaU):
+    two side-by-side cards for Claude Desktop (</> Code) / coding agents and
+    Claude (Web / Mobile) / ChatGPT. Nothing for those who can't connect agents. */
 export function AgentSetupCard() {
-  if (!useCanSetUpAgent()) return null;
+  const canSetUp = useCanSetUpAgent();
+  const state = useMe();
+  if (!canSetUp || state.status !== "authed" || !state.me.instance.mcpUrl)
+    return null;
+  const bus = state.me.busOn === true;
+  const mcpUrl = state.me.instance.mcpUrl;
   return (
-    <SettingsCard id="oa-setup-h" title="Set up with an agent">
-      <AgentSetupBody />
-    </SettingsCard>
+    <div className="vo-conn-grid" data-visual-connections="">
+      <section aria-labelledby="oa-setup-h" className="vo-conn-card">
+        <div className="vo-conn-head">
+          <h2 id="oa-setup-h">
+            Connect Claude Desktop (&lt;/&gt; Code) or Coding Agent
+          </h2>
+          <span className="vo-pill vo-pill-ok">Live @replies</span>
+        </div>
+        <ClaudeDesktopMiniStrip
+          showTrafficLights={false}
+          text={
+            <>
+              Click <strong>&lt;/&gt;</strong> at top-left · pick any folder
+            </>
+          }
+        />
+        <CopyBox
+          value={setupPrompt()}
+          fieldLabel="Setup prompt"
+          buttonText="Copy"
+          buttonLabel="Copy setup prompt"
+        />
+        <p className="vo-note-line">
+          {bus
+            ? SETUP_INTRO_BUS
+            : "Also works in Claude Code, Cursor, Codex, OpenCode, and pi."}
+        </p>
+      </section>
+
+      <section aria-labelledby="oa-setup-chat-h" className="vo-conn-card">
+        <div className="vo-conn-head">
+          <h2 id="oa-setup-chat-h">Connect Claude (Web / Mobile) or ChatGPT</h2>
+          <span className="vo-pill vo-pill-muted">No install</span>
+        </div>
+        <p className="vo-conn-copy">
+          In <strong>Settings → Connectors</strong> (Claude) or{" "}
+          <strong>Apps &amp; Connectors</strong> (ChatGPT), add{" "}
+          <strong>Open Artifacts</strong> using:
+        </p>
+        <CopyBox
+          value={mcpUrl}
+          fieldLabel="Web and mobile connector address"
+          buttonText="Copy URL"
+          buttonLabel="Copy web and mobile connector URL"
+        />
+        <CopyBox
+          value={FIRST_CHAT_PROMPT}
+          fieldLabel="First chat prompt"
+          buttonText="Copy prompt"
+          buttonLabel="Copy first prompt"
+        />
+        <p className="vo-note-line">
+          After signing in, ask your chat to publish a starter page. Regular
+          chats do not auto-reply to @comments.
+        </p>
+      </section>
+    </div>
   );
 }
