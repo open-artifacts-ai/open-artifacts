@@ -262,7 +262,14 @@ function runPowerShellSync(
   deps: WinExecDeps = {},
 ): string | null {
   const ps = windowsPowerShellPath(deps.env);
-  const args = ["-NoProfile", "-NonInteractive", "-Command", script];
+  const args = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-InputFormat",
+    "None",
+    "-Command",
+    script,
+  ];
   const opts = {
     encoding: "utf8" as const,
     timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,
@@ -291,7 +298,14 @@ function runPowerShellAsync(
   deps: WinExecAsyncDeps = {},
 ): Promise<string | null> {
   const ps = windowsPowerShellPath(deps.env);
-  const args = ["-NoProfile", "-NonInteractive", "-Command", script];
+  const args = [
+    "-NoProfile",
+    "-NonInteractive",
+    "-InputFormat",
+    "None",
+    "-Command",
+    script,
+  ];
   const opts = {
     encoding: "utf8" as const,
     timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,

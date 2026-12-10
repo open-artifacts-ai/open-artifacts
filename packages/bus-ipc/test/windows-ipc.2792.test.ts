@@ -774,6 +774,8 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
       [
         "-NoProfile",
         "-NonInteractive",
+        "-InputFormat",
+        "None",
         "-Command",
         expect.stringContaining('Win32_Process -Filter "ProcessId=555"'),
       ],
