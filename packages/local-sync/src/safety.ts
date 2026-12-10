@@ -8,8 +8,9 @@ import {
   readdirSync,
   readSync,
   realpathSync,
+  type Stats,
 } from "node:fs";
-import { extname, join } from "node:path";
+import { dirname, extname, join } from "node:path";
 import { MAX_DOC_BYTES } from "@oa/doc-ops";
 import { LIMITS } from "@oa/shared";
 import { isStrictlyInside } from "./path-utils.ts";
@@ -26,8 +27,12 @@ export type SkipReason =
   | "symlink"
   | "symlink_escape"
   | "path_traversal"
+  | "reserved_name"
+  | "hardlink"
   | "non_regular_file"
   | "file_limit"
+  | "depth_limit"
+  | "scan_limit"
   | "malformed_yjs";
 
 export type PathClassification =
@@ -59,12 +64,17 @@ export interface SkippedFile {
 export interface FolderScanResult {
   readonly files: ScannedFile[];
   readonly skipped: SkippedFile[];
+  readonly truncated: boolean;
 }
 
 export interface SafetyLimitsOptions {
   maxDocBytes?: number;
   maxFileBytes?: number;
   maxFiles?: number;
+  maxDepth?: number;
+  maxEntries?: number;
+  maxSkipped?: number;
+  platform?: NodeJS.Platform;
 }
 
 export class LocalSafetyError extends Error {
@@ -77,9 +87,14 @@ export class LocalSafetyError extends Error {
   }
 }
 
+export const DEFAULT_MAX_SCAN_DEPTH = 16;
+export const DEFAULT_MAX_SCAN_ENTRIES = 10_000;
+export const DEFAULT_MAX_SKIPPED = 500;
+
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects NUL/control characters in paths
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const WINDOWS_ABS_RE = /^(?:[A-Za-z]:[/\\]|\\\\)/;
+const WINDOWS_RESERVED_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 const DENIED_DIRS = new Set([
   ".git",
@@ -99,6 +114,11 @@ const SENSITIVE_EXACT_NAMES = new Set([
   ".pypirc",
   "credentials.json",
   "secrets.json",
+  "service-account.json",
+  "service_account.json",
+  "google-services.json",
+  "token.json",
+  "tokens.json",
   "id_rsa",
   "id_dsa",
   "id_ecdsa",
@@ -140,10 +160,16 @@ function isDeniedDirectoryName(segment: string): boolean {
   return DENIED_DIRS.has(lower) || segment.startsWith(".");
 }
 
+export function isWindowsReservedName(segment: string): boolean {
+  return WINDOWS_RESERVED_RE.test(segment);
+}
+
 function isSensitiveFileName(fileName: string): boolean {
   const lower = fileName.toLowerCase();
   if (SENSITIVE_EXACT_NAMES.has(lower)) return true;
   if (lower.startsWith(".env.")) return true;
+  if (lower.startsWith("client_secret")) return true;
+  if (lower.endsWith("-credentials.json")) return true;
   if (
     lower.startsWith("id_rsa.") ||
     lower.startsWith("id_ed25519.") ||
@@ -165,10 +191,15 @@ function isLockfileName(fileName: string): boolean {
 }
 
 /**
- * Splits and validates a relative POSIX/Windows path into safe path segments.
- * Returns `null` if the path contains traversal, absolute prefixes, empty segments, or control chars.
+ * Splits and validates a relative path into safe path segments.
+ * Rejects control characters, absolute prefixes, backslashes on POSIX, ADS `:`,
+ * trailing dots/spaces, and `.`/`..` traversal segments.
  */
-export function parseSafeRelativeSegments(relPath: string): string[] | null {
+export function parseSafeRelativeSegments(
+  relPath: string,
+  opts: { platform?: NodeJS.Platform } = {},
+): string[] | null {
+  const platform = opts.platform ?? process.platform;
   if (!relPath || CONTROL_CHAR_RE.test(relPath)) return null;
   if (
     relPath.startsWith("/") ||
@@ -177,23 +208,39 @@ export function parseSafeRelativeSegments(relPath: string): string[] | null {
   ) {
     return null;
   }
-  const normalized = relPath.replaceAll("\\", "/");
+  if (platform !== "win32" && relPath.includes("\\")) {
+    return null;
+  }
+  const normalized =
+    platform === "win32" ? relPath.replaceAll("\\", "/") : relPath;
   const segments = normalized.split("/");
   if (segments.length === 0) return null;
   for (const seg of segments) {
     if (!seg || seg === "." || seg === "..") return null;
+    if (seg.includes(":")) return null;
+    if (seg.endsWith(".") || seg.endsWith(" ")) return null;
   }
   return segments;
 }
 
 /**
  * Classifies a relative path inside a synced folder against the sensitive-file denylist,
- * hidden/internal directory rules, OS junk/lockfiles, and supported artifact extensions.
+ * Windows reserved device names, hidden/internal directory rules, OS junk/lockfiles, and
+ * supported artifact extensions.
  */
-export function classifyLocalPath(relPath: string): PathClassification {
-  const segments = parseSafeRelativeSegments(relPath);
+export function classifyLocalPath(
+  relPath: string,
+  opts: { platform?: NodeJS.Platform } = {},
+): PathClassification {
+  const segments = parseSafeRelativeSegments(relPath, opts);
   if (!segments) {
     return { allowed: false, reason: "path_traversal" };
+  }
+
+  for (const seg of segments) {
+    if (isWindowsReservedName(seg)) {
+      return { allowed: false, reason: "reserved_name" };
+    }
   }
 
   for (let i = 0; i < segments.length - 1; i++) {
@@ -227,7 +274,7 @@ export function classifyLocalPath(relPath: string): PathClassification {
 }
 
 /**
- * Verifies a relative path resolves to a regular, non-symlinked, size-bounded file
+ * Verifies a relative path resolves to a regular, non-symlinked, non-hardlinked, size-bounded file
  * strictly contained inside `folderRoot` (checking `lstatSync` on every intermediate segment).
  */
 export function assertContainedLocalFile(
@@ -235,14 +282,15 @@ export function assertContainedLocalFile(
   relPath: string,
   opts: SafetyLimitsOptions = {},
 ): ContainedFileInfo {
-  const classified = classifyLocalPath(relPath);
+  const platform = opts.platform ?? process.platform;
+  const classified = classifyLocalPath(relPath, { platform });
   if (!classified.allowed) {
     throw new LocalSafetyError(
       classified.reason,
       `Refused local path "${relPath}": ${classified.reason}`,
     );
   }
-  const segments = parseSafeRelativeSegments(relPath);
+  const segments = parseSafeRelativeSegments(relPath, { platform });
   if (!segments) {
     throw new LocalSafetyError("path_traversal", `Invalid path: ${relPath}`);
   }
@@ -268,10 +316,19 @@ export function assertContainedLocalFile(
   }
 
   const finalStat = lstatSync(cursor);
+  if (finalStat.isSymbolicLink()) {
+    throw new LocalSafetyError("symlink", `Refusing symlink at "${relPath}"`);
+  }
   if (!finalStat.isFile()) {
     throw new LocalSafetyError(
       "non_regular_file",
       `Target "${relPath}" is not a regular file`,
+    );
+  }
+  if (finalStat.nlink > 1) {
+    throw new LocalSafetyError(
+      "hardlink",
+      `Refusing hard-linked file "${relPath}" (nlink=${finalStat.nlink})`,
     );
   }
 
@@ -305,18 +362,50 @@ export function assertContainedLocalFile(
 function hashRegularFileNoFollow(
   filePath: string,
   limitBytes: number,
+  expectedStat: Stats,
+  realRoot: string,
 ): { sha256: string; sizeBytes: number; mtimeMs: number } {
-  // Note: On Windows `O_NOFOLLOW` is undefined (falls back to 0); we combine
-  // prior per-segment `lstatSync` checks with `fstatSync(fd).isFile()` below
-  // as a belt-and-suspenders regular-file check.
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  const fd = openSync(filePath, flags);
+  // Open with O_NOFOLLOW | O_NONBLOCK so symlink swaps fail with ELOOP and swapped
+  // FIFOs never hang. On Windows O_NOFOLLOW/O_NONBLOCK are undefined (0); we combine
+  // prior per-segment lstat checks with fstat dev/ino + parent realpath verification.
+  const flags =
+    fsConstants.O_RDONLY |
+    (fsConstants.O_NOFOLLOW ?? 0) |
+    (fsConstants.O_NONBLOCK ?? 0);
+  let fd: number;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new LocalSafetyError("symlink", `Refused symlink: ${filePath}`);
+    }
+    throw err;
+  }
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) {
       throw new LocalSafetyError(
         "non_regular_file",
         `Refused non-regular file during read: ${filePath}`,
+      );
+    }
+    if (st.nlink > 1) {
+      throw new LocalSafetyError(
+        "hardlink",
+        `Refused hard-linked file during read: ${filePath}`,
+      );
+    }
+    if (st.dev !== expectedStat.dev || st.ino !== expectedStat.ino) {
+      throw new LocalSafetyError(
+        "symlink",
+        `File identity changed between lstat and open: ${filePath}`,
+      );
+    }
+    const realParent = realpathSync.native(dirname(filePath));
+    if (realParent !== realRoot && !isStrictlyInside(realRoot, realParent)) {
+      throw new LocalSafetyError(
+        "symlink_escape",
+        `Parent directory escaped synced folder: ${filePath}`,
       );
     }
     if (st.size > limitBytes) {
@@ -351,30 +440,54 @@ function hashRegularFileNoFollow(
 }
 
 /**
- * Recursively scans a synced folder deterministically without following symlinks,
- * collecting valid artifact files (with SHA-256 digests) and structured skip records.
+ * Recursively scans a synced folder deterministically without following symlinks or hard links,
+ * enforcing depth, entry, file-count, and skipped-list caps to prevent local scan DoS.
  */
 export function scanSyncedFolder(
   folderRoot: string,
   opts: SafetyLimitsOptions = {},
 ): FolderScanResult {
+  const platform = opts.platform ?? process.platform;
   const realRoot = realpathSync.native(folderRoot);
   const maxDocBytes = opts.maxDocBytes ?? MAX_DOC_BYTES;
   const maxFileBytes = opts.maxFileBytes ?? LIMITS.fileBytes;
   const maxFiles = opts.maxFiles ?? LIMITS.filesPerVersion;
+  const maxDepth = opts.maxDepth ?? DEFAULT_MAX_SCAN_DEPTH;
+  const maxEntries = opts.maxEntries ?? DEFAULT_MAX_SCAN_ENTRIES;
+  const maxSkipped = opts.maxSkipped ?? DEFAULT_MAX_SKIPPED;
 
   const files: ScannedFile[] = [];
   const skipped: SkippedFile[] = [];
+  let entriesVisited = 0;
+  let truncated = false;
+  let stopScan = false;
 
-  const walk = (absDir: string, relPrefix: string): void => {
+  const recordSkip = (entry: SkippedFile): void => {
+    if (skipped.length < maxSkipped) {
+      skipped.push(entry);
+    } else {
+      truncated = true;
+    }
+  };
+
+  const walk = (absDir: string, relPrefix: string, depth: number): void => {
+    if (stopScan) return;
     const entries = readdirSync(absDir, { withFileTypes: false })
       .map((name) => String(name))
       .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     for (const name of entries) {
+      if (stopScan) return;
+      if (entriesVisited >= maxEntries) {
+        truncated = true;
+        stopScan = true;
+        return;
+      }
+      entriesVisited++;
+
       const relPath = relPrefix ? `${relPrefix}/${name}` : name;
       const absPath = join(absDir, name);
-      let st: ReturnType<typeof lstatSync>;
+      let st: Stats;
       try {
         st = lstatSync(absPath);
       } catch {
@@ -382,33 +495,55 @@ export function scanSyncedFolder(
       }
 
       if (st.isSymbolicLink()) {
-        skipped.push({ relPath, reason: "symlink" });
+        recordSkip({ relPath, reason: "symlink" });
         continue;
       }
 
       if (st.isDirectory()) {
         if (isDeniedDirectoryName(name)) {
-          skipped.push({ relPath, reason: "hidden_dir" });
+          recordSkip({ relPath, reason: "hidden_dir" });
           continue;
         }
-        walk(absPath, relPath);
+        if (isWindowsReservedName(name)) {
+          recordSkip({ relPath, reason: "reserved_name" });
+          continue;
+        }
+        if (depth >= maxDepth) {
+          truncated = true;
+          recordSkip({
+            relPath,
+            reason: "depth_limit",
+            detail: `Exceeded maxDepth (${maxDepth})`,
+          });
+          continue;
+        }
+        walk(absPath, relPath, depth + 1);
         continue;
       }
 
       if (!st.isFile()) {
-        skipped.push({ relPath, reason: "non_regular_file" });
+        recordSkip({ relPath, reason: "non_regular_file" });
         continue;
       }
 
-      const classified = classifyLocalPath(relPath);
+      if (st.nlink > 1) {
+        recordSkip({
+          relPath,
+          reason: "hardlink",
+          detail: `nlink=${st.nlink}`,
+        });
+        continue;
+      }
+
+      const classified = classifyLocalPath(relPath, { platform });
       if (!classified.allowed) {
-        skipped.push({ relPath, reason: classified.reason });
+        recordSkip({ relPath, reason: classified.reason });
         continue;
       }
 
       const limit = classified.kind === "doc" ? maxDocBytes : maxFileBytes;
       if (st.size > limit) {
-        skipped.push({
+        recordSkip({
           relPath,
           reason: "oversized",
           detail: `${st.size} bytes > ${limit} bytes`,
@@ -417,16 +552,18 @@ export function scanSyncedFolder(
       }
 
       if (files.length >= maxFiles) {
-        skipped.push({
+        truncated = true;
+        stopScan = true;
+        recordSkip({
           relPath,
           reason: "file_limit",
           detail: `Exceeded maxFiles (${maxFiles})`,
         });
-        continue;
+        return;
       }
 
       try {
-        const hashed = hashRegularFileNoFollow(absPath, limit);
+        const hashed = hashRegularFileNoFollow(absPath, limit, st, realRoot);
         files.push({
           relPath,
           kind: classified.kind,
@@ -436,9 +573,9 @@ export function scanSyncedFolder(
         });
       } catch (err) {
         if (err instanceof LocalSafetyError) {
-          skipped.push({ relPath, reason: err.reason, detail: err.message });
+          recordSkip({ relPath, reason: err.reason, detail: err.message });
         } else {
-          skipped.push({
+          recordSkip({
             relPath,
             reason: "non_regular_file",
             detail: err instanceof Error ? err.message : "read failed",
@@ -448,6 +585,6 @@ export function scanSyncedFolder(
     }
   };
 
-  walk(realRoot, "");
-  return { files, skipped };
+  walk(realRoot, "", 0);
+  return { files, skipped, truncated };
 }

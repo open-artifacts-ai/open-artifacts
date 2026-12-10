@@ -1,17 +1,22 @@
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   fchmodSync,
   constants as fsConstants,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   openSync,
   realpathSync,
+  type Stats,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import { extname, join } from "node:path";
 import { isStrictlyInside } from "./path-utils.ts";
 import {
+  isWindowsReservedName,
   LocalSafetyError,
   parseSafeRelativeSegments,
   type SyncFileKind,
@@ -20,11 +25,13 @@ import {
 export type SyncDecision =
   | "noop"
   | "upload-new-version"
+  | "pull-new"
   | "pull-remote"
   | "yjs-merge"
   | "quiet-sibling-copy"
   | "local-deleted"
-  | "remote-deleted";
+  | "remote-deleted"
+  | "edit-delete-conflict";
 
 export interface SyncActionInput {
   kind: SyncFileKind;
@@ -37,6 +44,8 @@ export interface SyncActionInput {
 
 /**
  * Decides the sync action for a tracked file per Q5 (`yjs_plus_versions_no_diff_ui`):
+ * - Brand-new remote files (`baseHash === null`, `localHash === null`) pull cleanly (`pull-new`).
+ * - Concurrent edit/delete collisions surface as `edit-delete-conflict` (never silently deleted).
  * - Docs (`kind === "doc"`) always reconcile concurrent edits via Yjs CRDT (`yjs-merge`).
  * - Non-Yjs files publish sequentially into existing artifact Version history (`upload-new-version`
  *   / `pull-remote`), writing a quiet sibling conflict copy ONLY on rare simultaneous offline collisions.
@@ -45,9 +54,15 @@ export function decideSyncAction(input: SyncActionInput): SyncDecision {
   const { kind, baseHash, localHash, remoteHash } = input;
 
   if (localHash === null && remoteHash === null) return "noop";
-  if (localHash === null && remoteHash !== null) return "local-deleted";
+
+  if (localHash === null && remoteHash !== null) {
+    if (baseHash === null) return "pull-new";
+    return remoteHash === baseHash ? "local-deleted" : "edit-delete-conflict";
+  }
+
   if (localHash !== null && remoteHash === null) {
-    return baseHash === null ? "upload-new-version" : "remote-deleted";
+    if (baseHash === null) return "upload-new-version";
+    return localHash === baseHash ? "remote-deleted" : "edit-delete-conflict";
   }
 
   // Both localHash and remoteHash are non-null.
@@ -91,39 +106,80 @@ function truncateUtf8(str: string, maxBytes: number): string {
 
 /**
  * Builds a model-agnostic UTC sibling conflict copy filename preserving parent folders and extension,
- * clamping the stem UTF-8 byte length so the leaf filename never exceeds 255 bytes (`ENAMETOOLONG`).
+ * strictly enforcing `<= 255` UTF-8 bytes even for pathologically long stems or extensions.
  * Example: `finance/2027 Budget.pdf` -> `finance/2027 Budget (conflict 2026-12-10 18-30).pdf`
  */
 export function buildConflictCopyName(
   relPath: string,
   at: Date,
   duplicateIndex?: number,
+  opts: { platform?: NodeJS.Platform } = {},
 ): string {
-  const segments = parseSafeRelativeSegments(relPath);
+  const segments = parseSafeRelativeSegments(relPath, opts);
   if (!segments) {
     throw new LocalSafetyError("path_traversal", `Invalid relPath: ${relPath}`);
   }
+  for (const seg of segments) {
+    if (isWindowsReservedName(seg)) {
+      throw new LocalSafetyError(
+        "reserved_name",
+        `Reserved filename segment: ${seg}`,
+      );
+    }
+  }
   const fileName = segments[segments.length - 1] as string;
-  const ext = extname(fileName);
-  const rawStem = ext
-    ? fileName.slice(0, fileName.length - ext.length)
+  const rawExt = extname(fileName);
+  const rawStem = rawExt
+    ? fileName.slice(0, fileName.length - rawExt.length)
     : fileName;
   const stamp = formatUtcStamp(at);
   const dup =
     duplicateIndex !== undefined && duplicateIndex >= 2
       ? ` (${duplicateIndex})`
       : "";
-  const suffix = ` (conflict ${stamp})${dup}${ext}`;
+  const stampPart = ` (conflict ${stamp})${dup}`;
+  const stampBytes = Buffer.byteLength(stampPart, "utf8");
+
+  // Cap extension budget so even pathologically long extensions never exceed 255 bytes.
+  const maxExtBytes = Math.max(0, MAX_FILENAME_BYTES - stampBytes - 1);
+  const safeExt =
+    Buffer.byteLength(rawExt, "utf8") <= maxExtBytes
+      ? rawExt
+      : truncateUtf8(rawExt, Math.min(64, maxExtBytes));
+
+  const suffix = `${stampPart}${safeExt}`;
   const maxStemBytes = MAX_FILENAME_BYTES - Buffer.byteLength(suffix, "utf8");
-  const stem = truncateUtf8(rawStem, Math.max(1, maxStemBytes)) || "file";
+  const stem = truncateUtf8(rawStem, Math.max(1, maxStemBytes)) || "f";
   const conflictName = `${stem}${suffix}`;
   return [...segments.slice(0, -1), conflictName].join("/");
 }
 
+function lstatOrNull(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function writeAllSync(fd: number, bytes: Uint8Array): void {
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const written = writeSync(fd, bytes, offset, bytes.byteLength - offset);
+    if (written <= 0) {
+      throw new Error("Short write while writing conflict copy");
+    }
+    offset += written;
+  }
+}
+
 /**
- * Writes a quiet sibling conflict copy inside `folderRoot` without overwriting any existing
- * file (`O_CREAT | O_EXCL` + `fsyncSync`), deduplicating same-minute collisions as `(2)..(99)`
- * and refusing symlinked parent directories or targets.
+ * Atomically writes a quiet sibling conflict copy inside `folderRoot`:
+ * 1. Writes complete bytes to an `O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK` temp file,
+ *    loops `writeSync`, calls `fsyncSync` + `fchmodSync(fd, 0o600)`, and re-verifies parent dev/ino.
+ * 2. Publishes into the final `(conflict ...)` slot atomically via non-overwriting `linkSync`,
+ *    deduplicating collisions as `(2)..(99)`, refusing planted symlinks, and unlinking the temp file.
  */
 export function writeConflictCopySafe(
   folderRoot: string,
@@ -133,9 +189,17 @@ export function writeConflictCopySafe(
   opts: { platform?: NodeJS.Platform } = {},
 ): string {
   const platform = opts.platform ?? process.platform;
-  const segments = parseSafeRelativeSegments(relPath);
+  const segments = parseSafeRelativeSegments(relPath, { platform });
   if (!segments) {
     throw new LocalSafetyError("path_traversal", `Invalid relPath: ${relPath}`);
+  }
+  for (const seg of segments) {
+    if (isWindowsReservedName(seg)) {
+      throw new LocalSafetyError(
+        "reserved_name",
+        `Reserved filename segment: ${seg}`,
+      );
+    }
   }
 
   const realRoot = realpathSync.native(folderRoot);
@@ -158,6 +222,7 @@ export function writeConflictCopySafe(
     }
   }
 
+  const expectedParentStat = lstatSync(dirCursor);
   const realParent = realpathSync.native(dirCursor);
   if (realParent !== realRoot && !isStrictlyInside(realRoot, realParent)) {
     throw new LocalSafetyError(
@@ -166,66 +231,121 @@ export function writeConflictCopySafe(
     );
   }
 
-  for (let attempt = 1; attempt <= 99; attempt++) {
-    const relCandidate = buildConflictCopyName(
-      relPath,
-      at,
-      attempt === 1 ? undefined : attempt,
+  const tmpName = `.oa-conflict-${process.pid}-${randomBytes(8).toString("hex")}.tmp`;
+  const tmpPath = join(realParent, tmpName);
+  let fd: number | undefined;
+  let tmpCreated = false;
+
+  try {
+    // Write complete payload to hidden exclusive temp file first so crashes/ENOSPC
+    // never leave a truncated conflict copy at the target filename.
+    fd = openSync(
+      tmpPath,
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        (fsConstants.O_NOFOLLOW ?? 0) |
+        (fsConstants.O_NONBLOCK ?? 0),
+      platform !== "win32" ? 0o600 : 0o666,
     );
-    const candSegments = parseSafeRelativeSegments(relCandidate);
-    if (!candSegments) {
+    tmpCreated = true;
+    const fdStat = fstatSync(fd);
+    if (!fdStat.isFile()) {
       throw new LocalSafetyError(
-        "path_traversal",
-        `Invalid conflict path: ${relCandidate}`,
+        "non_regular_file",
+        `Conflict copy temp path is not a regular file: ${tmpName}`,
       );
     }
-    const targetName = candSegments[candSegments.length - 1] as string;
-    const absTarget = join(realParent, targetName);
-    if (!isStrictlyInside(realRoot, absTarget)) {
+    writeAllSync(fd, bytes);
+    fsyncSync(fd);
+    if (platform !== "win32") fchmodSync(fd, 0o600);
+    closeSync(fd);
+    fd = undefined;
+
+    // Re-verify parent directory identity after write to block TOCTOU swaps.
+    const parentAfter = lstatSync(realParent);
+    if (
+      parentAfter.isSymbolicLink() ||
+      parentAfter.dev !== expectedParentStat.dev ||
+      parentAfter.ino !== expectedParentStat.ino ||
+      realpathSync.native(realParent) !== realParent
+    ) {
       throw new LocalSafetyError(
         "symlink_escape",
-        "Conflict copy path escapes synced folder",
+        "Conflict copy parent directory changed during write",
       );
     }
 
-    let fd: number | undefined;
-    try {
-      // Note: On Windows `O_NOFOLLOW` is undefined (0); `O_CREAT | O_EXCL` +
-      // `fstatSync(fd).isFile()` below enforce non-overwrite regular-file semantics.
-      fd = openSync(
-        absTarget,
-        fsConstants.O_WRONLY |
-          fsConstants.O_CREAT |
-          fsConstants.O_EXCL |
-          (fsConstants.O_NOFOLLOW ?? 0),
-        platform !== "win32" ? 0o600 : 0o666,
+    for (let attempt = 1; attempt <= 99; attempt++) {
+      const relCandidate = buildConflictCopyName(
+        relPath,
+        at,
+        attempt === 1 ? undefined : attempt,
+        { platform },
       );
-      if (!fstatSync(fd).isFile()) {
+      const candSegments = parseSafeRelativeSegments(relCandidate, {
+        platform,
+      });
+      if (!candSegments) {
         throw new LocalSafetyError(
-          "non_regular_file",
-          `Conflict copy target is not a regular file: ${relCandidate}`,
+          "path_traversal",
+          `Invalid conflict path: ${relCandidate}`,
         );
       }
-      writeSync(fd, bytes, 0, bytes.byteLength, 0);
-      fsyncSync(fd);
-      if (platform !== "win32") fchmodSync(fd, 0o600);
-      closeSync(fd);
-      fd = undefined;
-      return relCandidate;
-    } catch (err) {
-      if (fd !== undefined) {
-        try {
-          closeSync(fd);
-        } catch {
-          // Ignore close error.
-        }
+      const targetName = candSegments[candSegments.length - 1] as string;
+      const absTarget = join(realParent, targetName);
+      if (!isStrictlyInside(realRoot, absTarget)) {
+        throw new LocalSafetyError(
+          "symlink_escape",
+          "Conflict copy path escapes synced folder",
+        );
       }
-      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
-      throw err;
+
+      const existingTarget = lstatOrNull(absTarget);
+      if (existingTarget?.isSymbolicLink()) {
+        throw new LocalSafetyError(
+          "symlink",
+          `Refusing planted symlink at conflict copy target: ${relCandidate}`,
+        );
+      }
+
+      try {
+        // Atomic non-overwriting publish: POSIX/NTFS link() fails with EEXIST if target exists
+        // and never follows a symlink at the target path.
+        linkSync(tmpPath, absTarget);
+        return relCandidate;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") {
+          if (lstatOrNull(absTarget)?.isSymbolicLink()) {
+            throw new LocalSafetyError(
+              "symlink",
+              `Refusing planted symlink at conflict copy target: ${relCandidate}`,
+            );
+          }
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new Error(
+      `Unable to allocate unique conflict copy filename for "${relPath}" after 99 attempts`,
+    );
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close cleanup failure.
+      }
+    }
+    if (tmpCreated) {
+      try {
+        unlinkSync(tmpPath);
+      } catch {
+        // Ignore temp cleanup failure.
+      }
     }
   }
-
-  throw new Error(
-    `Unable to allocate unique conflict copy filename for "${relPath}" after 99 attempts`,
-  );
 }

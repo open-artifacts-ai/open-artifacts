@@ -31,6 +31,9 @@ export type ApplyMarkdownResult =
       limitBytes: number;
     };
 
+const MAX_MERGE_UPDATE_COUNT = 1024;
+const MAX_MERGE_RAW_INPUT_MULTIPLIER = 16;
+
 /**
  * Exports a Y.Doc's ProseMirror fragment as canonical Markdown using `@oa/doc-ops`.
  */
@@ -43,8 +46,8 @@ export function exportYDocToMarkdown(ydoc: Y.Doc): string {
  * transaction (`updateYFragment`), touching only changed spans so concurrent offline
  * or remote collaborator edits merge automatically via CRDT.
  *
- * Validates size against `maxBytes` (default 2 MB) on a cloned scratch Y.Doc first so
- * an oversized write fails closed without mutating the live `ydoc`.
+ * Validates size against `maxBytes` (default 2 MB) on a cloned scratch Y.Doc first
+ * (copying `ydoc.clientID`) so an oversized write fails closed without mutating the live `ydoc`.
  */
 export function applyMarkdownToYDoc(
   ydoc: Y.Doc,
@@ -76,7 +79,7 @@ export function applyMarkdownToYDoc(
   const fragment = docFragment(ydoc);
   const beforeMd = readDoc(ydoc);
 
-  // Check for idempotent no-op when fragment already matches imported doc.
+  // Fast idempotent no-op check when canonical markdown matches and fragment is populated.
   if (fragment.length > 0) {
     const checkDoc = new Y.Doc();
     try {
@@ -96,8 +99,9 @@ export function applyMarkdownToYDoc(
     }
   }
 
-  // Dry-run against a clone so oversized updates never mutate the live Y.Doc.
+  // Dry-run against a clone (matching clientID) so oversized updates never mutate live Y.Doc.
   const scratch = new Y.Doc();
+  scratch.clientID = ydoc.clientID;
   try {
     try {
       Y.applyUpdate(scratch, Y.encodeStateAsUpdate(ydoc));
@@ -131,42 +135,52 @@ export function applyMarkdownToYDoc(
     scratch.destroy();
   }
 
-  const stateVectorBefore = Y.encodeStateVector(ydoc);
-  ydoc.transact(() => {
-    if (fragment.length === 0) {
-      docToYXmlFragment(imported.doc, fragment);
-    } else {
-      updateYFragment(ydoc, fragment, imported.doc, {
-        mapping: new Map(),
-        isOMark: new Map(),
-      });
-    }
-  }, opts.origin);
+  const emittedUpdates: Uint8Array[] = [];
+  const onUpdate = (u: Uint8Array): void => {
+    if (u.byteLength > 0) emittedUpdates.push(u);
+  };
+  ydoc.on("update", onUpdate);
+  try {
+    ydoc.transact(() => {
+      if (fragment.length === 0) {
+        docToYXmlFragment(imported.doc, fragment);
+      } else {
+        updateYFragment(ydoc, fragment, imported.doc, {
+          mapping: new Map(),
+          isOMark: new Map(),
+        });
+      }
+    }, opts.origin);
+  } finally {
+    ydoc.off("update", onUpdate);
+  }
 
-  const afterMd = readDoc(ydoc);
-  const changed = afterMd !== beforeMd;
+  const changed = emittedUpdates.length > 0;
   const update = changed
-    ? Y.encodeStateAsUpdate(ydoc, stateVectorBefore)
+    ? emittedUpdates.length === 1
+      ? (emittedUpdates[0] as Uint8Array)
+      : Y.mergeUpdates(emittedUpdates)
     : new Uint8Array(0);
 
   return {
     ok: true,
     changed,
     update,
-    markdown: afterMd,
+    markdown: readDoc(ydoc),
     importChanges: imported.changes,
   };
 }
 
 export interface MergeYjsUpdatesOptions {
-  /** Cumulative and final Yjs binary size cap in bytes (defaults to `MAX_DOC_BYTES`, 2 MB). */
+  /** Per-input and final merged Yjs binary size cap in bytes (defaults to `MAX_DOC_BYTES`, 2 MB). */
   maxBytes?: number;
 }
 
 /**
  * Merges an array of Yjs binary state updates into a converged Y.Doc state and Markdown.
- * Throws `LocalSafetyError("oversized")` if inputs or merged state exceed `maxBytes`,
- * or `LocalSafetyError("malformed_yjs")` if any update binary is corrupted.
+ * Caps each individual input update AND the final merged output at `maxBytes` (so merging
+ * two overlapping full replica states near the cap succeeds), while throwing
+ * `LocalSafetyError("oversized")` on overflow or `LocalSafetyError("malformed_yjs")` on corruption.
  */
 export function mergeYjsUpdates(
   updates: readonly Uint8Array[],
@@ -176,7 +190,14 @@ export function mergeYjsUpdates(
   markdown: string;
 } {
   const limitBytes = opts.maxBytes ?? MAX_DOC_BYTES;
-  let totalBytes = 0;
+  if (updates.length > MAX_MERGE_UPDATE_COUNT) {
+    throw new LocalSafetyError(
+      "oversized",
+      `Too many Yjs updates (${updates.length} > ${MAX_MERGE_UPDATE_COUNT})`,
+    );
+  }
+  const rawInputCap = limitBytes * MAX_MERGE_RAW_INPUT_MULTIPLIER;
+  let rawInputBytes = 0;
   for (const update of updates) {
     if (update.byteLength > limitBytes) {
       throw new LocalSafetyError(
@@ -184,11 +205,11 @@ export function mergeYjsUpdates(
         `Yjs update (${update.byteLength} bytes) exceeds limit (${limitBytes} bytes)`,
       );
     }
-    totalBytes += update.byteLength;
-    if (totalBytes > limitBytes) {
+    rawInputBytes += update.byteLength;
+    if (rawInputBytes > rawInputCap) {
       throw new LocalSafetyError(
         "oversized",
-        `Cumulative Yjs updates (${totalBytes} bytes) exceed limit (${limitBytes} bytes)`,
+        `Total Yjs input batch (${rawInputBytes} bytes) exceeds safety ceiling (${rawInputCap} bytes)`,
       );
     }
   }

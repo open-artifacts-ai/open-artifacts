@@ -28,10 +28,10 @@ describe("Yjs CRDT markdown sync for Docs", () => {
     expect(second.ok).toBe(true);
     if (!second.ok) return;
     expect(second.changed).toBe(false);
+    expect(second.update.byteLength).toBe(0);
   });
 
   it("auto-merges concurrent offline edits to different paragraphs without manual conflict UI", () => {
-    // Shared base doc synced to both local disk and offline browser session.
     const base = new Y.Doc();
     applyMarkdownToYDoc(
       base,
@@ -39,7 +39,6 @@ describe("Yjs CRDT markdown sync for Docs", () => {
     );
     const baseState = Y.encodeStateAsUpdate(base);
 
-    // Offline client A edits paragraph 1.
     const offlineHuman = new Y.Doc();
     Y.applyUpdate(offlineHuman, baseState);
     const humanEdit = applyMarkdownToYDoc(
@@ -49,7 +48,6 @@ describe("Yjs CRDT markdown sync for Docs", () => {
     );
     expect(humanEdit.ok).toBe(true);
 
-    // Concurrent local AI / disk edit updates paragraph 2.
     const localDisk = new Y.Doc();
     Y.applyUpdate(localDisk, baseState);
     const diskEdit = applyMarkdownToYDoc(
@@ -59,7 +57,6 @@ describe("Yjs CRDT markdown sync for Docs", () => {
     );
     expect(diskEdit.ok).toBe(true);
 
-    // Reconnect CRDT merge converges both edits automatically.
     const merged = mergeYjsUpdates([
       baseState,
       Y.encodeStateAsUpdate(offlineHuman),
@@ -69,6 +66,41 @@ describe("Yjs CRDT markdown sync for Docs", () => {
       "First paragraph updated by human offline.",
     );
     expect(merged.markdown).toContain("Second paragraph updated on disk.");
+  });
+
+  it("allows near-cap merges of two full replica states whose sum exceeds maxBytes while each input and merged output stay within cap", () => {
+    const base = new Y.Doc();
+    const sharedBody = `${"Shared section prose for near-cap CRDT merge. ".repeat(35)}`;
+    applyMarkdownToYDoc(
+      base,
+      `# Near Cap\n\n${sharedBody}\n\nAlpha original.\n\nBeta original.\n`,
+    );
+    const baseState = Y.encodeStateAsUpdate(base);
+
+    const repA = new Y.Doc();
+    Y.applyUpdate(repA, baseState);
+    applyMarkdownToYDoc(
+      repA,
+      `# Near Cap\n\n${sharedBody}\n\nAlpha edited A.\n\nBeta original.\n`,
+    );
+    const stateA = Y.encodeStateAsUpdate(repA);
+
+    const repB = new Y.Doc();
+    Y.applyUpdate(repB, baseState);
+    applyMarkdownToYDoc(
+      repB,
+      `# Near Cap\n\n${sharedBody}\n\nAlpha original.\n\nBeta edited B.\n`,
+    );
+    const stateB = Y.encodeStateAsUpdate(repB);
+
+    // Pick a cap above each individual state + merged result, yet strictly below stateA + stateB.
+    const cap = Math.max(stateA.byteLength, stateB.byteLength) + 256;
+    expect(stateA.byteLength + stateB.byteLength).toBeGreaterThan(cap);
+
+    const merged = mergeYjsUpdates([stateA, stateB], { maxBytes: cap });
+    expect(merged.state.byteLength).toBeLessThanOrEqual(cap);
+    expect(merged.markdown).toContain("Alpha edited A.");
+    expect(merged.markdown).toContain("Beta edited B.");
   });
 
   it("fails closed when a markdown edit exceeds maxBytes without mutating the live Y.Doc", () => {
@@ -84,7 +116,6 @@ describe("Yjs CRDT markdown sync for Docs", () => {
       code: "doc_too_large",
       limitBytes: 1024,
     });
-    // Live Y.Doc must remain intact and unmodified.
     expect(exportYDocToMarkdown(ydoc)).toBe(beforeMd);
   });
 
