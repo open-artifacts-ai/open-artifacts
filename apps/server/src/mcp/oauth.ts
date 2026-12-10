@@ -217,10 +217,24 @@ async function apiFetch(
       ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
-    const alwaysOn =
-      endpoint === MEMORY_MCP_PATH
-        ? await loadPerUserAlwaysOn(env, capped, user, ctx)
-        : [];
+    const oauthCred = {
+      kind: "oauth_grant" as const,
+      grantId,
+      tokenId,
+      expiresAt: authInfo?.expiresAt ?? null,
+      issuedAt: props?.issuedAt,
+    };
+    let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
+    if (endpoint === MEMORY_MCP_PATH) {
+      try {
+        alwaysOn = await loadPerUserAlwaysOn(env, capped, user, ctx, oauthCred);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "unauthorized") {
+          return mcpUnauthorized(env, e.message, endpoint);
+        }
+        throw e;
+      }
+    }
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
@@ -234,13 +248,7 @@ async function apiFetch(
                   user,
                   caller: mintMcpCaller(user),
                   agent,
-                  credential: {
-                    kind: "oauth_grant",
-                    grantId,
-                    tokenId,
-                    expiresAt: authInfo?.expiresAt ?? null,
-                    issuedAt: props?.issuedAt,
-                  },
+                  credential: oauthCred,
                   exec: ctx,
                   clientVersion: true,
                   alwaysOn,
@@ -684,8 +692,9 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     const request = await oauth.parseAuthRequest(
       asIssuerRequest(c.req.raw, c.env),
     );
-    // The memory consent screen is not designed yet: refuse before consent.
-    if (request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
+    // Refuse /memory/mcp authorization whenever memory.enabled is OFF; allow
+    // consent cleanly when memory.enabled is ON (#1218).
+    if (!memoryOn && request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
       throw memoryNotOpen(c.env, request);
     const details = await oauth.describeConsent(request);
     const consent = await oauth.beginConsent(request);
@@ -746,7 +755,10 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       return new Response(null, { status: 302, headers: denied.headers });
     }
     const approved = await oauth.approveConsent(raw, handle);
-    if (approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
+    if (
+      !memoryOn &&
+      approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH)
+    )
       throw memoryNotOpen(c.env, approved.request);
     const client = await oauth.lookupClient(approved.request.clientId);
     const props: GrantProps = {

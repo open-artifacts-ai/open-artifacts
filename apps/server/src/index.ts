@@ -15,7 +15,7 @@ import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
 import { withReadBudget, withRetries } from "./db/retry.js";
 import type { Env } from "./env.js";
-import { errorJson } from "./http/errors.js";
+import { ApiError, errorJson } from "./http/errors.js";
 import { appHostOpts, withSecurityHeaders } from "./http/middleware.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
 import {
@@ -169,10 +169,22 @@ async function mcpWithPatUnguarded(
     ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
-  const alwaysOn =
-    endpoint === MEMORY_MCP_PATH
-      ? await loadPerUserAlwaysOn(env, link.req, user, ctx)
-      : [];
+  const patCred = {
+    kind: "pat" as const,
+    tokenId: pat.tokenId,
+    scope: pat.scope,
+  };
+  let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
+  if (endpoint === MEMORY_MCP_PATH) {
+    try {
+      alwaysOn = await loadPerUserAlwaysOn(env, link.req, user, ctx, patCred);
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "unauthorized") {
+        return mcpUnauthorized(env, e.message, endpoint);
+      }
+      throw e;
+    }
+  }
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(
@@ -184,11 +196,7 @@ async function mcpWithPatUnguarded(
               user,
               caller: mintMcpCaller(user),
               agent,
-              credential: {
-                kind: "pat",
-                tokenId: pat.tokenId,
-                scope: pat.scope,
-              },
+              credential: patCred,
               exec: ctx,
               tokenScope: pat.scope,
               alwaysOn,

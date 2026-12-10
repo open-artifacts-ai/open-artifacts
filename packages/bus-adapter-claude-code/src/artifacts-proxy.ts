@@ -1281,17 +1281,19 @@ export class ArtifactsMcpProxy {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     };
-    if (token) {
-      // #3847: never send main /mcp machine credentials to /memory/mcp.
+    const trimmedToken = token?.trim();
+    if (trimmedToken) {
+      // #3847: never send main /mcp machine credentials to /memory/mcp
+      // (trim whitespace first so whitespace-prefixed machine tokens can never bypass).
       if (
         this.url.pathname === "/memory/mcp" &&
-        (token.startsWith("oa_machine_") || isMachineToken(token))
+        (trimmedToken.startsWith("oa_machine_") || isMachineToken(trimmedToken))
       ) {
         throw new MemoryAuthRequiredError(
           "Refusing to send a main /mcp machine token to /memory/mcp; configure a memory-scoped OAuth credential or PAT.",
         );
       }
-      headers.authorization = `Bearer ${token}`;
+      headers.authorization = `Bearer ${trimmedToken}`;
       if (link?.proof) headers[LINK_PROOF_HEADER] = link.proof;
       if (link?.kind) headers[LINK_KIND_HEADER] = link.kind;
     }

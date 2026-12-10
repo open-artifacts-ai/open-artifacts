@@ -85,11 +85,13 @@ export {
 } from "./freehand.ts";
 export { frameOf, type InjectArgs, InjectError, inject } from "./inject.ts";
 export {
+  authenticateMemoryOAuth,
   buildMemoryAuthorizeUrl,
   createMemoryTokenStore,
   createPkcePair,
   discoverMemoryOAuth,
   exchangeMemoryOAuthCode,
+  type InteractiveMemoryAuthOpts,
   MemoryAuthRequiredError,
   type MemoryCredentialRecord,
   type MemoryOAuthMetadata,

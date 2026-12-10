@@ -2,7 +2,10 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createMemoryMcpProxy } from "../src/artifacts-proxy-main.ts";
+import {
+  createMemoryMcpProxy,
+  ensureMemoryMcpProxy,
+} from "../src/artifacts-proxy-main.ts";
 import {
   ArtifactsMcpProxy,
   buildMemoryAuthorizeUrl,
@@ -142,12 +145,13 @@ describe("oa-bus /memory/mcp proxy support (#1218)", () => {
       { mode: 0o600 },
     );
 
-    // Without a memory-scoped credential, createMemoryMcpProxy MUST fail rather than falling back to machine.json!
+    // With interactiveAuth disabled and no memory credential, createMemoryMcpProxy MUST fail rather than falling back to machine.json!
     expect(() =>
       createMemoryMcpProxy({
         home,
         instance: origin,
         env: {},
+        interactiveAuth: false,
       }),
     ).toThrow(/memory-scoped credential/i);
 
@@ -303,5 +307,213 @@ describe("oa-bus /memory/mcp proxy support (#1218)", () => {
         throw new Error("network down");
       }),
     ).toBe(false);
+  });
+
+  it("Codex v3 Finding 10: oa-bus mcp-memory starts the interactive /memory/mcp OAuth flow cleanly on first use instead of exiting without auth", async () => {
+    const home = makeHome();
+    const origin = "https://artifacts.example.com";
+    const resource = `${origin}/memory/mcp`;
+    const machineToken = `oa_machine_${"c".repeat(40)}`;
+
+    // Seed machine.json to prove interactive auth NEVER reads or sends it.
+    writeFileSync(
+      join(home, "machine.json"),
+      JSON.stringify({
+        hub: "wss://artifacts.example.com/bus",
+        label: "macbook",
+        machine_token: machineToken,
+      }),
+      { mode: 0o600 },
+    );
+
+    const seenUrls: string[] = [];
+    const openedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const u = input instanceof URL ? input.href : String(input);
+      seenUrls.push(u);
+      if (u === `${origin}/.well-known/oauth-protected-resource/memory/mcp`) {
+        return Response.json({
+          resource,
+          authorization_servers: [origin],
+        });
+      }
+      if (u === `${origin}/.well-known/oauth-authorization-server`) {
+        return Response.json({
+          authorization_endpoint: `${origin}/oauth/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+          registration_endpoint: `${origin}/oauth/register`,
+        });
+      }
+      if (u === `${origin}/oauth/register`) {
+        const regBody = JSON.parse(String(init?.body ?? "{}")) as {
+          redirect_uris?: string[];
+        };
+        expect(regBody.redirect_uris?.[0]).toMatch(
+          /^http:\/\/127\.0\.0\.1:\d+\/callback$/,
+        );
+        return Response.json({ client_id: "mem-dcr-client" }, { status: 201 });
+      }
+      if (u === `${origin}/oauth/token`) {
+        const params = new URLSearchParams(String(init?.body ?? ""));
+        expect(params.get("grant_type")).toBe("authorization_code");
+        expect(params.get("client_id")).toBe("mem-dcr-client");
+        expect(params.get("code")).toBe("interactive-code-xyz");
+        expect(params.get("resource")).toBe(resource);
+        expect(params.get("code_verifier")).toBeTruthy();
+        return Response.json({
+          access_token: "u1:g-live:mem_interactive_tok",
+          refresh_token: "u1:g-live:mem_interactive_ref",
+          expires_in: 3600,
+        });
+      }
+      if (u === resource) {
+        const auth = new Headers(init?.headers).get("authorization");
+        expect(auth).toBe("Bearer u1:g-live:mem_interactive_tok");
+        expect(auth).not.toContain("oa_machine_");
+        return Response.json({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { instructions: "interactive first-use ok" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const proxy = await ensureMemoryMcpProxy({
+      home,
+      instance: origin,
+      env: {},
+      fetch: mockFetch,
+      interactiveAuth: {
+        onAuthUrl: (u) => openedUrls.push(u),
+        openBrowser: async (authUrlStr) => {
+          const authUrl = new URL(authUrlStr);
+          expect(authUrl.searchParams.get("resource")).toBe(resource);
+          expect(authUrl.searchParams.get("code_challenge_method")).toBe(
+            "S256",
+          );
+          const cb = new URL(
+            authUrl.searchParams.get("redirect_uri") as string,
+          );
+          cb.searchParams.set("code", "interactive-code-xyz");
+          cb.searchParams.set(
+            "state",
+            authUrl.searchParams.get("state") as string,
+          );
+          // Hit the real local loopback callback server synchronously!
+          const cbRes = await fetch(cb);
+          expect(cbRes.status).toBe(200);
+          return true;
+        },
+      },
+    });
+
+    expect(openedUrls.length).toBe(1);
+    const hello = await proxy.hello();
+    expect(hello.instructions).toBe("interactive first-use ok");
+    expect(readSafeMemoryCredential(home, origin)?.access_token).toBe(
+      "u1:g-live:mem_interactive_tok",
+    );
+    expect(seenUrls).toContain(`${origin}/oauth/register`);
+    expect(seenUrls).toContain(`${origin}/oauth/token`);
+  });
+
+  it("Codex v3 Finding 11: trims whitespace before checking oa_machine_ prefix so whitespace-prefixed machine credentials can NEVER reach /memory/mcp", async () => {
+    const home = makeHome();
+    const origin = "https://artifacts.example.com";
+    const resource = `${origin}/memory/mcp`;
+    const baseMachine = `oa_machine_${"d".repeat(36)}`;
+
+    for (const prefixed of [
+      ` ${baseMachine}`,
+      `   \t${baseMachine}  `,
+      `\n${baseMachine}`,
+    ]) {
+      let calledFetch = false;
+      const proxy = new ArtifactsMcpProxy({
+        instance: origin,
+        endpoint: "/memory/mcp",
+        tokens: new SingleFlightTokenStore({
+          getToken: () => prefixed,
+        }),
+        fetch: async () => {
+          calledFetch = true;
+          return new Response("unexpected", { status: 500 });
+        },
+      });
+      await expect(proxy.hello()).rejects.toBeInstanceOf(
+        MemoryAuthRequiredError,
+      );
+      expect(calledFetch).toBe(false);
+
+      expect(() =>
+        writeSafeMemoryCredential(home, {
+          origin,
+          resource,
+          access_token: prefixed,
+        }),
+      ).toThrow(/machine token/i);
+    }
+  });
+
+  it("Codex v3 Finding 12: binds OA_MEMORY_TOKEN strictly to an explicit matching OA_MEMORY_ORIGIN so multi-instance clients never leak tokens across origins", () => {
+    const home = makeHome();
+    const originA = "https://instance-a.example.com";
+    const originB = "https://instance-b.example.com";
+    const patA = "oa_pat_instance_a_secret_token";
+
+    // 1. OA_MEMORY_TOKEN without OA_MEMORY_ORIGIN -> ignored!
+    const warningsNoOrigin: string[] = [];
+    const storeNoOrigin = createMemoryTokenStore({
+      home,
+      origin: originA,
+      env: { OA_MEMORY_TOKEN: patA },
+      onWarn: (m) => warningsNoOrigin.push(m),
+    });
+    expect(storeNoOrigin.get()).toBeUndefined();
+    expect(warningsNoOrigin.some((w) => w.includes("OA_MEMORY_ORIGIN"))).toBe(
+      true,
+    );
+
+    // 2. OA_MEMORY_TOKEN bound to originA while targeting originB -> ignored!
+    const warningsMismatch: string[] = [];
+    const storeMismatch = createMemoryTokenStore({
+      home,
+      origin: originB,
+      env: { OA_MEMORY_TOKEN: patA, OA_MEMORY_ORIGIN: originA },
+      onWarn: (m) => warningsMismatch.push(m),
+    });
+    expect(storeMismatch.get()).toBeUndefined();
+    expect(warningsMismatch.some((w) => w.includes(originA))).toBe(true);
+
+    // 3. OA_MEMORY_TOKEN bound to invalid OA_MEMORY_ORIGIN -> ignored!
+    const storeBadOrigin = createMemoryTokenStore({
+      home,
+      origin: originA,
+      env: {
+        OA_MEMORY_TOKEN: patA,
+        OA_MEMORY_ORIGIN: "http://insecure.example.com",
+      },
+    });
+    expect(storeBadOrigin.get()).toBeUndefined();
+
+    // 4. OA_MEMORY_TOKEN with matching OA_MEMORY_ORIGIN -> accepted!
+    const storeMatch = createMemoryTokenStore({
+      home,
+      origin: originA,
+      env: { OA_MEMORY_TOKEN: patA, OA_MEMORY_ORIGIN: originA },
+    });
+    expect(storeMatch.get()).toBe(patA);
+
+    // 5. Even with matching OA_MEMORY_ORIGIN, a machine token is STILL refused!
+    const storeMachine = createMemoryTokenStore({
+      home,
+      origin: originA,
+      env: {
+        OA_MEMORY_TOKEN: `  oa_machine_${"e".repeat(36)}`,
+        OA_MEMORY_ORIGIN: originA,
+      },
+    });
+    expect(storeMachine.get()).toBeUndefined();
   });
 });

@@ -31,10 +31,14 @@ import { oauthApi } from "../src/mcp/oauth-api.js";
 import { oauthEnv } from "../src/mcp/oauth-store.js";
 import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
 import {
+  allocateVersion,
   confirmMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
   forgetMemory,
+  loadAlwaysOnForInstructions,
+  loadMemory,
   memoryRead,
+  memorySearch,
   recordMemoryAlwaysOnProposal,
   saveMemoryCore,
 } from "../src/page-reads/index.js";
@@ -2775,6 +2779,944 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
         expect(read.totalLines).toBe(1500);
         expect(read.fromLine).toBe(1448);
         expect(read.toLine).toBe(1452);
+        expect(read.content).toContain(marker);
+      }
+    } finally {
+      await close(c);
+    }
+  });
+});
+
+describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", () => {
+  it("Codex v3 Finding 2: KV & dual OAuth modes re-verify live KV grant before commit, and D1 mode requires live D1 grant row", async () => {
+    // 1. KV mode: grant exists at pre-check, then deleted directly in KV (NO D1 tombstone!)
+    //    during R2 materialize right before db.batch commit -> MUST refuse with unauthorized & 0 rows!
+    const uKv = await login(`m-v3-f2-kv-${tag}@x.com`);
+    const kvEnv = { ...memEnv(), OAUTH_STORE: "kv" } as Env;
+    const { accessToken: kvAccess } = await memoryToken(
+      `m-v3-f2-kv-${tag}@x.com`,
+      "KV Memory Agent",
+      uKv,
+      kvEnv,
+    );
+    const kvGrantId = kvAccess.split(":")[1] as string;
+    const kvTokenId = await oauthTokenIdOf(kvAccess);
+    const kvCred = {
+      kind: "oauth_grant" as const,
+      grantId: kvGrantId,
+      tokenId: kvTokenId,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      issuedAt: Date.now() + 10_000,
+    };
+    const kvMember = await verifyMemoryWriteCredential(
+      kvEnv,
+      uKv.userId,
+      kvCred,
+    );
+    let deletedKvGrant = false;
+    const kvRacingEnv = {
+      ...kvEnv,
+      FILES: new Proxy(kvEnv.FILES, {
+        get(target, prop) {
+          if (prop === "put") {
+            return async (...args: Parameters<R2Bucket["put"]>) => {
+              const out = await target.put(...args);
+              if (!deletedKvGrant) {
+                deletedKvGrant = true;
+                // Delete directly in raw KV (no D1 oauth_kv tombstone) mid-flight!
+                await (kvEnv.OAUTH_KV as KVNamespace).delete(
+                  `grant:${uKv.userId}:${kvGrantId}`,
+                );
+              }
+              return out;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+    const kvGuard = memoryCredentialGuardSql(kvRacingEnv, kvMember.id, kvCred);
+    await expect(
+      saveMemoryCore(
+        kvRacingEnv,
+        kvMember,
+        { title: "KV revoked", summary: "s", body: "never commit" },
+        null,
+        undefined,
+        { writeGuard: kvGuard },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(deletedKvGrant).toBe(true);
+    expect(
+      await countRows("select 1 from folders where space_id = ?", kvMember.id),
+    ).toBe(0);
+    expect(
+      await countRows(
+        "select 1 from artifacts where space_id = ?",
+        kvMember.id,
+      ),
+    ).toBe(0);
+
+    // 2. Dual mode: KV-only legacy grant (present in KV, absent from D1 oauth_kv)
+    //    expired/deleted in KV before commit -> MUST refuse with unauthorized & 0 rows!
+    const uDual = await login(`m-v3-f2-dual-${tag}@x.com`);
+    const dualEnv = { ...memEnv(), OAUTH_STORE: "dual" } as Env;
+    const dualGrantId = newId();
+    const dualTokenId = await oauthTokenIdOf(
+      `${uDual.userId}:${dualGrantId}:sec`,
+    );
+    await (dualEnv.OAUTH_KV as KVNamespace).put(
+      `grant:${uDual.userId}:${dualGrantId}`,
+      JSON.stringify({
+        id: dualGrantId,
+        userId: uDual.userId,
+        clientId: "dual-client",
+        resource: MEMORY_URL,
+      }),
+    );
+    await (dualEnv.OAUTH_KV as KVNamespace).put(
+      `token:${uDual.userId}:${dualGrantId}:${dualTokenId}`,
+      JSON.stringify({
+        id: dualTokenId,
+        grantId: dualGrantId,
+        userId: uDual.userId,
+        audience: MEMORY_URL,
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      }),
+    );
+    const dualCred = {
+      kind: "oauth_grant" as const,
+      grantId: dualGrantId,
+      tokenId: dualTokenId,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      issuedAt: Date.now() + 10_000,
+    };
+    const dualMember = await verifyMemoryWriteCredential(
+      dualEnv,
+      uDual.userId,
+      dualCred,
+    );
+    let expiredDualGrant = false;
+    const dualRacingEnv = {
+      ...dualEnv,
+      FILES: new Proxy(dualEnv.FILES, {
+        get(target, prop) {
+          if (prop === "put") {
+            return async (...args: Parameters<R2Bucket["put"]>) => {
+              const out = await target.put(...args);
+              if (!expiredDualGrant) {
+                expiredDualGrant = true;
+                // Overwrite KV grant with an expired expiresAt right before commit!
+                await (dualEnv.OAUTH_KV as KVNamespace).put(
+                  `grant:${uDual.userId}:${dualGrantId}`,
+                  JSON.stringify({
+                    id: dualGrantId,
+                    userId: uDual.userId,
+                    clientId: "dual-client",
+                    resource: MEMORY_URL,
+                    expiresAt: Math.floor(Date.now() / 1000) - 5,
+                  }),
+                );
+              }
+              return out;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+    const dualGuard = memoryCredentialGuardSql(
+      dualRacingEnv,
+      dualMember.id,
+      dualCred,
+    );
+    await expect(
+      saveMemoryCore(
+        dualRacingEnv,
+        dualMember,
+        { title: "Dual expired", summary: "s", body: "never commit" },
+        null,
+        undefined,
+        { writeGuard: dualGuard },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(expiredDualGrant).toBe(true);
+    expect(
+      await countRows(
+        "select 1 from artifacts where space_id = ?",
+        dualMember.id,
+      ),
+    ).toBe(0);
+
+    // 3. D1 mode: SQL guard requires the live D1 grant row (`oauth_kv`).
+    const uD1 = await login(`m-v3-f2-d1-${tag}@x.com`);
+    const d1Env = { ...memEnv(), OAUTH_STORE: "d1" } as Env;
+    const d1GrantId = newId();
+    const d1TokenId = await oauthTokenIdOf(`${uD1.userId}:${d1GrantId}:sec`);
+    const d1Member = (await getUser(d1Env, uD1.userId)) as Member;
+    const d1Cred = {
+      kind: "oauth_grant" as const,
+      grantId: d1GrantId,
+      tokenId: d1TokenId,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      issuedAt: Date.now() + 10_000,
+    };
+    // Token row exists in D1, but grant row is MISSING -> D1 SQL guard MUST refuse!
+    await env.DB.prepare(
+      `insert into oauth_kv (key, value, expires_at, metadata) values (?1, ?2, ?3, null)`,
+    )
+      .bind(
+        `token:${uD1.userId}:${d1GrantId}:${d1TokenId}`,
+        JSON.stringify({
+          id: d1TokenId,
+          grantId: d1GrantId,
+          userId: uD1.userId,
+        }),
+        Math.floor(Date.now() / 1000) + 3600,
+      )
+      .run();
+    const d1Guard = memoryCredentialGuardSql(d1Env, d1Member.id, d1Cred);
+    await expect(
+      saveMemoryCore(
+        d1Env,
+        d1Member,
+        { title: "D1 missing grant", summary: "s", body: "never commit" },
+        null,
+        undefined,
+        { writeGuard: d1Guard },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(
+      await countRows(
+        "select 1 from artifacts where space_id = ?",
+        d1Member.id,
+      ),
+    ).toBe(0);
+  });
+
+  it("Codex v3 Finding 3: allocateVersion shares one atomic guard (bump + version insert via changes() = 1) and publish refuses mismatched changes", async () => {
+    const u = await login(`m-v3-f3-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const art = await publish(
+      memEnv(),
+      member,
+      { title: "Atomic Version", format: "markdown", content: "v1" } as never,
+      null,
+    );
+
+    // 1. Failing guard on Statement 1 -> Statement 1 bumps 0 rows, Statement 2 inserts 0 rows (changes() = 0).
+    const denied = await env.DB.batch<{ current_version: number }>(
+      allocateVersion(env.DB, {
+        id: art.id,
+        now: Date.now(),
+        agent: null,
+        userId: member.id,
+        format: "markdown",
+        entry: "index.md",
+        manifest: "[]",
+        language: null,
+        message: "blocked",
+        guard: " and 0",
+        guardArgs: [],
+      }),
+    );
+    expect(denied[0]?.results).toEqual([]);
+    expect(denied[1]?.meta?.changes).toBe(0);
+    expect(
+      await env.DB.prepare("select current_version from artifacts where id = ?")
+        .bind(art.id)
+        .first<{ current_version: number }>(),
+    ).toEqual({ current_version: 1 });
+
+    // 2. Passing guard on Statement 1 -> Statement 2 checks `changes() = 1` (never re-evaluating a ticking unixepoch() guard!),
+    //    so Statement 2 ALWAYS inserts v2 whenever Statement 1 advances current_version to 2.
+    const stmts = allocateVersion(env.DB, {
+      id: art.id,
+      now: Date.now() + 1,
+      agent: null,
+      userId: member.id,
+      format: "markdown",
+      entry: "index.md",
+      manifest: "[]",
+      language: null,
+      message: "v2",
+      guard: " and ? > unixepoch()",
+      guardArgs: [Math.floor(Date.now() / 1000) + 60],
+    });
+    const ok = await env.DB.batch<{ current_version: number }>(stmts);
+    expect(ok[0]?.results[0]?.current_version).toBe(2);
+    expect(ok[1]?.meta?.changes).toBe(1);
+    expect(
+      await countRows(
+        "select 1 from versions where artifact_id = ? and version = 2",
+        art.id,
+      ),
+    ).toBe(1);
+
+    // 3. Defensive check in publish(): if a batch ever reported a bumped version without inserting the version row,
+    //    publish rejects with internal instead of returning success.
+    const brokenEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (batchStmts: D1PreparedStatement[]) => {
+              const fake = batchStmts.map(() => ({
+                results: [],
+                success: true,
+                meta: { changes: 0 },
+              }));
+              // Simulate pinLegacy + bump returning current_version=3 while version insert wrote 0 rows.
+              const bumpIdx = 1;
+              fake[bumpIdx] = {
+                results: [{ current_version: 3 }],
+                success: true,
+                meta: { changes: 1 },
+              } as never;
+              fake[bumpIdx + 1] = {
+                results: [],
+                success: true,
+                meta: { changes: 0 },
+              };
+              return fake;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+    await expect(
+      publish(
+        brokenEnv,
+        member,
+        {
+          id: art.id,
+          format: "markdown",
+          content: "v3",
+          expectedVersion: 2,
+        } as never,
+        null,
+        undefined,
+        "version",
+      ),
+    ).rejects.toMatchObject({ code: "internal" });
+  });
+
+  it("Codex v3 Finding 4: mid-request billing downgrade (team -> solo or solo -> lapsed viewOnly) atomically aborts memory create with 0 rows written", async () => {
+    const ownerEmail = `m-v3-f4-owner-${tag}@x.com`;
+    const memberEmail = `m-v3-f4-member-${tag}@x.com`;
+    const ownerLogin = await login(ownerEmail, "owner");
+    const memberLogin = await login(memberEmail, "member");
+    const hostedEnv = {
+      ...memEnv(),
+      HOSTED: "1",
+      TIER: "team",
+      OWNER_EMAIL: ownerEmail,
+    } as Env;
+    const billingStub = {
+      fetch: async () => new Response("{}", { status: 200 }),
+    } as unknown as Fetcher;
+
+    const setPlan = async (plan: Record<string, unknown>) => {
+      await env.DB.prepare(
+        `insert into settings (key, value) values (?1, ?2)
+         on conflict(key) do update set value = excluded.value`,
+      )
+        .bind(PLAN_KEY, JSON.stringify(plan))
+        .run();
+    };
+
+    try {
+      await withBrokerProps({ props: { BILLING: billingStub } }, async () => {
+        // Case A: Non-billing-contact member starts save_memory on Team active;
+        // mid-request (during R2 put) instance downgrades to Solo active (NOT suspended!).
+        await setPlan({
+          tier: "team",
+          status: "active",
+          trialEndsAt: null,
+          graceUntil: null,
+          version: 2,
+          asOf: Date.now(),
+        });
+        const liveMember = (await getUser(
+          hostedEnv,
+          memberLogin.userId,
+        )) as Member;
+        let downgradedToSolo = false;
+        const racingEnvA = {
+          ...hostedEnv,
+          FILES: new Proxy(hostedEnv.FILES, {
+            get(target, prop) {
+              if (prop === "put") {
+                return async (...args: Parameters<R2Bucket["put"]>) => {
+                  const out = await target.put(...args);
+                  if (!downgradedToSolo) {
+                    downgradedToSolo = true;
+                    await setPlan({
+                      tier: "solo",
+                      status: "active",
+                      trialEndsAt: null,
+                      graceUntil: null,
+                      version: 3,
+                      asOf: Date.now(),
+                    });
+                  }
+                  return out;
+                };
+              }
+              const v = Reflect.get(target, prop, target);
+              return typeof v === "function" ? v.bind(target) : v;
+            },
+          }),
+        } as unknown as Env;
+        await expect(
+          saveMemoryCore(
+            racingEnvA,
+            liveMember,
+            {
+              title: "Downgrade blocked",
+              summary: "s",
+              body: "must not commit",
+            },
+            null,
+          ),
+        ).rejects.toMatchObject({ code: "plan_required" });
+        expect(downgradedToSolo).toBe(true);
+        expect(
+          await countRows(
+            "select 1 from folders where space_id = ?",
+            liveMember.id,
+          ),
+        ).toBe(0);
+        expect(
+          await countRows(
+            "select 1 from artifacts where space_id = ?",
+            liveMember.id,
+          ),
+        ).toBe(0);
+
+        // Case B: Billing contact owner starts save_memory on Solo active;
+        // mid-request instance lapses into unpaid Solo viewOnly -> MUST block even owner!
+        await setPlan({
+          tier: "solo",
+          status: "active",
+          trialEndsAt: null,
+          graceUntil: null,
+          version: 4,
+          asOf: Date.now(),
+        });
+        const liveOwner = (await getUser(
+          hostedEnv,
+          ownerLogin.userId,
+        )) as Member;
+        let lapsedSolo = false;
+        const racingEnvB = {
+          ...hostedEnv,
+          FILES: new Proxy(hostedEnv.FILES, {
+            get(target, prop) {
+              if (prop === "put") {
+                return async (...args: Parameters<R2Bucket["put"]>) => {
+                  const out = await target.put(...args);
+                  if (!lapsedSolo) {
+                    lapsedSolo = true;
+                    await setPlan({
+                      tier: "solo",
+                      status: "lapsed",
+                      trialEndsAt: null,
+                      graceUntil: null,
+                      version: 5,
+                      asOf: Date.now(),
+                    });
+                  }
+                  return out;
+                };
+              }
+              const v = Reflect.get(target, prop, target);
+              return typeof v === "function" ? v.bind(target) : v;
+            },
+          }),
+        } as unknown as Env;
+        await expect(
+          saveMemoryCore(
+            racingEnvB,
+            liveOwner,
+            {
+              title: "Lapsed solo blocked",
+              summary: "s",
+              body: "must not commit",
+            },
+            null,
+          ),
+        ).rejects.toMatchObject({ code: "plan_read_only" });
+        expect(lapsedSolo).toBe(true);
+        expect(
+          await countRows(
+            "select 1 from folders where space_id = ?",
+            liveOwner.id,
+          ),
+        ).toBe(0);
+        expect(
+          await countRows(
+            "select 1 from artifacts where space_id = ?",
+            liveOwner.id,
+          ),
+        ).toBe(0);
+      });
+    } finally {
+      await env.DB.prepare("delete from settings where key = ?1")
+        .bind(PLAN_KEY)
+        .run();
+    }
+  });
+
+  it("Codex v3 Finding 5: memory_search hides lapsed held mentions identically to pending holds", async () => {
+    const sender = await login(`m-v3-f5-sender-${tag}@x.com`);
+    const receiver = await login(`m-v3-f5-recv-${tag}@x.com`);
+    const senderMember = (await getUser(env, sender.userId)) as Member;
+    const receiverMember = (await getUser(env, receiver.userId)) as Member;
+
+    const shared = await publish(
+      memEnv(),
+      senderMember,
+      {
+        title: "Lapsed Hold Page",
+        format: "markdown",
+        content: "hello",
+        visibility: "private",
+      } as never,
+      null,
+    );
+    await putShare(memEnv(), senderMember, shared.id, {
+      email: receiverMember.email,
+      role: "commenter",
+    });
+
+    const threadId = newId();
+    const commentId = newId();
+    const secretTerm = `lapsedsecret${tag}`;
+    const now = Date.now();
+    const reqId = newId();
+    const itemId = newId();
+
+    const insWord = await env.DB.prepare(
+      `insert into user_words (kind, user_id, artifact_id, thread_id, comment_id, text, guest_text, at, eligible, keywords, guest_keywords)
+       values ('typed_comment', ?1, ?2, ?3, ?4, ?5, ?5, ?6, 1, '[]', '[]') returning id`,
+    )
+      .bind(
+        sender.userId,
+        shared.id,
+        threadId,
+        commentId,
+        `Confidential mention ${secretTerm}`,
+        new Date(now).toISOString(),
+      )
+      .first<{ id: number }>();
+    const entryId = insWord?.id as number;
+
+    await env.DB.batch([
+      env.DB.prepare(
+        `insert into user_words_search (entry_id, guest, term) values (?1, 0, ?2)`,
+      ).bind(entryId, secretTerm),
+      env.DB.prepare(
+        `insert into held_requests (id, sender_id, receiver_id, artifact_id, created_at, last_at)
+         values (?1, ?2, ?3, ?4, ?5, ?5)`,
+      ).bind(
+        reqId,
+        sender.userId,
+        receiver.userId,
+        shared.id,
+        now - 8 * 86_400_000,
+      ),
+      env.DB.prepare(
+        `insert into held_request_items (id, request_id, thread_id, comment_id, agent_key, way, state, created_at, expires_at)
+         values (?1, ?2, ?3, ?4, 'default', 'mention', 'lapsed', ?5, ?6)`,
+      ).bind(
+        itemId,
+        reqId,
+        threadId,
+        commentId,
+        now - 8 * 86_400_000,
+        now - 86_400_000,
+      ),
+    ]);
+
+    // Lapsed hold MUST NOT leak to the recipient's memory_search!
+    const hidden = await memorySearch(memEnv(), mintMcpCaller(receiverMember), {
+      q: secretTerm,
+      scopes: ["threads"],
+    });
+    expect(hidden.hits).toEqual([]);
+
+    // Sanity check: once explicitly 'allowed', the same comment IS searchable.
+    await env.DB.prepare(
+      "update held_request_items set state = 'allowed' where id = ?1",
+    )
+      .bind(itemId)
+      .run();
+    const visible = await memorySearch(
+      memEnv(),
+      mintMcpCaller(receiverMember),
+      {
+        q: secretTerm,
+        scopes: ["threads"],
+      },
+    );
+    expect(visible.hits.length).toBe(1);
+    expect(visible.hits[0]?.snippet).toContain(secretTerm);
+  });
+
+  it("Codex v3 Finding 6: re-verifies live credential & member eligibility AFTER reading R2/D1 before releasing L0 instructions, project memory bodies, or search hits", async () => {
+    // 6a. loadAlwaysOnForInstructions: PAT revoked during R2 body read -> MUST refuse with unauthorized (never release L0!)
+    const uA = await login(`m-v3-f6a-${tag}@x.com`);
+    const memberA = (await getUser(env, uA.userId)) as Member;
+    const patA = await createPat(env, uA.userId, "f6a-pat");
+    const savedA = await saveMemory(
+      memEnv(),
+      memberA,
+      {
+        title: "Secret L0 Rule",
+        summary: "always on",
+        body: "NEVER_LEAK_L0_BODY",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const propA = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      savedA.alwaysOnProposal?.artifactId as string,
+      savedA.alwaysOnProposal?.threadId as string,
+      savedA.alwaysOnProposal?.commentId as string,
+    );
+    await confirmMemoryAlwaysOnProposal(
+      memEnv(),
+      propA as NonNullable<typeof propA>,
+    );
+
+    let revokedDuringL0 = false;
+    const racingEnvA = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (...args: Parameters<R2Bucket["get"]>) => {
+              const obj = await target.get(...args);
+              if (!revokedDuringL0) {
+                revokedDuringL0 = true;
+                await env.DB.prepare(
+                  "update tokens set revoked_at = ?1 where id = ?2",
+                )
+                  .bind(Date.now(), patA.id)
+                  .run();
+              }
+              return obj;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      loadAlwaysOnForInstructions(racingEnvA, memberA.id, undefined, {
+        credential: { kind: "pat", tokenId: patA.id, scope: "full" },
+      }),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(revokedDuringL0).toBe(true);
+
+    // 6b. loadMemory (project memory bodies): PAT revoked during R2 project body read -> MUST refuse!
+    const uB = await login(`m-v3-f6b-${tag}@x.com`);
+    const memberB = (await getUser(env, uB.userId)) as Member;
+    const patB = await createPat(env, uB.userId, "f6b-pat");
+    await saveMemory(
+      memEnv(),
+      memberB,
+      {
+        project: "github.com/acme/f6b",
+        title: "Secret Project Memory",
+        summary: "proj",
+        body: "NEVER_LEAK_PROJECT_BODY",
+      },
+      null,
+    );
+    let revokedDuringProj = false;
+    const racingEnvB = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (...args: Parameters<R2Bucket["get"]>) => {
+              const obj = await target.get(...args);
+              if (!revokedDuringProj) {
+                revokedDuringProj = true;
+                await env.DB.prepare(
+                  "update tokens set revoked_at = ?1 where id = ?2",
+                )
+                  .bind(Date.now(), patB.id)
+                  .run();
+              }
+              return obj;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      loadMemory(
+        racingEnvB,
+        memberB,
+        { project: "github.com/acme/f6b" },
+        undefined,
+        { credential: { kind: "pat", tokenId: patB.id, scope: "full" } },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(revokedDuringProj).toBe(true);
+
+    // 6c. memorySearch: member suspended / PAT revoked AFTER FTS query reads hits, BEFORE returning hits -> MUST refuse!
+    const uC = await login(`m-v3-f6c-${tag}@x.com`);
+    const memberC = (await getUser(env, uC.userId)) as Member;
+    const patC = await createPat(env, uC.userId, "f6c-pat");
+    const uniqueToken = `f6csearch${tag}`;
+    const savedC = await saveMemory(
+      memEnv(),
+      memberC,
+      {
+        title: `Searchable ${uniqueToken}`,
+        summary: uniqueToken,
+        body: `Body ${uniqueToken}`,
+      },
+      null,
+    );
+    await indexVersionOrThrow(memEnv(), savedC.id, savedC.version);
+
+    let revokedDuringSearch = false;
+    const wrapStmt = (st: D1PreparedStatement): D1PreparedStatement =>
+      new Proxy(st, {
+        get(stTarget, stProp) {
+          if (stProp === "bind") {
+            return (...bindArgs: unknown[]) =>
+              wrapStmt(stTarget.bind(...bindArgs));
+          }
+          if (stProp === "all") {
+            return async () => {
+              const out = await stTarget.all();
+              if (!revokedDuringSearch) {
+                revokedDuringSearch = true;
+                await env.DB.prepare(
+                  "update tokens set revoked_at = ?1 where id = ?2",
+                )
+                  .bind(Date.now(), patC.id)
+                  .run();
+              }
+              return out;
+            };
+          }
+          const sv = Reflect.get(stTarget, stProp, stTarget);
+          return typeof sv === "function" ? sv.bind(stTarget) : sv;
+        },
+      });
+    const racingEnvC = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "prepare") {
+            return (q: string) => {
+              const st = target.prepare(q);
+              if (!revokedDuringSearch && q.includes("artifact_search match")) {
+                return wrapStmt(st);
+              }
+              return st;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      memorySearch(
+        racingEnvC,
+        mintMcpCaller(memberC),
+        { q: uniqueToken, scopes: ["memory"] },
+        { credential: { kind: "pat", tokenId: patC.id, scope: "full" } },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    expect(revokedDuringSearch).toBe(true);
+  });
+
+  it("Codex v3 Finding 7: concurrent always-on confirmations enforce the 1,500-char L0 budget atomically inside SQL", async () => {
+    const u = await login(`m-v3-f7-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    // Each rule is ~750 chars (fits individually inside ~1,244-char block budget,
+    // but A + "\n" + B > 1,500 chars and MUST NOT both become always_on = 1!).
+    const bodyA = "A".repeat(740);
+    const bodyB = "B".repeat(740);
+    const savedA = await saveMemory(
+      memEnv(),
+      member,
+      { title: "RuleA", summary: "a", body: bodyA, alwaysOn: true },
+      null,
+    );
+    const savedB = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "RuleB",
+        summary: "b",
+        body: bodyB,
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const propA = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      savedA.alwaysOnProposal?.artifactId as string,
+      savedA.alwaysOnProposal?.threadId as string,
+      savedA.alwaysOnProposal?.commentId as string,
+    );
+    const propB = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      savedB.alwaysOnProposal?.artifactId as string,
+      savedB.alwaysOnProposal?.threadId as string,
+      savedB.alwaysOnProposal?.commentId as string,
+    );
+    expect(propA).toBeTruthy();
+    expect(propB).toBeTruthy();
+
+    // Deterministically simulate concurrent confirmation: right after B reads
+    // `active = []` (so B plans `demotedIds = []`) and BEFORE B's D1 batch runs,
+    // commit A's confirmation! B's SQL WHERE budget check MUST see A and refuse B!
+    let racedA = false;
+    const racingEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!racedA) {
+                racedA = true;
+                await confirmMemoryAlwaysOnProposal(
+                  memEnv(),
+                  propA as NonNullable<typeof propA>,
+                );
+              }
+              return target.batch(stmts);
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      confirmMemoryAlwaysOnProposal(
+        racingEnv,
+        propB as NonNullable<typeof propB>,
+      ),
+    ).rejects.toMatchObject({ code: "memory_full" });
+    expect(racedA).toBe(true);
+
+    // Only A is active always-on; B stays always_on = 0 and pending!
+    const activeRows = await env.DB.prepare(
+      `select artifact_id, always_on, always_on_chars from memory_meta where user_id = ?1 and always_on = 1`,
+    )
+      .bind(member.id)
+      .all<{
+        artifact_id: string;
+        always_on: number;
+        always_on_chars: number;
+      }>();
+    expect(activeRows.results.map((r) => r.artifact_id)).toEqual([savedA.id]);
+    const propBState = await env.DB.prepare(
+      `select status from memory_always_on_proposals where id = ?1`,
+    )
+      .bind(propB?.id)
+      .first<{ status: string }>();
+    expect(propBState?.status).toBe("pending");
+  });
+
+  it("Codex v3 Finding 9: memory_read streams line-by-line from R2 obj.body so >2 MiB text artifacts serve requested slices cleanly without OOM", async () => {
+    const u = await login(`m-v3-f9-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { token: pat } = await createPat(env, u.userId, "v3-f9-pat");
+
+    // Seed a small artifact row, then replace its R2 object + manifest size with
+    // a >2.3 MiB valid text file (40,000 lines x ~62 bytes = ~2.48 MiB).
+    const art = await publish(
+      memEnv(),
+      member,
+      {
+        title: "Huge Log >2MiB",
+        format: "markdown",
+        content: "placeholder",
+      } as never,
+      null,
+    );
+    const ver = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 1",
+    )
+      .bind(art.id)
+      .first<{ manifest: string }>();
+    const manifest = JSON.parse(ver?.manifest ?? "[]") as Array<{
+      path: string;
+      key: string;
+      size: number;
+      contentType: string;
+    }>;
+    const key = manifest[0]?.key as string;
+    const totalLineCount = 40_000;
+    const pad = "a".repeat(52);
+    const targetLine = 39_997;
+    const marker = `OVER_2MIB_MARKER_${tag}`;
+    const chunks: string[] = [];
+    for (let i = 1; i <= totalLineCount; i++) {
+      chunks.push(
+        i === targetLine
+          ? `L${String(i).padStart(5, "0")}: ${marker}`
+          : `L${String(i).padStart(5, "0")}: ${pad}`,
+      );
+    }
+    const bigBody = chunks.join("\n");
+    const byteLen = new TextEncoder().encode(bigBody).byteLength;
+    expect(byteLen).toBeGreaterThan(2 * 1024 * 1024);
+
+    await env.FILES.put(key, bigBody, {
+      httpMetadata: { contentType: "text/markdown" },
+    });
+    if (manifest[0]) manifest[0].size = byteLen;
+    await env.DB.prepare(
+      "update versions set manifest = ?1 where artifact_id = ?2 and version = 1",
+    )
+      .bind(JSON.stringify(manifest), art.id)
+      .run();
+
+    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    try {
+      const read = asResult(
+        await c.callTool({
+          name: "memory_read",
+          arguments: {
+            kind: "artifact",
+            id: art.id,
+            fromLine: 39_995,
+            maxLines: 5,
+          },
+        }),
+      ).structuredContent as unknown as MemoryReadOutput;
+      expect(read.kind).toBe("artifact");
+      if (read.kind === "artifact") {
+        expect(read.totalLines).toBe(totalLineCount);
+        expect(read.fromLine).toBe(39_995);
+        expect(read.toLine).toBe(39_999);
         expect(read.content).toContain(marker);
       }
     } finally {

@@ -18,6 +18,7 @@ import {
 import { memoryMcpUrl } from "./forward.ts";
 import {
   createMemoryTokenStore,
+  type MemoryTokenStoreOpts,
   storedMemoryCredentialOrigins,
 } from "./memory-auth.ts";
 import { busHome } from "./session.ts";
@@ -140,6 +141,10 @@ export function resolveMemoryProxyOrigin(
  * Builds the configured `ArtifactsMcpProxy` for `/memory/mcp` backed by a
  * memory-scoped OAuth/PAT credential store (NEVER reading or sending the main
  * `/mcp` machine token, #3847 / #1218).
+ *
+ * When `interactiveAuth` is enabled (default `true` for `oa-bus mcp-memory`),
+ * missing credentials start the interactive `/memory/mcp` OAuth 2.1 flow
+ * cleanly on first use instead of exiting without auth.
  */
 export function createMemoryMcpProxy(opts: {
   instance?: string;
@@ -147,6 +152,7 @@ export function createMemoryMcpProxy(opts: {
   tokenFile?: string;
   env?: Record<string, string | undefined>;
   fetch?: typeof fetch;
+  interactiveAuth?: MemoryTokenStoreOpts["interactiveAuth"];
   openCodeHello?: ResolveSessionDeps["openCodeHello"];
 }): ArtifactsMcpProxy {
   const home = opts.home ?? busHome();
@@ -154,14 +160,16 @@ export function createMemoryMcpProxy(opts: {
     home,
     opts.instance,
   );
+  const interactiveAuth = opts.interactiveAuth ?? true;
   const tokens = createMemoryTokenStore({
     home,
     origin,
     tokenFile: opts.tokenFile,
     env: opts.env,
     fetch: opts.fetch,
+    interactiveAuth,
   });
-  if (!tokens.get()) {
+  if (!interactiveAuth && !tokens.get()) {
     throw new Error(
       `No memory-scoped credential found for ${origin}/memory/mcp. Authenticate a memory OAuth grant or PAT (main /mcp machine tokens are not accepted on /memory/mcp).`,
     );
@@ -189,18 +197,52 @@ export function createMemoryMcpProxy(opts: {
 }
 
 /**
+ * Ensures the memory proxy has a memory-scoped credential on first use by
+ * starting the interactive `/memory/mcp` OAuth 2.1 flow cleanly before stdio
+ * serving begins (so `hello()`'s 3s startup timeout never aborts browser login).
+ */
+export async function ensureMemoryMcpProxy(
+  opts: Parameters<typeof createMemoryMcpProxy>[0] = {},
+): Promise<ArtifactsMcpProxy> {
+  const home = opts.home ?? busHome();
+  const { origin } = resolveMemoryProxyOrigin(home, opts.instance);
+  const interactiveAuth = opts.interactiveAuth ?? true;
+  const tokens = createMemoryTokenStore({
+    home,
+    origin,
+    tokenFile: opts.tokenFile,
+    env: opts.env,
+    fetch: opts.fetch,
+    interactiveAuth,
+  });
+  if (!tokens.get() && interactiveAuth) {
+    const token = await tokens.refresh(undefined);
+    if (!token) {
+      throw new Error(
+        `No memory-scoped credential obtained for ${origin}/memory/mcp.`,
+      );
+    }
+  }
+  return createMemoryMcpProxy({ ...opts, interactiveAuth });
+}
+
+/**
  * Starts the per-machine local stdio MCP proxy for Open Artifacts Shared Memory
  * (`/memory/mcp`, #1218). Uses its own memory-scoped credential/OAuth refresh
- * store and NEVER sends the main `/mcp` machine token.
+ * store, launches interactive `/memory/mcp` OAuth cleanly on first use, and
+ * NEVER sends the main `/mcp` machine token.
  */
 export async function startMemoryProxy(
   opts: {
     instance?: string;
     home?: string;
     tokenFile?: string;
+    env?: Record<string, string | undefined>;
+    fetch?: typeof fetch;
+    interactiveAuth?: MemoryTokenStoreOpts["interactiveAuth"];
     openCodeHello?: ResolveSessionDeps["openCodeHello"];
   } = {},
 ): Promise<void> {
-  const proxy = createMemoryMcpProxy(opts);
+  const proxy = await ensureMemoryMcpProxy(opts);
   await serveProxyOnStdio({ serverName: "open-artifacts-memory", proxy });
 }

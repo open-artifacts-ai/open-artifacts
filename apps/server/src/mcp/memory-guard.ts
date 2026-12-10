@@ -23,9 +23,13 @@
 // doc ops, thumbnails, delete, undelete and restore version (open question
 // 5). The runtime check, not this table, carries that carve-out.
 
-/** A call names these artifact ids, or can never write a memory item. */
+/** A call names these artifact/folder ids (and optional folder paths), or can never write a memory item. */
 export type MemoryGuardEntry =
-  | { readonly targets: readonly string[] }
+  | {
+      readonly targets: readonly string[];
+      readonly folderPaths?: readonly string[];
+      readonly spaceField?: string;
+    }
   | { readonly exempt: string };
 
 /**
@@ -41,8 +45,12 @@ export type MemoryPredicate = {
  * fields) holding an artifact id. */
 export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   // A new artifact when `id` is absent; an update (or settings change) when given.
-  // `folderId` may name a sealed memory folder.
-  publish_artifact: { targets: ["id", "folderId"] },
+  // `folderId` or `folderPath` may name a sealed memory folder.
+  publish_artifact: {
+    targets: ["id", "folderId"],
+    folderPaths: ["folderPath"],
+    spaceField: "spaceId",
+  },
   request_signatures: { targets: ["id"] },
   withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId"] },
@@ -119,11 +127,15 @@ export const SESSION_ONLY_ROUTES: readonly (readonly [string, string])[] = [
  * `param.<name>` from the route path and `body.<field>` from the JSON body.
  */
 export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
-  // Create mode: an existing id is refused as not_reserved, and `folderId` may
-  // name a sealed Memory folder — token-authenticated REST calls targeting the
-  // owner's sealed memory folder must be refused with `memory_folder` (matching
-  // MCP `publish_artifact`).
-  "POST /api/v1/artifacts": { targets: ["body.folderId"] },
+  // Create mode: an existing id is refused as not_reserved, and `folderId` or
+  // `folderPath` may name a sealed Memory folder — token-authenticated REST
+  // calls targeting the owner's sealed memory folder must be refused with
+  // `memory_folder` (matching MCP `publish_artifact`).
+  "POST /api/v1/artifacts": {
+    targets: ["body.folderId"],
+    folderPaths: ["body.folderPath"],
+    spaceField: "body.spaceId",
+  },
   // Settings, visibility and sharing changes: also refused by the sealed-folder
   // rule for every caller; this table is the memory layer on top.
   "PATCH /api/v1/artifacts/:id": { targets: ID },

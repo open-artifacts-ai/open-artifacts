@@ -1221,7 +1221,11 @@ export async function createSealedPage(
   /** The agent that makes the page (save_memory), so the version carries it. */
   opts?: {
     agent?: AgentAttr | null;
-    writeGuard?: { sql: string; params: unknown[] };
+    writeGuard?: {
+      sql: string;
+      params: unknown[];
+      beforeCommit?: () => Promise<void>;
+    };
     beforeStatements?: D1PreparedStatement[];
     afterStatements?: (args: {
       id: string;
@@ -1252,6 +1256,7 @@ export async function createSealedPage(
       sealedFolderId: folderId,
       writeGuard: opts?.writeGuard,
       beforeStatements: opts?.beforeStatements,
+      pendingFolder: opts?.pendingFolder,
       afterStatements: opts?.afterStatements,
     },
   );

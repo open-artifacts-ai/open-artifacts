@@ -141,7 +141,7 @@ export function allocateVersion(
         `insert into versions (artifact_id, version, entry, manifest, slides, presenter_notes, language, message,
            agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format)
          select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
-         where id = ? and deleted_at is null${after}${guard}`,
+         where id = ? and deleted_at is null and changes() = 1${after}`,
       )
       .bind(
         a.entry,
@@ -171,7 +171,6 @@ export function allocateVersion(
         storedFormat(a.format),
         a.id,
         ...afterArgs,
-        ...guardArgs,
       ),
     ...(a.versionAudit ? [a.versionAudit] : []),
     clearPreviousSlidesBodyStmt(db, a.id),

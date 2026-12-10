@@ -4,8 +4,9 @@
 // folder is sealed, a memory folder when its kind is sealed. Nothing else (tag,
 // title, column, table, KV key, reserved space) stands in for it.
 
+import { stripNameControls } from "@oa/shared";
 import { resolvedSealed } from "../auth/authz.js";
-import { sealedKindRaw } from "../auth/sealed.js";
+import { isSealedKind, sealedKindRaw } from "../auth/sealed.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryPredicate } from "../mcp/memory-guard.js";
@@ -75,33 +76,65 @@ export async function refuseMemoryWrite(
   env: Env,
   callerId: string | null,
   ids: readonly string[],
+  folderPaths?: { paths: readonly string[]; spaceId?: string },
 ): Promise<void> {
-  if (ids.length === 0 || callerId === null) return;
-  // The policy gate already resolved the primary target for this caller and
-  // carries its `sealed`: a sealed page resolves only for its owner, so
-  // resolved and sealed means the caller's own memory item, resolved and not
-  // sealed means nothing to check. Only unresolved ids cost a query.
-  const unresolved: string[] = [];
-  for (const id of ids) {
-    const sealed = resolvedSealed(callerId, id);
-    if (sealed === undefined) unresolved.push(id);
-    else if (sealed) throw memoryRefusal();
+  if (callerId === null) return;
+  if (ids.length > 0) {
+    // The policy gate already resolved the primary target for this caller and
+    // carries its `sealed`: a sealed page resolves only for its owner, so
+    // resolved and sealed means the caller's own memory item, resolved and not
+    // sealed means nothing to check. Only unresolved ids cost a query.
+    const unresolved: string[] = [];
+    for (const id of ids) {
+      const sealed = resolvedSealed(callerId, id);
+      if (sealed === undefined) unresolved.push(id);
+      else if (sealed) throw memoryRefusal();
+    }
+    if (unresolved.length > 0) {
+      // Check both sealed artifacts AND sealed folders in a single D1 query so
+      // general write tools targeting sealed memory folders return `memory_folder`
+      // instead of falling through to `sealed_folder`, while keeping zero oracle
+      // for another user's ids (`space_id = ?1`).
+      const own = await env.DB.prepare(
+        `select 1 from (
+           select 1 from ${MEMORY_ITEM} and a.space_id = ?1 and a.id in (select value from json_each(?2))
+           union all
+           select 1 from folders f where ${sealedKindRaw("f")} and f.space_id = ?1 and f.id in (select value from json_each(?2))
+         ) limit 1`,
+      )
+        .bind(callerId, JSON.stringify(unresolved))
+        .first();
+      if (own !== null) throw memoryRefusal();
+    }
   }
-  if (unresolved.length === 0) return;
-  // Check both sealed artifacts AND sealed folders in a single D1 query so
-  // general write tools targeting sealed memory folders return `memory_folder`
-  // instead of falling through to `sealed_folder`, while keeping zero oracle
-  // for another user's ids (`space_id = ?1`).
-  const own = await env.DB.prepare(
-    `select 1 from (
-       select 1 from ${MEMORY_ITEM} and a.space_id = ?1 and a.id in (select value from json_each(?2))
-       union all
-       select 1 from folders f where ${sealedKindRaw("f")} and f.space_id = ?1 and f.id in (select value from json_each(?2))
-     ) limit 1`,
-  )
-    .bind(callerId, JSON.stringify(unresolved))
-    .first();
-  if (own !== null) throw memoryRefusal();
+  if (
+    folderPaths &&
+    folderPaths.paths.length > 0 &&
+    (folderPaths.spaceId === undefined || folderPaths.spaceId === callerId)
+  ) {
+    for (const rawPath of folderPaths.paths) {
+      const segments = rawPath
+        .split("/")
+        .map((s) => stripNameControls(s).trim())
+        .filter((s) => s.length > 0);
+      if (segments.length === 0) continue;
+      let parentId: string | null = null;
+      for (const seg of segments) {
+        // page-read-ok: system resolves one segment in the caller's personal space to detect sealed Memory folders without any cross-user oracle
+        const row: { id: string; kind: string } | null = await env.DB.prepare(
+          `select id, kind from folders
+            where space_id = ?1 and coalesce(parent_id, '') = coalesce(?2, '')
+              and name = ?3 collate nocase and deleted_at is null
+            limit 1`,
+        )
+          .bind(callerId, parentId, seg)
+          .first<{ id: string; kind: string }>();
+        if (!row) break;
+        if (isSealedKind(row.kind)) throw memoryRefusal();
+        parentId = row.id;
+      }
+    }
+  }
 }
 
 const memoryRefusal = () =>

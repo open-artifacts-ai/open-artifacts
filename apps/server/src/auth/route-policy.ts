@@ -324,7 +324,11 @@ export const enforcePolicy = (
         // (readCapped answers from it); over the cap or not JSON: no body
         // targets, and the handler gives its own 413 or 400.
         let body: Record<string, unknown> | null = null;
-        if (entry.targets.some((x) => x.startsWith("body."))) {
+        const needsBody =
+          entry.targets.some((x) => x.startsWith("body.")) ||
+          Boolean(entry.folderPaths?.some((x) => x.startsWith("body."))) ||
+          Boolean(entry.spaceField?.startsWith("body."));
+        if (needsBody) {
           const cap =
             key === "POST /api/v1/artifacts" ? PUBLISH_BODY_MAX : JSON_BODY_MAX;
           const buf = await readCappedAhead(c, cap);
@@ -341,8 +345,31 @@ export const enforcePolicy = (
           }
         }
         const ids = memoryTargets("route", key, { params, body });
-        if (ids.length)
-          await refuseMemoryWrite(c.env, c.var.user?.id ?? null, ids);
+        const folderPath =
+          entry.folderPaths && body
+            ? {
+                paths: entry.folderPaths
+                  .map((f) =>
+                    f.startsWith("body.") ? body[f.slice(5)] : undefined,
+                  )
+                  .filter(
+                    (v): v is string =>
+                      typeof v === "string" && v.trim() !== "",
+                  ),
+                spaceId:
+                  entry.spaceField?.startsWith("body.") &&
+                  typeof body[entry.spaceField.slice(5)] === "string"
+                    ? (body[entry.spaceField.slice(5)] as string)
+                    : undefined,
+              }
+            : undefined;
+        if (ids.length || folderPath?.paths.length)
+          await refuseMemoryWrite(
+            c.env,
+            c.var.user?.id ?? null,
+            ids,
+            folderPath,
+          );
       }
       await next();
     });
@@ -373,11 +400,30 @@ export async function enforceMcpTool(
   // #1218: no general tool writes a memory item. After enforce, so an
   // inaccessible id has already got the uniform 404.
   if (name !== undefined && Object.hasOwn(MEMORY_GUARD_TOOLS, name)) {
-    const ids = memoryTargets("tool", name, {
-      input: (args ?? {}) as Record<string, unknown>,
-    });
-    if (ids.length)
-      await refuseMemoryWrite(env, c.kind === "user" ? c.user.id : null, ids);
+    const input = (args ?? {}) as Record<string, unknown>;
+    const entry = MEMORY_GUARD_TOOLS[name];
+    const ids = memoryTargets("tool", name, { input });
+    const folderPath =
+      entry && "folderPaths" in entry && entry.folderPaths
+        ? {
+            paths: entry.folderPaths
+              .map((f) => input[f])
+              .filter(
+                (v): v is string => typeof v === "string" && v.trim() !== "",
+              ),
+            spaceId:
+              entry.spaceField && typeof input[entry.spaceField] === "string"
+                ? (input[entry.spaceField] as string)
+                : undefined,
+          }
+        : undefined;
+    if (ids.length || folderPath?.paths.length)
+      await refuseMemoryWrite(
+        env,
+        c.kind === "user" ? c.user.id : null,
+        ids,
+        folderPath,
+      );
   }
 }
 

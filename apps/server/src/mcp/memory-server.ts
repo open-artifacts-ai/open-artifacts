@@ -94,10 +94,11 @@ export async function loadPerUserAlwaysOn(
   req: Request,
   user: Pick<Member, "id" | "role" | "email">,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  credential?: MemoryCredential,
 ): Promise<AlwaysOnItem[]> {
   if (!(await wantsMemoryInstructions(req))) return [];
   if (!(await isMemoryEnabled(env, ctx, user))) return [];
-  return await loadAlwaysOnForInstructions(env, user.id, ctx);
+  return await loadAlwaysOnForInstructions(env, user.id, ctx, { credential });
 }
 
 function memoryErrorResult(e: unknown): CallToolResult {
@@ -229,7 +230,9 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     },
     (input) =>
       runTool("load_memory", async () => {
-        const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec);
+        const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec, {
+          credential: ctx.credential,
+        });
         const projCount = res.project?.items.length ?? 0;
         const summary = res.project
           ? `Loaded ${res.global.alwaysOn.length} always-on, ${res.global.index.length} global index, and ${projCount} project memory item(s) for ${res.project.key}.`

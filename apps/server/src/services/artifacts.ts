@@ -345,12 +345,18 @@ export async function publish(
      */
     sealedFolderId?: string;
     /**
-     * #3895: atomic SQL predicate (`{ sql, params }`) appended to every write
-     * statement in the batch so mid-flight revocation/suspension commits zero rows.
+     * #3895: atomic SQL predicate (`{ sql, params, beforeCommit? }`) embedded
+     * into the D1 write batch so mid-flight revocation/suspension commits zero rows.
      */
-    writeGuard?: { sql: string; params: unknown[] };
+    writeGuard?: {
+      sql: string;
+      params: unknown[];
+      beforeCommit?: () => Promise<void>;
+    };
     /** #3895: statements prepended to the create batch (e.g. atomic sealed folder creation). */
     beforeStatements?: D1PreparedStatement[];
+    /** #3895: true when `beforeStatements` creates `sealedFolderId` in this same batch. */
+    pendingFolder?: boolean;
     /** #1218/#3895: statements appended to the batch (e.g. atomic memory_meta updates). */
     afterStatements?: (args: {
       id: string;
@@ -749,9 +755,16 @@ export async function publish(
 
   // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery),
   // plus any optional #3895 atomic writeGuard (live member + live credential).
+  // Evaluate `wg` ONCE at the earliest write statement in the batch so a
+  // mid-batch 1-second tick of `unixepoch()` can NEVER split a create or
+  // version allocation into a half-written row (`current_version` bumped
+  // without a matching `versions` row).
   const n = uploadIds.length;
   const ids = JSON.stringify(uploadIds);
   const wg = opts.writeGuard;
+  const skipCreateWg = Boolean(
+    opts.beforeStatements?.length && opts.pendingFolder && !n,
+  );
   const guard = `${
     n
       ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
@@ -785,7 +798,7 @@ export async function publish(
              folderIn
                ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})`
                : ""
-           }${guard}`,
+           }${skipCreateWg ? "" : guard}`,
         )
         .bind(
           id,
@@ -813,7 +826,7 @@ export async function publish(
           ...(links ? [spaceId] : []),
           ...role.params,
           ...(folderIn ? [folderIn, spaceId] : []),
-          ...guardArgs,
+          ...(skipCreateWg ? [] : guardArgs),
         ),
     );
     if (reserved)
@@ -870,6 +883,11 @@ export async function publish(
   }
   const pinLegacy = !create;
   const bump = stmts.length + (pinLegacy ? 1 : 0);
+  // For creates, `INSERT INTO artifacts` already evaluated `guard` (uploads +
+  // writeGuard) in this same D1 transaction, so gate the v0 -> v1 bump on
+  // `current_version = 0 and updated_at = now` rather than re-evaluating
+  // `unixepoch()`. Inside `allocateVersion`, the `versions` insert uses
+  // `changes() = 1`, so bump + version insert share ONE single atomic guard.
   stmts.push(
     ...allocateVersion(db, {
       id,
@@ -890,22 +908,26 @@ export async function publish(
         sealedPage,
         plan.format,
         plan.entry,
-        guard,
-        guardArgs,
+        create ? "" : guard,
+        create ? [] : guardArgs,
       ),
-      cas,
+      cas: create
+        ? {
+            before: [" and current_version = 0 and updated_at = ?", [now]],
+            after: [" and current_version = 1", []],
+          }
+        : cas,
       pinLegacy,
       versionAudit: visAudit ?? undefined,
     }),
   );
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
-  // #1218/#3895: guard every search-index write on the version row actually
-  // having been written by this batch (plus any atomic writeGuard) so a
-  // refused edit (0 rows updated / revoked mid-flight) NEVER mutates the
-  // search index. A sealed memory scope's cap is checked in this same batch,
-  // plus any atomic post-version statements (e.g. memory_meta always_on=0).
-  const writtenGuard = versionWrittenGuard(id, user.id, now, wg);
+  // #1218/#3895: guard every post-version write on the version row actually
+  // having been inserted by this batch (which already passed `writeGuard`
+  // atomically) so a refused edit NEVER mutates search indexes or memory_meta,
+  // and a 1-second tick mid-batch can never split the batch.
+  const writtenGuard = versionWrittenGuard(id, user.id, now);
   stmts.push(
     seedSearchStmt(db, id, writtenGuard),
     ...scopeCapStatements(db, id),
@@ -922,24 +944,37 @@ export async function publish(
   if (creator) stmts.push(creator);
   if (!create && (input.title !== undefined || input.description !== undefined))
     stmts.push(syncTitleStmt(env, id, writtenGuard));
-  // Last: the guard above still sees every listed upload unconsumed.
+  // Last: mark uploads consumed only if this batch actually wrote the version.
   if (n)
     stmts.push(
       db
         .prepare(
           `update uploads set consumed = 1
            where id in (select value from json_each(?)) and consumed = 0
-             and exists (select 1 from artifacts where id = ? and deleted_at is null${cas ? cas.after[0] : ""})${guard}`,
+             and (${writtenGuard.sql})`,
         )
-        .bind(ids, id, ...(cas ? cas.after[1] : []), ...guardArgs),
+        .bind(ids, ...writtenGuard.params),
     );
 
   const cleanup = () =>
     written.length ? later(ctx, env.FILES.delete(written)) : undefined;
   let version: number | undefined;
   try {
+    // #3895: in KV / dual OAuth modes, re-verify the live KV grant & access
+    // token immediately before committing the D1 batch (after R2 materialize).
+    if (wg?.beforeCommit) await wg.beforeCommit();
     const res = await db.batch<{ current_version: number }>(stmts);
     version = res[bump]?.results[0]?.current_version;
+    if (
+      version !== undefined &&
+      ((res[bump]?.meta?.changes ?? 1) !== 1 ||
+        (res[bump + 1]?.meta?.changes ?? 0) !== 1)
+    ) {
+      throw new ApiError(
+        "internal",
+        "Version write did not complete atomically; nothing was committed.",
+      );
+    }
   } catch (e) {
     await cleanup();
     const msg = String((e as Error)?.message);
@@ -3148,8 +3183,12 @@ export async function softDelete(
   opts: {
     expectedVersion?: number;
     reason?: string;
-    /** #3895: atomic SQL predicate embedded into the delete UPDATE. */
-    writeGuard?: { sql: string; params: unknown[] };
+    /** #3895: atomic SQL predicate (+ optional pre-commit KV check) embedded into the delete UPDATE. */
+    writeGuard?: {
+      sql: string;
+      params: unknown[];
+      beforeCommit?: () => Promise<void>;
+    };
     /**
      * #1218: statements added to the delete's batch, built from this call's
      * stamp. Each must test that the row holds `deleted_at = stamp`, so a
@@ -3204,6 +3243,7 @@ export async function softDelete(
   // this call's stamp and the authority still matches.
   const mine = `id = ? and deleted_at = ? and ${held}`;
   const mineArgs = [id, now, ...heldArgs];
+  if (wg?.beforeCommit) await wg.beforeCommit();
   const res = await env.DB.batch([
     env.DB.prepare(
       `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${

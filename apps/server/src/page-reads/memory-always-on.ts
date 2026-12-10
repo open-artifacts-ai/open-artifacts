@@ -47,7 +47,10 @@ export async function recordMemoryAlwaysOnProposal(
   },
   opts?: { writeGuard?: MemoryWriteGuard },
 ): Promise<void> {
-  const guard = liveMemoryMemberGuard(env, row.userId, opts?.writeGuard);
+  const guard = liveMemoryMemberGuard(env, row.userId, opts?.writeGuard, {
+    requireCreate: true,
+  });
+  if (guard.beforeCommit) await guard.beforeCommit();
   const titleMatch = row.title !== undefined ? ` and a.title = ?` : "";
   const titleArgs = row.title !== undefined ? [row.title] : [];
   const liveItem = `exists (select 1 from artifacts a where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null and a.current_version = ?${titleMatch})`;
@@ -227,9 +230,34 @@ export async function confirmMemoryAlwaysOnProposal(
     }
   }
 
-  // Enforce `a.current_version = p.version AND a.title = p.title` ATOMICALLY
-  // inside every statement of the confirmation D1 batch so a concurrent edit
-  // or dashboard rename can NEVER activate wording the owner did not approve.
+  // Enforce BOTH exact wording (`a.current_version = p.version AND a.title = p.title`)
+  // AND the 1,500-char L0 instructions budget (`candidateLen + sum(active + 1) <= maxBlockChars`,
+  // excluding items atomically demoted in this same batch) INSIDE the confirmation
+  // UPDATE SQL WHERE clause so concurrent approvals can NEVER exceed the L0 budget.
+  const activeOtherCharsSql = `coalesce((
+    select sum(
+      coalesce(
+        mm2.always_on_chars,
+        4 + length(cast(a2.title as blob)) + coalesce(
+          (select sum(json_extract(e2.value, '$.size'))
+             from json_each(v2.manifest) e2
+            where json_extract(e2.value, '$.path') = 'memory.md'),
+          0
+        )
+      ) + 1
+    )
+      from artifacts a2
+      join memory_meta mm2 on mm2.artifact_id = a2.id
+      join versions v2 on v2.artifact_id = a2.id and v2.version = a2.current_version
+     where a2.space_id = memory_always_on_proposals.user_id
+       and ${sealedRaw("a2")}
+       and a2.deleted_at is null
+       and (coalesce(mm2.always_on, 0) = 1 and mm2.always_on_version = a2.current_version and mm2.always_on_title = a2.title)
+       and a2.id <> memory_always_on_proposals.artifact_id
+       and (mm2.expires_at is null or mm2.expires_at > ?1)
+       and a2.id not in (select value from json_each(?8))
+  ), 0)`;
+
   const confirmedNowGuard = `exists (
     select 1 from memory_always_on_proposals p
       join artifacts a on a.id = p.artifact_id
@@ -262,7 +290,8 @@ export async function confirmMemoryAlwaysOnProposal(
                and a.deleted_at is null
                and a.current_version = memory_always_on_proposals.version
                and a.title = memory_always_on_proposals.title
-          )`,
+          )
+          and (?7 + ${activeOtherCharsSql} <= ?9)`,
     ).bind(
       now,
       proposal.id,
@@ -270,15 +299,19 @@ export async function confirmMemoryAlwaysOnProposal(
       proposal.artifactId,
       proposal.version,
       proposal.title,
+      candidateLen,
+      JSON.stringify(demotedIds),
+      maxBlockChars,
     ),
     env.DB.prepare(
-      `insert into memory_meta (artifact_id, user_id, always_on, always_on_version, always_on_title, last_used_at, hit_count)
-       select ?1, ?2, 1, ?5, ?6, ?3, 0
+      `insert into memory_meta (artifact_id, user_id, always_on, always_on_version, always_on_title, always_on_chars, last_used_at, hit_count)
+       select ?1, ?2, 1, ?5, ?6, ?7, ?3, 0
         where ${confirmedNowGuard}
        on conflict (artifact_id) do update
           set always_on = 1,
               always_on_version = excluded.always_on_version,
               always_on_title = excluded.always_on_title,
+              always_on_chars = excluded.always_on_chars,
               last_used_at = excluded.last_used_at`,
     ).bind(
       proposal.artifactId,
@@ -287,6 +320,7 @@ export async function confirmMemoryAlwaysOnProposal(
       proposal.id,
       proposal.version,
       proposal.title,
+      candidateLen,
     ),
   ];
 
@@ -294,7 +328,7 @@ export async function confirmMemoryAlwaysOnProposal(
     stmts.push(
       env.DB.prepare(
         `update memory_meta
-            set always_on = 0, always_on_version = null, always_on_title = null
+            set always_on = 0, always_on_version = null, always_on_title = null, always_on_chars = null
           where artifact_id = ?1 and user_id = ?2
             and ${confirmedNowGuard}`,
       ).bind(demoteId, proposal.userId, now, proposal.id),
@@ -303,7 +337,9 @@ export async function confirmMemoryAlwaysOnProposal(
 
   const results = await env.DB.batch(stmts);
   if ((results[0]?.meta?.changes ?? 0) === 0) {
-    // Re-read the artifact to report whether it was deleted, edited/renamed mid-flight, or already decided.
+    // Re-read the artifact and proposal to report whether it was deleted,
+    // edited/renamed mid-flight, lost the atomic L0 1,500-char budget race,
+    // or was already decided.
     // page-read-ok: own-rows checks live version and title after atomic confirmation no-op
     const latest = await env.DB.prepare(
       `select a.current_version as version, a.title as title
@@ -326,6 +362,19 @@ export async function confirmMemoryAlwaysOnProposal(
         "version_conflict",
         `This memory item changed (now version ${latest.version}, proposed at version ${proposal.version}). Save again with alwaysOn: true to confirm the latest text.`,
         { currentVersion: latest.version, proposedVersion: proposal.version },
+      );
+    }
+    const stillPending = await env.DB.prepare(
+      `select 1 as ok from memory_always_on_proposals
+        where id = ?1 and user_id = ?2 and status = 'pending'`,
+    )
+      .bind(proposal.id, proposal.userId)
+      .first<{ ok: number }>();
+    if (stillPending) {
+      throw new ApiError(
+        "memory_full",
+        `Always-on memory would exceed the ${maxBlockChars}-character budget after a concurrent confirmation. Confirm again to demote the coldest rule.`,
+        { limit: maxBlockChars },
       );
     }
     throw new ApiError(

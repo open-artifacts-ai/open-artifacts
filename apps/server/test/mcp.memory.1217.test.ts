@@ -586,29 +586,90 @@ describe("the memory connection (#1217): metadata", () => {
 
 const MEMORY_PATH_SLASH = `${MEMORY_MCP_PATH}/`;
 
-describe("the memory connection (#1217): consent is not open yet", () => {
+describe("the memory connection (#1217/#1218): OAuth consent follows memory.enabled", () => {
   const fresh = async (email: string) => {
     const m = await login(email);
     return { m, clientId: await register("Memory Asker") };
   };
 
-  it("a memory authorization request is refused before consent: invalid_target, redirected to the client", async () => {
-    const { m, clientId } = await fresh(`mem-consent-${tag}@x.com`);
+  it("when memory.enabled is OFF, a memory authorization request is refused before consent with invalid_target", async () => {
+    const { m, clientId } = await fresh(`mem-consent-off-${tag}@x.com`);
     const url = authorizeUrl(clientId, (await pkce()).challenge).replace(
       encodeURIComponent(MCP_URL),
       encodeURIComponent(MEMORY_URL),
     );
     expect(url).toContain(encodeURIComponent(MEMORY_URL));
-    const page = await consentPage(url, m.cookie, memEnv());
+    const page = await consentPage(url, m.cookie, E());
     expect(page.r.status).toBe(302);
     const loc = new URL(page.r.headers.get("location") ?? "");
     expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
     expect(loc.searchParams.get("error")).toBe("invalid_target");
-    expect(loc.searchParams.get("error_description")).toBe(
-      "The memory connection is not open yet.",
-    );
     expect(loc.searchParams.get("state")).toBe("st4te");
     expect(page.csrf).toBe("");
+  });
+
+  it("Codex v3 Finding 10: when memory.enabled is ON, /memory/mcp OAuth consent & token exchange succeed cleanly and mint a /memory/mcp-scoped token", async () => {
+    const { m, clientId } = await fresh(`mem-consent-on-${tag}@x.com`);
+    const { verifier, challenge } = await pkce();
+    const url = authorizeUrl(clientId, challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+    const page = await consentPage(url, m.cookie, memEnv());
+    expect(page.r.status).toBe(200);
+    expect(page.csrf).not.toBe("");
+    expect(page.request).not.toBe("");
+
+    const approveBody = new URLSearchParams({
+      request: page.request,
+      csrf: page.csrf,
+      decision: "approve",
+    }).toString();
+    const approved = await callWorker(
+      new Request(`${APP}/oauth/authorize`, {
+        method: "POST",
+        headers: {
+          cookie: [m.cookie, ...page.cookies].join("; "),
+          "content-type": "application/x-www-form-urlencoded",
+          "content-length": String(approveBody.length),
+          "sec-fetch-site": "same-origin",
+        },
+        body: approveBody,
+      }),
+      memEnv(),
+    );
+    expect(approved.status).toBe(302);
+    const redir = new URL(approved.headers.get("location") ?? "");
+    expect(`${redir.origin}${redir.pathname}`).toBe(REDIRECT);
+    const code = redir.searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    const tokRes = await callWorker(
+      new Request(`${APP}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: code as string,
+          redirect_uri: REDIRECT,
+          client_id: clientId,
+          code_verifier: verifier,
+          resource: MEMORY_URL,
+        }).toString(),
+      }),
+      memEnv(),
+    );
+    expect(tokRes.status).toBe(200);
+    const tok = (await tokRes.json()) as {
+      access_token: string;
+      refresh_token?: string;
+    };
+    expect(tok.access_token).toBeTruthy();
+    // Accepted on /memory/mcp, refused on /mcp!
+    expect((await rpc(MEMORY_URL, `Bearer ${tok.access_token}`)).status).toBe(
+      200,
+    );
+    expect((await rpc(MCP_URL, `Bearer ${tok.access_token}`)).status).toBe(401);
   });
 
   it("no resource means /mcp (consent shows); an unknown resource is invalid_target", async () => {

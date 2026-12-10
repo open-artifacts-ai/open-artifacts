@@ -15,11 +15,14 @@ import {
   type MemorySource,
   MemorySourcesSchema,
   newId,
+  PLAN_STALE_MS,
   type ProjectKey,
+  parseTier,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
   type SaveMemoryOutput,
 } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
 import {
   callerOf,
   capOfCaller,
@@ -31,17 +34,24 @@ import { sealedKindRaw } from "../auth/sealed.js";
 import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
 import {
   billingActive,
+  CHECK_KEY,
   PLAN_KEY,
   planError,
   refuseViewOnly,
 } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
+import {
+  type MemoryCredential,
+  type MemoryWriteGuard,
+  memoryReadCredentialGuardSql,
+  verifyMemoryReadCredential,
+} from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import { publish, softDelete } from "../services/artifacts.js";
 import { closeMatchQuery } from "../services/search.js";
+import { getUserWithEpoch } from "../services/users.js";
 import {
   buildSealedFolderStmts,
   createSealedFolder,
@@ -79,32 +89,109 @@ const isUniqueErr = (e: unknown): boolean =>
   /UNIQUE constraint failed/i.test(String((e as Error)?.message));
 
 /**
+ * Hosted billing create/write entitlement predicate in SQLite matching
+ * `effectivePlan` + `withEpoch` + `mayCreate` (`refuseViewOnly` + `cap = "plan"`):
+ * - Blocks EVERYONE (including billing contact) under unpaid-Solo `viewOnly`
+ *   (lapsed or past-due grace expired on Solo / expired Trial).
+ * - Blocks every non-billing-contact member whenever `plan.lock !== null`
+ *   (solo, free, ended trial, suspended, lapsed, expired past-due, or >7d
+ *   billing outage) so a mid-request billing downgrade can NEVER create or
+ *   mutate memory.
+ */
+function billingCreateEntitlementSql(env: Env): {
+  sql: string;
+  params: unknown[];
+} {
+  if (!billingActive(env)) return { sql: "", params: [] };
+  const provisioned = parseTier(env.TIER);
+  const provPaid = provisioned === "team" || provisioned === "business" ? 1 : 0;
+  const provUncapped =
+    provisioned === "team" ||
+    provisioned === "business" ||
+    provisioned === "trial"
+      ? 1
+      : 0;
+  const bp = `(select bs.value from settings bs where bs.key = '${PLAN_KEY}' and json_valid(bs.value))`;
+  const bc = `(select bcs.value from settings bcs where bcs.key = '${CHECK_KEY}' and json_valid(bcs.value))`;
+  const nowMs = `(unixepoch() * 1000)`;
+  const isContact = `(mu.role = 'owner' and mu.id is ${contactIdSql("?")})`;
+  const noRow = `(${bp} is null or (json_extract(${bp}, '$.version') = 0 and ${provPaid} = 1))`;
+  const good = `max(coalesce(json_extract(${bp}, '$.asOf'), -1), coalesce(json_extract(${bc}, '$.lastGoodAt'), -1))`;
+  const since = `(case when ${good} >= 0 then ${good} else json_extract(${bc}, '$.failingSince') end)`;
+  const stale = `(${since} is not null and (${nowMs} - ${since}) > ${PLAN_STALE_MS})`;
+  const effTier = `(case when ${noRow} then '${provisioned ?? "solo"}' when json_extract(${bp}, '$.tier') = 'trial' and json_extract(${bp}, '$.trialEndsAt') is not null and ${nowMs} > json_extract(${bp}, '$.trialEndsAt') then 'solo' else coalesce(json_extract(${bp}, '$.tier'), 'solo') end)`;
+  const effStatus = `(case when ${noRow} then 'active' else coalesce(json_extract(${bp}, '$.status'), 'active') end)`;
+  const graceOver = `(${effStatus} = 'past_due' and ${nowMs} > coalesce(json_extract(${bp}, '$.graceUntil'), coalesce(json_extract(${bp}, '$.asOf'), ${nowMs}) + ${PLAN_STALE_MS}))`;
+  const isViewOnly = `(not ${stale} and ${effTier} = 'solo' and (${effStatus} = 'lapsed' or ${graceOver}))`;
+  const isUncapped = `(not ${stale} and ${effStatus} not in ('suspended', 'lapsed') and not ${graceOver} and (case when ${noRow} then ${provUncapped} = 1 else (${effTier} in ('team', 'business') or (${effTier} = 'trial' and json_extract(${bp}, '$.trialEndsAt') is not null and ${nowMs} <= json_extract(${bp}, '$.trialEndsAt'))) end))`;
+  return {
+    sql: ` and not ${isViewOnly} and (${isUncapped} or ${isContact})`,
+    params: [configuredOwnerEmail(env)],
+  };
+}
+
+/**
  * #3895: live member eligibility predicate embedded directly inside every
  * memory write batch and post-fetch read recheck: active, non-guest team role,
  * not manually or sync-restricted, not blocked by directory `customer_mismatch`,
- * and not blocked by hosted billing instance suspension (matching `canConnect`
- * and `getUserWithEpoch` on main `/mcp`), optionally combined with a credential
- * liveness predicate.
+ * and not blocked by hosted billing instance suspension (for reads) or full
+ * billing/tier create entitlement (`requireCreate`, matching `mayCreate` /
+ * `effectivePlan`, for writes), optionally combined with a credential liveness
+ * predicate (preserving `beforeCommit` for KV/dual OAuth verification).
  */
 export function liveMemoryMemberGuard(
   env: Env,
   userId: string,
   extra?: MemoryWriteGuard,
+  opts?: { requireCreate?: boolean },
 ): MemoryWriteGuard {
   const mismatchGuard = `not (coalesce((select ds.value from directory_state ds where ds.key = 'sync.state'), '') = 'customer_mismatch' and exists (select 1 from identities di where di.user_id = mu.id and di.provider = 'google' and di.directory_bound = 1))`;
   const hosted = billingActive(env);
-  const billingSuspendedGuard = hosted
-    ? ` and (not exists (select 1 from settings bs where bs.key = '${PLAN_KEY}' and json_valid(bs.value) and json_extract(bs.value, '$.status') = 'suspended') or (mu.role = 'owner' and mu.id is ${contactIdSql("?")}))`
-    : "";
-  const baseSql = `exists (select 1 from users mu where mu.id = ? and mu.status = 'active' and mu.role in ('owner', 'admin', 'member') and mu.restricted_manual = 0 and mu.restricted_sync = 0 and ${mismatchGuard}${billingSuspendedGuard})`;
-  const baseParams: unknown[] = hosted
-    ? [userId, configuredOwnerEmail(env)]
-    : [userId];
+  const billingGuard = opts?.requireCreate
+    ? billingCreateEntitlementSql(env)
+    : hosted
+      ? {
+          sql: ` and (not exists (select 1 from settings bs where bs.key = '${PLAN_KEY}' and json_valid(bs.value) and json_extract(bs.value, '$.status') = 'suspended') or (mu.role = 'owner' and mu.id is ${contactIdSql("?")}))`,
+          params: [configuredOwnerEmail(env)],
+        }
+      : { sql: "", params: [] as unknown[] };
+  const baseSql = `exists (select 1 from users mu where mu.id = ? and mu.status = 'active' and mu.role in ('owner', 'admin', 'member') and mu.restricted_manual = 0 and mu.restricted_sync = 0 and ${mismatchGuard}${billingGuard.sql})`;
+  const baseParams: unknown[] = [userId, ...billingGuard.params];
   if (!extra) return { sql: baseSql, params: baseParams };
   return {
     sql: `(${baseSql} and (${extra.sql}))`,
     params: [...baseParams, ...extra.params],
+    ...(extra.beforeCommit ? { beforeCommit: extra.beforeCommit } : {}),
   };
+}
+
+/**
+ * Post-fetch live recheck for `/memory/mcp` reads (`loadAlwaysOnForInstructions`,
+ * `loadMemory`, `memory_search`): re-verifies live credential/grant (uncached
+ * KV/D1 lookup when `credential` is supplied) AND live member eligibility +
+ * SQL credential liveness AFTER reading R2/D1 content and BEFORE releasing it.
+ */
+export async function recheckLiveMemoryAccess(
+  env: Env,
+  userId: string,
+  credential?: MemoryCredential,
+): Promise<void> {
+  if (credential) {
+    await verifyMemoryReadCredential(env, userId, credential);
+  }
+  const credGuard = credential
+    ? memoryReadCredentialGuardSql(env, userId, credential)
+    : undefined;
+  const guard = liveMemoryMemberGuard(env, userId, credGuard);
+  const ok = await env.DB.prepare(`select 1 as ok where (${guard.sql})`)
+    .bind(...guard.params)
+    .first<{ ok: number }>();
+  if (!ok) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory credential or membership is no longer valid.",
+    );
+  }
 }
 
 /**
@@ -168,7 +255,7 @@ export function clearMemoryAlwaysOnStmts(
     db
       .prepare(
         `update memory_meta
-            set always_on = 0, always_on_version = null, always_on_title = null
+            set always_on = 0, always_on_version = null, always_on_title = null, always_on_chars = null
           where artifact_id = ? and always_on = 1${guard}`,
       )
       .bind(artifactId, ...guardParams),
@@ -550,15 +637,25 @@ export async function loadAlwaysOnForInstructions(
   env: Env,
   userId: string,
   ctx?: Ctx,
+  opts?: { credential?: MemoryCredential },
 ): Promise<LoadedAlwaysOnItem[]> {
   const root = await sealedRoot(env, userId);
-  if (!root) return [];
+  if (!root) {
+    await recheckLiveMemoryAccess(env, userId, opts?.credential);
+    return [];
+  }
   const now = Date.now();
   const items = (await scopeItems(env, userId, root.id))
     .filter((i) => i.alwaysOn === 1 && isLiveItem(i, now))
     .sort(hotOrder);
-  if (items.length === 0) return [];
+  if (items.length === 0) {
+    await recheckLiveMemoryAccess(env, userId, opts?.credential);
+    return [];
+  }
   const bodies = await Promise.all(items.map((i) => readBody(env, i.manifest)));
+  // Re-verify live credential/grant & member eligibility AFTER reading R2/D1
+  // content and BEFORE touching usage or releasing L0 instructions.
+  await recheckLiveMemoryAccess(env, userId, opts?.credential);
   const selected: LoadedAlwaysOnItem[] = [];
   let chars = 0;
   for (let idx = 0; idx < items.length; idx++) {
@@ -594,6 +691,7 @@ export async function loadMemory(
   user: Member,
   input: LoadMemoryInput,
   ctx?: Ctx,
+  opts?: { credential?: MemoryCredential },
 ): Promise<LoadMemoryOutput> {
   const { project } = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
   const now = Date.now();
@@ -679,6 +777,9 @@ export async function loadMemory(
       };
     }
   }
+  // Re-verify live credential/grant & member eligibility AFTER reading D1/R2
+  // content and BEFORE recording usage or releasing global/project memory.
+  await recheckLiveMemoryAccess(env, user.id, opts?.credential);
   if (usedIds.length > 0) {
     await touchMemoryUsage(env, user.id, usedIds, now, ctx);
   }
@@ -737,13 +838,14 @@ function buildMemoryMetaStmts(
       : [args.artifactId];
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
-      `insert into memory_meta (artifact_id, user_id, always_on, always_on_version, always_on_title, sources, last_used_at, hit_count, expires_at)
-       select ?, ?, ?, null, null, ?, ?, 0, ?
+      `insert into memory_meta (artifact_id, user_id, always_on, always_on_version, always_on_title, always_on_chars, sources, last_used_at, hit_count, expires_at)
+       select ?, ?, ?, null, null, null, ?, ?, 0, ?
         where ${artExists} and (${args.guard.sql})
        on conflict (artifact_id) do update
           set always_on = excluded.always_on,
               always_on_version = null,
               always_on_title = null,
+              always_on_chars = null,
               sources = excluded.sources,
               last_used_at = excluded.last_used_at,
               expires_at = excluded.expires_at`,
@@ -944,6 +1046,16 @@ async function planNewMemoryFolder(
   }
 
   const projectFolderId = newId();
+  // If root is being created in this same batch, Statement 0 already evaluates
+  // `guard` (including `unixepoch()`). Gate the child project folder and
+  // `memory_projects` row on the parent/folder existing in this transaction so
+  // a 1-second mid-batch clock tick can never leave a half-created hierarchy.
+  const childGuard: MemoryWriteGuard = root
+    ? guard
+    : {
+        sql: `exists (select 1 from folders r where r.id = ? and r.space_id = ? and r.deleted_at is null and r.created_at = ?)`,
+        params: [rootId, userId, now],
+      };
   beforeStatements.push(
     ...buildSealedFolderStmts(env, {
       id: projectFolderId,
@@ -951,14 +1063,13 @@ async function planNewMemoryFolder(
       parentId: rootId,
       name: freeName,
       now,
-      guard,
+      guard: childGuard,
     }),
     env.DB.prepare(
       `insert into memory_projects (user_id, key, folder_id, created_at)
        select ?1, ?2, ?3, ?4
-        where exists (select 1 from folders f where f.id = ?3 and f.space_id = ?1 and f.deleted_at is null)
-          and (${guard.sql})`,
-    ).bind(userId, project, projectFolderId, now, ...guard.params),
+        where exists (select 1 from folders f where f.id = ?3 and f.space_id = ?1 and f.deleted_at is null and f.created_at = ?4)`,
+    ).bind(userId, project, projectFolderId, now),
   );
 
   return {
@@ -986,7 +1097,9 @@ export async function saveMemoryCore(
       { bytes, limit: MEMORY_LIMITS.itemBytes },
     );
   const now = Date.now();
-  const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard);
+  const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard, {
+    requireCreate: true,
+  });
   const scope = project === undefined ? "global" : "project";
   const files = { [MEMORY_FILE]: body };
   const content = {
@@ -1069,7 +1182,7 @@ export async function saveMemoryCore(
               now: batchNow,
               expectedVersion: expectedVersion + 1,
               rejectPending: true,
-              guard,
+              guard: versionWrittenGuard(id, user.id, batchNow),
             }),
         },
       );
@@ -1106,6 +1219,10 @@ export async function saveMemoryCore(
     } catch (e) {
       if (isScopeCap(e) || code(e) === "memory_full")
         throw await fullNow(folderId);
+      if (code(e) === "unauthorized") {
+        const live = await getUserWithEpoch(env, user.id);
+        if (live && canConnect(live.user)) mayCreate(live.user);
+      }
       if (code(e) !== "version_conflict") throw e;
       const cur = (await scopeItems(env, user.id, folderId)).find(
         (i) => i.id === id,
@@ -1202,7 +1319,7 @@ export async function saveMemoryCore(
               sources: storedSources,
               expiresAt,
               now: batchNow,
-              guard,
+              guard: versionWrittenGuard(newArtifactId, user.id, batchNow),
             }),
         },
       );
@@ -1210,6 +1327,10 @@ export async function saveMemoryCore(
     } catch (e) {
       if (isScopeCap(e) || code(e) === "memory_full")
         throw await fullNow(folderId);
+      if (code(e) === "unauthorized") {
+        const live = await getUserWithEpoch(env, user.id);
+        if (live && canConnect(live.user)) mayCreate(live.user);
+      }
       if (attempt === 0 && !planned.folderExists && isUniqueErr(e)) continue;
       if (!planned.folderExists && isUniqueErr(e)) {
         throw new ApiError(
@@ -1276,7 +1397,9 @@ export async function forgetMemory(
   const input = parse<ForgetMemoryInput>(ForgetMemoryInputSchema, rawInput);
   const it = await memoryItem(env, user.id, input.id);
   if (!it) throw notFound();
-  const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard);
+  const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard, {
+    requireCreate: true,
+  });
   // The reason is the member's own words and may name the very rule being
   // forgotten: it goes to memory_forgets (owner only), never to the org-visible
   // audit log, which keeps the event alone.

@@ -957,4 +957,60 @@ describe("a memory page stays one markdown memory.md", () => {
     });
     expect(r.status, await r.clone().text()).toBe(201);
   });
+
+  it("Codex v3 Finding 8: REST POST /api/v1/artifacts and MCP publish_artifact targeting owner sealed Memory folder via folderPath return memory_folder (and zero oracle for strangers)", async () => {
+    const proj = await createSealedFolder(E, owner.userId, root, "proj-path");
+    expect(proj.id).toBeTruthy();
+
+    // REST PAT targeting root sealed folder via folderPath (exact & case-insensitive) -> 403 memory_folder
+    for (const folderPath of ["Memory", "memory", "Memory/proj-path"]) {
+      const res = await fetchAndWait(
+        app,
+        new Request(`http://app.test${R.artifacts}`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${ownerPat}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            title: "via folderPath",
+            format: "markdown",
+            content: "blocked",
+            folderPath,
+          }),
+        }),
+      );
+      expect(res.status, folderPath).toBe(403);
+      expect((await errOf(res)).code, folderPath).toBe("memory_folder");
+    }
+
+    // MCP publish_artifact targeting owner sealed folder via folderPath -> memory_folder
+    const mcpRes = await tool(client, "publish_artifact", {
+      title: "via mcp folderPath",
+      format: "markdown",
+      content: "blocked",
+      folderPath: "Memory/proj-path",
+    });
+    isErr(mcpRes, "memory_folder", textOf(mcpRes));
+
+    // Stranger (who has no sealed Memory folder) gets 404 not_found, never a memory_folder oracle!
+    const strangerRes = await fetchAndWait(
+      app,
+      new Request(`http://app.test${R.artifacts}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${strangerPat}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "stranger probe",
+          format: "markdown",
+          content: "probe",
+          folderPath: "Memory",
+        }),
+      }),
+    );
+    expect(strangerRes.status).toBe(404);
+    expect((await errOf(strangerRes)).code).toBe("not_found");
+  });
 });

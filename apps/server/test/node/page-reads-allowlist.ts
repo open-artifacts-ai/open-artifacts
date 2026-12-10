@@ -277,7 +277,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [fc3e3c32a414] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [97f03a482a90] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [1adaacf87d87] for (const t of entry.targets) { let v: unknown; if (...": 1,
       "memoryTargets [30f200b8c094] if (!entry) throw new Error(`memory guard: unclassifi...": 1,
@@ -560,7 +560,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       listVersions: 3,
       listVersionsWaiting: 6,
       patch: 13,
-      publish: 60,
+      publish: 58,
       publishSettings: 4,
       purgeDeleted: 4,
       purgeNow: 4,

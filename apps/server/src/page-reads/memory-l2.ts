@@ -54,6 +54,7 @@ import {
   MEMORY_FILE,
   parseStoredSources,
   projectFolder,
+  recheckLiveMemoryAccess,
   touchMemoryUsage,
 } from "./memory.js";
 import { authorizePage } from "./proof.js";
@@ -71,7 +72,7 @@ const ALL_SCOPES: readonly MemorySearchScope[] = [
   "threads",
   "versions",
 ];
-/** Safe upper bound for full-text artifact streaming reads (2 MiB, never silently truncated at 64 KiB). */
+/** Safe upper bound for the returned output slice of a verbatim text read (2 MiB). */
 export const MAX_ARTIFACT_READ_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_LINES = 400;
 /** Strict upper bound on candidate readable artifacts inspected for historical version messages. */
@@ -261,16 +262,18 @@ function sliceLines(
 }
 
 /**
- * Streaming line scanner over a text R2 body: reads up to `maxBytes` (2 MiB)
- * without truncating at 64 KiB, computes exact `totalLines` across the entire
- * text artifact, and retains only the requested `[fromLine .. fromLine + maxLines - 1]`
- * window in memory. Refuses with `too_large` if the object exceeds `maxBytes`.
+ * Streaming line-by-line scanner over a text R2 body using a streaming
+ * `TextDecoder`: streams arbitrarily large valid text artifacts (> 2 MiB)
+ * without buffering the full file in memory, computes exact `totalLines`,
+ * and retains ONLY the requested `[fromLine .. fromLine + maxLines - 1]`
+ * window in memory (bounded to `maxOutputBytes` to prevent OOM on giant
+ * single-line blobs).
  */
 async function sliceLinesFromStream(
   body: ReadableStream<Uint8Array>,
   fromLine = 1,
   maxLines = DEFAULT_MAX_LINES,
-  maxBytes = MAX_ARTIFACT_READ_BYTES,
+  maxOutputBytes = MAX_ARTIFACT_READ_BYTES,
 ): Promise<{
   slice: string;
   fromLine: number;
@@ -280,42 +283,66 @@ async function sliceLinesFromStream(
   const wantStart = Math.max(1, fromLine);
   const wantEnd = wantStart + maxLines - 1;
   const collected: string[] = [];
+  let collectedChars = 0;
   let lineNum = 1;
   let lastLine = "";
+  let lastLineOverflow = false;
   let carry = "";
-  let bytesRead = 0;
+  let carryOverflow = false;
   const dec = new TextDecoder();
   const reader = body.getReader();
+
+  const appendSegment = async (seg: string, inWindow: boolean) => {
+    if (!seg) return;
+    if (inWindow) {
+      if (collectedChars + carry.length + seg.length > maxOutputBytes) {
+        await reader.cancel().catch(() => {});
+        throw new ApiError(
+          "too_large",
+          `Requested line slice exceeds the ${maxOutputBytes} byte verbatim read limit. Pass a smaller maxLines range.`,
+          { limit: maxOutputBytes },
+        );
+      }
+      carry += seg;
+      return;
+    }
+    // Outside the requested window: never buffer unbounded lines (e.g. a 10 MiB
+    // minified line 1 when caller requested lines 2..50). Keep only up to
+    // maxOutputBytes in `carry` in case wantStart clamps to the final line.
+    if (carryOverflow) return;
+    if (carry.length + seg.length > maxOutputBytes) {
+      carry = "";
+      carryOverflow = true;
+    } else {
+      carry += seg;
+    }
+  };
+
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      let chunk: string;
-      if (done) {
-        chunk = dec.decode();
-      } else {
-        bytesRead += value.byteLength;
-        if (bytesRead > maxBytes) {
-          await reader.cancel().catch(() => {});
-          throw new ApiError(
-            "too_large",
-            `Artifact exceeds the ${maxBytes} byte verbatim read limit.`,
-            { limit: maxBytes },
-          );
-        }
-        chunk = dec.decode(value, { stream: true });
-      }
+      const chunk = done ? dec.decode() : dec.decode(value, { stream: true });
       if (chunk.length > 0) {
-        carry += chunk;
-        let nl = carry.indexOf("\n");
+        let pos = 0;
+        let nl = chunk.indexOf("\n", pos);
         while (nl >= 0) {
-          const line = carry.slice(0, nl);
-          carry = carry.slice(nl + 1);
-          if (lineNum >= wantStart && lineNum <= wantEnd) {
-            collected.push(line);
+          const inWindow = lineNum >= wantStart && lineNum <= wantEnd;
+          await appendSegment(chunk.slice(pos, nl), inWindow);
+          if (inWindow) {
+            collected.push(carry);
+            collectedChars += carry.length + (collected.length > 1 ? 1 : 0);
           }
-          lastLine = line;
+          lastLine = carry;
+          lastLineOverflow = carryOverflow;
+          carry = "";
+          carryOverflow = false;
           lineNum++;
-          nl = carry.indexOf("\n");
+          pos = nl + 1;
+          nl = chunk.indexOf("\n", pos);
+        }
+        if (pos < chunk.length) {
+          const inWindow = lineNum >= wantStart && lineNum <= wantEnd;
+          await appendSegment(chunk.slice(pos), inWindow);
         }
       }
       if (done) break;
@@ -323,12 +350,28 @@ async function sliceLinesFromStream(
   } finally {
     reader.releaseLock();
   }
-  if (lineNum >= wantStart && lineNum <= wantEnd) {
+  const finalInWindow = lineNum >= wantStart && lineNum <= wantEnd;
+  if (finalInWindow) {
+    if (collectedChars + carry.length > maxOutputBytes) {
+      throw new ApiError(
+        "too_large",
+        `Requested line slice exceeds the ${maxOutputBytes} byte verbatim read limit. Pass a smaller maxLines range.`,
+        { limit: maxOutputBytes },
+      );
+    }
     collected.push(carry);
   }
   lastLine = carry;
+  lastLineOverflow = carryOverflow;
   const totalLines = lineNum;
   if (wantStart > totalLines) {
+    if (lastLineOverflow) {
+      throw new ApiError(
+        "too_large",
+        `Requested line slice exceeds the ${maxOutputBytes} byte verbatim read limit.`,
+        { limit: maxOutputBytes },
+      );
+    }
     return {
       slice: lastLine,
       fromLine: totalLines,
@@ -508,7 +551,7 @@ async function searchWordsScope(
            and hr.artifact_id = w.artifact_id
            and hri.thread_id = w.thread_id
            and hri.comment_id = w.comment_id
-           and hri.state = 'held'
+           and hri.state in ('held', 'lapsed')
       )
       and not exists (
         select 1
@@ -781,6 +824,9 @@ export async function memorySearch(
   }
 
   const buckets = await Promise.all(tasks);
+  // Re-verify live credential/grant & member eligibility AFTER reading D1
+  // search buckets and BEFORE releasing any search hits.
+  await recheckLiveMemoryAccess(env, who.user.id, opts?.credential);
   const merged = buckets
     .flat()
     .sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs)
@@ -971,13 +1017,6 @@ export async function memoryRead(
       throw new ApiError(
         "unsupported_format",
         `Artifact ${artifact.id} v${targetVersion} (${fmt}) is binary and cannot be read verbatim as text.`,
-      );
-    }
-    if (entry.size > MAX_ARTIFACT_READ_BYTES) {
-      throw new ApiError(
-        "too_large",
-        `Artifact ${artifact.id} v${targetVersion} (${entry.size} bytes) exceeds the ${MAX_ARTIFACT_READ_BYTES} byte verbatim read limit.`,
-        { bytes: entry.size, limit: MAX_ARTIFACT_READ_BYTES },
       );
     }
     // page-read-ok: authorized by authorize(view[/versions]) immediately above

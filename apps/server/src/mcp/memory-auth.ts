@@ -4,7 +4,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { getUserWithEpoch } from "../services/users.js";
 import { lookupUserGrant } from "./oauth-api.js";
-import { oauthEnv, oauthStoreMode } from "./oauth-store.js";
+import { freshOAuthEnv, oauthStoreMode } from "./oauth-store.js";
 import { mcpResource } from "./server.js";
 
 /**
@@ -38,6 +38,12 @@ export type MemoryCredential =
 export type MemoryWriteGuard = {
   sql: string;
   params: unknown[];
+  /**
+   * Optional live pre-commit check executed immediately before `db.batch`
+   * commits (used in `kv` and `dual` OAuth modes to re-verify the live KV
+   * grant and access token — not revoked, not expired — right before commit).
+   */
+  beforeCommit?: () => Promise<void>;
 };
 
 /**
@@ -73,7 +79,7 @@ export async function lookupUserAccessToken(
   grantId: string,
   tokenId: string,
 ): Promise<StoredOAuthAccessToken | null> {
-  const t = await oauthEnv(env).OAUTH_KV.get<StoredOAuthAccessToken>(
+  const t = await freshOAuthEnv(env).OAUTH_KV.get<StoredOAuthAccessToken>(
     `token:${userId}:${grantId}:${tokenId}`,
     "json",
   );
@@ -83,6 +89,71 @@ export async function lookupUserAccessToken(
   const nowS = Math.floor(Date.now() / 1000);
   if (typeof t.expiresAt === "number" && t.expiresAt <= nowS) return null;
   return t;
+}
+
+/**
+ * Live uncached verification of an OAuth grant + individual access token
+ * against the active store (`kv`, `dual`, or `d1`): verifies not revoked,
+ * not expired, and bound to `/memory/mcp`.
+ */
+async function verifyLiveOAuthGrantAndToken(
+  env: Env,
+  userId: string,
+  cred: Extract<MemoryCredential, { kind: "oauth_grant" }>,
+): Promise<void> {
+  if (!cred.grantId || !cred.tokenId) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory connection grant could not be verified.",
+    );
+  }
+  const nowS = Math.floor(Date.now() / 1000);
+  if (typeof cred.expiresAt === "number" && cred.expiresAt <= nowS) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory access token expired. Reconnect to access memory.",
+    );
+  }
+  const memoryRes = mcpResource(env, MEMORY_MCP_PATH);
+  const freshEnv = freshOAuthEnv(env);
+  const [grant, accessToken] = await Promise.all([
+    lookupUserGrant(freshEnv, userId, cred.grantId),
+    lookupUserAccessToken(freshEnv, userId, cred.grantId, cred.tokenId),
+  ]);
+  if (!grant) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory connection grant was revoked. Reconnect to access memory.",
+    );
+  }
+  const grantExp = (grant as { expiresAt?: unknown }).expiresAt;
+  if (typeof grantExp === "number" && grantExp <= nowS) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory connection grant expired. Reconnect to access memory.",
+    );
+  }
+  const resource = (grant as { resource?: string }).resource;
+  if (resource && resource !== memoryRes) {
+    throw new ApiError(
+      "unauthorized",
+      "This OAuth grant is not bound to the memory endpoint.",
+    );
+  }
+  if (!accessToken) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory access token was revoked or expired. Reconnect to access memory.",
+    );
+  }
+  const aud = accessToken.audience;
+  const audList = Array.isArray(aud) ? aud : aud ? [aud] : [];
+  if (audList.length > 0 && !audList.includes(memoryRes)) {
+    throw new ApiError(
+      "unauthorized",
+      "This OAuth access token is not bound to the memory endpoint.",
+    );
+  }
 }
 
 function buildCredentialGuardSql(
@@ -122,11 +193,14 @@ function buildCredentialGuardSql(
     };
   }
   // kv / dual: every revokeGrant / token delete writes a tombstone
-  // (`expires_at = -now <= unixepoch()`) in oauth_kv, and live/dual rows carry
-  // expires_at / JSON expiresAt evaluated against SQLite unixepoch().
+  // (`expires_at = -now <= unixepoch()`) in oauth_kv, live/dual rows carry
+  // expires_at / JSON expiresAt evaluated against SQLite unixepoch(), AND
+  // `beforeCommit` re-verifies the live KV grant + access token (uncached,
+  // not revoked, not expired) right before the D1 batch commits.
   return {
     sql: `(${statusCheck}${expCheck} and not exists (select 1 from oauth_kv ok where ok.key = ? and ((ok.expires_at is not null and ok.expires_at <= unixepoch()) or (json_valid(ok.value) and json_extract(ok.value, '$.expiresAt') is not null and json_extract(ok.value, '$.expiresAt') <= unixepoch()))) and not exists (select 1 from oauth_kv ot where ot.key = ? and ((ot.expires_at is not null and ot.expires_at <= unixepoch()) or (json_valid(ot.value) and json_extract(ot.value, '$.expiresAt') is not null and json_extract(ot.value, '$.expiresAt') <= unixepoch()))))`,
     params: [userId, cred.issuedAt ?? 0, ...expParams, grantKey, tokenKey],
+    beforeCommit: () => verifyLiveOAuthGrantAndToken(env, userId, cred),
   };
 }
 
@@ -190,51 +264,7 @@ async function verifyMemoryCredential(
         "Your memory connection grant is no longer valid. Reconnect to access memory.",
       );
     }
-    if (!cred.grantId || !cred.tokenId) {
-      throw new ApiError(
-        "unauthorized",
-        "Your memory connection grant could not be verified.",
-      );
-    }
-    const nowS = Math.floor(Date.now() / 1000);
-    if (typeof cred.expiresAt === "number" && cred.expiresAt <= nowS) {
-      throw new ApiError(
-        "unauthorized",
-        "Your memory access token expired. Reconnect to access memory.",
-      );
-    }
-    const memoryRes = mcpResource(env, MEMORY_MCP_PATH);
-    const [grant, accessToken] = await Promise.all([
-      lookupUserGrant(env, userId, cred.grantId),
-      lookupUserAccessToken(env, userId, cred.grantId, cred.tokenId),
-    ]);
-    if (!grant) {
-      throw new ApiError(
-        "unauthorized",
-        "Your memory connection grant was revoked. Reconnect to access memory.",
-      );
-    }
-    const resource = (grant as { resource?: string }).resource;
-    if (resource && resource !== memoryRes) {
-      throw new ApiError(
-        "unauthorized",
-        "This OAuth grant is not bound to the memory endpoint.",
-      );
-    }
-    if (!accessToken) {
-      throw new ApiError(
-        "unauthorized",
-        "Your memory access token was revoked or expired. Reconnect to access memory.",
-      );
-    }
-    const aud = accessToken.audience;
-    const audList = Array.isArray(aud) ? aud : aud ? [aud] : [];
-    if (audList.length > 0 && !audList.includes(memoryRes)) {
-      throw new ApiError(
-        "unauthorized",
-        "This OAuth access token is not bound to the memory endpoint.",
-      );
-    }
+    await verifyLiveOAuthGrantAndToken(env, userId, cred);
     return row.user;
   }
 

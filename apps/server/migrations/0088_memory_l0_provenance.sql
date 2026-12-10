@@ -7,6 +7,7 @@ CREATE TABLE memory_meta (
   always_on         INTEGER NOT NULL DEFAULT 0 CHECK (always_on IN (0, 1)),
   always_on_version INTEGER CHECK (always_on_version IS NULL OR always_on_version >= 1),
   always_on_title   TEXT,
+  always_on_chars   INTEGER CHECK (always_on_chars IS NULL OR always_on_chars >= 0),
   sources           TEXT,
   last_used_at      INTEGER,
   hit_count         INTEGER NOT NULL DEFAULT 0 CHECK (hit_count >= 0),

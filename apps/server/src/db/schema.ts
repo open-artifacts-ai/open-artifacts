@@ -1629,6 +1629,7 @@ export const memoryMeta = sqliteTable(
     alwaysOn: integer("always_on").notNull().default(0),
     alwaysOnVersion: integer("always_on_version"),
     alwaysOnTitle: text("always_on_title"),
+    alwaysOnChars: integer("always_on_chars"),
     sources: text("sources"),
     lastUsedAt: integer("last_used_at"),
     hitCount: integer("hit_count").notNull().default(0),

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -12,6 +13,8 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { isMachineToken } from "@oa/bus-ipc";
 import {
@@ -66,8 +69,10 @@ const readFlags =
   (constants.O_NOFOLLOW ?? 0);
 
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
-const isAnyMachineToken = (tok: string): boolean =>
-  tok.startsWith("oa_machine_") || isMachineToken(tok);
+const isAnyMachineToken = (tok: string): boolean => {
+  const trimmed = tok.trim();
+  return trimmed.startsWith("oa_machine_") || isMachineToken(trimmed);
+};
 
 function assertSafeEndpointUrl(raw: unknown, label: string): URL {
   if (typeof raw !== "string" || !raw) {
@@ -187,7 +192,7 @@ export function readSafeMemoryCredential(
     return {
       origin: canonicalOrigin,
       resource: expectedResource,
-      access_token: parsed.access_token,
+      access_token: parsed.access_token.trim(),
       ...(typeof parsed.refresh_token === "string" && parsed.refresh_token
         ? { refresh_token: parsed.refresh_token }
         : {}),
@@ -289,7 +294,7 @@ export function writeSafeMemoryCredential(
   const payload: MemoryCredentialRecord = {
     origin: canonicalOrigin,
     resource: expectedResource,
-    access_token: record.access_token,
+    access_token: record.access_token.trim(),
     ...(record.refresh_token ? { refresh_token: record.refresh_token } : {}),
     ...(record.token_endpoint ? { token_endpoint: record.token_endpoint } : {}),
     ...(record.client_id ? { client_id: record.client_id } : {}),
@@ -501,7 +506,7 @@ export async function exchangeMemoryOAuthCode(args: {
   const record: MemoryCredentialRecord = {
     origin: args.metadata.origin,
     resource: args.metadata.resource,
-    access_token: data.access_token,
+    access_token: data.access_token.trim(),
     ...(typeof data.refresh_token === "string" && data.refresh_token
       ? { refresh_token: data.refresh_token }
       : {}),
@@ -584,7 +589,7 @@ export async function refreshMemoryOAuthToken(args: {
   }
   const updated: MemoryCredentialRecord = {
     ...current,
-    access_token: data.access_token,
+    access_token: data.access_token.trim(),
     token_endpoint: tokenUrl.href,
     ...(typeof data.refresh_token === "string" && data.refresh_token
       ? { refresh_token: data.refresh_token }
@@ -622,25 +627,260 @@ function readPrivateTokenFile(file: string): string | undefined {
   }
 }
 
+export type InteractiveMemoryAuthOpts = {
+  home: string;
+  origin: string;
+  fetch?: typeof fetch;
+  /** Opens the authorization URL in a browser; defaults to platform open/xdg-open/start. */
+  openBrowser?: (url: string) => Promise<boolean> | boolean;
+  /** Called with the authorization URL (defaults to printing a stderr notice). */
+  onAuthUrl?: (url: string) => void;
+  /** Maximum time to wait for browser OAuth callback (ms, default 120s). */
+  timeoutMs?: number;
+  now?: () => number;
+};
+
+function defaultOpenBrowser(url: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const cmd =
+        process.platform === "darwin"
+          ? "open"
+          : process.platform === "win32"
+            ? "cmd"
+            : "xdg-open";
+      const args =
+        process.platform === "win32" ? ["/c", "start", "", url] : [url];
+      const child = spawn(cmd, args, {
+        detached: true,
+        stdio: "ignore",
+      });
+      child.once("error", () => resolve(false));
+      child.unref();
+      resolve(true);
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/**
+ * Runs the interactive OAuth 2.1 PKCE + dynamic public-client registration flow
+ * for `<origin>/memory/mcp` over an ephemeral loopback (`127.0.0.1`) callback
+ * server and persists the resulting credential mode 0600 to
+ * `<home>/memory-credentials/`. Never reads or falls back to `machine.json`.
+ */
+export async function authenticateMemoryOAuth(
+  opts: InteractiveMemoryAuthOpts,
+): Promise<MemoryCredentialRecord> {
+  const fetchFn = opts.fetch ?? fetch;
+  const now = opts.now ?? Date.now;
+  const canonicalOrigin = memoryMcpUrl(opts.origin).origin;
+  const metadata = await discoverMemoryOAuth(canonicalOrigin, fetchFn);
+  if (!metadata.registrationEndpoint) {
+    throw new Error(
+      `OAuth server for ${canonicalOrigin}/memory/mcp does not advertise a dynamic client registration endpoint.`,
+    );
+  }
+  const regUrl = assertSafeEndpointUrl(
+    metadata.registrationEndpoint,
+    "registration_endpoint",
+  );
+  const pkce = createPkcePair();
+  const state = randomBytes(16).toString("base64url");
+
+  let resolveCb: ((res: { code: string } | { error: string }) => void) | null =
+    null;
+  const cbPromise = new Promise<{ code: string } | { error: string }>(
+    (resolve) => {
+      resolveCb = resolve;
+    },
+  );
+  let settled = false;
+  const server = createServer((req, res) => {
+    let reqUrl: URL;
+    try {
+      reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+    } catch {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Bad request");
+      return;
+    }
+    if (reqUrl.pathname !== "/callback") {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Not found");
+      return;
+    }
+    if (req.method !== "GET") {
+      res.writeHead(405, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Method not allowed");
+      return;
+    }
+    if (settled) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Memory authorization already completed.");
+      return;
+    }
+    if (reqUrl.searchParams.get("state") !== state) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Invalid OAuth state.");
+      return;
+    }
+    const err = reqUrl.searchParams.get("error");
+    if (err) {
+      const desc = reqUrl.searchParams.get("error_description") ?? err;
+      settled = true;
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end(
+        `Open Artifacts Memory authorization failed (${desc}). You can close this tab.`,
+      );
+      resolveCb?.({ error: desc });
+      return;
+    }
+    const code = reqUrl.searchParams.get("code");
+    if (!code) {
+      res.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+      res.end("Missing authorization code.");
+      return;
+    }
+    settled = true;
+    res.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
+    res.end("Open Artifacts Memory connected. You can close this tab.");
+    resolveCb?.({ code });
+  });
+
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const { port } = server.address() as AddressInfo;
+    const redirectUri = `http://127.0.0.1:${port}/callback`;
+
+    const regRes = await fetchFn(regUrl, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+      },
+      body: JSON.stringify({
+        client_name: "Open Artifacts Memory",
+        redirect_uris: [redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!regRes.ok) {
+      throw new Error(
+        `Memory OAuth client registration failed with HTTP ${regRes.status}.`,
+      );
+    }
+    const reg = (await regRes.json()) as {
+      client_id?: unknown;
+      client_secret?: unknown;
+    };
+    if (typeof reg.client_id !== "string" || !reg.client_id.trim()) {
+      throw new Error(
+        "Memory OAuth client registration did not return a client_id.",
+      );
+    }
+    const clientId = reg.client_id.trim();
+    const clientSecret =
+      typeof reg.client_secret === "string" && reg.client_secret.trim()
+        ? reg.client_secret.trim()
+        : undefined;
+
+    const authUrl = buildMemoryAuthorizeUrl({
+      metadata,
+      clientId,
+      redirectUri,
+      codeChallenge: pkce.challenge,
+      state,
+    });
+    const onAuthUrl =
+      opts.onAuthUrl ??
+      ((u: string) => {
+        process.stderr.write(
+          `Authorize Open Artifacts Memory in your browser:\n  ${u}\n`,
+        );
+      });
+    onAuthUrl(authUrl.href);
+    const opener = opts.openBrowser ?? defaultOpenBrowser;
+    await Promise.resolve(opener(authUrl.href)).catch(() => false);
+
+    const outcome = await new Promise<{ code: string } | { error: string }>(
+      (resolve) => {
+        timer = setTimeout(
+          () => resolve({ error: "timed out waiting for OAuth callback" }),
+          timeoutMs,
+        );
+        timer.unref();
+        void cbPromise.then((res) => {
+          if (timer) clearTimeout(timer);
+          resolve(res);
+        });
+      },
+    );
+    if ("error" in outcome) {
+      throw new MemoryAuthRequiredError(
+        `Memory OAuth authorization did not complete: ${outcome.error}`,
+      );
+    }
+    return await exchangeMemoryOAuthCode({
+      home: opts.home,
+      metadata,
+      clientId,
+      clientSecret,
+      code: outcome.code,
+      redirectUri,
+      codeVerifier: pkce.verifier,
+      fetch: fetchFn,
+      now,
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
 export type MemoryTokenStoreOpts = {
   home: string;
   origin: string;
   /** Optional explicit private 0600 file holding a memory PAT or OAuth access token. */
   tokenFile?: string;
-  /** Environment map (reads `OA_MEMORY_TOKEN` when present and non-machine). */
+  /**
+   * Environment map: reads `OA_MEMORY_TOKEN` ONLY when `OA_MEMORY_ORIGIN` is
+   * explicitly set and resolves to the exact target `origin`, so a
+   * multi-instance client can never leak one instance's token to another.
+   */
   env?: Record<string, string | undefined>;
   fetch?: typeof fetch;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
   onWarn?: (msg: string) => void;
+  /**
+   * When enabled (`true` or options object), missing or unrefreshable memory
+   * credentials start the interactive `/memory/mcp` OAuth 2.1 flow inside the
+   * single-flight cross-process lock instead of exiting without auth.
+   */
+  interactiveAuth?:
+    | boolean
+    | Omit<InteractiveMemoryAuthOpts, "home" | "origin" | "fetch" | "now">;
 };
 
 /**
  * Builds the `SingleFlightTokenStore` for `oa-bus mcp-memory`:
  * - Reads ONLY memory-scoped credentials (never `machine.json` or `instances/*.json`),
- * - Unconditionally refuses any `oa_machine_...` token,
+ * - Binds `OA_MEMORY_TOKEN` strictly to an explicit matching `OA_MEMORY_ORIGIN`,
+ * - Unconditionally refuses any `oa_machine_...` token (even whitespace-prefixed),
  * - Refreshes OAuth 2.1 tokens single-flight across processes on 401 via
- *   `memory-auth-<originHash>.lock`.
+ *   `memory-auth-<originHash>.lock`, and optionally runs interactive `/memory/mcp`
+ *   OAuth 2.1 authorization on first use when `interactiveAuth` is enabled.
  */
 export function createMemoryTokenStore(
   opts: MemoryTokenStoreOpts,
@@ -660,6 +900,28 @@ export function createMemoryTokenStore(
     }
     const envTok = envMap.OA_MEMORY_TOKEN?.trim();
     if (envTok) {
+      const envOriginRaw = envMap.OA_MEMORY_ORIGIN?.trim();
+      if (!envOriginRaw) {
+        opts.onWarn?.(
+          `Ignoring OA_MEMORY_TOKEN for ${canonicalOrigin}: set OA_MEMORY_ORIGIN=${canonicalOrigin} to bind the token to a single instance.`,
+        );
+        return undefined;
+      }
+      let envOrigin: string;
+      try {
+        envOrigin = memoryMcpUrl(envOriginRaw).origin;
+      } catch {
+        opts.onWarn?.(
+          `Ignoring OA_MEMORY_TOKEN: invalid OA_MEMORY_ORIGIN "${envOriginRaw}".`,
+        );
+        return undefined;
+      }
+      if (envOrigin !== canonicalOrigin) {
+        opts.onWarn?.(
+          `Ignoring OA_MEMORY_TOKEN bound to ${envOrigin} while targeting ${canonicalOrigin}.`,
+        );
+        return undefined;
+      }
       if (isAnyMachineToken(envTok)) {
         opts.onWarn?.(
           "Refusing OA_MEMORY_TOKEN containing an oa_machine_ token; /memory/mcp requires a memory-scoped OAuth token or PAT.",
@@ -672,14 +934,33 @@ export function createMemoryTokenStore(
   };
   return new SingleFlightTokenStore({
     getToken: readToken,
-    refreshToken: (failedToken) =>
-      refreshMemoryOAuthToken({
+    refreshToken: async (failedToken) => {
+      const refreshed = await refreshMemoryOAuthToken({
         home: opts.home,
         origin: canonicalOrigin,
         failedToken,
         fetch: opts.fetch,
         now: opts.now,
-      }),
+      });
+      if (refreshed) return refreshed;
+      if (!opts.interactiveAuth) return undefined;
+      // Another process may have completed interactive auth while we waited
+      // on the cross-process lock: re-read before opening a browser.
+      const latest = readSafeMemoryCredential(opts.home, canonicalOrigin);
+      if (latest && latest.access_token !== failedToken) {
+        return latest.access_token;
+      }
+      const interactiveOpts =
+        typeof opts.interactiveAuth === "object" ? opts.interactiveAuth : {};
+      const record = await authenticateMemoryOAuth({
+        ...interactiveOpts,
+        home: opts.home,
+        origin: canonicalOrigin,
+        fetch: opts.fetch,
+        now: opts.now,
+      });
+      return record.access_token;
+    },
     lockPath: memoryAuthLock(opts.home, canonicalOrigin),
     now: opts.now,
     wait: opts.wait,

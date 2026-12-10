@@ -153,6 +153,18 @@ export function oauthEnv(env: Env): OAuthEnv {
   return { ...env, OAUTH_KV: store as unknown as KVNamespace };
 }
 
+/**
+ * Builds a brand-new, uncached OAuth store env even if `env` already carries a
+ * per-request `StoreBase` (whose D1 cache lasts 5s). Used by `#3895` live
+ * pre-commit and post-fetch rechecks so mid-flight revocations or expirations
+ * in KV or D1 are always observed immediately.
+ */
+export function freshOAuthEnv(env: Env): OAuthEnv {
+  const baseKv = rawKv(env.OAUTH_KV);
+  const rawEnv: Env = { ...env, OAUTH_KV: baseKv as KVNamespace };
+  return oauthEnv(rawEnv);
+}
+
 // ---------------------------------------------------------------- shared
 
 /** Unix seconds. */

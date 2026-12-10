@@ -937,10 +937,14 @@ export const RULES: Record<string, Rule> = {
     row(i, c) {
       const a = c.artifacts[i];
       if (!a) return null;
+      const alwaysOn = i % 5 === 0 ? 1 : 0;
       return {
         artifact_id: a.id,
         user_id: a.owner,
-        always_on: i % 5 === 0 ? 1 : 0,
+        always_on: alwaysOn,
+        always_on_version: alwaysOn ? 1 : null,
+        always_on_title: alwaysOn ? `Seed memory ${i}` : null,
+        always_on_chars: alwaysOn ? 32 : null,
         sources:
           i % 2 === 0
             ? JSON.stringify([{ kind: "artifact", id: a.id, version: 1 }])
@@ -963,6 +967,7 @@ export const RULES: Record<string, Rule> = {
         user_id: a.owner,
         artifact_id: a.id,
         version: 1,
+        title: `Seed proposal ${i}`,
         ask_artifact_id: a.id,
         thread_id: `thr-mem-${i}`,
         comment_id: `cmt-mem-${i}`,
