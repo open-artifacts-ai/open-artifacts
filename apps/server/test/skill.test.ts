@@ -12,12 +12,16 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import {
+  coreFormatHabits,
+  docFormatLine,
+  foldersPublishingLine,
   INSTRUCTIONS,
   LINK_RULE,
   planText,
   RUNTIME_DOC,
   RUNTIME_DOC_URI,
   sizeText,
+  slidesFormatLine,
 } from "../src/mcp/instructions.js";
 import {
   SKILL_HASH,
@@ -33,6 +37,7 @@ import {
   applyDocTools,
   busLine,
   FOLLOW_PR_LINE,
+  formatFeaturesOf,
   IMPORT_DOC_URI,
   renderSkill,
   renderSkillPart,
@@ -206,6 +211,7 @@ describe("skill.md drift", () => {
         APP_HOST: string;
       } & Parameters<typeof busOn>[0];
       const { plan, docBytes } = dataLimits(e);
+      const features = formatFeaturesOf(e as never, {});
       const v: Record<string, string> = {
         ...planText(plan, docBytes),
         origin: skillOrigin(e.APP_HOST),
@@ -216,6 +222,13 @@ describe("skill.md drift", () => {
         upgradeLine: upgradeLine(e),
         busPeers: busLine(busOn(e), skillOrigin(e.APP_HOST)),
         followPr: busOn(e) ? FOLLOW_PR_LINE : "",
+        formatHabits: coreFormatHabits(features),
+        docFormat: docFormatLine(
+          Boolean(features.docs),
+          Boolean(features.docSuggest),
+        ),
+        slidesFormat: slidesFormatLine(Boolean(features.slides)),
+        foldersLine: foldersPublishingLine(Boolean(features.folders)),
       };
       const fresh = applyDocTools(
         renderSkillTemplate(spaces),
@@ -1298,5 +1311,257 @@ describe("import skill part and MCP resource (#1627)", () => {
     const ins = INSTRUCTIONS("paid", `${APP}/skill.md`);
     expect(ins).toContain("create_upload");
     expect(ins).toMatch(/never read/i);
+  });
+});
+
+describe("flag-aware format selection & collaboration habits", () => {
+  const bytes = (s: string) => new TextEncoder().encode(s).byteLength;
+
+  it("all optional flags OFF: includes HTML and Ask cards, omits Docs, Slides, and Folders", async () => {
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: "",
+    });
+    const core = await skill(offEnv);
+    const files = await skillPart("files", offEnv);
+    const ins = INSTRUCTIONS("paid", `${APP}/skill.md`, undefined, false, {});
+    const rt = RUNTIME_DOC("paid", `${APP}/skill.md`, undefined, false, {});
+
+    for (const [label, text] of [
+      ["core", core],
+      ["files", files],
+      ["instructions", ins],
+      ["runtimeDoc", rt],
+    ] as const) {
+      expect(text, `${label}: html dashboards`).toContain("dashboards");
+      expect(text, `${label}: html prototypes`).toContain("prototypes");
+      expect(text, `${label}: html status pages`).toContain("status pages");
+      expect(text, `${label}: ask cards`).toContain("place_ask");
+      expect(text, `${label}: no em dash`).not.toContain("\u2014");
+      expect(text, `${label}: no raw tokens`).not.toContain("{{");
+      // Disabled formats & folders must not be advertised when their flag is OFF.
+      expect(text, `${label}: omits slides`).not.toContain("presenterNotes");
+      expect(text, `${label}: omits slides.json`).not.toContain("slides.json");
+      expect(text, `${label}: omits raw HTML decks`).not.toContain(
+        "HTML decks",
+      );
+      expect(text, `${label}: omits edit_doc`).not.toContain("edit_doc");
+      expect(text, `${label}: omits suggest_folder`).not.toContain(
+        "suggest_folder",
+      );
+      expect(text, `${label}: omits folderId`).not.toContain("folderId");
+    }
+  });
+
+  it("slides.enabled ON: advertises Native Slides without advertising disabled Docs or Folders, with distinct ETag", async () => {
+    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const slidesEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: "slides.enabled",
+    });
+    const core = await skill(slidesEnv);
+    const files = await skillPart("files", slidesEnv);
+
+    expect(core).toContain("`slides`");
+    expect(core).toContain("presenterNotes");
+    expect(core).toContain("instead of raw HTML decks");
+    expect(core).not.toContain("edit_doc");
+    expect(core).not.toContain("suggest_folder");
+
+    expect(files).toContain("native presentation decks");
+    expect(files).toContain("progressive builds");
+    expect(files).toContain("presenterNotes");
+    expect(files).toContain("slides.json");
+    expect(files).toContain("instead of hand-rolling raw HTML decks");
+    expect(files).not.toContain("edit_doc");
+    expect(files).not.toContain("suggest_folder");
+
+    const offEtag = skillEtag(offEnv);
+    const slidesEtag = skillEtag(slidesEnv);
+    expect(slidesEtag).not.toBe(offEtag);
+    expect(skillPartEtag("files", slidesEnv)).not.toBe(
+      skillPartEtag("files", offEnv),
+    );
+    const nm = await get(
+      `${APP}/skill.md`,
+      { headers: { "if-none-match": slidesEtag } },
+      slidesEnv,
+    );
+    expect(nm.status).toBe(304);
+    const stale = await get(
+      `${APP}/skill.md`,
+      { headers: { "if-none-match": offEtag } },
+      slidesEnv,
+    );
+    expect(stale.status).toBe(200);
+  });
+
+  it("folders.enabled ON: advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
+    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const foldersEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: "folders.enabled",
+    });
+    const core = await skill(foldersEnv);
+    const files = await skillPart("files", foldersEnv);
+
+    expect(core).toContain("folderId");
+    expect(core).toContain("suggest_folder");
+    expect(core).not.toContain("presenterNotes");
+    expect(core).not.toContain("edit_doc");
+
+    expect(files).toContain("Organize related artifacts into folders");
+    expect(files).toContain("suggest_folder");
+    expect(files).toContain("folderId");
+    expect(files).not.toContain("presenterNotes");
+    expect(files).not.toContain("edit_doc");
+
+    expect(skillEtag(foldersEnv)).not.toBe(skillEtag(offEnv));
+  });
+
+  it("Collaborative Docs ON: advertises format doc + edit_doc, and adds suggest: true only when docs.suggesting_and_ask_bar is ON", async () => {
+    const docsOnlyEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "1",
+      FLAG_OVERRIDES: "",
+    });
+    const docsSuggestEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "1",
+      FLAG_OVERRIDES: "docs.suggesting_and_ask_bar",
+    });
+
+    const coreNoSuggest = await skill(docsOnlyEnv);
+    const filesNoSuggest = await skillPart("files", docsOnlyEnv);
+    expect(coreNoSuggest).toContain("`doc`");
+    expect(coreNoSuggest).toContain("`edit_doc`");
+    expect(coreNoSuggest).not.toContain("suggest: true");
+    expect(filesNoSuggest).toContain("- doc: a collaborative document");
+    expect(filesNoSuggest).toContain("Prefer edit_doc");
+    expect(filesNoSuggest).not.toContain("suggest: true");
+
+    const coreSuggest = await skill(docsSuggestEnv);
+    const filesSuggest = await skillPart("files", docsSuggestEnv);
+    expect(coreSuggest).toContain("`doc`");
+    expect(coreSuggest).toContain("`edit_doc`");
+    expect(coreSuggest).toContain("`suggest: true`");
+    expect(coreSuggest).toContain("human-authored docs");
+    expect(filesSuggest).toContain("review with suggestions");
+    expect(filesSuggest).toContain("suggest: true");
+    expect(filesSuggest).toContain("silently overwriting");
+
+    expect(skillEtag(docsSuggestEnv)).not.toBe(skillEtag(docsOnlyEnv));
+  });
+
+  it("live MCP initialize & runtime doc reflect enabled/disabled Quonfig flags", async () => {
+    const u = await login(
+      `flags-mcp-${newId().slice(0, 6).toLowerCase()}@x.com`,
+    );
+    const pat = (await createPat(env, u.userId, "flags")).token;
+
+    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const cOff = await connect(pat, { env: offEnv });
+    try {
+      const insOff = cOff.getInstructions() ?? "";
+      expect(insOff).toContain('"html"');
+      expect(insOff).toContain("place_ask");
+      expect(insOff).not.toContain("presenterNotes");
+      expect(insOff).not.toContain("suggest_folder");
+      expect(insOff).not.toContain("edit_doc");
+      const rtOff = (
+        (await cOff.readResource({ uri: RUNTIME_DOC_URI })).contents[0] as {
+          text?: string;
+        }
+      )?.text;
+      expect(rtOff).not.toContain("slides.json");
+      expect(rtOff).not.toContain("suggest_folder");
+      expect(rtOff).not.toContain("- doc:");
+    } finally {
+      await cOff.close();
+    }
+
+    const onEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "1",
+      FLAG_OVERRIDES:
+        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+    });
+    const cOn = await connect(pat, { env: onEnv });
+    try {
+      const insOn = cOn.getInstructions() ?? "";
+      expect(insOn).toContain('"html"');
+      expect(insOn).toContain('"doc"');
+      expect(insOn).toContain("edit_doc");
+      expect(insOn).toContain("suggest: true");
+      expect(insOn).toContain('"slides"');
+      expect(insOn).toContain("presenterNotes");
+      expect(insOn).toContain("folderId");
+      expect(insOn).toContain("suggest_folder");
+      expect(insOn).toContain("place_ask");
+      expect(insOn.length).toBeLessThanOrEqual(2_000);
+
+      const rtOn = (
+        (await cOn.readResource({ uri: RUNTIME_DOC_URI })).contents[0] as {
+          text?: string;
+        }
+      )?.text;
+      expect(rtOn).toContain("- doc: a collaborative document");
+      expect(rtOn).toContain("suggest: true");
+      expect(rtOn).toContain("native presentation decks");
+      expect(rtOn).toContain("slides.json");
+      expect(rtOn).toContain("Organize related artifacts into folders");
+
+      const skillOn = (
+        (await cOn.readResource({ uri: SKILL_DOC_URI })).contents[0] as {
+          text?: string;
+        }
+      )?.text;
+      expect(skillOn).toBe(await skill(onEnv));
+    } finally {
+      await cOn.close();
+    }
+  });
+
+  it("core /skill.md stays under 10 KB with >= 300 B headroom even when ALL format flags, bus, and spaces are ON", async () => {
+    const CAP = 10 * 1024;
+    const MIN_HEADROOM = 300;
+    const stagingHost = "t-3167-live.open-artifacts-staging.app";
+    const harnesses: (Harness | undefined)[] = [
+      undefined,
+      ...(Object.keys(harnessSkills) as Harness[]),
+    ];
+    for (const [label, HOSTED] of [
+      ["staging-all-flags", "1"],
+      ["staging-selfhost-all-flags", ""],
+    ] as const) {
+      for (const h of harnesses) {
+        const url = h
+          ? `https://${stagingHost}/skill.md?harness=${h}`
+          : `https://${stagingHost}/skill.md`;
+        const r = await get(
+          url,
+          {},
+          E({
+            APP_HOST: stagingHost,
+            PLAN: "paid",
+            HOSTED,
+            FEATURES: "bus,spaces",
+            DOCS_PREVIEW: "1",
+            FLAG_OVERRIDES:
+              "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+          }),
+        );
+        expect(r.status, `${label}:${h ?? "plain"}`).toBe(200);
+        const md = await r.text();
+        expect(bytes(md), `${label}:${h ?? "plain"}`).toBeLessThanOrEqual(
+          CAP - MIN_HEADROOM,
+        );
+        expect(md).not.toContain("{{");
+        expect(md).not.toContain("\u2014");
+      }
+    }
   });
 });

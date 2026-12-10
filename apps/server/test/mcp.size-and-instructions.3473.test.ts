@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import {
+  type FormatFeatures,
   INSTRUCTIONS,
   INSTRUCTIONS_MAX_CHARS,
   RUNTIME_DOC_URI,
@@ -1191,22 +1192,37 @@ describe("MCP P3 size budget (< 10 KiB default payloads) & P4 instructions (<= 2
 
   // ---------------- P4: Prompt reliability (instructions <= 2,000 chars) ----------------
 
-  it("P4 INSTRUCTIONS stays <= 2,000 chars across every plan, spaces flag, and max-length host URL", () => {
+  it("P4 INSTRUCTIONS stays <= 2,000 chars across every plan, spaces flag, format-flag combo, and max-length host URL", () => {
     const maxHost = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
     const urls = [
       undefined,
       "https://artifacts.leourbina.com/skill.md",
       `https://${maxHost}/skill.md`,
     ];
+    const featureSets: [string, FormatFeatures][] = [
+      ["none", {}],
+      ["docs", { docs: true }],
+      ["docs+suggest", { docs: true, docSuggest: true }],
+      ["slides", { slides: true }],
+      ["folders", { folders: true }],
+      ["all", { docs: true, docSuggest: true, slides: true, folders: true }],
+    ];
     for (const plan of ["free", "paid"] as const) {
       for (const spaces of [false, true]) {
-        for (const url of urls) {
-          const ins = INSTRUCTIONS(plan, url, undefined, spaces);
-          expect(
-            ins.length,
-            `${plan}:${spaces}:${url ?? "none"} length=${ins.length}`,
-          ).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS);
-          expect(ins).not.toContain("{{");
+        for (const [fLabel, features] of featureSets) {
+          for (const url of urls) {
+            const ins = INSTRUCTIONS(plan, url, undefined, spaces, features);
+            expect(
+              ins.length,
+              `${plan}:${spaces}:${fLabel}:${url ?? "none"} length=${ins.length}`,
+            ).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS);
+            expect(
+              utf8Bytes(ins),
+              `${plan}:${spaces}:${fLabel}:${url ?? "none"} bytes=${utf8Bytes(ins)}`,
+            ).toBeLessThan(2048);
+            expect(ins).not.toContain("{{");
+            expect(ins).not.toContain("\u2014");
+          }
         }
       }
     }

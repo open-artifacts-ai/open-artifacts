@@ -25,4 +25,12 @@ describe("smoke expectations follow the spaces feature", () => {
       skillEtagPattern(v, undefined),
     );
   });
+
+  it("accepts optional docs and runtime-flag suffixes", () => {
+    expect(`"${v}-paid-docs-fdsslfo-nospaces-0123abcd"`).toMatch(
+      skillEtagPattern(v, false),
+    );
+    expect(`"${v}-paid-fsl-0123abcd"`).toMatch(skillEtagPattern(v, true));
+    expect(`"${v}-paid-fsl-0123abcd"`).not.toMatch(skillEtagPattern(v, false));
+  });
 });

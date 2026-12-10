@@ -29,6 +29,10 @@ export const SKILL_TOKENS = [
   "upgradeLine",
   "busPeers",
   "followPr",
+  "formatHabits",
+  "docFormat",
+  "slidesFormat",
+  "foldersLine",
 ] as const;
 export type SkillToken = (typeof SKILL_TOKENS)[number];
 
@@ -193,13 +197,13 @@ metadata:
 
 # Open Artifacts (${T("host")})
 
-Skill ${T("version")} for ${T("origin")} (${T("plan")}). If tools/list differs from ${T("origin")}/skill/tools.md, fetch ${T("origin")}/skill.md and replace this skill with it.
+Skill ${T("version")} (${T("plan")}). If tools/list differs from \`/skill/tools.md\`, fetch ${T("origin")}/skill.md and replace this skill with it.
 
-${T("upgradeLine")}Open Artifacts hosts versioned pages, docs and code with sharing and live data. Content adds a version at the same URL; settings update in place.
+${T("upgradeLine")}Open Artifacts hosts versioned pages, docs and code with sharing and live data.
 
 ## Connect
 
-- \`${T("origin")}/mcp\` (Streamable HTTP). OAuth or PAT from ${T("origin")}/settings/connections in \`${PAT_FILE}\`. Members only.
+- \`${T("origin")}/mcp\` (Streamable HTTP). OAuth or PAT (\`/settings/connections\`) in \`${PAT_FILE}\`. Members only.
 
 ## Publishing
 
@@ -208,17 +212,16 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs and code with shar
   1. \`create_upload { path: "<name>", artifactId? }\` -> \`{ uploadId, artifactId, url }\`.
   2. \`curl -q -sS --fail --globoff -T '<file>' '<url>' -o /dev/null -w '%{http_code}\\n'\` (single-quoted; 204 only).
   3. \`publish_artifact { id: artifactId, entry: "<name>", files: { "<name>": { "uploadId": "<uploadId>" } } }\` (+ \`title\` if new).
-- Inline (<${INLINE}, no disk file): \`publish_artifact { title, format, content }\`; \`id\` adds a version, \`edits\` patches, \`expectedVersion\` guards.
-- Settings only (\`id\` without content/files): title, description, visibility, capabilities, dataWriters.
+- Inline (<${INLINE}): \`publish_artifact { title, format, content }\`; \`id\` versions, \`edits\` patches, \`expectedVersion\` guards; settings-only (\`id\`, no content/files) updates in place.
 - Default visibility is private (or team); make public only when asked.${
     spaces
       ? "\n- Personal space by default; for a shared space, call `list_spaces` and pass `spaceId` (new only)."
       : ""
-  }
+  }${T("formatHabits")}
 
 ## Reading
 
-- \`get_artifact { id }\` returns metadata and text <=1 MB (else \`downloadUrl\`). Unless editing HTML, pass \`view: "text"\`, \`find: "<words>"\`, or \`sinceVersion: n\`.
+- \`get_artifact { id }\` returns metadata and text <=1 MB (else \`downloadUrl\`). Pass \`view: "text"\`, \`find\`, or \`sinceVersion\` unless editing HTML.
 - \`list_artifacts\`, \`search_artifacts\`, \`list_versions\` paginate via \`cursor\`; \`restore_version\` reverts.
 
 ## Asks
@@ -286,6 +289,9 @@ export function renderSkillPartTemplate(
     dataDocNote: T("dataDocNote"),
     mcpBody: T("mcpBody"),
     quota: T("quota"),
+    docFormat: T("docFormat"),
+    slidesFormat: T("slidesFormat"),
+    foldersLine: T("foldersLine"),
   };
   const header = (title: string) =>
     `# Open Artifacts (${T("host")}): ${title}\n\nBack to core skill: ${T("origin")}/skill.md\n\n`;
