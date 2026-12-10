@@ -23,6 +23,18 @@ import { newNonce } from "../frame";
 import { fetchSlides } from "../slides";
 import type { LoadedSourceFile, SourceFileMeta } from "../useEditSource";
 import {
+  addCanvasShapeElementInDeck,
+  addCanvasTextElementInDeck,
+  cycleCanvasElementColorInDeck,
+  deleteCanvasElementInDeck,
+  moveCanvasElementInDeck,
+  resizeCanvasElementInDeck,
+  type SlideCanvasMutationResult,
+  setCanvasElementColorInDeck,
+  UNSUPPORTED_CANVAS_HTML_ERROR,
+  updateCanvasElementTextInDeck,
+} from "./slideCanvasHtml";
+import {
   addSlideToDeck,
   canMutateDeckHtml,
   deleteSlideFromDeck,
@@ -822,6 +834,150 @@ export function useSlidesEditor({
     [canEdit, commitDeckMutation],
   );
 
+  const runCanvasMutation = useCallback(
+    (
+      mutate: (
+        curDeck: SlidesManifest,
+        curHtml: string,
+        curNotes: PresenterNotes,
+      ) => SlideCanvasMutationResult | null,
+    ): SlideCanvasMutationResult | null => {
+      if (!canEdit || !deckRef.current || deckHtmlRef.current === null) {
+        return null;
+      }
+      if (!canMutateDeckHtml(deckRef.current, deckHtmlRef.current)) {
+        setError({
+          kind: "unsupported_layout",
+          message: UNSUPPORTED_CANVAS_HTML_ERROR,
+        });
+        return null;
+      }
+      const mutated = mutate(
+        deckRef.current,
+        deckHtmlRef.current,
+        notesRef.current,
+      );
+      if (!mutated) return null;
+      commitDeckMutation(
+        mutated.deck,
+        mutated.html,
+        mutated.notes,
+        mutated.selectedIndex,
+      );
+      return mutated;
+    },
+    [canEdit, commitDeckMutation],
+  );
+
+  const moveElement = useCallback(
+    (slideIndex: number, elementId: string, x: number, y: number) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        moveCanvasElementInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          elementId,
+          x,
+          y,
+        ),
+      ),
+    [runCanvasMutation],
+  );
+
+  const resizeElement = useCallback(
+    (
+      slideIndex: number,
+      elementId: string,
+      box: { x: number; y: number; w: number; h: number },
+    ) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        resizeCanvasElementInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          elementId,
+          box,
+        ),
+      ),
+    [runCanvasMutation],
+  );
+
+  const updateElementText = useCallback(
+    (slideIndex: number, elementId: string, text: string) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        updateCanvasElementTextInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          elementId,
+          text,
+        ),
+      ),
+    [runCanvasMutation],
+  );
+
+  const cycleElementColor = useCallback(
+    (slideIndex: number, elementId: string) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        cycleCanvasElementColorInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          elementId,
+        ),
+      ),
+    [runCanvasMutation],
+  );
+
+  const setElementColor = useCallback(
+    (slideIndex: number, elementId: string, color: string) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        setCanvasElementColorInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          elementId,
+          color,
+        ),
+      ),
+    [runCanvasMutation],
+  );
+
+  const addTextElement = useCallback(
+    (slideIndex: number) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        addCanvasTextElementInDeck(curDeck, curHtml, curNotes, slideIndex),
+      ),
+    [runCanvasMutation],
+  );
+
+  const addShapeElement = useCallback(
+    (slideIndex: number) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        addCanvasShapeElementInDeck(curDeck, curHtml, curNotes, slideIndex),
+      ),
+    [runCanvasMutation],
+  );
+
+  const deleteElement = useCallback(
+    (slideIndex: number, elementId: string) =>
+      runCanvasMutation((curDeck, curHtml, curNotes) =>
+        deleteCanvasElementInDeck(
+          curDeck,
+          curHtml,
+          curNotes,
+          slideIndex,
+          elementId,
+        ),
+      ),
+    [runCanvasMutation],
+  );
+
   const setSlideNote = useCallback(
     (slideId: string, text: string) => {
       if (!canEdit || !notesLoadedRef.current) return;
@@ -1010,6 +1166,17 @@ export function useSlidesEditor({
     return map;
   }, [loadedMap]);
 
+  const canEditCanvas = useMemo(
+    () =>
+      Boolean(
+        canEdit &&
+          deck &&
+          deckHtml !== null &&
+          canMutateDeckHtml(deck, deckHtml),
+      ),
+    [canEdit, deck, deckHtml],
+  );
+
   return {
     deck,
     deckHtml,
@@ -1018,10 +1185,19 @@ export function useSlidesEditor({
     error,
     flushing,
     canMutateDeck: Boolean(canEdit && deck && deckHtml !== null),
+    canEditCanvas,
     addSlide,
     duplicateSlide,
     reorderSlide,
     deleteSlide,
+    moveElement,
+    resizeElement,
+    updateElementText,
+    cycleElementColor,
+    setElementColor,
+    addTextElement,
+    addShapeElement,
+    deleteElement,
     setSlideNote,
     flush,
     retry,

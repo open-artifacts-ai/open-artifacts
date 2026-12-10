@@ -316,6 +316,8 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     ).toBeVisible();
     await expect(page.locator("[data-doc-mode]")).toHaveCount(0);
     await expect(page.locator("[data-slides-filmstrip]")).toHaveCount(0);
+    await expect(page.locator("[data-slides-visual-canvas]")).toHaveCount(0);
+    await expect(page.locator("[data-slides-canvas-tools]")).toHaveCount(0);
     await expect(page.locator("[data-slides-floating-bar]")).toHaveCount(0);
     await expect(page.locator("[data-slides-notes-drawer]")).toHaveCount(0);
   });
@@ -502,6 +504,142 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
           document.documentElement.clientWidth,
       );
       expect(overflow390).toBeLessThanOrEqual(0);
+
+      // Verify Slice 2 visual canvas + left tools are mounted and fit cleanly at 390px
+      await expect(page.locator("[data-slides-visual-canvas]")).toBeVisible();
+      await expect(page.locator("[data-slides-add-text]")).toBeVisible();
+      await expect(page.locator("[data-slides-add-shape]")).toBeVisible();
+      await expect(page.locator("[data-slides-cycle-color]")).toBeVisible();
+      await expect(page.locator("[data-slides-delete-el]")).toBeVisible();
+    });
+  }
+});
+
+test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`flag ON at 1280px (${theme}): drag with center snap guides, resize with dim pill, double-click edit, +Text/+Shape/Color/Delete, Ask Agent element chip, and 0px overflow`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await wireSlidesMock(page, { manualEdit: true, theme });
+      await page.goto(`/a/${DECK_ID}`);
+
+      const canvas = page.locator("[data-slides-visual-canvas]");
+      await expect(canvas).toBeVisible();
+
+      // 16:9 canvas aspect ratio sanity check
+      const canvasBox = await canvas.boundingBox();
+      expect(canvasBox).not.toBeNull();
+      const ratio =
+        (canvasBox?.width ?? 0) / Math.max(1, canvasBox?.height ?? 1);
+      expect(Math.abs(ratio - 16 / 9)).toBeLessThan(0.08);
+
+      // Select Title box -> shows 4 handles + live dimension pill
+      const titleEl = canvas.locator('[data-canvas-el-label="Title box"]');
+      await expect(titleEl).toBeVisible();
+      await titleEl.click();
+      await expect(titleEl).toHaveAttribute("data-selected", "true");
+      await expect(titleEl.locator(".oa-slides-h-dot")).toHaveCount(4);
+      const dimPill = titleEl.locator("[data-canvas-dim-pill]");
+      await expect(dimPill).toBeVisible();
+      const initialDim = await dimPill.textContent();
+
+      // Drag Title box toward center of canvas -> triggers center snap guides & persists position
+      const elBox = await titleEl.boundingBox();
+      expect(elBox).not.toBeNull();
+      if (!canvasBox || !elBox) throw new Error("Missing bounding boxes");
+      const startX = elBox.x + elBox.width / 2;
+      const startY = elBox.y + elBox.height / 2;
+      const centerX = canvasBox.x + canvasBox.width / 2;
+      const centerY = canvasBox.y + canvasBox.height / 2;
+
+      await page.mouse.move(startX, startY);
+      await page.mouse.down();
+      await page.mouse.move(centerX, centerY, { steps: 6 });
+      await expect(page.locator("[data-slides-snap-v='on']")).toBeVisible();
+      await expect(page.locator("[data-slides-snap-h='on']")).toBeVisible();
+      await page.mouse.up();
+      await expect(page.locator("[data-slides-snap-v='on']")).toHaveCount(0);
+
+      // Resize via bottom-right handle -> dimension pill updates live
+      const brHandle = titleEl.locator('[data-canvas-handle="br"]');
+      const brBox = await brHandle.boundingBox();
+      expect(brBox).not.toBeNull();
+      if (!brBox) throw new Error("Missing resize handle box");
+      await page.mouse.move(
+        brBox.x + brBox.width / 2,
+        brBox.y + brBox.height / 2,
+      );
+      await page.mouse.down();
+      await page.mouse.move(
+        brBox.x + brBox.width / 2 - 48,
+        brBox.y + brBox.height / 2 + 28,
+        { steps: 4 },
+      );
+      await page.mouse.up();
+      await expect(dimPill).not.toHaveText(initialDim ?? "");
+
+      // Double-click inline text edit
+      await titleEl.dblclick();
+      const editable = titleEl.locator("[data-canvas-el-text]");
+      await expect(editable).toHaveAttribute("contenteditable", "true");
+      await editable.fill("Rebalanced Color Architecture");
+      await editable.blur();
+      await expect(titleEl).toContainText("Rebalanced Color Architecture");
+
+      // + Text tool inserts positioned text box
+      await page.locator("[data-slides-add-text]").click();
+      const insertedText = canvas.locator('[data-canvas-el-label="Text box"]');
+      await expect(insertedText).toBeVisible();
+      await expect(insertedText).toContainText("New callout text");
+
+      // + Shape tool inserts positioned shape block & selects it
+      await page.locator("[data-slides-add-shape]").click();
+      const insertedShape = canvas.locator('[data-canvas-el-label="Card"]');
+      await expect(insertedShape).toBeVisible();
+      await expect(insertedShape).toContainText("New card");
+      const bgBeforeColor = await insertedShape.evaluate(
+        (el) => getComputedStyle(el).backgroundColor,
+      );
+
+      // Color tool cycles shape fill color
+      await page.locator("[data-slides-cycle-color]").click();
+      await expect
+        .poll(() =>
+          insertedShape.evaluate((el) => getComputedStyle(el).backgroundColor),
+        )
+        .not.toBe(bgBeforeColor);
+
+      // Open Ask Agent while shape is selected -> anchor chip shows "Element: Card" with stable slideId="cover"
+      await page.locator("[data-slides-ask-trigger]").click();
+      const askAnchor = page.locator("[data-slides-ask-anchor]");
+      await expect(askAnchor).toHaveText("Element: Card");
+      await expect(askAnchor).toHaveAttribute(
+        "data-slides-ask-slide-id",
+        "cover",
+      );
+      await page.locator("[data-slides-ask-trigger]").click();
+
+      // Delete tool removes selected shape
+      await page.locator("[data-slides-delete-el]").click();
+      await expect(insertedShape).toHaveCount(0);
+
+      // Silent auto-save (#4139): zero Saving... / Saved text anywhere
+      await expect(page.getByText(/Saving\.\.\.|Saved/i)).toHaveCount(0);
+
+      // Switch to Viewing mode -> zero visual canvas overlays or insert tools
+      await page.getByRole("button", { name: "Slide mode: Editing" }).click();
+      await page.getByRole("menuitem", { name: /Viewing/i }).click();
+      await expect(page.locator("[data-slides-visual-canvas]")).toHaveCount(0);
+      await expect(page.locator("[data-slides-canvas-tools]")).toHaveCount(0);
+
+      // 0px horizontal overflow at 1280px
+      const overflow1280 = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      expect(overflow1280).toBeLessThanOrEqual(0);
     });
   }
 });

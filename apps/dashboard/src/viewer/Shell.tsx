@@ -143,6 +143,8 @@ import { SlidesBottomBar } from "./slides/SlidesBottomBar";
 import { SlidesErrorBanner } from "./slides/SlidesErrorBanner";
 import { SlidesFilmstrip } from "./slides/SlidesFilmstrip";
 import { SlidesNotesDrawer } from "./slides/SlidesNotesDrawer";
+import { SlidesVisualCanvas } from "./slides/SlidesVisualCanvas";
+import { parseSlideCanvas } from "./slides/slideCanvasHtml";
 import { useSlidesEditor } from "./slides/useSlidesEditor";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
@@ -987,6 +989,9 @@ function Viewer({
   const [slideNotesOpen, setSlideNotesOpen] = useState(false);
   const [slideSourceMode, setSlideSourceMode] = useState(false);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
+  const [selectedCanvasElId, setSelectedCanvasElId] = useState<string | null>(
+    null,
+  );
   const pendingGotoSlideRef = useRef<number | null>(null);
   const slidesReloadRef = useRef<() => void>(() => {});
   const slideTouchRef = useRef<() => void>(() => {});
@@ -1138,10 +1143,80 @@ function Viewer({
   const handleSlideDelete = useCallback(
     (index: number) => {
       const nextIdx = slidesEditor.deleteSlide(index);
-      if (nextIdx !== null) setSelectedSlideIdx(nextIdx);
+      if (nextIdx !== null) {
+        setSelectedSlideIdx(nextIdx);
+        setSelectedCanvasElId(null);
+      }
     },
     [slidesEditor.deleteSlide],
   );
+
+  const safeSlideIdx = slidesEditor.deck
+    ? Math.min(
+        selectedSlideIdx,
+        Math.max(0, slidesEditor.deck.slides.length - 1),
+      )
+    : 0;
+  const showVisualCanvas =
+    slides &&
+    slidesEditorEnabled &&
+    slideCanEdit &&
+    effectiveSlideMode === "editing" &&
+    !presentingSlides &&
+    !readingSlides &&
+    !slideSourceMode;
+  const currentSlideCanvas = useMemo(
+    () =>
+      showVisualCanvas
+        ? parseSlideCanvas(
+            slidesEditor.deck,
+            slidesEditor.deckHtml,
+            safeSlideIdx,
+          )
+        : null,
+    [showVisualCanvas, slidesEditor.deck, slidesEditor.deckHtml, safeSlideIdx],
+  );
+  const visualCanvasActive = showVisualCanvas && currentSlideCanvas !== null;
+  const selectedCanvasElement = useMemo(
+    () =>
+      visualCanvasActive && selectedCanvasElId
+        ? (currentSlideCanvas.elements.find(
+            (el) => el.id === selectedCanvasElId,
+          ) ?? null)
+        : null,
+    [visualCanvasActive, currentSlideCanvas, selectedCanvasElId],
+  );
+
+  // Clear element selection when switching slides, modes, or leaving visual canvas.
+  const activeSlideIdForSelection = currentSlideCanvas?.slideId ?? null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clear selection strictly when slide or canvas availability changes
+  useEffect(() => {
+    setSelectedCanvasElId(null);
+  }, [activeSlideIdForSelection, visualCanvasActive]);
+
+  const handleCanvasAddText = useCallback(() => {
+    const res = slidesEditor.addTextElement(safeSlideIdx);
+    if (res) setSelectedCanvasElId(res.selectedElementId);
+  }, [slidesEditor.addTextElement, safeSlideIdx]);
+
+  const handleCanvasAddShape = useCallback(() => {
+    const res = slidesEditor.addShapeElement(safeSlideIdx);
+    if (res) setSelectedCanvasElId(res.selectedElementId);
+  }, [slidesEditor.addShapeElement, safeSlideIdx]);
+
+  const handleCanvasCycleColor = useCallback(() => {
+    if (!selectedCanvasElement) return;
+    slidesEditor.cycleElementColor(safeSlideIdx, selectedCanvasElement.id);
+  }, [slidesEditor.cycleElementColor, safeSlideIdx, selectedCanvasElement]);
+
+  const handleCanvasDeleteElement = useCallback(() => {
+    if (!selectedCanvasElement) return;
+    const res = slidesEditor.deleteElement(
+      safeSlideIdx,
+      selectedCanvasElement.id,
+    );
+    if (res) setSelectedCanvasElId(res.selectedElementId);
+  }, [slidesEditor.deleteElement, safeSlideIdx, selectedCanvasElement]);
 
   const slideEditBusy =
     slidesManualEditOn &&
@@ -2820,13 +2895,59 @@ function Viewer({
                           ref={setEl}
                           className="oa-vframe"
                           data-painted={painted ? "" : undefined}
-                          hidden={readingSlides || slideSourceMode}
+                          hidden={
+                            readingSlides ||
+                            slideSourceMode ||
+                            visualCanvasActive
+                          }
                           onLoad={onFrameLoad}
                           title={artifact.title}
                           sandbox={SANDBOX}
                           referrerPolicy="no-referrer"
                           allow="clipboard-write"
                         />
+                        {visualCanvasActive && currentSlideCanvas && (
+                          <SlidesVisualCanvas
+                            canvas={currentSlideCanvas}
+                            artifactId={artifact.id}
+                            version={effectiveVersion}
+                            selectedElementId={
+                              selectedCanvasElement?.id ?? null
+                            }
+                            onSelectElement={setSelectedCanvasElId}
+                            onMoveElement={(elId, x, y) => {
+                              slidesEditor.moveElement(
+                                safeSlideIdx,
+                                elId,
+                                x,
+                                y,
+                              );
+                            }}
+                            onResizeElement={(elId, box) => {
+                              slidesEditor.resizeElement(
+                                safeSlideIdx,
+                                elId,
+                                box,
+                              );
+                            }}
+                            onEditElementText={(elId, nextText) => {
+                              slidesEditor.updateElementText(
+                                safeSlideIdx,
+                                elId,
+                                nextText,
+                              );
+                            }}
+                            onDeleteElement={(elId) => {
+                              const res = slidesEditor.deleteElement(
+                                safeSlideIdx,
+                                elId,
+                              );
+                              if (res) {
+                                setSelectedCanvasElId(res.selectedElementId);
+                              }
+                            }}
+                          />
+                        )}
                         {slideSourceMode &&
                           slideCanEdit &&
                           effectiveSlideMode === "editing" && (
@@ -2889,19 +3010,36 @@ function Viewer({
                               guest={cmt.guest}
                               slide={(() => {
                                 const list = slidesEditor.deck?.slides ?? [];
-                                const safeIdx = Math.min(
+                                const idx = Math.min(
                                   selectedSlideIdx,
                                   Math.max(0, list.length - 1),
                                 );
-                                const cur = list[safeIdx];
+                                const cur = list[idx];
                                 return {
-                                  index: safeIdx,
+                                  index: idx,
                                   id: cur?.id ?? "",
-                                  title: cur?.title ?? `Slide ${safeIdx + 1}`,
+                                  title: cur?.title ?? `Slide ${idx + 1}`,
+                                  elementLabel:
+                                    selectedCanvasElement?.label ?? null,
                                 };
                               })()}
                               notesOpen={slideNotesOpen}
                               sourceMode={slideSourceMode}
+                              hasSelectedElement={Boolean(
+                                selectedCanvasElement,
+                              )}
+                              selectedElementColor={
+                                selectedCanvasElement
+                                  ? selectedCanvasElement.kind === "shape"
+                                    ? (selectedCanvasElement.fill ??
+                                      selectedCanvasElement.color)
+                                    : selectedCanvasElement.color
+                                  : null
+                              }
+                              onAddText={handleCanvasAddText}
+                              onAddShape={handleCanvasAddShape}
+                              onCycleColor={handleCanvasCycleColor}
+                              onDeleteElement={handleCanvasDeleteElement}
                               onToggleNotes={() =>
                                 setSlideNotesOpen((open) => !open)
                               }
