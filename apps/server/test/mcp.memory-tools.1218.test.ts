@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { LINK_PROOF_HEADER } from "@oa/bus-protocol";
 import {
+  DesignCommitSchema,
   type LoadMemoryOutput,
   MEMORY_FLAG,
   type Member,
@@ -8849,5 +8850,44 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       guest: false,
     });
     expect(afterRelease.comment.ask?.answer?.optionId).toBe(confirmOpt);
+  });
+
+  it("memory_read on a native Design artifact reports format: 'design' instead of 'html'", async () => {
+    const e = MEMORY_ENV({
+      PLAN: "paid",
+      FEATURES: "spaces",
+      FLAG_OVERRIDES: "memory.enabled=1,design.enabled=true",
+    }) as Env;
+    const owner = await login(`design-mem-read-${tag}@example.com`);
+    const pat = await createPat(e, owner.userId, "design-mem-read-pat");
+    const client = await connect(pat.token, { env: e });
+    try {
+      const created = await tool(client, "design_create", {
+        title: "Native Design for memory_read",
+        requestId: crypto.randomUUID(),
+      });
+      expect(created.isError, JSON.stringify(created)).toBeFalsy();
+      const { id, version } = DesignCommitSchema.parse(
+        created.structuredContent,
+      );
+
+      const readRes = await tool(client, "memory_read", {
+        kind: "artifact",
+        id,
+      });
+      expect(readRes.isError, JSON.stringify(readRes)).toBeFalsy();
+      const payload = readRes.structuredContent as Extract<
+        MemoryReadOutput,
+        { kind: "artifact" }
+      >;
+      expect(payload.kind).toBe("artifact");
+      expect(payload.id).toBe(id);
+      expect(payload.version).toBe(version);
+      expect(payload.format).toBe("design");
+      expect(payload.title).toBe("Native Design for memory_read");
+      expect(payload.totalLines).toBeGreaterThan(0);
+    } finally {
+      await close(client);
+    }
   });
 });

@@ -24,6 +24,10 @@ import {
   meetsLevel,
 } from "../auth/authz.js";
 import { can, capsReads, isGuestRole, isTeamRole } from "../auth/policy.js";
+import {
+  decodeVersionFormat,
+  type PhysicalFormat,
+} from "../db/artifact-format.js";
 import { artifacts, shares, spaces, versions } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -1245,7 +1249,7 @@ export async function memoryRead(
     }
     // page-read-ok: authorized by authorize(view[/versions]) immediately above
     const ver = await env.DB.prepare(
-      `select version, entry, manifest, format, message, created_at as createdAt
+      `select version, entry, manifest, format, native_design as nativeDesign, slides, message, created_at as createdAt
          from versions
         where artifact_id = ?1 and version = ?2`,
     )
@@ -1254,7 +1258,9 @@ export async function memoryRead(
         version: number;
         entry: string;
         manifest: string;
-        format: string | null;
+        format: PhysicalFormat | null;
+        nativeDesign: number;
+        slides: number;
         message: string | null;
         createdAt: number;
       }>();
@@ -1267,7 +1273,14 @@ export async function memoryRead(
     }[];
     const entry = files.find((f) => f.path === ver.entry);
     if (!entry) throw notFound();
-    const fmt = ver.format ?? artifact.format;
+    const fmt = decodeVersionFormat({
+      artifact_format: artifact.format as PhysicalFormat,
+      artifact_design: artifact.nativeDesign,
+      artifact_doc: artifact.doc,
+      version_format: ver.format,
+      version_design: ver.nativeDesign,
+      version_slides: ver.slides,
+    });
     if (
       fmt === "pdf" ||
       fmt === "image" ||
