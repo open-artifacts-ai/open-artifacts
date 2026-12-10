@@ -499,10 +499,19 @@ describe("#4299 no claude-code twin for a Claude session T3 Code runs", () => {
       }),
     ).toBe(false);
     expect(runsUnderT3Code(10, { procEnv: () => ({}) })).toBe(false);
+    // A readable env without the thread id wins over the ancestor check: a
+    // standalone claude in T3's integrated terminal is not T3's provider.
+    expect(
+      runsUnderT3Code(10, {
+        procEnv: () => ({}),
+        ancestors: () => [10, 9, T3_PID, 1],
+        t3ServerPid: T3_PID,
+      }),
+    ).toBe(false);
   });
 
   it("the session scan skips a Claude session under T3 Code and still adopts the rest", async () => {
-    const d = mkdtempSync(join(tmpdir(), "oa-4299-cs-"));
+    const d = tmp("oa-4299-cs-");
     const session = (pid: number, name: string) =>
       writeFileSync(
         join(d, `${pid}.json`),

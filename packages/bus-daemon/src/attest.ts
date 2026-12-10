@@ -527,6 +527,9 @@ export function runsUnderT3Code(
     ((p: number) => defaultT3CodeProcEnv(p, deps.platform ?? process.platform));
   const env = readEnv(pid);
   if (parseT3CodeThreadId(env?.T3CODE_THREAD_ID?.trim())) return true;
+  // A readable env without the thread id is a process T3 did not start, such
+  // as a standalone claude in T3's integrated terminal: its ancestors say nothing.
+  if (env) return false;
   if (deps.t3ServerPid === undefined || deps.t3ServerPid === null) return false;
   return (deps.ancestors ?? ancestorChain)(pid)
     .slice(1)
