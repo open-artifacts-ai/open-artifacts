@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.409.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.408.0...v0.409.0) (2026-12-10)
+
+
+### Features
+
+* **slides:** manual editing Slice 1 with Docs-consistent chrome (slides.manual_edit) ([#4242](https://github.com/open-artifacts-ai/open-artifacts/issues/4242)) ([031511f](https://github.com/open-artifacts-ai/open-artifacts/commit/031511f8e60ed978408753f1b1d2afcb5af94c14))
+
 ## [0.408.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.407.0...v0.408.0) (2026-12-10)
 
 
