@@ -147,7 +147,9 @@ describe("doc viewer title", () => {
     expect(page.textContent).toContain("Hello from the doc body.");
 
     // Inline rename in TitleBar works and saves via PATCH.
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      titleBar.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const input = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
@@ -171,7 +173,7 @@ describe("doc viewer title", () => {
     expect(h1).not.toBeNull();
     expect(h1).not.toHaveClass("sr-only");
     expect(h1).toHaveTextContent("Read Only Spec");
-    expect(screen.queryByTitle("Rename")).toBeNull();
+    expect(titleBar.querySelector("[data-rename-title]")).toBeNull();
 
     const page = document.querySelector(".oa-doc-page") as HTMLElement;
     expect(page.querySelector(".oa-doc-title")).toBeNull();
@@ -326,7 +328,13 @@ describe("doc viewer title", () => {
     // User focuses the TitleBar Rename button before the room grants editing,
     // then blurs it back to document.body so only the focus-capture cancellation
     // listener prevents .ProseMirror from stealing focus once editing is granted.
-    const renameButton = await screen.findByTitle("Rename");
+    const renameButton = await waitFor(() => {
+      const btn = document.querySelector(
+        "[data-rename-title]",
+      ) as HTMLElement | null;
+      expect(btn).not.toBeNull();
+      return btn as HTMLElement;
+    });
     act(() => renameButton.focus());
     expect(renameButton).toHaveFocus();
     act(() => renameButton.blur());
@@ -441,14 +449,14 @@ describe("doc viewer title", () => {
     );
     const titleBar = document.querySelector(".oa-vt") as HTMLElement;
     expect(titleBar.querySelector("h1")).toHaveTextContent("Full Room Spec");
-    expect(screen.queryByTitle("Rename")).toBeNull();
+    expect(titleBar.querySelector("[data-rename-title]")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
 
     // If editing is later granted on reconnect, Rename returns.
     provider.autoHello = { role: "edit" };
     act(() => provider.connect());
     await waitFor(() =>
-      expect(screen.getByTitle("Rename")).toBeInTheDocument(),
+      expect(titleBar.querySelector("[data-rename-title]")).toBeInTheDocument(),
     );
   });
 
@@ -471,7 +479,9 @@ describe("doc viewer title", () => {
     act(() => roomFactory.current.made.last?.connect());
 
     // Open inline rename without typing.
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const input = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
@@ -488,14 +498,16 @@ describe("doc viewer title", () => {
     // Blur / Tab away without editing: must NOT send stale "Original Title".
     fireEvent.blur(input);
     await waitFor(() =>
-      expect(screen.getByTitle("Rename")).toHaveTextContent(
+      expect(document.querySelector("[data-rename-title]")).toHaveTextContent(
         "Collaborator Title",
       ),
     );
     expect(patches).toEqual([]);
 
     // Open again, edit then revert back to opened-with title, collaborator renames again, blur: still no PATCH.
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const input2 = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
@@ -509,14 +521,16 @@ describe("doc viewer title", () => {
     });
     fireEvent.blur(input2);
     await waitFor(() =>
-      expect(screen.getByTitle("Rename")).toHaveTextContent(
+      expect(document.querySelector("[data-rename-title]")).toHaveTextContent(
         "Collaborator Title v2",
       ),
     );
     expect(patches).toEqual([]);
 
     // An actual rename to a new title still saves normally.
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const input3 = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });

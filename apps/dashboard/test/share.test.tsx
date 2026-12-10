@@ -748,7 +748,9 @@ describe("details review fixes", () => {
     const bodies = patches();
     mount(panel(OWNED, "details"));
     await screen.findByRole("textbox", { name: "Title" });
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const inline = await waitFor(
       () => document.querySelector("input.oa-vt-input") as HTMLInputElement,
     );

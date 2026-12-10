@@ -251,7 +251,7 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
   }) => {
     // Real Viewer TitleBar inline title rename (.oa-vt-input), Comments, and Ask custom input.
     await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
-    await page.getByTitle("Rename").click();
+    await page.locator("[data-rename-title]").click();
     await assertMobileField(
       page.getByRole("textbox", { name: "Title" }),
       "Viewer TitleBar rename (.oa-vt-input)",
