@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.400.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.399.0...v0.400.0) (2026-12-10)
+
+
+### Features
+
+* **mcp:** the memory connection, POST /memory/mcp with its own sign-in resource ([#1217](https://github.com/open-artifacts-ai/open-artifacts/issues/1217)) ([#3843](https://github.com/open-artifacts-ai/open-artifacts/issues/3843)) ([a0eb42a](https://github.com/open-artifacts-ai/open-artifacts/commit/a0eb42a1ccb0ac214e33aaef529bef4a1e301f99))
+
 ## [0.399.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.1...v0.399.0) (2026-12-09)
 
 
