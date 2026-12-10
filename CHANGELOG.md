@@ -1,5 +1,83 @@
 # Changelog
 
+## [0.402.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.0...v0.402.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **docs:** remove duplicate artifact title from doc editor canvas ([#4217](https://github.com/open-artifacts-ai/open-artifacts/issues/4217)) ([61de7dd](https://github.com/open-artifacts-ai/open-artifacts/commit/61de7dd4fb6f055eaa48f6252a266cd44e092e27))
+* **folders:** consolidate folder-scoped search into top SearchBox ([#4223](https://github.com/open-artifacts-ai/open-artifacts/issues/4223)) ([#4227](https://github.com/open-artifacts-ai/open-artifacts/issues/4227)) ([1fa4773](https://github.com/open-artifacts-ai/open-artifacts/commit/1fa47734014e6310ebdc082182788f783a24f6b8))
+
+## [0.402.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.401.0...v0.402.0) (2026-12-10)
+
+
+### Features
+
+* **inbox:** flat single-column layout behind inbox.search_v2 ([#4212](https://github.com/open-artifacts-ai/open-artifacts/issues/4212)) ([60cfc9e](https://github.com/open-artifacts-ai/open-artifacts/commit/60cfc9e4af3b05d9c53995c85a0a153fc7bf53c9))
+
+## [0.401.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.1...v0.401.0) (2026-12-10)
+
+
+### Features
+
+* **onboarding:** visual onboarding instructions across all 6 surfaces (v3) ([#4215](https://github.com/open-artifacts-ai/open-artifacts/issues/4215)) ([d2f127a](https://github.com/open-artifacts-ai/open-artifacts/commit/d2f127ad0c95657595f9fdf570d46ab4d383af3f))
+
+## [0.400.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.0...v0.400.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **dashboard:** expand resolved threads and reliably jump on View context and ?thread= ([#4213](https://github.com/open-artifacts-ai/open-artifacts/issues/4213)) ([afe6c12](https://github.com/open-artifacts-ai/open-artifacts/commit/afe6c1270a3abb36ca5ed404ec81f20a13ab088c))
+
+## [0.400.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.399.0...v0.400.0) (2026-12-10)
+
+
+### Features
+
+* **mcp:** the memory connection, POST /memory/mcp with its own sign-in resource ([#1217](https://github.com/open-artifacts-ai/open-artifacts/issues/1217)) ([#3843](https://github.com/open-artifacts-ai/open-artifacts/issues/3843)) ([a0eb42a](https://github.com/open-artifacts-ai/open-artifacts/commit/a0eb42a1ccb0ac214e33aaef529bef4a1e301f99))
+
+## [0.399.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.1...v0.399.0) (2026-12-09)
+
+
+### Features
+
+* **setup:** preserve OAUTH_STORE across oa:setup --upgrade ([#1008](https://github.com/open-artifacts-ai/open-artifacts/issues/1008)) ([#4209](https://github.com/open-artifacts-ai/open-artifacts/issues/4209)) ([7586e50](https://github.com/open-artifacts-ai/open-artifacts/commit/7586e5036be72f01bcaf671b7919bf2df132f65f))
+
+## [0.398.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.0...v0.398.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **inline-edit:** prevent live auto-update reload race on own saves ([#4202](https://github.com/open-artifacts-ai/open-artifacts/issues/4202)) ([#4205](https://github.com/open-artifacts-ai/open-artifacts/issues/4205)) ([69738f9](https://github.com/open-artifacts-ai/open-artifacts/commit/69738f96b6bef814007ada2c2a4368917c45aa66))
+
+## [0.398.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.397.1...v0.398.0) (2026-12-09)
+
+
+### Features
+
+* **library:** drag-and-drop artifacts onto folders + custom right-click context menu ([#4194](https://github.com/open-artifacts-ai/open-artifacts/issues/4194)) ([#4200](https://github.com/open-artifacts-ai/open-artifacts/issues/4200)) ([77201c2](https://github.com/open-artifacts-ai/open-artifacts/commit/77201c2df3f09e24920e1c8891bce7bdc03735f0))
+
+## [0.397.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.397.0...v0.397.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **llms:** rewrite top-of-file chat-app guard and plain-language guidance ([#4204](https://github.com/open-artifacts-ai/open-artifacts/issues/4204)) ([5476b29](https://github.com/open-artifacts-ai/open-artifacts/commit/5476b29d7a3e7a237acac92bb1aabc75e7b02930))
+
+## [0.397.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.396.0...v0.397.0) (2026-12-09)
+
+
+### Features
+
+* **dashboard:** instant optimistic updates for Ask card choices ([#4190](https://github.com/open-artifacts-ai/open-artifacts/issues/4190)) ([#4192](https://github.com/open-artifacts-ai/open-artifacts/issues/4192)) ([daab769](https://github.com/open-artifacts-ai/open-artifacts/commit/daab7690f8f8479a77d87b4a93d00ed7cf4171cd))
+
+## [0.396.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.2...v0.396.0) (2026-12-09)
+
+
+### Features
+
+* **folders:** folder-scoped search bar with removable in:&lt;Folder&gt; chip ([#4198](https://github.com/open-artifacts-ai/open-artifacts/issues/4198)) ([#4199](https://github.com/open-artifacts-ai/open-artifacts/issues/4199)) ([26619c1](https://github.com/open-artifacts-ai/open-artifacts/commit/26619c1dc35999beccfd5526300b94666e49fb4d))
+
 ## [0.395.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.395.1...v0.395.2) (2026-12-09)
 
 

@@ -1487,4 +1487,304 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       card("err-clear")?.querySelector("[data-ask-slot-error]"),
     ).toBeNull();
   });
+
+  it("renders Decided immediately on click before POST resolves, reconciles on success, and rolls back on 409 (#4190)", async () => {
+    enablePhase2();
+    let resolvePost!: (res: Response) => void;
+    let blockRefetch = false;
+    let resolveRefetch!: () => void;
+    const refetchGate = new Promise<void>((r) => {
+      resolveRefetch = r;
+    });
+    const baseSlot = () =>
+      slot("opt-slot", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask(),
+      });
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, async () => {
+        if (blockRefetch) await refetchGate;
+        return HttpResponse.json([baseSlot()]);
+      }),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-opt-slot", "c-opt-slot")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["opt-slot"]);
+    const el = await waitFor(() => {
+      const c = card("opt-slot");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+
+    // Click option -> immediately shows Decided before POST resolves.
+    fireEvent.click(within(el).getByRole("button", { name: /Yes, Friday/ }));
+    await waitFor(() =>
+      expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday"),
+    );
+    expect(
+      card("opt-slot")?.querySelector("section[data-sending]"),
+    ).not.toBeNull();
+
+    // Server refuses with 409 -> rolls back to open options and displays inline error.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    await waitFor(() =>
+      expect(
+        card("opt-slot")?.querySelector("[data-ask-slot-error]"),
+      ).toHaveTextContent(
+        "The agent already closed this ask, so it can't be changed.",
+      ),
+    );
+    expect(
+      within(card("opt-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    ).toBeEnabled();
+
+    // Retry succeeds -> reconciles directly from POST response even while GET refetch is blocked.
+    fireEvent.click(
+      within(card("opt-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    );
+    await waitFor(() =>
+      expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday"),
+    );
+    blockRefetch = true;
+    await act(async () => {
+      resolvePost(
+        HttpResponse.json({
+          id: "c-opt-slot",
+          body: "Ship it Friday?",
+          author: { kind: "agent", name: "Atlas", me: false },
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: ask({
+            answer: {
+              optionId: "yes",
+              by: { kind: "user", id: "me", name: "Me", me: true },
+              at: "2026-11-05T11:00:00Z",
+              typed: true,
+              yes: true,
+            },
+          }),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        card("opt-slot")?.querySelector("section[data-sending]"),
+      ).toBeNull(),
+    );
+    expect(card("opt-slot")?.textContent).toContain("✓ Decided: Yes, Friday");
+    resolveRefetch();
+  });
+
+  it("renders weigh-in and sign-off picks optimistically on inline AskSlots and rolls back on error (#4190)", async () => {
+    enablePhase2();
+    let resolveWeigh!: (res: Response) => void;
+    let resolveSignoff!: (res: Response) => void;
+    const me = { kind: "user" as const, id: "me", name: "Me", me: true };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    serve([
+      slot("weigh-slot", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask({ role: "weigh", decider: sam, to: [me, sam], picks: [] }),
+      }),
+      slot("signoff-slot", {
+        home: { artifactId: HOME, title: "Opening runbook" },
+        ask: ask({
+          shape: "signoff",
+          signoffState: "waiting",
+          canSignOff: true,
+          to: [me, sam],
+          options: [
+            { id: "ready", label: "Ready" },
+            { id: "not_yet", label: "Not yet" },
+          ],
+          picks: [],
+        }),
+      }),
+    ]);
+    server.use(
+      http.post(
+        `*${R.commentAnswer(HOME, "t-weigh-slot", "c-weigh-slot")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveWeigh = r;
+          }),
+      ),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-signoff-slot", "c-signoff-slot")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveSignoff = r;
+          }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["weigh-slot", "signoff-slot"]);
+    await waitFor(() => {
+      expect(card("weigh-slot")).not.toBeNull();
+      expect(card("signoff-slot")).not.toBeNull();
+    });
+
+    // Weigh-in click immediately shows "✓ Your view: Yes, Friday" before POST resolves.
+    fireEvent.click(
+      within(card("weigh-slot") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        card("weigh-slot")?.querySelector("[data-ask-slot-weighed]"),
+      ).toHaveTextContent("✓ Your view: Yes, Friday"),
+    );
+
+    // Sign-off click immediately shows "✓ Ready" before POST resolves.
+    fireEvent.click(
+      within(card("signoff-slot") as HTMLElement).getByRole("button", {
+        name: "Ready",
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        within(card("signoff-slot") as HTMLElement).getByRole("button", {
+          name: "✓ Ready",
+        }),
+      ).toBeDisabled(),
+    );
+
+    // Errors roll both back cleanly.
+    await act(async () => {
+      resolveWeigh(new HttpResponse(null, { status: 500 }));
+      resolveSignoff(new HttpResponse(null, { status: 500 }));
+    });
+    await waitFor(() =>
+      expect(
+        card("weigh-slot")?.querySelector("[data-ask-slot-error]"),
+      ).not.toBeNull(),
+    );
+    expect(
+      card("weigh-slot")?.querySelector("[data-ask-slot-weighed]"),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(
+        card("signoff-slot")?.querySelector("[data-ask-slot-error]"),
+      ).not.toBeNull(),
+    );
+    expect(
+      within(card("signoff-slot") as HTMLElement).getByRole("button", {
+        name: "Ready",
+      }),
+    ).toBeEnabled();
+  });
+
+  it("scopes disabled:opacity-100 strictly to sending state on inline weigh-in slots", async () => {
+    enablePhase2();
+    let resolveWeigh!: (res: Response) => void;
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: fixtures.me.user.name ?? "Ada",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    let settledPick:
+      | {
+          by: typeof me;
+          optionId: string;
+          at: string;
+          typed: boolean;
+        }
+      | undefined;
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([
+          slot("weigh-style", {
+            home: { artifactId: HOME, title: "Opening runbook" },
+            ask: ask({
+              role: "weigh",
+              decider: sam,
+              to: [me, sam],
+              picks: settledPick ? [settledPick] : [],
+            }),
+          }),
+        ]),
+      ),
+      http.post(
+        `*${R.commentAnswer(HOME, "t-weigh-style", "c-weigh-style")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveWeigh = r;
+          }),
+      ),
+    );
+
+    mount(viewerPath(OWNED));
+    await report(["weigh-style"]);
+    await waitFor(() => {
+      expect(card("weigh-style")).not.toBeNull();
+    });
+
+    const yesBtn = () =>
+      within(card("weigh-style") as HTMLElement).getByRole("button", {
+        name: /Yes, Friday/,
+      });
+    fireEvent.click(yesBtn());
+
+    // While sending: picked option keeps full opacity (`disabled:opacity-100`).
+    await waitFor(() => {
+      expect(yesBtn()).toHaveAttribute("aria-pressed", "true");
+      expect(yesBtn()).toBeDisabled();
+    });
+    expect(yesBtn().className).toContain("disabled:opacity-100");
+
+    // Once settled: `disabled:opacity-100` is removed so settled inline weigh-ins keep existing styling.
+    settledPick = {
+      by: me,
+      optionId: "yes",
+      at: "2026-11-05T11:00:00Z",
+      typed: true,
+    };
+    await act(async () => {
+      resolveWeigh(
+        HttpResponse.json({
+          id: "c-weigh-style",
+          body: "Ship it Friday?",
+          author: { kind: "agent", name: "Atlas", me: false },
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: ask({
+            role: "weigh",
+            decider: sam,
+            to: [me, sam],
+            picks: [settledPick],
+          }),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(
+        card("weigh-style")?.querySelector("section[data-sending]"),
+      ).toBeNull(),
+    );
+    expect(yesBtn()).toHaveAttribute("aria-pressed", "true");
+    expect(yesBtn()).toBeDisabled();
+    expect(yesBtn().className).not.toContain("disabled:opacity-100");
+    expect(yesBtn().className).toContain("disabled:opacity-60");
+  });
 });

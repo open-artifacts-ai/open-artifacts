@@ -128,6 +128,20 @@
   font-size: 12.5px;
 }
 
+/* #4198 / #4223: Removable folder scope chip on /search (Search.tsx). */
+.libv2-folder-scope-chip {
+  height: 24px;
+  max-width: min(55%, 280px);
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.libv2-folder-scope-chip-ic {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
 .lib-card[data-selected="true"],
 .lib-row[data-selected="true"] {
   box-shadow: 0 0 0 2px var(--oa-accent);
@@ -775,5 +789,18 @@
   .libv2-folder-menu-btn {
     width: 24px;
     height: 24px;
+  }
+
+  .libv2-folder-scope-chip {
+    height: 20px;
+    font-size: 10.5px;
+    padding: 0 6px;
+    gap: 4px;
+    max-width: min(58%, 200px);
+  }
+
+  .libv2-folder-scope-chip-ic {
+    width: 10px;
+    height: 10px;
   }
 }

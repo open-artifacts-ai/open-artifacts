@@ -12,7 +12,7 @@ import {
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import {
   lazy,
@@ -28,12 +28,7 @@ import {
 import { ApiClientError } from "../api/client";
 import { useEsigningFlag } from "../api/esigning";
 import { firstName } from "../api/myOnboarding";
-import {
-  qk,
-  useArtifact,
-  usePatchArtifact,
-  useVersionInfo,
-} from "../api/queries";
+import { qk, useArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
@@ -91,7 +86,7 @@ import {
   mockDocNoComment,
   mockDocReadOnly,
 } from "./doc/docMock";
-import { isFresh } from "./doc/fresh";
+import { isFresh, NEW_DOC_TOAST } from "./doc/fresh";
 import { type DocMode, suggestionKey } from "./doc/suggestions";
 import {
   type DocSnapshot,
@@ -133,7 +128,7 @@ import { useInlineEdit } from "./useInlineEdit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
-import { toast } from "../layout/toast";
+import { dismissToast, toast } from "../layout/toast";
 import { FullDocNewDoc } from "../library/NewDoc";
 import { fullPath, presenterPath } from "./paths";
 
@@ -256,10 +251,20 @@ function Viewer({
   restoreScroll,
   onAccessLost,
   onUndelete,
+  onInlineSaveStart,
+  onInlineEditBusy,
   onInlineSavedVersion,
   onInlineReloadLatest,
   shown = true,
 }: {
+  /** #4202: notify shell synchronously when an inline/source save starts (returns settle disposer). */
+  onInlineSaveStart?: () => () => void;
+  /** #4202: report active/flushing/saving edit state so chromeOpen() suppresses swaps while flushing/saving. */
+  onInlineEditBusy?: (state: {
+    active: boolean;
+    flushing: boolean;
+    saving: boolean;
+  }) => void;
   /** #4143: record our own saved inline-edit version without triggering a swap or chip. */
   onInlineSavedVersion?: (v: number) => void;
   /** #4143: reload the viewer to the latest version after a conflict. */
@@ -606,7 +611,10 @@ function Viewer({
   const surface = useSurface(chromeless);
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
-  const openSurface = useRef(() => {});
+  const [dialogOpener, setDialogOpener] = useState<HTMLElement | null>(null);
+  const openSurface = useRef<(returnFocusTo?: HTMLElement | null) => void>(
+    () => {},
+  );
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
   const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
@@ -650,6 +658,7 @@ function Viewer({
     eligible: baseCanInlineEdit && canDirectInlineFormat,
     viewingLatest: viewingLatestForInlineEdit,
     getBridge,
+    onSaveStart: onInlineSaveStart,
     onSaved: (res) => {
       setInlineSessionVer((prev) =>
         prev === null ? res.version : Math.max(prev, res.version),
@@ -669,6 +678,7 @@ function Viewer({
     entry: versionInfo?.entry,
     files: versionInfo?.files,
     active: sourceMode && baseCanInlineEdit,
+    onSaveStart: onInlineSaveStart,
     onSaved: (res) => {
       setInlineSessionVer((prev) =>
         prev === null ? res.version : Math.max(prev, res.version),
@@ -689,6 +699,34 @@ function Viewer({
   const anyEditFlushing = sourceMode
     ? sourceEdit.flushing
     : inlineEdit.flushing;
+  const anyEditFlushingAll = inlineEdit.flushing || sourceEdit.flushing;
+  const anyEditSaving =
+    inlineEdit.flushing || inlineEdit.saving || sourceEdit.flushing;
+  if (shown) {
+    onInlineEditBusy?.({
+      active: anyEditActive,
+      flushing: anyEditFlushingAll,
+      saving: anyEditSaving,
+    });
+  }
+  useEffect(() => {
+    return () => {
+      if (shown) {
+        onInlineEditBusy?.({ active: false, flushing: false, saving: false });
+      }
+    };
+  }, [shown, onInlineEditBusy]);
+  const exitSourceSavesRef = useRef(new Set<() => void>());
+  useEffect(() => {
+    void artifact.id;
+    const saves = exitSourceSavesRef.current;
+    return () => {
+      for (const end of Array.from(saves)) {
+        end();
+      }
+      saves.clear();
+    };
+  }, [artifact.id]);
   const activeEditError = sourceMode ? sourceEdit.error : inlineEdit.error;
   const canInlineEdit =
     baseCanInlineEdit && (viewingLatestForInlineEdit || anyEditActive);
@@ -706,7 +744,7 @@ function Viewer({
     pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
-    openSurface: () => openSurface.current(),
+    openSurface: (returnFocusTo) => openSurface.current(returnFocusTo),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
@@ -770,10 +808,13 @@ function Viewer({
       : panelOpen
         ? commentsTab && tab === "comments"
         : surface === "column" && columnShown;
-  openSurface.current = () => {
-    if (surface === "dialog") setDialogOpen(true);
-    else if (surface === "panel" || panelOpen) setPanel(true, "comments");
-    else setColOpen(true);
+  openSurface.current = (returnFocusTo) => {
+    if (surface === "dialog") {
+      setDialogOpener(returnFocusTo ?? null);
+      setDialogOpen(true);
+    } else if (surface === "panel" || panelOpen) {
+      if (!panelOpen || tab !== "comments") setPanel(true, "comments");
+    } else setColOpen(true);
   };
   // Closing the list drops an unsent, empty draft with its selection; a typed
   // one stays (hidden), as before.
@@ -1161,7 +1202,20 @@ function Viewer({
       return sid !== null && uniqueActiveSuggestionIds.has(sid);
     }).length;
   }, [isDoc, showDocSuggestions, cmt.threads, uniqueActiveSuggestionIds]);
-  const renameDoc = usePatchArtifact(artifact.id);
+  const docTitleReadOnly =
+    isDoc &&
+    shown &&
+    (!docCanEdit ||
+      docRoomRole === "read" ||
+      docRoomRole === "suggest" ||
+      docStatus === "view");
+  const [freshDoc, setFreshDoc] = useState(
+    () => isDoc && shown && isFresh(artifact.id),
+  );
+  useEffect(() => {
+    if (freshDoc && docTitleReadOnly) setFreshDoc(false);
+  }, [freshDoc, docTitleReadOnly]);
+  const docFocusRef = useRef<(() => void) | null>(null);
   // The room broadcasts saved and restored versions: refresh the version
   // list and say so in the title bar for a few seconds (no polling).
   const qc = useQueryClient();
@@ -1510,9 +1564,11 @@ function Viewer({
   // opens the comments at that thread (showing resolved ones if it is), then
   // drops the parameter/hash so a reload or Back doesn't jump again. Only the
   // shown layer acts; a failed list waits for its Retry.
+  const routerHash = useLocation({ select: (l) => l.hash });
   const hashThread = (() => {
-    if (typeof window === "undefined") return undefined;
-    const m = /^#thread-(.+)$/.exec(window.location.hash);
+    const raw =
+      routerHash || (typeof window !== "undefined" ? window.location.hash : "");
+    const m = /^#?thread-(.+)$/.exec(raw);
     if (!m?.[1]) return undefined;
     try {
       return decodeURIComponent(m[1]);
@@ -1523,13 +1579,22 @@ function Viewer({
   const wantThread =
     typeof search.thread === "string" && search.thread
       ? search.thread
-      : hashThread;
+      : typeof search.thread === "number"
+        ? String(search.thread)
+        : hashThread;
   const threadDone = useRef<string | null>(null);
   useEffect(() => {
-    if (!wantThread || !shown || threadDone.current === wantThread) return;
+    if (!wantThread) {
+      threadDone.current = null;
+      return;
+    }
+    if (!shown || threadDone.current === wantThread) return;
     if (cmt.loading || cmt.error) return;
-    threadDone.current = wantThread;
     const t = cmt.threads.find((x) => x.id === wantThread);
+    // Do not give up on a target thread omitted by stale cache while a refresh
+    // is still in flight; wait until it appears or the fetch settles.
+    if (!t && cmt.fetching) return;
+    threadDone.current = wantThread;
     if (t?.status === "resolved") cmt.setShowResolved(true);
     // The panel keeps its open tab in the URL: set it in the same navigation
     // that drops the parameter, so neither write undoes the other.
@@ -1550,10 +1615,11 @@ function Viewer({
     void navigate({
       to: ".",
       replace: true,
+      ...(routerHash.startsWith("thread-") ? { hash: "" } : {}),
       search: (({ thread: _, ...p }: Record<string, unknown>) =>
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
-  }, [wantThread, shown, cmt, navigate, surface, panelOpen]);
+  }, [wantThread, shown, cmt, navigate, surface, panelOpen, routerHash]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
   if (content.notFound && !isDoc) return <NotFound />;
@@ -1596,7 +1662,10 @@ function Viewer({
         : {
             open: totalCommentsOpen,
             expanded: dialogOpen,
-            onClick: () => setDialogOpen((o) => !o),
+            onClick: () => {
+              setDialogOpener(null);
+              setDialogOpen((o) => !o);
+            },
           }
     : undefined;
   // #1732: while text is selected the button is the same action as the bar.
@@ -1639,21 +1708,36 @@ function Viewer({
       }
     : undefined;
   const exitSourceMode = async (enterInlineAfter = false) => {
-    const { ok, saved, version: savedVer } = await sourceEdit.flush();
-    if (!ok) return;
-    setSourceMode(false);
-    if (saved) {
-      const nextVer = Math.max(effectiveVersion, savedVer ?? version);
-      void qc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
-      void qc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
-      if (nextVer > version && onInlineReloadLatest) {
-        inlineReloadRef.current(nextVer);
-      } else {
-        reloadWith(true);
-      }
+    const rawEnd = onInlineSaveStart?.();
+    let ended = false;
+    const endSave = () => {
+      if (ended) return;
+      ended = true;
+      exitSourceSavesRef.current.delete(endSave);
+      rawEnd?.();
+    };
+    if (rawEnd) {
+      exitSourceSavesRef.current.add(endSave);
     }
-    if (enterInlineAfter && canDirectInlineFormat) {
-      inlineEdit.enter();
+    try {
+      const { ok, saved, version: savedVer } = await sourceEdit.flush();
+      if (!ok) return;
+      setSourceMode(false);
+      if (saved) {
+        const nextVer = Math.max(effectiveVersion, savedVer ?? version);
+        void qc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
+        void qc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
+        if (nextVer > version && onInlineReloadLatest) {
+          inlineReloadRef.current(nextVer);
+        } else {
+          reloadWith(true);
+        }
+      }
+      if (enterInlineAfter && canDirectInlineFormat) {
+        inlineEdit.enter();
+      }
+    } finally {
+      endSave();
     }
   };
   const openSourceMode = async () => {
@@ -1755,7 +1839,16 @@ function Viewer({
                 }
                 comments={commentsButton}
                 asks={asksButton}
-                titleInDoc={isDoc && !!shown}
+                titleReadOnly={docTitleReadOnly}
+                freshTitle={freshDoc}
+                onFreshTitleEnter={
+                  isDoc && shown
+                    ? () => {
+                        dismissToast(NEW_DOC_TOAST);
+                        docFocusRef.current?.();
+                      }
+                    : undefined
+                }
                 onRequestSignatures={
                   esigningOn && authed && can.edit && !readOnly
                     ? () => setRequestSignOpen(true)
@@ -1943,22 +2036,8 @@ function Viewer({
                       </Button>
                     </>
                   }
-                  fresh={isFresh(artifact.id)}
-                  onRename={(title) =>
-                    renameDoc.mutate(
-                      { title },
-                      {
-                        onError: (e) =>
-                          toast({
-                            title:
-                              e instanceof ApiClientError
-                                ? e.message
-                                : "Couldn't rename",
-                            tone: "danger",
-                          }),
-                      },
-                    )
-                  }
+                  fresh={freshDoc}
+                  focusBodyRef={docFocusRef}
                 />
               </div>
             )}
@@ -2140,7 +2219,11 @@ function Viewer({
               textFormat={textFormat}
               pinCard={pinCard}
               pinReplies={pinReplies}
-              onClose={() => setDialogOpen(false)}
+              returnFocusTo={dialogOpener}
+              onClose={() => {
+                setDialogOpener(null);
+                setDialogOpen(false);
+              }}
             />
           )}
         </div>
@@ -2199,6 +2282,19 @@ function ArtifactShell({
   /** The shown frame's last scroll position, carried into a live swap. */
   const lastScroll = useRef<ScrollPos | null>(null);
   const shownRef = useRef<number | undefined>(undefined);
+  const [inlineSaveInFlight, setInlineSaveInFlight] = useState(false);
+  const inlineSaveCountRef = useRef(0);
+  const inlineBusyRef = useRef({
+    active: false,
+    flushing: false,
+    saving: false,
+  });
+  const setInlineEditBusy = useCallback(
+    (next: { active: boolean; flushing: boolean; saving: boolean }) => {
+      inlineBusyRef.current = next;
+    },
+    [],
+  );
   const live = useLiveVersions({
     id,
     data,
@@ -2206,14 +2302,45 @@ function ArtifactShell({
     chromeless,
     embed,
     doc: data ? isDocArtifact(data) : false,
+    inlineSaveInFlight,
     frame: () =>
       frames.current.get(shownRef.current ?? -1) ?? {
         hello: false,
         touched: true,
         engaged: false,
       },
-    chromeOpen,
+    chromeOpen: () =>
+      chromeOpen() ||
+      inlineBusyRef.current.active ||
+      inlineBusyRef.current.flushing ||
+      inlineBusyRef.current.saving ||
+      inlineSaveCountRef.current > 0,
   });
+  const shellUnmountedRef = useRef(false);
+  useEffect(() => {
+    shellUnmountedRef.current = false;
+    return () => {
+      shellUnmountedRef.current = true;
+    };
+  }, []);
+  const beginInlineSave = useCallback(() => {
+    inlineSaveCountRef.current += 1;
+    if (!shellUnmountedRef.current) setInlineSaveInFlight(true);
+    let ended = false;
+    const releaseLocal = () => {
+      if (ended) return;
+      ended = true;
+      inlineSaveCountRef.current = Math.max(0, inlineSaveCountRef.current - 1);
+      if (inlineSaveCountRef.current === 0 && !shellUnmountedRef.current) {
+        setInlineSaveInFlight(false);
+      }
+    };
+    const endLive = live.beginInlineSave(releaseLocal);
+    return () => {
+      releaseLocal();
+      endLive();
+    };
+  }, [live.beginInlineSave]);
 
   const status = q.error instanceof ApiClientError ? q.error.status : null;
   // A 404 or 403 after the artifact was on screen is the gone state, not a
@@ -2344,6 +2471,8 @@ function ArtifactShell({
               }
               onAccessLost={live.check}
               onUndelete={live.undelete}
+              onInlineSaveStart={beginInlineSave}
+              onInlineEditBusy={shown ? setInlineEditBusy : undefined}
               onInlineSavedVersion={live.recordInlineVersion}
               onInlineReloadLatest={live.jumpToLatest}
             />

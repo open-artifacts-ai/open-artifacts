@@ -1,7 +1,13 @@
 import { HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { createFolderMock } from "../src/mocks/folders.js";
-import { InheritedSharesSchema } from "../src/schemas.js";
+import { createHandlers } from "../src/mocks/handlers.js";
+import {
+  InheritedSharesSchema,
+  PageSchema,
+  SearchHitSchema,
+  SNIPPET_MARK,
+} from "../src/schemas.js";
 
 function makeTestMock() {
   const me = "u-owner";
@@ -116,5 +122,36 @@ describe("MSW folder mock inherited shares cursor pagination", () => {
       `/api/v1/folders/${ch.id}/shares?inherited=1&cursor=not-valid`,
     );
     expect(bad.status).toBe(400);
+  });
+});
+
+describe("MSW folder-scoped subtree search (#4198)", () => {
+  it("matches padded q on GET /api/v1/artifacts?folderId=...&q=... and returns snippet + folder", async () => {
+    const handlers = createHandlers({
+      flags: { "folders.enabled": true },
+    });
+    const req = new Request(
+      "http://mock.test/api/v1/artifacts?folderId=FldQ4Launch00001&q=%20Meeting%20",
+      {
+        method: "GET",
+        headers: { cookie: "oa_session=mock" },
+      },
+    );
+    let response: Response | undefined;
+    for (const h of handlers) {
+      const res = await h.run({ request: req, requestId: "req-pad" });
+      if (res?.response) {
+        response = res.response;
+        break;
+      }
+    }
+    expect(response?.status).toBe(200);
+    const body = PageSchema(SearchHitSchema).parse(await response?.json());
+    const hit = body.items.find((a) => a.title === "Meeting notes");
+    expect(hit).toBeTruthy();
+    expect(hit?.snippet).toContain(
+      `${SNIPPET_MARK.open}Meeting${SNIPPET_MARK.close}`,
+    );
+    expect(hit?.folder?.id).toBe("FldDesignSpecs02");
   });
 });

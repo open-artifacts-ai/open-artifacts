@@ -1956,5 +1956,350 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         screen.queryByRole("button", { name: "Select" }),
       ).not.toBeInTheDocument();
     });
+
+    it("#4223: consolidates folder search into top SearchBox with removable in <Folder> chip (× & Backspace), Scope to folder restore, and zero duplicate search bar", async () => {
+      enableFolders();
+      const searchUrls: string[] = [];
+      server.use(
+        http.get("*/api/v1/search", ({ request }) => {
+          searchUrls.push(request.url);
+          return HttpResponse.json({ items: [], nextCursor: null });
+        }),
+      );
+      mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      // Zero duplicate in-page search bar inside FolderView; only AppLayout's single top SearchBox.
+      expect(document.querySelector("[data-folder-search-bar]")).toBeNull();
+      expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+
+      const chip = (await waitFor(() => {
+        const el = document.querySelector("[data-scope-chip]");
+        expect(el).toBeTruthy();
+        return el;
+      })) as HTMLElement;
+      expect(chip).toHaveAttribute("data-scope-kind", "folder");
+      expect(chip.textContent).toContain("in Q4 Launch");
+      expect(chip.className).toContain("max-w-[45%]");
+      const input = screen.getByRole("searchbox", {
+        name: "Search in Q4 Launch",
+      }) as HTMLInputElement;
+      expect(input.placeholder).toBe("Search Q4 Launch");
+      expect(
+        screen.queryByRole("button", { name: "Scope to folder" }),
+      ).not.toBeInTheDocument();
+      // Rest state must fire zero /api/v1/search calls.
+      expect(searchUrls).toEqual([]);
+
+      // Backspace while text is present keeps the folder scope chip.
+      fireEvent.change(input, { target: { value: "a" } });
+      fireEvent.keyDown(input, { key: "Backspace" });
+      expect(document.querySelector("[data-scope-chip]")).toBeInTheDocument();
+      fireEvent.change(input, { target: { value: "" } });
+
+      // Clicking × removes folder scope, reveals Scope to folder, and keeps input focused.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Search everywhere" }),
+      );
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+      expect(input.placeholder).toBe("Search titles and content");
+      expect(input).toHaveAccessibleName("Search artifacts");
+      expect(input).toHaveFocus();
+      const restoreBtn = screen.getByRole("button", {
+        name: "Scope to folder",
+      });
+      expect(restoreBtn).toBeInTheDocument();
+
+      // Clicking Scope to folder restores the chip and keeps input focused.
+      fireEvent.click(restoreBtn);
+      expect(document.querySelector("[data-scope-chip]")).toBeInTheDocument();
+      expect(input.placeholder).toBe("Search Q4 Launch");
+      expect(input).toHaveAccessibleName("Search in Q4 Launch");
+      expect(input).toHaveFocus();
+
+      // Backspace on empty input removes the chip and reveals Scope to folder.
+      fireEvent.keyDown(input, { key: "Backspace" });
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+      expect(input.placeholder).toBe("Search titles and content");
+      expect(input).toHaveAccessibleName("Search artifacts");
+      expect(
+        screen.getByRole("button", { name: "Scope to folder" }),
+      ).toBeInTheDocument();
+    });
+
+    it("#4223: truncates long folder names cleanly in top SearchBox chip and drops 'in' below 640px", async () => {
+      enableFolders();
+      const longName =
+        "Q4 2026 Enterprise Architecture & Design Reviews Super Long Title";
+      server.use(
+        http.get(`*${R.folder("FldLongName00001")}`, () =>
+          HttpResponse.json({
+            id: "FldLongName00001",
+            spaceId: "usr_demo",
+            parentId: null,
+            name: longName,
+            kind: "normal",
+            depth: 1,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            deletedAt: null,
+            access: "owner",
+            breadcrumb: [
+              { id: "FldLongName00001", name: longName, parentId: null },
+            ],
+            can: {
+              rename: true,
+              move: true,
+              share: true,
+              trash: true,
+              createFolder: true,
+              createPage: true,
+            },
+          }),
+        ),
+        http.get(`*${R.folderChildren("FldLongName00001")}`, () =>
+          HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+        ),
+      );
+
+      // Desktop: shows `in <longName>` with truncate + max-w-[45%].
+      mount("/f/FldLongName00001");
+      await screen.findByRole("heading", { level: 1, name: longName });
+      const desktopChip = document.querySelector(
+        "[data-scope-chip]",
+      ) as HTMLElement;
+      expect(desktopChip).toBeTruthy();
+      expect(desktopChip.className).toContain("max-w-[45%]");
+      const desktopLabel = desktopChip.querySelector("span") as HTMLElement;
+      expect(desktopLabel.className).toContain("truncate");
+      expect(desktopLabel.textContent).toBe(`in ${longName}`);
+      expect(desktopLabel).toHaveAttribute("title", longName);
+
+      // Mobile (<640px): drops `in ` prefix and uses short `"Search"` placeholder.
+      cleanup();
+      const real = window.matchMedia;
+      window.matchMedia = ((query: string) => ({
+        ...real(query),
+        matches: query.includes("max-width: 639px"),
+        media: query,
+      })) as typeof window.matchMedia;
+      try {
+        mount("/f/FldLongName00001");
+        await screen.findByRole("heading", { level: 1, name: longName });
+        const mobileBox = await screen.findByRole("searchbox", {
+          name: `Search in ${longName}`,
+        });
+        expect(mobileBox).toHaveAttribute("placeholder", "Search");
+        const mobileLabel = document.querySelector(
+          "[data-scope-chip] span",
+        ) as HTMLElement;
+        expect(mobileLabel.textContent).toBe(longName);
+        expect(mobileLabel.className).toContain("truncate");
+      } finally {
+        window.matchMedia = real;
+      }
+    });
+
+    it("#4223: top SearchBox submits folder-scoped search to /search?q=...&folderId=..., unscopes to all Library, and returns to /f/:folderId on clear", async () => {
+      enableFolders();
+      const searchParamsSeen: URLSearchParams[] = [];
+      server.events.on("request:start", ({ request }) => {
+        if (request.url.includes("/api/v1/search")) {
+          searchParamsSeen.push(new URL(request.url).searchParams);
+        }
+      });
+
+      const router = mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const input = await screen.findByRole("searchbox", {
+        name: "Search in Q4 Launch",
+      });
+
+      // Scoped search for "Meeting" navigates to /search?q=Meeting&folderId=FldQ4Launch00001
+      // and matches descendant page "Meeting notes" inside Design Specs.
+      fireEvent.change(input, { target: { value: "Meeting" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/search");
+        expect(router.state.location.search).toMatchObject({
+          q: "Meeting",
+          folderId: "FldQ4Launch00001",
+        });
+      });
+      expect(
+        await screen.findByRole("link", { name: "Meeting notes" }),
+      ).toBeInTheDocument();
+      expect(document.querySelector("[data-scope-chip]")).toHaveTextContent(
+        "in Q4 Launch",
+      );
+      const scopedCall = searchParamsSeen.find(
+        (p) =>
+          p.get("q") === "Meeting" && p.get("folderId") === "FldQ4Launch00001",
+      );
+      expect(scopedCall).toBeTruthy();
+
+      // Clearing the unfiltered folder-scoped search returns to /f/FldQ4Launch00001 with focus preserved.
+      input.focus();
+      fireEvent.change(input, { target: { value: "" } });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
+      });
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Q4 Launch" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("searchbox", { name: "Search in Q4 Launch" }),
+      ).toHaveFocus();
+
+      // Scoped search for outside-folder page ("Parser script") yields no results in Q4 Launch,
+      // and clicking × on the top SearchBox chip unscopes to search all of Library.
+      fireEvent.change(input, { target: { value: "Parser" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/search");
+        expect(router.state.location.search).toMatchObject({
+          q: "Parser",
+          folderId: "FldQ4Launch00001",
+        });
+      });
+      expect(
+        await screen.findByText(/No results for “Parser”/),
+      ).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Search everywhere" }),
+      );
+      await waitFor(() => {
+        expect(router.state.location.search).toMatchObject({ q: "Parser" });
+        expect(router.state.location.searchStr).not.toContain("folderId=");
+      });
+      expect(
+        await screen.findByRole("link", { name: "Parser script" }),
+      ).toBeInTheDocument();
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+      const unscopedCall = searchParamsSeen.find(
+        (p) => p.get("q") === "Parser" && !p.has("folderId"),
+      );
+      expect(unscopedCall).toBeTruthy();
+    });
+
+    it("#4223: unscoping on /f/:folderId searches everywhere, and navigating to another folder resets unscoped state", async () => {
+      enableFolders();
+      const router = mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      await screen.findByRole("searchbox", {
+        name: "Search in Q4 Launch",
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Search everywhere" }),
+      );
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+
+      // Navigate into Design Specs -> unscoped state resets and in Design Specs chip appears.
+      await router.navigate({ to: "/f/FldDesignSpecs02" as string });
+      await screen.findByRole("heading", { level: 1, name: "Design Specs" });
+      const nextInput = (await screen.findByRole("searchbox", {
+        name: "Search in Design Specs",
+      })) as HTMLInputElement;
+      expect(nextInput.value).toBe("");
+      const chip = document.querySelector("[data-scope-chip]") as HTMLElement;
+      expect(chip?.textContent).toContain("in Design Specs");
+      expect(
+        screen.queryByRole("button", { name: "Scope to folder" }),
+      ).not.toBeInTheDocument();
+
+      // Unscope on Design Specs and search -> navigates to /search?q=Parser without folderId.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Search everywhere" }),
+      );
+      fireEvent.change(nextInput, { target: { value: "Parser" } });
+      fireEvent.keyDown(nextInput, { key: "Enter" });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/search");
+        expect(router.state.location.searchStr).not.toContain("folderId=");
+      });
+      expect(
+        await screen.findByRole("link", { name: "Parser script" }),
+      ).toBeInTheDocument();
+    });
+
+    it("#4198 / #4223: /search?q=...&folderId=... supports folder scope chip when folders.enabled is on and ignores folderId when off", async () => {
+      enableFolders();
+      const router = mount("/search?q=Meeting&folderId=FldQ4Launch00001");
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "Search" }),
+      ).toBeInTheDocument();
+      const chip = await screen.findByText("in: Q4 Launch");
+      expect(chip).toBeInTheDocument();
+      expect(document.querySelector("[data-scope-chip]")).toHaveTextContent(
+        "in Q4 Launch",
+      );
+      expect(
+        await screen.findByRole("link", { name: "Meeting notes" }),
+      ).toBeInTheDocument();
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Remove folder scope to search all of Library",
+        }),
+      );
+      await waitFor(() => {
+        expect(router.state.location.searchStr).not.toContain("folderId=");
+      });
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+    });
+
+    it("#4198 / #4223: /search?q=...&folderId=... and /f/:folderId fail closed with zero folder chip or folder requests when folders.enabled is off", async () => {
+      const folderCalls: string[] = [];
+      const searchCalls: string[] = [];
+      server.events.on("request:start", ({ request }) => {
+        if (request.url.includes("/api/v1/folders"))
+          folderCalls.push(request.url);
+        if (request.url.includes("/api/v1/search"))
+          searchCalls.push(request.url);
+      });
+      mount("/search?q=Meeting&folderId=FldQ4Launch00001");
+      expect(
+        await screen.findByRole("heading", {
+          level: 1,
+          name: "Page not found",
+        }),
+      ).toBeInTheDocument();
+      expect(document.querySelector("[data-folder-scope-chip]")).toBeNull();
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+      expect(folderCalls).toEqual([]);
+      expect(searchCalls).toEqual([]);
+
+      cleanup();
+      mount("/f/FldQ4Launch00001");
+      expect(
+        await screen.findByRole("heading", {
+          level: 1,
+          name: "Page not found",
+        }),
+      ).toBeInTheDocument();
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+      expect(folderCalls).toEqual([]);
+    });
+
+    it("#4223: Backspace in an empty folder-scoped /search box returns to Library unscoped and focused", async () => {
+      enableFolders();
+      const router = mount("/search?folderId=FldQ4Launch00001");
+      const input = await screen.findByRole("searchbox", {
+        name: "Search in Q4 Launch",
+      });
+      input.focus();
+      fireEvent.keyDown(input, { key: "Backspace" });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/");
+      });
+      expect(router.state.location.searchStr).toBe("");
+      expect(
+        await screen.findByRole("searchbox", { name: "Search artifacts" }),
+      ).toHaveFocus();
+      expect(document.querySelector("[data-scope-chip]")).toBeNull();
+    });
   });
 });

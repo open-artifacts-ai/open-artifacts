@@ -27,15 +27,15 @@ export type InboxSearchState = {
 };
 
 export type InboxViewDef = {
-  id: Exclude<InboxSearchScope, "all">;
+  id: Extract<InboxSearchScope, "needs_you" | "updates">;
   label: string;
-  legacyTab: InboxTab;
+  legacyTab: Extract<InboxTab, "needs-you" | "updates">;
 };
 
+/** Flat Inbox v2/v3 tabs: Needs you & Updates only (Decisions stays once in AppLayout sidebar). */
 export const INBOX_VIEWS: readonly InboxViewDef[] = [
   { id: "needs_you", label: "Needs you", legacyTab: "needs-you" },
   { id: "updates", label: "Updates", legacyTab: "updates" },
-  { id: "decisions", label: "Decisions", legacyTab: "decisions" },
 ] as const;
 
 export type InboxPresetDef = {
@@ -43,10 +43,18 @@ export type InboxPresetDef = {
   label: string;
   query: string;
   scope: InboxSearchScope;
+  liveDot?: boolean;
 };
 
-/** Built-in presets matching the Studio Design of Record (#4145 Q3 & Q4). */
+/** Built-in presets matching the Flat Studio Design of Record (3YVr4jypudJodEit v3). */
 export const INBOX_PRESETS: readonly InboxPresetDef[] = [
+  {
+    id: "live-agents",
+    label: "Live agents",
+    query: "agent:live",
+    scope: "needs_you",
+    liveDot: true,
+  },
   {
     id: "blocking-now",
     label: "Blocking now",
@@ -69,12 +77,6 @@ export const INBOX_PRESETS: readonly InboxPresetDef[] = [
     id: "snoozed",
     label: "Snoozed",
     query: "is:snoozed",
-    scope: "needs_you",
-  },
-  {
-    id: "live-agents",
-    label: "Live agents",
-    query: "agent:live",
     scope: "needs_you",
   },
 ] as const;
@@ -155,6 +157,133 @@ export function removeQueryToken(raw: string, index: number): string {
   const parsed = parseInboxQuery(raw);
   const next = parsed.tokens.filter((_, i) => i !== index);
   return formatInboxQuery({ tokens: next });
+}
+
+export type InboxQueryChip = {
+  label: string;
+  negated: boolean;
+};
+
+/**
+ * Split a full inbox query string into inline qualifier chips and remaining free-text input.
+ * Any unrecognized/invalid qualifier tokens that produced warnings stay in `freeText` so the
+ * user can edit or fix them directly in the input.
+ */
+export function splitInboxQuery(raw: string): {
+  chips: InboxQueryChip[];
+  freeText: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { chips: [], freeText: "" };
+  const parsed = parseInboxQuery(trimmed);
+  if (
+    parsed.warnings.some(
+      (w) =>
+        w.code === "query_too_long" ||
+        w.code === "too_many_tokens" ||
+        w.code === "unterminated_quote",
+    )
+  ) {
+    return { chips: [], freeText: trimmed };
+  }
+
+  const chips: InboxQueryChip[] = [];
+  const textTokens: typeof parsed.tokens = [];
+  for (const tok of parsed.tokens) {
+    if (tok.kind === "qualifier") {
+      chips.push({
+        label: formatQualifierToken(tok.qualifier, tok.value, tok.negated),
+        negated: tok.negated,
+      });
+    } else {
+      textTokens.push(tok);
+    }
+  }
+
+  const warningRawTokens = parsed.warnings
+    .map((w) => w.token?.trim())
+    .filter((t): t is string => Boolean(t));
+  const freeParts: string[] = [];
+  const formattedText = formatInboxQuery({ tokens: textTokens });
+  if (formattedText) freeParts.push(formattedText);
+  if (warningRawTokens.length > 0) freeParts.push(...warningRawTokens);
+
+  return {
+    chips,
+    freeText: freeParts.join(" "),
+  };
+}
+
+/** Recombine inline qualifier chips and free-text input into a single query string. */
+export function composeInboxQuery(
+  chips: readonly InboxQueryChip[],
+  freeText: string,
+): string {
+  const parts: string[] = chips.map((c) => c.label);
+  const trimmed = freeText.trim();
+  if (trimmed) parts.push(trimmed);
+  return parts.join(" ");
+}
+
+/**
+ * Promote completed valid qualifier tokens from the text input into inline chips.
+ * - `"trailing-space"`: promotes only when the input ends with whitespace (so typing `page:OAuth`
+ *   stays editable for autocomplete until space/selection/Enter).
+ * - `"all"`: promotes all valid qualifier tokens (used on Enter, autocomplete commit, or blur).
+ */
+export function promoteCompletedQualifiers(
+  existingChips: readonly InboxQueryChip[],
+  input: string,
+  mode: "trailing-space" | "all",
+): { chips: InboxQueryChip[]; freeText: string; promoted: boolean } {
+  if (!input.trim()) {
+    return {
+      chips: [...existingChips],
+      freeText: mode === "all" ? "" : input,
+      promoted: false,
+    };
+  }
+  if (mode === "trailing-space" && !/\s$/.test(input)) {
+    return { chips: [...existingChips], freeText: input, promoted: false };
+  }
+  const trailingSpace = /\s$/.test(input);
+  const parsed = parseInboxQuery(input);
+  if (
+    parsed.warnings.some(
+      (w) =>
+        w.code === "unterminated_quote" ||
+        w.code === "query_too_long" ||
+        w.code === "too_many_tokens",
+    )
+  ) {
+    return { chips: [...existingChips], freeText: input, promoted: false };
+  }
+
+  const split = splitInboxQuery(input);
+  if (split.chips.length === 0) {
+    return {
+      chips: [...existingChips],
+      freeText: mode === "all" ? split.freeText : input,
+      promoted: false,
+    };
+  }
+
+  const nextChips: InboxQueryChip[] = [...existingChips];
+  for (const chip of split.chips) {
+    if (!nextChips.some((c) => c.label === chip.label)) {
+      nextChips.push(chip);
+    }
+  }
+  const nextFreeText =
+    mode === "trailing-space" && trailingSpace && split.freeText
+      ? `${split.freeText} `
+      : split.freeText;
+
+  return {
+    chips: nextChips,
+    freeText: nextFreeText,
+    promoted: true,
+  };
 }
 
 const AGENT_STATE_VALUES = new Set(["live", "away", "stale"]);
@@ -543,4 +672,40 @@ export function findActiveSavedFilter(
 
 export function harnessDisplayName(slug: string): string {
   return HARNESS_DISPLAY[slug.toLowerCase()] ?? slug;
+}
+
+const PINNED_FILTERS_KEY_PREFIX = "oa.inbox.pinnedSavedFilters.v1:";
+
+function pinnedStorageKey(userId?: string | null): string {
+  return `${PINNED_FILTERS_KEY_PREFIX}${userId || "anon"}`;
+}
+
+export function readPinnedSavedFilterIds(userId?: string | null): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(pinnedStorageKey(userId));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (x): x is string => typeof x === "string" && x.length > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function writePinnedSavedFilterIds(
+  ids: readonly string[],
+  userId?: string | null,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      pinnedStorageKey(userId),
+      JSON.stringify([...new Set(ids)]),
+    );
+  } catch {
+    // Ignore restricted/quota storage failures cleanly.
+  }
 }

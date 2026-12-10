@@ -65,6 +65,7 @@ export {
   folderLevel,
   folderRead,
   folderRefs,
+  folderRefsBatch,
   folderSubtreeSql,
   inheritedShares,
   inTrashedFolder,

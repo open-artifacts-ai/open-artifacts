@@ -133,6 +133,10 @@ describe("the Worker answers only its own hosts", () => {
         `${foreign}/mcp`,
         { method: "POST", headers: { authorization: "Bearer oa_pat_x" } },
       ],
+      [
+        `${foreign}/memory/mcp`,
+        { method: "POST", headers: { authorization: "Bearer oa_pat_x" } },
+      ],
       [`${foreign}/.well-known/oauth-authorization-server`, {}],
       [`${foreign}/oauth/token`, { method: "POST" }],
       [`${foreign}/oauth/register`, { method: "POST" }],

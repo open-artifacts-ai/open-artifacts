@@ -120,6 +120,7 @@ const API = [
   "folderRankSql",
   "folderRead",
   "folderRefs",
+  "folderRefsBatch",
   "folderSharedIdsSql",
   "folderSharerSql",
   "folderSubtreeSql",

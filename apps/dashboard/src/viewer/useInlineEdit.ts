@@ -27,6 +27,8 @@ export const INLINE_EDIT_DEBOUNCE_MS = 650;
 const FLUSH_ACK_TIMEOUT_MS = 1_500;
 /** Max wait for the WebSocket room to acknowledge `flush` on Done. */
 const WS_FLUSH_TIMEOUT_MS = 3_000;
+/** Max duration a WS room autosave guard stays held before auto-releasing (#4202). */
+export const WS_AUTOSAVE_GUARD_TIMEOUT_MS = 15_000;
 const WS_PING_INTERVAL_MS = 25_000;
 const WS_RECONNECT_BASE_MS = 1_000;
 const WS_RECONNECT_MAX_MS = 15_000;
@@ -530,6 +532,8 @@ export interface UseInlineEditOptions {
   getBridge: () => Bridge | null;
   /** Invoked silently on 200 save (never shows a toast). */
   onSaved?: (result: InlineEditResult) => void;
+  /** Invoked synchronously before a save/flush starts; returns an idempotent disposer invoked on settle (#4202). */
+  onSaveStart?: () => () => void;
   /** Invoked when the user chooses "Reload latest" from a version conflict banner. */
   onReloadLatest?: (targetVersion?: number) => void;
   /** Override debounce interval in unit tests. */
@@ -543,6 +547,8 @@ export interface UseInlineEditOptions {
 export interface InlineEditController {
   active: boolean;
   flushing: boolean;
+  /** True while an inline auto-save request or Done flush is in flight (#4202). */
+  saving: boolean;
   error: InlineEditError | null;
   /** Highest version saved by this active/completed edit session, if any. */
   sessionVersion: number | null;
@@ -591,6 +597,7 @@ export function useInlineEdit({
   viewingLatest = true,
   getBridge,
   onSaved,
+  onSaveStart,
   onReloadLatest,
   debounceMs = INLINE_EDIT_DEBOUNCE_MS,
   flushAckTimeoutMs = FLUSH_ACK_TIMEOUT_MS,
@@ -598,6 +605,7 @@ export function useInlineEdit({
 }: UseInlineEditOptions): InlineEditController {
   const [active, setActive] = useState(false);
   const [flushing, setFlushing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<InlineEditError | null>(null);
   const [sessionVersion, setSessionVersion] = useState<number | null>(null);
   const [editableCount, setEditableCount] = useState(0);
@@ -628,8 +636,12 @@ export function useInlineEdit({
   const pendingLeafSeqRef = useRef<Map<string, number>>(new Map());
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
+  const onSaveStartRef = useRef(onSaveStart);
+  onSaveStartRef.current = onSaveStart;
   const onReloadLatestRef = useRef(onReloadLatest);
   onReloadLatestRef.current = onReloadLatest;
+  const activeSaveCountRef = useRef(0);
+  const activeSaveDisposersRef = useRef(new Set<() => void>());
   const getBridgeRef = useRef(getBridge);
   getBridgeRef.current = getBridge;
 
@@ -682,6 +694,48 @@ export function useInlineEdit({
   createWebSocketRef.current = createWebSocket;
   const unmountedRef = useRef(false);
 
+  const startInlineSave = useCallback(() => {
+    activeSaveCountRef.current += 1;
+    if (!unmountedRef.current) setSaving(true);
+    const endExternal = onSaveStartRef.current?.();
+    let ended = false;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      activeSaveDisposersRef.current.delete(end);
+      activeSaveCountRef.current = Math.max(0, activeSaveCountRef.current - 1);
+      if (activeSaveCountRef.current === 0 && !unmountedRef.current) {
+        setSaving(false);
+      }
+      endExternal?.();
+    };
+    activeSaveDisposersRef.current.add(end);
+    return end;
+  }, []);
+
+  const wsAutosaveGuardRef = useRef<(() => void) | null>(null);
+  const wsAutosaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+
+  const releaseWsAutosaveGuard = useCallback(() => {
+    clearTimeout(wsAutosaveTimerRef.current);
+    wsAutosaveTimerRef.current = undefined;
+    const end = wsAutosaveGuardRef.current;
+    wsAutosaveGuardRef.current = null;
+    end?.();
+  }, []);
+
+  const acquireWsAutosaveGuard = useCallback(() => {
+    const prev = wsAutosaveGuardRef.current;
+    wsAutosaveGuardRef.current = startInlineSave();
+    prev?.();
+    clearTimeout(wsAutosaveTimerRef.current);
+    wsAutosaveTimerRef.current = setTimeout(() => {
+      releaseWsAutosaveGuard();
+    }, WS_AUTOSAVE_GUARD_TIMEOUT_MS);
+  }, [startInlineSave, releaseWsAutosaveGuard]);
+
   const sendWsMessage = useCallback((msg: InlineEditClientMessage): boolean => {
     const ws = wsRef.current;
     if (ws?.readyState !== 1 /* WebSocket.OPEN */) return false;
@@ -706,6 +760,7 @@ export function useInlineEdit({
   );
 
   const teardownWs = useCallback(() => {
+    releaseWsAutosaveGuard();
     clearTimeout(wsReconnectTimerRef.current);
     wsReconnectTimerRef.current = undefined;
     clearInterval(wsPingTimerRef.current);
@@ -741,7 +796,7 @@ export function useInlineEdit({
       setLiveConnected(false);
     }
     getBridgeRef.current()?.setInlineEditRemoteFocus?.([]);
-  }, []);
+  }, [releaseWsAutosaveGuard]);
 
   const setErrorSync = useCallback(
     (
@@ -799,6 +854,9 @@ export function useInlineEdit({
         resolve(false, false);
       }
       flushWaitersRef.current.clear();
+      for (const endSave of Array.from(activeSaveDisposersRef.current)) {
+        endSave();
+      }
     };
   }, [teardownWs]);
 
@@ -1020,6 +1078,7 @@ export function useInlineEdit({
       let retryAfterDroppedRevert = false;
 
       const run = (async (): Promise<boolean> => {
+        const endSave = startInlineSave();
         try {
           const result = await api.send(
             "POST",
@@ -1264,6 +1323,7 @@ export function useInlineEdit({
           return false;
         } finally {
           inFlightRef.current = null;
+          endSave();
         }
       })();
 
@@ -1279,7 +1339,7 @@ export function useInlineEdit({
       }
       return ok;
     },
-    [artifactId, setErrorSync],
+    [artifactId, setErrorSync, startInlineSave],
   );
 
   const scheduleSave = useCallback(() => {
@@ -1580,12 +1640,27 @@ export function useInlineEdit({
             errorRef.current?.kind === "conflict" &&
             errorRef.current.currentVersion !== undefined &&
             errorRef.current.currentVersion > msg.version;
+          const supersededConflict =
+            errorRef.current?.kind === "conflict" && !stillNewerConflict;
           if (
             !stillNewerConflict &&
-            frameLeafErrorsRef.current.size === 0 &&
-            pendingRef.current.size === 0
+            (supersededConflict ||
+              (frameLeafErrorsRef.current.size === 0 &&
+                pendingRef.current.size === 0))
           ) {
-            setErrorSync(null);
+            if (frameLeafErrorsRef.current.size > 0) {
+              const remaining = frameLeafErrorsRef.current
+                .values()
+                .next().value;
+              if (remaining) {
+                setErrorSync(
+                  { kind: "error", message: remaining.message },
+                  "frame",
+                );
+              }
+            } else {
+              setErrorSync(null);
+            }
           }
           onSavedRef.current?.({
             id: artifactId,
@@ -1597,10 +1672,19 @@ export function useInlineEdit({
             appliedPatches: 1,
             url: "",
           });
+          if (
+            msg.hasMoreDirty === true ||
+            pendingWsHistoryRef.current.size > 0
+          ) {
+            acquireWsAutosaveGuard();
+          } else {
+            releaseWsAutosaveGuard();
+          }
           return;
         }
 
         if (msg.type === "reset") {
+          releaseWsAutosaveGuard();
           liveLeavesRef.current = [];
           if (msg.baseVersion > expectedVersionRef.current) {
             clearTimeout(debounceTimerRef.current);
@@ -1618,6 +1702,7 @@ export function useInlineEdit({
         }
 
         if (msg.type === "conflict") {
+          releaseWsAutosaveGuard();
           clearTimeout(debounceTimerRef.current);
           debounceTimerRef.current = undefined;
           setErrorSync(
@@ -1632,6 +1717,7 @@ export function useInlineEdit({
         }
 
         if (msg.type === "flushed") {
+          releaseWsAutosaveGuard();
           const resolve = wsFlushWaitersRef.current.get(msg.requestId);
           if (resolve) {
             wsFlushWaitersRef.current.delete(msg.requestId);
@@ -1645,6 +1731,7 @@ export function useInlineEdit({
         }
 
         if (msg.type === "error") {
+          releaseWsAutosaveGuard();
           if (errorRef.current?.kind !== "conflict") {
             setErrorSync({ kind: "error", message: msg.message }, "api");
           }
@@ -1653,6 +1740,7 @@ export function useInlineEdit({
 
       ws.onclose = (ev) => {
         if (wsRef.current !== ws) return;
+        releaseWsAutosaveGuard();
         clearInterval(wsPingTimerRef.current);
         wsPingTimerRef.current = undefined;
         wsRef.current = null;
@@ -1733,6 +1821,8 @@ export function useInlineEdit({
     setErrorSync,
     syncRemoteFocusToFrame,
     teardownWs,
+    acquireWsAutosaveGuard,
+    releaseWsAutosaveGuard,
   ]);
 
   const onFramePatches = useCallback(
@@ -1801,6 +1891,7 @@ export function useInlineEdit({
       // the room DO handles coalesced persistence on pause / Done / disconnect.
       if (wsReadyRef.current) {
         let allSent = true;
+        let anySent = false;
         for (const { key, patch: p } of keyedPatches) {
           const leafId = p.leafId ?? locatorKey(p.locator);
           const seq = ++clientSeqRef.current;
@@ -1812,21 +1903,28 @@ export function useInlineEdit({
             afterText: p.afterText,
             clientSeq: seq,
           });
-          if (sent && pendingRef.current.has(key)) {
-            const history = pendingWsHistoryRef.current.get(key);
-            if (history) {
-              history.push({
-                seq,
-                afterText: p.afterText,
-                locator: p.locator,
-              });
-            } else {
-              pendingWsHistoryRef.current.set(key, [
-                { seq, afterText: p.afterText, locator: p.locator },
-              ]);
+          if (sent) {
+            anySent = true;
+            if (pendingRef.current.has(key)) {
+              const history = pendingWsHistoryRef.current.get(key);
+              if (history) {
+                history.push({
+                  seq,
+                  afterText: p.afterText,
+                  locator: p.locator,
+                });
+              } else {
+                pendingWsHistoryRef.current.set(key, [
+                  { seq, afterText: p.afterText, locator: p.locator },
+                ]);
+              }
             }
+          } else {
+            allSent = false;
           }
-          if (!sent) allSent = false;
+        }
+        if (anySent) {
+          acquireWsAutosaveGuard();
         }
         if (allSent) {
           clearTimeout(debounceTimerRef.current);
@@ -1842,7 +1940,7 @@ export function useInlineEdit({
         debounceTimerRef.current = undefined;
       }
     },
-    [scheduleSave, sendWsMessage, setErrorSync],
+    [acquireWsAutosaveGuard, scheduleSave, sendWsMessage, setErrorSync],
   );
 
   const onFrameState = useCallback(
@@ -2042,6 +2140,7 @@ export function useInlineEdit({
 
   const done = useCallback(async (): Promise<boolean> => {
     if (!activeRef.current) return true;
+    const endSave = startInlineSave();
     setFlushing(true);
     try {
       const flushRes = await requestFrameFlush();
@@ -2104,6 +2203,7 @@ export function useInlineEdit({
       return false;
     } finally {
       if (!unmountedRef.current) setFlushing(false);
+      endSave();
     }
   }, [
     requestFrameFlush,
@@ -2112,6 +2212,7 @@ export function useInlineEdit({
     teardownWs,
     getBridge,
     setErrorSync,
+    startInlineSave,
   ]);
 
   const exitForSource = useCallback(async (): Promise<boolean> => {
@@ -2229,6 +2330,7 @@ export function useInlineEdit({
   return {
     active,
     flushing,
+    saving,
     error,
     sessionVersion,
     editableCount,

@@ -172,6 +172,18 @@ function sync(state: State, ctx: Ctx, found: Awaited<ReturnType<typeof find>>) {
 export function renderedConfig(state: State, ctx: Ctx): string {
   const template = ctx.fs.read(join(ctx.root, TEMPLATE));
   if (template === null) throw new Error(`missing ${TEMPLATE}`);
+  // Before deploy settles tunables against live bindings, omit saved OAUTH_STORE
+  // so an early exit never writes a stale plain-text value into wrangler.jsonc
+  // over a live secret_text binding (explicit --var OAUTH_STORE=... still applies).
+  const tunables =
+    ctx.tunables ??
+    resolveVars({
+      flags: ctx.opts.varFlags,
+      state: Object.fromEntries(
+        Object.entries(state.vars ?? {}).filter(([k]) => k !== "OAUTH_STORE"),
+      ),
+      live: {},
+    }).values;
   return renderConfig(
     template,
     configVars(state, ctx),
@@ -179,12 +191,7 @@ export function renderedConfig(state: State, ctx: Ctx): string {
     ctx.opts.email,
     ctx.opts.planVar,
     {
-      ...(ctx.tunables ??
-        resolveVars({
-          flags: ctx.opts.varFlags,
-          state: state.vars ?? {},
-          live: {},
-        }).values),
+      ...tunables,
       // The template has no sign-in vars: only set ones are added.
       ...(ctx.signin && setOnly(ctx.signin)),
     },

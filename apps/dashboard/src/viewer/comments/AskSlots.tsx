@@ -21,7 +21,7 @@ import type { AskSlotRect, ReportedAskSlot } from "../bridge";
 import { TXT } from "../ui";
 import { AuthorFace } from "./AuthorFace";
 import type { AskSlotStore } from "./askSlotStore";
-import { myPickOf } from "./askState";
+import { isSendingAnswer, isSendingAsk, myPickOf } from "./askState";
 import "./liveAsks.css";
 import { askedWho, isRiskyAsk } from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
@@ -248,6 +248,7 @@ function AskSlotCard({
   here,
   phase2,
   inline = false,
+  onOpenThread,
   onSize,
 }: {
   slot: AskSlot;
@@ -258,13 +259,15 @@ function AskSlotCard({
   /** True when `asks.phase2` is enabled (answer-in-place on placed cards). */
   phase2: boolean;
   inline?: boolean;
+  /** Called before opening a same-page thread (e.g. to close a reference popup and return its trigger for dialog focus return). */
+  onOpenThread?: () => HTMLElement | null | undefined;
   onSize: (key: string, h: number) => void;
 }) {
   const api = useCommentsApi();
   const answer = useAnswerAsk(slot.home.artifactId);
   const errCtx = useCommentErrorCtx();
   const [err, setErr] = useState<unknown>(null);
-  const [pendingOpt, setPendingOpt] = useState<string | null>(null);
+  const mutSeqRef = useRef(0);
   const ref = useRef<HTMLDivElement>(null);
   const place = usePlacement(placement);
   const attach = useCallback(
@@ -289,6 +292,11 @@ function AskSlotCard({
     return () => ro.disconnect();
   }, [key, inline]);
   const thread = askThread(slot);
+  const openInThread = () => {
+    const returnFocusTo = onOpenThread?.() ?? undefined;
+    if (api.openThread) api.openThread(thread.id, { returnFocusTo });
+    else api.onOpen(thread.id);
+  };
   const decided = decisionText(slot, phase2);
   const home = slot.home;
   const who = slot.ask.to.some((a) => a.me) || slot.ask.role !== undefined;
@@ -303,7 +311,7 @@ function AskSlotCard({
 
   const pickOption = (optionId: string) => {
     setErr(null);
-    setPendingOpt(optionId);
+    const seq = ++mutSeqRef.current;
     answer.mutate(
       {
         thread: slot.threadId,
@@ -312,11 +320,8 @@ function AskSlotCard({
       },
       {
         onError: (e) => {
-          setPendingOpt(null);
+          if (seq !== mutSeqRef.current) return;
           setErr(e);
-        },
-        onSuccess: () => {
-          setPendingOpt(null);
         },
       },
     );
@@ -380,7 +385,7 @@ function AskSlotCard({
             <button
               type="button"
               data-ask-slot-open=""
-              onClick={() => api.onOpen(thread.id)}
+              onClick={openInThread}
               className="block w-full cursor-pointer border-0 bg-transparent p-0 text-left"
             >
               {body}
@@ -465,6 +470,9 @@ function AskSlotCard({
     >
       <section
         aria-label="Ask"
+        data-sending={
+          isSendingAsk(slot.ask) || answer.isPending ? "" : undefined
+        }
         className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3 shadow-sm"
       >
         <div className="flex flex-col gap-0.5">
@@ -522,15 +530,11 @@ function AskSlotCard({
             <button
               type="button"
               data-ask-slot-option="ready"
-              disabled={answer.isPending || myPick?.optionId === "ready"}
+              disabled={myPick?.optionId === "ready"}
               onClick={() => pickOption("ready")}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[var(--oa-surface)] px-2.5 py-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {pendingOpt === "ready"
-                ? "Saving…"
-                : myPick?.optionId === "ready"
-                  ? "✓ Ready"
-                  : "Ready"}
+              {myPick?.optionId === "ready" ? "✓ Ready" : "Ready"}
             </button>
           </div>
         ) : canPickStandard ? (
@@ -550,25 +554,25 @@ function AskSlotCard({
               className="flex flex-wrap gap-1.5"
             >
               {slot.ask.options.map((opt) => {
-                const isSending = answer.isPending && pendingOpt === opt.id;
                 const isPicked =
                   slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
+                const isSendingPick = isPicked && isSendingAnswer(myPick);
                 return (
                   <button
                     key={opt.id}
                     type="button"
                     data-ask-slot-option={opt.id}
                     aria-pressed={isPicked ? "true" : undefined}
-                    disabled={answer.isPending || isPicked}
+                    disabled={isPicked}
                     onClick={() => pickOption(opt.id)}
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] disabled:cursor-not-allowed disabled:opacity-60 ${
                       isPicked
-                        ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft,var(--oa-sunken))] text-foreground"
+                        ? `border-[var(--oa-accent)] bg-[var(--oa-accent-soft,var(--oa-sunken))] text-foreground${isSendingPick ? " disabled:opacity-100" : ""}`
                         : "border-border bg-[var(--oa-surface)] text-foreground hover:bg-muted"
                     }`}
                   >
                     <span>
-                      {isSending ? `${opt.label}…` : opt.label}
+                      {opt.label}
                       {inline && opt.detail && (
                         <small className="block font-normal text-muted-foreground">
                           {opt.detail}
@@ -608,7 +612,7 @@ function AskSlotCard({
             <button
               type="button"
               data-ask-slot-open=""
-              onClick={() => api.onOpen(thread.id)}
+              onClick={openInThread}
               className="cursor-pointer border-0 bg-transparent p-0 text-left text-[12.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
             >
               View context in thread
@@ -650,6 +654,7 @@ function LiveAskSurface({
   setSize: (key: string, h: number) => void;
 }) {
   const { marker, frame } = placement;
+  const api = useCommentsApi();
   const list = marker.kind === "list";
   const visit = useId();
   const order = useRef<string[]>([]);
@@ -671,6 +676,7 @@ function LiveAskSurface({
       : null;
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
+  const skipReturnFocus = useRef(false);
   const [opened, setOpened] = useState<string | null>(null);
 
   const closeHidden = useCallback(() => setOpened(null), []);
@@ -709,6 +715,15 @@ function LiveAskSurface({
       here={slot.home.artifactId === artifactId}
       phase2
       inline
+      onOpenThread={
+        list
+          ? undefined
+          : () => {
+              skipReturnFocus.current = true;
+              setOpened(null);
+              return trigger.current;
+            }
+      }
       onSize={setSize}
     />
   );
@@ -795,6 +810,23 @@ function LiveAskSurface({
                       <a
                         className="underline underline-offset-2"
                         href={`${viewerPath(s.home.artifactId)}?thread=${encodeURIComponent(s.threadId)}`}
+                        onClick={
+                          s.home.artifactId === artifactId
+                            ? (e) => {
+                                if (
+                                  e.defaultPrevented ||
+                                  e.button !== 0 ||
+                                  e.metaKey ||
+                                  e.ctrlKey ||
+                                  e.shiftKey ||
+                                  e.altKey
+                                )
+                                  return;
+                                e.preventDefault();
+                                (api.openThread ?? api.onOpen)(s.threadId);
+                              }
+                            : undefined
+                        }
                       >
                         {s.home.title}
                       </a>
@@ -869,6 +901,10 @@ function LiveAskSurface({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
+              if (skipReturnFocus.current) {
+                skipReturnFocus.current = false;
+                return;
+              }
               trigger.current?.focus({ preventScroll: true });
             }}
             className={`block max-w-none translate-x-0 translate-y-0 overflow-auto border border-border bg-card p-2 text-foreground shadow-lg sm:max-w-none ${phone ? "rounded-t-2xl rounded-b-none" : "rounded-xl"}`}
