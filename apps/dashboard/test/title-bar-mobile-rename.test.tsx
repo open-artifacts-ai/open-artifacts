@@ -1,29 +1,60 @@
 // #4250: TitleBar inline title rename drops truncate on <h1>, sizes <Input>
-// responsively, and collapses secondary inline pills on phones (<= 600px)
-// while editing so the rename input never clips or overflows.
+// responsively with a 180px floor, collapses secondary inline pills cleanly
+// across <= 767px (matching viewer.css @media (max-width: 767px)), and keeps
+// editing state in sync under React StrictMode for newly created docs.
 import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
-import { createHandlers } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { createHandlers, fixtures } from "@oa/shared/mocks";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { StrictMode, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PHONE_QUERY } from "../src/viewer/comments/surfaces";
-import { arts, installHarness, mount, server } from "./harness";
+import { qk } from "../src/api/queries";
+import { PHONE_QUERY, WIDE_QUERY } from "../src/viewer/comments/surfaces";
+import { PICTURE_ONLY } from "../src/viewer/PublisherLine";
+import { BETWEEN, COMPACT_EDIT_QUERY, TitleBar } from "../src/viewer/TitleBar";
+import {
+  arts,
+  installHarness,
+  lastClient,
+  mount,
+  server,
+  wrapper,
+} from "./harness";
+
+// jsdom has no layout: TitleBar's useBarStage measures text ranges via Range.getBoundingClientRect.
+Range.prototype.getBoundingClientRect ??= (() =>
+  new DOMRect(0, 0, 0, 0)) as never;
 
 installHarness();
 
 const origMatchMedia = window.matchMedia;
 
-function mockPhone(isPhone: boolean) {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: query === PHONE_QUERY ? isPhone : false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(),
-  })) as typeof window.matchMedia;
+function mockViewportWidth(width: number) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => {
+    let matches = false;
+    if (query === PHONE_QUERY) matches = width <= 600;
+    else if (query === COMPACT_EDIT_QUERY) matches = width <= 767;
+    else if (query === BETWEEN) matches = width > 600 && width < 960;
+    else if (query === WIDE_QUERY) matches = width >= 960;
+    else if (query === PICTURE_ONLY) matches = width < 960;
+    else if (query === "(max-width: 599.98px)") matches = width < 600;
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    };
+  }) as typeof window.matchMedia;
 }
 
 afterEach(() => {
@@ -64,7 +95,7 @@ function serveEditableArtifactWithPills() {
 
 describe("TitleBar mobile inline title rename (#4250)", () => {
   it("removes truncate from <h1>, sizes <Input> responsively, and collapses/restores mobile pills on Escape, Enter, and blur", async () => {
-    mockPhone(true);
+    mockViewportWidth(390);
     const { artifact, patched } = serveEditableArtifactWithPills();
 
     mount(viewerPath(artifact.id));
@@ -87,7 +118,7 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
       expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
     });
 
-    // Enter editing mode: <h1> drops truncate and becomes flex-1 min-w-0;
+    // Enter editing mode: <h1> drops truncate and keeps min-w-[180px] flex-1 max-w-[480px];
     // <Input> uses responsive w-full max-w-[480px] min-w-0; secondary pills hide.
     fireEvent.click(screen.getByTitle("Rename"));
     const input = screen.getByRole<HTMLInputElement>("textbox", {
@@ -95,7 +126,7 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     });
     const h1Editing = titleBar.querySelector("h1") as HTMLElement;
     expect(h1Editing).not.toHaveClass("truncate");
-    expect(h1Editing).toHaveClass("min-w-0", "flex-1");
+    expect(h1Editing).toHaveClass("min-w-[180px]", "flex-1", "max-w-[480px]");
     expect(input).toHaveClass(
       "oa-vt-input",
       "w-full",
@@ -104,7 +135,13 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     );
     expect(input.className).not.toContain("60vw");
 
-    expect(titleBar.querySelector("[data-editing-title]")).toBeInTheDocument();
+    const left = titleBar.querySelector("[data-editing-title]") as HTMLElement;
+    expect(left).toBeInTheDocument();
+    expect(left).toHaveClass(
+      "max-[768px]:flex-[1_1_100%]",
+      "min-[768px]:flex-1",
+    );
+    expect(left.className).not.toContain("min-[601px]:flex-1");
     expect(titleBar.querySelector("[data-back]")).toBeInTheDocument();
     expect(titleBar.querySelector("[data-viewer-folder-pill]")).toBeNull();
     expect(titleBar.querySelector("[data-chip-opens-sheet]")).toBeNull();
@@ -163,14 +200,152 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     );
   });
 
-  it("keeps secondary pills visible on desktop (> 600px) while still removing truncate and sizing <Input> responsively", async () => {
-    mockPhone(false);
+  for (const width of [600, 601, 680, 767] as const) {
+    it(`collapses secondary pills and allows wrapping cleanly while editing at ${width}px (<= 767px breakpoint)`, async () => {
+      mockViewportWidth(width);
+      const { artifact } = serveEditableArtifactWithPills();
+
+      mount(viewerPath(artifact.id));
+      await screen.findByTitle("Rename");
+
+      const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+      await waitFor(() => {
+        expect(
+          titleBar.querySelector("[data-viewer-folder-pill]"),
+        ).toBeInTheDocument();
+        expect(
+          titleBar.querySelector("[data-access-label]"),
+        ).toBeInTheDocument();
+        expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTitle("Rename"));
+      const input = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Title",
+      });
+      expect(input).toBeInTheDocument();
+      expect(titleBar.className).not.toContain("flex-nowrap");
+      expect(titleBar.querySelector("[data-viewer-folder-pill]")).toBeNull();
+      expect(titleBar.querySelector("[data-access-label]")).toBeNull();
+      expect(titleBar.querySelector("[data-publisher]")).toBeNull();
+
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(
+        titleBar.querySelector("[data-viewer-folder-pill]"),
+      ).toBeInTheDocument();
+      expect(titleBar.querySelector("[data-access-label]")).toBeInTheDocument();
+      expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
+    });
+  }
+
+  for (const width of [768, 1280] as const) {
+    it(`keeps secondary pills visible at ${width}px (>= 768px) while keeping 180px floor on <h1>`, async () => {
+      mockViewportWidth(width);
+      const { artifact } = serveEditableArtifactWithPills();
+
+      mount(viewerPath(artifact.id));
+      await screen.findByTitle("Rename");
+
+      const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+      await waitFor(() => {
+        expect(
+          titleBar.querySelector("[data-viewer-folder-pill]"),
+        ).toBeInTheDocument();
+        expect(
+          titleBar.querySelector("[data-access-label]"),
+        ).toBeInTheDocument();
+        expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTitle("Rename"));
+      const input = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Title",
+      });
+      const h1 = titleBar.querySelector("h1") as HTMLElement;
+      expect(h1).not.toHaveClass("truncate");
+      expect(h1).toHaveClass("min-w-[180px]", "flex-1", "max-w-[480px]");
+      expect(input).toHaveClass(
+        "oa-vt-input",
+        "w-full",
+        "max-w-[480px]",
+        "min-w-0",
+      );
+
+      // Secondary pills remain visible at >= 768px.
+      expect(
+        titleBar.querySelector("[data-viewer-folder-pill]"),
+      ).toBeInTheDocument();
+      expect(titleBar.querySelector("[data-access-label]")).toBeInTheDocument();
+      expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
+    });
+  }
+
+  it("under React StrictMode, a newly created doc starting in freshTitle editing mode at 390px immediately collapses secondary pills", async () => {
+    mockViewportWidth(390);
     const { artifact } = serveEditableArtifactWithPills();
+    lastClient.setQueryData(qk.me, {
+      ...fixtures.me,
+      flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+    });
 
-    mount(viewerPath(artifact.id));
-    await screen.findByTitle("Rename");
+    function StrictHarness() {
+      const [readOnly, setReadOnly] = useState(false);
+      return (
+        <>
+          <button
+            type="button"
+            data-toggle-ro=""
+            onClick={() => setReadOnly((v) => !v)}
+          >
+            Toggle RO
+          </button>
+          <TitleBar
+            artifact={artifact}
+            version={artifact.currentVersion}
+            explicitVersion={false}
+            authed
+            freshTitle
+            titleReadOnly={readOnly}
+            onShare={vi.fn()}
+            onPrint={vi.fn()}
+            versionsOpen={false}
+            onVersions={vi.fn()}
+          />
+        </>
+      );
+    }
 
+    const root = createRootRoute({ component: StrictHarness });
+    const router = createRouter({
+      routeTree: root,
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+
+    render(
+      <StrictMode>
+        <RouterProvider router={router} />
+      </StrictMode>,
+      { wrapper },
+    );
+
+    // Input opens immediately under StrictMode without cleanup clobbering parent editing state.
+    const input = await screen.findByRole<HTMLInputElement>("textbox", {
+      name: "Title",
+    });
     const titleBar = document.querySelector(".oa-vt") as HTMLElement;
+    expect(titleBar.querySelector("[data-editing-title]")).toBeInTheDocument();
+    expect(input).toHaveFocus();
+
+    // Secondary pills remain collapsed under StrictMode while editing.
+    expect(titleBar.querySelector("[data-viewer-folder-pill]")).toBeNull();
+    expect(titleBar.querySelector("[data-chip-opens-sheet]")).toBeNull();
+    expect(titleBar.querySelector("[data-access-label]")).toBeNull();
+    expect(titleBar.querySelector("[data-publisher]")).toBeNull();
+
+    // If titleReadOnly flips on while editing, editing exits cleanly and does not auto-reopen.
+    fireEvent.click(document.querySelector("[data-toggle-ro]") as HTMLElement);
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(titleBar.querySelector("[data-editing-title]")).toBeNull();
     await waitFor(() => {
       expect(
         titleBar.querySelector("[data-viewer-folder-pill]"),
@@ -179,25 +354,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
       expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByTitle("Rename"));
-    const input = screen.getByRole<HTMLInputElement>("textbox", {
-      name: "Title",
-    });
-    const h1 = titleBar.querySelector("h1") as HTMLElement;
-    expect(h1).not.toHaveClass("truncate");
-    expect(h1).toHaveClass("min-w-0", "flex-1");
-    expect(input).toHaveClass(
-      "oa-vt-input",
-      "w-full",
-      "max-w-[480px]",
-      "min-w-0",
-    );
-
-    // Secondary pills remain visible on desktop.
-    expect(
-      titleBar.querySelector("[data-viewer-folder-pill]"),
-    ).toBeInTheDocument();
-    expect(titleBar.querySelector("[data-access-label]")).toBeInTheDocument();
-    expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
+    // Re-enabling edit access returns the Rename button instead of reopening the input.
+    fireEvent.click(document.querySelector("[data-toggle-ro]") as HTMLElement);
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(screen.getByTitle("Rename")).toBeInTheDocument();
   });
 });

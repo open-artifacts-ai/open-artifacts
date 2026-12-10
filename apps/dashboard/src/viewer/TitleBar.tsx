@@ -91,6 +91,20 @@ const between = {
   },
   get: () => window.matchMedia?.(BETWEEN).matches ?? false,
 };
+/**
+ * #4250: matches viewer.css `@media (max-width: 767px)` so inline title rename
+ * collapses secondary pills and uses full-row width consistently from 390px
+ * through 767px (including 600px, 601px, and 680px) with zero boundary gap.
+ */
+export const COMPACT_EDIT_QUERY = "(max-width: 767px)";
+const compactEditStore = {
+  subscribe: (cb: () => void) => {
+    const m = window.matchMedia?.(COMPACT_EDIT_QUERY);
+    m?.addEventListener?.("change", cb);
+    return () => m?.removeEventListener?.("change", cb);
+  },
+  get: () => window.matchMedia?.(COMPACT_EDIT_QUERY).matches ?? false,
+};
 /** Stages the one-row bar gives way in (#2503): Comments to its icon, then the visibility chip, then the pill's "for you". */
 export const BAR_STAGES = 3;
 
@@ -183,23 +197,24 @@ export function useBarStage(
 /** The page h1: Design's 20/600. */
 const H1 =
   "min-w-0 truncate text-[length:var(--oa-text-xl)] leading-tight font-semibold";
-/** #4250: while editing, drop truncate (overflow: hidden) so focus ring and borders never clip. */
+/** #4250: while editing, drop truncate (overflow: hidden) so focus ring and borders never clip, and keep a 180px floor so the input never shrinks under sibling pills. */
 const H1_EDITING =
-  "flex min-w-0 flex-1 max-w-[480px] items-center py-0.5 text-[length:var(--oa-text-xl)] leading-tight font-semibold";
+  "flex min-w-[180px] flex-1 max-w-[480px] items-center py-0.5 text-[length:var(--oa-text-xl)] leading-tight font-semibold";
 
 function EditableTitle({
   artifact,
+  editing,
+  onEditingChange,
   fresh = false,
   onFreshEnter,
-  onEditingChange,
 }: {
   artifact: ArtifactSummary;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
   fresh?: boolean;
   onFreshEnter?: () => void;
-  onEditingChange?: (editing: boolean) => void;
 }) {
   const patch = usePatchArtifact(artifact.id);
-  const [editing, setEditing] = useState(fresh);
   const [draft, setDraft] = useState(fresh ? artifact.title : "");
   const done = useRef(false);
   const dirty = useRef(false);
@@ -209,11 +224,6 @@ function EditableTitle({
   const inputRef = useRef<HTMLInputElement>(null);
   // Enter/Escape return focus to the title; a blur elsewhere keeps it there.
   const refocus = useRef(false);
-  const setEditState = (next: boolean) => {
-    setEditing(next);
-    onEditingChange?.(next);
-  };
-  useEffect(() => () => onEditingChange?.(false), [onEditingChange]);
   // A fresh doc opens with its TitleBar title focused and selected, ready to type over.
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount only for a fresh doc.
   useEffect(() => {
@@ -238,7 +248,7 @@ function EditableTitle({
     if (wasFresh) clearFresh(artifact.id);
     const moveToBody = wasFresh && keyboard && save && Boolean(onFreshEnter);
     refocus.current = keyboard && !moveToBody;
-    setEditState(false);
+    onEditingChange(false);
     const opened = openedTitle.current.trim().slice(0, TITLE_MAX);
     const title = draft.trim().slice(0, TITLE_MAX);
     if (
@@ -276,7 +286,7 @@ function EditableTitle({
             dirty.current = false;
             openedTitle.current = artifact.title;
             setDraft(artifact.title);
-            setEditState(true);
+            onEditingChange(true);
           }}
         >
           {artifact.title}
@@ -421,6 +431,11 @@ export function TitleBar({
     between.get,
     () => false,
   );
+  const compactEdit = useSyncExternalStore(
+    compactEditStore.subscribe,
+    compactEditStore.get,
+    () => false,
+  );
   // #2622: on a phone the asks are the Comments button itself (gold, with the count).
   const waiting = !!comments && !!asks && asks.count > 0;
   const goldComments =
@@ -480,9 +495,13 @@ export function TitleBar({
   const canDelete = authed && can.delete;
   const canEdit = authed && can.edit && !titleReadOnly;
   const titleEditing = canEdit && editingTitle;
-  // #4250: on phones (<= 600px), temporarily hide secondary inline pills in the
-  // title row while editing so the rename input gets comfortable full-row width.
-  const hideMobilePills = phone && titleEditing;
+  useEffect(() => {
+    if (!canEdit) setEditingTitle(false);
+  }, [canEdit]);
+  // #4250: at <= 767px (matching viewer.css @media (max-width: 767px)),
+  // temporarily hide secondary inline pills in the title row while editing so
+  // the rename input gets comfortable full-row width with zero boundary gap.
+  const hideCompactPills = (phone || compactEdit) && titleEditing;
   // Live data the caller can't change: guests and contractors (D10), and
   // viewers of an editors-only artifact on any install (review item 28).
   const viewOnly = artifact.capabilities.db && !can.dataWrite;
@@ -735,12 +754,12 @@ export function TitleBar({
     <div
       ref={bar}
       data-bar-stage={inBetween ? stage : undefined}
-      className="oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2 [@media(width>600px)_and_(width<960px)]:flex-nowrap"
+      className={`oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2${titleEditing ? "" : " [@media(width>600px)_and_(width<960px)]:flex-nowrap"}`}
     >
       <div
         ref={left}
         data-editing-title={titleEditing ? "" : undefined}
-        className={`flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]${titleEditing ? " min-[601px]:flex-1" : ""}`}
+        className={`flex items-center gap-2 ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%]"}`}
       >
         {phone && !outsider && (
           <ShButton
@@ -760,15 +779,16 @@ export function TitleBar({
             decorative={iconFormat === "slides"}
           />
         )}
-        {!hideMobilePills && iconFormat === "slides" && (
+        {!hideCompactPills && iconFormat === "slides" && (
           <span className="oa-muted">Slides</span>
         )}
         {canEdit ? (
           <EditableTitle
             artifact={artifact}
+            editing={titleEditing}
+            onEditingChange={setEditingTitle}
             fresh={freshTitle}
             onFreshEnter={onFreshTitleEnter}
-            onEditingChange={setEditingTitle}
           />
         ) : opensSheet ? (
           <h1 className={H1}>
@@ -784,7 +804,7 @@ export function TitleBar({
         ) : (
           <h1 className={H1}>{artifact.title}</h1>
         )}
-        {!hideMobilePills &&
+        {!hideCompactPills &&
           foldersEnabled &&
           authed &&
           artifact.folder &&
@@ -837,7 +857,7 @@ export function TitleBar({
               </button>
             );
           })()}
-        {!hideMobilePills &&
+        {!hideCompactPills &&
           (opensSheet ? (
             <button
               type="button"
@@ -863,7 +883,7 @@ export function TitleBar({
             them; the owner off a space sees none. "View only" is only for a
             visitor with no role to name (a link visitor) who can't write data.
             The data note rides on the label as a tooltip. */}
-        {!hideMobilePills &&
+        {!hideCompactPills &&
           (() => {
             const named =
               authed && (!!artifact.space || artifact.access !== "owner");
@@ -896,7 +916,7 @@ export function TitleBar({
               </span>
             );
           })()}
-        {!hideMobilePills && publisher && (
+        {!hideCompactPills && publisher && (
           <PublisherLine
             p={publisher}
             first={firstPublisher}
@@ -913,7 +933,7 @@ export function TitleBar({
             }}
           />
         )}
-        {!hideMobilePills && phone && docMode && (
+        {!hideCompactPills && phone && docMode && (
           <div className="ml-auto flex flex-none items-center">{docMode}</div>
         )}
       </div>

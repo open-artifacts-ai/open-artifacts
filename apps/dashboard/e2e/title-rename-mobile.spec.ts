@@ -1,7 +1,8 @@
-// #4250: TitleBar inline title rename input must never be clipped on mobile
-// (390px light & dark, with and without a folder pill), must collapse secondary
-// inline pills while editing and restore them on blur/Enter/Escape, must stay
-// >= 16px on mobile touch/narrow screens, and must produce 0px viewport overflow.
+// #4250: TitleBar inline title rename input must never be clipped on mobile or
+// narrow viewports (390px, 599px, 600px, 601px, 680px, 768px, 1280px, with and
+// without a folder pill), must collapse secondary inline pills at <= 767px and
+// restore them on blur/Enter/Escape, must stay >= 16px on mobile/narrow widths,
+// and must produce 0px clipping and 0px horizontal overflow.
 import { devices, expect, type Page, test } from "@playwright/test";
 
 const { defaultBrowserType: _bt, ...IPHONE } = devices["iPhone 14"];
@@ -13,6 +14,9 @@ async function measureTitleRename(page: Page) {
     const left = bar?.querySelector<HTMLElement>("[data-editing-title]");
     const h1 = bar?.querySelector<HTMLElement>("h1");
     const input = bar?.querySelector<HTMLInputElement>("input.oa-vt-input");
+    const folderPill = bar?.querySelector<HTMLElement>(
+      "[data-viewer-folder-pill]",
+    );
     if (!bar || !left || !h1 || !input) {
       throw new Error("Missing TitleBar editing elements");
     }
@@ -20,6 +24,7 @@ async function measureTitleRename(page: Page) {
     const leftRect = left.getBoundingClientRect();
     const h1Rect = h1.getBoundingClientRect();
     const inputRect = input.getBoundingClientRect();
+    const folderRect = folderPill?.getBoundingClientRect() ?? null;
     const h1Cs = getComputedStyle(h1);
     const inputCs = getComputedStyle(input);
     const fontSize = Number.parseFloat(inputCs.fontSize);
@@ -50,6 +55,7 @@ async function measureTitleRename(page: Page) {
       barRight: barRect.right,
       barTop: barRect.top,
       barBottom: barRect.bottom,
+      folderLeft: folderRect?.left ?? null,
       barScrollWidth: bar.scrollWidth,
       barClientWidth: bar.clientWidth,
       docScrollWidth: document.documentElement.scrollWidth,
@@ -165,53 +171,83 @@ for (const colorScheme of ["light", "dark"] as const) {
   }
 }
 
-test.describe("desktop and tablet viewports", () => {
-  test("stays unclipped within 480px max width and keeps secondary pills at 1280px", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
+test.describe("compact boundary viewports (599px, 600px, 601px, 680px with folder pill)", () => {
+  for (const width of [599, 600, 601, 680] as const) {
+    test(`input width >= 200px, 0px clipping, 0px overflow, and collapsed pills at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
 
-    const bar = page.locator(".oa-vt").first();
-    await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
-    await bar.getByTitle("Rename").click();
-    const input = bar.getByRole("textbox", { name: "Title" });
-    await expect(input).toBeVisible();
+      const bar = page.locator(".oa-vt").first();
+      await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
+      await expect(bar.locator("[data-publisher]")).toBeVisible();
 
-    // Desktop keeps secondary pills visible while editing.
-    await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
-    await expect(bar.locator("[data-publisher]")).toBeVisible();
+      await bar.getByTitle("Rename").click();
+      const input = bar.getByRole("textbox", { name: "Title" });
+      await expect(input).toBeVisible();
+      await expect(input).toBeFocused();
 
-    const m = await measureTitleRename(page);
-    expect(m.h1OverflowX).toBe("visible");
-    expect(m.h1OverflowY).toBe("visible");
-    expect(m.inputWidth).toBeGreaterThanOrEqual(200);
-    expect(m.inputWidth).toBeLessThanOrEqual(480.5);
-    expect(m.inputRight).toBeLessThanOrEqual(m.h1Right + 0.5);
-    expect(m.inputRight).toBeLessThanOrEqual(m.leftRight + 0.5);
-    expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
-    expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
-  });
+      // Secondary inline pills collapse consistently across <= 767px.
+      await expect(bar.locator("[data-viewer-folder-pill]")).toHaveCount(0);
+      await expect(bar.locator("[data-publisher]")).toHaveCount(0);
 
-  test("stays unclipped without horizontal overflow at 680px tablet width", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 680, height: 800 });
-    await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
+      const m = await measureTitleRename(page);
+      expect(m.h1OverflowX).toBe("visible");
+      expect(m.h1OverflowY).toBe("visible");
+      expect(m.inputWidth).toBeGreaterThanOrEqual(200);
+      expect(m.inputWidth).toBeLessThanOrEqual(480.5);
+      expect(m.inputLeft).toBeGreaterThanOrEqual(m.h1Left - 0.5);
+      expect(m.inputRight).toBeLessThanOrEqual(m.h1Right + 0.5);
+      expect(m.inputTop).toBeGreaterThanOrEqual(m.h1Top - 0.5);
+      expect(m.inputBottom).toBeLessThanOrEqual(m.h1Bottom + 0.5);
+      expect(m.inputLeft).toBeGreaterThanOrEqual(m.leftLeft - 0.5);
+      expect(m.inputRight).toBeLessThanOrEqual(m.leftRight + 0.5);
+      expect(m.inputLeft).toBeGreaterThanOrEqual(0);
+      expect(m.inputRight).toBeLessThanOrEqual(m.innerWidth);
+      expect(m.fontSize).toBeGreaterThanOrEqual(16);
+      expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
+      expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
 
-    const bar = page.locator(".oa-vt").first();
-    await bar.getByTitle("Rename").click();
-    const input = bar.getByRole("textbox", { name: "Title" });
-    await expect(input).toBeVisible();
+      // Escape restores secondary pills cleanly.
+      await input.press("Escape");
+      await expect(input).toHaveCount(0);
+      await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
+      await expect(bar.locator("[data-publisher]")).toBeVisible();
+    });
+  }
+});
 
-    const m = await measureTitleRename(page);
-    expect(m.h1OverflowX).toBe("visible");
-    expect(m.h1OverflowY).toBe("visible");
-    expect(m.inputRight).toBeLessThanOrEqual(m.h1Right + 0.5);
-    expect(m.inputRight).toBeLessThanOrEqual(m.leftRight + 0.5);
-    expect(m.inputRight).toBeLessThanOrEqual(m.innerWidth);
-    expect(m.fontSize).toBeGreaterThanOrEqual(16);
-    expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
-    expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
-  });
+test.describe("tablet and desktop viewports (>= 768px with folder pill)", () => {
+  for (const width of [768, 1280] as const) {
+    test(`keeps secondary pills without overlapping input, 0px clipping, and 0px overflow at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
+
+      const bar = page.locator(".oa-vt").first();
+      await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
+      await bar.getByTitle("Rename").click();
+      const input = bar.getByRole("textbox", { name: "Title" });
+      await expect(input).toBeVisible();
+
+      // Secondary pills stay visible at >= 768px.
+      await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
+      await expect(bar.locator("[data-publisher]")).toBeVisible();
+
+      const m = await measureTitleRename(page);
+      expect(m.h1OverflowX).toBe("visible");
+      expect(m.h1OverflowY).toBe("visible");
+      expect(m.inputWidth).toBeGreaterThanOrEqual(200);
+      expect(m.inputWidth).toBeLessThanOrEqual(480.5);
+      expect(m.inputLeft).toBeGreaterThanOrEqual(m.h1Left - 0.5);
+      expect(m.inputRight).toBeLessThanOrEqual(m.h1Right + 0.5);
+      expect(m.inputRight).toBeLessThanOrEqual(m.leftRight + 0.5);
+      expect(m.folderLeft).not.toBeNull();
+      expect(m.inputRight).toBeLessThanOrEqual((m.folderLeft as number) + 0.5);
+      expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
+      expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
+    });
+  }
 });
