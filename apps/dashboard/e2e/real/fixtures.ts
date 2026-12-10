@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import {
   mkdtempSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   watch,
@@ -14,6 +15,7 @@ import {
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
   AUTH,
@@ -51,22 +53,57 @@ const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SERVER = join(ROOT, "apps/server");
 const WRANGLER = join(SERVER, "node_modules/.bin/wrangler");
 
+const isSqliteBusy = (err: unknown) => {
+  if (!err || typeof err !== "object") return false;
+  const e = err as {
+    message?: unknown;
+    stderr?: unknown;
+    stdout?: unknown;
+  };
+  const text = `${String(e.message ?? "")}\n${String(e.stderr ?? "")}\n${String(e.stdout ?? "")}`;
+  return /SQLITE_BUSY|database is locked/i.test(text);
+};
+
+/** Run a callback against the disposable local D1 SQLite database with a busy timeout. */
+export function withLocalD1<T>(fn: (db: DatabaseSync) => T): T {
+  const dir = process.env.OA_E2E_LOCAL_STORE_DIR;
+  if (!dir) throw new Error("Missing local Playwright store");
+  const d1Dir = join(dir, "state/v3/d1/miniflare-D1DatabaseObject");
+  const file = readdirSync(d1Dir).find((name) => name.endsWith(".sqlite"));
+  if (!file) throw new Error(`Missing local D1 database in ${d1Dir}`);
+  const db = new DatabaseSync(join(d1Dir, file), { timeout: 15_000 });
+  try {
+    db.exec("PRAGMA busy_timeout = 15000;");
+    return fn(db);
+  } finally {
+    db.close();
+  }
+}
+
 /** Run a fixture command against the disposable local D1 and R2 stores. */
 export function runLocalWrangler(...args: string[]) {
   const dir = process.env.OA_E2E_LOCAL_STORE_DIR;
   if (!dir) throw new Error("Missing local Playwright store");
-  return execFileSync(
-    WRANGLER,
-    [
-      ...args,
-      "--local",
-      "-c",
-      join(dir, "wrangler.json"),
-      "--persist-to",
-      join(dir, "state"),
-    ],
-    { cwd: SERVER, encoding: "utf8", env: { ...devEnv(), CI: "1" } },
-  );
+  const maxAttempts = 6;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return execFileSync(
+        WRANGLER,
+        [
+          ...args,
+          "--local",
+          "-c",
+          join(dir, "wrangler.json"),
+          "--persist-to",
+          join(dir, "state"),
+        ],
+        { cwd: SERVER, encoding: "utf8", env: { ...devEnv(), CI: "1" } },
+      );
+    } catch (err) {
+      if (attempt < maxAttempts && isSqliteBusy(err)) continue;
+      throw err;
+    }
+  }
 }
 
 const run = (cmd: string, args: string[], cwd = ROOT) =>

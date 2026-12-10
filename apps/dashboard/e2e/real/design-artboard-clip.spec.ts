@@ -213,44 +213,69 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
     await fitCanvas();
     await capture("phone-clipped.png");
     const touch = await page.context().newCDPSession(page);
-    const beforeTouch = await box();
-    const x = Math.round(beforeTouch.x + 35),
-      y = Math.round(beforeTouch.y + 70);
-    await touch.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [{ x, y }],
+    await touch.send("Emulation.setTouchEmulationEnabled", {
+      enabled: true,
+      maxTouchPoints: 1,
     });
-    await touch.send("Input.dispatchTouchEvent", {
-      type: "touchMove",
-      touchPoints: [{ x: x + 42, y: y - 40 }],
-    });
-    await touch.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
-    await expect
-      .poll(async () => (await box()).x)
-      .toBeGreaterThan(beforeTouch.x + 25);
-    expect(await offsets()).toEqual({ left: 0, top: 0 });
-    await fitCanvas();
-    const visible = await heading.boundingBox();
-    if (!visible) throw new Error("Missing visible layer");
-    const tap = {
-      x: Math.round(visible.x + visible.width / 2),
-      y: Math.round(visible.y + visible.height / 2),
-    };
-    await touch.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [tap],
-    });
-    await touch.send("Input.dispatchTouchEvent", {
-      type: "touchEnd",
-      touchPoints: [],
-    });
-    await expect(heading).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      page.getByRole("button", { name: "Resize Overflow example" }),
-    ).toHaveCount(0);
+    try {
+      const beforeTouch = await box();
+      const x = Math.round(beforeTouch.x + 35),
+        y = Math.round(beforeTouch.y + 70);
+      // Supply explicit timestamps and a settled touchMove before release so
+      // Chromium's touch-action:none gesture detector doesn't start a synthetic
+      // high-velocity fling that swallows the following tap as fling-cancel.
+      const touchBase = Date.now() / 1000;
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        timestamp: touchBase,
+        touchPoints: [{ x, y }],
+      });
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        timestamp: touchBase + 0.1,
+        touchPoints: [{ x: x + 42, y: y - 40 }],
+      });
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        timestamp: touchBase + 0.3,
+        touchPoints: [{ x: x + 42, y: y - 40 }],
+      });
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        timestamp: touchBase + 0.35,
+        touchPoints: [],
+      });
+      await expect
+        .poll(async () => (await box()).x)
+        .toBeGreaterThan(beforeTouch.x + 25);
+      expect(await offsets()).toEqual({ left: 0, top: 0 });
+      await fitCanvas();
+      const visible = await heading.boundingBox();
+      if (!visible) throw new Error("Missing visible layer");
+      const tap = {
+        x: Math.round(visible.x + visible.width / 2),
+        y: Math.round(visible.y + visible.height / 2),
+      };
+      const tapTime = Math.max(Date.now() / 1000, touchBase + 0.5);
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        timestamp: tapTime,
+        touchPoints: [tap],
+      });
+      await touch.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        timestamp: tapTime + 0.05,
+        touchPoints: [],
+      });
+      await expect(heading).toHaveAttribute("aria-pressed", "true");
+      await expect(
+        page.getByRole("button", { name: "Resize Overflow example" }),
+      ).toHaveCount(0);
+    } finally {
+      await touch.send("Emulation.setTouchEmulationEnabled", {
+        enabled: false,
+      });
+    }
     await page.setViewportSize({ width: 1280, height: 720 });
     await fitCanvas();
     await board.getByRole("button", { name: /^Overflow example/ }).click();
@@ -268,6 +293,9 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
       .getByRole("button", { name: `Undo v${resized.version}` })
       .press("Enter");
     await expect(board).toHaveAttribute("data-artboard-size", "390,256");
+    await expect
+      .poll(async () => (await inspect()).version)
+      .toBe(resized.version + 1);
     await fitCanvas();
     await page.getByRole("button", { name: /^Canvas zoom/ }).click();
     await page.getByRole("button", { name: "Zoom out" }).click();
@@ -294,6 +322,9 @@ test("fixed Artboards clip while Canvas owns gestures, including at 390px", asyn
     await expect.poll(fullyVisible).toBe(true);
     await expect(footer).not.toHaveAttribute("tabindex", "-1");
     await capture("desktop-resized.png");
+    await expect
+      .poll(async () => (await inspect()).version)
+      .toBe(resized.version + 2);
     const saved = await inspect();
     const height = saved.native?.layout.value[0].boards[0].size?.height;
     expect(height).toBeGreaterThan(450);

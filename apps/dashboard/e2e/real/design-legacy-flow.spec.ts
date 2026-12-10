@@ -17,7 +17,7 @@ import {
   R,
   viewerPath,
 } from "@oa/shared";
-import { APP, expect, runLocalWrangler, test } from "./fixtures";
+import { APP, expect, runLocalWrangler, test, withLocalD1 } from "./fixtures";
 
 function dimensionsOf(node: Element) {
   if (!(node instanceof HTMLElement)) throw new Error("Missing HTML layer");
@@ -32,12 +32,15 @@ function seedLegacyVersion(
 ) {
   if (!/^[A-Za-z0-9_-]+$/.test(id) || !Number.isSafeInteger(version))
     throw new Error("Invalid local fixture ID");
-  const where = `artifact_id='${id}' and version=${version}`;
-  const query = (command: string) =>
-    runLocalWrangler("d1", "execute", "DB", "--json", "--command", command);
-  const row = JSON.parse(
-    query(`select manifest from versions where ${where}`),
-  )[0].results[0];
+  const row = withLocalD1((db) =>
+    db
+      .prepare(
+        "select manifest from versions where artifact_id = ? and version = ?",
+      )
+      .get(id, version),
+  ) as { manifest?: unknown } | undefined;
+  if (typeof row?.manifest !== "string")
+    throw new Error(`Missing version manifest for ${id} v${version}`);
   const manifest = JSON.parse(row.manifest) as {
     path: string;
     key: string;
@@ -68,8 +71,11 @@ function seedLegacyVersion(
         entry.contentType,
       );
     }
-    const encoded = JSON.stringify(manifest).replaceAll("'", "''");
-    query(`update versions set manifest='${encoded}' where ${where}`);
+    withLocalD1((db) => {
+      db.prepare(
+        "update versions set manifest = ? where artifact_id = ? and version = ?",
+      ).run(JSON.stringify(manifest), id, version);
+    });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

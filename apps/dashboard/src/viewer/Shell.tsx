@@ -378,7 +378,9 @@ function Viewer({
   const vformat = versionInfo?.format;
   const fmt =
     vformat ??
-    (version === artifact.currentVersion ? artifact.format : undefined);
+    (!explicitVersion || version === artifact.currentVersion
+      ? artifact.format
+      : undefined);
   const designEnabled = useFlag("design.enabled");
   const design = fmt === "design" && designEnabled;
   const minimumDesignVersion =
@@ -692,7 +694,9 @@ function Viewer({
   const [requestSignOpen, setRequestSignOpen] = useState(false);
   const pinFmt =
     versionInfo?.format ??
-    (version === artifact.currentVersion ? artifact.format : undefined);
+    (!explicitVersion || version === artifact.currentVersion
+      ? artifact.format
+      : undefined);
   const isDocEarly =
     isDocArtifact(artifact) &&
     !(explicitVersion && version !== artifact.currentVersion);

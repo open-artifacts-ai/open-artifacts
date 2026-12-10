@@ -249,6 +249,9 @@ test("ordered layer selection saves one guarded appearance batch and supports ac
 
     await page.getByRole("button", { name: "Cancel" }).click();
     await one.click();
+    await expect(
+      page.getByRole("button", { name: "Remove", exact: true }),
+    ).toBeEnabled();
     await one.dispatchEvent("keydown", { key: "Delete", isComposing: true });
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await one.press("Delete");
@@ -4053,7 +4056,7 @@ test("Canvas mints image URLs for the confirmed source while the viewer version 
   expect(signed.version).toBe(3);
   const hash = createHash("sha256").update(photo).digest("hex");
   const path = `design/assets/${hash}.png`;
-  const expectedImage = new URL(path, signed.url).href;
+  const expectedImage = R.versionFile(id, 3, path);
   await expect(image).toHaveAttribute("src", expectedImage);
   await expect
     .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
@@ -4081,7 +4084,7 @@ test("Canvas mints image URLs for the confirmed source while the viewer version 
   }
   const next = ContentUrlSchema.parse(await retainedContent.response?.json());
   expect(next.version).toBe(4);
-  await expect(image).toHaveAttribute("src", new URL(path, next.url).href);
+  await expect(image).toHaveAttribute("src", R.versionFile(id, 4, path));
   await expect(layer).toHaveAccessibleName("Edited image");
   expect(await (await page.request.get(expectedImage)).body()).toEqual(photo);
 
