@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.411.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.410.1...v0.411.0) (2026-12-10)
+
+
+### Features
+
+* **analytics:** add privacy-safe PostHog MCP tracking ([#4251](https://github.com/open-artifacts-ai/open-artifacts/issues/4251)) ([#4254](https://github.com/open-artifacts-ai/open-artifacts/issues/4254)) ([d173480](https://github.com/open-artifacts-ai/open-artifacts/commit/d173480d5ff141ae38a0a427804248d95931b6ae))
+
 ## [0.410.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.410.0...v0.410.1) (2026-12-10)
 
 
