@@ -100,6 +100,7 @@ import {
   isAgyWatcher,
   isSocketOpenCodeHello,
   procStartOf,
+  t3codeRefusalKey,
 } from "./attest.ts";
 import {
   CLAUDE_GUESTS_MAX,
@@ -748,9 +749,10 @@ export type Daemon = {
   syncNow: () => void;
 };
 
-/** A refusal's key: the CODEX_REFUSALS name for its text, else "other". */
+/** A refusal's key: CODEX_REFUSALS or T3 Code refusal key, else "other". */
 export const refusalKey = (reason: string): string =>
   Object.entries(CODEX_REFUSALS).find(([, text]) => text === reason)?.[0] ??
+  t3codeRefusalKey(reason) ??
   "other";
 
 /** The ids an agent event carries: names, refs and namespaces, never content. */

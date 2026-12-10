@@ -191,6 +191,7 @@ export async function loginStep(
 async function harnessesStep(
   ctx: Ctx,
   hub: string | undefined,
+  noOpen = false,
 ): Promise<boolean> {
   const c = ctx.copy;
   const hubOrigin = hub ? originOf(hub) : machineOrigin(ctx);
@@ -205,7 +206,7 @@ async function harnessesStep(
     which: ctx.which,
     exec: ctx.exec,
     fetch: ctx.fetch,
-    ...(ctx.stdinIsTTY ? { openBrowser: ctx.openBrowser } : {}),
+    ...(ctx.stdinIsTTY && !noOpen ? { openBrowser: ctx.openBrowser } : {}),
     codexApp: ctx.codexApp,
     isolated: isolated(ctx),
   });
@@ -596,7 +597,7 @@ function harnessesStepDef(opts: InstallOpts, bus: string): Step<Ctx> {
       const states = await harnessStates(ctx);
       return Object.values(states).some((st) => BAD.has(st)) ? "todo" : "done";
     },
-    apply: (ctx) => harnessesStep(ctx, opts.hub),
+    apply: (ctx) => harnessesStep(ctx, opts.hub, opts.noOpen),
   };
 }
 

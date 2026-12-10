@@ -39,6 +39,7 @@ import {
   isLoopbackT3Origin,
   launchT3CodeThread,
   listT3CodeProjects,
+  listT3CodeThreads,
   matchOriginToListenFamilies,
   parseLinuxListeningFamilies,
   parseLsofListeningFamilies,
@@ -48,6 +49,7 @@ import {
   removeT3CodeToken,
   t3codeRuntimePath,
   t3codeTokenPath,
+  t3codeTokenSubject,
   verifyT3CodeTokenForRuntime,
   writeT3CodeToken,
 } from "../src/liveness/t3code.ts";
@@ -1831,5 +1833,131 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     t3Alive = false;
     await vi.advanceTimersByTimeAsync(20);
     expect(h.daemon.agents.byRef("t3code:thr-e2e-1")?.live).toBe(false);
+  });
+
+  it("performs MCP initialize + Mcp-Session-Id handshake and passes allProjects: true on listT3CodeThreads", async () => {
+    const token = `${Buffer.from(
+      JSON.stringify({ v: 1, kind: "session", sid: "s1", sub: "mcp-client" }),
+    ).toString("base64url")}.sig`;
+    expect(t3codeTokenSubject(token)).toBe("mcp-client");
+    expect(t3codeTokenSubject("opaque_tok")).toBeNull();
+
+    let sessionId: string | null = null;
+    let initializedNotified = false;
+    const seenMethods: string[] = [];
+    const srv = await startMockT3Server((req, body, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "invalid_mcp_credential" }));
+        return;
+      }
+      const method = (body as { method?: unknown }).method;
+      seenMethods.push(String(method));
+      if (method === "initialize") {
+        sessionId = "sess-stateful-1";
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": sessionId,
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { protocolVersion: "2025-06-18", capabilities: {} },
+          }),
+        );
+        return;
+      }
+      if (req.headers["mcp-session-id"] !== sessionId) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            error: {
+              code: -32600,
+              message:
+                "MCP-Session-Id header is required; send initialize to start a session",
+            },
+          }),
+        );
+        return;
+      }
+      if (method === "notifications/initialized") {
+        initializedNotified = true;
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      if (body.params?.name === "t3_thread_list") {
+        if (body.params.arguments?.allProjects !== true) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: {
+                isError: true,
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      code: "target_required",
+                      message: "Pass projectId, or allProjects: true",
+                    }),
+                  },
+                ],
+              },
+            }),
+          );
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              structuredContent: {
+                threads: [{ threadId: "thr-stateful", title: "Stateful" }],
+              },
+            },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const listed = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(listed).toEqual({
+      ok: true,
+      threads: [{ threadId: "thr-stateful", title: "Stateful" }],
+    });
+    expect(initializedNotified).toBe(true);
+    expect(seenMethods).toEqual([
+      "tools/call",
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+
+    // Second call reuses the cached Mcp-Session-Id without repeating initialize.
+    const listedAgain = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(listedAgain.ok).toBe(true);
+    expect(seenMethods).toEqual([
+      "tools/call",
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+      "tools/call",
+    ]);
   });
 });

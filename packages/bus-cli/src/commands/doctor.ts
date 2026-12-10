@@ -554,7 +554,9 @@ export async function doctor(ctx: Ctx): Promise<number> {
         fetch: ctx.fetch,
       });
       if (t3.token.state === "ok") {
-        pass(c.wired(h));
+        if (t3.mcpAuth?.state !== "unauthorized") {
+          pass(c.wired(h));
+        }
       } else if (t3.token.state === "open") {
         fail([
           `T3 Code token ${tilde(ctx, t3.token.path)} must have mode 0600. Run chmod 600 on it.`,
@@ -585,14 +587,26 @@ export async function doctor(ctx: Ctx): Promise<number> {
         ]);
       }
 
+      const originLabel =
+        t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code";
       if (t3.mcpAuth?.state === "ok") {
         pass(
           `T3 Code MCP auth verified (${t3.mcpAuth.threadCount} thread${t3.mcpAuth.threadCount === 1 ? "" : "s"} visible).`,
         );
       } else if (t3.mcpAuth?.state === "unauthorized") {
-        fail([
-          `T3 Code bearer token was rejected by ${t3.runtime.state === "ok" ? t3.runtime.runtime.origin : "T3 Code"}. Run ${ctx.busCmd} install to re-issue.`,
-        ]);
+        if (t3.mcpAuth.cause === "binding") {
+          fail([
+            `T3 Code bearer token is not bound to ${originLabel}: ${t3.mcpAuth.message}`,
+          ]);
+        } else if (t3.mcpAuth.cause === "subject") {
+          fail([
+            `T3 Code bearer token was rejected by ${originLabel} (token subject '${t3.mcpAuth.tokenSubject}' instead of 'mcp-client'). Run ${ctx.busCmd} install to issue an mcp-client token.`,
+          ]);
+        } else {
+          fail([
+            `T3 Code bearer token was rejected by ${originLabel}. Run ${ctx.busCmd} install to re-issue; if ${originLabel} still rejects the new token, check T3CODE_HOME and restart T3 Code.`,
+          ]);
+        }
       } else if (t3.mcpAuth?.state === "unreachable") {
         warn([`T3 Code MCP endpoint did not respond (${t3.mcpAuth.message}).`]);
       }

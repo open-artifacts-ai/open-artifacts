@@ -126,6 +126,8 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
       "auth",
       "session",
       "issue",
+      "--subject",
+      "mcp-client",
       "--label",
       "oa-bus",
       "--token-only",
@@ -524,12 +526,35 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(joined).toContain("T3 Code MCP auth verified (1 thread visible)");
     expect(joined).not.toContain(secret);
 
-    // Revoked token triggers doctor failure
+    // Revoked token triggers doctor failure (without claiming wired, and names T3 Code restart)
     rejectAuth = true;
     out.length = 0;
     await doctor(ctx);
     expect(out.join("")).toContain("T3 Code bearer token was rejected");
+    expect(out.join("")).toContain("restart T3 Code");
+    expect(out.join("")).not.toContain("T3 Code wired");
     expect(out.join("")).not.toContain(secret);
+
+    // Wrong-subject token triggers explicit subject diagnostic even before server restart advice
+    const wrongSubToken = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-bad-sub",
+        sub: "cli-issued-session",
+      }),
+    ).toString("base64url")}.sig`;
+    writeT3CodeToken(busHome, {
+      token: wrongSubToken,
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
+    });
+    out.length = 0;
+    await doctor(ctx);
+    expect(out.join("")).toContain("cli-issued-session");
+    expect(out.join("")).toContain("mcp-client");
+    expect(out.join("")).not.toContain(wrongSubToken);
 
     // Open permissions trigger doctor failure
     chmodSync(t3codeTokenPath(busHome), 0o644);
@@ -819,5 +844,105 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     if (!failOutcome.ok) {
       expect(failOutcome.error).toContain("token is missing");
     }
+  });
+
+  it("rejects install instead of reporting success when live T3 server rejects CLI token, and re-issues wrong-subject tokens even offline", async () => {
+    const home = makeTmp("oa-t3-livecheck-");
+    const busHome = join(home, ".oa-bus");
+    const t3Home = join(home, ".t3");
+    mkdirSync(t3Home, { recursive: true });
+
+    const badSubTok = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-old",
+        sub: "cli-issued-session",
+      }),
+    ).toString("base64url")}.sig`;
+    const goodSubTok = `${Buffer.from(
+      JSON.stringify({
+        v: 1,
+        kind: "session",
+        sid: "s-good",
+        sub: "mcp-client",
+      }),
+    ).toString("base64url")}.sig`;
+
+    // 1. Offline: existing token with sub=cli-issued-session is re-issued to mcp-client
+    writeT3CodeToken(busHome, {
+      token: badSubTok,
+      t3Home,
+      source: "cli",
+    });
+    const offlineCalls: string[][] = [];
+    const offlineRes = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: t3Home },
+      which: (c) => c === "t3",
+      exec: async (cmd, args) => {
+        offlineCalls.push([cmd, ...args]);
+        return { code: 0, stdout: `${goodSubTok}\n`, stderr: "" };
+      },
+    });
+    expect(offlineRes.ok).toBe(true);
+    expect(offlineRes.changed).toBe(true);
+    expect(readT3CodeToken(busHome)).toBe(goodSubTok);
+    expect(offlineCalls[0]).toEqual([
+      "t3",
+      "auth",
+      "session",
+      "issue",
+      "--subject",
+      "mcp-client",
+      "--label",
+      "oa-bus",
+      "--token-only",
+      "--base-dir",
+      t3Home,
+    ]);
+
+    // 2. Live server rejects CLI token with 401 -> installT3Code fails closed and installAdapters skips t3code
+    uninstallT3Code({ home, busHome });
+    const srv = await startMockServer((req, _body, res) => {
+      if (req.headers.authorization === `Bearer ${goodSubTok}`) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: { structuredContent: { threads: [] } },
+          }),
+        );
+        return;
+      }
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "invalid_mcp_credential" }));
+    });
+    writeRuntime(t3Home, srv.port);
+
+    const rejectedRes = await installT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: t3Home },
+      which: (c) => c === "t3",
+      exec: async () => ({ code: 0, stdout: `${badSubTok}\n`, stderr: "" }),
+    });
+    expect(rejectedRes.ok).toBe(false);
+    expect(rejectedRes.notes.join("\n")).toContain("rejected");
+    expect(inspectT3CodeToken(busHome).state).toBe("none");
+
+    const adaptersRes = await installAdapters({
+      home,
+      busHome,
+      env: { T3CODE_HOME: t3Home },
+      busBin: ["/usr/local/bin/oa-bus"],
+      assets: { pi: "", opencodePlugin: "" },
+      which: (c) => c === "t3",
+      exec: async () => ({ code: 0, stdout: `${badSubTok}\n`, stderr: "" }),
+    });
+    expect(adaptersRes.installed).not.toContain("t3code");
+    expect(adaptersRes.skipped.map((s) => s.harness)).toContain("t3code");
   });
 });

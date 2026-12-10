@@ -1031,6 +1031,32 @@ export function verifyT3CodeTokenForRuntime(
   return { ok: true };
 }
 
+/** Returns the unverified JWT `sub` claim from a T3 session token, or `null` for opaque/invalid tokens. */
+export function t3codeTokenSubject(token: string): string | null {
+  if (!isSafeTokenString(token)) return null;
+  const dot = token.indexOf(".");
+  if (dot <= 0 || dot === token.length - 1) return null;
+  try {
+    const decoded = JSON.parse(
+      Buffer.from(token.slice(0, dot), "base64url").toString("utf8"),
+    ) as unknown;
+    if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+      return null;
+    }
+    const obj = decoded as Record<string, unknown>;
+    if (
+      obj.kind === "session" &&
+      typeof obj.sub === "string" &&
+      obj.sub.trim() !== ""
+    ) {
+      return obj.sub.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 /** Returns the validated `0600` T3 Code bearer token string, or `null`. */
 export function readT3CodeToken(busHome: string): string | null {
   const inspected = inspectT3CodeToken(busHome);
@@ -1195,9 +1221,185 @@ const defaultFetch: T3CodeFetch = async (url, init) => {
   };
 };
 
+const MAX_MCP_SESSIONS = 64;
+const mcpSessionIds = new Map<string, string>();
+
+const mcpSessionKey = (origin: string, token: string): string =>
+  `${origin}\0${token}`;
+
+const rememberMcpSession = (key: string, sid: string): void => {
+  mcpSessionIds.delete(key);
+  if (mcpSessionIds.size >= MAX_MCP_SESSIONS) {
+    const oldest = mcpSessionIds.keys().next().value;
+    if (oldest !== undefined) mcpSessionIds.delete(oldest);
+  }
+  mcpSessionIds.set(key, sid);
+};
+
+const needsMcpSessionInit = (
+  status: number,
+  bodyText: string,
+  hadSessionHeader: boolean,
+): boolean => {
+  if (
+    !hadSessionHeader &&
+    status === 400 &&
+    /mcp-session-id|send initialize/i.test(bodyText)
+  ) {
+    return true;
+  }
+  return (
+    hadSessionHeader &&
+    (status === 404 || status === 400) &&
+    /mcp-session-id|session|initialize/i.test(bodyText)
+  );
+};
+
+async function postT3CodeMcp(opts: {
+  httpFetch: T3CodeFetch;
+  fetchOrigin: string;
+  token: string;
+  sessionId?: string;
+  payload: Record<string, unknown>;
+  signal: AbortSignal;
+}): Promise<
+  | {
+      ok: true;
+      res: T3CodeFetchResponse;
+    }
+  | {
+      ok: false;
+      result: Extract<T3CodeMcpResult, { ok: false }>;
+    }
+> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${opts.token}`,
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+    ...(opts.sessionId ? { "Mcp-Session-Id": opts.sessionId } : {}),
+  };
+  const res = await opts.httpFetch(`${opts.fetchOrigin}/mcp`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(opts.payload),
+    redirect: "manual",
+    signal: opts.signal,
+  });
+  if (
+    res.type === "opaqueredirect" ||
+    (res.status >= 300 && res.status < 400)
+  ) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        kind: "redirect",
+        status: res.status,
+        message: `Refusing HTTP ${res.status} redirect from T3 Code MCP endpoint`,
+      },
+    };
+  }
+  if (res.status === 401 || res.status === 403) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        kind: "unauthorized",
+        status: res.status,
+        message: `T3 Code MCP rejected bearer token (HTTP ${res.status})`,
+      },
+    };
+  }
+  return { ok: true, res };
+}
+
+async function initT3CodeMcpSession(opts: {
+  httpFetch: T3CodeFetch;
+  fetchOrigin: string;
+  token: string;
+  signal: AbortSignal;
+}): Promise<
+  | { ok: true; sessionId: string }
+  | { ok: false; result: Extract<T3CodeMcpResult, { ok: false }> }
+> {
+  const initPost = await postT3CodeMcp({
+    httpFetch: opts.httpFetch,
+    fetchOrigin: opts.fetchOrigin,
+    token: opts.token,
+    payload: {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "oa-bus", version: "0.1.0" },
+      },
+    },
+    signal: opts.signal,
+  });
+  if (!initPost.ok) return initPost;
+  const initRes = initPost.res;
+  if (initRes.status === 404) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        kind: "not_found",
+        status: initRes.status,
+        message: "T3 Code MCP endpoint not found (HTTP 404)",
+      },
+    };
+  }
+  if (!initRes.ok) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        kind: "http_error",
+        status: initRes.status,
+        message: `T3 Code MCP initialize returned HTTP ${initRes.status}`,
+      },
+    };
+  }
+  const sid = initRes.headers.get("mcp-session-id")?.trim();
+  if (!sid || !isSafeTokenString(sid)) {
+    return {
+      ok: false,
+      result: {
+        ok: false,
+        kind: "bad_response",
+        status: initRes.status,
+        message: "T3 Code MCP initialize response omitted Mcp-Session-Id",
+      },
+    };
+  }
+  // Consume initialize body cleanly before starting follow-up requests.
+  await initRes.text().catch(() => "");
+
+  const notifPost = await postT3CodeMcp({
+    httpFetch: opts.httpFetch,
+    fetchOrigin: opts.fetchOrigin,
+    token: opts.token,
+    sessionId: sid,
+    payload: {
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    },
+    signal: opts.signal,
+  });
+  if (!notifPost.ok) return notifPost;
+  if (notifPost.res.ok) {
+    await notifPost.res.text().catch(() => "");
+  }
+  return { ok: true, sessionId: sid };
+}
+
 /**
  * Invokes a local T3 Code MCP tool at `${origin}/mcp` over Streamable HTTP
- * JSON-RPC. Re-enforces loopback-only origin validation and `redirect: "manual"`.
+ * JSON-RPC. Re-enforces loopback-only origin validation and `redirect: "manual"`,
+ * and transparently performs Streamable HTTP `initialize` + `Mcp-Session-Id`
+ * negotiation when the server requires a stateful MCP session.
  */
 export async function callT3CodeMcpTool(opts: {
   origin: string;
@@ -1274,45 +1476,56 @@ export async function callT3CodeMcpTool(opts: {
   timer.unref();
 
   try {
-    const res = await httpFetch(`${fetchOrigin}/mcp`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${opts.token}`,
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
+    const toolPayload = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: opts.name,
+        arguments: opts.arguments,
       },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: opts.name,
-          arguments: opts.arguments,
-        },
-      }),
-      redirect: "manual",
+    };
+    const sessionKey = mcpSessionKey(fetchOrigin, opts.token);
+    let sessionId = mcpSessionIds.get(sessionKey);
+    let post = await postT3CodeMcp({
+      httpFetch,
+      fetchOrigin,
+      token: opts.token,
+      ...(sessionId ? { sessionId } : {}),
+      payload: toolPayload,
       signal: controller.signal,
     });
+    if (!post.ok) return post.result;
+    let res = post.res;
+    let text = await res.text();
 
     if (
-      res.type === "opaqueredirect" ||
-      (res.status >= 300 && res.status < 400)
+      !res.ok &&
+      needsMcpSessionInit(res.status, text, sessionId !== undefined)
     ) {
-      return {
-        ok: false,
-        kind: "redirect",
-        status: res.status,
-        message: `Refusing HTTP ${res.status} redirect from T3 Code MCP endpoint`,
-      };
+      mcpSessionIds.delete(sessionKey);
+      const init = await initT3CodeMcpSession({
+        httpFetch,
+        fetchOrigin,
+        token: opts.token,
+        signal: controller.signal,
+      });
+      if (!init.ok) return init.result;
+      sessionId = init.sessionId;
+      rememberMcpSession(sessionKey, sessionId);
+      post = await postT3CodeMcp({
+        httpFetch,
+        fetchOrigin,
+        token: opts.token,
+        sessionId,
+        payload: toolPayload,
+        signal: controller.signal,
+      });
+      if (!post.ok) return post.result;
+      res = post.res;
+      text = await res.text();
     }
-    if (res.status === 401 || res.status === 403) {
-      return {
-        ok: false,
-        kind: "unauthorized",
-        status: res.status,
-        message: `T3 Code MCP rejected bearer token (HTTP ${res.status})`,
-      };
-    }
+
     if (res.status === 404) {
       return {
         ok: false,
@@ -1330,7 +1543,6 @@ export async function callT3CodeMcpTool(opts: {
       };
     }
 
-    const text = await res.text();
     if (Buffer.byteLength(text, "utf8") > MAX_MCP_RESPONSE_BYTES) {
       return {
         ok: false,
@@ -1561,7 +1773,7 @@ export async function readT3CodeThread(opts: {
   return { ok: true, thread };
 }
 
-/** Calls `t3_thread_list({})` on the local T3 Code MCP server. */
+/** Calls `t3_thread_list({ allProjects: true })` on the local T3 Code MCP server. */
 export async function listT3CodeThreads(opts: {
   runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
   expectedOrigin?: string;
@@ -1585,7 +1797,7 @@ export async function listT3CodeThreads(opts: {
     expectedOrigin: opts.expectedOrigin,
     token: opts.token,
     name: "t3_thread_list",
-    arguments: {},
+    arguments: { allProjects: true },
     timeoutMs: opts.timeoutMs ?? T3CODE_READ_TIMEOUT_MS,
     fetch: opts.fetch,
   });
