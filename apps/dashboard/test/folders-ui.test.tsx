@@ -1877,10 +1877,31 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
       expect(within(bar).getByText("1 selected")).toBeInTheDocument();
       expect(firstCard).toHaveAttribute("data-selected", "true");
-      // #4252 P3: FolderView keeps base selection bar & card rendering (no root-Library mobile Selected cue or .libv2-lib-sel-bar).
+      // #4252 P3: FolderView keeps base selection bar & card rendering (no root-Library mobile Selected cue, trailing order-last checkbox, or .libv2-lib-sel-bar).
       expect(bar.className).toContain("libv2-folder-sel-bar");
       expect(bar.className).not.toContain("libv2-lib-sel-bar");
       expect(firstCard.querySelector("[data-card-selected-cue]")).toBeNull();
+      const gridSelectControl = firstCard.querySelector(
+        "[data-card-select-control]",
+      ) as HTMLElement;
+      expect(gridSelectControl).toBeTruthy();
+      expect(gridSelectControl.className).not.toContain(
+        "max-[600px]:order-last",
+      );
+      expect(gridSelectControl.className).not.toContain("max-[600px]:ml-auto");
+      const gridTitleRow = firstCard.querySelector(
+        "[data-card-title-row]",
+      ) as HTMLElement;
+      const gridIcon = gridTitleRow.querySelector("svg") as SVGElement;
+      expect(
+        within(gridSelectControl)
+          .getByRole("checkbox")
+          .compareDocumentPosition(gridIcon) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        gridIcon.compareDocumentPosition(gridTitleLink) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
 
       // Clicking the same title link again toggles it back off cleanly.
       fireEvent.click(gridTitleLink);

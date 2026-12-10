@@ -26,7 +26,7 @@ export type CardProps = {
   selecting?: boolean;
   /** Renders the selected accent outline (Section 5 DoR). */
   selected?: boolean;
-  /** Shows the mobile "Selected" cue underneath the title row (Root Library DoR v7 Phone 2 only). */
+  /** Root Library DoR v7 Phone 2 styling: trailing mobile checkbox and mobile "Selected" cue underneath the title row. */
   showSelectedCue?: boolean;
   /** Called when the card/title is clicked while selecting. */
   onToggleSelect?: (range: boolean) => void;
@@ -137,7 +137,7 @@ export function ArtifactCard(p: CardProps) {
           <div className="libv2-card-title-row" data-card-title-row="">
             {p.controls && (
               <span
-                className="flex flex-none items-center max-[600px]:order-last max-[600px]:ml-auto"
+                className={`flex flex-none items-center${p.showSelectedCue ? " max-[600px]:order-last max-[600px]:ml-auto" : ""}`}
                 data-card-select-control=""
               >
                 {p.controls}

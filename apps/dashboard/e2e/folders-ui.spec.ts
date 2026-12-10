@@ -615,6 +615,34 @@ for (const scheme of ["light", "dark"] as const) {
     });
     expect(mobBarStyle.position).toBe("fixed");
     expect(mobBarStyle.bottom).toBeGreaterThan(700);
+    // #4252 P3: 390px FolderView keeps selection checkbox leading before format icon and title (no order-last).
+    const firstMobCard = page.locator(".lib-card").first();
+    const firstMobTitleRow = firstMobCard.locator("[data-card-title-row]");
+    const firstMobSelectControl = firstMobTitleRow.locator(
+      "[data-card-select-control]",
+    );
+    await expect(firstMobSelectControl).toBeVisible();
+    await expect(firstMobSelectControl).not.toHaveClass(
+      /max-\[600px\]:order-last/,
+    );
+    const [mobChkOrder, mobChkBox, mobIconBox, mobHeadingBox] =
+      await Promise.all([
+        firstMobSelectControl.evaluate((el) => getComputedStyle(el).order),
+        firstMobSelectControl.getByRole("checkbox").boundingBox(),
+        firstMobTitleRow.locator("svg").first().boundingBox(),
+        firstMobTitleRow.getByRole("heading", { level: 3 }).boundingBox(),
+      ]);
+    expect(mobChkOrder, "390px FolderView checkbox has no order-last").toBe(
+      "0",
+    );
+    expect(
+      (mobChkBox?.x ?? 0) + (mobChkBox?.width ?? 0),
+      "390px FolderView checkbox stays leading before format icon",
+    ).toBeLessThanOrEqual((mobIconBox?.x ?? 0) + 1);
+    expect(
+      (mobIconBox?.x ?? 0) + (mobIconBox?.width ?? 0),
+      "390px FolderView format icon stays before title",
+    ).toBeLessThanOrEqual((mobHeadingBox?.x ?? 0) + 1);
     await page.getByRole("checkbox").first().click();
     await expect(mobSelBar.getByText("1 selected")).toBeVisible();
     // #4252 P3 (c): FolderView renders no root-Library mobile Selected cue on 390px phone either.
