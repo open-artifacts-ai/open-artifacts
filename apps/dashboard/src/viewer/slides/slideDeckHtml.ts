@@ -817,8 +817,10 @@ function resolveCssVars(
     depth: number,
     remainingBudget: number,
   ): string | null => {
-    if (input.length > maxLen || input.length > remainingBudget) return null;
-    if (findVarCallIndex(input, 0) < 0) return input;
+    if (input.length > maxLen) return null;
+    if (findVarCallIndex(input, 0) < 0) {
+      return input.length > remainingBudget ? null : input;
+    }
     if (depth >= MAX_CSS_VAR_DEPTH) return null;
 
     let out = "";
@@ -826,12 +828,24 @@ function resolveCssVars(
     while (i < input.length) {
       const start = findVarCallIndex(input, i);
       if (start < 0) {
+        const suffixLen = input.length - i;
+        if (
+          out.length + suffixLen > maxLen ||
+          out.length + suffixLen > remainingBudget
+        ) {
+          return null;
+        }
         out += input.slice(i);
-        if (out.length > maxLen || out.length > remainingBudget) return null;
         break;
       }
+      const prefixLen = start - i;
+      if (
+        out.length + prefixLen > maxLen ||
+        out.length + prefixLen > remainingBudget
+      ) {
+        return null;
+      }
       out += input.slice(i, start);
-      if (out.length > maxLen || out.length > remainingBudget) return null;
 
       expansions += 1;
       if (expansions > MAX_CSS_VAR_EXPANSIONS) return null;
@@ -862,8 +876,13 @@ function resolveCssVars(
         remainingBudget - out.length,
       );
       if (resolved === null) return null;
+      if (
+        out.length + resolved.length > maxLen ||
+        out.length + resolved.length > remainingBudget
+      ) {
+        return null;
+      }
       out += resolved;
-      if (out.length > maxLen || out.length > remainingBudget) return null;
       i = j;
     }
     return out;
@@ -925,17 +944,24 @@ function parseAlphaToken(raw: string): number | null {
   return null;
 }
 
-function parseRgbChannel(raw: string): number | null {
+function parseRgbChannel(
+  raw: string,
+): { value: number; isPercent: boolean } | null {
   const trimmed = raw.trim();
   if (/^(?:\d+(?:\.\d+)?|\.\d+)%$/.test(trimmed)) {
     const pct = Number.parseFloat(trimmed);
     return Number.isFinite(pct)
-      ? Math.max(0, Math.min(255, (pct / 100) * 255))
+      ? {
+          value: Math.max(0, Math.min(255, (pct / 100) * 255)),
+          isPercent: true,
+        }
       : null;
   }
   if (/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
     const val = Number.parseFloat(trimmed);
-    return Number.isFinite(val) ? Math.max(0, Math.min(255, val)) : null;
+    return Number.isFinite(val)
+      ? { value: Math.max(0, Math.min(255, val)), isPercent: false }
+      : null;
   }
   return null;
 }
@@ -1023,11 +1049,12 @@ function parseStrictSolidColor(raw: string): ParsedSolidColor | null {
     const b = parseRgbChannel(parts[2] ?? "");
     const alpha = alphaRaw !== undefined ? parseAlphaToken(alphaRaw) : 1;
     if (r === null || g === null || b === null || alpha === null) return null;
+    if (r.isPercent !== g.isPercent || r.isPercent !== b.isPercent) return null;
     return {
       css: trimmed,
-      rgb: [r, g, b],
+      rgb: [r.value, g.value, b.value],
       alpha,
-      luminance: rgbToLuminance(r, g, b),
+      luminance: rgbToLuminance(r.value, g.value, b.value),
     };
   }
 
@@ -1125,13 +1152,14 @@ function isValidRadialPrelude(arg: string): boolean {
   if (shapeAndSize) {
     const tokens = shapeAndSize.split(/\s+/).filter(Boolean);
     if (tokens.length > 3) return false;
-    let sawShape = false;
+    let shape: "circle" | "ellipse" | null = null;
     let sawExtent = false;
     let sizeCount = 0;
+    let sawPercentSize = false;
     for (const tok of tokens) {
       if (tok === "circle" || tok === "ellipse") {
-        if (sawShape) return false;
-        sawShape = true;
+        if (shape !== null) return false;
+        shape = tok;
       } else if (
         tok === "closest-side" ||
         tok === "farthest-side" ||
@@ -1143,10 +1171,14 @@ function isValidRadialPrelude(arg: string): boolean {
       } else if (NON_NEG_LEN_PCT_RE.test(tok)) {
         if (sawExtent || sizeCount >= 2) return false;
         sizeCount += 1;
+        if (tok.endsWith("%")) sawPercentSize = true;
       } else {
         return false;
       }
     }
+    if (shape === "circle" && (sizeCount > 1 || sawPercentSize)) return false;
+    if (shape === "ellipse" && sizeCount === 1) return false;
+    if (shape === null && sizeCount === 1 && sawPercentSize) return false;
   }
 
   if (posPart) {
@@ -1182,7 +1214,19 @@ function parseStrictColorStop(arg: string): ParsedSolidColor | null {
 
 interface ParsedBackground {
   css: string;
+  stops: ParsedSolidColor[];
   stopLuminances: number[];
+}
+
+function isBrowserSupportedBackground(candidate: string): boolean {
+  if (typeof CSS === "undefined" || typeof CSS.supports !== "function") {
+    return true;
+  }
+  try {
+    return CSS.supports("background", candidate);
+  } catch {
+    return false;
+  }
 }
 
 function sanitizeCssColor(
@@ -1239,8 +1283,10 @@ function parseStrictBackground(
   const solid = parseStrictSolidColor(cleaned);
   if (solid) {
     if (solid.alpha < MIN_OPAQUE_ALPHA) return null;
+    if (!isBrowserSupportedBackground(cleaned)) return null;
     return {
       css: cleaned,
+      stops: [solid],
       stopLuminances: [solid.luminance],
     };
   }
@@ -1289,14 +1335,17 @@ function parseStrictBackground(
   const stopArgs = args.slice(stopStart);
   if (stopArgs.length < 2 || stopArgs.length > 16) return null;
 
+  const stops: ParsedSolidColor[] = [];
   const stopLuminances: number[] = [];
   for (const stopArg of stopArgs) {
     const parsedStop = parseStrictColorStop(stopArg);
     if (!parsedStop) return null;
+    stops.push(parsedStop);
     stopLuminances.push(parsedStop.luminance);
   }
 
-  return { css: cleaned, stopLuminances };
+  if (!isBrowserSupportedBackground(cleaned)) return null;
+  return { css: cleaned, stops, stopLuminances };
 }
 
 function splitCssList(input: string, delimiter: string): string[] {
@@ -1414,6 +1463,20 @@ function contrastRatio(l1: number, l2: number): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
+function compositeRgbOver(
+  fg: readonly [number, number, number],
+  alpha: number,
+  bg: readonly [number, number, number],
+): [number, number, number] {
+  const a = Math.max(0, Math.min(1, alpha));
+  const inv = 1 - a;
+  return [
+    a * fg[0] + inv * bg[0],
+    a * fg[1] + inv * bg[1],
+    a * fg[2] + inv * bg[2],
+  ];
+}
+
 function minContrastAgainstStops(
   inkLum: number,
   stops: readonly number[],
@@ -1421,6 +1484,22 @@ function minContrastAgainstStops(
   let worst = Number.POSITIVE_INFINITY;
   for (const stopLum of stops) {
     const ratio = contrastRatio(stopLum, inkLum);
+    if (ratio < worst) worst = ratio;
+  }
+  return worst;
+}
+
+function minInkContrastAgainstStops(
+  ink: ParsedSolidColor,
+  stops: readonly ParsedSolidColor[],
+): number {
+  let worst = Number.POSITIVE_INFINITY;
+  for (const stop of stops) {
+    const effectiveLum =
+      ink.alpha < 1
+        ? rgbToLuminance(...compositeRgbOver(ink.rgb, ink.alpha, stop.rgb))
+        : ink.luminance;
+    const ratio = contrastRatio(stop.luminance, effectiveLum);
     if (ratio < worst) worst = ratio;
   }
   return worst;
@@ -1632,7 +1711,7 @@ export function extractSlideMiniStyles(
     if (
       bestColor &&
       bestColor.alpha >= MIN_OPAQUE_ALPHA &&
-      minContrastAgainstStops(bestColor.luminance, bestBg.stopLuminances) >=
+      minInkContrastAgainstStops(bestColor, bestBg.stops) >=
         MIN_WCAG_AA_CONTRAST
     ) {
       finalColor = bestColor.css;

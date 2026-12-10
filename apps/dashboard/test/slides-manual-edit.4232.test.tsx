@@ -99,6 +99,7 @@ function setupSlidesMock(opts: {
   initialNotes?: PresenterNotes;
   notesByVersion?: Record<number, PresenterNotes>;
   notesFail?: boolean;
+  signedUrls?: boolean;
   onSave?: (
     body: SlidesEditInput,
   ) => Response | Promise<Response | undefined> | undefined;
@@ -122,6 +123,8 @@ function setupSlidesMock(opts: {
     ...(opts.initialNotes ?? { cover: "Open calmly on the prism graphic." }),
   };
   const savedPayloads: SlidesEditInput[] = [];
+  let contentUrlSeq = 0;
+  const mintedContentUrls: string[] = [];
   const requestedVersions = {
     manifest: [] as number[],
     html: [] as number[],
@@ -206,9 +209,16 @@ function setupSlidesMock(opts: {
       const vParam = search.get("v") ?? search.get("version");
       const v = vParam ? Number(vParam) : currentVersion;
       requestedVersions.contentUrl.push(v);
+      contentUrlSeq += 1;
+      const url = opts.signedUrls
+        ? `https://content.example/p/${SLIDE_DECK_ID}/v${v}/__view?sig=tok-${contentUrlSeq}`
+        : `https://content.example/p/${SLIDE_DECK_ID}/v${v}/__view`;
+      mintedContentUrls.push(url);
       return HttpResponse.json({
-        url: `https://content.example/p/${SLIDE_DECK_ID}/v${v}/__view`,
-        expiresAt: null,
+        url,
+        expiresAt: opts.signedUrls
+          ? new Date(Date.now() + 900_000).toISOString()
+          : null,
         version: v,
       });
     }),
@@ -328,6 +338,7 @@ function setupSlidesMock(opts: {
   return {
     savedPayloads,
     requestedVersions,
+    mintedContentUrls,
     getNotes: () => currentNotes,
     getManifest: () => currentManifest,
     getHtml: () => currentHtml,
@@ -764,6 +775,154 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     }
     expect(minis[7]?.style.background).toContain("radial-gradient");
     unmount();
+  });
+
+  it("alpha-composites translucent ink over background stops before WCAG contrast check", () => {
+    const slides: SlidesManifest["slides"] = [
+      { id: "translucent-fail-light", title: "Fail Light", text: "", alt: [] },
+      { id: "translucent-fail-dark", title: "Fail Dark", text: "", alt: [] },
+      { id: "translucent-pass", title: "Pass Light", text: "", alt: [] },
+      { id: "translucent-grad-fail", title: "Fail Grad", text: "", alt: [] },
+    ];
+    const html = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="translucent-fail-light" style="background: white; color: rgba(102,102,102,0.85)"><h1>1</h1></section>
+      <section class="slide" data-slide-id="translucent-fail-dark" style="background: #0b0d12; color: rgba(135,135,135,0.85)"><h1>2</h1></section>
+      <section class="slide" data-slide-id="translucent-pass" style="background: white; color: rgba(0,0,0,0.85)"><h1>3</h1></section>
+      <section class="slide" data-slide-id="translucent-grad-fail" style="background: linear-gradient(white, #e5e5e5); color: rgba(102,102,102,0.85)"><h1>4</h1></section>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(slides, html);
+
+    // rgba(102,102,102,0.85) composited over white is rgb(124.95,124.95,124.95) -> ~4.12:1 < 4.5:1 -> fallback #111827
+    expect(styles["translucent-fail-light"]?.background).toBe("white");
+    expect(styles["translucent-fail-light"]?.color).toBe("#111827");
+
+    // rgba(135,135,135,0.85) composited over #0b0d12 -> ~4.13:1 < 4.5:1 -> fallback #f3f4f6
+    expect(styles["translucent-fail-dark"]?.background).toBe("#0b0d12");
+    expect(styles["translucent-fail-dark"]?.color).toBe("#f3f4f6");
+
+    // rgba(0,0,0,0.85) composited over white -> ~15.1:1 >= 4.5:1 -> accepted
+    expect(styles["translucent-pass"]?.background).toBe("white");
+    expect(styles["translucent-pass"]?.color).toBe("rgba(0,0,0,0.85)");
+
+    // rgba(102,102,102,0.85) composited over gradient stops -> fails worst stop -> fallback #111827
+    expect(styles["translucent-grad-fail"]?.background).toBe(
+      "linear-gradient(white, #e5e5e5)",
+    );
+    expect(styles["translucent-grad-fail"]?.color).toBe("#111827");
+  });
+
+  it("enforces strict rgb() channel units, radial-gradient() shape/radii grammar, and CSS.supports defense-in-depth", () => {
+    const slides: SlidesManifest["slides"] = [
+      { id: "bad-rgb-mix", title: "Bad RGB Mix", text: "", alt: [] },
+      { id: "bad-rgba-mix", title: "Bad RGBA Mix", text: "", alt: [] },
+      { id: "bad-radial-circle2", title: "Bad Circle 2", text: "", alt: [] },
+      { id: "bad-radial-circle-pct", title: "Bad Circle %", text: "", alt: [] },
+      { id: "bad-radial-ellipse1", title: "Bad Ellipse 1", text: "", alt: [] },
+      { id: "ok-rgb-pct", title: "Valid RGB %", text: "", alt: [] },
+      { id: "ok-radial-circle1", title: "Valid Circle 1", text: "", alt: [] },
+      { id: "ok-radial-ellipse2", title: "Valid Ellipse 2", text: "", alt: [] },
+    ];
+    const html = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="bad-rgb-mix" style="background: rgb(100%,255,100%)"><h1>1</h1></section>
+      <section class="slide" data-slide-id="bad-rgba-mix" style="background: rgba(255, 50%, 0, 0.95)"><h1>2</h1></section>
+      <section class="slide" data-slide-id="bad-radial-circle2" style="background: radial-gradient(circle 10px 20px, white, snow)"><h1>3</h1></section>
+      <section class="slide" data-slide-id="bad-radial-circle-pct" style="background: radial-gradient(circle 50%, white, snow)"><h1>4</h1></section>
+      <section class="slide" data-slide-id="bad-radial-ellipse1" style="background: radial-gradient(ellipse 10px, white, snow)"><h1>5</h1></section>
+      <section class="slide" data-slide-id="ok-rgb-pct" style="background: rgb(100%, 100%, 100%)"><h1>6</h1></section>
+      <section class="slide" data-slide-id="ok-radial-circle1" style="background: radial-gradient(circle 10px, #0f172a, #1e293b)"><h1>7</h1></section>
+      <section class="slide" data-slide-id="ok-radial-ellipse2" style="background: radial-gradient(ellipse 10px 20px, #0f172a, #1e293b)"><h1>8</h1></section>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(slides, html);
+    // Invalid RGB channel mixes and invalid radial-gradient geometries reject to default dark fallback + light ink
+    expect(styles["bad-rgb-mix"]).toBeUndefined();
+    expect(styles["bad-rgba-mix"]).toBeUndefined();
+    expect(styles["bad-radial-circle2"]).toBeUndefined();
+    expect(styles["bad-radial-circle-pct"]).toBeUndefined();
+    expect(styles["bad-radial-ellipse1"]).toBeUndefined();
+    // Valid forms pass with appropriate contrasting ink
+    expect(styles["ok-rgb-pct"]?.background).toBe("rgb(100%, 100%, 100%)");
+    expect(styles["ok-rgb-pct"]?.color).toBe("#111827");
+    expect(styles["ok-radial-circle1"]?.background).toBe(
+      "radial-gradient(circle 10px, #0f172a, #1e293b)",
+    );
+    expect(styles["ok-radial-circle1"]?.color).toBe("#f3f4f6");
+    expect(styles["ok-radial-ellipse2"]?.background).toBe(
+      "radial-gradient(ellipse 10px 20px, #0f172a, #1e293b)",
+    );
+    expect(styles["ok-radial-ellipse2"]?.color).toBe("#f3f4f6");
+
+    // Defense-in-depth: CSS.supports('background', candidate) returning false rejects the background
+    const supportsSpy = vi.fn(
+      (prop: string, value: string) =>
+        prop === "background" && value !== "rgb(100%, 100%, 100%)",
+    );
+    vi.stubGlobal("CSS", { supports: supportsSpy });
+    const guarded = extractSlideMiniStyles(slides, html);
+    expect(guarded["ok-rgb-pct"]).toBeUndefined();
+    expect(guarded["ok-radial-circle1"]?.background).toBe(
+      "radial-gradient(circle 10px, #0f172a, #1e293b)",
+    );
+    expect(supportsSpy).toHaveBeenCalledWith(
+      "background",
+      "rgb(100%, 100%, 100%)",
+    );
+  });
+
+  it("enforces pre-append 400-char bound during var() expansion on literal prefix and suffix appends", () => {
+    const slides: SlidesManifest["slides"] = [
+      { id: "suffix-overflow", title: "Suffix Overflow", text: "", alt: [] },
+      { id: "prefix-overflow", title: "Prefix Overflow", text: "", alt: [] },
+      { id: "within-bound", title: "Within Bound", text: "", alt: [] },
+    ];
+
+    // --head expands to 198 chars of valid stops; literal suffix adds 222 chars -> total > 400 while raw <= 400
+    const headVal =
+      "rgb(15, 23, 42) 1%, rgb(15, 23, 42) 2%, rgb(15, 23, 42) 3%, rgb(15, 23, 42) 4%, rgb(15, 23, 42) 5%, rgb(15, 23, 42) 6%, rgb(15, 23, 42) 7%, rgb(15, 23, 42) 8%, rgb(15, 23, 42) 9%, rgb(15, 23, 42) 10%";
+    const suffixStops =
+      ", rgb(30, 41, 59) 20%, rgb(30, 41, 59) 30%, rgb(30, 41, 59) 40%, rgb(30, 41, 59) 50%, rgb(30, 41, 59) 60%, rgb(30, 41, 59) 70%, rgb(30, 41, 59) 80%, rgb(30, 41, 59) 90%, rgb(30, 41, 59) 95%, rgb(30, 41, 59) 100%";
+    const suffixRaw = `linear-gradient(135deg, var(--head)${suffixStops})`;
+    const suffixExpandedLen =
+      `linear-gradient(135deg, ${headVal}${suffixStops})`.length;
+    expect(suffixRaw.length).toBeLessThanOrEqual(400);
+    expect(suffixExpandedLen).toBeGreaterThan(400);
+
+    // Literal prefix between var(--head) and var(--tail) pushes out.length + prefixLen > 400 BEFORE var(--tail)
+    const middleStops =
+      ", rgb(30, 41, 59) 20%, rgb(30, 41, 59) 30%, rgb(30, 41, 59) 40%, rgb(30, 41, 59) 50%, rgb(30, 41, 59) 60%, rgb(30, 41, 59) 70%, rgb(30, 41, 59) 80%, rgb(30, 41, 59) 90%, rgb(30, 41, 59) 95%, rgb(30, 41, 59) 98%, ";
+    const prefixRaw = `linear-gradient(135deg, var(--head)${middleStops}var(--tail))`;
+    expect(prefixRaw.length).toBeLessThanOrEqual(400);
+    expect(
+      `linear-gradient(135deg, ${headVal}${middleStops}`.length,
+    ).toBeGreaterThan(400);
+
+    // Valid expansion right under 400 chars succeeds
+    const validRaw =
+      "linear-gradient(135deg, var(--head), rgb(30, 41, 59) 50%, var(--tail))";
+    expect(
+      `linear-gradient(135deg, ${headVal}, rgb(30, 41, 59) 50%, #1e293b)`
+        .length,
+    ).toBeLessThanOrEqual(400);
+
+    const html = `<!doctype html><html><head><style>
+      :root {
+        --head: ${headVal};
+        --tail: #1e293b;
+      }
+    </style></head><body><div class="deck">
+      <section class="slide" data-slide-id="suffix-overflow" style="background: ${suffixRaw}"><h1>1</h1></section>
+      <section class="slide" data-slide-id="prefix-overflow" style="background: ${prefixRaw}"><h1>2</h1></section>
+      <section class="slide" data-slide-id="within-bound" style="background: ${validRaw}"><h1>3</h1></section>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(slides, html);
+    expect(styles["suffix-overflow"]).toBeUndefined();
+    expect(styles["prefix-overflow"]).toBeUndefined();
+    expect(styles["within-bound"]?.background).toBe(
+      `linear-gradient(135deg, ${headVal}, rgb(30, 41, 59) 50%, #1e293b)`,
+    );
+    expect(styles["within-bound"]?.color).toBe("#f3f4f6");
   });
 });
 
@@ -1846,6 +2005,7 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       currentVersion: 1,
       manifestsByVersion,
       notesByVersion,
+      signedUrls: true,
     });
 
     const token = "f".repeat(24);
@@ -1925,24 +2085,53 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     expect(
       await scoped.findByText("The Invisible Architecture of Color."),
     ).toBeVisible();
-    const curPreview = (await scoped.findByTitle(
+    const stripHash = (u: string) => u.split("#")[0] ?? u;
+    const curPreview1 = (await scoped.findByTitle(
       "Current slide preview",
     )) as HTMLIFrameElement;
-    const nextPreview = (await scoped.findByTitle(
+    const nextPreview1 = (await scoped.findByTitle(
       "Next slide preview",
     )) as HTMLIFrameElement;
     await waitFor(() => {
-      expect(curPreview.src).toContain("/v2/__view?rev=1");
-      expect(nextPreview.src).toContain("/v2/__view?rev=1");
+      expect(curPreview1.src).toContain("/v2/__view?sig=");
+      expect(nextPreview1.src).toContain("/v2/__view?sig=");
     });
+    const signedUrlAfterSave1 = stripHash(curPreview1.src);
+    expect(signedUrlAfterSave1).not.toContain("rev=");
+    expect(stripHash(nextPreview1.src)).toBe(signedUrlAfterSave1);
 
     const { frameLoad } = await import("../src/viewer/frame");
-    const curNonceAfterSave1 = frameLoad(curPreview)?.nonce;
-    const nextNonceAfterSave1 = frameLoad(nextPreview)?.nonce;
+    const curLoad1 = frameLoad(curPreview1);
+    const nextLoad1 = frameLoad(nextPreview1);
+    const curNonceAfterSave1 = curLoad1?.nonce;
+    const nextNonceAfterSave1 = nextLoad1?.nonce;
+    expect(curNonceAfterSave1).toBeTruthy();
+    expect(nextNonceAfterSave1).toBeTruthy();
+    // Freeze the signed URL in useContentUrl via PreviewFrame's onReady -> content.onLoad()
+    act(() => {
+      fireEvent.load(curPreview1);
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: curPreview1.contentWindow,
+          origin: "null",
+          data: {
+            type: "oa:slides:state",
+            nonce: curNonceAfterSave1,
+            index: 0,
+            count: 3,
+            step: 0,
+            steps: 0,
+          },
+        }),
+      );
+    });
     const manifestV2AfterSave1 = mock.requestedVersions.manifest.filter(
       (v) => v === 2,
     ).length;
     const notesV2AfterSave1 = mock.requestedVersions.notes.filter(
+      (v) => v === 2,
+    ).length;
+    const contentUrlV2AfterSave1 = mock.requestedVersions.contentUrl.filter(
       (v) => v === 2,
     ).length;
 
@@ -1960,23 +2149,40 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       });
     });
 
-    // Presenter MUST refresh manifest, notes, and preview iframes ONCE for the coalesced save!
+    // Presenter MUST mint a fresh signed URL from useContentUrl (never reusing the earlier/expired URL or appending ?rev=),
+    // and refresh manifest, notes, and preview iframes ONCE for the coalesced save!
     expect(
       await scoped.findByText("V2 reorder #2 coalesced note"),
     ).toBeVisible();
     expect(await scoped.findByText("HSL Trap")).toBeVisible();
+    let curPreview2!: HTMLIFrameElement;
+    let nextPreview2!: HTMLIFrameElement;
     await waitFor(() => {
-      expect(curPreview.src).toContain("/v2/__view?rev=2");
-      expect(nextPreview.src).toContain("/v2/__view?rev=2");
+      curPreview2 = scoped.getByTitle(
+        "Current slide preview",
+      ) as HTMLIFrameElement;
+      nextPreview2 = scoped.getByTitle(
+        "Next slide preview",
+      ) as HTMLIFrameElement;
+      expect(curPreview2.src).toContain("/v2/__view?sig=");
+      expect(stripHash(curPreview2.src)).not.toBe(signedUrlAfterSave1);
+      expect(stripHash(nextPreview2.src)).toBe(stripHash(curPreview2.src));
     });
+    expect(curPreview2.src).not.toContain("rev=");
+    expect(nextPreview2.src).not.toContain("rev=");
+    expect(curPreview2).not.toBe(curPreview1);
+    expect(nextPreview2).not.toBe(nextPreview1);
     expect(mock.requestedVersions.manifest.filter((v) => v === 2).length).toBe(
       manifestV2AfterSave1 + 1,
     );
     expect(mock.requestedVersions.notes.filter((v) => v === 2).length).toBe(
       notesV2AfterSave1 + 1,
     );
-    const curNonceAfterSave2 = frameLoad(curPreview)?.nonce;
-    const nextNonceAfterSave2 = frameLoad(nextPreview)?.nonce;
+    expect(
+      mock.requestedVersions.contentUrl.filter((v) => v === 2).length,
+    ).toBe(contentUrlV2AfterSave1 + 1);
+    const curNonceAfterSave2 = frameLoad(curPreview2)?.nonce;
+    const nextNonceAfterSave2 = frameLoad(nextPreview2)?.nonce;
     expect(curNonceAfterSave2).toBeTruthy();
     expect(nextNonceAfterSave2).toBeTruthy();
     expect(curNonceAfterSave2).not.toBe(curNonceAfterSave1);
@@ -2017,8 +2223,8 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     expect(
       mock.requestedVersions.contentUrl.filter((v) => v === 2).length,
     ).toBe(contentUrlV2AfterSave2);
-    expect(frameLoad(curPreview)?.nonce).toBe(curNonceAfterSave2);
-    expect(frameLoad(nextPreview)?.nonce).toBe(nextNonceAfterSave2);
+    expect(frameLoad(curPreview2)?.nonce).toBe(curNonceAfterSave2);
+    expect(frameLoad(nextPreview2)?.nonce).toBe(nextNonceAfterSave2);
 
     audience.close();
     presenterMount.unmount();

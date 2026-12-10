@@ -108,6 +108,7 @@ export function PreviewFrame({
     <div className="oa-presenter-preview">
       {url ? (
         <iframe
+          key={reloadKey}
           ref={setFrame}
           title={title}
           sandbox={SANDBOX}
@@ -144,18 +145,13 @@ function PresenterContent({
   const info = useVersionInfo(artifact.id, version);
   const format =
     version === artifact.currentVersion ? artifact.format : info.data?.format;
-  const content = useContentUrl(artifact.id, activeVersion);
-  const baseUrl = safeContentUrl(content.url);
-  const url = (() => {
-    if (!baseUrl || versionSyncRev === 0) return baseUrl;
-    try {
-      const next = new URL(baseUrl);
-      next.searchParams.set("rev", String(versionSyncRev));
-      return next.toString();
-    } catch {
-      return baseUrl;
-    }
-  })();
+  const content = useContentUrl(
+    artifact.id,
+    activeVersion,
+    false,
+    versionSyncRev,
+  );
+  const url = safeContentUrl(content.url);
   const [deck, setDeck] = useState<SlidesManifest | null>(null);
   const [deckFailed, setDeckFailed] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
