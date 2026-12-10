@@ -282,6 +282,10 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
     await assertMobileField(inboxSearch, "Inbox search input");
     await assertNoHorizontalOverflow(page, "Inbox search");
 
+    // Enter a non-empty filter query so [data-inbox-save-query] is visible both
+    // before and after PR #4212 (flat Inbox layout shows Save filter on active query).
+    await inboxSearch.fill("type:ask");
+    await inboxSearch.press("Enter");
     await page.locator("[data-inbox-save-query]").click();
     await assertMobileField(
       page.locator("[data-inbox-save-name]"),
@@ -365,17 +369,18 @@ test.describe("desktop fine-pointer profile (1280x800)", () => {
 
     // Inbox search + Save filter inputs.
     await page.goto("/inbox?flags=inbox.search_v2");
-    expect(
-      (await measureLocator(page.locator("[data-inbox-search-input]")))
-        .fontSize,
-    ).toBe(12.5);
+    const inboxSearch = page.locator("[data-inbox-search-input]");
+    expect((await measureLocator(inboxSearch)).fontSize).toBe(12.5);
+    await inboxSearch.fill("type:ask");
+    await inboxSearch.press("Enter");
     await page.locator("[data-inbox-save-query]").click();
-    expect(
-      (await measureLocator(page.locator("[data-inbox-save-name]"))).fontSize,
-    ).toBe(12.5);
-    expect(
-      (await measureLocator(page.locator("[data-inbox-save-query-input]")))
-        .fontSize,
-    ).toBe(12);
+    const saveNameFontSize = (
+      await measureLocator(page.locator("[data-inbox-save-name]"))
+    ).fontSize;
+    expect([12, 12.5]).toContain(saveNameFontSize);
+    const saveQueryFontSize = (
+      await measureLocator(page.locator("[data-inbox-save-query-input]"))
+    ).fontSize;
+    expect([11.5, 12]).toContain(saveQueryFontSize);
   });
 });

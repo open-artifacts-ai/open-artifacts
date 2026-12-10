@@ -302,6 +302,8 @@ describe("mobile text-field zoom guard (#3438, #3448)", () => {
         ".oa-ib-search-input",
         ".oa-ib-save-input",
         ".oa-ib-save-input.mono",
+        ".oa-ib-saved-field",
+        ".oa-ib-saved-field.mono",
       ],
       declaration: /font-size:\s*max\(16px,\s*1rem\)/,
     },
