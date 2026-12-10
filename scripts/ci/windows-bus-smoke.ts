@@ -22,7 +22,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
-import { daemonSocketPath } from "../../packages/bus-adapter-claude-code/src/socket-path.ts";
+import {
+  daemonSocketPath,
+  readPipeSecret,
+} from "../../packages/bus-adapter-claude-code/src/socket-path.ts";
 import {
   renderWindowsRunner,
   renderWindowsTaskXml,
@@ -51,15 +54,14 @@ function fail(msg: string): never {
 
 function waitForDaemonListening(
   proc: ChildProcess,
-  pipePath: string,
   onLog: (chunk: string) => void,
   deadlineMs = 20_000,
-): Promise<void> {
-  return new Promise<void>((resolveReady, rejectReady) => {
+): Promise<string> {
+  return new Promise<string>((resolveReady, rejectReady) => {
     let seen = "";
-    const marker = `listening on ${pipePath}`;
+    const markerRe = /listening on (\\\\\.\\pipe\\oa-bus-[0-9a-f]{24})/;
     let settled = false;
-    const finish = (err?: Error) => {
+    const finish = (err?: Error, pipePath?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -68,13 +70,14 @@ function waitForDaemonListening(
       proc.off("exit", onExit);
       proc.off("error", onError);
       if (err) rejectReady(err);
-      else resolveReady();
+      else resolveReady(pipePath as string);
     };
     const onData = (d: Buffer | string) => {
       const s = String(d);
       onLog(s);
       seen += s;
-      if (seen.includes(marker)) finish();
+      const m = markerRe.exec(seen);
+      if (m?.[1]) finish(undefined, m[1]);
     };
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
       finish(
@@ -86,7 +89,9 @@ function waitForDaemonListening(
     const onError = (err: Error) => finish(err);
     const timer = setTimeout(() => {
       finish(
-        new Error(`daemon did not emit "${marker}" within ${deadlineMs}ms`),
+        new Error(
+          `daemon did not emit "listening on \\\\.\\pipe\\oa-bus-<24hex>" within ${deadlineMs}ms`,
+        ),
       );
     }, deadlineMs);
     proc.stdout?.on("data", onData);
@@ -110,12 +115,20 @@ let daemonProc: ReturnType<typeof spawn> | undefined;
 let daemonLogs = "";
 
 try {
-  // 1. Named pipe path derivation (secret-keyed via <busHome>/pipe-secret)
-  const pipePath = daemonSocketPath(busHome);
-  if (!/^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$/.test(pipePath)) {
-    fail(`unexpected Windows pipe path: ${pipePath}`);
+  // 1. Client read before daemon start must NOT create <busHome>/pipe-secret.
+  if (readPipeSecret(busHome) !== null) {
+    fail("expected readPipeSecret(busHome) to be null before daemon starts");
   }
-  console.log(`OK: named pipe path = ${pipePath}`);
+  const missingPipe = daemonSocketPath(busHome);
+  if (!/^\\\\\.\\pipe\\oa-bus-none-[0-9a-f]{24}$/.test(missingPipe)) {
+    fail(`unexpected missing-daemon pipe path: ${missingPipe}`);
+  }
+  if (readPipeSecret(busHome) !== null) {
+    fail("client daemonSocketPath() unexpectedly created pipe-secret");
+  }
+  console.log(
+    "OK: read-only client check left pipe-secret absent before start",
+  );
 
   // Write valid machine credentials for the local mock hub.
   writeFileSync(
@@ -128,16 +141,26 @@ try {
     }),
   );
 
-  // 2. Start the real built daemon on the named pipe and wait for listening signal.
+  // 2. Start the real built daemon; it rotates pipe-secret and listens on the new pipe.
   daemonProc = spawn(process.execPath, [cliEntry, "daemon"], {
     env: { ...process.env, OA_BUS_HOME: busHome },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
   if (!daemonProc.pid) fail("daemon process failed to spawn");
-  await waitForDaemonListening(daemonProc, pipePath, (chunk) => {
+  const pipePath = await waitForDaemonListening(daemonProc, (chunk) => {
     daemonLogs += chunk;
   });
+  const firstSecret = readPipeSecret(busHome);
+  if (!firstSecret || !/^[0-9a-f]{64}$/.test(firstSecret)) {
+    fail("daemon did not persist a valid 64-hex pipe-secret on start");
+  }
+  if (daemonSocketPath(busHome) !== pipePath) {
+    fail(
+      `daemonSocketPath mismatch after start: expected ${pipePath}, got ${daemonSocketPath(busHome)}`,
+    );
+  }
+  console.log(`OK: named pipe path = ${pipePath}`);
   daemonProc.stdout?.on("data", (d) => {
     daemonLogs += String(d);
   });
@@ -223,6 +246,9 @@ try {
   if (stAfter.pid !== daemonProc.pid) {
     fail("first daemon was disrupted by second daemon start");
   }
+  if (readPipeSecret(busHome) !== firstSecret) {
+    fail("duplicate daemon start unexpectedly rotated pipe-secret");
+  }
   console.log(
     `OK: duplicate daemon exited ${secondStatus} with EADDRINUSE/already listening; primary daemon unaffected`,
   );
@@ -271,6 +297,48 @@ try {
     fail("named pipe still answered after daemon stopped");
   }
   console.log("OK: daemon stopped and named pipe closed cleanly");
+
+  // 8b. Restart daemon on the same busHome and verify pipe-secret rotates to a new pipe name.
+  daemonProc = spawn(process.execPath, [cliEntry, "daemon"], {
+    env: { ...process.env, OA_BUS_HOME: busHome },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  if (!daemonProc.pid) fail("restarted daemon process failed to spawn");
+  const pipePath2 = await waitForDaemonListening(daemonProc, (chunk) => {
+    daemonLogs += chunk;
+  });
+  if (pipePath2 === pipePath) {
+    fail(`restarted daemon reused old named pipe ${pipePath}`);
+  }
+  if (daemonSocketPath(busHome) !== pipePath2) {
+    fail(
+      `daemonSocketPath did not follow rotated pipe: expected ${pipePath2}, got ${daemonSocketPath(busHome)}`,
+    );
+  }
+  const st2 = await daemonStatus({ path: pipePath2, timeoutMs: 2000 });
+  if (st2.pid !== daemonProc.pid) {
+    fail(
+      `restarted daemon pid mismatch: expected ${daemonProc.pid}, got ${st2.pid}`,
+    );
+  }
+  console.log(
+    `OK: daemon restart rotated pipe-secret to new pipe ${pipePath2}`,
+  );
+  const exited2 = new Promise<void>((resolveExit) => {
+    daemonProc?.once("exit", () => resolveExit());
+  });
+  daemonProc.kill();
+  await Promise.race([
+    exited2,
+    new Promise<never>((_, reject) =>
+      setTimeout(
+        () => reject(new Error("restarted daemon did not exit after kill")),
+        10_000,
+      ),
+    ),
+  ]);
+  daemonProc = undefined;
 
   // 9. Validate Windows Task Scheduler XML against real `schtasks` (create, query, delete).
   const taskName = `OpenArtifactsBusCISmoke-${process.pid}`;

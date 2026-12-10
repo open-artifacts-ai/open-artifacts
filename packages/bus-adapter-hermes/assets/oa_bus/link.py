@@ -364,7 +364,12 @@ class Link:
         problem = socket_dir_problem(self._home)
         if problem:
             raise LinkError(problem)
-        path = daemon_socket_path(self._home)
+        try:
+            path = daemon_socket_path(self._home)
+        except OSError as e:
+            raise LinkError(f"the daemon is not reachable: {e}") from None
+        if is_named_pipe_path(path) and path.lower().startswith("\\\\.\\pipe\\oa-bus-none-"):
+            raise LinkError("the daemon is not reachable: pipe-secret missing")
         try:
             sock = _open_transport(path, HELLO_TIMEOUT_S)
         except OSError as e:

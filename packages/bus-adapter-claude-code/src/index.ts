@@ -132,12 +132,14 @@ export {
   MAX_SOCKET_PATH,
   NOT_OURS,
   PIPE_SECRET_FILE,
-  pipeSecret,
+  readPipeSecret,
+  rotatePipeSecret,
   shortDirInUse,
   shortSocketDir,
   socketBase,
   socketDirProblem,
   unsafeSocketDir,
+  windowsDaemonPipePath,
 } from "./socket-path.ts";
 export {
   detectT3CodeThread,

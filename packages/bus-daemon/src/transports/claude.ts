@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   lstatSync,
@@ -17,7 +17,7 @@ import {
   inject,
   isNamedPipePath,
   MAX_SOCKET_PATH,
-  pipeSecret,
+  readPipeSecret,
 } from "@oa/bus-adapter-claude-code";
 import { formatAgeStamp } from "@oa/bus-ipc";
 import { isId, LIMITS, newMsgId } from "@oa/bus-protocol";
@@ -202,8 +202,11 @@ export type ClaudeTransportOptions = {
   socketsDir: string;
   /** Bus home used to load `<busHome>/pipe-secret` on Windows. Defaults to `dirname(socketsDir)`. */
   busHome?: string;
-  /** Explicit per-user pipe secret override for Windows return pipes (primarily tests). */
-  pipeSecret?: string;
+  /**
+   * Explicit per-user pipe secret override (static string in tests) or getter
+   * returning the live daemon's freshly rotated Windows pipe secret.
+   */
+  pipeSecret?: string | (() => string | undefined);
   /** Where to inject for a session right now; null when the session is gone. */
   target: (ref: string) => { socketPath: string; peerToken: string } | null;
   /**
@@ -286,6 +289,8 @@ export class ClaudeTransport {
 
   /** Why every delivery is refused, when the transport cannot work at all. */
   readonly #disabled: string | undefined;
+  /** Ephemeral per-daemon-instance secret mixed into Windows Claude return pipes. */
+  readonly #instancePipeSecret = randomBytes(32).toString("hex");
 
   constructor(private readonly opts: ClaudeTransportOptions) {
     this.#held = opts.heldFile ? new HeldStore(opts.heldFile) : undefined;
@@ -614,10 +619,23 @@ export class ClaudeTransport {
     fromId?: string,
   ) {
     const usePipe = process.platform === "win32";
-    const sec = usePipe
-      ? (this.opts.pipeSecret ??
-        pipeSecret(this.opts.busHome ?? dirname(this.opts.socketsDir)))
-      : "";
+    let sec = "";
+    if (usePipe) {
+      if (typeof this.opts.pipeSecret === "string") {
+        sec = this.opts.pipeSecret;
+      } else {
+        const daemonSec =
+          typeof this.opts.pipeSecret === "function"
+            ? this.opts.pipeSecret()
+            : readPipeSecret(
+                this.opts.busHome ?? dirname(this.opts.socketsDir),
+              );
+        const nonce = randomBytes(16).toString("hex");
+        sec = daemonSec
+          ? `${daemonSec}:${this.#instancePipeSecret}:${nonce}`
+          : `${this.#instancePipeSecret}:${nonce}`;
+      }
+    }
     const pathFor = (name: string) =>
       usePipe
         ? claudeReturnPipePath(this.opts.socketsDir, name, sec)

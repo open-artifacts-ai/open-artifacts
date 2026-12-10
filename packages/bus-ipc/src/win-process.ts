@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** Bounded timeout for one PowerShell CIM/NetTCP query on Windows. */
@@ -55,11 +56,22 @@ export function isValidPid(pid: number): boolean {
   return Number.isSafeInteger(pid) && pid > 0 && pid <= 0xffffffff;
 }
 
+/** Case-insensitive lookup for Windows environment variables on plain JS objects. */
+function getEnvCI(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const exact = env[name];
+  if (exact !== undefined) return exact;
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === target && v !== undefined) return v;
+  }
+  return undefined;
+}
+
 /** Resolves Windows PowerShell from SystemRoot, avoiding PATH shadowing. */
 export function windowsPowerShellPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const sysRoot = env.SystemRoot ?? env.WINDIR;
+  const sysRoot = getEnvCI(env, "SystemRoot") ?? getEnvCI(env, "WINDIR");
   return sysRoot
     ? join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
     : "powershell.exe";
@@ -212,17 +224,36 @@ export function parseWinSid(raw: unknown): string | null {
   return WIN_SID_RE.test(s) ? s : null;
 }
 
+const PS_STRIPPED_ENV_KEYS = new Set([
+  "home",
+  "userprofile",
+  "appdata",
+  "localappdata",
+]);
+
 /**
  * Builds the child environment for `powershell.exe` on Windows.
- * PowerShell 5.1 initializes `%HOME%\\AppData\\Roaming` when `HOME` is set to a
- * directory different from `USERPROFILE` (such as test home sentinels), so strip
- * `HOME` when `USERPROFILE` is present.
+ * PowerShell 5.1 creates `AppData\\Roaming` under `HOME`/`USERPROFILE` even with
+ * `-NoProfile -NonInteractive`, which dirties test home sentinels (and user
+ * profiles). Strip all case variants of `HOME`/`USERPROFILE`/`APPDATA`/
+ * `LOCALAPPDATA` and point profile/AppData vars at a temp directory so CIM and
+ * NetTCP queries never write into `HOME`/`USERPROFILE`.
  */
 function powerShellEnv(env?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const base: NodeJS.ProcessEnv = { ...(env ?? process.env) };
-  if (base.USERPROFILE && base.HOME && base.HOME !== base.USERPROFILE) {
-    delete base.HOME;
+  const src = env ?? process.env;
+  const tempDir =
+    getEnvCI(src, "TEMP") ??
+    getEnvCI(src, "TMP") ??
+    getEnvCI(src, "TMPDIR") ??
+    tmpdir();
+  const base: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (PS_STRIPPED_ENV_KEYS.has(k.toLowerCase())) continue;
+    base[k] = v;
   }
+  base.USERPROFILE = tempDir;
+  base.APPDATA = tempDir;
+  base.LOCALAPPDATA = tempDir;
   return base;
 }
 
@@ -411,12 +442,83 @@ export function winCurrentUserSid(deps: WinExecDeps = {}): string | null {
   return sid;
 }
 
+/** Maximum entries retained in the `(pid, procStartMs)` owner-SID cache. */
+export const WIN_OWNER_SID_CACHE_MAX = 256;
+/** Time-to-live (ms) for cached `winProcessOwnerSid` entries. */
+export const WIN_OWNER_SID_CACHE_TTL_MS = 30_000;
+
+export type WinOwnerSidDeps = WinExecDeps & {
+  /**
+   * Process creation timestamp (epoch ms, ISO string, or PowerShell `/Date(ms)/`)
+   * used to key the bounded `(pid, procStartMs)` owner-SID cache safely against
+   * Windows PID reuse.
+   */
+  procStartMs?: number | string | null;
+  /** Injectable clock (ms) for cache TTL tests. */
+  now?: () => number;
+};
+
+const ownerSidCache = new Map<string, { sid: string; cachedAt: number }>();
+
+/** Clears the cached `(pid, procStartMs) -> SID` map (for deterministic tests). */
+export function clearWinOwnerSidCache(): void {
+  ownerSidCache.clear();
+}
+
+function parseProcStartMs(
+  raw: number | string | null | undefined,
+): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? Math.trunc(raw) : null;
+  }
+  if (typeof raw === "string") {
+    const iso = parseWinDate(raw);
+    if (!iso) return null;
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
+  }
+  return null;
+}
+
 /** Returns the owner SID of Windows process `pid` via `Win32_Process.GetOwnerSid()`, or null on failure. */
 export function winProcessOwnerSid(
   pid: number,
-  deps: WinExecDeps = {},
+  deps: WinOwnerSidDeps = {},
 ): string | null {
   if (!isValidPid(pid)) return null;
+  const startMs = parseProcStartMs(deps.procStartMs);
+  const key = startMs !== null ? `${pid}:${startMs}` : null;
+  const nowMs = (deps.now ?? Date.now)();
+
+  if (key !== null) {
+    const cached = ownerSidCache.get(key);
+    if (cached !== undefined) {
+      if (nowMs - cached.cachedAt < WIN_OWNER_SID_CACHE_TTL_MS) {
+        // Refresh LRU position.
+        ownerSidCache.delete(key);
+        ownerSidCache.set(key, cached);
+        return cached.sid;
+      }
+      ownerSidCache.delete(key);
+    }
+  }
+
   const out = runPowerShellSync(PROCESS_OWNER_SID_SCRIPT(pid), deps);
-  return parseWinSid(out);
+  const sid = parseWinSid(out);
+  if (key !== null && sid !== null) {
+    if (ownerSidCache.size >= WIN_OWNER_SID_CACHE_MAX) {
+      for (const [k, v] of ownerSidCache) {
+        if (nowMs - v.cachedAt >= WIN_OWNER_SID_CACHE_TTL_MS) {
+          ownerSidCache.delete(k);
+        }
+      }
+      while (ownerSidCache.size >= WIN_OWNER_SID_CACHE_MAX) {
+        const oldest = ownerSidCache.keys().next().value;
+        if (oldest === undefined) break;
+        ownerSidCache.delete(oldest);
+      }
+    }
+    ownerSidCache.set(key, { sid, cachedAt: nowMs });
+  }
+  return sid;
 }

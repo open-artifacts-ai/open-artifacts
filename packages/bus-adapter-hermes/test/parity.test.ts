@@ -5,7 +5,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { daemonSocketPath, frameOf, TOOLS } from "@oa/bus-adapter-claude-code";
+import {
+  daemonSocketPath,
+  frameOf,
+  rotatePipeSecret,
+  TOOLS,
+} from "@oa/bus-adapter-claude-code";
 import {
   cleanStatusLabel,
   deliveredText,
@@ -359,6 +364,7 @@ describe("the Hermes plugin's text is bus-ipc's text", () => {
 
   it("the daemon socket path, short or long home", () => {
     const short = mkdtempSync(join(tmpdir(), "ob-hm-"));
+    rotatePipeSecret(short);
     same([
       ...[short, join(short, "x".repeat(110)), join(short, "a", "b")].map(
         (h): Case => ["daemonSocketPath", [h]],

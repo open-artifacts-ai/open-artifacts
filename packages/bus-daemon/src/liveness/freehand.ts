@@ -23,6 +23,7 @@ import { claudeProcStartOf } from "@oa/bus-adapter-claude-code";
 import {
   splitWindowsCommandLine,
   systemTool,
+  type WinOwnerSidDeps,
   winCurrentUserSid,
   winProcessInfo,
   winProcessOwnerSid,
@@ -413,7 +414,9 @@ export type FreeHandPersistentDeps = {
   /** Override current Windows user SID on win32 (defaults to `winCurrentUserSid()`). */
   currentWinSid?: string | null;
   /** Override reading a Windows PID's owner SID via `Win32_Process.GetOwnerSid()`. */
-  winProcessOwnerSid?: (pid: number) => string | null;
+  winProcessOwnerSid?: (pid: number, deps?: WinOwnerSidDeps) => string | null;
+  /** Override reading a PID's creation timestamp (used to key Windows owner-SID cache). */
+  procStart?: (pid: number) => string | null;
   /** Override reading a PID's argv vector (`null` when gone/unreadable). */
   procArgv?: (pid: number) => string[] | null;
   /** Override reading a PID's real/effective UID (`null` when gone/unreadable). */
@@ -1583,11 +1586,14 @@ export function defaultFreehandProcUid(
     | "currentUid"
     | "currentWinSid"
     | "winProcessOwnerSid"
-  > = {},
+  > & { procStart?: string | number | null } = {},
 ): { ruid: number; euid: number } | null {
   const platform = deps.platform ?? process.platform;
   if (platform === "win32") {
-    const ownerSid = (deps.winProcessOwnerSid ?? winProcessOwnerSid)(pid);
+    const ownerSid = (deps.winProcessOwnerSid ?? winProcessOwnerSid)(
+      pid,
+      deps.procStart !== undefined ? { procStartMs: deps.procStart } : {},
+    );
     if (!ownerSid) return null;
     const curSid =
       deps.currentWinSid !== undefined
@@ -1781,7 +1787,16 @@ export function verifyFreehandPersistentDaemon(opts: {
     };
   }
   const procUid =
-    deps.procUid ?? ((pid: number) => defaultFreehandProcUid(pid, deps));
+    deps.procUid ??
+    ((pid: number) =>
+      defaultFreehandProcUid(pid, {
+        platform: deps.platform,
+        procRoot: deps.procRoot,
+        currentUid: deps.currentUid,
+        currentWinSid: deps.currentWinSid,
+        winProcessOwnerSid: deps.winProcessOwnerSid,
+        ...(deps.procStart ? { procStart: deps.procStart(pid) } : {}),
+      }));
   if (
     !freehandUidMatches(procUid(opts.callerPid), expectedUid) ||
     !freehandUidMatches(procUid(daemonPid), expectedUid)

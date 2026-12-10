@@ -93,7 +93,6 @@ export async function startArtifactsProxy(
     },
     lockPath: artifactsAuthLock(home, expectedOrigin),
   });
-  const socket = daemonSocketPath(home);
   const proxy = new ArtifactsMcpProxy({
     instance: expectedOrigin,
     endpoint: "/mcp",
@@ -104,7 +103,7 @@ export async function startArtifactsProxy(
       const problem = socketDirProblem(home);
       return problem
         ? Promise.reject(new Error(problem))
-        : connectDaemon({ path: socket, hello });
+        : connectDaemon({ path: daemonSocketPath(home), hello });
     },
     resolveSession: (meta, onKind) =>
       resolveArtifactsLinkSession(meta, {
@@ -236,7 +235,6 @@ export function createMemoryMcpProxy(opts: {
       `No memory-scoped credential found for ${origin}/memory/mcp. Authenticate a memory OAuth grant or PAT (main /mcp machine tokens are not accepted on /memory/mcp).`,
     );
   }
-  const socket = daemonSocketPath(home);
   return new ArtifactsMcpProxy({
     instance: origin,
     endpoint: "/memory/mcp",
@@ -247,7 +245,7 @@ export function createMemoryMcpProxy(opts: {
       const problem = socketDirProblem(home);
       return problem
         ? Promise.reject(new Error(problem))
-        : connectDaemon({ path: socket, hello });
+        : connectDaemon({ path: daemonSocketPath(home), hello });
     },
     resolveSession: (meta, onKind) =>
       resolveArtifactsLinkSession(meta, {

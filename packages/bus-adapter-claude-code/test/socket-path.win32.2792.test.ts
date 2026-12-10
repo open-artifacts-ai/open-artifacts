@@ -19,7 +19,8 @@ import {
   daemonSocketPath,
   isNamedPipePath,
   PIPE_SECRET_FILE,
-  pipeSecret,
+  readPipeSecret,
+  rotatePipeSecret,
   shortDirInUse,
   socketDirProblem,
   unsafeSocketDir,
@@ -37,9 +38,26 @@ afterEach(() => {
 });
 
 describe("Windows named-pipe socket-path derivation (#2792, #4260)", () => {
-  it("persists a 32-byte random pipe-secret and derives \\\\.\\pipe\\oa-bus-<24hex> on win32", () => {
+  it("never creates pipe-secret on client read and returns unguessable non-existent pipes when missing (#4274)", () => {
+    const emptyHome = mkTmp();
+    expect(readPipeSecret(emptyHome)).toBeNull();
+    const missing1 = daemonSocketPath(emptyHome, "win32");
+    const missing2 = daemonSocketPath(emptyHome, "win32");
+    expect(missing1).toMatch(/^\\\\\.\\pipe\\oa-bus-none-[0-9a-f]{24}$/);
+    expect(missing2).toMatch(/^\\\\\.\\pipe\\oa-bus-none-[0-9a-f]{24}$/);
+    expect(missing1).not.toBe(missing2);
+    expect(existsSync(join(emptyHome, PIPE_SECRET_FILE))).toBe(false);
+  });
+
+  it("rotates a 32-byte random pipe-secret atomically and derives \\\\.\\pipe\\oa-bus-<24hex> on win32", () => {
     const homeA = mkTmp();
     const homeB = mkTmp();
+    const secA1 = rotatePipeSecret(homeA);
+    const secB = rotatePipeSecret(homeB);
+    expect(secA1).toMatch(/^[0-9a-f]{64}$/);
+    expect(secB).toMatch(/^[0-9a-f]{64}$/);
+    expect(secA1).not.toBe(secB);
+
     const a1 = daemonSocketPath(homeA, "win32");
     const a2 = daemonSocketPath(homeA, "win32");
     const b = daemonSocketPath(homeB, "win32");
@@ -52,14 +70,21 @@ describe("Windows named-pipe socket-path derivation (#2792, #4260)", () => {
 
     const secretFile = join(homeA, PIPE_SECRET_FILE);
     expect(existsSync(secretFile)).toBe(true);
-    expect(readFileSync(secretFile, "utf8").trim()).toMatch(/^[0-9a-f]{64}$/);
+    expect(readFileSync(secretFile, "utf8").trim()).toBe(secA1);
     if (process.platform !== "win32") {
       expect(lstatSync(secretFile).mode & 0o777).toBe(0o600);
     }
+
+    // Rotating again produces a brand-new secret and pipe path.
+    const secA2 = rotatePipeSecret(homeA);
+    expect(secA2).toMatch(/^[0-9a-f]{64}$/);
+    expect(secA2).not.toBe(secA1);
+    expect(daemonSocketPath(homeA, "win32")).not.toBe(a1);
   });
 
-  it("cannot be derived from the home path alone and changes when pipe-secret changes", () => {
+  it("cannot be derived from the home path alone and changes when pipe-secret rotates", () => {
     const home = mkTmp();
+    const firstSecret = rotatePipeSecret(home);
     const pipe1 = daemonSocketPath(home, "win32");
     const homeOnlyHash = createHash("sha256")
       .update(home.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase())
@@ -67,11 +92,8 @@ describe("Windows named-pipe socket-path derivation (#2792, #4260)", () => {
       .slice(0, 24);
     expect(pipe1).not.toBe(`\\\\.\\pipe\\oa-bus-${homeOnlyHash}`);
 
-    const secretFile = join(home, PIPE_SECRET_FILE);
-    const firstSecret = readFileSync(secretFile, "utf8").trim();
-    const rotatedSecret =
-      "a".repeat(64) === firstSecret ? "b".repeat(64) : "a".repeat(64);
-    writeFileSync(secretFile, `${rotatedSecret}\n`, { mode: 0o600 });
+    const rotatedSecret = rotatePipeSecret(home);
+    expect(rotatedSecret).not.toBe(firstSecret);
 
     const pipe2 = daemonSocketPath(home, "win32");
     expect(pipe2).toMatch(/^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$/);
@@ -93,12 +115,13 @@ describe("Windows named-pipe socket-path derivation (#2792, #4260)", () => {
     expect(ret1).not.toBe(ret2);
   });
 
-  it("refuses a symlink at pipe-secret", () => {
+  it("refuses a symlink at pipe-secret for both read and rotate", () => {
     const home = mkTmp();
     const target = join(home, "other");
     writeFileSync(target, `${"c".repeat(64)}\n`);
     symlinkSync(target, join(home, PIPE_SECRET_FILE));
-    expect(() => pipeSecret(home)).toThrow(/not a regular file/);
+    expect(() => readPipeSecret(home)).toThrow(/not a regular file/);
+    expect(() => rotatePipeSecret(home)).toThrow(/not a regular file/);
   });
 
   it("normalizes case, slash direction, and trailing separators on win32", () => {

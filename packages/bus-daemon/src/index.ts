@@ -26,12 +26,14 @@ import {
   type ConfigFile,
   correctedDeliveredText,
   type DaemonFrame,
+  daemonStatus,
   excerptOf,
   fitName,
   type Hello,
   type HelloResult,
   habitsOff,
   isNamedPipePath,
+  isValidPid,
   isWellFormed,
   lateDeliveredText,
   receiptText,
@@ -39,6 +41,8 @@ import {
   serveDaemon,
   stripTerminalControls,
   unconfirmedText,
+  winCurrentUserSid,
+  winProcessOwnerSid,
 } from "@oa/bus-ipc";
 import {
   AGY_STARTING_LABEL,
@@ -1396,7 +1400,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
 
   const cl = deps.claude ?? {};
-  const listenPath = deps.socketPath ?? socketPath();
+  let listenPath = deps.socketPath ?? socketPath();
+  let daemonPipeSecret: string | undefined;
   const returnDir = cl.socketsDir ?? claudeReturnDir();
   // Before anything listens: a socket path that cannot work is a lasting failure.
   prepareSocketDir(listenPath, returnDir);
@@ -1969,6 +1974,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const claude = new ClaudeTransport({
     socketsDir: returnDir,
     busHome: home(),
+    pipeSecret: () => daemonPipeSecret,
     // A deps.socketsDir is the caller's (tests); ours is re-checked before each bind.
     prepareDir: cl.socketsDir ? undefined : (d) => prepareReturnDir(d),
     heldFile: cl.heldFile ?? join(home(), "claude-held.json"),
@@ -4288,6 +4294,24 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   const server = await serveDaemon({
     path: listenPath,
+    ...(deps.socketPath ? {} : { pipeHome: home() }),
+    ...(process.platform === "win32" && !deps.socketPath
+      ? {
+          probe: async (pipePath: string) => {
+            try {
+              const st = await daemonStatus({
+                path: pipePath,
+                timeoutMs: 1000,
+              });
+              if (!isValidPid(st.pid) || st.pid === process.pid) return false;
+              const cur = winCurrentUserSid();
+              return cur !== null && winProcessOwnerSid(st.pid) === cur;
+            } catch {
+              return false;
+            }
+          },
+        }
+      : {}),
     // A codex hello proves one call id, so it buys one request: `hello.pid`
     // is a claim (no peer credentials), and a won race must not become a session.
     oneRequest: (h) => h.kind === "codex",
@@ -5694,6 +5718,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       announceSessions();
     },
   }).catch(socketInUse);
+  listenPath = server.path;
+  daemonPipeSecret = server.pipeSecret;
   // A cleaner or a hand may remove a POSIX socket: adapters would get ENOENT forever.
   // Windows named pipes are kernel objects with no filesystem entry to stat or watch.
   let socketWatch: ReturnType<typeof setInterval> | undefined;

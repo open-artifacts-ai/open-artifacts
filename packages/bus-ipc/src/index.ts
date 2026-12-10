@@ -72,6 +72,12 @@ export * from "./frames.ts";
 export { habitsOff } from "./habits-off.ts";
 export { FrameTooLarge, LineDecoder } from "./lines.ts";
 export {
+  PIPE_SECRET_FILE,
+  readPipeSecret,
+  rotatePipeSecret,
+  windowsDaemonPipePath,
+} from "./pipe-secret.ts";
+export {
   type HelloResult,
   isNamedPipePath,
   type ServedDaemon,
@@ -81,6 +87,7 @@ export {
 } from "./server.ts";
 export { systemTool } from "./sysbin.ts";
 export {
+  clearWinOwnerSidCache,
   isValidPid,
   parseWinDate,
   parseWinNetTcpJson,
@@ -88,9 +95,12 @@ export {
   parseWinProcessListJson,
   parseWinSid,
   splitWindowsCommandLine,
+  WIN_OWNER_SID_CACHE_MAX,
+  WIN_OWNER_SID_CACHE_TTL_MS,
   WIN_PROC_TIMEOUT_MS,
   type WinExecAsyncDeps,
   type WinExecDeps,
+  type WinOwnerSidDeps,
   type WinProcessInfo,
   type WinTcpPair,
   winAncestorChain,

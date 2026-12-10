@@ -5,9 +5,9 @@ import hashlib
 import json
 import os
 import queue
+import secrets
 import shutil
 import socket
-import stat
 import subprocess
 import sys
 import tempfile
@@ -18,7 +18,7 @@ from unittest import mock
 import support  # noqa: F401 - puts assets/ on sys.path
 from oa_bus import link as link_mod
 from oa_bus.link import Link, LinkError, _WindowsPipeTransport
-from oa_bus.sockpath import PIPE_SECRET_FILE, daemon_socket_path, pipe_secret
+from oa_bus.sockpath import PIPE_SECRET_FILE, daemon_socket_path, read_pipe_secret
 
 
 class PipeSecretTests(unittest.TestCase):
@@ -26,7 +26,21 @@ class PipeSecretTests(unittest.TestCase):
         self.home = tempfile.mkdtemp(prefix="oab-win-sec-")
         self.addCleanup(shutil.rmtree, self.home, True)
 
+    def test_client_read_never_creates_pipe_secret_and_returns_unguessable_missing_path(self):
+        self.assertIsNone(read_pipe_secret(self.home))
+        missing1 = daemon_socket_path(self.home, "win32")
+        missing2 = daemon_socket_path(self.home, "win32")
+        self.assertRegex(missing1, r"^\\\\\.\\pipe\\oa-bus-none-[0-9a-f]{24}$")
+        self.assertRegex(missing2, r"^\\\\\.\\pipe\\oa-bus-none-[0-9a-f]{24}$")
+        self.assertNotEqual(missing1, missing2)
+        self.assertFalse(os.path.exists(os.path.join(self.home, PIPE_SECRET_FILE)))
+
     def test_pipe_name_cannot_be_derived_from_home_alone_and_changes_on_secret_rotation(self):
+        secret_file = os.path.join(self.home, PIPE_SECRET_FILE)
+        first = secrets.token_hex(32)
+        with open(secret_file, "w", encoding="utf-8") as f:
+            f.write(f"{first}\n")
+
         pipe1 = daemon_socket_path(self.home, "win32")
         self.assertRegex(pipe1, r"^\\\\\.\\pipe\\oa-bus-[0-9a-f]{24}$")
         self.assertEqual(daemon_socket_path(self.home, "win32"), pipe1)
@@ -35,13 +49,6 @@ class PipeSecretTests(unittest.TestCase):
             os.path.realpath(self.home).replace("/", "\\").rstrip("\\").lower().encode("utf-8")
         ).hexdigest()[:24]
         self.assertNotEqual(pipe1, f"\\\\.\\pipe\\oa-bus-{home_only}")
-
-        secret_file = os.path.join(self.home, PIPE_SECRET_FILE)
-        with open(secret_file, "r", encoding="utf-8") as f:
-            first = f.read().strip()
-        self.assertRegex(first, r"^[0-9a-f]{64}$")
-        if sys.platform != "win32":
-            self.assertEqual(stat.S_IMODE(os.lstat(secret_file).st_mode), 0o600)
 
         rotated = ("b" if first == "a" * 64 else "a") * 64
         with open(secret_file, "w", encoding="utf-8") as f:
@@ -56,7 +63,9 @@ class PipeSecretTests(unittest.TestCase):
             f.write("a" * 64 + "\n")
         os.symlink(target, os.path.join(self.home, PIPE_SECRET_FILE))
         with self.assertRaises(OSError):
-            pipe_secret(self.home)
+            read_pipe_secret(self.home)
+        with self.assertRaises(OSError):
+            daemon_socket_path(self.home, "win32")
 
 
 class _FakeKernel32:
@@ -253,7 +262,7 @@ class WindowsNamedPipeTransportTests(unittest.TestCase):
         """Even when socket.AF_UNIX does not exist (CPython on Windows), Link.open uses the pipe transport."""
         home = tempfile.mkdtemp(prefix="oab-win-link-")
         self.addCleanup(shutil.rmtree, home, True)
-        pipe_path = daemon_socket_path(home, "win32")
+        pipe_path = daemon_socket_path(home, "win32", "a" * 64)
 
         class _InMemoryPipe:
             def __init__(self):
@@ -338,7 +347,7 @@ class WindowsNamedPipeTransportTests(unittest.TestCase):
     def test_unreachable_named_pipe_raises_link_error_not_attribute_error(self):
         home = tempfile.mkdtemp(prefix="oab-win-err-")
         self.addCleanup(shutil.rmtree, home, True)
-        pipe_path = daemon_socket_path(home, "win32")
+        pipe_path = daemon_socket_path(home, "win32", "b" * 64)
         with (
             mock.patch.object(link_mod, "daemon_socket_path", return_value=pipe_path),
             mock.patch.object(link_mod, "socket_dir_problem", return_value=None),
@@ -357,10 +366,38 @@ class WindowsNamedPipeTransportTests(unittest.TestCase):
                     home=home,
                 ).open()
 
+    def test_missing_pipe_secret_raises_link_error_without_creating_file(self):
+        home = tempfile.mkdtemp(prefix="oab-win-missing-")
+        self.addCleanup(shutil.rmtree, home, True)
+        with (
+            mock.patch.object(
+                link_mod,
+                "daemon_socket_path",
+                side_effect=lambda h: daemon_socket_path(h, "win32"),
+            ),
+            mock.patch.object(link_mod, "socket_dir_problem", return_value=None),
+        ):
+            with self.assertRaises(LinkError) as ctx:
+                Link(
+                    "root-win",
+                    r"C:\repo",
+                    "hermes-win",
+                    None,
+                    os.getpid(),
+                    lambda *a: None,
+                    lambda *a: None,
+                    lambda *a: None,
+                    home=home,
+                ).open()
+        self.assertIn("pipe-secret missing", str(ctx.exception))
+        self.assertFalse(os.path.exists(os.path.join(home, PIPE_SECRET_FILE)))
+
     @unittest.skipUnless(sys.platform == "win32", "live Windows named pipe test")
     def test_live_windows_named_pipe_roundtrip_with_node_server(self):
         home = tempfile.mkdtemp(prefix="oab-win-live-")
         self.addCleanup(shutil.rmtree, home, True)
+        with open(os.path.join(home, PIPE_SECRET_FILE), "w", encoding="utf-8") as f:
+            f.write(f"{secrets.token_hex(32)}\n")
         pipe_path = daemon_socket_path(home, "win32")
         node_script = (
             "const net = require('net');"

@@ -1,6 +1,22 @@
 import { EventEmitter } from "node:events";
+import {
+  lstatSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import type { Server, Socket } from "node:net";
-import { describe, expect, it, vi } from "vitest";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  PIPE_SECRET_FILE,
+  readPipeSecret,
+  rotatePipeSecret,
+  windowsDaemonPipePath,
+} from "../src/pipe-secret.ts";
 import {
   ProcStartUnknownError,
   procStartOf,
@@ -8,6 +24,7 @@ import {
 } from "../src/process-start.ts";
 import { isNamedPipePath, serveDaemon } from "../src/server.ts";
 import {
+  clearWinOwnerSidCache,
   isValidPid,
   parseWinDate,
   parseWinNetTcpJson,
@@ -15,6 +32,9 @@ import {
   parseWinProcessListJson,
   parseWinSid,
   splitWindowsCommandLine,
+  WIN_OWNER_SID_CACHE_MAX,
+  WIN_OWNER_SID_CACHE_TTL_MS,
+  type WinExecDeps,
   winAncestorChain,
   winBasename,
   winCurrentUserSid,
@@ -28,6 +48,19 @@ import {
   winProcessOwnerSid,
   winProcessSnapshot,
 } from "../src/win-process.ts";
+
+const tmpDirs: string[] = [];
+const mkTmpDir = () => {
+  const d = mkdtempSync(join(tmpdir(), "oa-win-ipc-"));
+  tmpDirs.push(d);
+  return d;
+};
+
+afterEach(() => {
+  clearWinOwnerSidCache();
+  for (const d of tmpDirs.splice(0))
+    rmSync(d, { recursive: true, force: true });
+});
 
 class FakeServer extends EventEmitter {
   listenedWith: unknown;
@@ -204,6 +237,126 @@ describe("Windows named-pipe serveDaemon behavior (#2792, #4260)", () => {
       "C:\\Users\\alice\\.oa-bus\\restore.sock",
     );
     await served.close();
+  });
+
+  it("rotates pipe-secret on every serveDaemon start and binds a different pipe path on restart (#4274)", async () => {
+    const busHome = mkTmpDir();
+    const probed: string[] = [];
+    const listened: string[] = [];
+    const probe = vi.fn(async (p: string) => {
+      probed.push(p);
+      return false;
+    });
+    const makeCreateServer = () =>
+      vi.fn(() => {
+        const srv = new FakeServer();
+        const origListen = srv.listen.bind(srv);
+        srv.listen = (opts: unknown, cb?: () => void) => {
+          listened.push((opts as { path: string }).path);
+          return origListen(opts, cb);
+        };
+        return srv as unknown as Server;
+      }) as unknown as typeof import("node:net").createServer;
+
+    expect(readPipeSecret(busHome)).toBeNull();
+
+    // Run 1: no prior pipe-secret -> generates fresh secret and binds pipe1.
+    const first = await serveDaemon(
+      {
+        path: "\\\\.\\pipe\\oa-bus-placeholder",
+        pipeHome: busHome,
+        onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+        onFrame: () => undefined,
+      },
+      { platform: "win32", probe, createServer: makeCreateServer() },
+    );
+    expect(probed).toEqual([]);
+    expect(first.pipeSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.path).toBe(
+      windowsDaemonPipePath(busHome, first.pipeSecret as string),
+    );
+    expect(readPipeSecret(busHome)).toBe(first.pipeSecret);
+    if (process.platform !== "win32") {
+      expect(lstatSync(join(busHome, PIPE_SECRET_FILE)).mode & 0o777).toBe(
+        0o600,
+      );
+    }
+
+    await first.close();
+
+    // Run 2 (restart): probes pipe1 (dead), rotates pipe-secret, binds DIFFERENT pipe2.
+    const second = await serveDaemon(
+      {
+        path: first.path,
+        pipeHome: busHome,
+        onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+        onFrame: () => undefined,
+      },
+      { platform: "win32", probe, createServer: makeCreateServer() },
+    );
+    expect(probed).toEqual([first.path]);
+    expect(second.pipeSecret).toMatch(/^[0-9a-f]{64}$/);
+    expect(second.pipeSecret).not.toBe(first.pipeSecret);
+    expect(second.path).not.toBe(first.path);
+    expect(second.path).toBe(
+      windowsDaemonPipePath(busHome, second.pipeSecret as string),
+    );
+    expect(readPipeSecret(busHome)).toBe(second.pipeSecret);
+    expect(readFileSync(join(busHome, PIPE_SECRET_FILE), "utf8").trim()).toBe(
+      second.pipeSecret,
+    );
+    expect(listened).toEqual([first.path, second.path]);
+
+    await second.close();
+  });
+
+  it("does not rotate pipe-secret when a live daemon answers on the current pipe (#4274)", async () => {
+    const busHome = mkTmpDir();
+    const existingSecret = rotatePipeSecret(busHome);
+    const existingPipe = windowsDaemonPipePath(busHome, existingSecret);
+    const createServer = vi.fn();
+
+    await expect(
+      serveDaemon(
+        {
+          path: existingPipe,
+          pipeHome: busHome,
+          onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+          onFrame: () => undefined,
+        },
+        {
+          platform: "win32",
+          probe: async (p) => p === existingPipe,
+          createServer:
+            createServer as unknown as typeof import("node:net").createServer,
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "EADDRINUSE",
+      message: expect.stringContaining(existingPipe),
+    });
+
+    expect(createServer).not.toHaveBeenCalled();
+    expect(readPipeSecret(busHome)).toBe(existingSecret);
+  });
+
+  it("refuses symlinked pipe-secret during serveDaemon rotation (#4274)", async () => {
+    const busHome = mkTmpDir();
+    const target = join(busHome, "other");
+    writeFileSync(target, `${"c".repeat(64)}\n`);
+    symlinkSync(target, join(busHome, PIPE_SECRET_FILE));
+
+    await expect(
+      serveDaemon(
+        {
+          path: "\\\\.\\pipe\\oa-bus-placeholder",
+          pipeHome: busHome,
+          onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+          onFrame: () => undefined,
+        },
+        { platform: "win32", probe: async () => false },
+      ),
+    ).rejects.toThrow(/not a regular file/);
   });
 });
 
@@ -409,30 +562,38 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     expect(new ProcStartUnknownError(42).message).toContain("42");
   });
 
-  it("strips mismatched HOME when USERPROFILE is set and queries process/current user SIDs", () => {
+  it("strips HOME and redirects profile/AppData env vars case-insensitively and queries SIDs", () => {
     expect(parseWinSid("s-1-5-21-100-200-300-1001\r\n")).toBe(
       "S-1-5-21-100-200-300-1001",
     );
     expect(parseWinSid("not-a-sid")).toBeNull();
     expect(parseWinSid("")).toBeNull();
 
-    const execSync = vi.fn(() => "S-1-5-21-111-222-333-1001\r\n");
+    const execSync = vi.fn<NonNullable<WinExecDeps["execSync"]>>(
+      () => "S-1-5-21-111-222-333-1001\r\n",
+    );
     const sid = winCurrentUserSid({
       execSync,
       env: {
-        SystemRoot: "C:\\Windows",
-        USERPROFILE: "C:\\Users\\runneradmin",
-        HOME: "C:\\Temp\\sentinel-home",
+        SYSTEMROOT: "C:\\Windows",
+        UserProfile: "C:\\Temp\\sentinel-home",
+        Home: "C:\\Temp\\sentinel-home",
+        AppData: "C:\\Temp\\sentinel-home\\AppData\\Roaming",
+        LocalAppData: "C:\\Temp\\sentinel-home\\AppData\\Local",
+        TEMP: "C:\\Temp\\vt-scratch",
       },
     });
     expect(sid).toBe("S-1-5-21-111-222-333-1001");
-    expect(execSync).toHaveBeenCalledWith(
-      expect.stringMatching(/powershell\.exe$/i),
-      expect.arrayContaining(["-NoProfile", "-NonInteractive", "-Command"]),
-      expect.objectContaining({
-        env: expect.not.objectContaining({ HOME: expect.anything() }),
-      }),
-    );
+    expect(execSync).toHaveBeenCalledTimes(1);
+    const passedEnv = execSync.mock.calls[0]?.[2]?.env as NodeJS.ProcessEnv;
+    expect(passedEnv.HOME).toBeUndefined();
+    expect(passedEnv.Home).toBeUndefined();
+    expect(passedEnv.UserProfile).toBeUndefined();
+    expect(passedEnv.AppData).toBeUndefined();
+    expect(passedEnv.LocalAppData).toBeUndefined();
+    expect(passedEnv.USERPROFILE).toBe("C:\\Temp\\vt-scratch");
+    expect(passedEnv.APPDATA).toBe("C:\\Temp\\vt-scratch");
+    expect(passedEnv.LOCALAPPDATA).toBe("C:\\Temp\\vt-scratch");
 
     expect(winProcessOwnerSid(0, { execSync })).toBeNull();
     expect(
@@ -442,9 +603,95 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
     ).toBe("S-1-5-21-111-222-333-1001");
   });
 
+  it("caches winProcessOwnerSid by (pid, procStartMs) with TTL and bounded eviction (#4274)", () => {
+    clearWinOwnerSidCache();
+    let clock = 1_000_000;
+    const now = () => clock;
+    const execSync = vi.fn<NonNullable<WinExecDeps["execSync"]>>(
+      () => "S-1-5-21-111-222-333-1001\r\n",
+    );
+
+    // First call populates cache; second call with same (pid, procStartMs) hits cache.
+    expect(
+      winProcessOwnerSid(4242, {
+        execSync,
+        procStartMs: "2026-12-10T18:00:00.000Z",
+        now,
+      }),
+    ).toBe("S-1-5-21-111-222-333-1001");
+    expect(
+      winProcessOwnerSid(4242, {
+        execSync,
+        procStartMs: "2026-12-10T18:00:00.000Z",
+        now,
+      }),
+    ).toBe("S-1-5-21-111-222-333-1001");
+    expect(execSync).toHaveBeenCalledTimes(1);
+
+    // PID reuse with a different procStartMs misses the cache.
+    expect(
+      winProcessOwnerSid(4242, {
+        execSync,
+        procStartMs: "2026-12-10T18:00:05.000Z",
+        now,
+      }),
+    ).toBe("S-1-5-21-111-222-333-1001");
+    expect(execSync).toHaveBeenCalledTimes(2);
+
+    // Advancing clock past TTL expires the entry.
+    clock += WIN_OWNER_SID_CACHE_TTL_MS;
+    expect(
+      winProcessOwnerSid(4242, {
+        execSync,
+        procStartMs: "2026-12-10T18:00:00.000Z",
+        now,
+      }),
+    ).toBe("S-1-5-21-111-222-333-1001");
+    expect(execSync).toHaveBeenCalledTimes(3);
+
+    // Null / invalid responses are never cached.
+    clearWinOwnerSidCache();
+    const flaky = vi
+      .fn<() => string>()
+      .mockReturnValueOnce("")
+      .mockReturnValueOnce("S-1-5-21-111-222-333-1001\n");
+    expect(
+      winProcessOwnerSid(777, { execSync: flaky, procStartMs: 123456, now }),
+    ).toBeNull();
+    expect(
+      winProcessOwnerSid(777, { execSync: flaky, procStartMs: 123456, now }),
+    ).toBe("S-1-5-21-111-222-333-1001");
+    expect(flaky).toHaveBeenCalledTimes(2);
+
+    // Bounded eviction: inserting MAX + 1 entries evicts the oldest entry.
+    clearWinOwnerSidCache();
+    const boundedExec = vi.fn(() => "S-1-5-21-111-222-333-1001\n");
+    for (let i = 1; i <= WIN_OWNER_SID_CACHE_MAX + 1; i++) {
+      winProcessOwnerSid(i, {
+        execSync: boundedExec,
+        procStartMs: 500_000 + i,
+        now,
+      });
+    }
+    expect(boundedExec).toHaveBeenCalledTimes(WIN_OWNER_SID_CACHE_MAX + 1);
+    // Entry 2 is still cached (no new call); entry 1 was evicted (re-invokes execSync).
+    winProcessOwnerSid(2, {
+      execSync: boundedExec,
+      procStartMs: 500_002,
+      now,
+    });
+    expect(boundedExec).toHaveBeenCalledTimes(WIN_OWNER_SID_CACHE_MAX + 1);
+    winProcessOwnerSid(1, {
+      execSync: boundedExec,
+      procStartMs: 500_001,
+      now,
+    });
+    expect(boundedExec).toHaveBeenCalledTimes(WIN_OWNER_SID_CACHE_MAX + 2);
+  });
+
   it.skipIf(process.platform !== "win32")(
-    "live Windows host: inspects current Node process via Get-CimInstance",
-    () => {
+    "live Windows host: inspects current Node process via Get-CimInstance and rotates real named pipe",
+    async () => {
       const info = winProcessInfo(process.pid);
       expect(info).not.toBeNull();
       expect(info?.pid).toBe(process.pid);
@@ -452,7 +699,26 @@ describe("Windows process inspection via Win32_Process (#2792, #4260)", () => {
       expect(procStartOf(process.pid)).toBe(info?.creationDate);
       const mySid = winCurrentUserSid();
       expect(mySid).toMatch(/^S-1-/);
-      expect(winProcessOwnerSid(process.pid)).toBe(mySid);
+      expect(
+        winProcessOwnerSid(process.pid, { procStartMs: info?.creationDate }),
+      ).toBe(mySid);
+
+      const busHome = mkTmpDir();
+      const s1 = await serveDaemon({
+        path: "\\\\.\\pipe\\oa-bus-placeholder",
+        pipeHome: busHome,
+        onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+        onFrame: () => undefined,
+      });
+      await s1.close();
+      const s2 = await serveDaemon({
+        path: s1.path,
+        pipeHome: busHome,
+        onHello: () => ({ bus_name: "b", namespace: "n", global: false }),
+        onFrame: () => undefined,
+      });
+      expect(s2.path).not.toBe(s1.path);
+      await s2.close();
     },
   );
 });

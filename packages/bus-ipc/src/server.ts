@@ -28,6 +28,11 @@ import {
   StatusRequest,
 } from "./frames.ts";
 import { FrameTooLarge, LineDecoder } from "./lines.ts";
+import {
+  readPipeSecret,
+  rotatePipeSecret,
+  windowsDaemonPipePath,
+} from "./pipe-secret.ts";
 
 /** A daemon frame without the envelope the server fills in; distributes over the union. */
 export type Unframed<T = DaemonFrame> = T extends unknown
@@ -45,6 +50,16 @@ export type HelloResult = {
 };
 export type ServeOptions = {
   path: string;
+  /**
+   * Bus home directory for Windows named-pipe secret rotation (#2792, #4274).
+   * When set on `win32` (or when `path` is a Windows named pipe), `serveDaemon`
+   * probes any existing pipe derived from `<pipeHome>/pipe-secret`; if no live
+   * daemon answers, it atomically rotates `<pipeHome>/pipe-secret` to a fresh
+   * 32-byte random secret and listens on the newly derived pipe path.
+   */
+  pipeHome?: string;
+  /** Optional custom liveness probe (overridden by `io.probe` in tests). */
+  probe?: (path: string) => Promise<boolean>;
   /**
    * May answer later: frames after the hello wait for it, in order. `closed`
    * says whether the connection has gone since, so a late answer admits nothing.
@@ -107,7 +122,14 @@ export type ServeOptions = {
     | Promise<Omit<LaunchCanceledReply, "v" | "id" | "type">>;
 };
 
-export type ServedDaemon = { close: () => Promise<void>; mode: number };
+export type ServedDaemon = {
+  close: () => Promise<void>;
+  mode: number;
+  /** Bound path (on Windows with `pipeHome`, the newly rotated named-pipe path). */
+  path: string;
+  /** Freshly rotated 64-hex pipe secret when `pipeHome` rotated `<pipeHome>/pipe-secret`. */
+  pipeSecret?: string;
+};
 
 /** True for a Windows named pipe path (`\\.\pipe\...` or `\\?\pipe\...`). */
 export function isNamedPipePath(path: string): boolean {
@@ -118,6 +140,8 @@ export function isNamedPipePath(path: string): boolean {
 export type ServeIo = {
   platform?: string;
   probe?: (path: string) => Promise<boolean>;
+  readPipeSecret?: (home: string) => string | null;
+  rotatePipeSecret?: (home: string) => string;
   createServer?: typeof createServer;
   mkdirSync?: typeof mkdirSync;
   chmodSync?: typeof chmodSync;
@@ -177,18 +201,40 @@ export async function serveDaemon(
   opts: ServeOptions,
   io: ServeIo = {},
 ): Promise<ServedDaemon> {
+  const platform = io.platform ?? process.platform;
   // Only skip filesystem socket setup when the path actually targets a Windows
-  // named pipe (`\\.\pipe\...` or `\\?\pipe\...`), not for arbitrary paths on win32.
-  const namedPipe = isNamedPipePath(opts.path);
+  // named pipe (`\\.\pipe\...` or `\\?\pipe\...`) or `pipeHome` is used on win32.
+  const namedPipe =
+    isNamedPipePath(opts.path) ||
+    (Boolean(opts.pipeHome) && platform.startsWith("win32"));
+  let listenPath = opts.path;
+  let rotatedSecret: string | undefined;
+
+  const probeFn = io.probe ?? opts.probe ?? probeLiveSocket;
+
   if (namedPipe) {
-    // Named pipes are kernel objects on Windows: never mkdir, chmod, lstat, or unlink.
-    if (await (io.probe ?? probeLiveSocket)(opts.path))
-      throw addrInUseError(opts.path);
+    if (opts.pipeHome) {
+      // 1. Probe any existing live daemon on the CURRENT pipe-secret first.
+      const existing = (io.readPipeSecret ?? readPipeSecret)(opts.pipeHome);
+      if (existing) {
+        const existingPipe = windowsDaemonPipePath(opts.pipeHome, existing);
+        if (await probeFn(existingPipe)) {
+          throw addrInUseError(existingPipe);
+        }
+      }
+      // 2. Confirmed no live daemon: atomically rotate pipe-secret BEFORE
+      //    deriving the new pipe path and binding, preventing pipe squatting.
+      rotatedSecret = (io.rotatePipeSecret ?? rotatePipeSecret)(opts.pipeHome);
+      listenPath = windowsDaemonPipePath(opts.pipeHome, rotatedSecret);
+    } else {
+      // Named pipes are kernel objects on Windows: never mkdir, chmod, lstat, or unlink.
+      if (await probeFn(listenPath)) throw addrInUseError(listenPath);
+    }
   } else {
-    const parent = dirname(opts.path);
+    const parent = dirname(listenPath);
     (io.mkdirSync ?? mkdirSync)(parent, { recursive: true, mode: 0o700 });
     (io.chmodSync ?? chmodSync)(parent, 0o700);
-    await clearStale(opts.path, io);
+    await clearStale(listenPath, { ...io, probe: probeFn });
   }
   const sockets = new Set<Socket>();
   const server: Server = (io.createServer ?? createServer)((sock: Socket) => {
@@ -199,20 +245,22 @@ export async function serveDaemon(
   await new Promise<void>((resolve, reject) => {
     server.once("error", (err: NodeJS.ErrnoException) => {
       if (namedPipe && err.code === "EADDRINUSE") {
-        reject(addrInUseError(opts.path));
+        reject(addrInUseError(listenPath));
         return;
       }
       reject(err);
     });
     if (namedPipe) {
-      server.listen({ path: opts.path, exclusive: true }, () => resolve());
+      server.listen({ path: listenPath, exclusive: true }, () => resolve());
     } else {
-      server.listen(opts.path, () => resolve());
+      server.listen(listenPath, () => resolve());
     }
   });
   if (namedPipe) {
     return {
       mode: 0o600,
+      path: listenPath,
+      ...(rotatedSecret !== undefined ? { pipeSecret: rotatedSecret } : {}),
       close: () =>
         new Promise<void>((resolve) => {
           for (const s of sockets) s.destroy();
@@ -220,11 +268,12 @@ export async function serveDaemon(
         }),
     };
   }
-  (io.chmodSync ?? chmodSync)(opts.path, 0o600);
-  const st = (io.statSync ?? statSync)(opts.path);
+  (io.chmodSync ?? chmodSync)(listenPath, 0o600);
+  const st = (io.statSync ?? statSync)(listenPath);
   const mode = st.mode & 0o777;
   return {
     mode,
+    path: listenPath,
     close: () =>
       new Promise<void>((resolve) => {
         for (const s of sockets) s.destroy();
@@ -232,16 +281,16 @@ export async function serveDaemon(
         // it is no longer our socket, park a hard link and put it back after.
         let parked: string | undefined;
         try {
-          const now = (io.statSync ?? statSync)(opts.path);
+          const now = (io.statSync ?? statSync)(listenPath);
           if (now.ino !== st.ino || now.dev !== st.dev) {
-            parked = `${opts.path}.keep-${process.pid}`;
-            (io.linkSync ?? linkSync)(opts.path, parked);
+            parked = `${listenPath}.keep-${process.pid}`;
+            (io.linkSync ?? linkSync)(listenPath, parked);
           }
         } catch {}
         server.close(() => {
           if (parked) {
             try {
-              (io.renameSync ?? renameSync)(parked, opts.path);
+              (io.renameSync ?? renameSync)(parked, listenPath);
             } catch {}
           }
           resolve();

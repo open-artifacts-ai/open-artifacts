@@ -1,17 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import {
-  closeSync,
-  constants,
-  linkSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 // The block between the markers is copied byte for byte into the Pi
@@ -105,12 +93,19 @@ const normalizeWindowsHome = (home: string): string =>
 export const PIPE_SECRET_FILE = "pipe-secret";
 const PIPE_SECRET_RE = /^[0-9a-f]{64}$/;
 
-function readPipeSecret(file: string): string | null {
+/**
+ * Reads `<home>/pipe-secret` without creating or overwriting any files.
+ * Returns `null` when missing or malformed; throws if the path is a symlink or
+ * not a regular file. Only the daemon creates and rotates `pipe-secret`.
+ */
+export function readPipeSecret(home: string): string | null {
+  const file = join(canonicalHome(home), PIPE_SECRET_FILE);
   let st: ReturnType<typeof lstatSync>;
   try {
     st = lstatSync(file);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
     throw e;
   }
   if (st.isSymbolicLink() || !st.isFile()) {
@@ -120,76 +115,19 @@ function readPipeSecret(file: string): string | null {
   return PIPE_SECRET_RE.test(text) ? text : null;
 }
 
-/**
- * Loads or atomically generates a 32-byte hex pipe secret under `<home>/pipe-secret`
- * (mode 0600, refusing symlinks). Mixed into Windows named-pipe hashes so other
- * local users cannot predict and squat on the daemon or Claude return pipes.
- */
-export function pipeSecret(home: string): string {
-  const dir = canonicalHome(home);
-  const file = join(dir, PIPE_SECRET_FILE);
-  const existing = readPipeSecret(file);
-  if (existing) return existing;
-
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const generated = randomBytes(32).toString("hex");
-  const tmp = join(
-    dir,
-    `.${PIPE_SECRET_FILE}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
-  );
-  const fd = openSync(
-    tmp,
-    constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-    0o600,
-  );
-  try {
-    writeFileSync(fd, `${generated}\n`, "utf8");
-  } finally {
-    closeSync(fd);
-  }
-  try {
-    linkSync(tmp, file);
-    return generated;
-  } catch (e) {
-    const code = (e as NodeJS.ErrnoException).code;
-    if (code === "EEXIST") {
-      const raced = readPipeSecret(file);
-      if (raced) return raced;
-      renameSync(tmp, file);
-      return generated;
-    }
-    if (code === "EPERM" || code === "ENOTSUP" || code === "EXDEV") {
-      try {
-        const directFd = openSync(
-          file,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-          0o600,
-        );
-        try {
-          writeFileSync(directFd, `${generated}\n`, "utf8");
-        } finally {
-          closeSync(directFd);
-        }
-        return generated;
-      } catch (directErr) {
-        if ((directErr as NodeJS.ErrnoException).code === "EEXIST") {
-          const raced = readPipeSecret(file);
-          if (raced) return raced;
-        }
-        throw directErr;
-      }
-    }
-    throw e;
-  } finally {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {}
-  }
+/** Derives the Windows named-pipe path `\\.\pipe\oa-bus-<24hex>` for `home` and `secret`. */
+export function windowsDaemonPipePath(home: string, secret: string): string {
+  const hash = createHash("sha256")
+    .update(`${secret}\0${normalizeWindowsHome(home)}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `\\\\.\\pipe\\oa-bus-${hash}`;
 }
 
 /**
  * Where the daemon listens: `\\.\pipe\oa-bus-<hash>` on Windows (keyed with
- * `<home>/pipe-secret`), else `<home>/daemon.sock` unless that is too long for a unix socket.
+ * `<home>/pipe-secret`, read-only on clients), else `<home>/daemon.sock` unless
+ * that is too long for a unix socket.
  */
 export function daemonSocketPath(
   home: string,
@@ -197,12 +135,14 @@ export function daemonSocketPath(
   secret?: string,
 ): string {
   if (platform.startsWith("win32")) {
-    const sec = secret ?? pipeSecret(home);
-    const hash = createHash("sha256")
-      .update(`${sec}\0${normalizeWindowsHome(home)}`)
-      .digest("hex")
-      .slice(0, 24);
-    return `\\\\.\\pipe\\oa-bus-${hash}`;
+    const sec = secret ?? readPipeSecret(home);
+    if (!sec) {
+      // No daemon has written pipe-secret yet: return a fresh unguessable
+      // non-existent pipe name so clients fail with ENOENT without creating
+      // pipe-secret or dialing a predictable squat target.
+      return `\\\\.\\pipe\\oa-bus-none-${randomBytes(12).toString("hex")}`;
+    }
+    return windowsDaemonPipePath(home, sec);
   }
   const plain = join(canonicalHome(home), "daemon.sock");
   return fits(plain) ? plain : join(shortSocketDir(home), "daemon.sock");
@@ -260,6 +200,8 @@ export function socketDirProblem(
   return why && `${dir} ${why}`;
 }
 // </socket-path>
+
+export { rotatePipeSecret } from "@oa/bus-ipc";
 
 /**
  * Creates socket folder `dir` (0700, never recursive, never a chmod that

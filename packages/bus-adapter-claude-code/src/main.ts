@@ -21,7 +21,12 @@ import {
   lookupSession,
   sessionHello,
 } from "./session.ts";
-import { daemonSocketPath, socketDirProblem } from "./socket-path.ts";
+import {
+  daemonSocketPath,
+  isNamedPipePath,
+  readPipeSecret,
+  socketDirProblem,
+} from "./socket-path.ts";
 import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
 import { callTool, TOOLS } from "./tools.ts";
 
@@ -34,7 +39,12 @@ const SESSIONS = claudeSessionsDir();
  */
 const connect = () => {
   const HOME = busHome();
-  const SOCKET = daemonSocketPath(HOME);
+  const socketExists = () => {
+    const sock = daemonSocketPath(HOME);
+    return isNamedPipePath(sock)
+      ? readPipeSecret(HOME) !== null
+      : existsSync(sock);
+  };
   const t3 = detectT3CodeThread(process.env);
   if (t3) {
     const hello = t3codeHello({
@@ -58,10 +68,10 @@ const connect = () => {
             }
           : { ok: false, reason: "none" },
       socketDirProblem: () => socketDirProblem(HOME),
-      socketExists: () => existsSync(SOCKET),
+      socketExists,
       connect: () =>
         connectDaemon({
-          path: SOCKET,
+          path: daemonSocketPath(HOME),
           hello: hello as NonNullable<typeof hello>,
         }),
     });
@@ -75,10 +85,10 @@ const connect = () => {
       }),
     // A short socket folder another user could reach is never dialed.
     socketDirProblem: () => socketDirProblem(HOME),
-    socketExists: () => existsSync(SOCKET),
+    socketExists,
     connect: (session) =>
       connectDaemon({
-        path: SOCKET,
+        path: daemonSocketPath(HOME),
         hello: sessionHello(session, process.pid, process.cwd()),
       }),
   });
