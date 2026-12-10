@@ -35,11 +35,13 @@ export function PreviewFrame({
   target,
   title,
   onReady,
+  reloadKey = 0,
 }: {
   url: string | null;
   target: { index: number; step: number } | null;
   title: string;
   onReady: () => void;
+  reloadKey?: number;
 }) {
   const [frame, setFrame] = useState<HTMLIFrameElement | null>(null);
   const [ready, setReady] = useState(false);
@@ -50,6 +52,7 @@ export function PreviewFrame({
   const targetStep = target?.step;
 
   useEffect(() => {
+    void reloadKey;
     if (!frame || !url) return;
     setReady(false);
     const load = loadArtifactFrame(frame, url);
@@ -91,7 +94,7 @@ export function PreviewFrame({
       nonce.current = null;
       frame.removeAttribute("src");
     };
-  }, [frame, url]);
+  }, [frame, url, reloadKey]);
 
   useEffect(() => {
     if (frame && ready && targetIndex !== undefined && nonce.current)
@@ -133,10 +136,12 @@ function PresenterContent({
 }) {
   const can = useCan(artifact);
   const me = useMe();
+  const [activeVersion, setActiveVersion] = useState(version);
+  const [versionSyncRev, setVersionSyncRev] = useState(0);
   const info = useVersionInfo(artifact.id, version);
   const format =
     version === artifact.currentVersion ? artifact.format : info.data?.format;
-  const content = useContentUrl(artifact.id, version);
+  const content = useContentUrl(artifact.id, activeVersion);
   const url = safeContentUrl(content.url);
   const [deck, setDeck] = useState<SlidesManifest | null>(null);
   const [deckFailed, setDeckFailed] = useState(false);
@@ -171,9 +176,12 @@ function PresenterContent({
   }, []);
 
   useEffect(() => {
+    void versionSyncRev;
     if (!can.edit || me.status !== "authed" || format !== "slides") return;
     const abort = new AbortController();
-    void fetchSlides(artifact.id, version, abort.signal).then(
+    setDeckFailed(false);
+    setNotesFailed(false);
+    void fetchSlides(artifact.id, activeVersion, abort.signal).then(
       (result) => {
         if (!abort.signal.aborted) setDeck(result);
       },
@@ -183,7 +191,7 @@ function PresenterContent({
     );
     void api
       .get(
-        R.presenterNotes(artifact.id, version),
+        R.presenterNotes(artifact.id, activeVersion),
         z.object({ notes: PresenterNotesSchema }),
         abort.signal,
       )
@@ -196,7 +204,7 @@ function PresenterContent({
         },
       );
     return () => abort.abort();
-  }, [artifact.id, version, can.edit, me.status, format]);
+  }, [artifact.id, activeVersion, versionSyncRev, can.edit, me.status, format]);
 
   useEffect(() => {
     if (!can.edit || me.status !== "authed" || format !== "slides") return;
@@ -211,6 +219,15 @@ function PresenterContent({
           setState(message.state);
           setBlank(message.blank);
           setConnected(true);
+          const nextVersion = message.version;
+          if (nextVersion !== undefined) {
+            setActiveVersion((prev) =>
+              prev === nextVersion ? prev : nextVersion,
+            );
+          }
+        } else if (message.type === "version") {
+          setActiveVersion(message.version);
+          setVersionSyncRev((rev) => rev + 1);
         } else if (message.type === "notes") {
           setNotes(message.notes);
         }
@@ -325,6 +342,7 @@ function PresenterContent({
           <PreviewFrame
             onReady={content.onLoad}
             url={url}
+            reloadKey={versionSyncRev}
             target={
               current ? { index: current.index, step: current.step } : null
             }
@@ -338,6 +356,7 @@ function PresenterContent({
               <PreviewFrame
                 onReady={content.onLoad}
                 url={url}
+                reloadKey={versionSyncRev}
                 target={nextTarget}
                 title="Next slide preview"
               />
@@ -404,7 +423,7 @@ function PresenterContent({
             Reset
           </Button>
           <a
-            href={viewerPath(artifact.id, version)}
+            href={viewerPath(artifact.id, activeVersion)}
             target="_blank"
             rel="noreferrer"
           >

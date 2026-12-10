@@ -594,10 +594,14 @@ function Viewer({
 
   const presenterChannelVersion =
     presenterVersion ?? Math.max(version, inlineSessionVer ?? version);
+  const effectiveSessionVerRef = useRef(effectiveSessionVer);
+  effectiveSessionVerRef.current = effectiveSessionVer;
+  const lastPresenterBroadcastVerRef = useRef(presenterChannelVersion);
 
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;
     let presenterSilence: ReturnType<typeof setTimeout> | undefined;
+    lastPresenterBroadcastVerRef.current = presenterChannelVersion;
     const channel = connectSlidesPresenterChannel(
       artifact.id,
       presenterChannelVersion,
@@ -611,8 +615,14 @@ function Viewer({
             setPresenterConnected(false);
             setSlideBlank(null);
           }, 3_000);
+          const liveVer = effectiveSessionVerRef.current;
+          if (liveVer !== presenterChannelVersion) {
+            lastPresenterBroadcastVerRef.current = liveVer;
+            channel.send({ type: "version", version: liveVer });
+          }
           const { state, blank } = latestPresenterState.current;
-          if (state) channel.send({ type: "state", state, blank });
+          if (state)
+            channel.send({ type: "state", state, blank, version: liveVer });
           if (latestSlideNotesRef.current) {
             channel.send({ type: "notes", notes: latestSlideNotesRef.current });
           }
@@ -640,11 +650,25 @@ function Viewer({
   ]);
 
   useEffect(() => {
+    if (
+      presenterChannel.current &&
+      effectiveSessionVer !== lastPresenterBroadcastVerRef.current
+    ) {
+      lastPresenterBroadcastVerRef.current = effectiveSessionVer;
+      presenterChannel.current.send({
+        type: "version",
+        version: effectiveSessionVer,
+      });
+    }
+  }, [effectiveSessionVer]);
+
+  useEffect(() => {
     if (slideReport?.state)
       presenterChannel.current?.send({
         type: "state",
         state: slideReport.state,
         blank: slideBlank,
+        version: effectiveSessionVerRef.current,
       });
   }, [slideReport, slideBlank]);
 
@@ -886,6 +910,17 @@ function Viewer({
         prev === null ? res.version : Math.max(prev, res.version),
       );
       onInlineSavedVersion?.(res.version);
+      if (
+        presenterChannel.current &&
+        (meta.bundleChanged ||
+          res.version !== lastPresenterBroadcastVerRef.current)
+      ) {
+        lastPresenterBroadcastVerRef.current = res.version;
+        presenterChannel.current.send({
+          type: "version",
+          version: res.version,
+        });
+      }
       void slidesQc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
       void slidesQc.invalidateQueries({ queryKey: qk.versions(artifact.id) });
       if (meta.bundleChanged) {

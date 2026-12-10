@@ -105,6 +105,7 @@ export function SlidesBottomBar({
   onAskPosted,
 }: SlidesBottomBarProps) {
   const [askOpen, setAskOpen] = useState(false);
+  const [pinnedAnchor, setPinnedAnchor] = useState<SlideAskAnchor | null>(null);
   const [prompt, setPrompt] = useState("");
   const [agentChoice, setAgentChoice] = useState<AgentChoice>({
     kind: "default",
@@ -122,16 +123,21 @@ export function SlidesBottomBar({
 
   const openAsk = useCallback(() => {
     if (!canComment) return;
-    setAskOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setSubmitError(null);
-        setSubmitNotice(null);
-        requestAnimationFrame(() => askInputRef.current?.focus());
-      }
-      return next;
+    if (askOpen) {
+      setAskOpen(false);
+      setPinnedAnchor(null);
+      return;
+    }
+    setPinnedAnchor({
+      index: slide.index,
+      id: slide.id,
+      title: slide.title,
     });
-  }, [canComment]);
+    setSubmitError(null);
+    setSubmitNotice(null);
+    setAskOpen(true);
+    requestAnimationFrame(() => askInputRef.current?.focus());
+  }, [canComment, askOpen, slide.index, slide.id, slide.title]);
 
   // Global Cmd+J / Ctrl+J shortcut matching Docs Ask Agent.
   useEffect(() => {
@@ -153,8 +159,18 @@ export function SlidesBottomBar({
 
   // Close Ask composer if commenting becomes unavailable or mode switches to viewing.
   useEffect(() => {
-    if ((!visible || !canComment) && askOpen) setAskOpen(false);
+    if ((!visible || !canComment) && askOpen) {
+      setAskOpen(false);
+      setPinnedAnchor(null);
+    }
   }, [visible, canComment, askOpen]);
+
+  // Reset composer draft anchor on artifact switch.
+  useEffect(() => {
+    void artifactId;
+    setAskOpen(false);
+    setPinnedAnchor(null);
+  }, [artifactId]);
 
   const mentionAllowed = canMention && !guest && askOpen;
   const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
@@ -200,7 +216,8 @@ export function SlidesBottomBar({
 
   const createThread = useCreateThread(artifactId, guest);
 
-  const anchorLabel = `Slide ${slide.index + 1}: ${slide.title.trim() || slide.id}`;
+  const activeAnchor = pinnedAnchor ?? slide;
+  const anchorLabel = `Slide ${activeAnchor.index + 1}: ${activeAnchor.title.trim() || activeAnchor.id}`;
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -209,7 +226,7 @@ export function SlidesBottomBar({
 
     const body = buildSlideAskBody({
       prompt: trimmed,
-      slide,
+      slide: activeAnchor,
       targetName: targetAgent?.name ?? null,
     });
     if (body.length > COMMENT_BODY_MAX) {
@@ -221,7 +238,9 @@ export function SlidesBottomBar({
 
     setSubmitError(null);
     setSubmitNotice(null);
-    const stableSlideId = SLIDE_ID_RE.test(slide.id) ? slide.id : undefined;
+    const stableSlideId = SLIDE_ID_RE.test(activeAnchor.id)
+      ? activeAnchor.id
+      : undefined;
     try {
       const created = await createThread.mutateAsync({
         anchor: stableSlideId
@@ -267,6 +286,7 @@ export function SlidesBottomBar({
               e.preventDefault();
               e.stopPropagation();
               setAskOpen(false);
+              setPinnedAnchor(null);
             }
           }}
         >
@@ -274,7 +294,7 @@ export function SlidesBottomBar({
             <span
               className="oa-ask-pill oa-ask-pill-muted"
               data-slides-ask-anchor=""
-              data-slides-ask-slide-id={slide.id || undefined}
+              data-slides-ask-slide-id={activeAnchor.id || undefined}
               title={anchorLabel}
             >
               {anchorLabel}
@@ -399,8 +419,8 @@ export function SlidesBottomBar({
               aria-label={`Ask about ${anchorLabel}`}
               placeholder={
                 targetAgent
-                  ? `Ask @${targetAgent.name} to refine Slide ${slide.index + 1}…`
-                  : `Leave a note anchored to Slide ${slide.index + 1}…`
+                  ? `Ask @${targetAgent.name} to refine Slide ${activeAnchor.index + 1}…`
+                  : `Leave a note anchored to Slide ${activeAnchor.index + 1}…`
               }
               value={prompt}
               onChange={(e) => {

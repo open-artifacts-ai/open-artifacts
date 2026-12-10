@@ -334,6 +334,45 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     await expect(page.locator("[data-slides-filmstrip]")).toBeVisible();
     await expect(page.locator("[data-slides-floating-bar]")).toBeVisible();
 
+    // Visual parity with DoR: dark contrasting filmstrip miniature stage + soft-tinted Ask Agent pill
+    const lightVisuals = await page.evaluate(() => {
+      const mini = document.querySelector(".oa-slides-film-mini");
+      const ask = document.querySelector(
+        "[data-slides-bottom-dock] .oa-ask-trigger",
+      );
+      const probe = document.createElement("div");
+      probe.style.backgroundColor = "var(--oa-accent-soft)";
+      probe.style.borderColor = "var(--oa-accent)";
+      probe.style.color = "var(--oa-accent-fg)";
+      document.body.appendChild(probe);
+      const expectedSoft = getComputedStyle(probe).backgroundColor;
+      const expectedBorder = getComputedStyle(probe).borderTopColor;
+      const expectedFg = getComputedStyle(probe).color;
+      probe.remove();
+      const miniStyle = mini ? getComputedStyle(mini) : null;
+      const askStyle = ask ? getComputedStyle(ask) : null;
+      return {
+        miniJustify: miniStyle?.justifyContent,
+        miniBgImage: miniStyle?.backgroundImage,
+        miniColor: miniStyle?.color,
+        hasSnippet: Boolean(
+          document.querySelector(".oa-slides-film-mini-snippet"),
+        ),
+        askBg: askStyle?.backgroundColor,
+        askBorder: askStyle?.borderTopColor,
+        askColor: askStyle?.color,
+        expectedSoft,
+        expectedBorder,
+        expectedFg,
+      };
+    });
+    expect(lightVisuals.miniJustify).toBe("space-between");
+    expect(lightVisuals.miniBgImage).toContain("linear-gradient");
+    expect(lightVisuals.hasSnippet).toBe(false);
+    expect(lightVisuals.askBg).toBe(lightVisuals.expectedSoft);
+    expect(lightVisuals.askBorder).toBe(lightVisuals.expectedBorder);
+    expect(lightVisuals.askColor).toBe(lightVisuals.expectedFg);
+
     // Open Speaker Notes drawer and confirm initial note loads
     await page.getByRole("button", { name: "Notes" }).click();
     const notesInput = page.getByLabel("Speaker notes for slide 1");
@@ -397,6 +436,34 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
       expect((dockBox?.y ?? 0) + (dockBox?.height ?? 0)).toBeLessThanOrEqual(
         (controlsBox?.y ?? 0) + 1,
       );
+
+      // Verify soft-tinted Ask Agent pill parity in both light and dark themes
+      const askColors = await page.evaluate(() => {
+        const ask = document.querySelector(
+          "[data-slides-bottom-dock] .oa-ask-trigger",
+        );
+        const probe = document.createElement("div");
+        probe.style.backgroundColor = "var(--oa-accent-soft)";
+        probe.style.borderColor = "var(--oa-accent)";
+        probe.style.color = "var(--oa-accent-fg)";
+        document.body.appendChild(probe);
+        const expectedSoft = getComputedStyle(probe).backgroundColor;
+        const expectedBorder = getComputedStyle(probe).borderTopColor;
+        const expectedFg = getComputedStyle(probe).color;
+        probe.remove();
+        const askStyle = ask ? getComputedStyle(ask) : null;
+        return {
+          askBg: askStyle?.backgroundColor,
+          askBorder: askStyle?.borderTopColor,
+          askColor: askStyle?.color,
+          expectedSoft,
+          expectedBorder,
+          expectedFg,
+        };
+      });
+      expect(askColors.askBg).toBe(askColors.expectedSoft);
+      expect(askColors.askBorder).toBe(askColors.expectedBorder);
+      expect(askColors.askColor).toBe(askColors.expectedFg);
 
       // Verify zero horizontal overflow at 390px
       const overflow390 = await page.evaluate(

@@ -56,7 +56,6 @@ export function SlidesFilmstrip({
             dragIndex !== null && dropIndex === index && dragIndex !== index;
           const slideNum = String(index + 1).padStart(2, "0");
           const label = slide.title.trim() || `Slide ${index + 1}`;
-          const snippet = slide.text.trim();
 
           return (
             <li
@@ -110,9 +109,6 @@ export function SlidesFilmstrip({
                   {slideNum} · {slide.id}
                 </span>
                 <span className="oa-slides-film-mini-title">{label}</span>
-                {snippet && (
-                  <span className="oa-slides-film-mini-snippet">{snippet}</span>
-                )}
               </button>
               <div className="oa-slides-film-meta">
                 <span>#{index + 1}</span>

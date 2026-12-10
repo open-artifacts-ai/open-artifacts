@@ -28,7 +28,13 @@ export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
   | { type: "ready" }
-  | { type: "state"; state: SlideState; blank: SlideBlank }
+  | {
+      type: "state";
+      state: SlideState;
+      blank: SlideBlank;
+      version?: number;
+    }
+  | { type: "version"; version: number }
   | {
       type: "command";
       command: Exclude<SlideCommand, "state">;
@@ -107,11 +113,24 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
   switch (s.type) {
     case "ready":
       return Object.keys(s).length === 1;
-    case "state":
+    case "state": {
+      const hasVersion = "version" in s;
       return (
-        Object.keys(s).length === 3 &&
+        Object.keys(s).length === (hasVersion ? 4 : 3) &&
         validState(s.state) &&
-        (s.blank === null || s.blank === "black" || s.blank === "white")
+        (s.blank === null || s.blank === "black" || s.blank === "white") &&
+        (!hasVersion ||
+          (typeof s.version === "number" &&
+            Number.isSafeInteger(s.version) &&
+            s.version >= 1))
+      );
+    }
+    case "version":
+      return (
+        Object.keys(s).length === 2 &&
+        typeof s.version === "number" &&
+        Number.isSafeInteger(s.version) &&
+        s.version >= 1
       );
     case "command":
       return (

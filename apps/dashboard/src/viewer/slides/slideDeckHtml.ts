@@ -37,7 +37,9 @@ export function uniqueSlideId(
   return `slide-${Date.now()}`;
 }
 
-type SlideDomContext =
+type SlideElementMarker = "data-slide-id" | "data-slide" | "class-slide";
+
+type RecognizedSlideDom =
   | {
       kind: "os-page";
       doc: Document;
@@ -45,12 +47,30 @@ type SlideDomContext =
       nodes: HTMLElement[];
     }
   | {
-      kind: "data-slide-id";
+      kind: "slide-elements";
+      marker: SlideElementMarker;
       doc: Document;
       container: HTMLElement;
       nodes: HTMLElement[];
-    }
-  | { kind: "unknown"; doc: Document };
+    };
+
+type SlideDomContext = RecognizedSlideDom | { kind: "unknown"; doc: Document };
+
+type ExplicitIdAttr = "data-slide-id" | "id" | "none";
+
+interface ExtractedNodeId {
+  id: string | null;
+  attr: ExplicitIdAttr;
+  ambiguous: boolean;
+}
+
+interface ResolvedSlideDeck {
+  ctx: RecognizedSlideDom;
+  hasExplicitIds: boolean;
+  idAttr: ExplicitIdAttr;
+  nodeById: Map<string, HTMLElement>;
+  nodeForSlide: (slideId: string, index: number) => HTMLElement | null;
+}
 
 function parseDeckDocument(html: string): SlideDomContext {
   const doc = new DOMParser().parseFromString(html, "text/html");
@@ -65,25 +85,107 @@ function parseDeckDocument(html: string): SlideDomContext {
       return { kind: "os-page", doc, container: osFrame, nodes: pages };
     }
   }
-  const marked = Array.from(
-    doc.querySelectorAll<HTMLElement>("[data-slide-id]"),
+
+  const matchSiblings = (
+    selector: string,
+    marker: SlideElementMarker,
+  ): RecognizedSlideDom | null => {
+    const nodes = Array.from(doc.querySelectorAll<HTMLElement>(selector));
+    if (nodes.length === 0) return null;
+    const parent = nodes[0]?.parentElement;
+    if (!parent || !nodes.every((el) => el.parentElement === parent)) {
+      return null;
+    }
+    return { kind: "slide-elements", marker, doc, container: parent, nodes };
+  };
+
+  return (
+    matchSiblings("[data-slide-id]", "data-slide-id") ??
+    matchSiblings("[data-slide]", "data-slide") ??
+    matchSiblings(".slide", "class-slide") ?? { kind: "unknown", doc }
   );
-  if (marked.length > 0) {
-    const parent = marked[0]?.parentElement;
-    if (parent && marked.every((el) => el.parentElement === parent)) {
-      return { kind: "data-slide-id", doc, container: parent, nodes: marked };
-    }
+}
+
+function extractNodeSlideId(
+  node: HTMLElement,
+  kind: RecognizedSlideDom["kind"],
+): ExtractedNodeId {
+  const directDataId = node.getAttribute("data-slide-id")?.trim();
+  if (directDataId) {
+    return { id: directDataId, attr: "data-slide-id", ambiguous: false };
   }
-  const main = doc.querySelector<HTMLElement>("main");
-  if (main) {
-    const sections = Array.from(
-      main.querySelectorAll<HTMLElement>(":scope > section"),
+  if (kind === "os-page") {
+    const inner = Array.from(
+      node.querySelectorAll<HTMLElement>("[data-slide-id]"),
     );
-    if (sections.length > 0) {
-      return { kind: "data-slide-id", doc, container: main, nodes: sections };
+    if (inner.length > 1) {
+      return { id: null, attr: "none", ambiguous: true };
+    }
+    if (inner.length === 1) {
+      const innerId = inner[0]?.getAttribute("data-slide-id")?.trim();
+      if (innerId) {
+        return { id: innerId, attr: "data-slide-id", ambiguous: false };
+      }
+      return { id: null, attr: "none", ambiguous: true };
     }
   }
-  return { kind: "unknown", doc };
+  const directId = node.getAttribute("id")?.trim();
+  if (directId) {
+    return { id: directId, attr: "id", ambiguous: false };
+  }
+  return { id: null, attr: "none", ambiguous: false };
+}
+
+function resolveSlideDeck(
+  deck: SlidesManifest,
+  html: string,
+): ResolvedSlideDeck | null {
+  const ctx = parseDeckDocument(html);
+  if (ctx.kind === "unknown") return null;
+  if (ctx.nodes.length !== deck.slides.length) return null;
+
+  const manifestIds = deck.slides.map((s) => s.id);
+  const manifestIdSet = new Set(manifestIds);
+  if (manifestIdSet.size !== manifestIds.length) return null;
+
+  const extracted = ctx.nodes.map((node) => extractNodeSlideId(node, ctx.kind));
+  if (extracted.some((e) => e.ambiguous)) return null;
+
+  const withIds = extracted.filter((e) => e.id !== null);
+  if (withIds.length === 0) {
+    return {
+      ctx,
+      hasExplicitIds: false,
+      idAttr: "none",
+      nodeById: new Map(),
+      nodeForSlide: (_slideId, index) => ctx.nodes[index] ?? null,
+    };
+  }
+
+  // If slide nodes carry explicit IDs, require a strict 1:1 bijection with slides.json.
+  if (withIds.length !== ctx.nodes.length) return null;
+
+  const nodeById = new Map<string, HTMLElement>();
+  let hasDataSlideId = false;
+  for (let i = 0; i < ctx.nodes.length; i += 1) {
+    const info = extracted[i];
+    const node = ctx.nodes[i];
+    if (!info?.id || !node) return null;
+    if (!manifestIdSet.has(info.id)) return null;
+    if (nodeById.has(info.id)) return null;
+    if (info.attr === "data-slide-id") hasDataSlideId = true;
+    nodeById.set(info.id, node);
+  }
+
+  if (nodeById.size !== manifestIdSet.size) return null;
+
+  return {
+    ctx,
+    hasExplicitIds: true,
+    idAttr: hasDataSlideId ? "data-slide-id" : "id",
+    nodeById,
+    nodeForSlide: (slideId) => nodeById.get(slideId) ?? null,
+  };
 }
 
 function serializeDeckDocument(doc: Document, originalHtml: string): string {
@@ -116,14 +218,20 @@ function buildNewOsPageNode(
   title: string,
   body: string,
   slideNumber: number,
+  idAttr: ExplicitIdAttr,
 ): HTMLElement {
   const page = doc.createElement("div");
   page.className = "os-page";
   page.dataset.idx = String(Math.max(0, slideNumber - 1));
   page.setAttribute("hidden", "");
+  if (idAttr === "id") {
+    page.setAttribute("id", slideId);
+  }
 
   const main = doc.createElement("main");
-  main.setAttribute("data-slide-id", slideId);
+  if (idAttr === "data-slide-id") {
+    main.setAttribute("data-slide-id", slideId);
+  }
   main.setAttribute(
     "style",
     "width:1920px;height:1080px;padding:96px 120px;box-sizing:border-box;background:#13161b;color:#f3f4f6;display:flex;flex-direction:column;justify-content:center;gap:28px;font-family:system-ui,-apple-system,sans-serif;",
@@ -155,14 +263,32 @@ function buildNewOsPageNode(
   return page;
 }
 
-function buildNewSectionNode(
+function buildNewSlideElementNode(
   doc: Document,
+  marker: SlideElementMarker,
   slideId: string,
   title: string,
   body: string,
+  idAttr: ExplicitIdAttr,
 ): HTMLElement {
   const section = doc.createElement("section");
-  section.setAttribute("data-slide-id", slideId);
+  if (marker === "data-slide-id") {
+    section.setAttribute("data-slide-id", slideId);
+  } else if (marker === "data-slide") {
+    section.setAttribute("data-slide", "");
+    if (idAttr === "data-slide-id") {
+      section.setAttribute("data-slide-id", slideId);
+    } else if (idAttr === "id") {
+      section.setAttribute("id", slideId);
+    }
+  } else {
+    section.className = "slide";
+    if (idAttr === "data-slide-id") {
+      section.setAttribute("data-slide-id", slideId);
+    } else if (idAttr === "id") {
+      section.setAttribute("id", slideId);
+    }
+  }
   const h1 = doc.createElement("h1");
   h1.textContent = title;
   const p = doc.createElement("p");
@@ -171,31 +297,43 @@ function buildNewSectionNode(
   return section;
 }
 
-function updateClonedSlideId(node: HTMLElement, newId: string): void {
+function updateClonedSlideId(
+  node: HTMLElement,
+  sourceId: string,
+  newId: string,
+  idAttr: ExplicitIdAttr,
+): void {
+  if (idAttr === "none") {
+    if (node.getAttribute("id") === sourceId) {
+      node.removeAttribute("id");
+    }
+    return;
+  }
   if (node.hasAttribute("data-slide-id")) {
     node.setAttribute("data-slide-id", newId);
+    if (node.getAttribute("id") === sourceId) {
+      node.setAttribute("id", newId);
+    }
     return;
   }
   const inner = node.querySelector<HTMLElement>("[data-slide-id]");
   if (inner) {
     inner.setAttribute("data-slide-id", newId);
+    if (node.getAttribute("id") === sourceId) {
+      node.setAttribute("id", newId);
+    }
     return;
   }
-  const child = node.firstElementChild;
-  if (child instanceof HTMLElement) {
-    child.setAttribute("data-slide-id", newId);
-  } else {
-    node.setAttribute("data-slide-id", newId);
+  if (idAttr === "id" || node.hasAttribute("id")) {
+    node.setAttribute("id", newId);
+    return;
   }
+  node.setAttribute("data-slide-id", newId);
 }
 
-/** Returns true only when `deck.html` has a recognized slide structure matching `slides.json` slide count. */
+/** Returns true only when `deck.html` has an explicit recognized slide structure aligned 1:1 with `slides.json`. */
 export function canMutateDeckHtml(deck: SlidesManifest, html: string): boolean {
-  const ctx = parseDeckDocument(html);
-  return (
-    (ctx.kind === "os-page" || ctx.kind === "data-slide-id") &&
-    ctx.nodes.length === deck.slides.length
-  );
+  return resolveSlideDeck(deck, html) !== null;
 }
 
 /** Insert a clean new slide into both `slides.json` and `deck.html`. Fails closed (returns null) if HTML structure is unrecognized or out of sync. */
@@ -206,25 +344,22 @@ export function addSlideToDeck(
   opts?: { afterIndex?: number; title?: string; body?: string },
 ): SlideMutationResult | null {
   if (deck.slides.length >= SLIDES_LIMITS.slides) return null;
-  const ctx = parseDeckDocument(html);
-  if (
-    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
-    ctx.nodes.length !== deck.slides.length
-  ) {
-    return null;
-  }
+  const resolved = resolveSlideDeck(deck, html);
+  if (!resolved) return null;
+  const { ctx } = resolved;
 
   const existingIds = new Set(deck.slides.map((s) => s.id));
   const nextNumber = deck.slides.length + 1;
   const slideId = uniqueSlideId(`slide-${nextNumber}`, existingIds);
   const title = opts?.title ?? `Slide ${nextNumber}`;
   const body = opts?.body ?? "Edit this slide or ask an agent to build it out.";
-  const insertAt =
+  const hasAfterIndex =
     opts?.afterIndex !== undefined &&
     opts.afterIndex >= 0 &&
-    opts.afterIndex < deck.slides.length
-      ? opts.afterIndex + 1
-      : deck.slides.length;
+    opts.afterIndex < deck.slides.length;
+  const insertAt = hasAfterIndex
+    ? (opts.afterIndex as number) + 1
+    : deck.slides.length;
 
   const nextSlides = [...deck.slides];
   nextSlides.splice(insertAt, 0, {
@@ -234,14 +369,37 @@ export function addSlideToDeck(
     alt: [],
   });
 
+  let ref: ChildNode | null =
+    ctx.nodes[ctx.nodes.length - 1]?.nextSibling ?? null;
+  if (hasAfterIndex) {
+    const afterSlide = deck.slides[opts.afterIndex as number];
+    const afterNode = afterSlide
+      ? resolved.nodeForSlide(afterSlide.id, opts.afterIndex as number)
+      : null;
+    if (!afterNode) return null;
+    ref = afterNode.nextSibling;
+  }
+
   if (ctx.kind === "os-page") {
-    const node = buildNewOsPageNode(ctx.doc, slideId, title, body, nextNumber);
-    const ref = ctx.nodes[insertAt] ?? null;
+    const node = buildNewOsPageNode(
+      ctx.doc,
+      slideId,
+      title,
+      body,
+      nextNumber,
+      resolved.idAttr,
+    );
     ctx.container.insertBefore(node, ref);
     normalizeOsPages(ctx.doc, ctx.container);
   } else {
-    const node = buildNewSectionNode(ctx.doc, slideId, title, body);
-    const ref = ctx.nodes[insertAt] ?? null;
+    const node = buildNewSlideElementNode(
+      ctx.doc,
+      ctx.marker,
+      slideId,
+      title,
+      body,
+      resolved.idAttr,
+    );
     ctx.container.insertBefore(node, ref);
   }
 
@@ -271,14 +429,10 @@ export function duplicateSlideInDeck(
   const source = deck.slides[index];
   if (!source) return null;
 
-  const ctx = parseDeckDocument(html);
-  if (
-    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
-    ctx.nodes.length !== deck.slides.length
-  ) {
-    return null;
-  }
-  const sourceNode = ctx.nodes[index];
+  const resolved = resolveSlideDeck(deck, html);
+  if (!resolved) return null;
+  const { ctx } = resolved;
+  const sourceNode = resolved.nodeForSlide(source.id, index);
   if (!sourceNode) return null;
 
   const existingIds = new Set(deck.slides.map((s) => s.id));
@@ -298,9 +452,8 @@ export function duplicateSlideInDeck(
   }
 
   const clone = sourceNode.cloneNode(true) as HTMLElement;
-  updateClonedSlideId(clone, newId);
-  const ref = ctx.nodes[insertAt] ?? null;
-  ctx.container.insertBefore(clone, ref);
+  updateClonedSlideId(clone, source.id, newId, resolved.idAttr);
+  ctx.container.insertBefore(clone, sourceNode.nextSibling);
   if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
 
   return {
@@ -330,25 +483,30 @@ export function reorderSlideInDeck(
     return null;
   }
 
-  const ctx = parseDeckDocument(html);
-  if (
-    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
-    ctx.nodes.length !== deck.slides.length
-  ) {
-    return null;
-  }
-  const movedNode = ctx.nodes[fromIndex];
-  if (!movedNode) return null;
+  const resolved = resolveSlideDeck(deck, html);
+  if (!resolved) return null;
+  const { ctx } = resolved;
 
   const nextSlides = [...deck.slides];
   const [moved] = nextSlides.splice(fromIndex, 1);
   if (!moved) return null;
   nextSlides.splice(toIndex, 0, moved);
 
-  const remaining = ctx.nodes.filter((n) => n !== movedNode);
-  const ref = remaining[toIndex] ?? null;
-  ctx.container.removeChild(movedNode);
-  ctx.container.insertBefore(movedNode, ref);
+  if (resolved.hasExplicitIds) {
+    const tailAnchor = ctx.nodes[ctx.nodes.length - 1]?.nextSibling ?? null;
+    for (const slide of nextSlides) {
+      const node = resolved.nodeById.get(slide.id);
+      if (!node) return null;
+      ctx.container.insertBefore(node, tailAnchor);
+    }
+  } else {
+    const movedNode = ctx.nodes[fromIndex];
+    if (!movedNode) return null;
+    const remaining = ctx.nodes.filter((n) => n !== movedNode);
+    const ref = remaining[toIndex] ?? null;
+    ctx.container.removeChild(movedNode);
+    ctx.container.insertBefore(movedNode, ref);
+  }
   if (ctx.kind === "os-page") normalizeOsPages(ctx.doc, ctx.container);
 
   return {
@@ -373,14 +531,10 @@ export function deleteSlideFromDeck(
   const removed = deck.slides[index];
   if (!removed) return null;
 
-  const ctx = parseDeckDocument(html);
-  if (
-    (ctx.kind !== "os-page" && ctx.kind !== "data-slide-id") ||
-    ctx.nodes.length !== deck.slides.length
-  ) {
-    return null;
-  }
-  const targetNode = ctx.nodes[index];
+  const resolved = resolveSlideDeck(deck, html);
+  if (!resolved) return null;
+  const { ctx } = resolved;
+  const targetNode = resolved.nodeForSlide(removed.id, index);
   if (!targetNode) return null;
 
   const nextSlides = deck.slides.filter((_, i) => i !== index);

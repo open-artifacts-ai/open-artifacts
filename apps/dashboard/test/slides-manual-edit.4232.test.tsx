@@ -7,7 +7,7 @@ import {
   type SlidesEditInput,
   type SlidesManifest,
 } from "@oa/shared";
-import { createHandlers, fixtures } from "@oa/shared/mocks";
+import { fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -23,6 +23,7 @@ import { PresenterConsole } from "../src/viewer/PresenterConsole";
 import { connectSlidesPresenterChannel } from "../src/viewer/slides";
 import {
   addSlideToDeck,
+  canMutateDeckHtml,
   deleteSlideFromDeck,
   duplicateSlideInDeck,
   reorderSlideInDeck,
@@ -93,8 +94,11 @@ function setupSlidesMock(opts: {
   manifestsByVersion?: Record<number, SlidesManifest>;
   initialHtml?: string;
   initialNotes?: PresenterNotes;
+  notesByVersion?: Record<number, PresenterNotes>;
   notesFail?: boolean;
-  onSave?: (body: SlidesEditInput) => Response | undefined;
+  onSave?: (
+    body: SlidesEditInput,
+  ) => Response | Promise<Response | undefined> | undefined;
   onComment?: (body: unknown) => void;
 }) {
   const slidesEnabled = opts.slidesEnabled ?? true;
@@ -194,7 +198,8 @@ function setupSlidesMock(opts: {
       return HttpResponse.json(list);
     }),
     http.get(`*${R.contentUrl(SLIDE_DECK_ID)}`, ({ request }) => {
-      const vParam = new URL(request.url).searchParams.get("version");
+      const search = new URL(request.url).searchParams;
+      const vParam = search.get("v") ?? search.get("version");
       const v = vParam ? Number(vParam) : currentVersion;
       return HttpResponse.json({
         url: `https://content.example/p/${SLIDE_DECK_ID}/v${v}/__view`,
@@ -223,14 +228,16 @@ function setupSlidesMock(opts: {
     http.get(
       `*/api/v1/artifacts/${SLIDE_DECK_ID}/versions/:v/presenter-notes`,
       ({ params }) => {
-        requestedVersions.notes.push(Number(params.v));
+        const v = Number(params.v);
+        requestedVersions.notes.push(v);
         if (opts.notesFail) {
           return HttpResponse.json(
             { error: { code: "internal", message: "Notes unavailable" } },
             { status: 500 },
           );
         }
-        return HttpResponse.json({ notes: currentNotes });
+        const notesForVer = opts.notesByVersion?.[v] ?? currentNotes;
+        return HttpResponse.json({ notes: notesForVer });
       },
     ),
     http.get(`*${R.artifactAgents(SLIDE_DECK_ID)}`, () =>
@@ -282,7 +289,7 @@ function setupSlidesMock(opts: {
     http.post(`*${R.slidesEdit(SLIDE_DECK_ID)}`, async ({ request }) => {
       const body = (await request.json()) as SlidesEditInput;
       savedPayloads.push(body);
-      const custom = opts.onSave?.(body);
+      const custom = await opts.onSave?.(body);
       if (custom) return custom;
       const coalesced = currentVersion > 1;
       if (!coalesced) currentVersion += 1;
@@ -419,6 +426,117 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     expect(
       reorderSlideInDeck(SAMPLE_MANIFEST, mismatchedHtml, {}, 0, 1),
     ).toBeNull();
+
+    // Generic bare <main> > <section> elements without explicit slide markers MUST fail closed
+    const bareMainSectionsHtml = `<!doctype html><html><body><main>
+      <section><h1>Section 1</h1></section>
+      <section><h1>Section 2</h1></section>
+      <section><h1>Section 3</h1></section>
+    </main></body></html>`;
+    expect(canMutateDeckHtml(SAMPLE_MANIFEST, bareMainSectionsHtml)).toBe(
+      false,
+    );
+    expect(
+      addSlideToDeck(SAMPLE_MANIFEST, bareMainSectionsHtml, {}),
+    ).toBeNull();
+    expect(
+      duplicateSlideInDeck(SAMPLE_MANIFEST, bareMainSectionsHtml, {}, 0),
+    ).toBeNull();
+    expect(
+      reorderSlideInDeck(SAMPLE_MANIFEST, bareMainSectionsHtml, {}, 0, 1),
+    ).toBeNull();
+    expect(
+      deleteSlideFromDeck(SAMPLE_MANIFEST, bareMainSectionsHtml, {}, 0),
+    ).toBeNull();
+
+    // Explicit slide IDs that do NOT match slides.json 1:1 MUST fail closed
+    const mismatchedIdHtml = `<!doctype html><html><body><div id="os-frame" class="os-frame" data-osd-canvas>
+      <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>Cover</h1></main></div>
+      <div class="os-page" data-idx="1" hidden><main data-slide-id="trap"><h1>Trap</h1></main></div>
+      <div class="os-page" data-idx="2" hidden><main data-slide-id="unknown-id"><h1>Other</h1></main></div>
+    </div></body></html>`;
+    expect(canMutateDeckHtml(SAMPLE_MANIFEST, mismatchedIdHtml)).toBe(false);
+    expect(
+      deleteSlideFromDeck(SAMPLE_MANIFEST, mismatchedIdHtml, {}, 0),
+    ).toBeNull();
+  });
+
+  it("resolves delete, duplicate, and reorder by explicit slide ID even when DOM order is reversed relative to slides.json", () => {
+    const reversedDataSlideHtml = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="oklch"><h1>OKLCH</h1></section>
+      <section class="slide" data-slide-id="trap"><h1>HSL Trap</h1></section>
+      <section class="slide" data-slide-id="cover"><h1>Cover</h1></section>
+    </div></body></html>`;
+
+    expect(canMutateDeckHtml(SAMPLE_MANIFEST, reversedDataSlideHtml)).toBe(
+      true,
+    );
+
+    // Delete index 0 ("cover" in slides.json, but DOM index 2 in HTML) -> deletes "cover", NOT "oklch"!
+    const deleted = deleteSlideFromDeck(
+      SAMPLE_MANIFEST,
+      reversedDataSlideHtml,
+      { cover: "Cover note", oklch: "OKLCH note" },
+      0,
+    );
+    expect(deleted).not.toBeNull();
+    if (!deleted) throw new Error("deleteSlideFromDeck returned null");
+    expect(deleted.deck.slides.map((s) => s.id)).toEqual(["trap", "oklch"]);
+    const deletedDoc = new DOMParser().parseFromString(
+      deleted.html,
+      "text/html",
+    );
+    const remainingIds = Array.from(
+      deletedDoc.querySelectorAll("[data-slide-id]"),
+    ).map((el) => el.getAttribute("data-slide-id"));
+    expect(remainingIds).toEqual(["oklch", "trap"]);
+    expect(remainingIds).not.toContain("cover");
+    expect(deleted.notes).toEqual({ oklch: "OKLCH note" });
+
+    // Duplicate index 0 ("cover") -> clones "cover" node with unique ID "cover-copy"
+    const duplicated = duplicateSlideInDeck(
+      SAMPLE_MANIFEST,
+      reversedDataSlideHtml,
+      { cover: "Cover note" },
+      0,
+    );
+    expect(duplicated).not.toBeNull();
+    if (!duplicated) throw new Error("duplicateSlideInDeck returned null");
+    const dupDoc = new DOMParser().parseFromString(
+      duplicated.html,
+      "text/html",
+    );
+    const copiedNode = dupDoc.querySelector('[data-slide-id="cover-copy"]');
+    expect(copiedNode?.textContent).toBe("Cover");
+
+    // Reorder index 0 ("cover") -> index 2 aligns DOM nodes to [trap, oklch, cover] by ID!
+    const reversedIdAttrHtml = `<!doctype html><html><body><div class="deck">
+      <section class="slide" id="oklch"><h1>OKLCH</h1></section>
+      <section class="slide" id="trap"><h1>HSL Trap</h1></section>
+      <section class="slide" id="cover"><h1>Cover</h1></section>
+    </div></body></html>`;
+    const reordered = reorderSlideInDeck(
+      SAMPLE_MANIFEST,
+      reversedIdAttrHtml,
+      {},
+      0,
+      2,
+    );
+    expect(reordered).not.toBeNull();
+    if (!reordered) throw new Error("reorderSlideInDeck returned null");
+    expect(reordered.deck.slides.map((s) => s.id)).toEqual([
+      "trap",
+      "oklch",
+      "cover",
+    ]);
+    const reorderedDoc = new DOMParser().parseFromString(
+      reordered.html,
+      "text/html",
+    );
+    const reorderedIds = Array.from(
+      reorderedDoc.querySelectorAll(".slide"),
+    ).map((el) => el.getAttribute("id"));
+    expect(reorderedIds).toEqual(["trap", "oklch", "cover"]);
   });
 });
 
@@ -996,5 +1114,274 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     expect(
       await screen.findByRole("button", { name: "Back to slides" }),
     ).toBeVisible();
+  });
+
+  it("reloads Presenter Console manifest, notes, and preview iframe URLs on broadcast version bump (v1 -> v2)", async () => {
+    class FakeChannel {
+      static all: FakeChannel[] = [];
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      closed = false;
+      constructor(readonly name: string) {
+        FakeChannel.all.push(this);
+      }
+      postMessage(data: unknown) {
+        for (const peer of FakeChannel.all) {
+          if (!peer.closed && peer !== this && peer.name === this.name) {
+            peer.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+
+    const v2Manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: ["assets/geist.woff2"],
+      slides: [
+        ...SAMPLE_MANIFEST.slides,
+        {
+          id: "slide-4",
+          title: "Version 2 New Slide",
+          text: "Added while presenting",
+          alt: [],
+        },
+      ],
+    };
+    const mock = setupSlidesMock({
+      access: "owner",
+      currentVersion: 1,
+      manifestsByVersion: { 1: SAMPLE_MANIFEST, 2: v2Manifest },
+      notesByVersion: {
+        1: { cover: "V1 presenter note" },
+        2: { cover: "V2 updated presenter note" },
+      },
+    });
+
+    const token = "d".repeat(24);
+    const audience = connectSlidesPresenterChannel(
+      SLIDE_DECK_ID,
+      1,
+      token,
+      "audience",
+      () => {},
+    );
+    const presenterQc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const presenterMount = render(
+      <QueryClientProvider client={presenterQc}>
+        <PresenterConsole id={SLIDE_DECK_ID} version={1} session={token} />
+      </QueryClientProvider>,
+    );
+
+    const scoped = within(presenterMount.container);
+    await waitFor(() =>
+      expect(scoped.getByText("SPEAKER NOTES")).toBeVisible(),
+    );
+
+    // Audience connects at v1 (3 slides)
+    act(() => {
+      audience.send({
+        type: "state",
+        state: { index: 0, count: 3, step: 0, steps: 0 },
+        blank: null,
+        version: 1,
+      });
+    });
+
+    expect(await scoped.findByText("V1 presenter note")).toBeVisible();
+    expect(scoped.getByText("1 / 3")).toBeVisible();
+    const curPreview = scoped.getByTitle(
+      "Current slide preview",
+    ) as HTMLIFrameElement;
+    const nextPreview = scoped.getByTitle(
+      "Next slide preview",
+    ) as HTMLIFrameElement;
+    await waitFor(() => {
+      expect(curPreview.src).toContain("/v1/__view");
+      expect(nextPreview.src).toContain("/v1/__view");
+    });
+
+    // Audience autosaves v1 -> v2 (4 slides) and broadcasts version bump + new state!
+    act(() => {
+      audience.send({ type: "version", version: 2 });
+      audience.send({
+        type: "state",
+        state: { index: 2, count: 4, step: 0, steps: 0 },
+        blank: null,
+        version: 2,
+      });
+    });
+
+    await waitFor(() => {
+      expect(mock.requestedVersions.manifest).toContain(2);
+      expect(mock.requestedVersions.notes).toContain(2);
+      const latestCur = scoped.getByTitle(
+        "Current slide preview",
+      ) as HTMLIFrameElement;
+      const latestNext = scoped.getByTitle(
+        "Next slide preview",
+      ) as HTMLIFrameElement;
+      expect(latestCur.src).toContain("/v2/__view");
+      expect(latestNext.src).toContain("/v2/__view");
+    });
+    expect(await scoped.findByText("Version 2 New Slide")).toBeVisible();
+    expect(scoped.getByText("3 / 4")).toBeVisible();
+    expect(
+      scoped.queryByText(/slide information does not match its player/i),
+    ).toBeNull();
+    expect(scoped.getByRole("link", { name: "Open deck" })).toHaveAttribute(
+      "href",
+      expect.stringContaining("/v/2"),
+    );
+
+    // Navigate back to slide 0 on v2 and confirm v2's speaker note loaded cleanly
+    act(() => {
+      audience.send({
+        type: "state",
+        state: { index: 0, count: 4, step: 0, steps: 0 },
+        blank: null,
+        version: 2,
+      });
+    });
+    expect(await scoped.findByText("V2 updated presenter note")).toBeVisible();
+
+    audience.close();
+    presenterMount.unmount();
+  });
+
+  it("freezes the Ask Agent slide anchor on composer open even if slides are reordered before Send", async () => {
+    const posted: Array<{
+      anchor: { kind: string; slideId?: string };
+      body: string;
+    }> = [];
+    setupSlidesMock({
+      access: "owner",
+      onComment: (b) =>
+        posted.push(
+          b as { anchor: { kind: string; slideId?: string }; body: string },
+        ),
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    const addBtn = await screen.findByRole(
+      "button",
+      { name: "Add slide" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() => expect(addBtn).not.toBeDisabled());
+
+    // Open Ask Agent while Slide 1 ("cover") is selected
+    fireEvent.keyDown(window, { key: "j", metaKey: true });
+    const composer = await screen.findByRole("region", { name: "Ask Agent" });
+    const anchorChip = composer.querySelector("[data-slides-ask-anchor]");
+    expect(anchorChip).toHaveTextContent(
+      "Slide 1: The Invisible Architecture of Color.",
+    );
+    expect(anchorChip).toHaveAttribute("data-slides-ask-slide-id", "cover");
+
+    fireEvent.change(within(composer).getByRole("textbox"), {
+      target: { value: "Keep this pinned to cover" },
+    });
+
+    // Reorder slide 2 ("trap") up to index 0 BEFORE submitting!
+    fireEvent.click(screen.getByRole("button", { name: "Move slide 2 up" }));
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", { name: /Select slide/i })[0],
+      ).toHaveTextContent("HSL Trap"),
+    );
+
+    // Anchor chip MUST remain pinned to "cover"
+    expect(anchorChip).toHaveTextContent(
+      "Slide 1: The Invisible Architecture of Color.",
+    );
+    expect(anchorChip).toHaveAttribute("data-slides-ask-slide-id", "cover");
+
+    // Submit and verify the posted comment uses the pinned "cover" anchor!
+    fireEvent.click(within(composer).getByRole("button", { name: /Send/i }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]?.anchor).toEqual({ kind: "note", slideId: "cover" });
+    expect(posted[0]?.body).toContain(
+      "[slide:cover · The Invisible Architecture of Color.] Keep this pinned to cover",
+    );
+  });
+
+  it("persists all 6 slides reliably across 3 rapid overlapping Add clicks without stale save overwrite", async () => {
+    const releaseQueue: Array<() => void> = [];
+    const mock = setupSlidesMock({
+      access: "owner",
+      onSave: async () => {
+        await new Promise<void>((resolve) => {
+          releaseQueue.push(resolve);
+        });
+        return undefined;
+      },
+    });
+    mount(`/a/${SLIDE_DECK_ID}`);
+
+    const addBtn = await screen.findByRole(
+      "button",
+      { name: "Add slide" },
+      { timeout: FIRST_LOAD_MS },
+    );
+    await waitFor(() => expect(addBtn).not.toBeDisabled());
+    expect(
+      document.querySelector("[data-slides-film-count]"),
+    ).toHaveTextContent("3");
+
+    // Click #1 (3 -> 4 slides): starts save #1 in flight
+    fireEvent.click(addBtn);
+    await waitFor(() => expect(releaseQueue).toHaveLength(1));
+    expect(
+      document.querySelector("[data-slides-film-count]"),
+    ).toHaveTextContent("4");
+
+    // Click #2 (4 -> 5 slides) while save #1 is STILL in flight
+    fireEvent.click(addBtn);
+    expect(
+      document.querySelector("[data-slides-film-count]"),
+    ).toHaveTextContent("5");
+
+    // Release save #1 (which only persisted 4 slides) -> MUST NOT overwrite 5-slide local state!
+    act(() => {
+      releaseQueue.shift()?.();
+    });
+
+    // Wait for save #2 to start in flight, then click #3 (5 -> 6 slides) while save #2 is in flight!
+    await waitFor(() => expect(releaseQueue).toHaveLength(1));
+    expect(
+      document.querySelector("[data-slides-film-count]"),
+    ).toHaveTextContent("5");
+
+    fireEvent.click(addBtn);
+    expect(
+      document.querySelector("[data-slides-film-count]"),
+    ).toHaveTextContent("6");
+
+    // Drain remaining saves deterministically
+    act(() => {
+      releaseQueue.shift()?.();
+    });
+    await waitFor(() => expect(releaseQueue).toHaveLength(1));
+    act(() => {
+      releaseQueue.shift()?.();
+    });
+
+    // All 6 slides MUST be persisted cleanly in both manifest and deck.html!
+    await waitFor(() => expect(mock.getManifest().slides).toHaveLength(6));
+    expect(
+      document.querySelector("[data-slides-film-count]"),
+    ).toHaveTextContent("6");
+    expect(new Set(mock.getManifest().slides.map((s) => s.id)).size).toBe(6);
+    expect(mock.getHtml()).toContain('<span id="os-total">6</span>');
+    const finalDoc = new DOMParser().parseFromString(
+      mock.getHtml(),
+      "text/html",
+    );
+    expect(finalDoc.querySelectorAll(".os-page")).toHaveLength(6);
   });
 });
