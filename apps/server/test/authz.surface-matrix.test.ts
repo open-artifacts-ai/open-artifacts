@@ -258,7 +258,7 @@ describe("coverage (derived from the router and the registries)", () => {
         ...p
       } = ROUTE_POLICY[s.route] as {
         offWhen?: string;
-        runtimeFlag?: string;
+        runtimeFlag?: string | readonly string[];
       };
       expect(p, s.route).toEqual(
         "user" in s.rule ? { user: expect.any(String) } : s.rule,
@@ -1280,7 +1280,10 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
             return {
               who,
               path: path
-                .replace(":id", w.ids[art])
+                .replace(
+                  ":id",
+                  s.fixture === "slides" ? w.slidesIds[art] : w.ids[art],
+                )
                 .replace(":v", "1")
                 .replace(":col", "c")
                 .replace(":doc", "d")

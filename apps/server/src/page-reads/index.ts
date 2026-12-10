@@ -330,6 +330,10 @@ export {
   sweepSupersededInlineEditKeys,
 } from "./inline-edit.js";
 export {
+  applySlidesEdit,
+  authorizeSlidesEdit,
+} from "./slides-edit.js";
+export {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
   deleteTransferredSlugRedirectsStmt,

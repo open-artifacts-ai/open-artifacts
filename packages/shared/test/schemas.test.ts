@@ -452,6 +452,7 @@ describe("fix round 3", () => {
     expect(parsedSkew.success).toBe(true);
     if (parsedSkew.success) {
       expect(parsedSkew.data.flags["slides.enabled"]).toBe(false);
+      expect(parsedSkew.data.flags["slides.manual_edit"]).toBe(false);
     }
   });
 });

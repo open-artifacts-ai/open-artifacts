@@ -72,6 +72,8 @@ export const R = {
   inlineEditSource: (id: string) => `${A}/${seg(id)}/inline-edit/source`,
   /** GET Upgrade: websocket (#4143 Slice 3). Real-time multi-editor sync & live presence room behind `artifacts.inline_edit` (interactive owner/editor only). */
   inlineEditWs: (id: string) => `${A}/${seg(id)}/inline-edit/ws`,
+  /** POST SlidesEditInput -> 200/201 SlidesEditResult (#4232). Manual editing for native Slides behind `slides.enabled` + `slides.manual_edit` (interactive owner/editor only). */
+  slidesEdit: (id: string) => `${A}/${seg(id)}/slides/edit`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
   /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */

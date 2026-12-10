@@ -1,4 +1,4 @@
-import { AnswerBodySchema, isId } from "@oa/shared";
+import { AnswerBodySchema, isId, type RuntimeFlagKey } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
@@ -93,6 +93,10 @@ function paramAt(c: Context, index: number, name: string): string {
 
 const notFound = () => new ApiError("not_found", "Not found");
 
+const requiredRuntimeFlags = (
+  rf: Policy["runtimeFlag"],
+): readonly RuntimeFlagKey[] => (!rf ? [] : typeof rf === "string" ? [rf] : rf);
+
 /**
  * Whether `who` would pass this artifact rule without the billing plan cap
  * (or is refused only by the plan lock itself). Refusals only: one more
@@ -131,12 +135,15 @@ export async function enforce(
   flagChecked = false,
 ): Promise<void> {
   if (!p) throw notFound();
-  if (p.runtimeFlag && !flagChecked) {
+  const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
+  if (reqFlags.length > 0 && !flagChecked) {
     const flags = await runtimeFlags(env, flagUserOf(who), ctx);
-    if (flags[p.runtimeFlag] !== true) {
-      throw disabledMessage
-        ? new ApiError("not_found", disabledMessage)
-        : notFound();
+    for (const flagKey of reqFlags) {
+      if (flags[flagKey] !== true) {
+        throw disabledMessage
+          ? new ApiError("not_found", disabledMessage)
+          : notFound();
+      }
     }
   }
   if ("public" in p || "signed" in p) return;
@@ -269,12 +276,16 @@ export const enforcePolicy = (
     if (!("public" in p || "signed" in p)) await resolveSession(c);
     const who: Caller =
       c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
-    // Fail closed with 404 when a route's runtime flag is off before checking
-    // read-only token scope, so disabled routes are never exposed as 403 (#4143).
-    const flagChecked = Boolean(p.runtimeFlag);
-    if (p.runtimeFlag) {
+    // Fail closed with 404 when any required runtime flag is off before checking
+    // auth (401) or read-only token scope (403), so disabled routes are never
+    // exposed to signed-out or token callers (#4143, #4232).
+    const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
+    const flagChecked = reqFlags.length > 0;
+    if (flagChecked) {
       const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c));
-      if (flags[p.runtimeFlag] !== true) throw notFound();
+      for (const flagKey of reqFlags) {
+        if (flags[flagKey] !== true) throw notFound();
+      }
     }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.
     // Enforced unconditionally (even when auth.readonly_tokens is off) so an
@@ -464,7 +475,8 @@ export async function enforceMcpTool(
     () => (typeof id === "string" ? id : ""),
     true,
     undefined,
-    p.runtimeFlag && `Feature ${p.runtimeFlag} is disabled on this instance.`,
+    p.runtimeFlag &&
+      `Feature ${Array.isArray(p.runtimeFlag) ? p.runtimeFlag.join(", ") : p.runtimeFlag} is disabled on this instance.`,
   );
   // #1218: no general tool writes a memory item. After enforce, so an
   // inaccessible id has already got the uniform 404.

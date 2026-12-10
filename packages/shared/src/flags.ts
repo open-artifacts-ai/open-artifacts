@@ -11,6 +11,7 @@ import { z } from "zod";
  *
  * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
+ * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `folders.enabled`: the Folders surface (#1499) is on.
  * `comments.page_chat`: page chat is on for the install (off everywhere by
  * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
@@ -50,10 +51,13 @@ export const LIBRARY_DND_CONTEXT_MENU_FLAG =
   "library.dnd_context_menu" as const;
 /** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
 export const MEMORY_FLAG = "memory.enabled" as const;
+/** Runtime flag key for manual editing on Slide artifacts (#4232, requires `slides.enabled`). */
+export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
   "slides.enabled",
+  SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
   "comments.page_chat",
   "comments.ask_cards_v2",
@@ -84,6 +88,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "design.enabled": false,
   "slides.enabled": false,
+  [SLIDES_MANUAL_EDIT_FLAG]: false,
   "folders.enabled": false,
   "comments.page_chat": false,
   "comments.ask_cards_v2": false,
@@ -110,6 +115,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
 export const RuntimeFlagsSchema = z.object({
   "design.enabled": z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
+  [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
   "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),

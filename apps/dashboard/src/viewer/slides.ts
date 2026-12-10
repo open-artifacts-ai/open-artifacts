@@ -1,4 +1,6 @@
 import {
+  type PresenterNotes,
+  PresenterNotesSchema,
   R,
   SLIDES_LIMITS,
   SLIDES_MANIFEST_PATH,
@@ -25,14 +27,22 @@ export type SlideTarget = { index: number; step?: number };
 export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
-  | { type: "ready" }
-  | { type: "state"; state: SlideState; blank: SlideBlank }
+  | { type: "ready"; version?: number; contentRev?: number }
+  | {
+      type: "state";
+      state: SlideState;
+      blank: SlideBlank;
+      version?: number;
+      contentRev?: number;
+    }
+  | { type: "version"; version: number; contentRev?: number }
   | {
       type: "command";
       command: Exclude<SlideCommand, "state">;
       target?: SlideTarget;
     }
-  | { type: "blank"; color: SlideBlank };
+  | { type: "blank"; color: SlideBlank }
+  | { type: "notes"; notes: PresenterNotes };
 
 const validState = (state: unknown): state is SlideState => {
   if (!state || typeof state !== "object") return false;
@@ -98,18 +108,59 @@ export function postSlideFrameCommand(
   return true;
 }
 
+const validPosInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+
+const validNonNegInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
 const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
   if (!signal || typeof signal !== "object") return false;
   const s = signal as Record<string, unknown>;
   switch (s.type) {
-    case "ready":
-      return Object.keys(s).length === 1;
-    case "state":
+    case "ready": {
+      if (
+        Object.keys(s).some(
+          (k) => k !== "type" && k !== "version" && k !== "contentRev",
+        )
+      )
+        return false;
       return (
-        Object.keys(s).length === 3 &&
-        validState(s.state) &&
-        (s.blank === null || s.blank === "black" || s.blank === "white")
+        (!("version" in s) || validPosInt(s.version)) &&
+        (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
+    }
+    case "state": {
+      if (
+        Object.keys(s).some(
+          (k) =>
+            k !== "type" &&
+            k !== "state" &&
+            k !== "blank" &&
+            k !== "version" &&
+            k !== "contentRev",
+        )
+      )
+        return false;
+      return (
+        validState(s.state) &&
+        (s.blank === null || s.blank === "black" || s.blank === "white") &&
+        (!("version" in s) || validPosInt(s.version)) &&
+        (!("contentRev" in s) || validNonNegInt(s.contentRev))
+      );
+    }
+    case "version": {
+      if (
+        Object.keys(s).some(
+          (k) => k !== "type" && k !== "version" && k !== "contentRev",
+        )
+      )
+        return false;
+      return (
+        validPosInt(s.version) &&
+        (!("contentRev" in s) || validNonNegInt(s.contentRev))
+      );
+    }
     case "command":
       return (
         Object.keys(s).length === (s.command === "goto" ? 3 : 2) &&
@@ -122,6 +173,11 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
       return (
         Object.keys(s).length === 2 &&
         (s.color === null || s.color === "black" || s.color === "white")
+      );
+    case "notes":
+      return (
+        Object.keys(s).length === 2 &&
+        PresenterNotesSchema.safeParse(s.notes).success
       );
     default:
       return false;

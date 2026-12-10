@@ -61,6 +61,7 @@ describe("evaluateSnapshot (#3947)", () => {
     expect(out).toEqual({
       "design.enabled": false,
       "slides.enabled": false,
+      "slides.manual_edit": false,
       "folders.enabled": false,
       "comments.page_chat": false,
       "comments.ask_cards_v2": false,

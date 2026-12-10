@@ -19,6 +19,8 @@ export interface DocModeSwitcherProps {
   canComment: boolean;
   onChange: (mode: DocMode) => void;
   disabled?: boolean;
+  /** Artifact surface label/copy variant ("doc" default, "slides" for #4232). */
+  surface?: "doc" | "slides";
 }
 
 /**
@@ -34,7 +36,10 @@ export function DocModeSwitcher({
   canComment,
   onChange,
   disabled = false,
+  surface = "doc",
 }: DocModeSwitcherProps) {
+  const isSlides = surface === "slides";
+  const noun = isSlides ? "Slide" : "Document";
   const readOnly = !canEdit && !canComment;
   const effectiveMode: DocMode = readOnly
     ? "viewing"
@@ -55,10 +60,10 @@ export function DocModeSwitcher({
         className={pillClass}
         data-doc-mode="viewing"
         data-doc-mode-readonly=""
-        title="Document mode: Viewing"
+        title={`${noun} mode: Viewing`}
       >
         <Eye className="size-3 shrink-0" aria-hidden="true" />
-        <span className="sr-only">Document mode: </span>
+        <span className="sr-only">{noun} mode: </span>
         <span>Viewing</span>
       </span>
     );
@@ -72,7 +77,7 @@ export function DocModeSwitcher({
           className={pillClass}
           disabled={disabled}
           data-doc-mode={effectiveMode}
-          aria-label={`Document mode: ${MODE_LABELS[effectiveMode]}`}
+          aria-label={`${noun} mode: ${MODE_LABELS[effectiveMode]}`}
         >
           {effectiveMode === "viewing" ? (
             <Eye className="size-3 shrink-0" aria-hidden="true" />
@@ -86,7 +91,7 @@ export function DocModeSwitcher({
       <DropdownMenuContent
         align="end"
         className="oa-mode-menu"
-        aria-label="Document mode"
+        aria-label={`${noun} mode`}
       >
         <DropdownMenuItem
           disabled={!canEdit}
@@ -104,7 +109,9 @@ export function DocModeSwitcher({
           </span>
           <span className="oa-mode-opt-sub">
             {canEdit
-              ? "Edit document text directly"
+              ? isSlides
+                ? "Edit slides, order, and speaker notes directly"
+                : "Edit document text directly"
               : "Commenters can suggest or view only"}
           </span>
         </DropdownMenuItem>
@@ -118,7 +125,9 @@ export function DocModeSwitcher({
             <span className="oa-mode-tag-ok">Tracked</span>
           </span>
           <span className="oa-mode-opt-sub">
-            Edits become Accept / Reject suggestions
+            {isSlides
+              ? "Edits become Accept / Reject proposals"
+              : "Edits become Accept / Reject suggestions"}
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -130,7 +139,9 @@ export function DocModeSwitcher({
             <span>Viewing</span>
           </span>
           <span className="oa-mode-opt-sub">
-            Read cleanly with no editing chrome
+            {isSlides
+              ? "Present cleanly with zero editing chrome"
+              : "Read cleanly with no editing chrome"}
           </span>
         </DropdownMenuItem>
       </DropdownMenuContent>
