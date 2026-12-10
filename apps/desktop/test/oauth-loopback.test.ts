@@ -28,6 +28,12 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
       const notFoundRes = await fetch(`http://127.0.0.1:${base.port}/other`);
       expect(notFoundRes.status).toBe(404);
 
+      // Wrong-state callback rejected with 400 WITHOUT killing the server so legit callback still succeeds.
+      const wrongStateRes = await fetch(
+        `${session.redirectUri}?code=attacker_code&state=wrong_state_value`,
+      );
+      expect(wrongStateRes.status).toBe(400);
+
       // Valid callback completes session, returns static hardened HTML with zero query reflection.
       const callbackUrl = `${session.redirectUri}?code=oa_code_xyz&state=${encodeURIComponent(session.state)}`;
       const okRes = await fetch(callbackUrl, {
@@ -84,5 +90,33 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
         `open-artifacts://auth/callback?code=deep_code_1&state=${handoff.state}`,
       ),
     ).toEqual({ ok: false, reason: "replayed" });
+
+    // Injectable timeout timer settles with { ok: false, reason: "timeout" } without sleeps.
+    const timers = new Map<number, () => void>();
+    let nextTimerId = 1;
+    const timeoutSession = await startLoopbackOAuthSession({
+      instanceOrigin: "https://artifacts.leourbina.com",
+      ttlMs: 60_000,
+      scheduleTimer: (fn) => {
+        const id = nextTimerId++;
+        timers.set(id, fn);
+        return id;
+      },
+      clearTimer: (id) => {
+        timers.delete(id as number);
+      },
+    });
+    try {
+      expect(timers.size).toBe(1);
+      const fire = [...timers.values()][0];
+      timers.clear();
+      fire?.();
+      expect(await timeoutSession.waitForCallback()).toEqual({
+        ok: false,
+        reason: "timeout",
+      });
+    } finally {
+      await timeoutSession.cancel();
+    }
   });
 });

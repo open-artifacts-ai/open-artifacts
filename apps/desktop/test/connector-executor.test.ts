@@ -43,8 +43,11 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
 
   it("merges Codex TOML configs preserving unrelated tables and sibling mcp_servers, rejecting corrupt TOML & secrets", () => {
     const existing = [
+      "# User Codex settings",
       'model = "o4-mini"',
+      "features = { fast_mode = true }",
       "",
+      "# Keep GitHub server comment",
       "[mcp_servers.github]",
       'command = "npx"',
       'args = ["-y", "github-mcp"]',
@@ -62,6 +65,9 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       entry,
     });
     expect(first.changed).toBe(true);
+    expect(first.nextRaw).toContain("# User Codex settings");
+    expect(first.nextRaw).toContain("# Keep GitHub server comment");
+    expect(first.nextRaw).toContain("features = { fast_mode = true }");
     expect(first.nextRaw).toContain('model = "o4-mini"');
     expect(first.nextRaw).toContain("github-mcp");
     expect(first.nextRaw).toContain("open-artifacts");
@@ -71,6 +77,23 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       entry,
     });
     expect(second.changed).toBe(false);
+    expect(second.nextRaw).toContain("# User Codex settings");
+    expect(second.nextRaw).toContain("# Keep GitHub server comment");
+    expect(second.nextRaw).toContain("features = { fast_mode = true }");
+
+    // Updating an existing open-artifacts entry replaces its block & sub-tables while preserving comments.
+    const updated = mergeTomlMcpConfig(first.nextRaw, {
+      serverName: "open-artifacts",
+      entry: {
+        ...entry,
+        args: ["/resources/runtime/oa-bus.mjs", "mcp", "codex", "--v2"],
+      },
+    });
+    expect(updated.changed).toBe(true);
+    expect(updated.nextRaw).toContain("# User Codex settings");
+    expect(updated.nextRaw).toContain("# Keep GitHub server comment");
+    expect(updated.nextRaw).toContain("features = { fast_mode = true }");
+    expect(updated.nextRaw).toContain("--v2");
 
     expect(() =>
       mergeTomlMcpConfig("invalid = [toml", {
@@ -94,10 +117,18 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     ).toThrow();
   });
 
-  it("detects installed apps via static config/app paths and returns remote_only for ChatGPT", () => {
+  it("detects installed apps via static config/app paths, ignores commented mentions, and returns remote_only for ChatGPT", () => {
     const home = makeTempDir();
     mkdirSync(join(home, ".cursor"), { recursive: true });
-    writeFileSync(join(home, ".cursor", "mcp.json"), '{"mcpServers":{}}\n');
+    writeFileSync(
+      join(home, ".cursor", "mcp.json"),
+      '{\n  // "open-artifacts": disabled in comment\n  "mcpServers": {}\n}\n',
+    );
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(
+      join(home, ".codex", "config.toml"),
+      '# [mcp_servers.open-artifacts]\nmodel = "o4-mini"\n',
+    );
 
     const detected = detectConnectors({
       platform: "darwin",
@@ -110,6 +141,9 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
 
     const byId = new Map(detected.map((d) => [d.id, d]));
     expect(byId.get("cursor")?.detected).toBe(true);
+    expect(byId.get("cursor")?.status).toBe("not_installed");
+    expect(byId.get("codex")?.detected).toBe(true);
+    expect(byId.get("codex")?.status).toBe("not_installed");
     expect(byId.get("claude-desktop")?.detected).toBe(true);
     expect(byId.get("vscode")?.detected).toBe(true);
     expect(byId.get("chatgpt")?.status).toBe("remote_only");
@@ -165,8 +199,16 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     });
     expect(vscodeRes.ok).toBe(true);
     expect(vscodeRes.status).toBe("connected");
+    const vscodeRaw = readFileSync(join(vscodeDir, "mcp.json"), "utf8");
+    expect(vscodeRaw).toContain("// Existing user config");
+    expect(vscodeRaw).toContain('"open-artifacts"');
 
-    // 3. Codex TOML -> connected after probe pass.
+    // 3. Codex TOML -> connected after probe pass, preserving comments & inline tables.
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(
+      join(home, ".codex", "config.toml"),
+      "# Keep Codex comment\nfeatures = { fast = true }\n",
+    );
     const codexRes = await connectConnector("codex", {
       platform: "darwin",
       env: { homeDir: home },
@@ -175,9 +217,10 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     });
     expect(codexRes.ok).toBe(true);
     expect(codexRes.status).toBe("connected");
-    expect(readFileSync(join(home, ".codex", "config.toml"), "utf8")).toContain(
-      "open-artifacts",
-    );
+    const codexRaw = readFileSync(join(home, ".codex", "config.toml"), "utf8");
+    expect(codexRaw).toContain("# Keep Codex comment");
+    expect(codexRaw).toContain("features = { fast = true }");
+    expect(codexRaw).toContain("open-artifacts");
 
     // 4. Symlink target fails cleanly with actionable manualSnippet and never touches victim.
     const victim = join(home, "victim.txt");
@@ -197,7 +240,13 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     }
     expect(readFileSync(victim, "utf8")).toBe("safe");
 
-    // 5. Failed live handshake prevents false-positive connected state.
+    // 5. Failed live handshake rolls back newly created file (deletes it) and prevents false-positive connected state.
+    const antigravityPath = join(
+      home,
+      ".gemini",
+      "antigravity",
+      "mcp_config.json",
+    );
     const probeFail = await connectConnector("antigravity", {
       platform: "darwin",
       env: { homeDir: home },
@@ -212,5 +261,24 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     if (!probeFail.ok) {
       expect(probeFail.error).toContain("MCP initialize timed out");
     }
+    expect(existsSync(antigravityPath)).toBe(false);
+
+    // 6. Failed live handshake rolls back modified existing config to its exact original contents.
+    const claudeCodePath = join(home, ".claude.json");
+    const originalClaudeCode =
+      '{\n  // Keep existing Claude Code config\n  "mcpServers": {}\n}\n';
+    writeFileSync(claudeCodePath, originalClaudeCode);
+    const probeFailExisting = await connectConnector("claude-code", {
+      platform: "darwin",
+      env: { homeDir: home },
+      entry: mcpEntry,
+      verifyHandshake: async () => ({
+        ok: false,
+        error: "handshake refused",
+      }),
+    });
+    expect(probeFailExisting.ok).toBe(false);
+    expect(probeFailExisting.status).toBe("failed");
+    expect(readFileSync(claudeCodePath, "utf8")).toBe(originalClaudeCode);
   });
 });

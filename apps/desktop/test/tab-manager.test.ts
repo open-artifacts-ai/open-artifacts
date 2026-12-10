@@ -238,5 +238,70 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
       { action: "proceed" },
       { action: "proceed" },
     ]);
+
+    // Rejected or throwing flushDirty is caught and falls back to prompting with dirtyTabs.
+    mgr.markTabDirty(dirtyId, true);
+    const rejectedDecision = await mgr.requestQuit({
+      flushDirty: async () => {
+        throw new Error("flush IPC disconnected");
+      },
+    });
+    expect(rejectedDecision.action).toBe("prompt");
+    if (rejectedDecision.action === "prompt") {
+      expect(rejectedDecision.dirtyTabs.map((t) => t.id)).toEqual([dirtyId]);
+    }
+
+    const syncThrowDecision = await mgr.requestQuit({
+      flushDirty: () => {
+        throw new Error("sync flush error");
+      },
+    });
+    expect(syncThrowDecision.action).toBe("prompt");
+  });
+
+  it("rate-limits rapid navigation-triggered openExternal calls in a sliding window", () => {
+    const openedExternal: string[] = [];
+    const createdViews: FakeView[] = [];
+    let nowMs = 10_000;
+
+    createTabManager({
+      homeUrl: "https://artifacts.leourbina.com/",
+      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      openExternal: (url) => openedExternal.push(url),
+      createView: (prefs) => {
+        const v = new FakeView(prefs);
+        createdViews.push(v);
+        return v;
+      },
+      now: () => nowMs,
+      maxExternalOpens: 3,
+      externalOpenWindowMs: 10_000,
+    });
+
+    const homeView = createdViews[0] as FakeView;
+    for (let i = 1; i <= 6; i++) {
+      homeView.willNavigate?.(
+        { preventDefault: () => {} },
+        `https://example.com/link-${i}`,
+      );
+    }
+    expect(openedExternal).toEqual([
+      "https://example.com/link-1",
+      "https://example.com/link-2",
+      "https://example.com/link-3",
+    ]);
+
+    // After sliding window expires, external opens resume.
+    nowMs += 10_001;
+    homeView.willNavigate?.(
+      { preventDefault: () => {} },
+      "https://example.com/link-after-window",
+    );
+    expect(openedExternal).toEqual([
+      "https://example.com/link-1",
+      "https://example.com/link-2",
+      "https://example.com/link-3",
+      "https://example.com/link-after-window",
+    ]);
   });
 });

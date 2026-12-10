@@ -38,6 +38,7 @@ export interface BusSupervisorOptions {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   stableMs?: number;
+  stopKillTimeoutMs?: number;
   now?: () => number;
   scheduleTimer?: (fn: () => void, delayMs: number) => unknown;
   clearTimer?: (handle: unknown) => void;
@@ -54,6 +55,7 @@ const DEFAULT_MAX_RESTARTS = 5;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const DEFAULT_STABLE_MS = 30_000;
+const DEFAULT_STOP_KILL_TIMEOUT_MS = 5_000;
 
 function defaultSpawn(spec: BusSpawnSpec): BusChildHandle {
   return spawn(spec.command, [...spec.args], {
@@ -74,6 +76,8 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
   const baseBackoffMs = opts.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS;
   const maxBackoffMs = opts.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
   const stableMs = opts.stableMs ?? DEFAULT_STABLE_MS;
+  const stopKillTimeoutMs =
+    opts.stopKillTimeoutMs ?? DEFAULT_STOP_KILL_TIMEOUT_MS;
   const now = opts.now ?? Date.now;
   const schedule = opts.scheduleTimer ?? setTimeout;
   const clear =
@@ -83,11 +87,13 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
 
   let state: BusSupervisorState = "stopped";
   let child: BusChildHandle | null = null;
+  let stoppingChild: BusChildHandle | null = null;
   let restarts = 0;
   let startedAt = 0;
   let lastExitCode: number | null = null;
   let lastError: string | null = null;
   let backoffTimer: unknown;
+  let stopKillTimer: unknown;
   let stopping = false;
 
   const clearBackoff = (): void => {
@@ -97,22 +103,39 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     }
   };
 
+  const clearStopKill = (): void => {
+    if (stopKillTimer !== undefined) {
+      clear(stopKillTimer);
+      stopKillTimer = undefined;
+    }
+    stoppingChild = null;
+  };
+
   const launch = (): void => {
     if (stopping) return;
     clearBackoff();
-    // Always re-run containment + env sanitization before every spawn.
-    const spec = buildBusSpawnSpec({
-      execPath: opts.execPath,
-      resourcesDir: opts.resourcesDir,
-      entryRelPath: opts.entryRelPath,
-      busHome: opts.busHome,
-      args: opts.args,
-      platform: opts.platform ?? process.platform,
-      parentEnv: opts.parentEnv ?? process.env,
-    });
+    let spawned: BusChildHandle;
+    try {
+      // Always re-run containment + env sanitization before every spawn.
+      const spec = buildBusSpawnSpec({
+        execPath: opts.execPath,
+        resourcesDir: opts.resourcesDir,
+        entryRelPath: opts.entryRelPath,
+        busHome: opts.busHome,
+        args: opts.args,
+        platform: opts.platform ?? process.platform,
+        parentEnv: opts.parentEnv ?? process.env,
+      });
 
-    const spawned = spawnFn(spec);
-    spawned.unref();
+      spawned = spawnFn(spec);
+      spawned.unref();
+    } catch (err) {
+      child = null;
+      state = "failed";
+      lastError = err instanceof Error ? err.message : String(err);
+      return;
+    }
+
     child = spawned;
     startedAt = now();
     state = "running";
@@ -147,10 +170,18 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     };
 
     spawned.on("exit", (code) => {
+      if (stoppingChild === spawned) {
+        clearStopKill();
+      }
       handleCrash(code, null);
     });
     spawned.on("error", (err) => {
-      handleCrash(null, err.message);
+      if (child !== spawned) return;
+      lastError = err.message;
+      // Only treat 'error' as terminal when spawn never produced a pid (no 'exit' will follow).
+      if (spawned.pid === undefined) {
+        handleCrash(null, err.message);
+      }
     });
   };
 
@@ -158,6 +189,7 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     start(): void {
       if (state === "running") return;
       stopping = false;
+      clearStopKill();
       restarts = 0;
       lastExitCode = null;
       lastError = null;
@@ -167,14 +199,30 @@ export function createBusSupervisor(opts: BusSupervisorOptions): BusSupervisor {
     stop(): void {
       stopping = true;
       clearBackoff();
+      clearStopKill();
       const active = child;
       child = null;
       state = "stopped";
       if (active) {
+        stoppingChild = active;
         try {
           active.kill("SIGTERM");
         } catch {
           // Process already exited.
+          stoppingChild = null;
+          return;
+        }
+        if (stoppingChild === active) {
+          stopKillTimer = schedule(() => {
+            stopKillTimer = undefined;
+            if (stoppingChild !== active) return;
+            stoppingChild = null;
+            try {
+              active.kill("SIGKILL");
+            } catch {
+              // Process already exited.
+            }
+          }, stopKillTimeoutMs);
         }
       }
     },

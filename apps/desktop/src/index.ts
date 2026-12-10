@@ -35,6 +35,8 @@ export {
 } from "./main/oauth-loopback.ts";
 export {
   createTabManager,
+  DEFAULT_EXTERNAL_OPEN_WINDOW_MS,
+  DEFAULT_MAX_EXTERNAL_OPENS,
   DEFAULT_MAX_VISIBLE_TABS,
   type DesktopTabSummary,
   QUIT_FLUSH_TIMEOUT_MS,
@@ -53,10 +55,13 @@ export {
   type TraySyncStatus,
 } from "./main/tray-menu.ts";
 export {
+  canonicalManifestPayload,
+  type UnsignedUpdateManifest,
   UPDATE_CHANNELS,
   type UpdateChannel,
   UpdateVerificationError,
   type VerifiedUpdateManifest,
+  type VerifyDownloadedArtifactOptions,
   type VerifyUpdateManifestOptions,
   verifyDownloadedArtifactSha512,
   verifyUpdateManifest,

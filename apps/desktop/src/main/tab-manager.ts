@@ -10,6 +10,8 @@ import {
 
 export const QUIT_FLUSH_TIMEOUT_MS = 3_000;
 export const DEFAULT_MAX_VISIBLE_TABS = 5;
+export const DEFAULT_MAX_EXTERNAL_OPENS = 5;
+export const DEFAULT_EXTERNAL_OPEN_WINDOW_MS = 10_000;
 
 export interface WebContentsViewAdapter {
   loadURL(url: string): void;
@@ -65,6 +67,9 @@ export interface TabManagerOptions {
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
   maxVisibleTabs?: number;
+  maxExternalOpens?: number;
+  externalOpenWindowMs?: number;
+  now?: () => number;
   openExternal: (url: string) => void;
   createView: WebContentsViewFactory;
   scheduleTimer?: (fn: () => void, delayMs: number) => unknown;
@@ -114,10 +119,30 @@ function toSummary(t: InternalTab): DesktopTabSummary {
 export function createTabManager(opts: TabManagerOptions): TabManager {
   const allowDevHttp = opts.allowDevHttp === true;
   const maxVisibleTabs = opts.maxVisibleTabs ?? DEFAULT_MAX_VISIBLE_TABS;
+  const maxExternalOpens = opts.maxExternalOpens ?? DEFAULT_MAX_EXTERNAL_OPENS;
+  const externalOpenWindowMs =
+    opts.externalOpenWindowMs ?? DEFAULT_EXTERNAL_OPEN_WINDOW_MS;
+  const now = opts.now ?? Date.now;
   const schedule = opts.scheduleTimer ?? setTimeout;
   const clear =
     opts.clearTimer ??
     ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+
+  const externalOpenTimestamps: number[] = [];
+  const openExternalRateLimited = (url: string): void => {
+    const current = now();
+    while (
+      externalOpenTimestamps.length > 0 &&
+      (externalOpenTimestamps[0] as number) <= current - externalOpenWindowMs
+    ) {
+      externalOpenTimestamps.shift();
+    }
+    if (externalOpenTimestamps.length >= maxExternalOpens) {
+      return;
+    }
+    externalOpenTimestamps.push(current);
+    opts.openExternal(url);
+  };
 
   const normalizedAllowed = opts.allowedInstanceOrigins.map((o) =>
     normalizeInstanceOrigin(o, { allowDevHttp }),
@@ -146,7 +171,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       if (decision.action === "allow") return;
       preventDefault();
       if (decision.action === "open-external") {
-        opts.openExternal(decision.url);
+        openExternalRateLimited(decision.url);
       }
     };
 
@@ -171,7 +196,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         disposition: details.disposition,
       });
       if (decision.action === "open-external") {
-        opts.openExternal(decision.url);
+        openExternalRateLimited(decision.url);
       }
       // Never spawn secondary Electron popups.
       return { action: "deny" };
@@ -319,8 +344,16 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         const timeoutMs = quitOpts.timeoutMs ?? QUIT_FLUSH_TIMEOUT_MS;
         let timer: unknown;
         try {
+          let flushPromise: Promise<void>;
+          try {
+            flushPromise = Promise.resolve(
+              quitOpts.flushDirty(initialDirty),
+            ).catch(() => undefined);
+          } catch {
+            flushPromise = Promise.resolve();
+          }
           await Promise.race([
-            quitOpts.flushDirty(initialDirty),
+            flushPromise,
             new Promise<void>((resolve) => {
               timer = schedule(() => {
                 timer = undefined;

@@ -9,13 +9,13 @@ import {
 } from "../src/main/bus-supervisor.ts";
 
 class FakeChild extends EventEmitter implements BusChildHandle {
-  killedWith: NodeJS.Signals | null = null;
+  killedWith: NodeJS.Signals[] = [];
   unreffed = false;
-  constructor(readonly pid: number) {
+  constructor(readonly pid?: number) {
     super();
   }
   kill(signal?: NodeJS.Signals): boolean {
-    this.killedWith = signal ?? "SIGTERM";
+    this.killedWith.push(signal ?? "SIGTERM");
     return true;
   }
   unref(): void {
@@ -145,10 +145,10 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     expect(timers.size).toBe(0);
   });
 
-  it("stops cleanly, clears pending timers, and ignores late exit events", () => {
+  it("stops cleanly with SIGTERM->SIGKILL escalation, clears pending timers, and ignores late exit events", () => {
     const { resourcesDir, entryRelPath } = makeRuntimeDir();
     const children: FakeChild[] = [];
-    const timers = new Set<number>();
+    const timers = new Map<number, { delayMs: number; fn: () => void }>();
     let nextId = 1;
 
     const sup = createBusSupervisor({
@@ -159,9 +159,10 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
       args: ["daemon"],
       platform: "darwin",
       parentEnv: { PATH: "/usr/bin", HOME: "/Users/leo" },
-      scheduleTimer: () => {
+      stopKillTimeoutMs: 5_000,
+      scheduleTimer: (fn, delayMs) => {
         const id = nextId++;
-        timers.add(id);
+        timers.set(id, { delayMs, fn });
         return id;
       },
       clearTimer: (id) => {
@@ -177,11 +178,86 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     sup.start();
     sup.stop();
     expect(sup.getStatus().state).toBe("stopped");
-    expect(children[0]?.killedWith).toBe("SIGTERM");
+    expect(children[0]?.killedWith).toEqual(["SIGTERM"]);
+    // Escalates to SIGKILL when stopKillTimeoutMs fires before exit.
+    expect(timers.size).toBe(1);
+    const killTimer = [...timers.values()][0];
+    expect(killTimer?.delayMs).toBe(5_000);
+    timers.clear();
+    killTimer?.fn();
+    expect(children[0]?.killedWith).toEqual(["SIGTERM", "SIGKILL"]);
 
     // Late exit event after stop must NOT trigger restart.
     children[0]?.emit("exit", 1, null);
     expect(sup.getStatus().state).toBe("stopped");
     expect(timers.size).toBe(0);
+
+    // If child exits before stopKillTimeoutMs, escalation timer is cleared and SIGKILL is NOT sent.
+    sup.start();
+    sup.stop();
+    expect(timers.size).toBe(1);
+    children[1]?.emit("exit", 0, "SIGTERM");
+    expect(timers.size).toBe(0);
+    expect(children[1]?.killedWith).toEqual(["SIGTERM"]);
+  });
+
+  it("handles synchronous launch throws inside backoff timer and avoids double-spawning on error+exit with defined pid", () => {
+    const { resourcesDir, entryRelPath } = makeRuntimeDir();
+    const children: FakeChild[] = [];
+    const timers = new Map<number, { delayMs: number; fn: () => void }>();
+    let nextId = 1;
+    let spawnCount = 0;
+
+    const sup = createBusSupervisor({
+      execPath: "/Applications/OpenArtifacts/OpenArtifacts",
+      resourcesDir,
+      entryRelPath,
+      busHome: "/Users/leo/.oa-bus",
+      args: ["daemon"],
+      platform: "darwin",
+      parentEnv: { PATH: "/usr/bin", HOME: "/Users/leo" },
+      scheduleTimer: (fn, delayMs) => {
+        const id = nextId++;
+        timers.set(id, { delayMs, fn });
+        return id;
+      },
+      clearTimer: (id) => {
+        timers.delete(id as number);
+      },
+      spawnFn: () => {
+        spawnCount++;
+        if (spawnCount === 2) {
+          throw new Error("spawn EACCES");
+        }
+        const child = new FakeChild(6000 + spawnCount);
+        children.push(child);
+        return child;
+      },
+    });
+
+    sup.start();
+    expect(sup.getStatus().state).toBe("running");
+
+    // Child emits 'error' while pid is defined -> records lastError without double-spawning until 'exit'.
+    children[0]?.emit("error", new Error("transient IPC error"));
+    expect(sup.getStatus()).toMatchObject({
+      state: "running",
+      lastError: "transient IPC error",
+    });
+    expect(timers.size).toBe(0);
+
+    // Subsequent 'exit' schedules a single backoff restart.
+    children[0]?.emit("exit", 1, null);
+    expect(sup.getStatus().state).toBe("backing-off");
+    expect(timers.size).toBe(1);
+
+    // Firing backoff timer invokes spawnFn which throws synchronously -> caught cleanly, transitions to failed.
+    const retryTimer = [...timers.values()][0];
+    timers.clear();
+    expect(() => retryTimer?.fn()).not.toThrow();
+    expect(sup.getStatus()).toMatchObject({
+      state: "failed",
+      lastError: "spawn EACCES",
+    });
   });
 });

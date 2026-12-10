@@ -1,4 +1,9 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  createPublicKey,
+  timingSafeEqual,
+  verify as verifySignature,
+} from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -6,15 +11,21 @@ import {
   lstatSync,
   openSync,
   readSync,
+  realpathSync,
 } from "node:fs";
+import { isAbsolute, relative } from "node:path";
 import { normalizeInstanceOrigin } from "@oa/desktop-core";
 import { z } from "zod";
 
 export const UPDATE_CHANNELS = ["desktop-canary", "desktop-stable"] as const;
 export type UpdateChannel = (typeof UPDATE_CHANNELS)[number];
 
-const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
+/** Strict SemVer 2.0.0: no leading zeros on numeric core or prerelease parts, no empty prerelease parts. */
+const SEMVER_RE =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/;
 const SHA512_HEX_RE = /^[a-f0-9]{128}$/i;
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+const ED25519_SIG_BYTES = 64;
 const DEFAULT_MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 
 export class UpdateVerificationError extends Error {
@@ -31,8 +42,21 @@ const ManifestSchema = z
     downloadUrl: z.string().min(1).max(2048),
     sha512: z.string().regex(SHA512_HEX_RE, "Expected 128-hex-char SHA-512"),
     releaseNotes: z.array(z.string().max(500)).max(50).optional(),
+    signature: z
+      .string()
+      .min(1)
+      .max(256)
+      .regex(BASE64_RE, "Expected base64 Ed25519 signature"),
   })
   .strict();
+
+export interface UnsignedUpdateManifest {
+  readonly channel: string;
+  readonly version: string;
+  readonly downloadUrl: string;
+  readonly sha512: string;
+  readonly releaseNotes?: readonly string[];
+}
 
 export interface VerifiedUpdateManifest {
   readonly channel: UpdateChannel;
@@ -46,6 +70,30 @@ export interface VerifyUpdateManifestOptions {
   currentVersion: string;
   expectedChannel: UpdateChannel;
   allowedReleaseOrigins: readonly string[];
+  manifestPublicKeyPem: string;
+}
+
+export interface VerifyDownloadedArtifactOptions {
+  stagingDir: string;
+  verifyCodeSignature: (verifiedFilePath: string) => boolean;
+  maxBytes?: number;
+  platform?: NodeJS.Platform;
+}
+
+/**
+ * Produces the deterministic canonical JSON payload covered by an update manifest's
+ * Ed25519 signature.
+ */
+export function canonicalManifestPayload(
+  manifest: UnsignedUpdateManifest,
+): string {
+  return JSON.stringify({
+    channel: manifest.channel,
+    version: manifest.version,
+    downloadUrl: manifest.downloadUrl,
+    sha512: manifest.sha512.toLowerCase(),
+    releaseNotes: manifest.releaseNotes ?? [],
+  });
 }
 
 interface ParsedSemver {
@@ -55,18 +103,33 @@ interface ParsedSemver {
   prerelease: string | null;
 }
 
+const NUMERIC_IDENT_RE = /^(?:0|[1-9]\d*)$/;
+
 function parseSemver(raw: string): ParsedSemver {
   const m = SEMVER_RE.exec(raw.trim());
   if (!m) throw new UpdateVerificationError(`Invalid semver: ${raw}`);
-  return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: Number(m[3]),
-    prerelease: m[4] ?? null,
-  };
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    throw new UpdateVerificationError(`Semver integer overflow: ${raw}`);
+  }
+  const prerelease = m[4] ?? null;
+  if (prerelease !== null) {
+    for (const part of prerelease.split(".")) {
+      if (NUMERIC_IDENT_RE.test(part) && !Number.isSafeInteger(Number(part))) {
+        throw new UpdateVerificationError(
+          `Semver prerelease integer overflow: ${raw}`,
+        );
+      }
+    }
+  }
+  return { major, minor, patch, prerelease };
 }
-
-const NUMERIC_IDENT_RE = /^\d+$/;
 
 function comparePrerelease(a: string, b: string): number {
   const partsA = a.split(".");
@@ -114,6 +177,27 @@ export function verifyUpdateManifest(
     );
   }
   const data = parsed.data;
+
+  // Verify detached Ed25519 signature over canonical manifest payload before trusting any field.
+  const sigBuf = Buffer.from(data.signature, "base64");
+  if (sigBuf.length !== ED25519_SIG_BYTES) {
+    throw new UpdateVerificationError("Invalid Ed25519 signature length");
+  }
+  let validSig = false;
+  try {
+    const pubKey = createPublicKey(opts.manifestPublicKeyPem);
+    const payload = Buffer.from(canonicalManifestPayload(data), "utf8");
+    validSig = verifySignature(null, payload, pubKey, sigBuf);
+  } catch {
+    throw new UpdateVerificationError(
+      "Failed to verify update manifest Ed25519 signature",
+    );
+  }
+  if (!validSig) {
+    throw new UpdateVerificationError(
+      "Update manifest Ed25519 signature invalid",
+    );
+  }
 
   if (data.channel !== opts.expectedChannel) {
     throw new UpdateVerificationError(
@@ -168,20 +252,49 @@ export function verifyUpdateManifest(
 }
 
 /**
- * Streams a downloaded update package via `O_NOFOLLOW | O_NONBLOCK`, verifies regular-file
- * identity (`dev/ino`, `nlink <= 1`) and size cap, and compares SHA-512 in constant time.
+ * Streams a downloaded update package from an owner-only staging directory via
+ * `O_NOFOLLOW | O_NONBLOCK`, verifies containment, regular-file identity (`dev/ino`,
+ * `nlink <= 1`), size cap, constant-time SHA-512, and OS code-signature verification.
  */
 export function verifyDownloadedArtifactSha512(
   filePath: string,
   expectedSha512Hex: string,
-  opts: { maxBytes?: number } = {},
+  opts: VerifyDownloadedArtifactOptions,
 ): { ok: true; sha512: string; sizeBytes: number } {
   if (!SHA512_HEX_RE.test(expectedSha512Hex)) {
     throw new UpdateVerificationError("Invalid expected SHA-512 digest");
   }
   const maxBytes = opts.maxBytes ?? DEFAULT_MAX_ARTIFACT_BYTES;
+  const platform = opts.platform ?? process.platform;
 
-  const expectedStat = lstatSync(filePath);
+  let stagingStat: ReturnType<typeof lstatSync>;
+  try {
+    stagingStat = lstatSync(opts.stagingDir);
+  } catch (err) {
+    throw new UpdateVerificationError(
+      `Invalid stagingDir: ${err instanceof Error ? err.message : "stat failed"}`,
+    );
+  }
+  if (stagingStat.isSymbolicLink() || !stagingStat.isDirectory()) {
+    throw new UpdateVerificationError(
+      `Staging directory must be a non-symlink directory: ${opts.stagingDir}`,
+    );
+  }
+  if (platform !== "win32" && (stagingStat.mode & 0o077) !== 0) {
+    throw new UpdateVerificationError(
+      `Staging directory must not be group/world accessible: ${opts.stagingDir}`,
+    );
+  }
+  const realStagingDir = realpathSync.native(opts.stagingDir);
+
+  let expectedStat: ReturnType<typeof lstatSync>;
+  try {
+    expectedStat = lstatSync(filePath);
+  } catch (err) {
+    throw new UpdateVerificationError(
+      `Update artifact not accessible: ${err instanceof Error ? err.message : "stat failed"}`,
+    );
+  }
   if (expectedStat.isSymbolicLink()) {
     throw new UpdateVerificationError(
       `Refusing symlink update artifact: ${filePath}`,
@@ -198,13 +311,21 @@ export function verifyDownloadedArtifactSha512(
     );
   }
 
+  const realFilePath = realpathSync.native(filePath);
+  const rel = relative(realStagingDir, realFilePath);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new UpdateVerificationError(
+      `Update artifact must reside strictly inside stagingDir: ${filePath}`,
+    );
+  }
+
   const flags =
     fsConstants.O_RDONLY |
     (fsConstants.O_NOFOLLOW ?? 0) |
     (fsConstants.O_NONBLOCK ?? 0);
   let fd: number;
   try {
-    fd = openSync(filePath, flags);
+    fd = openSync(realFilePath, flags);
   } catch (err) {
     throw new UpdateVerificationError(
       `Failed to open update artifact: ${err instanceof Error ? err.message : "open error"}`,
@@ -213,7 +334,7 @@ export function verifyDownloadedArtifactSha512(
 
   try {
     const st = fstatSync(fd);
-    const afterLstat = lstatSync(filePath);
+    const afterLstat = lstatSync(realFilePath);
     if (
       !st.isFile() ||
       st.nlink > 1 ||
@@ -256,6 +377,12 @@ export function verifyDownloadedArtifactSha512(
       !timingSafeEqual(actualBuf, expectedBuf)
     ) {
       throw new UpdateVerificationError("Update artifact SHA-512 mismatch");
+    }
+
+    if (!opts.verifyCodeSignature(realFilePath)) {
+      throw new UpdateVerificationError(
+        "Update artifact OS code signature verification failed",
+      );
     }
 
     return {

@@ -96,6 +96,7 @@ export async function startLoopbackOAuthSession(
   let boundPort = 0;
   let handoff: AuthHandoff | null = null;
   let settled = false;
+  let settling = false;
   let timerHandle: unknown;
   let resolveOutcome!: (outcome: LoopbackOAuthOutcome) => void;
   const outcomePromise = new Promise<LoopbackOAuthOutcome>((resolve) => {
@@ -142,45 +143,61 @@ export async function startLoopbackOAuthSession(
       return;
     }
 
-    if (!handoff || settled) {
+    if (!handoff || settled || settling) {
       sendStaticHtml(res, 400, STATIC_ERROR_HTML);
       return;
     }
 
     const result = completeAuthCallback(handoff, fullUrl, now);
+    if (!result.ok && result.reason === "state_mismatch") {
+      // Reject forged/wrong-state requests without tearing down the loopback listener.
+      sendStaticHtml(res, 400, STATIC_ERROR_HTML);
+      return;
+    }
+
+    settling = true;
+    const settleOnce = (): void => {
+      finish(result, false);
+    };
+    res.once("finish", settleOnce);
+    res.once("close", settleOnce);
     sendStaticHtml(
       res,
       result.ok ? 200 : 400,
       result.ok ? STATIC_SUCCESS_HTML : STATIC_ERROR_HTML,
     );
-    finish(result);
   });
 
-  const closeServer = (): Promise<void> =>
+  const closeServer = (forceClose: boolean): Promise<void> =>
     new Promise((resolve) => {
       if (!server.listening) {
         resolve();
         return;
       }
       server.close(() => resolve());
-      if (typeof server.closeAllConnections === "function") {
-        server.closeAllConnections();
+      if (forceClose) {
+        if (typeof server.closeAllConnections === "function") {
+          server.closeAllConnections();
+        }
+      } else if (typeof server.closeIdleConnections === "function") {
+        server.closeIdleConnections();
       }
     });
 
   const onAbort = (): void => {
-    finish({ ok: false, reason: "cancelled" });
+    finish({ ok: false, reason: "cancelled" }, true);
   };
 
-  const finish = (outcome: LoopbackOAuthOutcome): void => {
+  const finish = (outcome: LoopbackOAuthOutcome, forceClose: boolean): void => {
     if (settled) return;
     settled = true;
+    settling = true;
     if (timerHandle !== undefined) {
       clear(timerHandle);
       timerHandle = undefined;
     }
     opts.signal?.removeEventListener("abort", onAbort);
-    void closeServer();
+    void closeServer(forceClose);
     resolveOutcome(outcome);
   };
 
@@ -210,7 +227,7 @@ export async function startLoopbackOAuthSession(
 
   const addr = server.address() as AddressInfo | null;
   if (!addr || typeof addr === "string" || addr.port < 1024) {
-    await closeServer();
+    await closeServer(true);
     throw new Error("Failed to bind ephemeral loopback OAuth callback port");
   }
   boundPort = addr.port;
@@ -224,16 +241,16 @@ export async function startLoopbackOAuthSession(
       now,
     });
   } catch (err) {
-    await closeServer();
+    await closeServer(true);
     throw err;
   }
 
   if (opts.signal?.aborted) {
-    finish({ ok: false, reason: "cancelled" });
+    finish({ ok: false, reason: "cancelled" }, true);
   } else {
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     timerHandle = schedule(() => {
-      finish({ ok: false, reason: "timeout" });
+      finish({ ok: false, reason: "timeout" }, true);
     }, ttlMs);
   }
 
@@ -244,8 +261,8 @@ export async function startLoopbackOAuthSession(
     handoff,
     waitForCallback: () => outcomePromise,
     cancel: async () => {
-      finish({ ok: false, reason: "cancelled" });
-      await closeServer();
+      finish({ ok: false, reason: "cancelled" }, true);
+      await closeServer(true);
     },
   };
 }
