@@ -11,16 +11,21 @@ import { ApiError } from "../http/errors.js";
  */
 export const ASK_SLOTS_CACHE_TTL_MS = 5_000;
 const ASK_SLOTS_CACHE_MAX = 500;
+export type CachedAskSlotEntry = {
+  slot: AskSlot;
+  /** Every home artifact ID traversed to resolve this slot (initial, intermediate replacements, and final home). */
+  homes: string[];
+};
 const slotCache = new Map<
   string,
-  { artifactId: string; items: AskSlot[]; expiresAt: number }
+  { artifactId: string; entries: CachedAskSlotEntry[]; expiresAt: number }
 >();
 
-export function getCachedAskSlots(
+export function getCachedAskSlotsEntries(
   artifactId: string,
   userId: string,
   now = Date.now(),
-): AskSlot[] | null {
+): CachedAskSlotEntry[] | null {
   const k = `${artifactId}:${userId}`;
   const hit = slotCache.get(k);
   if (!hit) return null;
@@ -28,7 +33,16 @@ export function getCachedAskSlots(
     slotCache.delete(k);
     return null;
   }
-  return hit.items;
+  return hit.entries;
+}
+
+export function getCachedAskSlots(
+  artifactId: string,
+  userId: string,
+  now = Date.now(),
+): AskSlot[] | null {
+  const entries = getCachedAskSlotsEntries(artifactId, userId, now);
+  return entries ? entries.map((e) => e.slot) : null;
 }
 
 export function setCachedAskSlots(
@@ -36,14 +50,24 @@ export function setCachedAskSlots(
   userId: string,
   items: AskSlot[],
   now = Date.now(),
+  homesByKey?: ReadonlyMap<string, readonly string[]>,
 ): void {
   if (slotCache.size >= ASK_SLOTS_CACHE_MAX) {
     const oldest = slotCache.keys().next().value;
     if (oldest !== undefined) slotCache.delete(oldest);
   }
+  const entries: CachedAskSlotEntry[] = items.map((slot) => {
+    const homes = homesByKey?.get(slot.key);
+    return {
+      slot,
+      homes: homes
+        ? [...new Set([...homes, slot.home.artifactId])]
+        : [slot.home.artifactId],
+    };
+  });
   slotCache.set(`${artifactId}:${userId}`, {
     artifactId,
-    items,
+    entries,
     expiresAt: now + ASK_SLOTS_CACHE_TTL_MS,
   });
 }
@@ -58,7 +82,7 @@ export function invalidateAskSlotsCache(artifactId: string): void {
   for (const [k, entry] of slotCache) {
     if (
       entry.artifactId === artifactId ||
-      entry.items.some((s) => s.home.artifactId === artifactId)
+      entry.entries.some((e) => e.homes.includes(artifactId))
     ) {
       slotCache.delete(k);
     }

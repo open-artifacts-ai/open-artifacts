@@ -21,6 +21,7 @@ import {
   member,
   ns,
   hello as plainHello,
+  seedNoticeArtifact,
   up,
   waitFor,
 } from "./helpers.js";
@@ -104,8 +105,10 @@ const targetState = (art: string, commentId: string) =>
         .one().state as string,
   );
 
-const send = (s: S, art: string, c: string, fromYourUser = false) =>
-  notifyAgent(e, art, 1, "t1", c, "mention", s.to, fromYourUser);
+const send = async (s: S, art: string, c: string, fromYourUser = false) => {
+  await seedNoticeArtifact(art, s.m.userId);
+  return notifyAgent(e, art, 1, "t1", c, "mention", s.to, fromYourUser);
+};
 
 async function comeBack(s: S, caps: string[] = ACK) {
   const d = await daemon(s.mach.token);

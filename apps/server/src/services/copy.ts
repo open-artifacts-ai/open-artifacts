@@ -511,9 +511,20 @@ export async function copyArtifact(
       await assignArtifactSlug(env, user.id, newArtifactId, title);
     }
 
-    // Copy comments if requested AND comments are on for the original artifact.
-    if (input.copyComments === true && orig.comments === 1) {
-      await copyComments(env, orig.id, newArtifactId, now);
+    // Copy comments if requested, comments are on, AND the caller has live comments.read on the source (#4201).
+    if (
+      input.copyComments === true &&
+      orig.comments === 1 &&
+      can(access.level, "comments.read", origCtx)
+    ) {
+      const live = await accessLevel(env, who, orig.id);
+      if (
+        live?.artifact &&
+        live.artifact.comments === 1 &&
+        can(live.level, "comments.read", accessCtx(who, live))
+      ) {
+        await copyComments(env, orig.id, newArtifactId, now);
+      }
     }
 
     await later(

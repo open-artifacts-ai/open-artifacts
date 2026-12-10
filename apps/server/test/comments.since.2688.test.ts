@@ -130,7 +130,7 @@ async function setup() {
   );
   for (const [u, role] of [
     [editor, "editor"],
-    [reader, "viewer"],
+    [reader, "commenter"],
   ] as const)
     await api(R.shares(a.id), owner.cookie, {
       method: "PUT",

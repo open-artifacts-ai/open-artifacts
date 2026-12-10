@@ -21,6 +21,7 @@ import {
   callerOfProof,
   markChatMessagesRead,
   type PageProof,
+  recheck,
   recordChatNoticeOutcome,
   unreadChatMessage,
 } from "../page-reads/index.js";
@@ -188,6 +189,8 @@ export async function listChat(
   }
   const unread =
     agent?.answering && proof ? await unreadChatMessage(env, proof, now) : null;
+  // #4201: recheck live comments.read + chat enabled before marking read or releasing messages.
+  if (proof) await recheck(env, artifact.id, caller, "chat.enabled");
   if (
     proof &&
     reader?.identityId &&

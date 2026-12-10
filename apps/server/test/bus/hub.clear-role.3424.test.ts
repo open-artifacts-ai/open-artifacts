@@ -23,6 +23,7 @@ import {
   machine,
   ns,
   up as plainUp,
+  seedNoticeArtifact,
   waitFor,
 } from "./helpers.js";
 
@@ -222,6 +223,7 @@ describe("bus /clear continuity for role holders (#3424)", () => {
           (r) => r.namespace === n && r.name === roleName,
         );
         expect(roleRow).toBeDefined();
+        await seedNoticeArtifact("doc");
         expect(
           await hub.deliverNotice(
             notice(n, roleName, "@lead check this", roleRow!.id),
