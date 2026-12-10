@@ -128,8 +128,46 @@ const UNSAFE_SVG_ATTR_VAL_RE =
   /(?:javascript|vbscript|data)\s*:|expression\s*\(|@import|url\s*\((?!\s*(?:#[a-zA-Z_][a-zA-Z0-9_-]{0,63}|"#[a-zA-Z_][a-zA-Z0-9_-]{0,63}"|'#[a-zA-Z_][a-zA-Z0-9_-]{0,63}')\s*\))/i;
 const FLOW_SPACER_ATTR = "data-oa-flow-spacer";
 const FLOW_SPACER_CURSOR_ATTR = "data-oa-flow-cursor";
+const FLOW_SPACER_HEIGHT_ATTR = "data-oa-flow-h";
 const DELETED_IDS_ATTR = "data-oa-deleted-ids";
 const MAX_PERSISTED_DELETED_IDS_PER_SLIDE = 256;
+
+const FLOW_SPACER_STRIP_ATTRS = [
+  "id",
+  "data-oa-el-id",
+  "data-oa-el-kind",
+  "data-oa-el-label",
+  "data-canvas-el",
+  FLOW_SPACER_ATTR,
+  FLOW_SPACER_CURSOR_ATTR,
+  FLOW_SPACER_HEIGHT_ATTR,
+  "name",
+  "tabindex",
+  "href",
+  "xlink:href",
+  "autofocus",
+  "contenteditable",
+  "accesskey",
+  "for",
+  "form",
+  "download",
+  "target",
+  "ping",
+  "action",
+  "method",
+  "autoplay",
+  "controls",
+] as const;
+
+const FLOW_SPACER_FORM_CONTROL_TAGS = new Set([
+  "input",
+  "button",
+  "select",
+  "textarea",
+  "fieldset",
+  "option",
+  "optgroup",
+]);
 
 /**
  * Raw-text, executable, form, and non-content HTML tags that must NEVER be
@@ -487,7 +525,22 @@ function isBlockBreakElement(node: Node | null): boolean {
   );
 }
 
+function isFlowSpacerOrDescendant(el: Element, stopAt?: Element): boolean {
+  let cur: Element | null = el;
+  while (cur && cur !== stopAt) {
+    if (cur.hasAttribute(FLOW_SPACER_ATTR)) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 function extractContentEditableContainer(container: Node): string {
+  if (
+    container.nodeType === 1 &&
+    isFlowSpacerOrDescendant(container as Element)
+  ) {
+    return "";
+  }
   const segments: string[] = [];
   let inlineBuf = "";
   let hasInline = false;
@@ -565,6 +618,12 @@ function extractContentEditableContainer(container: Node): string {
   };
 
   for (const child of Array.from(container.childNodes)) {
+    if (
+      child.nodeType === 1 &&
+      (child as Element).hasAttribute(FLOW_SPACER_ATTR)
+    ) {
+      continue;
+    }
     if (isBlockBreakElement(child)) {
       flushInline();
       segments.push(extractContentEditableContainer(child));
@@ -593,6 +652,9 @@ export function extractPlainTextWithLineBreaks(
   root: Node,
   opts?: { fromContentEditable?: boolean },
 ): string {
+  if (root.nodeType === 1 && isFlowSpacerOrDescendant(root as Element)) {
+    return "";
+  }
   if (opts?.fromContentEditable) {
     return extractContentEditableContainer(root);
   }
@@ -1399,7 +1461,11 @@ function isInsideHiddenOrForbidden(el: Element, stopAt: Element): boolean {
   let cur: Element | null = el.parentElement;
   while (cur && cur !== stopAt) {
     const tag = cur.tagName.toLowerCase();
-    if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) || isHiddenElement(cur)) {
+    if (
+      RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) ||
+      isHiddenElement(cur) ||
+      cur.hasAttribute(FLOW_SPACER_ATTR)
+    ) {
       return true;
     }
     cur = cur.parentElement;
@@ -1449,7 +1515,7 @@ function collectEditableLeafNodes(
 
   const nodeByElId = new Map<string, Element>();
   for (const el of Array.from(root.querySelectorAll("[data-oa-el-id]"))) {
-    if (el.hasAttribute(FLOW_SPACER_ATTR)) continue;
+    if (isFlowSpacerOrDescendant(el, root)) continue;
     const id = el.getAttribute("data-oa-el-id")?.trim();
     if (id && !nodeByElId.has(id)) {
       nodeByElId.set(id, el);
@@ -1723,6 +1789,7 @@ function resolveSlideCanvasInternal(
   const flowSpacersById = collectFlowSpacersByElId(root);
   const persistedDomIds = new Set<string>();
   for (const el of Array.from(root.querySelectorAll("[data-oa-el-id]"))) {
+    if (isFlowSpacerOrDescendant(el, root)) continue;
     const pid = el.getAttribute("data-oa-el-id")?.trim();
     if (pid && SLIDE_ELEMENT_ID_RE.test(pid)) {
       persistedDomIds.add(pid);
@@ -1877,8 +1944,13 @@ function resolveSlideCanvasInternal(
         flowSpacer.getAttribute(FLOW_SPACER_CURSOR_ATTR) === "1"
       ) {
         const spacerDecls = parseInlineDecls(flowSpacer);
+        const attrH = Number.parseFloat(
+          flowSpacer.getAttribute(FLOW_SPACER_HEIGHT_ATTR) ?? "",
+        );
         const spacerH =
-          parseDimensionPct(spacerDecls.get("height"), basis.h) ?? box.h;
+          (Number.isFinite(attrH) && attrH > 0 ? attrH : null) ??
+          parseDimensionPct(spacerDecls.get("height"), basis.h) ??
+          box.h;
         if (kind === "shape") {
           const colH = Math.max(MIN_EL_H, Math.min(100, spacerH));
           const y = Math.min(68, Math.max(44, cursorY));
@@ -2112,20 +2184,6 @@ function resolveLayoutWrapper(node: Element, container: HTMLElement): Element {
   return cur;
 }
 
-function findClosestAnchorInside(
-  node: Element,
-  container: HTMLElement,
-): HTMLAnchorElement | null {
-  let cur: Element | null = node.parentElement;
-  while (cur && cur !== container) {
-    if (cur.tagName.toLowerCase() === "a") {
-      return cur as HTMLAnchorElement;
-    }
-    cur = cur.parentElement;
-  }
-  return null;
-}
-
 function applyAnchorChildFillStyle(node: Element): void {
   const style = getInlineStyle(node);
   if (!style) return;
@@ -2145,6 +2203,7 @@ function findFlowSpacerForElement(
   for (const spacer of Array.from(
     root.querySelectorAll(`[${FLOW_SPACER_ATTR}]`),
   )) {
+    if (isInsideHiddenOrForbidden(spacer, root)) continue;
     if (spacer.getAttribute(FLOW_SPACER_ATTR)?.trim() === elementId) {
       return spacer;
     }
@@ -2152,35 +2211,78 @@ function findFlowSpacerForElement(
   return null;
 }
 
+/**
+ * Clone the moved element itself (same tag, classes, and structure so CSS
+ * stylesheet rules like `.copy > h1 { font-size; margin }` match 100%
+ * pixel-for-pixel in saved `deck.html`) while stripping all identities,
+ * links, focusability, and form-control interactivity from the clone and
+ * every descendant.
+ */
 function createFlowSpacer(
-  doc: Document,
+  source: Element,
   elementId: string,
-  preMoveBox: { w: number; h: number },
-  margin: string,
+  preMoveHeightPct: number,
   advanceCursor: boolean,
-): HTMLSpanElement {
-  const spacer = doc.createElement("span");
+): Element {
+  const spacer = source.cloneNode(true) as Element;
+  const allNodes: Element[] = [
+    spacer,
+    ...Array.from(spacer.querySelectorAll("*")),
+  ];
+  for (const node of allNodes) {
+    for (const attr of FLOW_SPACER_STRIP_ATTRS) {
+      node.removeAttribute(attr);
+    }
+    for (const attr of Array.from(node.attributes)) {
+      if (attr.name.toLowerCase().startsWith("on")) {
+        node.removeAttribute(attr.name);
+      }
+    }
+    if (FLOW_SPACER_FORM_CONTROL_TAGS.has(node.tagName.toLowerCase())) {
+      node.setAttribute("disabled", "");
+    }
+    if (node !== spacer) {
+      const descStyle = getInlineStyle(node);
+      if (descStyle) {
+        descStyle.removeProperty("visibility");
+        descStyle.removeProperty("pointer-events");
+        descStyle.removeProperty("user-select");
+      }
+    }
+  }
+
   spacer.setAttribute(FLOW_SPACER_ATTR, elementId);
   spacer.setAttribute("aria-hidden", "true");
+  spacer.setAttribute("inert", "");
   if (advanceCursor) {
     spacer.setAttribute(FLOW_SPACER_CURSOR_ATTR, "1");
+    spacer.setAttribute(
+      FLOW_SPACER_HEIGHT_ATTR,
+      String(roundTenth(preMoveHeightPct)),
+    );
   }
-  spacer.style.display = "block";
-  spacer.style.visibility = "hidden";
-  spacer.style.pointerEvents = "none";
-  spacer.style.width = `${preMoveBox.w}%`;
-  spacer.style.height = `${preMoveBox.h}%`;
-  spacer.style.margin = margin || "0";
+
+  const spacerStyle = getInlineStyle(spacer);
+  if (spacerStyle) {
+    spacerStyle.setProperty("visibility", "hidden");
+    spacerStyle.setProperty("pointer-events", "none");
+    spacerStyle.setProperty("user-select", "none");
+  }
+  if (!parseInlineDecls(spacer).has("user-select")) {
+    const existingStyle = (spacer.getAttribute("style") ?? "").trim();
+    const sep = existingStyle && !existingStyle.endsWith(";") ? ";" : "";
+    spacer.setAttribute("style", `${existingStyle}${sep}user-select:none`);
+  }
   return spacer;
 }
 
 /**
- * Lift ONLY the moved/resized element (or its intact `<a>` wrapper) onto the
- * slide root so `position: absolute; left/top/width/height: %` coordinates are
- * slide-relative WITHOUT reparenting any untouched siblings (leaving `.copy > p`
- * CSS selectors and `<a href="#appendix"><img></a>` wrappers intact). Inserts a
- * zero-text inert flow spacer at the element's exact original DOM slot to
- * preserve sibling flow spacing and Reading mode document order.
+ * Lift ONLY the moved/resized element (or its intact sole-child `<a>` wrapper)
+ * onto the slide root so `position: absolute; left/top/width/height: %`
+ * coordinates are slide-relative WITHOUT reparenting any untouched siblings
+ * (leaving `.copy > p` CSS selectors and shared/sibling `<a>` wrappers intact).
+ * Inserts an inert cloned flow spacer at the element's exact original DOM slot
+ * to preserve exact stylesheet height/margins and Reading mode document order.
  */
 function liftTargetElementToSlideRoot(
   ctx: ResolvedSlideCanvasInternal,
@@ -2191,10 +2293,7 @@ function liftTargetElementToSlideRoot(
   stampAllElementIdentities(ctx.entries);
 
   const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
-  const liftedNode =
-    targetLayoutNode !== target.node
-      ? targetLayoutNode
-      : (findClosestAnchorInside(target.node, ctx.container) ?? target.node);
+  const liftedNode = targetLayoutNode;
 
   const existingSpacer = findFlowSpacerForElement(ctx.root, target.element.id);
   const oldParent = liftedNode.parentElement;
@@ -2203,12 +2302,10 @@ function liftTargetElementToSlideRoot(
     !target.hasExplicitBox && target.element.kind !== "graphic";
 
   if (!existingSpacer && oldParent && (isNested || needsFlowCursor)) {
-    const ownMargin = parseInlineDecls(liftedNode).get("margin") ?? "0";
     const spacer = createFlowSpacer(
-      ctx.doc,
+      liftedNode,
       target.element.id,
-      { w: target.element.w, h: target.element.h },
-      ownMargin,
+      target.element.h,
       needsFlowCursor,
     );
     oldParent.insertBefore(spacer, liftedNode);
@@ -2241,6 +2338,7 @@ function collectSlideUsedElementIds(
 ): Set<string> {
   const used = new Set(ctx.entries.map((e) => e.element.id));
   for (const node of Array.from(ctx.root.querySelectorAll("[data-oa-el-id]"))) {
+    if (isFlowSpacerOrDescendant(node, ctx.root)) continue;
     const id = node.getAttribute("data-oa-el-id")?.trim();
     if (id) used.add(id);
   }

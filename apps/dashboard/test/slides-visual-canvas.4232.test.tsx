@@ -2187,16 +2187,17 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     expect(movedH1?.style.left).toBe("35%");
     expect(movedH1?.style.top).toBe("20%");
 
-    // Untouched sibling <p> stays inside .col-left (NEVER reparented!) preceded by an inert flow spacer,
+    // Untouched sibling <p> stays inside .col-left (NEVER reparented!) preceded by a cloned inert flow spacer,
     // and keeps its original parsed vertical position (46%, NOT shifted to 16%!)
     const untouchedP = movedDoc.querySelector<HTMLElement>(".col-left > p");
     expect(untouchedP?.textContent).toBe("Untouched Sibling Paragraph");
     const spacer = movedDoc.querySelector<HTMLElement>(
-      `.col-left > span[data-oa-flow-spacer="${h1El.id}"]`,
+      `.col-left > h1[data-oa-flow-spacer="${h1El.id}"]`,
     );
     expect(spacer).not.toBeNull();
     expect(spacer?.getAttribute("aria-hidden")).toBe("true");
-    expect(spacer?.textContent).toBe("");
+    expect(spacer?.hasAttribute("inert")).toBe(true);
+    expect(spacer?.hasAttribute("data-oa-el-id")).toBe(false);
     const reparsedMoved = parseSlideCanvas(moved.deck, moved.html, 0);
     expect(
       reparsedMoved?.elements.find(
@@ -2215,7 +2216,7 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     expect(anchoredImg).not.toBeNull();
     expect(anchoredImg?.parentElement).toBe(anchor);
 
-    // 2. Resize h2 (sole child of .solo-wrap) -> promotes ONLY h2, leaves inert flow spacer in .solo-wrap, and keeps anchor intact!
+    // 2. Resize h2 (sole child of .solo-wrap) -> promotes ONLY h2, leaves cloned inert flow spacer in .solo-wrap, and keeps anchor intact!
     const resized = resizeCanvasElementInDeck(
       moved.deck,
       moved.html,
@@ -2232,7 +2233,7 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     );
     expect(
       resizedDoc.querySelector(
-        `.solo-wrap > span[data-oa-flow-spacer="${h2El.id}"]`,
+        `.solo-wrap > h2[data-oa-flow-spacer="${h2El.id}"]`,
       ),
     ).not.toBeNull();
     expect(
@@ -2743,7 +2744,7 @@ describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
     const copyDiv = movedDoc.querySelector(".copy");
     const untouchedP = movedDoc.querySelector<HTMLElement>(".copy > p");
     const spacer = movedDoc.querySelector<HTMLElement>(
-      `.copy > span[data-oa-flow-spacer="${heading.id}"]`,
+      `.copy > h1[data-oa-flow-spacer="${heading.id}"]`,
     );
     const movedH1 = movedDoc.querySelector<HTMLElement>(
       `[data-oa-el-id="${heading.id}"]`,
@@ -2758,22 +2759,29 @@ describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
       ),
     ).not.toBeNull();
 
-    // Only moved h1 was lifted to slide root, leaving an inert zero-text spacer at its exact DOM slot
+    // Only moved h1 was lifted to slide root, leaving a cloned inert spacer at its exact DOM slot
     expect(movedH1?.parentElement).toBe(slideRoot);
     expect(spacer).not.toBeNull();
     expect(spacer?.getAttribute("aria-hidden")).toBe("true");
-    expect(spacer?.textContent).toBe("");
-    expect(spacer?.style.display).toBe("block");
+    expect(spacer?.hasAttribute("inert")).toBe(true);
+    expect(spacer?.hasAttribute("data-oa-el-id")).toBe(false);
     expect(spacer?.style.visibility).toBe("hidden");
     expect(spacer?.style.pointerEvents).toBe("none");
-    expect(spacer?.style.width).toBe(`${heading.w}%`);
-    expect(spacer?.style.height).toBe(`${heading.h}%`);
+    expect(spacer?.getAttribute("style")).toMatch(/user-select\s*:\s*none/i);
+    // Never overrides stylesheet margin/padding/font-size/height/width!
+    expect(spacer?.style.margin).toBe("");
+    expect(spacer?.style.padding).toBe("");
+    expect(spacer?.style.fontSize).toBe("");
+    expect(spacer?.style.height).toBe("");
+    expect(spacer?.style.width).toBe("");
     expect(spacer?.nextElementSibling).toBe(untouchedP);
 
-    // Reparsing excludes [data-oa-flow-spacer] from editable canvas items AND keeps subtitle at 46% Y!
+    // Reparsing excludes [data-oa-flow-spacer] and all its descendants from editable canvas items AND keeps subtitle at 46% Y!
     const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
     expect(reparsed?.elements).toHaveLength(3);
-    expect(reparsed?.elements.some((e) => e.tag === "span")).toBe(false);
+    expect(
+      reparsed?.elements.filter((e) => e.text === "Nested Heading"),
+    ).toHaveLength(1);
     expect(reparsed?.elements.find((e) => e.id === subtitle.id)?.y).toBe(46);
 
     // Moving a second time reuses the existing spacer (zero duplicate spacers!)
@@ -2951,5 +2959,294 @@ describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
     expect(p82?.id).not.toBe(p81?.id);
     expect(reparsed?.elements.some((e) => e.id === "cover-el-80")).toBe(false);
     expect(reparsed?.elements.some((e) => e.id === "cover-el-79")).toBe(false);
+  });
+
+  it("v6 Fix 1: only promotes enclosing <a> when moved target is its SOLE meaningful child; moving heading inside shared <a> with sibling <p class='sibling'> lifts ONLY heading, keeps .sibling inside <a>/.copy, and preserves Reading body Sibling\\nThird", () => {
+    const sharedAnchorHtml = `<!doctype html><html><body>
+      <div class="deck">
+        <section class="slide" data-slide-id="shared-anchor" style="background:#0b0d12;color:#f6f3ec">
+          <div class="copy" style="position:relative;width:50%;height:100%">
+            <a href="#card">
+              <h1>Shared Heading</h1>
+              <p class="sibling">Sibling</p>
+            </a>
+            <p>Third</p>
+          </div>
+        </section>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "shared-anchor",
+          title: "Shared Heading",
+          text: "Sibling\nThird",
+          alt: [],
+        },
+      ],
+    };
+
+    const initial = parseSlideCanvas(manifest, sharedAnchorHtml, 0);
+    const heading = initial?.elements.find((e) => e.tag === "h1");
+    if (!heading) throw new Error("Missing shared-anchor heading");
+
+    const moved = moveCanvasElementInDeck(
+      manifest,
+      sharedAnchorHtml,
+      {},
+      0,
+      heading.id,
+      36,
+      18,
+    );
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("Move shared-anchor heading failed");
+
+    const doc = new DOMParser().parseFromString(moved.html, "text/html");
+    const slideRoot = doc.querySelector(
+      'section[data-slide-id="shared-anchor"]',
+    );
+    const copy = doc.querySelector(".copy");
+    const sharedAnchor = doc.querySelector('.copy > a[href="#card"]');
+    const siblingP = doc.querySelector('.copy > a[href="#card"] > p.sibling');
+    const spacer = doc.querySelector<HTMLElement>(
+      `.copy > a[href="#card"] > h1[data-oa-flow-spacer="${heading.id}"]`,
+    );
+    const movedH1 = doc.querySelector<HTMLElement>(
+      `[data-oa-el-id="${heading.id}"]`,
+    );
+
+    // ONLY h1 was lifted to slide root; <a> and <p class="sibling"> stay inside .copy!
+    expect(movedH1?.parentElement).toBe(slideRoot);
+    expect(sharedAnchor?.parentElement).toBe(copy);
+    expect(siblingP).not.toBeNull();
+    expect(siblingP?.parentElement).toBe(sharedAnchor);
+    expect(spacer).not.toBeNull();
+    expect(spacer?.nextElementSibling).toBe(siblingP);
+
+    // Reparsing yields only the 3 real elements (never duplicating cloned spacer text)
+    const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
+    expect(reparsed?.elements.map((e) => e.text)).toEqual([
+      "Shared Heading",
+      "Sibling",
+      "Third",
+    ]);
+
+    // Editing the moved heading triggers Reading mode sync -> emits moved heading at its original slot, body stays "Sibling\nThird"
+    const edited = updateCanvasElementTextInDeck(
+      moved.deck,
+      moved.html,
+      {},
+      0,
+      heading.id,
+      "Shared Heading Edited",
+    );
+    expect(edited?.deck.slides[0]?.title).toBe("Shared Heading Edited");
+    expect(edited?.deck.slides[0]?.text).toBe("Sibling\nThird");
+
+    // Non-whitespace text node sibling inside <a> ALSO prevents promoting <a>
+    const textSiblingAnchorHtml = `<!doctype html><html><body>
+      <div class="deck">
+        <section class="slide" data-slide-id="text-sib" style="background:#0b0d12;color:#f6f3ec">
+          <div class="copy">
+            <a href="#intro">Prefix text <h1>Anchored Title</h1></a>
+          </div>
+        </section>
+      </div></body></html>`;
+    const textSibManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "text-sib", title: "Anchored Title", text: "", alt: [] }],
+    };
+    const parsedTextSib = parseSlideCanvas(
+      textSibManifest,
+      textSiblingAnchorHtml,
+      0,
+    );
+    const textSibH1 = parsedTextSib?.elements.find((e) => e.tag === "h1");
+    if (!textSibH1) throw new Error("Missing text-sib heading");
+    const movedTextSib = moveCanvasElementInDeck(
+      textSibManifest,
+      textSiblingAnchorHtml,
+      {},
+      0,
+      textSibH1.id,
+      24,
+      14,
+    );
+    const textSibDoc = new DOMParser().parseFromString(
+      movedTextSib?.html ?? "",
+      "text/html",
+    );
+    const textSibRoot = textSibDoc.querySelector(
+      'section[data-slide-id="text-sib"]',
+    );
+    expect(
+      textSibDoc.querySelector(`[data-oa-el-id="${textSibH1.id}"]`)
+        ?.parentElement,
+    ).toBe(textSibRoot);
+    expect(
+      textSibDoc.querySelector('.copy > a[href="#intro"]')?.textContent,
+    ).toContain("Prefix text");
+  });
+
+  it("v6 Fix 2: cloned inert [data-oa-flow-spacer] preserves exact tag/classes/structure without overriding stylesheet layout, strips id/data-oa-el-id/name/tabindex/href/autofocus and disables form controls on clone + descendants, and Reading mode/text extraction/element discovery strictly ignore spacer & descendants", () => {
+    const richHtml = `<!doctype html><html><head><style>
+      .copy > h1.hero { font-size: 96px; line-height: 117px; margin: 72px 0 18px 0; }
+    </style></head><body>
+      <div class="deck">
+        <section class="slide" data-slide-id="styled" style="width:800px;height:450px;background:#0b0d12;color:#f6f3ec">
+          <div class="copy">
+            <h1 id="hero-id" class="hero display" name="hero-name" tabindex="0" autofocus onclick="alert(1)">Hero <a id="ref-link" href="https://example.com" name="ref-name" tabindex="2" autofocus onclick="evil()" style="visibility:visible;pointer-events:auto">Ref</a></h1>
+            <p>Untouched Subtitle</p>
+          </div>
+          <div class="gfx-wrap">
+            <figure data-oa-el-kind="graphic" id="fig-1" tabindex="0">
+              <img id="img-1" src="assets/chart.png" alt="Chart" />
+              <button id="btn-1" name="go" tabindex="1" autofocus onclick="boom()">Go</button>
+              <input id="inp-1" name="q" tabindex="2" autofocus />
+            </figure>
+          </div>
+        </section>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: ["assets/chart.png"],
+      slides: [
+        {
+          id: "styled",
+          title: "Hero Ref",
+          text: "Untouched Subtitle",
+          alt: ["Chart"],
+        },
+      ],
+    };
+
+    const initial = parseSlideCanvas(manifest, richHtml, 0);
+    const hero = initial?.elements.find((e) => e.tag === "h1");
+    const figure = initial?.elements.find((e) => e.tag === "figure");
+    if (!hero || !figure) throw new Error("Missing hero or figure");
+
+    const movedHero = moveCanvasElementInDeck(
+      manifest,
+      richHtml,
+      {},
+      0,
+      hero.id,
+      30,
+      12,
+    );
+    expect(movedHero).not.toBeNull();
+    if (!movedHero) throw new Error("Move hero failed");
+
+    const movedBoth = moveCanvasElementInDeck(
+      movedHero.deck,
+      movedHero.html,
+      {},
+      0,
+      figure.id,
+      55,
+      20,
+    );
+    expect(movedBoth).not.toBeNull();
+    if (!movedBoth) throw new Error("Move figure failed");
+
+    const doc = new DOMParser().parseFromString(movedBoth.html, "text/html");
+    const h1Spacer = doc.querySelector<HTMLElement>(
+      `.copy > h1.hero.display[data-oa-flow-spacer="${hero.id}"]`,
+    );
+    expect(h1Spacer).not.toBeNull();
+    expect(h1Spacer?.getAttribute("aria-hidden")).toBe("true");
+    expect(h1Spacer?.hasAttribute("inert")).toBe(true);
+    expect(h1Spacer?.hasAttribute("id")).toBe(false);
+    expect(h1Spacer?.hasAttribute("data-oa-el-id")).toBe(false);
+    expect(h1Spacer?.hasAttribute("name")).toBe(false);
+    expect(h1Spacer?.hasAttribute("tabindex")).toBe(false);
+    expect(h1Spacer?.hasAttribute("autofocus")).toBe(false);
+    expect(h1Spacer?.hasAttribute("onclick")).toBe(false);
+    expect(h1Spacer?.style.visibility).toBe("hidden");
+    expect(h1Spacer?.style.pointerEvents).toBe("none");
+    expect(h1Spacer?.getAttribute("style")).toMatch(/user-select\s*:\s*none/i);
+    // Stylesheet layout properties are NEVER overridden inline!
+    expect(h1Spacer?.style.margin).toBe("");
+    expect(h1Spacer?.style.padding).toBe("");
+    expect(h1Spacer?.style.fontSize).toBe("");
+    expect(h1Spacer?.style.height).toBe("");
+    expect(h1Spacer?.style.width).toBe("");
+
+    const clonedLink = h1Spacer?.querySelector<HTMLElement>("a");
+    expect(clonedLink).not.toBeNull();
+    expect(clonedLink?.hasAttribute("id")).toBe(false);
+    expect(clonedLink?.hasAttribute("href")).toBe(false);
+    expect(clonedLink?.hasAttribute("name")).toBe(false);
+    expect(clonedLink?.hasAttribute("tabindex")).toBe(false);
+    expect(clonedLink?.hasAttribute("autofocus")).toBe(false);
+    expect(clonedLink?.hasAttribute("onclick")).toBe(false);
+    expect(clonedLink?.style.visibility).toBe("");
+    expect(clonedLink?.style.pointerEvents).toBe("");
+
+    // Cloned form controls inside figure spacer are disabled and stripped of interactive attrs
+    const figSpacer = doc.querySelector<HTMLElement>(
+      `.gfx-wrap > figure[data-oa-flow-spacer="${figure.id}"]`,
+    );
+    expect(figSpacer).not.toBeNull();
+    expect(figSpacer?.hasAttribute("inert")).toBe(true);
+    expect(figSpacer?.hasAttribute("data-oa-el-kind")).toBe(false);
+    const clonedBtn = figSpacer?.querySelector("button");
+    const clonedInp = figSpacer?.querySelector("input");
+    expect(clonedBtn?.hasAttribute("disabled")).toBe(true);
+    expect(clonedBtn?.hasAttribute("id")).toBe(false);
+    expect(clonedBtn?.hasAttribute("name")).toBe(false);
+    expect(clonedBtn?.hasAttribute("tabindex")).toBe(false);
+    expect(clonedBtn?.hasAttribute("autofocus")).toBe(false);
+    expect(clonedBtn?.hasAttribute("onclick")).toBe(false);
+    expect(clonedInp?.hasAttribute("disabled")).toBe(true);
+    expect(clonedInp?.hasAttribute("id")).toBe(false);
+    expect(clonedInp?.hasAttribute("name")).toBe(false);
+    expect(clonedInp?.hasAttribute("tabindex")).toBe(false);
+    expect(clonedInp?.hasAttribute("autofocus")).toBe(false);
+
+    // extractPlainTextWithLineBreaks strictly ignores spacer and descendants (both modes)
+    if (!h1Spacer || !clonedLink) throw new Error("Missing spacer nodes");
+    expect(extractPlainTextWithLineBreaks(h1Spacer)).toBe("");
+    expect(extractPlainTextWithLineBreaks(clonedLink)).toBe("");
+    expect(
+      extractPlainTextWithLineBreaks(h1Spacer, { fromContentEditable: true }),
+    ).toBe("");
+    expect(
+      extractPlainTextWithLineBreaks(clonedLink, { fromContentEditable: true }),
+    ).toBe("");
+    const copyEl = doc.querySelector(".copy");
+    if (!copyEl) throw new Error("Missing .copy");
+    expect(extractPlainTextWithLineBreaks(copyEl).trim()).toBe(
+      "Untouched Subtitle",
+    );
+    expect(
+      extractPlainTextWithLineBreaks(copyEl, {
+        fromContentEditable: true,
+      }).trim(),
+    ).toBe("Untouched Subtitle");
+
+    // Reparse & Reading mode sync emit ONLY the real edited heading at its original slot (never duplicated!)
+    const edited = updateCanvasElementTextInDeck(
+      movedBoth.deck,
+      movedBoth.html,
+      {},
+      0,
+      hero.id,
+      "Updated Hero",
+    );
+    expect(edited?.deck.slides[0]?.title).toBe("Updated Hero");
+    expect(edited?.deck.slides[0]?.text).toBe("Untouched Subtitle");
+    const reparsed = parseSlideCanvas(
+      edited?.deck ?? movedBoth.deck,
+      edited?.html ?? movedBoth.html,
+      0,
+    );
+    expect(reparsed?.elements).toHaveLength(3);
+    expect(
+      reparsed?.elements.filter((e) => e.kind === "text").map((e) => e.text),
+    ).toEqual(["Updated Hero", "Untouched Subtitle"]);
   });
 });

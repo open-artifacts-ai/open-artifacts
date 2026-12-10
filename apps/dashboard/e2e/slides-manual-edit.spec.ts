@@ -1192,7 +1192,7 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
       const subtitleInColLeft =
         slide?.querySelector<HTMLElement>(".col-left > p");
       const spacer = slide?.querySelector<HTMLElement>(
-        ".col-left > span[data-oa-flow-spacer]",
+        ".col-left > h1[data-oa-flow-spacer]",
       );
       return {
         anchorIntact: Boolean(imgInAnchor),
@@ -1480,9 +1480,8 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
       );
       const copyP = slide?.querySelector<HTMLElement>(".copy > p") ?? null;
       const spacer =
-        slide?.querySelector<HTMLElement>(
-          ".copy > span[data-oa-flow-spacer]",
-        ) ?? null;
+        slide?.querySelector<HTMLElement>(".copy > h1[data-oa-flow-spacer]") ??
+        null;
       const imgInAnchor =
         slide?.querySelector(
           '.col-right > a[href="#appendix"] > img[src="https://cdn.example.com/appendix.png"]',
@@ -1495,14 +1494,20 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
         hasCopyP: Boolean(copyP),
         computedColor,
         spacerAriaHidden: spacer?.getAttribute("aria-hidden") ?? "",
-        spacerText: spacer?.textContent ?? "missing",
+        spacerInert: spacer?.hasAttribute("inert") ?? false,
+        spacerVisibility: spacer?.style.visibility ?? "",
+        spacerPointerEvents: spacer?.style.pointerEvents ?? "",
+        spacerHasElId: spacer?.hasAttribute("data-oa-el-id") ?? true,
         anchorIntact: Boolean(imgInAnchor),
       };
     });
     expect(computedChecks.hasCopyP).toBe(true);
     expect(computedChecks.computedColor).toBe("rgb(255, 107, 74)");
     expect(computedChecks.spacerAriaHidden).toBe("true");
-    expect(computedChecks.spacerText).toBe("");
+    expect(computedChecks.spacerInert).toBe(true);
+    expect(computedChecks.spacerVisibility).toBe("hidden");
+    expect(computedChecks.spacerPointerEvents).toBe("none");
+    expect(computedChecks.spacerHasElId).toBe(false);
     expect(computedChecks.anchorIntact).toBe(true);
 
     // 2b. Slide 3: standalone `<a>First</a>` before nested `<p>Second</p>` preserves Reading order after moving + editing Second!
@@ -1667,5 +1672,320 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
     expect(p82Id).toBeTruthy();
     expect(p82Id).not.toBe("cover-el-80");
     expect(p82Id).not.toBe("cover-el-79");
+  });
+
+  test("Cloned inert flow spacer & shared-<a> lift: saved deck.html keeps untouched subtitle at ~46% Y on 800x450 for stylesheet-sized heading, and moving heading inside shared <a> leaves .sibling inside .copy with Reading body Sibling\\nThird", async ({
+    page,
+    context,
+  }) => {
+    const v6Html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Cloned Flow Spacer + Shared Anchor</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  section.slide {
+    position: relative;
+    width: 800px;
+    height: 450px;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
+  .copy {
+    display: flow-root;
+    width: 50%;
+    height: 100%;
+    box-sizing: border-box;
+  }
+  .copy > h1 {
+    font-size: 48px;
+    line-height: 117px;
+    margin: 72px 0 18px 0;
+  }
+  .copy > p {
+    margin: 0;
+    font-size: 20px;
+    line-height: 28px;
+    color: rgb(255, 107, 74);
+  }
+</style>
+</head>
+<body>
+<div class="deck">
+  <section class="slide" data-slide-id="styled-flow" style="width:800px;height:450px;background:#0b0d12;color:#f6f3ec">
+    <div class="copy">
+      <h1 id="hero-h1" tabindex="0">Styled Heading</h1>
+      <p>Untouched Subtitle</p>
+    </div>
+  </section>
+  <section class="slide" data-slide-id="shared-anchor" style="width:800px;height:450px;background:#0b0d12;color:#f6f3ec">
+    <div class="copy">
+      <a href="#card">
+        <h1>Shared Heading</h1>
+        <p class="sibling">Sibling</p>
+      </a>
+      <p>Third</p>
+    </div>
+  </section>
+</div>
+</body>
+</html>`;
+    const v6Manifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "styled-flow",
+          title: "Styled Heading",
+          text: "Untouched Subtitle",
+          alt: [],
+        },
+        {
+          id: "shared-anchor",
+          title: "Shared Heading",
+          text: "Sibling\nThird",
+          alt: [],
+        },
+      ],
+    };
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await wireSlidesMock(page, {
+      manualEdit: true,
+      theme: "dark",
+      html: v6Html,
+      manifest: v6Manifest,
+    });
+    await page.goto(`/a/${DECK_ID}`);
+
+    const canvas = page.locator("[data-slides-visual-canvas]");
+    await expect(canvas).toBeVisible();
+
+    // (a) Slide 1: drag stylesheet-sized heading -> open saved deck.html directly in 800x450 Chromium page!
+    const styledHeading = canvas.locator('[data-canvas-el-label="Title box"]');
+    await expect(styledHeading).toBeVisible();
+    const hBox = await styledHeading.boundingBox();
+    expect(hBox).not.toBeNull();
+    if (!hBox) throw new Error("Missing styled heading box");
+
+    const savesBeforeStyledMove = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      hBox.x + hBox.width / 2 + 80,
+      hBox.y + hBox.height / 2 + 24,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeStyledMove);
+
+    // Canvas still shows only 2 elements (cloned spacer strictly ignored)
+    await expect(canvas.locator("[data-canvas-el]")).toHaveCount(2);
+
+    const savedHtmlAfterStyledMove = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { html: string } })
+          .__oaSlidesState?.html ?? "",
+    );
+
+    const deckPage = await context.newPage();
+    try {
+      await deckPage.setViewportSize({ width: 800, height: 450 });
+      // Measure baseline pre-move subtitle Y in real Chromium at 800x450
+      await deckPage.setContent(v6Html, { waitUntil: "load" });
+      const baselineYRatio = await deckPage.evaluate(() => {
+        const slide = document.querySelector<HTMLElement>(
+          'section[data-slide-id="styled-flow"]',
+        );
+        const subtitle = slide?.querySelector<HTMLElement>(".copy > p") ?? null;
+        if (!slide || !subtitle) return -1;
+        const slideRect = slide.getBoundingClientRect();
+        const subRect = subtitle.getBoundingClientRect();
+        return (subRect.top - slideRect.top) / slideRect.height;
+      });
+      expect(baselineYRatio).toBeCloseTo(0.46, 2);
+
+      // Now open the saved deck.html directly in Chromium at 800x450!
+      await deckPage.setContent(savedHtmlAfterStyledMove, {
+        waitUntil: "load",
+      });
+
+      const directMetrics = await deckPage.evaluate(() => {
+        const slide = document.querySelector<HTMLElement>(
+          'section[data-slide-id="styled-flow"]',
+        );
+        const subtitle = slide?.querySelector<HTMLElement>(".copy > p") ?? null;
+        const spacer =
+          slide?.querySelector<HTMLElement>(
+            ".copy > h1[data-oa-flow-spacer]",
+          ) ?? null;
+        if (!slide || !subtitle || !spacer) {
+          return null;
+        }
+        const slideRect = slide.getBoundingClientRect();
+        const subRect = subtitle.getBoundingClientRect();
+        const spacerStyle = window.getComputedStyle(spacer);
+        const subStyle = window.getComputedStyle(subtitle);
+        return {
+          slideHeight: slideRect.height,
+          subtitleYRatio: (subRect.top - slideRect.top) / slideRect.height,
+          subtitleColor: subStyle.color,
+          spacerAriaHidden: spacer.getAttribute("aria-hidden"),
+          spacerInert: spacer.hasAttribute("inert"),
+          spacerHasId: spacer.hasAttribute("id"),
+          spacerHasElId: spacer.hasAttribute("data-oa-el-id"),
+          spacerHasTabindex: spacer.hasAttribute("tabindex"),
+          spacerVisibility: spacerStyle.visibility,
+          spacerPointerEvents: spacerStyle.pointerEvents,
+          spacerUserSelect: spacerStyle.userSelect,
+          spacerInlineMargin: spacer.style.margin,
+          spacerInlineHeight: spacer.style.height,
+          spacerInlineFontSize: spacer.style.fontSize,
+        };
+      });
+
+      expect(directMetrics).not.toBeNull();
+      // 72px margin-top + 117px line-height + 18px margin-bottom = 207px / 450px = 46% Y (NOT 26%!)
+      expect(directMetrics?.subtitleYRatio).toBeCloseTo(baselineYRatio, 3);
+      expect(directMetrics?.subtitleYRatio).toBeGreaterThan(0.44);
+      expect(directMetrics?.subtitleYRatio).toBeLessThan(0.48);
+      expect(directMetrics?.subtitleColor).toBe("rgb(255, 107, 74)");
+      expect(directMetrics?.spacerAriaHidden).toBe("true");
+      expect(directMetrics?.spacerInert).toBe(true);
+      expect(directMetrics?.spacerHasId).toBe(false);
+      expect(directMetrics?.spacerHasElId).toBe(false);
+      expect(directMetrics?.spacerHasTabindex).toBe(false);
+      expect(directMetrics?.spacerVisibility).toBe("hidden");
+      expect(directMetrics?.spacerPointerEvents).toBe("none");
+      expect(directMetrics?.spacerUserSelect).toBe("none");
+      expect(directMetrics?.spacerInlineMargin).toBe("");
+      expect(directMetrics?.spacerInlineHeight).toBe("");
+      expect(directMetrics?.spacerInlineFontSize).toBe("");
+    } finally {
+      await deckPage.close();
+    }
+
+    // (b) Slide 2: moving heading inside shared <a> with sibling <p class="sibling"> leaves .sibling inside .copy & preserves Reading body "Sibling\nThird"
+    await page.locator('[data-slide-select="1"]').click();
+    const sharedHeading = canvas.locator('[data-canvas-el-label="Title box"]');
+    await expect(sharedHeading).toBeVisible();
+    await expect(canvas.locator("[data-canvas-el]")).toHaveCount(3);
+    const sharedBox = await sharedHeading.boundingBox();
+    expect(sharedBox).not.toBeNull();
+    if (!sharedBox) throw new Error("Missing shared heading box");
+
+    const savesBeforeSharedMove = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await page.mouse.move(
+      sharedBox.x + sharedBox.width / 2,
+      sharedBox.y + sharedBox.height / 2,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      sharedBox.x + sharedBox.width / 2 + 70,
+      sharedBox.y + sharedBox.height / 2 + 20,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeSharedMove);
+
+    // Still exactly 3 canvas elements (cloned spacer strictly ignored)
+    await expect(canvas.locator("[data-canvas-el]")).toHaveCount(3);
+
+    // Edit moved heading to trigger Reading mode manifest sync
+    const savesBeforeEdit = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await sharedHeading.dblclick();
+    const editable = sharedHeading.locator("[data-canvas-el-text]");
+    await expect(editable).toHaveAttribute("contenteditable", "true");
+    await editable.evaluate((node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    });
+    await page.keyboard.type("Shared Heading Edited");
+    await editable.blur();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBeforeEdit);
+
+    const sharedResult = await page.evaluate(() => {
+      const state = (
+        window as unknown as {
+          __oaSlidesState?: {
+            html: string;
+            manifest: { slides: Array<{ title: string; text: string }> };
+          };
+        }
+      ).__oaSlidesState;
+      const doc = new DOMParser().parseFromString(
+        state?.html ?? "",
+        "text/html",
+      );
+      const slide = doc.querySelector('section[data-slide-id="shared-anchor"]');
+      const copy = slide?.querySelector(".copy");
+      const anchor = slide?.querySelector('.copy > a[href="#card"]');
+      const sibling = slide?.querySelector(
+        '.copy > a[href="#card"] > p.sibling',
+      );
+      const spacer = slide?.querySelector(
+        '.copy > a[href="#card"] > h1[data-oa-flow-spacer]',
+      );
+      const movedH1 = slide?.querySelector(":scope > h1[data-oa-el-id]");
+      return {
+        anchorInCopy: Boolean(anchor && copy && anchor.parentElement === copy),
+        siblingInAnchor: Boolean(
+          sibling && anchor && sibling.parentElement === anchor,
+        ),
+        spacerBeforeSibling: Boolean(
+          spacer && sibling && spacer.nextElementSibling === sibling,
+        ),
+        movedH1AtSlideRoot: Boolean(movedH1),
+        title: state?.manifest.slides[1]?.title ?? "",
+        text: state?.manifest.slides[1]?.text ?? "",
+      };
+    });
+
+    expect(sharedResult.anchorInCopy).toBe(true);
+    expect(sharedResult.siblingInAnchor).toBe(true);
+    expect(sharedResult.spacerBeforeSibling).toBe(true);
+    expect(sharedResult.movedH1AtSlideRoot).toBe(true);
+    expect(sharedResult.title).toBe("Shared Heading Edited");
+    expect(sharedResult.text).toBe("Sibling\nThird");
   });
 });
