@@ -24,6 +24,8 @@ export function DesignMeasuredDialog({
   measured,
   source,
   version,
+  artifactId,
+  imageVersion,
   imageBase,
   saving,
   failure,
@@ -34,6 +36,8 @@ export function DesignMeasuredDialog({
   measured: MeasuredDraft;
   source: DesignSource;
   version: number;
+  artifactId?: string;
+  imageVersion?: number;
   imageBase?: string;
   saving: boolean;
   failure?: string;
@@ -112,6 +116,8 @@ export function DesignMeasuredDialog({
                         projection={projected}
                         appearance={state.native.appearance}
                         styles={state.native.styles}
+                        artifactId={artifactId}
+                        imageVersion={imageVersion}
                         imageBase={imageBase}
                         version={version}
                         onSelect={() => {}}

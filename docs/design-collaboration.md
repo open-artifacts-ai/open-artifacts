@@ -212,7 +212,7 @@ Migration 0068 adds the bounded upload lifecycle. Admission charges outstanding 
 
 ### Server and content worker compatibility
 
-Migration 0070 adds native Design flags to artifacts and versions. Design-aware workers report `design` and serve the generated preview while retaining `design/project.json` as the typed version entry. Run the forward migration before starting that worker pair.
+Migration 0088 (`0088_design_native.sql`) adds native Design flags to artifacts and versions. Design-aware workers report `design` and serve the generated preview while retaining `design/project.json` as the typed version entry. Run the forward migration before starting that worker pair.
 
 After the first Design write, rolling back either worker degrades Design availability. An older app can list the artifact as HTML, and an older content worker can serve the typed JSON as the default view. Direct authorized preview files and fixed version bytes remain available. D1 rejects old generic writes and restores to a Design atomically, including their version bump. Existing metadata settings still obey the same access rules.
 

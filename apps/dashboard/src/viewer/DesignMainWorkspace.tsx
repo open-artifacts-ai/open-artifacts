@@ -441,6 +441,7 @@ export function DesignMainWorkspace({
       <div className="relative min-h-0 flex-1">
         <DesignCanvas
           artifactId={artifactId}
+          assetVersion={base.version}
           workbenchRoot={root.id}
           source={localSource}
           native={draftNative}

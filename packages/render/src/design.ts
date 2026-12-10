@@ -236,7 +236,7 @@ function renderNative(
       const { width, height } = size ?? designArtboardPreset(board.device);
       // Versioned HTML is the scrollable Preview; the editor renders its own clipped Canvas.
       const viewport = surface
-        ? ` data-design-surface tabindex="0" style="width:${width}px;height:${height}px;background-color:${board.background}"`
+        ? ` data-design-surface${board.background === "transparent" ? '="transparent"' : ""} tabindex="0" style="width:${width}px;height:${height}px;background-color:${board.background}"`
         : hybrid
           ? ` tabindex="0" style="width:${width}px;max-width:none;height:${height}px;min-height:0;overflow:auto;align-content:safe center"`
           : size

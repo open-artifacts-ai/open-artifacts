@@ -195,6 +195,7 @@ export function useDesignCameras(artifactId: string) {
 
 export function DesignCanvas({
   artifactId,
+  assetVersion,
   workbenchRoot,
   commit,
   source,
@@ -217,6 +218,7 @@ export function DesignCanvas({
   version,
 }: {
   artifactId: string;
+  assetVersion?: number;
   workbenchRoot?: string;
   commit: DesignCommitController;
   source: DesignSource;
@@ -1362,6 +1364,8 @@ export function DesignCanvas({
         native,
         source,
         version,
+        artifactId,
+        imageVersion: assetVersion ?? version,
         imageBase,
         live,
         scale: viewport.scale,
@@ -3325,6 +3329,8 @@ export function DesignCanvas({
           measured={measured}
           source={source}
           version={version}
+          artifactId={artifactId}
+          imageVersion={assetVersion ?? version}
           imageBase={imageBase}
           saving={commit.status === "saving" || !!definitionGeometry?.busy}
           failure={
@@ -3868,6 +3874,8 @@ export function DesignCanvas({
                     projection={projection}
                     appearance={shownAppearance}
                     styles={native.styles}
+                    artifactId={artifactId}
+                    imageVersion={assetVersion ?? version}
                     imageBase={imageBase}
                     imagePreviews={imagePreviews}
                     version={version}

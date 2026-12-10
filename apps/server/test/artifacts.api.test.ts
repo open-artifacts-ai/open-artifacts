@@ -106,8 +106,17 @@ describe("list", () => {
     expect(created.status, await created.clone().text()).toBe(201);
     const { id } = DesignCommitSchema.parse(await created.json());
     const path = R.artifact(id);
-    const listIds = async (who: U, qs: string) =>
-      (await items(who, qs)).items.map((artifact) => artifact.id);
+    const listIds = async (who: U, qs: string) => {
+      const r = await api(
+        app,
+        qs ? `${R.artifacts}?${qs}` : R.artifacts,
+        who.cookie,
+        {},
+        designEnv,
+      );
+      expect(r.status).toBe(200);
+      return Page.parse(await r.json()).items.map((artifact) => artifact.id);
+    };
     expect(await listIds(owner, "format=design")).toContain(id);
     expect(
       (

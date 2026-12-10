@@ -411,6 +411,12 @@ const next = () => {
 };
 const on = (f: Fake) =>
   ({ ...(env as Env), BROWSER: f.binding, SERVER_THUMBNAILS: "on" }) as Env;
+const designEnv = {
+  ...(env as Env),
+  FLAG_OVERRIDES: "design.enabled=true",
+} as Env;
+const designOn = (f: Fake) =>
+  ({ ...on(f), FLAG_OVERRIDES: "design.enabled=true" }) as Env;
 const capture = (id: string, v: number, f: Fake, e: Env = on(f)) =>
   captureThumbnail(e, id, v, { now: next() });
 
@@ -440,7 +446,7 @@ describe("Design preview admission", () => {
   const makeDesign = async () => {
     const boardId = crypto.randomUUID();
     const design = await createDesign(
-      env,
+      designEnv,
       mintTestCaller(memberCaller(owner)),
       {
         requestId: crypto.randomUUID(),
@@ -473,7 +479,7 @@ describe("Design preview admission", () => {
     await putShare(env, owner, id, { email: member.email, role: "viewer" });
     const browser = fake({ geometry });
     const credential = await createPat(env, member.id, "Read-only preview");
-    const client = await connect(credential.token, { env: on(browser) });
+    const client = await connect(credential.token, { env: designOn(browser) });
     try {
       expect(
         (await tool(client, "design_inspect", { id, boardId })).isError,
@@ -494,7 +500,7 @@ describe("Design preview admission", () => {
     const caller = memberCaller(owner);
     await expect(
       captureDesignBoard(
-        on(browser),
+        designOn(browser),
         id,
         1,
         boardId,
@@ -510,7 +516,7 @@ describe("Design preview admission", () => {
       for (let i = 0; i < 5; i++) {
         clock.mockReturnValue(start + i * THUMB.launchGapMs);
         await captureDesignBoard(
-          on(browser),
+          designOn(browser),
           id,
           1,
           boardId,
@@ -522,7 +528,7 @@ describe("Design preview admission", () => {
       clock.mockReturnValue(start + 5 * THUMB.launchGapMs);
       await expect(
         captureDesignBoard(
-          on(browser),
+          designOn(browser),
           id,
           1,
           boardId,
@@ -546,7 +552,7 @@ describe("Design preview admission", () => {
     const { id, boardId } = await makeDesign();
     const browser = fake({ geometry, sizes: [16_000] });
     const credential = await createPat(env, owner.id, "Bounded preview");
-    const client = await connect(credential.token, { env: on(browser) });
+    const client = await connect(credential.token, { env: designOn(browser) });
     try {
       const result = await tool(client, "design_inspect", {
         id,
@@ -586,7 +592,7 @@ describe("Design preview admission", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {
       await captureDesignBoard(
-        on(browser),
+        designOn(browser),
         id,
         1,
         boardId,
@@ -602,7 +608,7 @@ describe("Design preview admission", () => {
       clock.mockReturnValue(now + THUMB.launchGapMs);
       await expect(
         captureDesignBoard(
-          on(browser),
+          designOn(browser),
           id,
           1,
           boardId,
@@ -641,7 +647,7 @@ describe("Design preview admission", () => {
       );
       await expect(
         captureDesignBoard(
-          on(preview),
+          designOn(preview),
           id,
           1,
           boardId,
@@ -653,7 +659,7 @@ describe("Design preview admission", () => {
       expect(preview.launched).toBe(0);
       clock.mockReturnValue(now + THUMB.launchGapMs);
       await captureDesignBoard(
-        on(preview),
+        designOn(preview),
         id,
         1,
         boardId,
@@ -1143,7 +1149,7 @@ describe("captureThumbnail", () => {
     const boardId = crypto.randomUUID();
     const elementId = crypto.randomUUID();
     const design = await createDesign(
-      env,
+      designEnv,
       mintTestCaller(memberCaller(owner)),
       {
         requestId: crypto.randomUUID(),
@@ -1180,13 +1186,13 @@ describe("captureThumbnail", () => {
       sizes: [1_000],
     });
     const credential = await createPat(env, owner.id, "Preview agent");
-    const client = await connect(credential.token, { env: on(browser) });
+    const client = await connect(credential.token, { env: designOn(browser) });
     const outsider = await login(
       `preview-outsider-${crypto.randomUUID()}@x.com`,
     );
     const outsiderPat = await createPat(env, outsider.userId, "Outside agent");
     const outsideClient = await connect(outsiderPat.token, {
-      env: on(browser),
+      env: designOn(browser),
     });
     const input = { id: design.id, boardId, version: 1, preview: true };
     try {

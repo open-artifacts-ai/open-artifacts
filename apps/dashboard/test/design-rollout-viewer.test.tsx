@@ -1,6 +1,7 @@
 import {
   DEFAULT_RUNTIME_FLAGS,
   DESIGN_SOURCE,
+  DESIGN_SURFACE_CSS,
   designPath,
   type Me,
   R,
@@ -13,6 +14,7 @@ import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
 import { Filters } from "../src/library/Filters";
+import { ArtboardContent } from "../src/viewer/ArtboardContent";
 import { DesignLayers } from "../src/viewer/DesignLayers";
 import { Diff } from "../src/viewer/Diff";
 import { calls, installHarness, lastClient, server, wrapper } from "./harness";
@@ -150,4 +152,101 @@ it("gates Design diff picker and snapshot fetches behind design.enabled", async 
   expect(designCalls.filter((c) => c.path === designPath(id))).toHaveLength(0);
   expect(screen.queryByRole("tab", { name: "Preview" })).toBeNull();
   expect(screen.queryByLabelText("From version")).toBeNull();
+});
+
+it("loads saved Design images from the same-origin versionFile route and marks transparent surfaces for theme contrast", () => {
+  const originalResizeObserver = globalThis.ResizeObserver;
+  const originalFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+  if (!document.fonts) {
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    });
+  }
+  try {
+    const imagePath = `design/assets/${"a".repeat(64)}.webp`;
+    const boardId = "00000000-0000-4000-8000-000000000010";
+    const imageId = "00000000-0000-4000-8000-000000000011";
+    const headingId = "00000000-0000-4000-8000-000000000012";
+    const { container, rerender, unmount } = render(
+      <ArtboardContent
+        artifactId="art_design_img"
+        imageVersion={4}
+        version={1}
+        imageBase="https://content.example.test/s/token/__view"
+        artboard={{
+          id: boardId,
+          name: "Transparent Board",
+          device: "desktop",
+          background: "transparent",
+          elements: [
+            { id: headingId, kind: "heading" },
+            { id: imageId, kind: "image" },
+          ],
+        }}
+        height={432}
+        elements={{
+          [headingId]: { revision: "r1", value: "Readable Heading" },
+          [imageId]: { revision: "r2", value: "Saved Photo" },
+        }}
+        appearance={{
+          [imageId]: { revision: "r3", value: { image: imagePath } },
+        }}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe(
+      R.versionFile("art_design_img", 4, imagePath),
+    );
+    expect(img?.getAttribute("src")).not.toContain("content.example.test");
+
+    const surface = container.querySelector("[data-design-surface]");
+    expect(surface?.getAttribute("data-design-surface")).toBe("transparent");
+    expect(DESIGN_SURFACE_CSS).toContain(
+      '[data-design-surface="transparent"][data-design-surface="transparent"]',
+    );
+    expect(DESIGN_SURFACE_CSS).toContain("color: var(--oa-text, #15181c);");
+
+    // Explicit hex background keeps non-transparent surface attribute so dark-mode
+    // text does not turn white on a white artboard.
+    rerender(
+      <ArtboardContent
+        artifactId="art_design_img"
+        version={4}
+        artboard={{
+          id: boardId,
+          name: "White Board",
+          device: "desktop",
+          background: "#ffffff",
+          elements: [{ id: headingId, kind: "heading" }],
+        }}
+        height={432}
+        elements={{
+          [headingId]: { revision: "r1", value: "Dark on White" },
+        }}
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(
+      container
+        .querySelector("[data-design-surface]")
+        ?.getAttribute("data-design-surface"),
+    ).toBe("");
+    unmount();
+  } finally {
+    globalThis.ResizeObserver = originalResizeObserver;
+    if (originalFonts) Object.defineProperty(document, "fonts", originalFonts);
+    else delete (document as unknown as { fonts?: unknown }).fonts;
+  }
 });

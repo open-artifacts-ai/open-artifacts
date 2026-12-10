@@ -3,6 +3,7 @@ import {
   designElementStyles,
   designMark,
   type projectDesignComponents,
+  R,
   resolveDesignAppearance,
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
@@ -23,6 +24,8 @@ export function ArtboardContent({
   projection,
   appearance,
   styles,
+  artifactId,
+  imageVersion,
   imageBase,
   imagePreviews,
   version,
@@ -44,6 +47,8 @@ export function ArtboardContent({
   projection?: ReturnType<typeof projectDesignComponents>;
   appearance?: NonNullable<DesignSource["native"]>["appearance"];
   styles?: NonNullable<DesignSource["native"]>["styles"];
+  artifactId?: string;
+  imageVersion?: number;
   imageBase?: string;
   imagePreviews?: Readonly<Record<string, string>>;
   version: number;
@@ -164,7 +169,9 @@ export function ArtboardContent({
         const image = look?.image;
         const imageSrc = image?.startsWith("design/assets/")
           ? (imagePreviews?.[image] ??
-            (imageBase && new URL(image, imageBase).href))
+            (artifactId
+              ? R.versionFile(artifactId, imageVersion ?? version, image)
+              : imageBase && new URL(image, imageBase).href))
           : (image ??
             `data:image/svg+xml,${encodeURIComponent(designMark(look?.asset ?? "sun"))}`);
         const style = designElementStyles(
@@ -432,7 +439,9 @@ export function ArtboardContent({
       <div
         ref={frame}
         data-artboard-content
-        data-design-surface=""
+        data-design-surface={
+          artboard.background === "transparent" ? "transparent" : ""
+        }
         data-design-hybrid={hybrid ? "" : undefined}
         className="overflow-clip"
         style={{

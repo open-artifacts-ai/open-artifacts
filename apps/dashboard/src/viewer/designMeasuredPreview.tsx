@@ -40,6 +40,8 @@ type Request = {
   native: Native;
   source: DesignSource;
   version: number;
+  artifactId?: string;
+  imageVersion?: number;
   imageBase?: string;
   live: HTMLElement;
   scale: number;
@@ -191,7 +193,16 @@ const origin = (boxes: Boxes, id?: string) => {
 export async function previewMeasuredEdit(
   args: Request,
 ): Promise<MeasuredPreview> {
-  const { board, size, native, version, imageBase, signal } = args;
+  const {
+    board,
+    size,
+    native,
+    version,
+    artifactId,
+    imageVersion,
+    imageBase,
+    signal,
+  } = args;
   signal.throwIfAborted();
   const baseline = readBoxes(args.live, board, args.scale);
   const ids = args.edit.rootIds;
@@ -266,6 +277,8 @@ export async function previewMeasuredEdit(
           projection={projected}
           styles={native.styles}
           version={version}
+          artifactId={artifactId}
+          imageVersion={imageVersion}
           imageBase={imageBase}
           onSelect={() => {}}
           onOpenArtboard={() => {}}

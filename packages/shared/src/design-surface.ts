@@ -16,6 +16,9 @@ export const DESIGN_SURFACE_CSS = `
     padding: 0;
     container-type: inline-size;
   }
+  [data-design-surface="transparent"][data-design-surface="transparent"] {
+    color: var(--oa-text, #15181c);
+  }
   [data-design-surface][data-design-surface] [data-surface-layer] {
     appearance: none;
     box-sizing: border-box;

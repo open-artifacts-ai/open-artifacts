@@ -60,7 +60,7 @@ import { thumbnailType } from "../services/thumbs.js";
 import { utf8Encoder } from "../util/text.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { nativePredicate } from "./native-state.js";
-import { authorizePage } from "./proof.js";
+import { authorizePage, type PageProof, pageOf } from "./proof.js";
 import { seedSearchStmt } from "./version-statement-api.js";
 import { allocateVersion } from "./version-writes.js";
 
@@ -403,6 +403,17 @@ export async function copyPage(
       }
     }
 
+    const copiedComments =
+      input.copyComments === true && orig.comments === 1
+        ? await prepareCopiedComments(
+            env,
+            copyProof,
+            newArtifactId,
+            now,
+            written,
+          )
+        : null;
+
     const links =
       spaceId !== user.id && visibility === "public"
         ? " and not exists (select 1 from spaces where id = ? and kind = 'shared' and public_links = 0)"
@@ -570,14 +581,15 @@ export async function copyPage(
         "The space changed while copying. Please try again.",
       );
     }
+    mayBeCommitted = true;
 
     if (await isSlugUrlsEnabled(env, who, ctx)) {
       await assignArtifactSlug(env, user.id, newArtifactId, title);
     }
 
-    // Copy comments if requested AND comments are on for the original artifact.
-    if (input.copyComments === true && orig.comments === 1) {
-      await copyComments(env, orig.id, newArtifactId, now);
+    // Import the verified comment snapshot prepared before commit.
+    if (copiedComments) {
+      await importCopiedComments(env, newArtifactId, copiedComments);
     }
 
     await later(
@@ -601,21 +613,57 @@ export async function copyPage(
   }
 }
 
+type PreparedCopiedComments = {
+  toImport: ImportThread[];
+  picStmts: D1PreparedStatement[];
+  importedThrough: number;
+};
+
 /**
- * Copies open and resolved comment threads (and attached pictures) from
- * `fromId` into `toId` with fresh ids and fresh timestamps, keeping authors
- * and open/resolved status, and emitting zero notifications or asks.
+ * Re-verifies live source copy access and comments state before/after reading
+ * from the source DO. Throws 404 when access was revoked; returns false when
+ * comments were disabled while copy access still holds.
  */
-async function copyComments(
+async function verifySourceComments(
   env: Env,
-  fromId: string,
+  proof: PageProof<"copy">,
+): Promise<boolean> {
+  const fromId = pageOf(proof, "copy");
+  let guard: Awaited<ReturnType<typeof nativePredicate<"copy">>>;
+  try {
+    guard = await nativePredicate(env, proof, "copy");
+  } catch {
+    throw notFound();
+  }
+  // page-read-ok: after-authorize re-verifies live copy access and comments setting before/after reading source DO threads
+  const row = await env.DB.prepare(
+    `select a.comments from artifacts a where a.id = ? and ${guard.sql}`,
+  )
+    .bind(fromId, ...guard.params)
+    .first<{ comments: number }>();
+  if (!row) throw notFound();
+  return row.comments === 1;
+}
+
+/**
+ * Reads open and resolved comment threads (and copies attached pictures into
+ * `written`) from the source artifact after re-verifying live access before
+ * and after touching the source DO and picture bytes.
+ */
+async function prepareCopiedComments(
+  env: Env,
+  proof: PageProof<"copy">,
   toId: string,
   now: number,
-): Promise<void> {
-  // page-read-ok: after-authorize copies threads after authorize(copy)
+  written: string[],
+): Promise<PreparedCopiedComments | null> {
+  const fromId = pageOf(proof, "copy");
+  if (!(await verifySourceComments(env, proof))) return null;
+  // page-read-ok: after-authorize copies threads after re-verifying live copy access
   const listed = await runtimeStub(env, fromId).commentsList("all");
+  if (!(await verifySourceComments(env, proof))) return null;
   const srcThreads = listed.threads.filter((t) => t.comments.length > 0);
-  if (srcThreads.length === 0) return;
+  if (srcThreads.length === 0) return null;
 
   // Preserve chronological order with fresh monotonically increasing timestamps.
   const ordered = [...srcThreads].reverse();
@@ -662,7 +710,7 @@ async function copyComments(
   const picRows: PictureRow[] = [];
   for (let i = 0; i < oldCommentIds.length; i += 50) {
     const chunk = oldCommentIds.slice(i, i + 50);
-    // page-read-ok: after-authorize copies threads after authorize(copy)
+    // page-read-ok: after-authorize copies threads after re-verifying live copy access
     const { results } = await stmt(
       env.DB,
       `select id, user_id, type, r2_key, bytes, w, h, alt, comment_id
@@ -680,11 +728,12 @@ async function copyComments(
   for (const p of picRows) {
     const mapped = commentMap.get(p.comment_id);
     if (!mapped) continue;
-    // page-read-ok: after-authorize copies threads after authorize(copy)
+    // page-read-ok: after-authorize copies threads after re-verifying live copy access
     const obj = await env.FILES.get(p.r2_key).catch(() => null);
     if (!obj) continue;
     const data = new Uint8Array(await obj.arrayBuffer());
     const newKey = `files/${toId}/${newId()}`;
+    written.push(newKey);
     await putIdempotent(env.FILES, newKey, data, {
       httpMetadata: { contentType: p.type },
     });
@@ -711,12 +760,24 @@ async function copyComments(
     );
   }
 
-  await runtimeStub(env, toId).commentsImport(toImport);
-  picStmts.push(
+  if (picRows.length > 0 && !(await verifySourceComments(env, proof)))
+    return null;
+
+  return { toImport, picStmts, importedThrough: tick - 1 };
+}
+
+async function importCopiedComments(
+  env: Env,
+  toId: string,
+  prepared: PreparedCopiedComments,
+): Promise<void> {
+  await runtimeStub(env, toId).commentsImport(prepared.toImport);
+  const stmts = [
+    ...prepared.picStmts,
     stmt(
       env.DB,
       "insert into user_words_copy_origins(artifact_id, imported_through) values (?, ?)",
-    ).bind(toId, tick - 1),
-  );
-  await env.DB.batch(picStmts);
+    ).bind(toId, prepared.importedThrough),
+  ];
+  await env.DB.batch(stmts);
 }

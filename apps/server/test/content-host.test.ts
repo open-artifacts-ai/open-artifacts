@@ -478,7 +478,7 @@ describe("content host serving", () => {
   });
 
   it.each([true, false])(
-    "legacy NULL versions follow the fresh format (warm cache: %s)",
+    "legacy NULL versions keep cached format when warm and fall back when cold (warm cache: %s)",
     async (warm) => {
       const id = await pubSite({
         entry: "nested/index.html",
@@ -501,10 +501,15 @@ describe("content host serving", () => {
       });
       expect(updated.status, await updated.clone().text()).toBe(201);
       const rendered = await call(path);
-      expect(rendered.status).toBe(200);
-      expect(await rendered.text()).toContain(
-        'name="oa-format" content="markdown"',
-      );
+      if (warm) {
+        expect(rendered.status).toBe(302);
+        expect(rendered.headers.get("location")).toBe("nested/index.html");
+      } else {
+        expect(rendered.status).toBe(200);
+        expect(await rendered.text()).toContain(
+          'name="oa-format" content="markdown"',
+        );
+      }
     },
   );
 

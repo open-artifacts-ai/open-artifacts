@@ -10,7 +10,7 @@ import { expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
-import { api, login } from "./helpers.js";
+import { api, login, runIndex } from "./helpers.js";
 import { connect, textOf, tool } from "./mcp-helpers.js";
 
 const app = createApp();
@@ -273,5 +273,108 @@ it("flag-on MCP retains all four normal Design operations", async () => {
     expect(DesignCommitSchema.parse(undone.structuredContent).version).toBe(3);
   } finally {
     await client.close();
+  }
+});
+
+it("fails closed on format=design in REST and MCP list/search when design.enabled is false", async () => {
+  const owner = await login(`design-filter-flag-${req()}@x.com`);
+  const token = await createPat(env, owner.userId, "Filter flag agent");
+  const keyword = `DesignFilterToken${req().slice(0, 8)}`;
+  const created = await api(
+    app,
+    DESIGN_CREATE_PATH,
+    token.token,
+    {
+      method: "POST",
+      body: { requestId: req(), title: keyword },
+    },
+    on,
+  );
+  expect(created.status).toBe(201);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  await runIndex(id);
+
+  // REST list & search with format=design fail closed (404) when flag is off.
+  for (const path of [
+    `${R.artifacts}?format=design`,
+    `${R.search}?q=${encodeURIComponent(keyword)}&format=design`,
+  ]) {
+    const res = await api(app, path, token.token, {}, off);
+    expect(res.status, path).toBe(404);
+    expect(await res.json()).toMatchObject({
+      error: { message: "Design is not enabled on this instance." },
+    });
+  }
+
+  // REST list & search with format=design return the artifact when flag is on.
+  const listOn = await api(
+    app,
+    `${R.artifacts}?format=design`,
+    token.token,
+    {},
+    on,
+  );
+  expect(listOn.status).toBe(200);
+  expect(
+    ((await listOn.json()) as { items: { id: string }[] }).items.map(
+      (i) => i.id,
+    ),
+  ).toContain(id);
+  const searchOn = await api(
+    app,
+    `${R.search}?q=${encodeURIComponent(keyword)}&format=design`,
+    token.token,
+    {},
+    on,
+  );
+  expect(searchOn.status).toBe(200);
+  expect(
+    ((await searchOn.json()) as { items: { id: string }[] }).items.map(
+      (i) => i.id,
+    ),
+  ).toContain(id);
+
+  // MCP list_artifacts & search_artifacts fail closed when flag is off.
+  const clientOff = await connect(token.token, { env: off });
+  try {
+    const mcpListOff = await tool(clientOff, "list_artifacts", {
+      format: "design",
+    });
+    expect(mcpListOff.isError).toBe(true);
+    expect(textOf(mcpListOff)).toContain("Design is not enabled");
+    const mcpSearchOff = await tool(clientOff, "search_artifacts", {
+      q: keyword,
+      format: "design",
+    });
+    expect(mcpSearchOff.isError).toBe(true);
+    expect(textOf(mcpSearchOff)).toContain("Design is not enabled");
+  } finally {
+    await clientOff.close();
+  }
+
+  // MCP list_artifacts & search_artifacts succeed when flag is on.
+  const clientOn = await connect(token.token, { env: on });
+  try {
+    const mcpListOn = await tool(clientOn, "list_artifacts", {
+      format: "design",
+    });
+    expect(mcpListOn.isError).not.toBe(true);
+    expect(
+      (mcpListOn.structuredContent as { items: { id: string }[] }).items.map(
+        (i) => i.id,
+      ),
+    ).toContain(id);
+    const mcpSearchOn = await tool(clientOn, "search_artifacts", {
+      q: keyword,
+      format: "design",
+    });
+    expect(mcpSearchOn.isError).not.toBe(true);
+    expect(
+      (mcpSearchOn.structuredContent as { items: { id: string }[] }).items.map(
+        (i) => i.id,
+      ),
+    ).toContain(id);
+  } finally {
+    await clientOn.close();
   }
 });

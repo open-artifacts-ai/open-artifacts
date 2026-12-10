@@ -122,6 +122,7 @@ import {
   pageChatOn,
   resolveChatBinding,
 } from "./chat.js";
+import { isDesignEnabled } from "./design-enabled.js";
 import { apiFormat, refuseDocSettings } from "./doc-format.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
@@ -1135,9 +1136,10 @@ export function artifactFilterConditions(
   caller: Caller,
   q: ArtifactFilters,
   slidesEnabled = true,
+  designEnabled = true,
 ) {
   const conds: SQL[] = [];
-  conds.push(...slidesFilterConditions(q.format, slidesEnabled));
+  conds.push(...slidesFilterConditions(q.format, slidesEnabled, designEnabled));
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
     conds.push(
@@ -1194,6 +1196,7 @@ export function listQuery(
   opts?: {
     excludeMemory?: boolean;
     slidesEnabled?: boolean;
+    designEnabled?: boolean;
     ids?: readonly string[];
   },
 ) {
@@ -1203,7 +1206,12 @@ export function listQuery(
   const me = caller.kind === "user" ? caller.user.id : "";
   const conds: (SQL | undefined)[] = [
     ...listWhereConditions(caller, q, opts),
-    ...artifactFilterConditions(caller, q, opts?.slidesEnabled ?? true),
+    ...artifactFilterConditions(
+      caller,
+      q,
+      opts?.slidesEnabled ?? true,
+      opts?.designEnabled ?? true,
+    ),
     // Full-text over title/description/body (same sanitizer as search).
     q.q?.trim() ? ftsFilter(q.q) : undefined,
   ];
@@ -1256,9 +1264,14 @@ export async function list(
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  const slidesOn = await isSlidesEnabled(env, caller);
+  const [slidesOn, designOn] = await Promise.all([
+    isSlidesEnabled(env, caller),
+    isDesignEnabled(env, caller),
+  ]);
   if (qIn.format === "slides" && !slidesOn)
     throw new ApiError("not_found", "Not found");
+  if (qIn.format === "design" && !designOn)
+    throw new ApiError("not_found", "Design is not enabled on this instance.");
   let q = qIn;
   if (q.folderId !== undefined) {
     // #1499: off (the runtime flag) it is the same 404 as a folder that does
@@ -1307,13 +1320,14 @@ export async function list(
     caller,
     q,
     [
-      ...artifactFilterConditions(caller, q, slidesOn),
+      ...artifactFilterConditions(caller, q, slidesOn, designOn),
       q.q?.trim() ? ftsFilter(q.q) : undefined,
     ],
     (batchQ, ids) =>
       listQuery(env, caller, batchQ, {
         excludeMemory: opts?.excludeMemory,
         slidesEnabled: slidesOn,
+        designEnabled: designOn,
         ids,
       }),
     async (rawBatch, moreInSql, round, encodeCursor) => {

@@ -270,7 +270,7 @@ async function load(
     row.vdesign === undefined
   )
     return null;
-  let format: Format | null;
+  let format: Format;
   try {
     const artifact = decodeArtifactFormat(
       row.format,
@@ -282,7 +282,8 @@ async function load(
       row.vformat ?? null,
       row.vdesign,
     );
-    format = row.vslides === 1 && row.vdesign === 0 ? "slides" : decoded;
+    format =
+      row.vslides === 1 && row.vdesign === 0 ? "slides" : (decoded ?? artifact);
   } catch {
     return null;
   }

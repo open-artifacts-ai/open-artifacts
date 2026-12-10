@@ -16,15 +16,18 @@ export const PIN_CHAT_SQL =
 export const slidesFilterConditions = (
   format?: Format,
   slidesEnabled = true,
+  designEnabled = true,
 ): SQL[] =>
   format === "doc"
     ? [eq(artifacts.doc, 1)]
     : format === "design"
-      ? [
-          eq(artifacts.nativeDesign, 1),
-          eq(artifacts.doc, 0),
-          eq(artifacts.slides, 0),
-        ]
+      ? designEnabled
+        ? [
+            eq(artifacts.nativeDesign, 1),
+            eq(artifacts.doc, 0),
+            eq(artifacts.slides, 0),
+          ]
+        : [sql`0`]
       : format === "slides"
         ? slidesEnabled
           ? [eq(artifacts.slides, 1)]

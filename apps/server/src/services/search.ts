@@ -50,6 +50,7 @@ import {
   toSummary,
 } from "./artifacts.js";
 import { isPageChatEnabled } from "./chat.js";
+import { isDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { isSlidesEnabled } from "./slides.js";
 
@@ -516,6 +517,7 @@ export function searchQuery(
     excludeMemory?: boolean;
   } = {},
   slidesEnabled = true,
+  designEnabled = true,
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -562,14 +564,7 @@ export function searchQuery(
       and(
         m ? sql`${artifactSearch} match ${m}` : undefined,
         eq(artifacts.archived, 0),
-        listFilterSql(
-          caller,
-          filters.scope ?? "all",
-          false,
-          spaceId,
-          undefined,
-          filters.format,
-        ),
+        listFilterSql(caller, filters.scope ?? "all", false, spaceId),
         // #1499: the whole subtree, by the closure table (one uncorrelated set).
         filters.folderId === undefined
           ? undefined
@@ -578,6 +573,7 @@ export function searchQuery(
           caller,
           { ...filters, agentVia },
           slidesEnabled,
+          designEnabled,
         ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
       ),
@@ -616,9 +612,14 @@ export async function search(
 ): Promise<Page<SearchHit>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
-  const slidesOn = await isSlidesEnabled(env, caller);
+  const [slidesOn, designOn] = await Promise.all([
+    isSlidesEnabled(env, caller),
+    isDesignEnabled(env, caller),
+  ]);
   if (opts?.format === "slides" && !slidesOn)
     throw new ApiError("not_found", "Not found");
+  if (opts?.format === "design" && !designOn)
+    throw new ApiError("not_found", "Design is not enabled on this instance.");
   const m = sanitizeQuery(q);
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
@@ -658,6 +659,7 @@ export async function search(
     agentVia,
     opts,
     slidesOn,
+    designOn,
   );
   const page = rows.slice(0, pageSize);
   const next = offset + pageSize;

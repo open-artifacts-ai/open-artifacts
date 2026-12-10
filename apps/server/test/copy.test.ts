@@ -1355,4 +1355,83 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
       setRetryDeps(null);
     }
   });
+
+  it("re-verifies source access before reading live DO comments so comments added after revocation never reach the copier", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "Revoked Mid-Copy",
+      format: "html",
+      content: "<h1>before revoke</h1>",
+    });
+    expect(
+      (
+        await api(app as never, R.shares(orig.id), owner.cookie, {
+          method: "PUT",
+          body: { email: viewer.email, role: "viewer" },
+        })
+      ).status,
+    ).toBe(200);
+
+    const beforeCount = await env.DB.prepare(
+      "select count(*) as n from artifacts where owner_id = ?",
+    )
+      .bind(viewer.userId)
+      .first<{ n: number }>();
+
+    // Simulate revocation + a sensitive comment posted while files are streaming,
+    // right before copyPage reads live comments from the source DO.
+    let revokedDuringStream = false;
+    const filesProxy = new Proxy(env.FILES, {
+      get(target, prop) {
+        if (prop === "get") {
+          return async (key: string, options?: R2GetOptions) => {
+            const obj = await target.get(key, options);
+            if (!revokedDuringStream && key.startsWith(`files/${orig.id}/`)) {
+              revokedDuringStream = true;
+              const unshare = await api(
+                app as never,
+                R.share(orig.id, viewer.email),
+                owner.cookie,
+                { method: "DELETE" },
+              );
+              expect(unshare.status).toBe(204);
+              const postComment = await api(
+                app as never,
+                R.comments(orig.id),
+                owner.cookie,
+                {
+                  method: "POST",
+                  body: {
+                    anchor: { kind: "note" },
+                    body: "TOP_SECRET_AFTER_REVOKE",
+                  },
+                },
+              );
+              expect(postComment.status).toBe(201);
+            }
+            return obj;
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const res = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      viewer.cookie,
+      { method: "POST", body: { copyComments: true } },
+      { ...env, FILES: filesProxy } as Env,
+    );
+    expect(revokedDuringStream).toBe(true);
+    expect(res.status).toBe(404);
+
+    // No copy artifact was committed for the copier.
+    const afterCount = await env.DB.prepare(
+      "select count(*) as n from artifacts where owner_id = ?",
+    )
+      .bind(viewer.userId)
+      .first<{ n: number }>();
+    expect(afterCount?.n).toBe(beforeCount?.n);
+  });
 });
