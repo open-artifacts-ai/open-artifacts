@@ -1,13 +1,17 @@
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   type ArtifactSummary,
+  DesignApplySchema,
+  type DesignResolvedNode,
   DOC_ENTRY,
+  designArtboardPreset,
   type GetArtifactResult,
   type ListQuery,
+  projectDesignComponents,
   type VersionInfo,
   viewerPath,
 } from "@oa/shared";
-import { capOfCaller } from "../../auth/authz.js";
+import { authorize, capOfCaller } from "../../auth/authz.js";
 import {
   type ContentViewer,
   contentViewer,
@@ -28,6 +32,12 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import { listComments } from "../../services/comments.js";
+import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../../services/design.js";
 import { toFolder } from "../../services/folder-access.js";
 import {
   requestArtifactFolderMove,
@@ -62,6 +72,7 @@ import {
   putShare,
 } from "../../services/shares.js";
 import { publishableSpaces, spacesOn } from "../../services/spaces.js";
+import { captureDesignBoard } from "../../services/thumbs.js";
 import { createUpload } from "../../services/uploads.js";
 import { guard, ok, type ToolEnv } from "../server.js";
 import {
@@ -72,7 +83,8 @@ import {
   MCP_OFFLOAD_CLIFF_BYTES,
   utf8Bytes,
 } from "../size-budget.js";
-import { toolConfig } from "../tool-defs.js";
+import { DESIGN_APPLY_RESULT, toolConfig } from "../tool-defs.js";
+import { openComments } from "./comments.js";
 
 /** get_artifact inlines text files up to this size. */
 export const INLINE_TEXT_BYTES = 1024 * 1024;
@@ -154,6 +166,204 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
   // Without the spaces feature no description names spaces, and
   // list_spaces isn't offered (parity 1, B12).
   const sp = spacesOn(env);
+  server.registerTool(
+    "design_create",
+    toolConfig("design_create", sp),
+    (input) =>
+      guard(async () =>
+        ok(
+          "Created Design",
+          await createDesign(env, t.caller, input, t.agentNow(), t.exec),
+        ),
+      ),
+  );
+  server.registerTool(
+    "design_inspect",
+    toolConfig("design_inspect", sp),
+    ({ id, version, includeComments, boardId, preview }) =>
+      guard(async () => {
+        const snapshot = await inspectDesign(env, t.caller, id, version);
+        if (preview && !boardId)
+          throw new ApiError(
+            "bad_request",
+            "Pass boardId to render an artboard preview.",
+          );
+        let rendered:
+          | Awaited<ReturnType<typeof captureDesignBoard>>
+          | undefined;
+        let properties: Record<string, unknown> = snapshot;
+        let boardElements: Set<string> | undefined;
+        if (boardId) {
+          const native = snapshot.native;
+          const page = native?.layout.value.find(({ boards }) =>
+            boards.some(({ id }) => id === boardId),
+          );
+          const board = page?.boards.find(({ id }) => id === boardId);
+          if (!native || !page || !board)
+            throw new ApiError(
+              "not_found",
+              "Design artboard not found at this version.",
+            );
+          const ids = new Set(board.elements.map(({ id }) => id));
+          const resolvedElements: DesignResolvedNode[] =
+            projectDesignComponents(native)
+              .board(board.id)
+              .map(({ layer, label, appearance, lineage }) => ({
+                ...layer,
+                label,
+                ...(appearance && { appearance }),
+                ...(lineage && { provenance: lineage }),
+              }));
+          boardElements = new Set(resolvedElements.map(({ id }) => id));
+          const componentValue = native.components?.value;
+          const instances = Object.fromEntries(
+            Object.entries(componentValue?.instances ?? {}).filter(([id]) =>
+              ids.has(id),
+            ),
+          );
+          const definitionIds = new Set(
+            Object.values(instances).map(({ definitionId }) => definitionId),
+          );
+          const definitions = Object.fromEntries(
+            Object.entries(componentValue?.definitions ?? {}).filter(([id]) =>
+              definitionIds.has(id),
+            ),
+          );
+          if (preview) {
+            const size = board.size ?? designArtboardPreset(board.device);
+            rendered = await captureDesignBoard(
+              env,
+              id,
+              snapshot.version,
+              boardId,
+              size,
+              t.caller,
+              contentViewer(env, user.id, t.sessionEpoch),
+            );
+          }
+          properties = {
+            version: snapshot.version,
+            pageId: page.id,
+            board,
+            resolvedElements,
+            ...(native.components && {
+              components: {
+                revision: native.components.revision,
+                value: componentValue && {
+                  schemaVersion: 1,
+                  definitions,
+                  instances,
+                },
+              },
+            }),
+            ...(native.styles && { styles: native.styles }),
+            ...(rendered && { preview: rendered.geometry }),
+            elements: Object.fromEntries(
+              Object.entries(native.elements).filter(([id]) => ids.has(id)),
+            ),
+            appearance: Object.fromEntries(
+              Object.entries(native.appearance ?? {}).filter(([id]) =>
+                ids.has(id),
+              ),
+            ),
+          };
+        }
+        const result = (message: string, values: Record<string, unknown>) => {
+          const response = ok(message, values);
+          if (!rendered) return response;
+          const emptyImage = {
+            type: "image" as const,
+            mimeType: "image/webp",
+            data: "",
+          };
+          const envelopeBytes = utf8Bytes(
+            JSON.stringify({
+              ...response,
+              content: [...response.content, emptyImage],
+            }),
+          );
+          if (
+            envelopeBytes + 4 * Math.ceil(rendered.bytes.byteLength / 3) >
+            MCP_OFFLOAD_CLIFF_BYTES
+          )
+            return ok(
+              "Preview exceeds the inline budget. Open this Design to view the artboard.",
+              {
+                id,
+                version: snapshot.version,
+                boardId,
+                previewOmitted: true,
+                truncated: true,
+                url: `${appOrigin(env)}/a/${id}`,
+              },
+            );
+          return {
+            ...response,
+            content: [
+              ...response.content,
+              {
+                type: "image" as const,
+                mimeType: "image/webp",
+                data: Buffer.from(rendered.bytes).toString("base64"),
+              },
+            ],
+          };
+        };
+        if (!includeComments) return result("Design properties", properties);
+        const { artifact } = await authorize(env, caller, id, "comments.read");
+        const opened =
+          artifact.comments === 1
+            ? await openComments(t, id, "comments.read")
+            : null;
+        const comments = opened
+          ? await listComments(env, opened.proof, "open", opened.viewer)
+          : { threads: [], truncated: false };
+        return result("Design properties and open comments", {
+          ...properties,
+          comments: comments.threads.filter(
+            (thread) =>
+              (!boardElements ||
+                (thread.anchor.kind === "text" &&
+                  thread.anchor.elementId !== undefined &&
+                  boardElements.has(thread.anchor.elementId))) &&
+              thread.version <= snapshot.version &&
+              (version === undefined ||
+                thread.version === version ||
+                thread.anchor.kind === "note"),
+          ),
+          commentsTruncated: comments.truncated,
+        });
+      }),
+  );
+  server.registerTool(
+    "design_apply",
+    toolConfig("design_apply", sp),
+    ({ id, ...input }) =>
+      guard(async () =>
+        ok(
+          DESIGN_APPLY_RESULT,
+          await commitDesign(
+            env,
+            t.caller,
+            id,
+            DesignApplySchema.parse(input),
+            t.agentNow(),
+            t.exec,
+          ),
+        ),
+      ),
+  );
+  server.registerTool(
+    "design_undo",
+    toolConfig("design_undo", sp),
+    ({ id, ...input }) =>
+      guard(async () =>
+        ok(
+          "Undid Design change",
+          await commitDesign(env, t.caller, id, input, t.agentNow(), t.exec),
+        ),
+      ),
+  );
 
   server.registerTool(
     "publish_artifact",
@@ -218,7 +428,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           "bad_request",
           `sinceVersion (${input.sinceVersion}) must be less than version (${v})`,
         );
-      const [version] = await listVersions(env, caller, input.id, v + 1);
+      const [version] = await listVersions(env, t.caller, input.id, v + 1);
       if (!version || version.version !== v) throw notFound();
       const path = input.path ?? version.entry;
       const file = version.files.find((f) => f.path === path);
@@ -266,7 +476,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         if (input.sinceVersion !== undefined) {
           const [prevVersion] = await listVersions(
             env,
-            caller,
+            t.caller,
             input.id,
             input.sinceVersion + 1,
           );
@@ -603,7 +813,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const raw = await listVersions(
           env,
-          caller,
+          t.caller,
           input.id,
           input.cursor === undefined ? undefined : Number(input.cursor),
         );
@@ -637,7 +847,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         const r = await restoreVersion(
           env,
-          user,
+          t.caller,
           input.id,
           input.version,
           t.agentNow(),

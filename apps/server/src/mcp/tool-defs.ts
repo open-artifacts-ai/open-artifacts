@@ -15,6 +15,11 @@ import {
   CreateFolderInputSchema,
   CreateUploadInputSchema,
   DATA_WRITERS_NOTE,
+  DesignApplyToolSchema,
+  DesignCreateSchema,
+  DesignElementIdSchema,
+  DesignInspectSchema,
+  DesignUndoSchema,
   DownloadPdfToolInputSchema,
   EditCommentInputSchema,
   EditDocInputSchema,
@@ -58,12 +63,51 @@ import {
   WithdrawAskInputSchema,
   WithdrawSignatureRequestToolInputSchema,
 } from "@oa/shared";
+import { z } from "zod";
 
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
 /** A well-formed artifact id for the examples. */
 const ID = "7Hq2mXc9KpR4tWbZ";
 
+const REQUEST = "83e46036-71e6-4ea7-8ef9-5ff40c53620a";
+
 export const TOOL_DEFS = [
+  {
+    name: "design_create",
+    inputSchema: DesignCreateSchema,
+    example: { title: "Release boards", requestId: REQUEST },
+    description:
+      "Open Artifacts: Create a Design artifact. Pass pages to author a native canvas in one call, including layer appearance and optional labels. Supply styles as a map of shared appearances and reference them with appearance.style. Set parentId to nest layers. Omit placement for Flow or set placement: {mode: free, x, y} for a layer positioned from its parent’s padding edge in integer pixels. Free layers cannot use Fill sizing. Containers start with wrap: false unless overridden. Pass template: blank for an empty native canvas, or omit both for the two sample boards. Returns the artifact id, version and format (design). Generate a UUID requestId and reuse it when retrying the same creation. To create it in a shared space, pass spaceId from list_spaces.",
+  },
+  {
+    name: "design_inspect",
+    inputSchema: DesignInspectSchema.extend({
+      boardId: DesignElementIdSchema.optional(),
+      preview: z.boolean().optional(),
+    }),
+    example: { id: ID },
+    description:
+      "Open Artifacts: Inspect Design properties and field revisions at the current or specified version. Pass boardId to get just that artboard and its active local element revisions. Inspect returns authored layer placement. For replacing the full layout, inspect without boardId and preserve all other authored fields. With boardId and preview: true, return a rendered WebP and overflow diagnostics for that saved artboard on instances with server browser rendering. Pass includeComments: true for open threads. A text anchor's elementId identifies the target in native.layout.value and native.elements, even after a label changes or the artboard moves. A null or missing element value means the target is absent at that version.",
+  },
+  {
+    name: "design_apply",
+    inputSchema: DesignApplyToolSchema,
+    example: {
+      id: ID,
+      requestId: REQUEST,
+      baseVersion: 1,
+      changes: [{ field: "token.spacing", revision: REQUEST, value: 24 }],
+    },
+    description:
+      "Open Artifacts: Atomically edit Design fields or apply one linked-component or measured geometry operation. Supply exactly one of changes or componentOp. For measured Group, Ungroup and Align on ordinary and linked layers use componentOp.kind editMeasuredGeometry with the inspected layout and components revisions, boardId and a typed edit. Supply destination-local placement and only the size axes that need explicit Fixed values. If measurement dependencies changed, inspect and preview again before submitting a new request. Use the baseVersion and each revision returned by design_inspect. For a native Design edit field layout using native.layout.revision and an ordered array of pages {id,name,boards}, with boards {id,name,device: desktop or mobile,elements} and elements {id,kind: heading, text, button, input, rectangle, ellipse, container or image,parentId?,targetBoardId?,placement?}. Omit layer placement for Flow or set {mode: free, x, y} for Free. Free coordinates are signed integers in [-100000,100000] measured from the immediate parent’s padding edge. Free paints above Flow siblings. Free sizing supports Hug and Fixed with a numeric dimension. Effective Fill is invalid. Submit placement plus any necessary appearance overrides atomically. When resizing a Free layer, include the unchanged layout value with its opaque revision and the appearance change. This advances both revisions. Set an Artboard’s optional position: {x,y} to place or move it on the Canvas, keeping its id. Each coordinate is an integer from -100000 to 100000. Omit position for automatic placement. Set optional size: {width,height} to resize the Artboard viewport, using integers from 160 to 4096. Omit size for the Desktop or Mobile preset. Set background: transparent or a six-digit hex color (including #ffffff) to use an edge-to-edge Artboard surface. New Artboards default to transparent. Omitting background keeps the existing surface, including legacy padding on older Artboards. Use fresh UUIDs for new IDs. In the same batch add an element's text via field element.<id>, revision null, value its label, or remove its text via value null using its current revision. For a label-only edit use element.<id> and native.elements[id].revision. Set mode: authoring on Artboards for top-aligned content. Nest by parentId, pointing to an earlier container on the same Artboard. Edit appearance via appearance.<id> with native.appearance[id].revision (null if absent). Set width and height in pixels, or set widthMode and heightMode to fixed, fill (available parent dimension), or hug (content size). Set gap, padding, radius, fontSize, fill/color (six-digit hex), direction (row/column), wrap (true/false for containers), align (start/center/end/stretch), justify (main-axis alignment), asset (sun/moon) or image (an immutable design/assets/<lowercase SHA-256>.png, .jpg or .webp path). For a new image, call create_upload with this path, artifactId, matching MIME type and sha256, PUT the original bytes, then pass uploads: {path: uploadId} alongside the matching appearance change. New still PNG, JPEG and WebP images may be up to 25 MiB, 8,192 pixels per side and 32 megapixels. The server verifies image structure, MIME, dimensions and SHA-256. It does not decode pixels. Preview the original in a browser and replace it if it cannot be displayed. Invalid structure rejects the entire batch with details.reason design_image_invalid. The current version's image references can be reused without an upload. Legacy inline image data remains readable. The value replaces the appearance object by default. Pass merge: true on an appearance change to update only the supplied properties, using the same appearance revision. Clear appearance with null when removing the element in the same batch. Generate a UUID requestId and reuse it for a retry of the same command. Update the styles field with a map of named appearances, using native.styles.revision or null if absent. Elements reference a style by name and override its properties locally. Other fields may change independently. Field conflicts report current values and revisions.",
+  },
+  {
+    name: "design_undo",
+    inputSchema: DesignUndoSchema.extend(IdInputSchema.shape),
+    example: { id: ID, requestId: REQUEST, version: 2 },
+    description:
+      "Open Artifacts: Reverse your Design change at the specified version if all edited fields still have its revisions and the restored Free layout has valid sizing under current appearance and styles. Generate a UUID requestId and reuse it for retries.",
+  },
   {
     name: "publish_artifact",
     inputSchema: PublishToolInputNoDocSchema,
@@ -73,7 +117,7 @@ export const TOOL_DEFS = [
       content: "# Q3\n\nRevenue is up.",
       message: "First draft",
     },
-    description: `Open Artifacts: Publish an artifact, or a new version when \`id\` is given. Pass \`content\` (one file, with \`format\`) or \`files\` (path → text, or { base64 } for binary, or { uploadId } from create_upload) plus \`entry\`. Use explicit format: \`slides\` with an exported .html entry, root slides.json and relative assets. Bundle files are downloadable by viewers; keep speaker notes out of them. Optional top-level \`presenterNotes\` maps slide IDs to editor-only versioned notes, outside the bundle and search. Otherwise the entry decides the format: html, markdown, code (known text files), pdf or image (.png, .jpg, .jpeg, .gif, .webp or .svg; one file, the image); a name that implies none publishes as code when its bytes are UTF-8 text and is otherwise refused with unsupported_format, as is a HEIC photo; an entry whose bytes don't fit its format (binary as code, a pdf without %PDF, an image without its extension's signature or uploaded with another contentType) is refused with binary_entry. Inline content (content, text and base64 together) is limited to ${INLINE}. A file already on disk goes by upload at any size, so its text never passes through you: create_upload, send the file to its url with one shell command (curl -T), then pass { uploadId } in \`files\`. To create it in a shared space, pass \`spaceId\` from list_spaces (new artifacts only). Chat with the page's agent has its own \`chat\` setting (owner only): \`chat: true\` keeps it on with comments off (an app page without comments); turning comments off keeps chat as it was. To change only settings (title, description, visibility, capabilities, dataWriters, comments, chat), pass \`id\` with those and no content or files: they update in place and no version is created. To change a few lines of an html, markdown or code artifact, pass \`id\` and \`edits\` ([{ old, new }]) instead of content or files. The server applies them in order to the current version's entry file and reuses the other files; each \`old\` must occur exactly once at its step, or nothing is published (edit_failed names the edit). To avoid overwriting another agent's change, pass \`expectedVersion\` (the version you read): if it is no longer current, the publish is refused with version_conflict and the current version. Edits always check the version they read. A settings-only publish with \`expectedVersion\` is refused (it makes no version). ${DATA_WRITERS_NOTE} Returns id, version, view URL and the artifact's current title.`,
+    description: `Open Artifacts: Publish an artifact, or a new version when \`id\` is given. Pass \`content\` (one file, with \`format\`) or \`files\` (path → text, or { base64 } for binary, or { uploadId } from create_upload) plus \`entry\`. Use design_create and design_apply for Design. Use explicit format: \`slides\` with an exported .html entry, root slides.json and relative assets. Bundle files are downloadable by viewers; keep speaker notes out of them. Optional top-level \`presenterNotes\` maps slide IDs to editor-only versioned notes, outside the bundle and search. Otherwise the entry decides the format: html, markdown, code (known text files), pdf or image (.png, .jpg, .jpeg, .gif, .webp or .svg; one file, the image); a name that implies none publishes as code when its bytes are UTF-8 text and is otherwise refused with unsupported_format, as is a HEIC photo; an entry whose bytes don't fit its format (binary as code, a pdf without %PDF, an image without its extension's signature or uploaded with another contentType) is refused with binary_entry. Inline content (content, text and base64 together) is limited to ${INLINE}. A file already on disk goes by upload at any size, so its text never passes through you: create_upload, send the file to its url with one shell command (curl -T), then pass { uploadId } in \`files\`. To create it in a shared space, pass \`spaceId\` from list_spaces (new artifacts only). Chat with the page's agent has its own \`chat\` setting (owner only): \`chat: true\` keeps it on with comments off (an app page without comments); turning comments off keeps chat as it was. To change only settings (title, description, visibility, capabilities, dataWriters, comments, chat), pass \`id\` with those and no content or files: they update in place and no version is created. To change a few lines of an html, markdown or code artifact, pass \`id\` and \`edits\` ([{ old, new }]) instead of content or files. The server applies them in order to the current version's entry file and reuses the other files; each \`old\` must occur exactly once at its step, or nothing is published (edit_failed names the edit). To avoid overwriting another agent's change, pass \`expectedVersion\` (the version you read): if it is no longer current, the publish is refused with version_conflict and the current version. Edits always check the version they read. A settings-only publish with \`expectedVersion\` is refused (it makes no version). ${DATA_WRITERS_NOTE} Returns id, version, view URL and the artifact's current title.`,
   },
   {
     name: "create_upload",
@@ -526,6 +570,12 @@ export const describeTool = (name: ToolName): string => defOf(name).description;
 export const NO_SPACES_TEXT: Readonly<
   Partial<Record<ToolName, readonly { from: string; to: string }[]>>
 > = {
+  design_create: [
+    {
+      from: " To create it in a shared space, pass spaceId from list_spaces.",
+      to: "",
+    },
+  ],
   search_artifacts: [{ from: ", space (spaceId)", to: "" }],
   trash_folder: [
     {
@@ -625,3 +675,6 @@ export const toolConfig = <N extends ToolName>(
           : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
   };
 };
+
+export const DESIGN_APPLY_RESULT =
+  "Updated Design. Image uploads are checked for structure, not pixel decoding. Preview uploaded images to confirm they display.";

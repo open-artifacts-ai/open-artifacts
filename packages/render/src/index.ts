@@ -61,7 +61,8 @@ const fetchText = async (url: string) => (await fetchOk(url)).text();
 
 async function boot(): Promise<void> {
   const format = meta("oa-format") as Format;
-  if (!FORMATS.includes(format) || format === "html") return;
+  if (!FORMATS.includes(format) || format === "html" || format === "design")
+    return;
   injectTheme();
   watchShellTheme();
   followSystemTheme();

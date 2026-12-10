@@ -2,7 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { type Member, newId } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { callerOf } from "../src/auth/authz.js";
+import { callerOf, callerOf as memberCaller } from "../src/auth/authz.js";
 import { DIRECTORY_SYNC_CRON, scheduled } from "../src/cron.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
@@ -20,7 +20,11 @@ import {
 import { putExtractedText } from "../src/services/search.js";
 import { getUser } from "../src/services/users.js";
 import { backgroundWork } from "./drain.js";
-import { login, runIndex } from "./helpers.js";
+import {
+  login,
+  requestCallerFor as mintTestCaller,
+  runIndex,
+} from "./helpers.js";
 
 // Publish, restore and undelete enqueue indexing in waitUntil (the artifact
 // DO's RPC is slow on hosted installs); sweepLostIndexJobs recovers a lost one.
@@ -133,7 +137,14 @@ describe("enqueue after the response", () => {
     // return and the test would time out.
     const r = await publish(slow, owner, input(), null, c.ctx);
     expect(r.version).toBe(1);
-    const back = await restoreVersion(slow, owner, r.id, 1, null, c.ctx);
+    const back = await restoreVersion(
+      slow,
+      mintTestCaller(memberCaller(owner)),
+      r.id,
+      1,
+      null,
+      c.ctx,
+    );
     expect(back.version).toBe(2);
     expect(c.pending).toHaveLength(2);
     expect(await pending(r.id)).toBeNull();

@@ -11,6 +11,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { folderRead, pageFolderRefs } from "../page-reads/index.js";
 import { list } from "./artifacts.js";
+import { requireDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, toFolder } from "./folder-access.js";
 import { isFoldersEnabled } from "./folders.js";
 import { spacesOn } from "./spaces.js";
@@ -184,6 +185,7 @@ export async function listFolderChildren(
   const access = read.access;
   const f = access.folder;
   await checkFolderSpace(env, caller, access, q.spaceId);
+  if (q.format === "design") await requireDesignEnabled(env, caller);
   // Everyone who can open a folder opens every live folder in it (rows only
   // add), so the children show whole. A row-only caller gets no space id and
   // a depth counted from the highest folder they can open.

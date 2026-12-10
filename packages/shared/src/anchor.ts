@@ -50,6 +50,8 @@ const textAnchorBaseShape = {
 export const textAnchorSchema = z.strictObject({
   ...textAnchorBaseShape,
   block: blockHintSchema.optional(),
+  /** Native Design target. The quote is the label when the comment was made. */
+  elementId: z.uuid().optional(),
 });
 
 const pinAnchorShape = {
@@ -99,6 +101,7 @@ export const anchorResponseSchema = z.discriminatedUnion("kind", [
   z.object(noteAnchorShape),
   z.object({
     ...textAnchorBaseShape,
+    elementId: z.uuid().optional(),
     block: blockHintResponseSchema.optional(),
   }),
   z.object(pinAnchorShape),

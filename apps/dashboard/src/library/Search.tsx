@@ -6,7 +6,7 @@ import {
 } from "@tanstack/react-router";
 import { Folder as FolderIcon } from "lucide-react";
 import { useFolder } from "../api/folders";
-import { useFlagState } from "../api/useFlag";
+import { useFlag, useFlagState } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { NotFound } from "../pages/NotFound";
@@ -29,7 +29,7 @@ export function SearchPage() {
 }
 
 function SearchPageBody({
-  raw,
+  raw: addressed,
   foldersEnabled,
 }: {
   raw: SearchAddress;
@@ -38,6 +38,18 @@ function SearchPageBody({
   useDocumentTitle("Search");
   const me = useMe();
   const meId = me.status === "authed" ? me.me.user.id : undefined;
+  const designEnabled = useFlag("design.enabled");
+  const raw = designEnabled
+    ? addressed
+    : {
+        ...addressed,
+        format: addressed.format === "design" ? undefined : addressed.format,
+        formats:
+          addressed.formats
+            ?.split(",")
+            .filter((f) => f !== "design")
+            .join(",") || undefined,
+      };
   const folderId = foldersEnabled ? raw.folderId : undefined;
   const folderQ = useFolder(folderId, {
     enabled: foldersEnabled && Boolean(folderId),

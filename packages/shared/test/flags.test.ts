@@ -10,6 +10,7 @@ import {
 describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag and compiles every default off", () => {
     expect(RUNTIME_FLAGS).toEqual([
+      "design.enabled",
       "slides.enabled",
       "folders.enabled",
       "comments.page_chat",
@@ -36,10 +37,22 @@ describe("runtime flag registry (#3947)", () => {
   });
 
   it("isRuntimeFlagKey accepts only runtime flag keys", () => {
+    expect(isRuntimeFlagKey("design.enabled")).toBe(true);
     expect(isRuntimeFlagKey("folders.enabled")).toBe(true);
     expect(isRuntimeFlagKey("comments.page_chat")).toBe(true);
     expect(isRuntimeFlagKey("usage_off")).toBe(false);
     expect(isRuntimeFlagKey("")).toBe(false);
+  });
+
+  it("defaults a missing Design key off when reading flags from an older server", () => {
+    const { "design.enabled": _design, ...legacy } = DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(legacy)).toEqual(DEFAULT_RUNTIME_FLAGS);
+    expect(
+      RuntimeFlagsSchema.safeParse({
+        ...DEFAULT_RUNTIME_FLAGS,
+        "design.enabled": "true",
+      }).success,
+    ).toBe(false);
   });
 
   it("RuntimeFlagsSchema parses the full set and never keeps a leaked extra", () => {

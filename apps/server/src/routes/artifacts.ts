@@ -1,6 +1,11 @@
 import {
   ArtifactPatchSchema,
   CopyArtifactInputSchema,
+  DESIGN_CREATE_PATH,
+  DesignApplySchema,
+  DesignCreateSchema,
+  DesignInspectSchema,
+  DesignUndoSchema,
   DocSaveVersionBodySchema,
   EditDocBodySchema,
   INLINE_EDIT_LIMITS,
@@ -31,6 +36,7 @@ import {
   requireUser,
 } from "../auth/authz.js";
 import { isPubliclyServable } from "../auth/policy.js";
+import { mw } from "../auth/route-policy.js";
 import {
   contentViewer,
   publicPrefix,
@@ -65,6 +71,12 @@ import {
 } from "../services/artifacts.js";
 import { pageAgentFor } from "../services/comments.js";
 import { copyArtifact } from "../services/copy.js";
+import {
+  commitDesign,
+  createDesign,
+  inspectDesign,
+} from "../services/design.js";
+import { requireDesignEnabled } from "../services/design-enabled.js";
 import {
   authorizeDocEdit,
   editDoc,
@@ -157,6 +169,11 @@ const agentOf = (c: Context<AppEnv>): AgentAttr | null =>
 
 const notFound = () => new ApiError("not_found", "Not found");
 
+const designWriter = (c: Context<AppEnv>) => {
+  requireUser(c);
+  return requestCaller(c);
+};
+
 /** The :id param, or 404 for anything that isn't an id. */
 const idParam = (c: Context<AppEnv>): string => {
   const id = c.req.param("id");
@@ -193,6 +210,69 @@ const rfc5987 = (s: string) =>
   );
 
 export function mountArtifacts(app: AppType): void {
+  // Gate before parsing a new Design payload, including invalid input while off.
+  for (const path of [
+    DESIGN_CREATE_PATH,
+    `${ARTIFACT}/design`,
+    `${ARTIFACT}/design/undo`,
+  ])
+    app.use(
+      path,
+      mw(async (c, next) => {
+        await requireDesignEnabled(c.env, requestCaller(c), execCtx(c));
+        await next();
+      }),
+    );
+  app.post(DESIGN_CREATE_PATH, async (c) =>
+    c.json(
+      await createDesign(
+        c.env,
+        designWriter(c),
+        await jsonBody(c, DesignCreateSchema),
+        agentOf(c),
+        execCtx(c),
+      ),
+      201,
+    ),
+  );
+  app.get(`${ARTIFACT}/design`, async (c) => {
+    const id = idParam(c);
+    const raw = c.req.query("version");
+    const input = DesignInspectSchema.safeParse({
+      id,
+      version: raw === undefined ? undefined : Number(raw),
+    });
+    if (!input.success)
+      throw new ApiError("bad_request", "Invalid design version.");
+    return c.json(
+      await inspectDesign(c.env, requestCaller(c), id, input.data.version),
+    );
+  });
+  app.post(`${ARTIFACT}/design`, async (c) =>
+    c.json(
+      await commitDesign(
+        c.env,
+        designWriter(c),
+        idParam(c),
+        await jsonBody(c, DesignApplySchema),
+        agentOf(c),
+        execCtx(c),
+      ),
+    ),
+  );
+  app.post(`${ARTIFACT}/design/undo`, async (c) =>
+    c.json(
+      await commitDesign(
+        c.env,
+        designWriter(c),
+        idParam(c),
+        await jsonBody(c, DesignUndoSchema),
+        agentOf(c),
+        execCtx(c),
+      ),
+    ),
+  );
+
   app.get(R.artifacts, async (c) => {
     const user = requireUser(c);
     const q = ListQuerySchema.safeParse(c.req.query());
@@ -353,7 +433,14 @@ export function mountArtifacts(app: AppType): void {
         parsed.error.issues,
       );
     return c.json(
-      await copyArtifact(c.env, user, id, parsed.data, agentOf(c), execCtx(c)),
+      await copyArtifact(
+        c.env,
+        requestCaller(c),
+        id,
+        parsed.data,
+        agentOf(c),
+        execCtx(c),
+      ),
       201,
     );
   });
@@ -520,7 +607,7 @@ export function mountArtifacts(app: AppType): void {
     return c.json(
       await listVersionsWaiting(
         c.env,
-        caller(c),
+        requestCaller(c),
         id,
         b === undefined ? undefined : Number(b),
         w === undefined ? 0 : Number(w),
@@ -567,7 +654,14 @@ export function mountArtifacts(app: AppType): void {
     const id = idParam(c);
     const v = versionParam(c);
     return c.json(
-      await restoreVersion(c.env, user, id, v, agentOf(c), execCtx(c)),
+      await restoreVersion(
+        c.env,
+        requestCaller(c),
+        id,
+        v,
+        agentOf(c),
+        execCtx(c),
+      ),
       201,
     );
   });

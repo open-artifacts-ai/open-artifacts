@@ -348,6 +348,17 @@ it("serves Slides through the HTML sandbox, indexes only current text and restor
 
   await runIndex(id);
   expect(await hits(`closingfirst${tag}`, owner)).toContain(id);
+  const filteredSearch = await api(
+    app,
+    `${R.search}?q=${encodeURIComponent(`closingfirst${tag}`)}&format=slides`,
+    owner,
+  );
+  expect(filteredSearch.status).toBe(200);
+  expect(
+    ((await filteredSearch.json()) as { items: { id: string }[] }).items.map(
+      (item) => item.id,
+    ),
+  ).toContain(id);
   expect(await hits(`closingfirst${tag}`, outsider)).not.toContain(id);
   expect(await hits("coverphotograph", owner)).toContain(id);
   await publish(R.versions(id), second);

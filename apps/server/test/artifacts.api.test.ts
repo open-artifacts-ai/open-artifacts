@@ -5,6 +5,8 @@ import {
   type ArtifactSummary,
   ArtifactSummarySchema,
   DATA_WRITERS_WARNING,
+  DESIGN_CREATE_PATH,
+  DesignCommitSchema,
   type Member,
   newId,
   PageSchema,
@@ -85,6 +87,56 @@ beforeAll(async () => {
 });
 
 describe("list", () => {
+  it("keeps archived native Designs out of Library and respects direct-share ACLs", async () => {
+    const designEnv = { ...env, FLAG_OVERRIDES: "design.enabled=true" };
+    const created = await api(
+      app,
+      DESIGN_CREATE_PATH,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Archived native Design",
+          template: "blank",
+          requestId: crypto.randomUUID(),
+        },
+      },
+      designEnv,
+    );
+    expect(created.status, await created.clone().text()).toBe(201);
+    const { id } = DesignCommitSchema.parse(await created.json());
+    const path = R.artifact(id);
+    const listIds = async (who: U, qs: string) => {
+      const r = await api(
+        app,
+        qs ? `${R.artifacts}?${qs}` : R.artifacts,
+        who.cookie,
+        {},
+        designEnv,
+      );
+      expect(r.status).toBe(200);
+      return Page.parse(await r.json()).items.map((artifact) => artifact.id);
+    };
+    expect(await listIds(owner, "format=design")).toContain(id);
+    expect(
+      (
+        await api(app, path, owner.cookie, {
+          method: "PATCH",
+          body: { archived: true },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await listIds(owner, "format=design")).not.toContain(id);
+    expect(await listIds(owner, "archived=true&format=design")).toContain(id);
+    expect(await listIds(member, "archived=true&format=design")).not.toContain(
+      id,
+    );
+    expect((await api(app, path, member.cookie)).status).toBe(404);
+    await share(id, editor.email, "viewer");
+    expect((await api(app, path, editor.cookie)).status).toBe(200);
+    expect(await listIds(editor, "format=design")).not.toContain(id);
+  });
+
   it("archives discovery while preserving direct access, sharing, comments and publishing", async () => {
     const title = "Archivecheck" + tag;
     const { id } = await pub(owner, title);
