@@ -151,7 +151,7 @@ const oaEditorTheme = EditorView.theme({
     color: "var(--oa-text)",
     fontFamily:
       "var(--oa-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace)",
-    fontSize: "12.5px",
+    fontSize: "var(--oa-src-editor-font-size, 12.5px)",
     lineHeight: "1.6",
   },
   "&.cm-focused": {

@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.402.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.1...v0.402.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **mobile:** prevent iOS Safari auto-zoom on unlayered text fields ([#4219](https://github.com/open-artifacts-ai/open-artifacts/issues/4219)) ([1de3fb9](https://github.com/open-artifacts-ai/open-artifacts/commit/1de3fb90f8362862f94b8d4ad681a7afcd0a91ac))
+
+## [0.402.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.0...v0.402.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **docs:** remove duplicate artifact title from doc editor canvas ([#4217](https://github.com/open-artifacts-ai/open-artifacts/issues/4217)) ([61de7dd](https://github.com/open-artifacts-ai/open-artifacts/commit/61de7dd4fb6f055eaa48f6252a266cd44e092e27))
+* **folders:** consolidate folder-scoped search into top SearchBox ([#4223](https://github.com/open-artifacts-ai/open-artifacts/issues/4223)) ([#4227](https://github.com/open-artifacts-ai/open-artifacts/issues/4227)) ([1fa4773](https://github.com/open-artifacts-ai/open-artifacts/commit/1fa47734014e6310ebdc082182788f783a24f6b8))
+
+## [0.402.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.401.0...v0.402.0) (2026-12-10)
+
+
+### Features
+
+* **inbox:** flat single-column layout behind inbox.search_v2 ([#4212](https://github.com/open-artifacts-ai/open-artifacts/issues/4212)) ([60cfc9e](https://github.com/open-artifacts-ai/open-artifacts/commit/60cfc9e4af3b05d9c53995c85a0a153fc7bf53c9))
+
 ## [0.401.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.1...v0.401.0) (2026-12-10)
 
 
