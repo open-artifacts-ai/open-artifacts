@@ -36,7 +36,6 @@ import {
   ListSchema as InboxSchema,
   LaterItemSchema,
 } from "./contract";
-import { countsOf } from "./model";
 
 export const inboxKey = ["inbox"] as const;
 export const inboxUnreadKey = ["inbox", "unread"] as const;
@@ -110,11 +109,15 @@ export function useInbox(open: boolean, opts?: { unreadOnly?: boolean }) {
   return { ...q, inbox: q.data ? flatInbox(q.data) : undefined };
 }
 
+const isCountedUnread = (x: InboxItem) =>
+  x.kind !== "away" && x.readAt === null;
+
 /**
  * Every page through `f` (index 0 is the first) across all cached inbox queries
- * (`["inbox"]` and `["inbox", "unread"]`). The counts move by what changed in
- * the loaded pages, from the server's own counts: they also cover items not
- * loaded (Needs you is capped, Updates page on), so they are never recounted here.
+ * (`["inbox"]` and `["inbox", "unread"]`). Deduplicates changed item IDs
+ * across caches so marking an older unread item that only exists in the
+ * `unreadOnly` popover cache always decrements the bell badge optimistically
+ * without double-counting items present in both caches.
  */
 function editPages(
   qc: QueryClient,
@@ -122,40 +125,61 @@ function editPages(
   opts?: { clearAllUnread?: boolean },
 ) {
   const entries = qc.getQueriesData<Pages>({ queryKey: inboxKey });
-  let syncedCounts: Inbox["counts"] | null = null;
+  const transformed: Array<[QueryKey, Pages, Inbox[]]> = [];
+  const addedNeeds = new Set<string>();
+  const removedNeeds = new Set<string>();
+  const markedUnread = new Set<string>();
+  const markedRead = new Set<string>();
+
   for (const [key, cur] of entries) {
     if (!cur?.pages[0]) continue;
-    const tally = (pages: Inbox[]) =>
-      countsOf({
-        needsYou: pages[0]?.needsYou ?? [],
-        updates: pages.flatMap((p) => p.updates),
-      });
     const pages = cur.pages.map(f);
-    const was = tally(cur.pages);
-    const now = tally(pages);
-    const base = cur.pages[0].counts;
-    const counts = {
-      needsYou: Math.max(0, base.needsYou + now.needsYou - was.needsYou),
-      unreadUpdates: opts?.clearAllUnread
-        ? 0
-        : Math.max(
-            0,
-            base.unreadUpdates + now.unreadUpdates - was.unreadUpdates,
-          ),
-    };
+    transformed.push([key, cur, pages]);
+
+    const prevNeeds = new Set(cur.pages[0].needsYou.map((x) => x.id));
+    const nextNeeds = new Set((pages[0]?.needsYou ?? []).map((x) => x.id));
+    for (const id of prevNeeds) if (!nextNeeds.has(id)) removedNeeds.add(id);
+    for (const id of nextNeeds) if (!prevNeeds.has(id)) addedNeeds.add(id);
+
+    const prevUnread = new Set(
+      cur.pages
+        .flatMap((p) => p.updates)
+        .filter(isCountedUnread)
+        .map((x) => x.id),
+    );
+    const nextUnread = new Set(
+      pages
+        .flatMap((p) => p.updates)
+        .filter(isCountedUnread)
+        .map((x) => x.id),
+    );
+    for (const id of prevUnread) if (!nextUnread.has(id)) markedRead.add(id);
+    for (const id of nextUnread) if (!prevUnread.has(id)) markedUnread.add(id);
+  }
+
+  const deltaNeeds = addedNeeds.size - removedNeeds.size;
+  const deltaUnread = markedUnread.size - markedRead.size;
+
+  const applyDelta = (base: Inbox["counts"]): Inbox["counts"] => ({
+    needsYou: Math.max(0, base.needsYou + deltaNeeds),
+    unreadUpdates: opts?.clearAllUnread
+      ? 0
+      : Math.max(0, base.unreadUpdates + deltaUnread),
+  });
+
+  for (const [key, cur, pages] of transformed) {
+    const base = cur.pages[0]?.counts;
+    if (!base) continue;
+    const counts = applyDelta(base);
     qc.setQueryData<Pages>(key, {
       ...cur,
       pages: pages.map((p, i) => (i === 0 ? { ...p, counts } : p)),
     });
-    if (!syncedCounts) syncedCounts = counts;
   }
-  if (syncedCounts) {
-    syncMe(qc, syncedCounts);
-  } else if (opts?.clearAllUnread) {
-    qc.setQueryData<Me>(qk.me, (me) =>
-      me?.inbox ? { ...me, inbox: { ...me.inbox, unreadUpdates: 0 } } : me,
-    );
-  }
+
+  qc.setQueryData<Me>(qk.me, (me) =>
+    me?.inbox ? { ...me, inbox: applyDelta(me.inbox) } : me,
+  );
 }
 
 function invalidateAllInbox(qc: QueryClient) {
@@ -246,6 +270,7 @@ export const useMarkArtifactUpdatesRead = () => {
       artifactId: string;
       threadId?: string;
       threadIds?: string[];
+      seenThrough?: string;
     }) => api.send("POST", R.meInboxRead, v, InboxReadResultSchema),
     onMutate: async (v) => {
       await qc.cancelQueries({ queryKey: inboxKey });
@@ -260,6 +285,8 @@ export const useMarkArtifactUpdatesRead = () => {
               ...(v.threadIds ?? []),
             ])
           : null;
+      const cutoff =
+        v.seenThrough !== undefined ? Date.parse(v.seenThrough) : null;
       editPages(qc, (p) => ({
         ...p,
         updates: p.updates.map((x) => {
@@ -267,6 +294,10 @@ export const useMarkArtifactUpdatesRead = () => {
           if (threadSet) {
             const tid = threadParamOf(x.href);
             if (!tid || !threadSet.has(tid)) return x;
+          }
+          if (cutoff !== null && !Number.isNaN(cutoff)) {
+            const itemAt = Date.parse(x.createdAt);
+            if (!Number.isNaN(itemAt) && itemAt > cutoff) return x;
           }
           return readNow(x);
         }),

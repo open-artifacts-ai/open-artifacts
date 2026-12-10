@@ -334,11 +334,13 @@ export function createForYouMock(d: Deps): {
             return readNow(x);
           });
         } else {
-          const { artifactId, threadId, threadIds } = p.data;
+          const { artifactId, threadId, threadIds, seenThrough } = p.data;
           const filterThreads =
             threadId !== undefined || threadIds !== undefined
               ? new Set([...(threadId ? [threadId] : []), ...(threadIds ?? [])])
               : null;
+          const cutoff =
+            seenThrough !== undefined ? Date.parse(seenThrough) : null;
           updates = updates.map((x) => {
             if (x.readAt !== null || x.artifact?.id !== artifactId) return x;
             if (filterThreads) {
@@ -346,6 +348,10 @@ export function createForYouMock(d: Deps): {
                 "thread",
               );
               if (!t || !filterThreads.has(t)) return x;
+            }
+            if (cutoff !== null && !Number.isNaN(cutoff)) {
+              const itemAt = Date.parse(x.createdAt);
+              if (!Number.isNaN(itemAt) && itemAt > cutoff) return x;
             }
             read += 1;
             return readNow(x);

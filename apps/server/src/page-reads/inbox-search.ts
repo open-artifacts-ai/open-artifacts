@@ -7,6 +7,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  lte,
   or,
   sql,
 } from "drizzle-orm";
@@ -25,7 +26,7 @@ import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
 import { type FolderRefs, folderRefsBatch } from "./folders.js";
-import { callerShareOn, readableSql } from "./guard.js";
+import { callerShareOn, readableSql, recheck } from "./guard.js";
 import { notSealedPageSql } from "./sealed.js";
 
 /** Max recent update rows loaded into an inbox search or facets scan. */
@@ -837,8 +838,10 @@ export async function readInboxUnreadUpdatesPage(
 
 /**
  * Marks caller-owned unread `level = 'update'` inbox items for an artifact
- * (optionally narrowed to specific thread IDs) as read. Never touches another
- * user's rows or `needs_you` items. Returns how many rows changed.
+ * (optionally narrowed to specific thread IDs and a `seenThrough` watermark)
+ * as read. Enforces current artifact read ACL before touching `inbox_items`
+ * or returning counts. Never touches another user's rows or `needs_you` items.
+ * Returns how many rows changed.
  */
 export async function markArtifactInboxUpdatesRead(
   env: Env,
@@ -847,9 +850,16 @@ export async function markArtifactInboxUpdatesRead(
     artifactId: string;
     threadId?: string;
     threadIds?: readonly string[];
+    seenThrough?: string;
   },
 ): Promise<number> {
   requestCallerOf(who);
+  await recheck(env, target.artifactId, who);
+  const seenThroughMs =
+    target.seenThrough !== undefined ? Date.parse(target.seenThrough) : null;
+  if (seenThroughMs !== null && Number.isNaN(seenThroughMs)) {
+    throw new ApiError("bad_request", "Invalid seenThrough timestamp");
+  }
   const now = Date.now();
   const db = pageDb(env);
   const baseCond = and(
@@ -857,6 +867,9 @@ export async function markArtifactInboxUpdatesRead(
     eq(inboxItems.artifactId, target.artifactId),
     eq(inboxItems.level, "update"),
     isNull(inboxItems.readAt),
+    seenThroughMs !== null
+      ? lte(inboxItems.createdAt, seenThroughMs)
+      : undefined,
   );
   const threads =
     target.threadId !== undefined || target.threadIds !== undefined

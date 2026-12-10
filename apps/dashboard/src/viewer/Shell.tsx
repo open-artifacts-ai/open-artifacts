@@ -2,7 +2,9 @@ import type { SuggestionItem } from "@oa/doc-schema";
 import {
   type ArtifactSummary,
   type Capabilities,
+  type CommentThread,
   DOCS_SUGGESTING_FLAG,
+  INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
   isExpiredMessage,
   type Me,
@@ -139,6 +141,35 @@ import { fullPath, presenterPath } from "./paths";
 
 /** Strictly lazy-loaded CodeMirror 6 Edit Source chunk (#4143 Slice 4). */
 const LazyEditSourcePane = lazy(() => import("./source/EditSourcePane"));
+
+function threadSeenThroughMs(t: CommentThread): number {
+  let max = Date.parse(t.createdAt);
+  if (Number.isNaN(max)) max = 0;
+  for (const c of t.comments) {
+    const created = Date.parse(c.createdAt);
+    if (!Number.isNaN(created) && created > max) max = created;
+    const answered = c.ask?.answer?.at
+      ? Date.parse(c.ask.answer.at)
+      : Number.NaN;
+    if (!Number.isNaN(answered) && answered > max) max = answered;
+  }
+  return max;
+}
+
+function maxThreadsSeenThroughMs(threads: readonly CommentThread[]): number {
+  let max = 0;
+  for (const t of threads) {
+    const ms = threadSeenThroughMs(t);
+    if (ms > max) max = ms;
+  }
+  return max;
+}
+
+function displayedThreadsSig(threads: readonly CommentThread[]): string {
+  return threads
+    .map((t) => `${t.id}:${t.comments.length}:${threadSeenThroughMs(t)}`)
+    .join(",");
+}
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -1561,11 +1592,25 @@ function Viewer({
       ? search.thread
       : hashThread;
   const threadDone = useRef<string | null>(null);
-  const openedViaThreadLink = useRef(false);
+  const pendingThreadLink = useRef<string | null>(null);
   const markedThreadsSig = useRef<string | null>(null);
+  const inFlightThreadsSig = useRef<string | null>(null);
+  const failedThreadsSig = useRef<string | null>(null);
+  const markReqId = useRef(0);
+  const [displayedThreads, setDisplayedThreads] = useState<
+    readonly CommentThread[]
+  >([]);
+  const handleDisplayedThreads = useCallback(
+    (next: readonly CommentThread[]) => {
+      setDisplayedThreads((prev) =>
+        displayedThreadsSig(prev) === displayedThreadsSig(next) ? prev : next,
+      );
+    },
+    [],
+  );
   const meState = useMe();
   const meInbox = meState.status === "authed" ? meState.me.inbox : undefined;
-  const { mutate: markThreadsRead } = useMarkArtifactUpdatesRead();
+  const { mutateAsync: markThreadsReadAsync } = useMarkArtifactUpdatesRead();
   useEffect(() => {
     if (!wantThread || !shown || threadDone.current === wantThread) return;
     if (cmt.loading || cmt.error) return;
@@ -1578,7 +1623,7 @@ function Viewer({
       !!t && surface !== "dialog" && (surface === "panel" || panelOpen);
     if (t && !viaPanel) openSurface.current();
     if (t) {
-      openedViaThreadLink.current = true;
+      pendingThreadLink.current = t.id;
       cmt.reveal(t.id);
     }
     if (
@@ -1598,31 +1643,84 @@ function Viewer({
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
   }, [wantThread, shown, cmt, navigate, surface, panelOpen]);
-  // Viewing comments or a thread on the artifact page marks matching unread
-  // inbox updates read so the bell badge, popover, and full Inbox stay in sync.
+  // Closing or emptying the comments list resets the failure guard so reopening
+  // retries cleanly without tight retry loops on a persistent server error.
   useEffect(() => {
-    if (!authed || !shown || !meInbox || !listShown || cmt.loading || cmt.error)
+    if (!listShown || displayedThreads.length === 0) {
+      failedThreadsSig.current = null;
+    }
+  }, [listShown, displayedThreads.length]);
+  // Viewing actually displayed comment threads marks matching unread inbox
+  // updates read (up to the rendered timestamp watermark) so the bell badge,
+  // popover, and full Inbox stay in sync.
+  useEffect(() => {
+    if (
+      !authed ||
+      !shown ||
+      !meInbox ||
+      !listShown ||
+      cmt.loading ||
+      cmt.error ||
+      displayedThreads.length === 0
+    ) {
       return;
-    const visibleThreads =
-      cmt.view === "comments"
-        ? cmt.showResolved
-          ? cmt.threads
-          : cmt.threads.filter((t) => t.status !== "resolved")
-        : cmt.view === "decisions" && cmt.openDecision
-          ? cmt.threads.filter((t) => t.id === cmt.openDecision)
-          : [];
-    if (visibleThreads.length === 0) return;
-    if (meInbox.unreadUpdates === 0 && !openedViaThreadLink.current) return;
-    const sig = `${artifact.id}|${visibleThreads
-      .map((t) => `${t.id}:${t.comments.length}`)
-      .join(",")}`;
-    if (markedThreadsSig.current === sig) return;
-    markedThreadsSig.current = sig;
-    openedViaThreadLink.current = false;
-    markThreadsRead({
-      artifactId: artifact.id,
-      threadIds: visibleThreads.map((t) => t.id).slice(0, 200),
-    });
+    }
+    if (meInbox.unreadUpdates === 0 && !pendingThreadLink.current) return;
+    const sig = `${artifact.id}|${displayedThreadsSig(displayedThreads)}`;
+    if (
+      markedThreadsSig.current === sig ||
+      inFlightThreadsSig.current === sig ||
+      failedThreadsSig.current === sig
+    ) {
+      return;
+    }
+    const priorityId =
+      cmt.active ?? pendingThreadLink.current ?? wantThread ?? null;
+    const orderedThreads =
+      priorityId && displayedThreads.some((t) => t.id === priorityId)
+        ? [
+            ...displayedThreads.filter((t) => t.id === priorityId),
+            ...displayedThreads.filter((t) => t.id !== priorityId),
+          ]
+        : displayedThreads;
+    const reqId = ++markReqId.current;
+    inFlightThreadsSig.current = sig;
+    const linkedThread = pendingThreadLink.current;
+    void (async () => {
+      try {
+        for (
+          let i = 0;
+          i < orderedThreads.length;
+          i += INBOX_READ_MAX_THREADS
+        ) {
+          const chunk = orderedThreads.slice(i, i + INBOX_READ_MAX_THREADS);
+          const seenThroughMs = maxThreadsSeenThroughMs(chunk);
+          await markThreadsReadAsync({
+            artifactId: artifact.id,
+            threadIds: chunk.map((t) => t.id),
+            ...(seenThroughMs > 0
+              ? { seenThrough: new Date(seenThroughMs).toISOString() }
+              : {}),
+          });
+        }
+        if (markReqId.current === reqId) {
+          markedThreadsSig.current = sig;
+          inFlightThreadsSig.current = null;
+          failedThreadsSig.current = null;
+          if (linkedThread && pendingThreadLink.current === linkedThread) {
+            pendingThreadLink.current = null;
+          }
+        }
+      } catch {
+        if (markReqId.current === reqId) {
+          inFlightThreadsSig.current = null;
+          failedThreadsSig.current = sig;
+          if (markedThreadsSig.current === sig) {
+            markedThreadsSig.current = null;
+          }
+        }
+      }
+    })();
   }, [
     authed,
     shown,
@@ -1630,12 +1728,11 @@ function Viewer({
     listShown,
     cmt.loading,
     cmt.error,
-    cmt.view,
-    cmt.showResolved,
-    cmt.threads,
-    cmt.openDecision,
+    cmt.active,
+    displayedThreads,
+    wantThread,
     artifact.id,
-    markThreadsRead,
+    markThreadsReadAsync,
   ]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
@@ -2199,7 +2296,12 @@ function Viewer({
             {effectiveCommentsOn &&
               surface === "column" &&
               columnShown &&
-              !panelOpen && <CommentsColumn textFormat={textFormat} />}
+              !panelOpen && (
+                <CommentsColumn
+                  textFormat={textFormat}
+                  onDisplayedThreads={handleDisplayedThreads}
+                />
+              )}
             {panelOpen && (authed || commentsTab) && !chromeless && (
               <SidePanel
                 artifact={artifact}
@@ -2209,7 +2311,10 @@ function Viewer({
                   commentsTab ||
                   (isDoc && suggestingOn && docSuggestions.length > 0) ? (
                     <CompactComments value={surface === "panel"}>
-                      <CommentsBody textFormat={textFormat} />
+                      <CommentsBody
+                        textFormat={textFormat}
+                        onDisplayedThreads={handleDisplayedThreads}
+                      />
                     </CompactComments>
                   ) : undefined
                 }
@@ -2239,6 +2344,7 @@ function Viewer({
               pinCard={pinCard}
               pinReplies={pinReplies}
               onClose={() => setDialogOpen(false)}
+              onDisplayedThreads={handleDisplayedThreads}
             />
           )}
         </div>

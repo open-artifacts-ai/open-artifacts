@@ -653,6 +653,159 @@ describe("inbox updates: reads", () => {
     expect(viaPat.status).toBe(404);
   });
 
+  it("denies artifact mark-read (404) and leaves retained rows untouched when caller access is revoked", async () => {
+    const reader = await mk("u-revoked-reader");
+    const privId = await mkArtifact([reader]);
+    const t = await thread(privId, reader, "original");
+    await reply(privId, t.id, owner, "owner reply");
+
+    // Reader currently has 1 unread reply row on privId.
+    const before = await E.DB.prepare(
+      "select id, read_at from inbox_items where artifact_id = ? and user_id = ? and level = 'update'",
+    )
+      .bind(privId, reader.userId)
+      .all<{ id: string; read_at: number | null }>();
+    expect(before.results).toHaveLength(1);
+    expect(before.results[0]?.read_at).toBeNull();
+
+    // Revoke reader's share on privId.
+    const revoke = await api(app, R.share(privId, reader.email), owner.cookie, {
+      method: "DELETE",
+    });
+    expect(revoke.status).toBe(204);
+
+    // Reader cannot probe or mutate retained inbox_items for the revoked artifact.
+    const byThread = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId, threadId: t.id },
+    });
+    expect(byThread.status).toBe(404);
+
+    const byArtifact = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId },
+    });
+    expect(byArtifact.status).toBe(404);
+
+    // Retained row remains untouched (read_at is still NULL).
+    const afterRevoke = await E.DB.prepare(
+      "select id, read_at from inbox_items where artifact_id = ? and user_id = ? and level = 'update'",
+    )
+      .bind(privId, reader.userId)
+      .all<{ id: string; read_at: number | null }>();
+    expect(afterRevoke.results).toHaveLength(1);
+    expect(afterRevoke.results[0]?.read_at).toBeNull();
+  });
+
+  it("seenThrough watermark preserves brand-new replies arriving after the rendered snapshot", async () => {
+    const watcher = await mk("u-watermark");
+    const id = await mkArtifact([watcher]);
+    const t = await thread(id, watcher, "initial note");
+    const baseMs = Date.parse(t.createdAt);
+    const seenAtMs = baseMs + 1_000;
+    const newerAtMs = baseMs + 5_000;
+
+    await writeInboxItems(E, [
+      {
+        userId: watcher.userId,
+        kind: "reply",
+        key: `reply:seen-${t.id}`,
+        artifactId: id,
+        threadId: t.id,
+        commentId: `c-seen-${t.id}`,
+        actor: { kind: "user", ref: other.userId, name: "Other" },
+        excerpt: "already rendered reply",
+        at: seenAtMs,
+      },
+      {
+        userId: watcher.userId,
+        kind: "reply",
+        key: `reply:newer-${t.id}`,
+        artifactId: id,
+        threadId: t.id,
+        commentId: `c-newer-${t.id}`,
+        actor: { kind: "user", ref: other.userId, name: "Other" },
+        excerpt: "brand-new unseen reply",
+        at: newerAtMs,
+      },
+    ]);
+
+    expect((await inbox(watcher, "?unread=1")).counts.unreadUpdates).toBe(2);
+
+    // Mark read through seenAtMs: only the older reply clears; the newer reply stays unread.
+    const r1 = await api(app, R.meInboxRead, watcher.cookie, {
+      method: "POST",
+      body: {
+        artifactId: id,
+        threadIds: [t.id],
+        seenThrough: new Date(seenAtMs).toISOString(),
+      },
+    });
+    expect(r1.status).toBe(200);
+    expect(await r1.json()).toEqual({ read: 1 });
+
+    const mid = await inbox(watcher, "?unread=1");
+    expect(mid.counts.unreadUpdates).toBe(1);
+    expect(mid.updates.map((u) => u.excerpt)).toEqual([
+      "brand-new unseen reply",
+    ]);
+
+    // Marking through newerAtMs clears the remaining reply.
+    const r2 = await api(app, R.meInboxRead, watcher.cookie, {
+      method: "POST",
+      body: {
+        artifactId: id,
+        threadIds: [t.id],
+        seenThrough: new Date(newerAtMs).toISOString(),
+      },
+    });
+    expect(r2.status).toBe(200);
+    expect(await r2.json()).toEqual({ read: 1 });
+    expect((await inbox(watcher, "?unread=1")).counts.unreadUpdates).toBe(0);
+  });
+
+  it("accepts up to 500 threadIds (matching COMMENTS_MAX_THREADS) and marks threads beyond 200 read", async () => {
+    const reader = await mk("u-500-threads");
+    const id = await mkArtifact([reader]);
+    const threadIds = Array.from({ length: 500 }, (_, i) => `th-bulk-${i + 1}`);
+    const targetThread = threadIds[499] as string;
+    const at = Date.now();
+
+    await writeInboxItems(E, [
+      {
+        userId: reader.userId,
+        kind: "comment",
+        key: `comment:${targetThread}`,
+        artifactId: id,
+        threadId: targetThread,
+        commentId: `c-${targetThread}`,
+        actor: { kind: "guest", ref: "g-500", name: "Guest" },
+        excerpt: "thread 500 comment",
+        at,
+      },
+    ]);
+
+    // 501 threadIds exceeds INBOX_READ_MAX_THREADS and is rejected with 400.
+    const tooMany = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: id, threadIds: [...threadIds, "th-bulk-501"] },
+    });
+    expect(tooMany.status).toBe(400);
+
+    // 500 threadIds succeeds and marks the 500th thread read.
+    const ok = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: {
+        artifactId: id,
+        threadIds,
+        seenThrough: new Date(at).toISOString(),
+      },
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ read: 1 });
+    expect((await inbox(reader, "?unread=1")).counts.unreadUpdates).toBe(0);
+  });
+
   it("?unread=1 pages strictly over unread updates even when newer updates are already read", async () => {
     const reader = await mk("u-unread-page");
     const id = await mkArtifact([reader]);
