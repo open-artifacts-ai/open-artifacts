@@ -1,4 +1,4 @@
-import { PublishResultSchema, R } from "@oa/shared";
+import { type Me, PublishResultSchema, R } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -15,15 +15,21 @@ const HOSTED_URL = "https://open-artifacts.com";
 /** Where "How to turn on Workers Paid" goes (Product). */
 const PAID_URL = "https://open-artifacts.com/docs/self-hosting-costs";
 
-/** Guests and restricted (capped) members can't create anywhere, nor can anyone on an unpaid Solo. */
+/** Guests, restricted/capped/read-only members, and unpaid Solo users cannot create artifacts. */
+export function canMeCreate(me: Me | null | undefined): boolean {
+  return (
+    me != null &&
+    me.user.role !== "guest" &&
+    (me.auth?.cap ?? null) === null &&
+    me.auth?.readOnly !== true &&
+    !isSoloPaused(me)
+  );
+}
+
+/** Guests and restricted (capped/read-only) members can't create anywhere, nor can anyone on an unpaid Solo. */
 export function useCanCreate(): boolean {
   const me = useMe();
-  return (
-    me.status === "authed" &&
-    me.me.user.role !== "guest" &&
-    (me.me.auth?.cap ?? null) === null &&
-    !isSoloPaused(me.me)
-  );
+  return me.status === "authed" && canMeCreate(me.me);
 }
 
 /**

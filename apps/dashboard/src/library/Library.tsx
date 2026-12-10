@@ -56,6 +56,7 @@ import {
   type LibrarySort,
 } from "./agentCatalog";
 import { folderCanForSpace } from "./ContextMenu";
+import { CreateArtifactMenu } from "./CreateArtifactMenu";
 import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
@@ -359,6 +360,7 @@ export function Library({ scope }: { scope: Scope }) {
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const libraryFilePickerRef = useRef<HTMLInputElement>(null);
 
   const filtered = Boolean(s.format || agent || agentVia || filter || audience);
   const canPublishHere =
@@ -732,16 +734,20 @@ export function Library({ scope }: { scope: Scope }) {
                   compact
                   allowed={canCreate}
                   spaceId={uploadSpace}
+                  filePickerRef={libraryFilePickerRef}
                 />
               )
             )}
-            {/* No Upload/New doc inside a space you can only view (Design D4). */}
-            {docs && canCreate && (!space || canPublishHere) && (
-              <NewDocButton
+            {/* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */}
+            {canCreate && (!space || canPublishHere) && (
+              <CreateArtifactMenu
+                trigger="header"
                 docs={docs}
                 spaceId={uploadSpace}
+                canCreateFolder={canCreateFolder}
                 onGate={gate.show}
-                compact
+                onUploadFiles={() => libraryFilePickerRef.current?.click()}
+                onNewFolder={() => setNewFolderOpen(true)}
               />
             )}
           </div>

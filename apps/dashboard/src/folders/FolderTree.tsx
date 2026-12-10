@@ -68,6 +68,7 @@ export function useActiveFolderPath(path: string) {
   }, [q.data]);
   return {
     activeFolderId,
+    activeFolder: q.data,
     activeSpaceId: q.data?.spaceId,
     ancestorIds,
   };
