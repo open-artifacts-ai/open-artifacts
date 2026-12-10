@@ -281,6 +281,7 @@ export {
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
   type MemoryAlwaysOnProposalRow,
+  readMemoryAlwaysOnDiscardState,
   recordMemoryAlwaysOnProposal,
   rejectMemoryAlwaysOnProposal,
 } from "./memory-always-on.js";

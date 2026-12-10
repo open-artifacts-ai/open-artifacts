@@ -1204,6 +1204,7 @@ export async function saveMemoryCore(
       ttl === undefined ? it.expiresAt : ttl === null ? null : now + ttl * 1000;
     try {
       const expectedVersion = input.expectedVersion as number;
+      let capturedPriorSummary: string | null | undefined;
       // Clear always_on = 0 and reject any superseded pending proposal ATOMICALLY
       // inside publish's single D1 batch (never after publishing new text),
       // gated by the #3895 live member + credential writeGuard.
@@ -1216,6 +1217,22 @@ export async function saveMemoryCore(
         "version",
         {
           writeGuard: guard,
+          ...(needsAlwaysOnConfirm
+            ? {
+                // page-read-ok: own-rows captures the live pre-update description atomically inside publish's D1 batch before allocateVersion overwrites it
+                beforeStatements: [
+                  env.DB.prepare(
+                    "select description from artifacts where id = ? and deleted_at is null",
+                  ).bind(id),
+                ],
+                onBeforeResults: (results) => {
+                  const row = results[0]?.results?.[0] as
+                    | { description?: string | null }
+                    | undefined;
+                  capturedPriorSummary = row?.description ?? null;
+                },
+              }
+            : {}),
           afterStatements: ({ now: batchNow, manifest }) =>
             buildMemoryMetaStmts(env, {
               artifactId: id,
@@ -1257,7 +1274,10 @@ export async function saveMemoryCore(
                 version: r.version,
                 title,
                 summary,
-                priorSummary: it.summary ?? "",
+                priorSummary:
+                  capturedPriorSummary !== undefined
+                    ? (capturedPriorSummary ?? "")
+                    : (it.summary ?? ""),
                 body,
                 ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
               },

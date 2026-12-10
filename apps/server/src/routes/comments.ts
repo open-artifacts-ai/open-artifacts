@@ -1067,7 +1067,7 @@ export function mountComments(app: AppType): void {
       return c.json({
         ...out,
         memoryAlwaysOn:
-          memoryAlwaysOn ?? commitMemoryAlwaysOn.idempotentResult(),
+          memoryAlwaysOn ?? (await commitMemoryAlwaysOn.idempotentResult()),
       });
     }
     if (commitFolderMove) {

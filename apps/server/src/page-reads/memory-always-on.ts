@@ -30,6 +30,7 @@ export function isDiscardedV1ProposalOption(
     proposal.userId === userId &&
     proposal.status === "discarded" &&
     proposal.version === 1 &&
+    proposal.discardedArtifact === 1 &&
     optionId === `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal.id}`
   );
 }
@@ -40,26 +41,29 @@ export type MemoryAlwaysOnProposalRow = {
   artifactId: string;
   version: number;
   title: string;
+  proposedSummary: string | null;
   priorSummary: string | null;
   askArtifactId: string;
   threadId: string;
   commentId: string;
   status: "pending" | "confirmed" | "rejected" | "discarded";
+  discardedArtifact: number;
   revertedVersion: number | null;
   createdAt: number;
   decidedAt: number | null;
 };
 
 const PROPOSAL_COLS = `id, user_id as userId, artifact_id as artifactId, version, title,
-  prior_summary as priorSummary, ask_artifact_id as askArtifactId,
-  thread_id as threadId, comment_id as commentId, status,
-  reverted_version as revertedVersion, created_at as createdAt, decided_at as decidedAt`;
+  proposed_summary as proposedSummary, prior_summary as priorSummary,
+  ask_artifact_id as askArtifactId, thread_id as threadId, comment_id as commentId, status,
+  discarded_artifact as discardedArtifact, reverted_version as revertedVersion,
+  created_at as createdAt, decided_at as decidedAt`;
 
 /**
  * Records a new server-authored Ask card binding for an always-on memory rule,
  * atomically verifying in SQL that the member + write credential are still live
  * and that the memory item is still live, sealed, at `row.version`, and (when
- * provided) still titled `row.title`.
+ * provided) still titled `row.title` with description `row.proposedSummary`.
  */
 export async function recordMemoryAlwaysOnProposal(
   env: Env,
@@ -69,6 +73,7 @@ export async function recordMemoryAlwaysOnProposal(
     artifactId: string;
     version: number;
     title?: string;
+    proposedSummary?: string | null;
     priorSummary?: string | null;
     askArtifactId: string;
     threadId: string;
@@ -83,7 +88,11 @@ export async function recordMemoryAlwaysOnProposal(
   if (guard.beforeCommit) await guard.beforeCommit();
   const titleMatch = row.title !== undefined ? ` and a.title = ?` : "";
   const titleArgs = row.title !== undefined ? [row.title] : [];
-  const liveItem = `exists (select 1 from artifacts a where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null and a.current_version = ?${titleMatch})`;
+  const descMatch =
+    row.proposedSummary !== undefined ? ` and a.description is ?` : "";
+  const descArgs =
+    row.proposedSummary !== undefined ? [row.proposedSummary] : [];
+  const liveItem = `exists (select 1 from artifacts a where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null and a.current_version = ?${titleMatch}${descMatch})`;
   const results = await env.DB.batch([
     // Supersede any older pending proposal on the same memory item only if this write is still valid.
     env.DB.prepare(
@@ -99,21 +108,23 @@ export async function recordMemoryAlwaysOnProposal(
       row.userId,
       row.version,
       ...titleArgs,
+      ...descArgs,
       ...guard.params,
     ),
     env.DB.prepare(
       `insert into memory_always_on_proposals
-         (id, user_id, artifact_id, version, title, prior_summary, ask_artifact_id, thread_id, comment_id, status, reverted_version, created_at, decided_at)
-       select ?, ?, ?, ?, a.title, ?, ?, ?, ?, 'pending', null, ?, null
+         (id, user_id, artifact_id, version, title, proposed_summary, prior_summary, ask_artifact_id, thread_id, comment_id, status, discarded_artifact, reverted_version, created_at, decided_at)
+       select ?, ?, ?, ?, a.title, ?, ?, ?, ?, ?, 'pending', 0, null, ?, null
          from artifacts a
         where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null
-          and a.current_version = ?${titleMatch}
+          and a.current_version = ?${titleMatch}${descMatch}
           and (${guard.sql})`,
     ).bind(
       row.id,
       row.userId,
       row.artifactId,
       row.version,
+      row.proposedSummary ?? null,
       row.priorSummary ?? null,
       row.askArtifactId,
       row.threadId,
@@ -123,6 +134,7 @@ export async function recordMemoryAlwaysOnProposal(
       row.userId,
       row.version,
       ...titleArgs,
+      ...descArgs,
       ...guard.params,
     ),
   ]);
@@ -559,19 +571,61 @@ export async function rejectMemoryAlwaysOnProposal(
 }
 
 /**
+ * Reads the fresh D1 outcome of a discarded always-on proposal alongside the
+ * artifact's live `current_version` and `deleted_at` so replays and concurrent
+ * overlapping discards never rely on a stale pre-lock proposal snapshot.
+ */
+export async function readMemoryAlwaysOnDiscardState(
+  env: Env,
+  proposalId: string,
+  userId: string,
+): Promise<{
+  proposal: MemoryAlwaysOnProposalRow | null;
+  currentVersion: number | null;
+  deletedAt: number | null;
+}> {
+  // page-read-ok: own-rows checks live version and deleted_at of the owner's memory artifact for idempotent discard replay
+  const row = await env.DB.prepare(
+    `select p.id, p.user_id as userId, p.artifact_id as artifactId, p.version, p.title,
+            p.proposed_summary as proposedSummary, p.prior_summary as priorSummary,
+            p.ask_artifact_id as askArtifactId, p.thread_id as threadId, p.comment_id as commentId,
+            p.status, p.discarded_artifact as discardedArtifact,
+            p.reverted_version as revertedVersion, p.created_at as createdAt, p.decided_at as decidedAt,
+            a.current_version as currentVersion, a.deleted_at as deletedAt
+       from memory_always_on_proposals p
+       left join artifacts a on a.id = p.artifact_id and a.space_id = p.user_id
+      where p.id = ?1 and p.user_id = ?2`,
+  )
+    .bind(proposalId, userId)
+    .first<
+      MemoryAlwaysOnProposalRow & {
+        currentVersion: number | null;
+        deletedAt: number | null;
+      }
+    >();
+  if (!row) return { proposal: null, currentVersion: null, deletedAt: null };
+  const { currentVersion, deletedAt, ...proposalRow } = row;
+  return { proposal: proposalRow, currentVersion, deletedAt };
+}
+
+/**
  * Handles the "Don't save" (`discard`) option on a memory always-on proposal Ask card:
  * transitions the proposal in D1 to the distinct terminal state `'discarded'`
  * (idempotent ONLY if already `'discarded'`; refuses with `conflict` if already
  * `'confirmed'` or `'rejected'`/"Save as regular memory", so a lost DO answer
  * write can NEVER let a later discard reverse an owner's Save as regular memory
- * decision!), and atomically pins BOTH `current_version = proposal.version` AND
- * `title = proposal.title` inside SQL so a concurrent edit or rename can never
- * trash or overwrite a modified item:
- * - For a brand-new v1 draft (`proposal.version === 1`), cleanly soft-deletes it.
+ * decision!), and atomically pins `current_version = proposal.version`,
+ * `title = proposal.title`, AND `description IS proposal.proposedSummary` inside
+ * SQL so a concurrent edit, rename, or summary edit can never trash or overwrite
+ * a modified item:
+ * - For a brand-new v1 draft (`proposal.version === 1`), cleanly soft-deletes it
+ *   and atomically persists `discarded_artifact = 1` so replays report the exact
+ *   discard outcome (`discarded: true` iff trashed, `discarded: false` if an
+ *   owner rename/edit won).
  * - For an existing memory update (`proposal.version > 1`), restores the prior
  *   version (`proposal.version - 1`) AND its prior summary (`proposal.priorSummary`),
- *   and atomically persists `reverted_version` so replays return the exact revert
- *   version number.
+ *   and atomically persists `reverted_version` so replays and racing callers
+ *   always return the exact revert version number.
  */
 export async function discardMemoryAlwaysOnProposal(
   env: Env,
@@ -580,6 +634,20 @@ export async function discardMemoryAlwaysOnProposal(
   ctx?: Pick<ExecutionContext, "waitUntil">,
   now = Date.now(),
 ): Promise<{ discarded: boolean; reverted?: boolean; version?: number }> {
+  const readFreshOutcome = async () =>
+    await env.DB.prepare(
+      `select status, discarded_artifact as discardedArtifact,
+              reverted_version as revertedVersion
+         from memory_always_on_proposals
+        where id = ?1`,
+    )
+      .bind(proposal.id)
+      .first<{
+        status: string;
+        discardedArtifact: number;
+        revertedVersion: number | null;
+      }>();
+
   const claim = await env.DB.prepare(
     `update memory_always_on_proposals
         set status = 'discarded', decided_at = ?1
@@ -588,18 +656,15 @@ export async function discardMemoryAlwaysOnProposal(
     .bind(now, proposal.id)
     .run();
   if ((claim.meta?.changes ?? 0) === 0) {
-    const existing = await env.DB.prepare(
-      `select status, reverted_version as revertedVersion
-         from memory_always_on_proposals
-        where id = ?1`,
-    )
-      .bind(proposal.id)
-      .first<{ status: string; revertedVersion: number | null }>();
+    const existing = await readFreshOutcome();
     if (!existing || existing.status !== "discarded") {
       throw new ApiError(
         "conflict",
         "This always-on memory proposal has already been decided.",
       );
+    }
+    if (proposal.version === 1 && existing.discardedArtifact === 1) {
+      return { discarded: true };
     }
     if (proposal.version > 1 && existing.revertedVersion !== null) {
       return {
@@ -609,24 +674,50 @@ export async function discardMemoryAlwaysOnProposal(
       };
     }
   }
-  // page-read-ok: own-rows checks whether the proposed memory revision is still current and unrenamed before discarding or reverting
+  // page-read-ok: own-rows checks whether the proposed memory revision is still current, unrenamed, and with unchanged summary before discarding or reverting
   const row = await env.DB.prepare(
-    `select a.current_version as version, a.title as title, a.deleted_at as deletedAt
+    `select a.current_version as version, a.title as title,
+            a.description as description, a.deleted_at as deletedAt
        from artifacts a
       where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")}`,
   )
     .bind(proposal.artifactId, user.id)
-    .first<{ version: number; title: string; deletedAt: number | null }>();
+    .first<{
+      version: number;
+      title: string;
+      description: string | null;
+      deletedAt: number | null;
+    }>();
   if (!row) return { discarded: false };
   if (proposal.version === 1) {
-    if (row.deletedAt !== null) return { discarded: true };
-    if (row.version !== 1 || row.title !== proposal.title) {
-      return { discarded: false };
+    if (row.deletedAt !== null) {
+      const fresh = await readFreshOutcome();
+      return { discarded: fresh?.discardedArtifact === 1 };
+    }
+    if (
+      row.version !== 1 ||
+      row.title !== proposal.title ||
+      (proposal.proposedSummary !== null &&
+        row.description !== proposal.proposedSummary)
+    ) {
+      const fresh = await readFreshOutcome();
+      return { discarded: fresh?.discardedArtifact === 1 };
     }
     try {
       await softDelete(env, user, proposal.artifactId, ctx, {
         expectedVersion: 1,
         expectedTitle: proposal.title,
+        ...(proposal.proposedSummary !== null
+          ? { expectedDescription: proposal.proposedSummary }
+          : {}),
+        extraStatements: (stamp) => [
+          env.DB.prepare(
+            `update memory_always_on_proposals
+                set discarded_artifact = 1
+              where id = ?1 and user_id = ?2 and status = 'discarded'
+                and exists (select 1 from artifacts where id = ?3 and deleted_at = ?4 and owner_id is ?2)`,
+          ).bind(proposal.id, user.id, proposal.artifactId, stamp),
+        ],
       });
       return { discarded: true };
     } catch (e) {
@@ -634,13 +725,27 @@ export async function discardMemoryAlwaysOnProposal(
         e instanceof ApiError &&
         (e.code === "not_found" || e.code === "version_conflict")
       ) {
-        return { discarded: e.code === "not_found" };
+        const fresh = await readFreshOutcome();
+        return { discarded: fresh?.discardedArtifact === 1 };
       }
       throw e;
     }
   }
-  if (row.deletedAt !== null) return { discarded: false };
-  if (row.version !== proposal.version || row.title !== proposal.title) {
+  if (
+    row.deletedAt !== null ||
+    row.version !== proposal.version ||
+    row.title !== proposal.title ||
+    (proposal.proposedSummary !== null &&
+      row.description !== proposal.proposedSummary)
+  ) {
+    const fresh = await readFreshOutcome();
+    if (fresh?.revertedVersion != null) {
+      return {
+        discarded: true,
+        reverted: true,
+        version: fresh.revertedVersion,
+      };
+    }
     return { discarded: false };
   }
   try {
@@ -654,6 +759,9 @@ export async function discardMemoryAlwaysOnProposal(
       {
         expectedVersion: proposal.version,
         expectedTitle: proposal.title,
+        ...(proposal.proposedSummary !== null
+          ? { expectedDescription: proposal.proposedSummary }
+          : {}),
         ...(proposal.priorSummary !== null
           ? { description: proposal.priorSummary }
           : {}),
@@ -678,6 +786,14 @@ export async function discardMemoryAlwaysOnProposal(
       e instanceof ApiError &&
       (e.code === "not_found" || e.code === "version_conflict")
     ) {
+      const fresh = await readFreshOutcome();
+      if (fresh?.revertedVersion != null) {
+        return {
+          discarded: true,
+          reverted: true,
+          version: fresh.revertedVersion,
+        };
+      }
       return { discarded: false };
     }
     throw e;

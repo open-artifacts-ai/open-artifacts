@@ -211,6 +211,7 @@ const API = [
   "readInboxMentionRefs",
   "readInboxUnreadUpdatesPage",
   "readInboxUpdateRows",
+  "readMemoryAlwaysOnDiscardState",
   "readPresenterNotes",
   "readVersionSnapshotForSigning",
   "readVisibleFoldersForPages",

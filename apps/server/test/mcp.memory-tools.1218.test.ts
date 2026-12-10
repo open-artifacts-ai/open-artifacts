@@ -6573,4 +6573,855 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
     );
     expect(lateReject.status).toBe(409);
   });
+
+  it("Codex v8 Finding 1: v1 discard replay after owner rename returns discarded: false (never hard-coded true), while trashed v1 replay still returns discarded: true", async () => {
+    const u = await login(`m-v8-f1-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1A: Owner rename wins mid-flight during v1 discard (right before softDelete's D1 batch) ->
+    // first discard marks proposal 'discarded', leaves draft live, and returns discarded: false.
+    // Replaying the identical discard request MUST ALSO return discarded: false (never discarded: true)!
+    const v1Renamed = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "V1 Original Before Rename",
+        summary: "v1 original summary",
+        body: "v1 original body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p1 = v1Renamed.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+
+    const answerUrl = `/api/v1/artifacts/${p1.artifactId}/comments/${p1.threadId}/comments/${p1.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`;
+
+    let renamedV1MidFlight = false;
+    const renameDuringV1DiscardEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!renamedV1MidFlight) {
+                renamedV1MidFlight = true;
+                const patchRes = await api(
+                  app,
+                  `/api/v1/artifacts/${v1Renamed.id}`,
+                  u.cookie,
+                  {
+                    method: "PATCH",
+                    body: { title: "V1 Owner Renamed Title" },
+                  },
+                  memEnv(),
+                );
+                expect(patchRes.status).toBe(200);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const first = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      renameDuringV1DiscardEnv,
+    );
+    expect(renamedV1MidFlight).toBe(true);
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(firstBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: false,
+      artifactId: v1Renamed.id,
+      version: 1,
+    });
+
+    const propRow = await env.DB.prepare(
+      "select status, discarded_artifact as discardedArtifact from memory_always_on_proposals where id = ?1",
+    )
+      .bind(p1.proposalId)
+      .first<{ status: string; discardedArtifact: number }>();
+    expect(propRow).toEqual({ status: "discarded", discardedArtifact: 0 });
+
+    const artRow = await env.DB.prepare(
+      "select title, deleted_at as deletedAt from artifacts where id = ?1",
+    )
+      .bind(v1Renamed.id)
+      .first<{ title: string; deletedAt: number | null }>();
+    expect(artRow).toEqual({
+      title: "V1 Owner Renamed Title",
+      deletedAt: null,
+    });
+
+    // Identical replay MUST return discarded: false matching the first response!
+    const replay = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(replay.status).toBe(200);
+    const replayBody = (await replay.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(replayBody.memoryAlwaysOn).toEqual(firstBody.memoryAlwaysOn);
+
+    // 1B: Normal v1 discard (no owner rename) trashes draft, sets discarded_artifact = 1, and replay returns discarded: true.
+    const v1Trashed = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "V1 Clean Discard Target",
+        summary: "v1 clean summary",
+        body: "v1 clean body",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const p1b = v1Trashed.alwaysOnProposal;
+    if (!p1b) throw new Error("expected p1b");
+    const answerUrlB = `/api/v1/artifacts/${p1b.artifactId}/comments/${p1b.threadId}/comments/${p1b.commentId}/answer`;
+    const discardOptB = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1b.proposalId}`;
+
+    const firstB = await api(
+      app,
+      answerUrlB,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOptB } },
+      memEnv(),
+    );
+    expect(firstB.status).toBe(200);
+    const firstBBody = (await firstB.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(firstBBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      artifactId: v1Trashed.id,
+      version: 1,
+    });
+
+    const propRowB = await env.DB.prepare(
+      "select status, discarded_artifact as discardedArtifact from memory_always_on_proposals where id = ?1",
+    )
+      .bind(p1b.proposalId)
+      .first<{ status: string; discardedArtifact: number }>();
+    expect(propRowB).toEqual({ status: "discarded", discardedArtifact: 1 });
+
+    const replayB = await api(
+      app,
+      answerUrlB,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOptB } },
+      memEnv(),
+    );
+    expect(replayB.status).toBe(200);
+    const replayBBody = (await replayB.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(replayBBody.memoryAlwaysOn).toEqual(firstBBody.memoryAlwaysOn);
+  });
+
+  it("Codex v8 Finding 2: concurrent overlapping v2 discards BOTH return reverted: true + version: 3 (never stale discarded: false, version: 2)", async () => {
+    const u = await login(`m-v8-f2-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 2A: Overlapping HTTP POST /answer requests where Request B reads the stale
+    // pre-commit proposal snapshot BEFORE Request A commits reverted_version = 3.
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Overlapping V2 Discard Rule",
+        summary: "v1 original summary",
+        body: "v1 original body",
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Overlapping V2 Discard Rule",
+        summary: "v2 proposed summary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const answerUrl = `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2.proposalId}`;
+
+    let markSecondAtReserve!: () => void;
+    const secondAtReserve = new Promise<void>((resolve) => {
+      markSecondAtReserve = resolve;
+    });
+    let releaseSecond!: () => void;
+    const allowSecond = new Promise<void>((resolve) => {
+      releaseSecond = resolve;
+    });
+    let pausedSecondOnce = false;
+
+    const baseEnv = memEnv();
+    const delayedSecondEnv = {
+      ...baseEnv,
+      ARTIFACT_RUNTIME: new Proxy(baseEnv.ARTIFACT_RUNTIME, {
+        get(target, prop) {
+          if (prop === "get") {
+            return (id: DurableObjectId) => {
+              const stub = target.get(id);
+              return new Proxy(stub, {
+                get(stubTarget, stubProp) {
+                  if (stubProp === "then") return undefined;
+                  if (stubProp === "commentsAnswerReserve") {
+                    return async (...args: unknown[]) => {
+                      if (!pausedSecondOnce) {
+                        pausedSecondOnce = true;
+                        markSecondAtReserve();
+                        await allowSecond;
+                      }
+                      return await (
+                        stubTarget as unknown as {
+                          commentsAnswerReserve: (
+                            ...a: unknown[]
+                          ) => Promise<unknown>;
+                        }
+                      ).commentsAnswerReserve(...args);
+                    };
+                  }
+                  if (typeof stubProp === "string") {
+                    return (...args: unknown[]) =>
+                      (
+                        stubTarget as unknown as Record<
+                          string,
+                          (...a: unknown[]) => unknown
+                        >
+                      )[stubProp](...args);
+                  }
+                  return Reflect.get(stubTarget, stubProp, stubTarget);
+                },
+              });
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    // Start Request B first; it completes memoryAlwaysOnDecision with stale revertedVersion: null
+    // and pauses right before commentsAnswerReserve.
+    const reqBPromise = api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      delayedSecondEnv,
+    );
+    await secondAtReserve;
+
+    // Now Request A runs to completion, committing v3, reverted_version = 3, and DO answer.
+    const reqA = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(reqA.status).toBe(200);
+    const reqABody = (await reqA.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(reqABody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      reverted: true,
+      artifactId: base.id,
+      version: 3,
+    });
+
+    // Release Request B -> enters commentsAnswerReserve (alreadyAnswered: true) -> idempotentResult()
+    // MUST re-read fresh D1 reverted_version = 3 and match Request A!
+    releaseSecond();
+    const reqB = await reqBPromise;
+    expect(reqB.status).toBe(200);
+    const reqBBody = (await reqB.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(reqBBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      reverted: true,
+      artifactId: base.id,
+      version: 3,
+    });
+
+    // 2B: Direct D1 CAS-loss race inside discardMemoryAlwaysOnProposal where Caller 1 commits
+    // restoreVersion + reverted_version = 3 right before Caller 2's restoreVersion batch executes.
+    const baseRace = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "CAS Race V2 Discard Rule",
+        summary: "v1 cas summary",
+        body: "v1 cas body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2Race = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: baseRace.id,
+        expectedVersion: 1,
+        title: "CAS Race V2 Discard Rule",
+        summary: "v2 cas summary",
+        body: "v2 cas body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2Race = v2Race.alwaysOnProposal;
+    if (!p2Race) throw new Error("expected p2Race");
+    const p2RaceRow = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2Race.artifactId,
+      p2Race.threadId,
+      p2Race.commentId,
+    );
+    if (!p2RaceRow) throw new Error("expected p2RaceRow");
+
+    let caller1Result:
+      | Awaited<ReturnType<typeof discardMemoryAlwaysOnProposal>>
+      | undefined;
+    let racedOnce = false;
+    const racingEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!racedOnce) {
+                racedOnce = true;
+                caller1Result = await discardMemoryAlwaysOnProposal(
+                  memEnv(),
+                  member,
+                  p2RaceRow,
+                );
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const caller2Result = await discardMemoryAlwaysOnProposal(
+      racingEnv,
+      member,
+      p2RaceRow,
+    );
+    expect(racedOnce).toBe(true);
+    expect(caller1Result).toEqual({
+      discarded: true,
+      reverted: true,
+      version: 3,
+    });
+    expect(caller2Result).toEqual({
+      discarded: true,
+      reverted: true,
+      version: 3,
+    });
+
+    // 2C: When an owner edit actually wins mid-flight during v2 discard (v3 created by owner
+    // right before restoreVersion's batch), BOTH first discard and replay report discarded: false
+    // with live currentVersion: 3.
+    const baseOwner = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Owner Edit Wins V2 Discard",
+        summary: "v1 owner summary",
+        body: "v1 owner body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2Owner = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: baseOwner.id,
+        expectedVersion: 1,
+        title: "Owner Edit Wins V2 Discard",
+        summary: "v2 proposed owner summary",
+        body: "v2 proposed owner body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2Owner = v2Owner.alwaysOnProposal;
+    if (!p2Owner) throw new Error("expected p2Owner");
+
+    const ownerAnswerUrl = `/api/v1/artifacts/${p2Owner.artifactId}/comments/${p2Owner.threadId}/comments/${p2Owner.commentId}/answer`;
+    const ownerDiscardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2Owner.proposalId}`;
+
+    let ownerEditedMidFlight = false;
+    const ownerEditWinsEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!ownerEditedMidFlight) {
+                ownerEditedMidFlight = true;
+                await saveMemory(
+                  memEnv(),
+                  member,
+                  {
+                    id: baseOwner.id,
+                    expectedVersion: 2,
+                    title: "Owner Edit Wins V2 Discard",
+                    summary: "v3 owner summary",
+                    body: "v3 owner body",
+                  },
+                  null,
+                );
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const ownerFirst = await api(
+      app,
+      ownerAnswerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: ownerDiscardOpt } },
+      ownerEditWinsEnv,
+    );
+    expect(ownerEditedMidFlight).toBe(true);
+    expect(ownerFirst.status).toBe(200);
+    const ownerFirstBody = (await ownerFirst.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(ownerFirstBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: false,
+      artifactId: baseOwner.id,
+      version: 3,
+    });
+
+    const ownerReplay = await api(
+      app,
+      ownerAnswerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: ownerDiscardOpt } },
+      memEnv(),
+    );
+    expect(ownerReplay.status).toBe(200);
+    const ownerReplayBody = (await ownerReplay.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(ownerReplayBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: false,
+      artifactId: baseOwner.id,
+      version: 3,
+    });
+  });
+
+  it("Codex v8 Finding 3: v2 discard updates artifact_search.description immediately, captures live prior_summary across concurrent owner description PATCH, and refuses to overwrite owner post-proposal description PATCH", async () => {
+    const u = await login(`m-v8-f3-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const mcpCaller = mintMcpCaller(member);
+
+    // 3(a): FTS sync — v2 discard immediately updates artifact_search.description in the same restore batch.
+    const ftsBase = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "FTS Sync Revert Rule",
+        summary: "AlphaOriginalFtsSummaryToken",
+        body: "Alpha original body",
+      },
+      null,
+    );
+    const ftsV2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: ftsBase.id,
+        expectedVersion: 1,
+        title: "FTS Sync Revert Rule",
+        summary: "OmegaDiscardedV2FtsToken",
+        body: "Omega rejected v2 body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const pFts = ftsV2.alwaysOnProposal;
+    if (!pFts) throw new Error("expected pFts");
+
+    const ftsBefore = await env.DB.prepare(
+      "select description from artifact_search where artifact_id = ?1",
+    )
+      .bind(ftsBase.id)
+      .first<{ description: string | null }>();
+    expect(ftsBefore?.description).toBe("OmegaDiscardedV2FtsToken");
+
+    const ftsDiscard = await api(
+      app,
+      `/api/v1/artifacts/${pFts.artifactId}/comments/${pFts.threadId}/comments/${pFts.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${pFts.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(ftsDiscard.status).toBe(200);
+
+    // Immediately after restoreVersion (no async queue drain), artifact_search.description MUST be synced!
+    const ftsAfter = await env.DB.prepare(
+      "select description from artifact_search where artifact_id = ?1",
+    )
+      .bind(ftsBase.id)
+      .first<{ description: string | null }>();
+    expect(ftsAfter?.description).toBe("AlphaOriginalFtsSummaryToken");
+
+    const searchRejected = await memorySearch(memEnv(), mcpCaller, {
+      q: "OmegaDiscardedV2FtsToken",
+      scopes: ["memory"],
+    });
+    expect(
+      searchRejected.hits.map((h) =>
+        h.pointer.kind === "memory" ? h.pointer.id : null,
+      ),
+    ).not.toContain(ftsBase.id);
+
+    const searchRestored = await memorySearch(memEnv(), mcpCaller, {
+      q: "AlphaOriginalFtsSummaryToken",
+      scopes: ["memory"],
+    });
+    expect(
+      searchRestored.hits.map((h) =>
+        h.pointer.kind === "memory" ? h.pointer.id : null,
+      ),
+    ).toContain(ftsBase.id);
+
+    // 3(b): Atomic prior_summary capture across concurrent owner description PATCH between initial read and publish.
+    const patchBase = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Atomic Prior Summary Rule",
+        summary: "StaleInitialV1Summary",
+        body: "v1 body content",
+        confirmNew: true,
+      },
+      null,
+    );
+    let patchedBeforePublish = false;
+    const racePatchEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!patchedBeforePublish) {
+                patchedBeforePublish = true;
+                const pRes = await api(
+                  app,
+                  `/api/v1/artifacts/${patchBase.id}`,
+                  u.cookie,
+                  {
+                    method: "PATCH",
+                    body: { description: "OwnerLivePatchedV1Summary" },
+                  },
+                  memEnv(),
+                );
+                expect(pRes.status).toBe(200);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const patchV2 = await saveMemory(
+      racePatchEnv,
+      member,
+      {
+        id: patchBase.id,
+        expectedVersion: 1,
+        title: "Atomic Prior Summary Rule",
+        summary: "ProposedV2OverwritingSummary",
+        body: "v2 proposed body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    expect(patchedBeforePublish).toBe(true);
+    const pPatch = patchV2.alwaysOnProposal;
+    if (!pPatch) throw new Error("expected pPatch");
+
+    const pPatchRow = await env.DB.prepare(
+      "select prior_summary as priorSummary, proposed_summary as proposedSummary from memory_always_on_proposals where id = ?1",
+    )
+      .bind(pPatch.proposalId)
+      .first<{
+        priorSummary: string | null;
+        proposedSummary: string | null;
+      }>();
+    expect(pPatchRow).toEqual({
+      priorSummary: "OwnerLivePatchedV1Summary",
+      proposedSummary: "ProposedV2OverwritingSummary",
+    });
+
+    // Discarding v2 MUST restore "OwnerLivePatchedV1Summary" in both artifacts AND artifact_search!
+    const discardPatchV2 = await api(
+      app,
+      `/api/v1/artifacts/${pPatch.artifactId}/comments/${pPatch.threadId}/comments/${pPatch.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${pPatch.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(discardPatchV2.status).toBe(200);
+
+    const artRestored = await env.DB.prepare(
+      "select current_version as v, description from artifacts where id = ?1",
+    )
+      .bind(patchBase.id)
+      .first<{ v: number; description: string | null }>();
+    expect(artRestored).toEqual({
+      v: 3,
+      description: "OwnerLivePatchedV1Summary",
+    });
+    const ftsPatchRestored = await env.DB.prepare(
+      "select description from artifact_search where artifact_id = ?1",
+    )
+      .bind(patchBase.id)
+      .first<{ description: string | null }>();
+    expect(ftsPatchRestored?.description).toBe("OwnerLivePatchedV1Summary");
+
+    // 3(c1): Owner post-proposal description PATCH before discard -> discard refuses to overwrite!
+    const guardBase = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Owner Description Guard Rule",
+        summary: "GuardV1Summary",
+        body: "Guard v1 body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const guardV2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: guardBase.id,
+        expectedVersion: 1,
+        title: "Owner Description Guard Rule",
+        summary: "GuardV2ProposedSummary",
+        body: "Guard v2 body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const pGuard = guardV2.alwaysOnProposal;
+    if (!pGuard) throw new Error("expected pGuard");
+
+    const ownerDescPatch = await api(
+      app,
+      `/api/v1/artifacts/${guardBase.id}`,
+      u.cookie,
+      {
+        method: "PATCH",
+        body: { description: "OwnerPostProposalDescription" },
+      },
+      memEnv(),
+    );
+    expect(ownerDescPatch.status).toBe(200);
+
+    const guardAnswerUrl = `/api/v1/artifacts/${pGuard.artifactId}/comments/${pGuard.threadId}/comments/${pGuard.commentId}/answer`;
+    const guardDiscardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${pGuard.proposalId}`;
+    const guardDiscard = await api(
+      app,
+      guardAnswerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: guardDiscardOpt } },
+      memEnv(),
+    );
+    expect(guardDiscard.status).toBe(200);
+    const guardDiscardBody = (await guardDiscard.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(guardDiscardBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: false,
+      artifactId: guardBase.id,
+      version: 2,
+    });
+
+    const guardArtAfter = await env.DB.prepare(
+      "select current_version as v, description from artifacts where id = ?1",
+    )
+      .bind(guardBase.id)
+      .first<{ v: number; description: string | null }>();
+    expect(guardArtAfter).toEqual({
+      v: 2,
+      description: "OwnerPostProposalDescription",
+    });
+    const guardFtsAfter = await env.DB.prepare(
+      "select description from artifact_search where artifact_id = ?1",
+    )
+      .bind(guardBase.id)
+      .first<{ description: string | null }>();
+    expect(guardFtsAfter?.description).toBe("OwnerPostProposalDescription");
+
+    // Replaying the discard also returns discarded: false, version: 2
+    const guardReplay = await api(
+      app,
+      guardAnswerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: guardDiscardOpt } },
+      memEnv(),
+    );
+    expect(guardReplay.status).toBe(200);
+    const guardReplayBody = (await guardReplay.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(guardReplayBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: false,
+      artifactId: guardBase.id,
+      version: 2,
+    });
+
+    // 3(c2): Mid-flight owner description PATCH right before restoreVersion's SQL CAS batch ->
+    // SQL `description is ?` guard blocks revert atomically!
+    const midBase = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "MidFlight Description Guard Rule",
+        summary: "MidV1Summary",
+        body: "Mid v1 body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const midV2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: midBase.id,
+        expectedVersion: 1,
+        title: "MidFlight Description Guard Rule",
+        summary: "MidV2ProposedSummary",
+        body: "Mid v2 body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const pMid = midV2.alwaysOnProposal;
+    if (!pMid) throw new Error("expected pMid");
+    const pMidRow = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      pMid.artifactId,
+      pMid.threadId,
+      pMid.commentId,
+    );
+    if (!pMidRow) throw new Error("expected pMidRow");
+
+    let patchedMidFlight = false;
+    const midDescEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!patchedMidFlight) {
+                patchedMidFlight = true;
+                const pRes = await api(
+                  app,
+                  `/api/v1/artifacts/${midBase.id}`,
+                  u.cookie,
+                  {
+                    method: "PATCH",
+                    body: { description: "OwnerMidFlightDescription" },
+                  },
+                  memEnv(),
+                );
+                expect(pRes.status).toBe(200);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = Reflect.get(target, prop, target);
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      }),
+    } as unknown as Env;
+
+    const midRes = await discardMemoryAlwaysOnProposal(
+      midDescEnv,
+      member,
+      pMidRow,
+    );
+    expect(patchedMidFlight).toBe(true);
+    expect(midRes).toEqual({ discarded: false });
+
+    const midArtAfter = await env.DB.prepare(
+      "select current_version as v, description from artifacts where id = ?1",
+    )
+      .bind(midBase.id)
+      .first<{ v: number; description: string | null }>();
+    expect(midArtAfter).toEqual({
+      v: 2,
+      description: "OwnerMidFlightDescription",
+    });
+    const midFtsAfter = await env.DB.prepare(
+      "select description from artifact_search where artifact_id = ?1",
+    )
+      .bind(midBase.id)
+      .first<{ description: string | null }>();
+    expect(midFtsAfter?.description).toBe("OwnerMidFlightDescription");
+  });
 });

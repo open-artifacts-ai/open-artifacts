@@ -32,6 +32,7 @@ import {
   type MemoryAlwaysOnProposalRow,
   memoryConsentSummary,
   type RequestCaller,
+  readMemoryAlwaysOnDiscardState,
   recordMemoryAlwaysOnProposal,
   rejectMemoryAlwaysOnProposal,
 } from "../page-reads/index.js";
@@ -160,6 +161,7 @@ export async function attachAlwaysOnConfirmCard(args: {
       artifactId,
       version,
       title,
+      proposedSummary: summary,
       priorSummary: priorSummary ?? null,
       askArtifactId: artifactId,
       threadId,
@@ -301,7 +303,7 @@ export type MemoryAlwaysOnDecisionHandler = {
   proposal: MemoryAlwaysOnProposalRow;
   action: "confirm" | "reject" | "discard";
   run: () => Promise<MemoryAlwaysOnDecisionResult>;
-  idempotentResult: () => MemoryAlwaysOnDecisionResult;
+  idempotentResult: () => Promise<MemoryAlwaysOnDecisionResult>;
 };
 
 /**
@@ -369,7 +371,7 @@ export async function memoryAlwaysOnDecision(
           demotedIds: res.demotedIds,
         };
       },
-      idempotentResult: () => ({
+      idempotentResult: async () => ({
         alwaysOn: true,
         artifactId: proposal.artifactId,
         version: proposal.version,
@@ -389,7 +391,7 @@ export async function memoryAlwaysOnDecision(
           version: proposal.version,
         };
       },
-      idempotentResult: () => ({
+      idempotentResult: async () => ({
         alwaysOn: false,
         artifactId: proposal.artifactId,
         version: proposal.version,
@@ -405,6 +407,41 @@ export async function memoryAlwaysOnDecision(
         "Shared memory is not enabled on this instance.",
       );
     }
+    const resolveFreshDiscardResult =
+      async (): Promise<MemoryAlwaysOnDecisionResult> => {
+        const state = await readMemoryAlwaysOnDiscardState(
+          env,
+          proposal.id,
+          user.id,
+        );
+        const fresh = state.proposal ?? proposal;
+        if (fresh.version > 1) {
+          if (fresh.revertedVersion !== null) {
+            return {
+              alwaysOn: false,
+              discarded: true,
+              reverted: true,
+              artifactId: fresh.artifactId,
+              version: fresh.revertedVersion,
+            };
+          }
+          return {
+            alwaysOn: false,
+            discarded: false,
+            artifactId: fresh.artifactId,
+            version: state.currentVersion ?? fresh.version,
+          };
+        }
+        const trashed = fresh.discardedArtifact === 1;
+        return {
+          alwaysOn: false,
+          discarded: trashed,
+          artifactId: fresh.artifactId,
+          version: trashed
+            ? fresh.version
+            : (state.currentVersion ?? fresh.version),
+        };
+      };
     return {
       proposal,
       action: "discard",
@@ -421,6 +458,9 @@ export async function memoryAlwaysOnDecision(
           proposal,
           ctx,
         );
+        if (!res.discarded) {
+          return await resolveFreshDiscardResult();
+        }
         return {
           alwaysOn: false,
           discarded: res.discarded,
@@ -429,31 +469,7 @@ export async function memoryAlwaysOnDecision(
           version: res.version ?? proposal.version,
         };
       },
-      idempotentResult: () => {
-        if (proposal.version > 1) {
-          if (proposal.revertedVersion !== null) {
-            return {
-              alwaysOn: false,
-              discarded: true,
-              reverted: true,
-              artifactId: proposal.artifactId,
-              version: proposal.revertedVersion,
-            };
-          }
-          return {
-            alwaysOn: false,
-            discarded: false,
-            artifactId: proposal.artifactId,
-            version: proposal.version,
-          };
-        }
-        return {
-          alwaysOn: false,
-          discarded: true,
-          artifactId: proposal.artifactId,
-          version: proposal.version,
-        };
-      },
+      idempotentResult: resolveFreshDiscardResult,
     };
   }
   throw new ApiError(

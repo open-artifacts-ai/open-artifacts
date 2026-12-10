@@ -364,6 +364,8 @@ export async function publish(
       manifest: string;
       expectedNewVersion?: number;
     }) => D1PreparedStatement[];
+    /** #1218: receives the D1 batch results of `beforeStatements` once the version write commits atomically. */
+    onBeforeResults?: (results: D1Result<unknown>[]) => void;
   } = {},
 ): Promise<PublishResult> {
   if (
@@ -1065,6 +1067,9 @@ export async function publish(
             "An upload was already used. Create a new one with create_upload.",
           );
     throw notFound();
+  }
+  if (opts.beforeStatements?.length && opts.onBeforeResults) {
+    opts.onBeforeResults(res.slice(0, opts.beforeStatements.length));
   }
   if (create) {
     if (await isSlugUrlsEnabled(env, user, ctx)) {
@@ -2754,6 +2759,7 @@ export async function restoreVersion(
   opts?: {
     expectedVersion?: number;
     expectedTitle?: string;
+    expectedDescription?: string | null;
     description?: string | null;
     extraStatements?: (writtenGuard: {
       sql: string;
@@ -2776,6 +2782,12 @@ export async function restoreVersion(
   if (
     opts?.expectedTitle !== undefined &&
     artifact.title !== opts.expectedTitle
+  ) {
+    throw versionConflict(artifact.currentVersion);
+  }
+  if (
+    opts?.expectedDescription !== undefined &&
+    artifact.description !== opts.expectedDescription
   ) {
     throw versionConflict(artifact.currentVersion);
   }
@@ -2840,6 +2852,16 @@ export async function restoreVersion(
     afterParts.push(" and title = ?");
     afterArgs.push(opts.expectedTitle);
   }
+  if (opts?.expectedDescription !== undefined) {
+    beforeParts.push(" and description is ?");
+    beforeArgs.push(opts.expectedDescription);
+    afterParts.push(" and description is ?");
+    afterArgs.push(
+      opts.description !== undefined
+        ? opts.description
+        : opts.expectedDescription,
+    );
+  }
   const cas =
     beforeParts.length > 0
       ? {
@@ -2869,6 +2891,9 @@ export async function restoreVersion(
         ...withMemoryShapeGuard(sealed, src.format, src.entry),
       }),
       seedSearchStmt(env.DB, id, writtenGuard),
+      ...(opts?.description !== undefined
+        ? [syncTitleStmt(env, id, writtenGuard)]
+        : []),
       ...scopeCapStatements(env.DB, id),
       ...(sealed
         ? clearMemoryAlwaysOnStmts(env.DB, id, now, writtenGuard)
@@ -3261,6 +3286,7 @@ export async function softDelete(
   opts: {
     expectedVersion?: number;
     expectedTitle?: string;
+    expectedDescription?: string | null;
     reason?: string;
     /** #3895: atomic SQL predicate (+ optional pre-commit KV check) embedded into the delete UPDATE. */
     writeGuard?: {
@@ -3276,7 +3302,12 @@ export async function softDelete(
     extraStatements?: (stamp: number) => D1PreparedStatement[];
   } = {},
 ): Promise<void> {
-  const { expectedVersion: ev, expectedTitle, reason } = opts;
+  const {
+    expectedVersion: ev,
+    expectedTitle,
+    expectedDescription,
+    reason,
+  } = opts;
   if (ev !== undefined && !(Number.isInteger(ev) && ev > 0))
     throw bad("expectedVersion is a positive whole number.", "expectedVersion");
   if (reason !== undefined && [...reason].length > SOFT_DELETE_REASON_MAX)
@@ -3287,6 +3318,7 @@ export async function softDelete(
   const { artifact: a } = await authorize(env, asUser(user), id, "delete");
   const cas = ev !== undefined;
   const hasExpectedTitle = expectedTitle !== undefined;
+  const hasExpectedDescription = expectedDescription !== undefined;
   const now = Date.now();
   // The authority the check above relied on: who owns it and which space it
   // is in. A transfer or move changes these without bumping current_version,
@@ -3328,7 +3360,9 @@ export async function softDelete(
     env.DB.prepare(
       `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
         cas ? " and current_version = ?" : ""
-      }${hasExpectedTitle ? " and title = ?" : ""}`,
+      }${hasExpectedTitle ? " and title = ?" : ""}${
+        hasExpectedDescription ? " and description is ?" : ""
+      }`,
     ).bind(
       now,
       id,
@@ -3336,6 +3370,7 @@ export async function softDelete(
       ...canArgs,
       ...(cas ? [ev] : []),
       ...(hasExpectedTitle ? [expectedTitle] : []),
+      ...(hasExpectedDescription ? [expectedDescription] : []),
     ),
     // Only when this call moved it to the trash (#824). Right after the
     // UPDATE: it reads changes().
@@ -3379,7 +3414,7 @@ export async function softDelete(
     )
       .bind(id, ...heldArgs, ...canArgs)
       .first<{ v: number }>();
-    if (cas || hasExpectedTitle)
+    if (cas || hasExpectedTitle || hasExpectedDescription)
       throw row ? versionConflict(row.v) : notFound();
     // Plain delete: already trashed is a quiet no-op as before; a live row
     // we no longer hold is not_found.
