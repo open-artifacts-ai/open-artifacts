@@ -1,0 +1,136 @@
+<!doctype html>
+<!--
+  OAuth memory consent (#3846, DoR K1HXhLzgqsb4pV48). Server-rendered by Backend; works with no JavaScript.
+  Self-contained: Studio tokens are inlined, no external requests. Theme follows prefers-color-scheme.
+  Placeholders (HTML-escape every value):
+    {{client_name}}       MCP client name from dynamic registration, e.g. "Claude Code"
+    {{client_icon}}       trusted inline SVG brand mark for known clients (fallback plug)
+    {{redirect_host}}     host of the client's redirect_uri, e.g. "localhost:54321"
+    {{user_email}}        signed-in user's email
+    {{instance_host}}     app host, e.g. "artifacts.leourbina.com"
+    {{form_action}}       POST target for the decision, e.g. "/oauth/authorize"
+    {{csrf_token}}        CSRF token, posted as "csrf"
+    {{request_id}}        opaque id of the pending authorization request, posted as "request"
+    {{switch_url}}        URL that signs out and restarts sign-in
+    {{reaches_state}}     "empty" or "populated"
+    {{global_label}}      "Global memory" or "No memories saved yet"
+    {{global_summary}}    live count summary, e.g. "14 items · 4 always-on (920 / 1,500 chars)"
+    {{projects_label}}    e.g. "Project folders (3)"
+    {{projects_summary}}  e.g. "open-artifacts, quonfig, landing · 38 items"
+    {{reaches_guard}}     privacy boundary line under "What it reaches"
+  The form posts decision=approve or decision=deny.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Connect {{client_name}} to Open Artifacts Memory</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#EEF0F3" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+<style>
+:root{color-scheme:light;
+--bg:#eef0f3;--surface:#fff;--surface-2:#f6f7f9;--divider:#e0e3e8;--border:#bec4cd;--border-strong:#848b95;
+--text:#15181c;--text-2:#454c56;--muted:#5f6670;--accent:#2350d0;--accent-fg:#1d45b8;--accent-soft:#e7edfc;
+--warn:#8a5a00;--warn-soft:#fbf0d9;
+--shadow:0 1px 0 rgba(20,24,30,.04),0 0 0 1px var(--border)}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;
+--bg:#131518;--surface:#1c1f23;--surface-2:#212429;--divider:#2c3037;--border:#3b414a;--border-strong:#676e78;
+--text:#e9ebee;--text-2:#b7bdc6;--muted:#9097a1;--accent:#7f9cff;--accent-fg:#a3b8ff;--accent-soft:#1f2a4a;
+--warn:#e7b44f;--warn-soft:#352914;
+--shadow:0 0 0 1px var(--border)}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:0 16px;background:var(--bg);color:var(--text);
+font:400 13px/1.45 "Geist",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+svg{display:block;flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.mono{font-family:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace}
+header{width:100%;max-width:960px;height:56px;display:flex;align-items:center;gap:8px;font-weight:600;font-size:14px;letter-spacing:-.01em}
+header span{margin-left:auto;font-weight:400;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+main{flex:1;width:100%;display:flex;align-items:center;justify-content:center;padding:24px 0 64px}
+.card{width:100%;max-width:440px;background:var(--surface);border-radius:8px;box-shadow:var(--shadow);padding:26px}
+.client{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:6px;background:var(--surface-2);box-shadow:0 0 0 1px var(--divider);margin-bottom:18px;min-width:0}
+.client .ico{width:36px;height:36px;border-radius:8px;border:1px solid var(--border);background:var(--surface);color:var(--text);display:grid;place-items:center;flex:none}
+.client .ico svg{width:20px;height:20px;stroke:none;fill:currentColor}
+.client .ico svg.ico-plug{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5}
+.client .info{min-width:0;flex:1;line-height:1.35}
+.client .top{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.client b{font-weight:600;font-size:14px;overflow-wrap:anywhere}
+.client small{display:block;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.badge{display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:1px 8px;font-size:11.5px;font-weight:500;white-space:nowrap;line-height:1.5}
+.badge svg{width:11px;height:11px;stroke-width:2}
+.badge-memory{background:var(--accent-soft);color:var(--accent-fg)}
+h1{margin:0 0 6px;font-size:19px;line-height:1.25;font-weight:600;letter-spacing:-.02em;overflow-wrap:anywhere}
+.lead{margin:0 0 14px;color:var(--text-2);font-size:13px}
+.reaches-box{border-radius:6px;border:1px solid var(--divider);background:var(--surface-2);padding:10px 12px;margin-bottom:16px;display:grid;gap:6px}
+.reaches-title{font-family:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.reaches-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--text);flex-wrap:wrap}
+.reaches-row .sub{font-size:12px;color:var(--muted);font-family:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace}
+.reaches-box[data-consent-reaches="empty"] .reaches-projects{display:none}
+.reaches-guard{border-top:1px solid var(--divider);padding-top:6px;font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px}
+.reaches-guard svg{width:13px;height:13px;color:var(--muted);stroke-width:2}
+ul{list-style:none;margin:0 0 18px;padding:0;border-top:1px solid var(--divider)}
+li{display:flex;gap:10px;padding:10px 2px;border-bottom:1px solid var(--divider);align-items:flex-start}
+li svg{color:var(--accent);margin-top:2px}
+li b{display:block;font-weight:500;color:var(--text)}
+li small{display:block;color:var(--muted);font-size:12px}
+.who{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:12px;color:var(--muted);margin-bottom:14px}
+.who b{color:var(--text);font-weight:500;overflow-wrap:anywhere}
+.who a{color:var(--text-2);margin-left:auto;text-decoration:underline}
+.note{display:flex;gap:8px;padding:8px 11px;border-radius:6px;background:var(--warn-soft);color:var(--text);font-size:12px;margin-bottom:18px;align-items:flex-start}
+.note svg{color:var(--warn);width:14px;height:14px;margin-top:2px}
+.actions{display:flex;gap:8px;justify-content:flex-end}
+button{height:36px;padding:0 16px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);
+font:inherit;font-size:13.5px;font-weight:500;line-height:1;cursor:pointer}
+button:hover{border-color:var(--border-strong);background:var(--surface-2)}
+button.primary{background:var(--text);border-color:var(--text);color:var(--surface)}
+button.primary:hover{opacity:.92;background:var(--text)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.foot{margin:14px 0 0;font-size:12px;color:var(--muted);text-align:center}
+@media (max-width:480px){.card{padding:18px}.actions button{flex:1}header span{display:none}}
+</style>
+</head>
+<body>
+<header>Open Artifacts<span class="mono">{{instance_host}}</span></header>
+<main>
+  <form class="card" method="post" action="{{form_action}}">
+    <input type="hidden" name="csrf" value="{{csrf_token}}">
+    <input type="hidden" name="request" value="{{request_id}}">
+    <div class="client">
+      <span class="ico" aria-hidden="true">{{client_icon}}</span>
+      <div class="info">
+        <div class="top">
+          <b>{{client_name}}</b>
+          <span class="badge badge-memory"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg> /memory/mcp</span>
+        </div>
+        <small>Redirects to <span class="mono">{{redirect_host}}</span></small>
+      </div>
+    </div>
+    <h1>{{client_name}} wants to read and change your shared memory</h1>
+    <p class="lead">If you approve, {{client_name}} can reach your private memory on {{instance_host}}:</p>
+    <div class="reaches-box" data-consent-reaches="{{reaches_state}}">
+      <span class="reaches-title">What it reaches</span>
+      <div class="reaches-row"><span>{{global_label}}</span><span class="sub">{{global_summary}}</span></div>
+      <div class="reaches-row reaches-projects"><span>{{projects_label}}</span><span class="sub">{{projects_summary}}</span></div>
+      <div class="reaches-guard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>{{reaches_guard}}</span></div>
+    </div>
+    <ul>
+      <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Read your global and project memory</b><small>Loads always-on rules at session start and project notes by repo.</small></div></li>
+      <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Save and forget memories</b><small>Saves private markdown notes with version checks; cannot touch other folders.</small></div></li>
+      <li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Propose always-on rules</b><small>Always-on rules activate only after you confirm with one tap.</small></div></li>
+    </ul>
+    <div class="who">Logged in as <b>{{user_email}}</b><a href="{{switch_url}}">Not you?</a></div>
+    <div class="note" role="note"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11h.01"/></svg><span>Only approve if you just started this from {{client_name}}.</span></div>
+    <div class="actions">
+      <button type="submit" name="decision" value="deny">Deny</button>
+      <button type="submit" name="decision" value="approve" class="primary">Approve</button>
+    </div>
+    <p class="foot">You can disconnect it anytime in Settings &gt; Connections.</p>
+  </form>
+</main>
+</body>
+</html>

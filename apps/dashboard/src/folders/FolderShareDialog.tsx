@@ -32,6 +32,7 @@ import { UserAvatar } from "../layout/UserAvatar";
 import { parseEmail } from "../viewer/panels/Share";
 import { shareRoles } from "../viewer/panels/shareRoles";
 import { AccessPreviewBox, folderPreviewError } from "./accessSummary";
+import { MemoryLockedShare } from "./MemoryLockedShare";
 
 type PendingShare = {
   email: string;
@@ -48,7 +49,7 @@ export function FolderShareDialog({
   folder,
   onClose,
 }: {
-  folder: Pick<Folder, "id" | "name">;
+  folder: Pick<Folder, "id" | "name"> & { kind?: Folder["kind"] };
   onClose: () => void;
 }) {
   const emailId = useId();
@@ -61,8 +62,12 @@ export function FolderShareDialog({
   } | null>(null);
 
   const foldersEnabled = useFlag("folders.enabled");
-  const directQ = useFolderShares(folder.id);
-  const inheritedQ = useFolderInheritedShares(folder.id);
+  const memoryEnabled = useFlag("memory.enabled");
+  const memoryLocked = memoryEnabled && folder.kind === "sealed";
+  const directQ = useFolderShares(folder.id, { enabled: !memoryLocked });
+  const inheritedQ = useFolderInheritedShares(folder.id, {
+    enabled: !memoryLocked,
+  });
   const putShare = usePutFolderShare(folder.id);
   const delShare = useDeleteFolderShare(folder.id);
   const busy = putShare.isPending || delShare.isPending;
@@ -120,6 +125,25 @@ export function FolderShareDialog({
   const loadError =
     directQ.isError || (inheritedQ.isError && !inheritedQ.isFetchNextPageError);
   if (!foldersEnabled) return null;
+
+  if (memoryLocked) {
+    return (
+      <Modal
+        onClose={onClose}
+        title={`Share "${folder.name}"`}
+        sheetOnPhone
+        footer={
+          <Button type="button" variant="outline" onClick={onClose}>
+            Done
+          </Button>
+        }
+      >
+        <div className="p-1">
+          <MemoryLockedShare flat variant="folder" />
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal
