@@ -42,6 +42,19 @@ export function useFlag(key: RuntimeFlagKey): boolean {
 }
 
 /**
+ * Forward-compatible optional runtime flag reader for flags not yet in
+ * `RuntimeFlagKey` (e.g. `design.enabled` before its PR merges). Strictly
+ * fails closed (`false`) when absent or non-true.
+ */
+export function useOptionalFlag(key: string): boolean {
+  const q = useMePassiveQuery();
+  const flags = q.data?.flags as
+    | Record<string, boolean | undefined>
+    | undefined;
+  return flags?.[key] === true;
+}
+
+/**
  * Route-safe runtime rollout flag: returns `null` while `/me` is loading so
  * flag-gated routes do not flash `<NotFound />` or fire premature redirects
  * before `/me` resolves. Fails closed (`false`) on anonymous (401),

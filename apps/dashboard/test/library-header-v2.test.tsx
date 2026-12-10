@@ -287,14 +287,16 @@ describe("Library header v2 flag ON (#4163)", () => {
     });
     expect(document.querySelector("[data-library-toolbar-v2]")).not.toBeNull();
 
-    // Header actions: New folder, single ↑ Upload button, New doc.
+    // Header actions: New folder, single ↑ Upload button, shared + New menu trigger.
     expect(
       await screen.findByRole("button", { name: "New folder" }),
     ).toBeVisible();
     expect(
       screen.getByRole("button", { name: "Upload files or folder" }),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: /New doc/ })).toBeVisible();
+    expect(
+      document.querySelector('[data-create-artifact-trigger="header"]'),
+    ).toBeVisible();
 
     // Legacy controls are removed from default view.
     expect(
