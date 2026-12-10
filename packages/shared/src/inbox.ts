@@ -222,20 +222,33 @@ export const InboxReadBodySchema = z.union([
   z.object({
     ids: z.array(z.string()).max(200),
   }),
-  z.object({
-    artifactId: z.string().min(1).max(64),
-    threadId: z.string().min(1).max(64).optional(),
-    threadIds: z
-      .array(z.string().min(1).max(64))
-      .min(1)
-      .max(INBOX_READ_MAX_THREADS)
-      .optional(),
-    /**
-     * Watermark of the latest rendered comment/decision timestamp.
-     * Prevents marking a brand-new reply arriving between render and POST as read.
-     */
-    seenThrough: Iso.optional(),
-  }),
+  z
+    .object({
+      artifactId: z.string().min(1).max(64),
+      threadId: z.string().min(1).max(64).optional(),
+      threadIds: z
+        .array(z.string().min(1).max(64))
+        .min(1)
+        .max(INBOX_READ_MAX_THREADS)
+        .optional(),
+      /**
+       * Watermark of the latest rendered comment/decision timestamp.
+       * Prevents marking a brand-new reply arriving between render and POST as read.
+       */
+      seenThrough: Iso.optional(),
+    })
+    .refine(
+      (b) => {
+        if (!b.threadId || !b.threadIds) return true;
+        const combined = new Set(b.threadIds);
+        combined.add(b.threadId);
+        return combined.size <= INBOX_READ_MAX_THREADS;
+      },
+      {
+        path: ["threadIds"],
+        message: `At most ${INBOX_READ_MAX_THREADS} distinct thread IDs allowed`,
+      },
+    ),
 ]);
 export type InboxReadBody = z.infer<typeof InboxReadBodySchema>;
 

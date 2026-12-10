@@ -26,7 +26,13 @@ import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
 import { type FolderRefs, folderRefsBatch } from "./folders.js";
-import { callerShareOn, readableSql, recheck } from "./guard.js";
+import {
+  callerNow,
+  callerShareOn,
+  readableSql,
+  recheck,
+  sameUserSql,
+} from "./guard.js";
 import { notSealedPageSql } from "./sealed.js";
 
 /** Max recent update rows loaded into an inbox search or facets scan. */
@@ -854,7 +860,9 @@ export async function markArtifactInboxUpdatesRead(
   },
 ): Promise<number> {
   requestCallerOf(who);
-  await recheck(env, target.artifactId, who);
+  const fresh = await callerNow(env, who);
+  if (!fresh) throw new ApiError("not_found", "Not found");
+  await recheck(env, target.artifactId, fresh);
   const seenThroughMs =
     target.seenThrough !== undefined ? Date.parse(target.seenThrough) : null;
   if (seenThroughMs !== null && Number.isNaN(seenThroughMs)) {
@@ -862,11 +870,21 @@ export async function markArtifactInboxUpdatesRead(
   }
   const now = Date.now();
   const db = pageDb(env);
+  const readableGuard = sql`exists (
+    select 1 from ${artifacts}
+    left join ${spaces} on ${eq(spaces.id, artifacts.spaceId)}
+    left join ${shares} on ${callerShareOn(fresh)}
+    where ${eq(artifacts.id, target.artifactId)}
+      and ${isNull(artifacts.deletedAt)}
+      and ${readableSql(fresh)}
+      and ${sameUserSql(fresh)}
+  )`;
   const baseCond = and(
     eq(inboxItems.userId, who.user.id),
     eq(inboxItems.artifactId, target.artifactId),
     eq(inboxItems.level, "update"),
     isNull(inboxItems.readAt),
+    readableGuard,
     seenThroughMs !== null
       ? lte(inboxItems.createdAt, seenThroughMs)
       : undefined,

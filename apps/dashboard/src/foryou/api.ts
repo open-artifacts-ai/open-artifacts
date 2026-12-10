@@ -180,6 +180,7 @@ function editPages(
   qc.setQueryData<Me>(qk.me, (me) =>
     me?.inbox ? { ...me, inbox: applyDelta(me.inbox) } : me,
   );
+  return { deltaNeeds, deltaUnread };
 }
 
 function invalidateAllInbox(qc: QueryClient) {
@@ -260,8 +261,10 @@ const threadParamOf = (href: string): string | null => {
 
 /**
  * Marks unread comment/reply updates read for a viewed artifact (and optional
- * visible thread IDs) when viewing the artifact page. Only refetches inbox
- * queries when the server actually cleared at least one item.
+ * visible thread IDs) when viewing the artifact page. Refetches inbox and `/me`
+ * queries when the server cleared at least one item or when the client
+ * optimistically decremented cached unread counts (so a stale cache returning
+ * `read: 0` still reconciles the badge).
  */
 export const useMarkArtifactUpdatesRead = () => {
   const qc = useQueryClient();
@@ -287,7 +290,7 @@ export const useMarkArtifactUpdatesRead = () => {
           : null;
       const cutoff =
         v.seenThrough !== undefined ? Date.parse(v.seenThrough) : null;
-      editPages(qc, (p) => ({
+      const { deltaUnread } = editPages(qc, (p) => ({
         ...p,
         updates: p.updates.map((x) => {
           if (x.readAt !== null || x.artifact?.id !== v.artifactId) return x;
@@ -302,7 +305,7 @@ export const useMarkArtifactUpdatesRead = () => {
           return readNow(x);
         }),
       }));
-      return { prev, me };
+      return { prev, me, optimisticRead: Math.max(0, -deltaUnread) };
     },
     onError: (_e, _v, ctx) => {
       if (ctx?.prev) {
@@ -310,8 +313,8 @@ export const useMarkArtifactUpdatesRead = () => {
       }
       if (ctx?.me) qc.setQueryData(qk.me, ctx.me);
     },
-    onSuccess: (res) => {
-      if (res === undefined || res.read > 0) {
+    onSuccess: (res, _v, ctx) => {
+      if (res === undefined || res.read > 0 || (ctx?.optimisticRead ?? 0) > 0) {
         invalidateAllInbox(qc);
       }
     },

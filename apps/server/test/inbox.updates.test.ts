@@ -792,11 +792,19 @@ describe("inbox updates: reads", () => {
     });
     expect(tooMany.status).toBe(400);
 
-    // 500 threadIds succeeds and marks the 500th thread read.
+    // 500 distinct threadIds + a 501st distinct threadId is also rejected with 400.
+    const combinedTooMany = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: id, threadId: "th-bulk-501", threadIds },
+    });
+    expect(combinedTooMany.status).toBe(400);
+
+    // 500 threadIds + duplicate threadId (500 distinct combined) succeeds and marks the 500th thread read.
     const ok = await api(app, R.meInboxRead, reader.cookie, {
       method: "POST",
       body: {
         artifactId: id,
+        threadId: targetThread,
         threadIds,
         seenThrough: new Date(at).toISOString(),
       },
@@ -804,6 +812,89 @@ describe("inbox updates: reads", () => {
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ read: 1 });
     expect((await inbox(reader, "?unread=1")).counts.unreadUpdates).toBe(0);
+  });
+
+  it("enforces ACL atomically on every UPDATE chunk so revocation mid-batch never marks or counts subsequent chunks", async () => {
+    const reader = await mk("u-midbatch-revoke");
+    const privId = await mkArtifact([reader]);
+    const threadIds = Array.from({ length: 65 }, (_, i) => `th-chunk-${i + 1}`);
+    const at = Date.now();
+
+    await writeInboxItems(
+      E,
+      threadIds.map((tid) => ({
+        userId: reader.userId,
+        kind: "comment" as const,
+        key: `comment:${tid}`,
+        artifactId: privId,
+        threadId: tid,
+        commentId: `c-${tid}`,
+        actor: { kind: "user" as const, ref: owner.userId, name: "Owner" },
+        excerpt: `note on ${tid}`,
+        at,
+      })),
+    );
+
+    // Intercept D1 prepared statements so right after the first 50-thread UPDATE
+    // chunk completes (and before the second chunk executes), reader's share is revoked.
+    const origPrepare = E.DB.prepare.bind(E.DB);
+    let updateChunksRun = 0;
+    const prepareSpy = vi
+      .spyOn(E.DB, "prepare")
+      .mockImplementation((query: string) => {
+        const st = origPrepare(query);
+        if (/^\s*update\s+"?inbox_items"?/i.test(query)) {
+          const origBind = st.bind.bind(st);
+          st.bind = (...values: unknown[]) => {
+            const bound = origBind(...values);
+            const wrap = <M extends "run" | "all" | "raw">(method: M) => {
+              const orig = bound[method].bind(bound) as (
+                ...a: unknown[]
+              ) => Promise<unknown>;
+              bound[method] = (async (...args: unknown[]) => {
+                const res = await orig(...args);
+                updateChunksRun += 1;
+                if (updateChunksRun === 1) {
+                  await origPrepare(
+                    "delete from shares where artifact_id = ? and email = ?",
+                  )
+                    .bind(privId, reader.email)
+                    .run();
+                }
+                return res;
+              }) as never;
+            };
+            wrap("run");
+            wrap("all");
+            wrap("raw");
+            return bound;
+          };
+        }
+        return st;
+      });
+
+    try {
+      const res = await api(app, R.meInboxRead, reader.cookie, {
+        method: "POST",
+        body: { artifactId: privId, threadIds },
+      });
+      expect(res.status).toBe(200);
+      // Only the first 50-thread chunk executed while access was valid; chunk 2
+      // saw the revoked share atomically inside its UPDATE WHERE EXISTS guard.
+      expect(await res.json()).toEqual({ read: 50 });
+      expect(updateChunksRun).toBe(2);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+
+    const unreadAfter = await E.DB.prepare(
+      "select thread_id from inbox_items where artifact_id = ? and user_id = ? and read_at is null order by thread_id",
+    )
+      .bind(privId, reader.userId)
+      .all<{ thread_id: string }>();
+    expect(unreadAfter.results.map((r) => r.thread_id)).toEqual(
+      threadIds.slice(50).sort(),
+    );
   });
 
   it("?unread=1 pages strictly over unread updates even when newer updates are already read", async () => {

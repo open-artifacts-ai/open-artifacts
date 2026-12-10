@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  INBOX_READ_MAX_THREADS,
   InboxMuteBodySchema,
   InboxMutesSchema,
+  InboxReadBodySchema,
   InboxSchema,
   NotificationPrefsSchema,
   PushPayloadSchema,
@@ -267,5 +269,43 @@ describe("InboxItem excerpt (#2570)", () => {
     expect(item("🎉".repeat(121))).toBe(false);
     expect(item("a".repeat(120))).toBe(true);
     expect(item("a".repeat(121))).toBe(false);
+  });
+});
+
+describe("InboxReadBodySchema thread limit", () => {
+  const ids = (n: number, prefix = "th") =>
+    Array.from({ length: n }, (_, i) => `${prefix}-${i + 1}`);
+
+  it("caps combined deduplicated threadId + threadIds at INBOX_READ_MAX_THREADS", () => {
+    const maxIds = ids(INBOX_READ_MAX_THREADS);
+    // 500 distinct threadIds alone: valid.
+    expect(
+      InboxReadBodySchema.safeParse({ artifactId: "a1", threadIds: maxIds })
+        .success,
+    ).toBe(true);
+    // 500 distinct threadIds + threadId already present in threadIds (500 distinct total): valid.
+    expect(
+      InboxReadBodySchema.safeParse({
+        artifactId: "a1",
+        threadId: maxIds[0],
+        threadIds: maxIds,
+      }).success,
+    ).toBe(true);
+    // 499 distinct threadIds + 1 distinct threadId (500 distinct total): valid.
+    expect(
+      InboxReadBodySchema.safeParse({
+        artifactId: "a1",
+        threadId: "th-extra",
+        threadIds: ids(INBOX_READ_MAX_THREADS - 1),
+      }).success,
+    ).toBe(true);
+    // 500 distinct threadIds + 1 new distinct threadId (501 distinct total): rejected.
+    expect(
+      InboxReadBodySchema.safeParse({
+        artifactId: "a1",
+        threadId: "th-501",
+        threadIds: maxIds,
+      }).success,
+    ).toBe(false);
   });
 });
