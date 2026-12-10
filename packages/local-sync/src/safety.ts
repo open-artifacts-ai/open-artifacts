@@ -9,9 +9,10 @@ import {
   readSync,
   realpathSync,
 } from "node:fs";
-import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { extname, join } from "node:path";
 import { MAX_DOC_BYTES } from "@oa/doc-ops";
 import { LIMITS } from "@oa/shared";
+import { isStrictlyInside } from "./path-utils.ts";
 
 export type SyncFileKind = "doc" | "html" | "pdf" | "docx" | "image" | "text";
 
@@ -26,7 +27,8 @@ export type SkipReason =
   | "symlink_escape"
   | "path_traversal"
   | "non_regular_file"
-  | "file_limit";
+  | "file_limit"
+  | "malformed_yjs";
 
 export type PathClassification =
   | { allowed: true; kind: SyncFileKind }
@@ -224,16 +226,6 @@ export function classifyLocalPath(relPath: string): PathClassification {
   return { allowed: true, kind };
 }
 
-function isStrictlyInside(rootDir: string, candidate: string): boolean {
-  const rel = relative(rootDir, candidate);
-  return (
-    rel !== "" &&
-    rel !== ".." &&
-    !rel.startsWith(`..${sep}`) &&
-    !isAbsolute(rel)
-  );
-}
-
 /**
  * Verifies a relative path resolves to a regular, non-symlinked, size-bounded file
  * strictly contained inside `folderRoot` (checking `lstatSync` on every intermediate segment).
@@ -314,6 +306,9 @@ function hashRegularFileNoFollow(
   filePath: string,
   limitBytes: number,
 ): { sha256: string; sizeBytes: number; mtimeMs: number } {
+  // Note: On Windows `O_NOFOLLOW` is undefined (falls back to 0); we combine
+  // prior per-segment `lstatSync` checks with `fstatSync(fd).isFile()` below
+  // as a belt-and-suspenders regular-file check.
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
   const fd = openSync(filePath, flags);
   try {

@@ -3,6 +3,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -139,6 +140,15 @@ describe("zero-diff-UI sync policy (Q5 yjs_plus_versions_no_diff_ui)", () => {
       "report.final (conflict 2026-12-10 18-30).docx",
     );
     expect(() => buildConflictCopyName("../escape.pdf", at)).toThrow();
+
+    // Long ASCII and multibyte UTF-8 stems are clamped to <= 255 UTF-8 bytes preserving extension.
+    const longAscii = buildConflictCopyName(`${"A".repeat(240)}.pdf`, at, 99);
+    expect(Buffer.byteLength(longAscii, "utf8")).toBeLessThanOrEqual(255);
+    expect(longAscii.endsWith(" (99).pdf")).toBe(true);
+
+    const longUtf8 = buildConflictCopyName(`${"日".repeat(100)}.pdf`, at, 2);
+    expect(Buffer.byteLength(longUtf8, "utf8")).toBeLessThanOrEqual(255);
+    expect(longUtf8.endsWith(" (2).pdf")).toBe(true);
   });
 
   it("writes conflict copies atomically with deduplication and refuses symlinks", () => {
@@ -168,6 +178,27 @@ describe("zero-diff-UI sync policy (Q5 yjs_plus_versions_no_diff_ui)", () => {
     expect(second).toBe("finance/Budget (conflict 2026-12-10 18-30) (2).pdf");
     expect(readFileSync(join(folder, first), "utf8")).toBe("version-a");
     expect(readFileSync(join(folder, second), "utf8")).toBe("version-b");
+    if (process.platform !== "win32") {
+      expect(statSync(join(folder, first)).mode & 0o777).toBe(0o600);
+    }
+
+    // Very long stem writes and deduplicates cleanly without ENAMETOOLONG.
+    const longRel = `finance/${"L".repeat(235)}.pdf`;
+    const longCopy1 = writeConflictCopySafe(
+      folder,
+      longRel,
+      Buffer.from("long-1"),
+      at,
+    );
+    const longCopy2 = writeConflictCopySafe(
+      folder,
+      longRel,
+      Buffer.from("long-2"),
+      at,
+    );
+    expect(longCopy1).not.toBe(longCopy2);
+    expect(readFileSync(join(folder, longCopy1), "utf8")).toBe("long-1");
+    expect(readFileSync(join(folder, longCopy2), "utf8")).toBe("long-2");
 
     // Symlinked directory escape must be refused.
     symlinkSync(outside, join(folder, "linked-dir"));

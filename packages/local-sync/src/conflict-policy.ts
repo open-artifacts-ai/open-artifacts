@@ -1,14 +1,16 @@
 import {
-  chmodSync,
   closeSync,
+  fchmodSync,
   constants as fsConstants,
+  fstatSync,
   fsyncSync,
   lstatSync,
   openSync,
   realpathSync,
   writeSync,
 } from "node:fs";
-import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { extname, join } from "node:path";
+import { isStrictlyInside } from "./path-utils.ts";
 import {
   LocalSafetyError,
   parseSafeRelativeSegments,
@@ -71,8 +73,25 @@ function formatUtcStamp(at: Date): string {
   return `${at.getUTCFullYear()}-${pad2(at.getUTCMonth() + 1)}-${pad2(at.getUTCDate())} ${pad2(at.getUTCHours())}-${pad2(at.getUTCMinutes())}`;
 }
 
+const MAX_FILENAME_BYTES = 255;
+
+function truncateUtf8(str: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(str, "utf8") <= maxBytes) return str;
+  let out = "";
+  let used = 0;
+  for (const ch of str) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (used + chBytes > maxBytes) break;
+    out += ch;
+    used += chBytes;
+  }
+  return out;
+}
+
 /**
- * Builds a model-agnostic UTC sibling conflict copy filename preserving parent folders and extension.
+ * Builds a model-agnostic UTC sibling conflict copy filename preserving parent folders and extension,
+ * clamping the stem UTF-8 byte length so the leaf filename never exceeds 255 bytes (`ENAMETOOLONG`).
  * Example: `finance/2027 Budget.pdf` -> `finance/2027 Budget (conflict 2026-12-10 18-30).pdf`
  */
 export function buildConflictCopyName(
@@ -86,24 +105,19 @@ export function buildConflictCopyName(
   }
   const fileName = segments[segments.length - 1] as string;
   const ext = extname(fileName);
-  const stem = ext ? fileName.slice(0, fileName.length - ext.length) : fileName;
+  const rawStem = ext
+    ? fileName.slice(0, fileName.length - ext.length)
+    : fileName;
   const stamp = formatUtcStamp(at);
   const dup =
     duplicateIndex !== undefined && duplicateIndex >= 2
       ? ` (${duplicateIndex})`
       : "";
-  const conflictName = `${stem} (conflict ${stamp})${dup}${ext}`;
+  const suffix = ` (conflict ${stamp})${dup}${ext}`;
+  const maxStemBytes = MAX_FILENAME_BYTES - Buffer.byteLength(suffix, "utf8");
+  const stem = truncateUtf8(rawStem, Math.max(1, maxStemBytes)) || "file";
+  const conflictName = `${stem}${suffix}`;
   return [...segments.slice(0, -1), conflictName].join("/");
-}
-
-function isStrictlyInside(rootDir: string, candidate: string): boolean {
-  const rel = relative(rootDir, candidate);
-  return (
-    rel !== "" &&
-    rel !== ".." &&
-    !rel.startsWith(`..${sep}`) &&
-    !isAbsolute(rel)
-  );
 }
 
 /**
@@ -176,6 +190,8 @@ export function writeConflictCopySafe(
 
     let fd: number | undefined;
     try {
+      // Note: On Windows `O_NOFOLLOW` is undefined (0); `O_CREAT | O_EXCL` +
+      // `fstatSync(fd).isFile()` below enforce non-overwrite regular-file semantics.
       fd = openSync(
         absTarget,
         fsConstants.O_WRONLY |
@@ -184,11 +200,17 @@ export function writeConflictCopySafe(
           (fsConstants.O_NOFOLLOW ?? 0),
         platform !== "win32" ? 0o600 : 0o666,
       );
+      if (!fstatSync(fd).isFile()) {
+        throw new LocalSafetyError(
+          "non_regular_file",
+          `Conflict copy target is not a regular file: ${relCandidate}`,
+        );
+      }
       writeSync(fd, bytes, 0, bytes.byteLength, 0);
       fsyncSync(fd);
+      if (platform !== "win32") fchmodSync(fd, 0o600);
       closeSync(fd);
       fd = undefined;
-      if (platform !== "win32") chmodSync(absTarget, 0o600);
       return relCandidate;
     } catch (err) {
       if (fd !== undefined) {

@@ -7,6 +7,7 @@ import {
 } from "@oa/doc-schema";
 import { updateYFragment } from "y-prosemirror";
 import * as Y from "yjs";
+import { LocalSafetyError } from "./safety.ts";
 
 export interface ApplyMarkdownOptions {
   /** Cap on stored Yjs state in bytes (defaults to `MAX_DOC_BYTES`, 2 MB). */
@@ -98,7 +99,14 @@ export function applyMarkdownToYDoc(
   // Dry-run against a clone so oversized updates never mutate the live Y.Doc.
   const scratch = new Y.Doc();
   try {
-    Y.applyUpdate(scratch, Y.encodeStateAsUpdate(ydoc));
+    try {
+      Y.applyUpdate(scratch, Y.encodeStateAsUpdate(ydoc));
+    } catch (err) {
+      throw new LocalSafetyError(
+        "malformed_yjs",
+        `Failed to clone Y.Doc state: ${err instanceof Error ? err.message : "malformed Yjs update"}`,
+      );
+    }
     const scratchFrag = docFragment(scratch);
     scratch.transact(() => {
       if (scratchFrag.length === 0) {
@@ -135,31 +143,79 @@ export function applyMarkdownToYDoc(
     }
   }, opts.origin);
 
+  const afterMd = readDoc(ydoc);
+  const changed = afterMd !== beforeMd;
+  const update = changed
+    ? Y.encodeStateAsUpdate(ydoc, stateVectorBefore)
+    : new Uint8Array(0);
+
   return {
     ok: true,
-    changed: true,
-    update: Y.encodeStateAsUpdate(ydoc, stateVectorBefore),
-    markdown: readDoc(ydoc),
+    changed,
+    update,
+    markdown: afterMd,
     importChanges: imported.changes,
   };
 }
 
+export interface MergeYjsUpdatesOptions {
+  /** Cumulative and final Yjs binary size cap in bytes (defaults to `MAX_DOC_BYTES`, 2 MB). */
+  maxBytes?: number;
+}
+
 /**
  * Merges an array of Yjs binary state updates into a converged Y.Doc state and Markdown.
+ * Throws `LocalSafetyError("oversized")` if inputs or merged state exceed `maxBytes`,
+ * or `LocalSafetyError("malformed_yjs")` if any update binary is corrupted.
  */
-export function mergeYjsUpdates(updates: readonly Uint8Array[]): {
+export function mergeYjsUpdates(
+  updates: readonly Uint8Array[],
+  opts: MergeYjsUpdatesOptions = {},
+): {
   state: Uint8Array;
   markdown: string;
 } {
+  const limitBytes = opts.maxBytes ?? MAX_DOC_BYTES;
+  let totalBytes = 0;
+  for (const update of updates) {
+    if (update.byteLength > limitBytes) {
+      throw new LocalSafetyError(
+        "oversized",
+        `Yjs update (${update.byteLength} bytes) exceeds limit (${limitBytes} bytes)`,
+      );
+    }
+    totalBytes += update.byteLength;
+    if (totalBytes > limitBytes) {
+      throw new LocalSafetyError(
+        "oversized",
+        `Cumulative Yjs updates (${totalBytes} bytes) exceed limit (${limitBytes} bytes)`,
+      );
+    }
+  }
+
   const merged = new Y.Doc();
   try {
     for (const update of updates) {
       if (update.byteLength > 0) {
-        Y.applyUpdate(merged, update);
+        try {
+          Y.applyUpdate(merged, update);
+        } catch (err) {
+          throw new LocalSafetyError(
+            "malformed_yjs",
+            `Malformed Yjs update binary: ${err instanceof Error ? err.message : "invalid encoding"}`,
+          );
+        }
       }
     }
+    const state = Y.encodeStateAsUpdate(merged);
+    if (state.byteLength > limitBytes) {
+      throw new LocalSafetyError(
+        "oversized",
+        `Merged Yjs state (${state.byteLength} bytes) exceeds limit (${limitBytes} bytes)`,
+      );
+    }
     return {
-      state: Y.encodeStateAsUpdate(merged),
+      state,
       markdown: readDoc(merged),
     };
   } finally {

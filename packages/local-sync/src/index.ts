@@ -33,5 +33,6 @@ export {
   type ApplyMarkdownResult,
   applyMarkdownToYDoc,
   exportYDocToMarkdown,
+  type MergeYjsUpdatesOptions,
   mergeYjsUpdates,
 } from "./yjs-doc-sync.ts";

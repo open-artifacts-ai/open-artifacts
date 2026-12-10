@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { LocalSafetyError } from "../src/safety.ts";
 import {
   applyMarkdownToYDoc,
   exportYDocToMarkdown,
@@ -85,5 +86,25 @@ describe("Yjs CRDT markdown sync for Docs", () => {
     });
     // Live Y.Doc must remain intact and unmodified.
     expect(exportYDocToMarkdown(ydoc)).toBe(beforeMd);
+  });
+
+  it("rejects oversized or malformed Yjs binary updates with typed LocalSafetyError", () => {
+    const oversized = new Uint8Array(2048);
+    expect(() => mergeYjsUpdates([oversized], { maxBytes: 1024 })).toThrow(
+      LocalSafetyError,
+    );
+    try {
+      mergeYjsUpdates([oversized], { maxBytes: 1024 });
+    } catch (err) {
+      expect((err as LocalSafetyError).reason).toBe("oversized");
+    }
+
+    const malformed = new Uint8Array([0xff, 0xff, 0xff, 0xff, 0x7f, 0x00]);
+    expect(() => mergeYjsUpdates([malformed])).toThrow(LocalSafetyError);
+    try {
+      mergeYjsUpdates([malformed]);
+    } catch (err) {
+      expect((err as LocalSafetyError).reason).toBe("malformed_yjs");
+    }
   });
 });

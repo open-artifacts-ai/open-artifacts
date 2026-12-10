@@ -1,4 +1,13 @@
-import { chmodSync, lstatSync, mkdirSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  fchmodSync,
+  constants as fsConstants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+} from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SyncFileKind } from "./safety.ts";
@@ -40,7 +49,10 @@ export interface SyncedFileRecord {
 export interface SyncStateStore {
   addFolder(input: AddFolderInput): SyncedFolderRecord;
   getFolder(folderId: string): SyncedFolderRecord | null;
-  listFolders(instanceOrigin?: string): SyncedFolderRecord[];
+  /** Lists folders strictly scoped to a single `instanceOrigin` (`#4283` isolation). */
+  listFolders(instanceOrigin: string): SyncedFolderRecord[];
+  /** Main-process startup/admin helper listing folders across all configured instances. */
+  listAllFolders(): SyncedFolderRecord[];
   setFolderPaused(folderId: string, paused: boolean): void;
   /** Removes folder & file sync metadata only — NEVER touches files on disk. */
   removeFolder(folderId: string): void;
@@ -112,9 +124,49 @@ function rowToFile(row: FileRow): SyncedFileRecord {
   };
 }
 
+function assertNoSymlinkPath(path: string, label: string): void {
+  const st = lstatOrNull(path);
+  if (st?.isSymbolicLink()) {
+    throw new Error(`Refusing symlink at ${label}: ${path}`);
+  }
+  if (st?.isDirectory()) {
+    throw new Error(`${label} is a directory: ${path}`);
+  }
+}
+
+function hardenFileModeNoFollow(path: string): void {
+  const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | oNoFollow);
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`Refusing non-regular SQLite state file: ${path}`);
+    }
+    fchmodSync(fd, 0o600);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return;
+    if (code === "ELOOP") {
+      throw new Error(`Refusing symlink at SQLite state file: ${path}`);
+    }
+    throw err;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function hardenDbAndWalFiles(dbPath: string, platform: NodeJS.Platform): void {
+  if (platform === "win32") return;
+  hardenFileModeNoFollow(dbPath);
+  hardenFileModeNoFollow(`${dbPath}-wal`);
+  hardenFileModeNoFollow(`${dbPath}-shm`);
+}
+
 /**
  * Opens a `node:sqlite` sync state store keyed by `instanceOrigin` (`#4283`-ready).
- * Supports `":memory:"` for unit tests and enforces `0o600` permissions + symlink refusal on disk.
+ * Supports `":memory:"` for unit tests and enforces `0o700` parent / `0o600` DB+WAL+SHM
+ * permissions, atomic DB path claim (`O_CREAT | O_EXCL | O_NOFOLLOW`), and symlink refusal.
  */
 export function openSyncStateStore(
   dbPath: string,
@@ -122,19 +174,49 @@ export function openSyncStateStore(
 ): SyncStateStore {
   const platform = opts.platform ?? process.platform;
   const isMemory = dbPath === ":memory:";
+  const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
 
   if (!isMemory) {
-    const existing = lstatOrNull(dbPath);
-    if (existing?.isSymbolicLink()) {
-      throw new Error(`Refusing symlink at sync state DB path: ${dbPath}`);
-    }
-    if (existing?.isDirectory()) {
-      throw new Error(`Sync state DB path is a directory: ${dbPath}`);
-    }
-    mkdirSync(dirname(dbPath), {
+    assertNoSymlinkPath(dbPath, "sync state DB path");
+    assertNoSymlinkPath(`${dbPath}-wal`, "sync state WAL path");
+    assertNoSymlinkPath(`${dbPath}-shm`, "sync state SHM path");
+    assertNoSymlinkPath(`${dbPath}-journal`, "sync state journal path");
+
+    const parentDir = dirname(dbPath);
+    mkdirSync(parentDir, {
       recursive: true,
       ...(platform !== "win32" ? { mode: 0o700 } : {}),
     });
+    if (platform !== "win32" && !lstatOrNull(parentDir)?.isSymbolicLink()) {
+      chmodSync(parentDir, 0o700);
+    }
+
+    // Atomically claim dbPath with O_CREAT | O_EXCL | O_NOFOLLOW so a concurrent
+    // symlink cannot be planted before `new DatabaseSync(dbPath)` opens it.
+    let claimFd: number | undefined;
+    try {
+      claimFd = openSync(
+        dbPath,
+        fsConstants.O_WRONLY |
+          fsConstants.O_CREAT |
+          fsConstants.O_EXCL |
+          oNoFollow,
+        platform !== "win32" ? 0o600 : 0o666,
+      );
+      if (platform !== "win32") fchmodSync(claimFd, 0o600);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ELOOP") {
+        throw new Error(`Refusing symlink at sync state DB path: ${dbPath}`);
+      }
+      if (code !== "EEXIST") throw err;
+      assertNoSymlinkPath(dbPath, "sync state DB path");
+    } finally {
+      if (claimFd !== undefined) closeSync(claimFd);
+    }
+
+    assertNoSymlinkPath(`${dbPath}-wal`, "sync state WAL path");
+    assertNoSymlinkPath(`${dbPath}-shm`, "sync state SHM path");
   }
 
   const db = new DatabaseSync(dbPath);
@@ -171,9 +253,15 @@ export function openSyncStateStore(
       ON synced_folders(instance_origin);
   `);
 
-  if (!isMemory && platform !== "win32") {
-    chmodSync(dbPath, 0o600);
+  if (!isMemory) {
+    hardenDbAndWalFiles(dbPath, platform);
   }
+  let walHardenedAfterWrite = false;
+  const ensureWalHardened = (): void => {
+    if (isMemory || walHardenedAfterWrite || platform === "win32") return;
+    hardenDbAndWalFiles(dbPath, platform);
+    walHardenedAfterWrite = true;
+  };
 
   const insertFolderStmt = db.prepare(`
     INSERT INTO synced_folders (folder_id, instance_origin, root_path, display_name, paused, created_at)
@@ -232,6 +320,7 @@ export function openSyncStateStore(
         input.displayName,
         createdAt,
       );
+      ensureWalHardened();
       return {
         folderId: input.folderId,
         instanceOrigin: input.instanceOrigin,
@@ -247,19 +336,26 @@ export function openSyncStateStore(
       return row ? rowToFolder(row) : null;
     },
 
-    listFolders(instanceOrigin?: string): SyncedFolderRecord[] {
-      const rows = (instanceOrigin !== undefined
-        ? listOriginFoldersStmt.all(instanceOrigin)
-        : listAllFoldersStmt.all()) as unknown as FolderRow[];
+    listFolders(instanceOrigin: string): SyncedFolderRecord[] {
+      const rows = listOriginFoldersStmt.all(
+        instanceOrigin,
+      ) as unknown as FolderRow[];
+      return rows.map(rowToFolder);
+    },
+
+    listAllFolders(): SyncedFolderRecord[] {
+      const rows = listAllFoldersStmt.all() as unknown as FolderRow[];
       return rows.map(rowToFolder);
     },
 
     setFolderPaused(folderId: string, paused: boolean): void {
       setPausedStmt.run(paused ? 1 : 0, folderId);
+      ensureWalHardened();
     },
 
     removeFolder(folderId: string): void {
       deleteFolderStmt.run(folderId);
+      ensureWalHardened();
     },
 
     upsertFile(record: SyncedFileRecord): void {
@@ -277,6 +373,7 @@ export function openSyncStateStore(
         record.lastError,
         record.updatedAt,
       );
+      ensureWalHardened();
     },
 
     getFile(folderId: string, relPath: string): SyncedFileRecord | null {

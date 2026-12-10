@@ -46,7 +46,7 @@ describe("node:sqlite multi-instance sync state store (#4283-ready)", () => {
         createdAt: 2000,
       });
 
-      expect(store.listFolders().length).toBe(2);
+      expect(store.listAllFolders().length).toBe(2);
       expect(
         store
           .listFolders("https://artifacts.leourbina.com")
@@ -115,18 +115,50 @@ describe("node:sqlite multi-instance sync state store (#4283-ready)", () => {
     }
   });
 
-  it("sets 0600 permissions on file-backed DB and refuses symlink dbPath", () => {
+  it("sets 0700 parent / 0600 DB, WAL, and SHM permissions and refuses symlink db/wal/shm paths", () => {
     const dir = makeTempDir();
-    const dbPath = join(dir, "state", "sync.sqlite");
+    const stateDir = join(dir, "state");
+    const dbPath = join(stateDir, "sync.sqlite");
     const store = openSyncStateStore(dbPath);
-    store.close();
+    try {
+      store.addFolder({
+        folderId: "fld_perm",
+        instanceOrigin: "https://artifacts.leourbina.com",
+        rootPath: "/Users/leo/Documents/Board",
+        displayName: "Board",
+        createdAt: 1000,
+      });
 
-    if (process.platform !== "win32") {
-      expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+      if (process.platform !== "win32") {
+        expect(statSync(stateDir).mode & 0o777).toBe(0o700);
+        expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+        for (const suffix of ["-wal", "-shm"]) {
+          const sibling = `${dbPath}${suffix}`;
+          if (existsSync(sibling)) {
+            expect(statSync(sibling).mode & 0o777).toBe(0o600);
+          }
+        }
+      }
+    } finally {
+      store.close();
     }
 
     const linkDb = join(dir, "link.sqlite");
     symlinkSync(dbPath, linkDb);
     expect(() => openSyncStateStore(linkDb)).toThrow();
+
+    // Pre-planted -wal symlink must be refused without touching victim.
+    const victim = join(dir, "victim.txt");
+    writeFileSync(victim, "untouched");
+    const walAttackDb = join(dir, "wal-attack.sqlite");
+    symlinkSync(victim, `${walAttackDb}-wal`);
+    expect(() => openSyncStateStore(walAttackDb)).toThrow();
+    expect(readFileSync(victim, "utf8")).toBe("untouched");
+
+    // Pre-planted -shm symlink must be refused without touching victim.
+    const shmAttackDb = join(dir, "shm-attack.sqlite");
+    symlinkSync(victim, `${shmAttackDb}-shm`);
+    expect(() => openSyncStateStore(shmAttackDb)).toThrow();
+    expect(readFileSync(victim, "utf8")).toBe("untouched");
   });
 });
