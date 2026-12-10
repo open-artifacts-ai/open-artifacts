@@ -29,7 +29,7 @@ import {
   type VersionFormatStorage,
 } from "../db/artifact-format.js";
 import { getDb } from "../db/client.js";
-import { putIdempotent, retryRead } from "../db/retry.js";
+import { putIdempotent, retryingR2, retryRead } from "../db/retry.js";
 import { shares } from "../db/schema.js";
 import { shareRoleSql, storedShare } from "../db/share-role.js";
 import { stmt } from "../db/stmt.js";
@@ -765,16 +765,16 @@ async function prepareCopiedComments(
 
   if (picRows.length > 0 && !(await verifySourceComments(env, proof))) {
     if (copiedPicKeys.length > 0) {
-      let deletedAll = true;
+      const files = retryingR2(env.FILES);
       for (let i = 0; i < copiedPicKeys.length; i += 1000) {
         try {
-          await env.FILES.delete(copiedPicKeys.slice(i, i + 1000));
+          await files.delete(copiedPicKeys.slice(i, i + 1000));
         } catch (e) {
-          deletedAll = false;
           logError("copy_discarded_comment_pictures_cleanup_failed", e);
+          throw e;
         }
       }
-      if (deletedAll) written.length = writtenBeforePics;
+      written.length = writtenBeforePics;
     }
     return null;
   }

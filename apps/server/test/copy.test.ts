@@ -24,7 +24,7 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
-import { setRetryDeps } from "../src/db/retry.js";
+import { resetBreaker, setRetryDeps } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { purgeNow } from "../src/services/artifacts.js";
@@ -1443,7 +1443,163 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
       content: "<h1>page stays intact</h1>",
     });
 
-    // Reserve and upload a comment picture on orig, then attach it to a comment.
+    // Reserve and upload two comment pictures on orig, then attach both to a comment.
+    const uploadCommentPic = async () => {
+      const picRes = await api(
+        app as never,
+        R.commentPictures(orig.id),
+        owner.cookie,
+        {
+          method: "POST",
+          body: { type: "image/png", bytes: PNG.byteLength },
+        },
+      );
+      expect(picRes.status).toBe(201);
+      const pic = (await picRes.json()) as { pictureId: string; url: string };
+      const putPic = await app.fetch(
+        new Request(pic.url, {
+          method: "PUT",
+          headers: {
+            "content-type": "image/png",
+            "content-length": String(PNG.byteLength),
+          },
+          body: PNG,
+        }),
+        env,
+      );
+      expect(putPic.status).toBe(200);
+      return pic;
+    };
+    const pic1 = await uploadCommentPic();
+    const pic2 = await uploadCommentPic();
+
+    const threadRes = await api(
+      app as never,
+      R.comments(orig.id),
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          anchor: { kind: "note" },
+          body: "Comment with two pictures",
+          pictures: [
+            { pictureId: pic1.pictureId, alt: "screenshot 1" },
+            { pictureId: pic2.pictureId, alt: "screenshot 2" },
+          ],
+        },
+      },
+    );
+    expect(threadRes.status).toBe(201);
+
+    const srcPicRows = await env.DB.prepare(
+      "select r2_key from comment_pictures where id in (?, ?)",
+    )
+      .bind(pic1.pictureId, pic2.pictureId)
+      .all<{ r2_key: string }>();
+    expect(srcPicRows.results).toHaveLength(2);
+    const srcPicKeys = new Set(srcPicRows.results.map((r) => r.r2_key));
+
+    // Intercept the picture copy: after the first destination picture is put to
+    // R2, disable comments on orig mid-copy so the second picture still copies
+    // before final verifySourceComments discards both copied keys and returns 201.
+    const sawPicGets = new Set<string>();
+    let pendingPicPut = false;
+    let disabledDuringPicCopy = false;
+    const copiedPicKeys: string[] = [];
+    const filesProxy = new Proxy(env.FILES, {
+      get(target, prop) {
+        if (prop === "get") {
+          return async (key: string, options?: R2GetOptions) => {
+            if (srcPicKeys.has(key)) {
+              sawPicGets.add(key);
+              pendingPicPut = true;
+            }
+            return target.get(key, options);
+          };
+        }
+        if (prop === "put") {
+          return async (
+            key: string,
+            value: unknown,
+            options?: R2PutOptions,
+          ) => {
+            const putRes = await target.put(key, value as never, options);
+            if (pendingPicPut) {
+              pendingPicPut = false;
+              copiedPicKeys.push(key);
+              expect(await target.head(key)).not.toBeNull();
+              if (!disabledDuringPicCopy) {
+                disabledDuringPicCopy = true;
+                const disableRes = await api(
+                  app as never,
+                  R.artifact(orig.id),
+                  owner.cookie,
+                  { method: "PATCH", body: { comments: false } },
+                );
+                expect(disableRes.status).toBe(200);
+              }
+            }
+            return putRes;
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const copyRes = await api(
+      app as never,
+      R.copyArtifact(orig.id),
+      viewer.cookie,
+      { method: "POST", body: { copyComments: true } },
+      { ...env, FILES: filesProxy } as Env,
+    );
+    expect(sawPicGets.size).toBe(2);
+    expect(disabledDuringPicCopy).toBe(true);
+    expect(copyRes.status).toBe(201);
+    expect(copiedPicKeys).toHaveLength(2);
+
+    const copy = (await copyRes.json()) as ArtifactSummary;
+    // Every copied destination picture key must be deleted from R2.
+    for (const key of copiedPicKeys) {
+      expect(key.startsWith(`files/${copy.id}/`)).toBe(true);
+      expect(await env.FILES.head(key)).toBeNull();
+    }
+
+    // No comment_pictures rows or comment threads were imported onto the copy.
+    const picCount = await env.DB.prepare(
+      "select count(*) as n from comment_pictures where artifact_id = ?",
+    )
+      .bind(copy.id)
+      .first<{ n: number }>();
+    expect(picCount?.n).toBe(0);
+
+    const commentsRes = await api(
+      app as never,
+      `${R.comments(copy.id)}?status=all`,
+      viewer.cookie,
+    );
+    expect(commentsRes.status).toBe(200);
+    expect(((await commentsRes.json()) as CommentList).threads).toEqual([]);
+
+    // The copy's own page file remains intact.
+    const fileRes = await api(
+      app as never,
+      R.versionFile(copy.id, 1, "index.html"),
+      viewer.cookie,
+    );
+    expect(fileRes.status).toBe(200);
+    expect(await fileRes.text()).toBe("<h1>page stays intact</h1>");
+  });
+
+  it("retries discarded comment picture R2 deletes and fails copy without committing when delete keeps failing", async () => {
+    const orig = await publishPage(owner.cookie, {
+      title: "Discarded Picture Delete Failure",
+      format: "html",
+      visibility: "team",
+      content: "<h1>must not leak</h1>",
+    });
+
     const picRes = await api(
       app as never,
       R.commentPictures(orig.id),
@@ -1477,7 +1633,7 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
         body: {
           anchor: { kind: "note" },
           body: "Comment with picture",
-          pictures: [{ pictureId: pic.pictureId, alt: "screenshot" }],
+          pictures: [{ pictureId: pic.pictureId, alt: "shot" }],
         },
       },
     );
@@ -1488,92 +1644,167 @@ describe("POST /api/v1/artifacts/:id/copy (#3461)", () => {
     )
       .bind(pic.pictureId)
       .first<{ r2_key: string }>();
-    expect(srcPicRow?.r2_key).toBeDefined();
     const srcPicKey = srcPicRow?.r2_key as string;
 
-    // Intercept the picture copy: once the destination picture object is put to
-    // R2, disable comments on orig so the final verifySourceComments discards
-    // the comment snapshot while still returning 201 for the copy.
-    let sawPicGet = false;
-    let disabledDuringPicCopy = false;
-    const copiedPicKeys: string[] = [];
-    const filesProxy = new Proxy(env.FILES, {
-      get(target, prop) {
-        if (prop === "get") {
-          return async (key: string, options?: R2GetOptions) => {
-            if (key === srcPicKey) sawPicGet = true;
-            return target.get(key, options);
-          };
-        }
-        if (prop === "put") {
-          return async (
-            key: string,
-            value: unknown,
-            options?: R2PutOptions,
-          ) => {
-            const putRes = await target.put(key, value as never, options);
-            if (sawPicGet && !disabledDuringPicCopy) {
-              copiedPicKeys.push(key);
-              expect(await target.head(key)).not.toBeNull();
-              disabledDuringPicCopy = true;
-              const disableRes = await api(
-                app as never,
-                R.artifact(orig.id),
-                owner.cookie,
-                { method: "PATCH", body: { comments: false } },
-              );
-              expect(disableRes.status).toBe(200);
-            }
-            return putRes;
-          };
-        }
-        const v = Reflect.get(target, prop, target);
-        return typeof v === "function" ? v.bind(target) : v;
-      },
-    });
+    setRetryDeps({ sleep: async () => {} });
+    try {
+      // 1) Transient delete failure is retried and succeeds with no leaked picture.
+      let sawPicGet = false;
+      let disabled = false;
+      let deleteAttempts = 0;
+      const retriedKeys: string[] = [];
+      const transientProxy = new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (key: string, options?: R2GetOptions) => {
+              if (key === srcPicKey) sawPicGet = true;
+              return target.get(key, options);
+            };
+          }
+          if (prop === "put") {
+            return async (
+              key: string,
+              value: unknown,
+              options?: R2PutOptions,
+            ) => {
+              const putRes = await target.put(key, value as never, options);
+              if (sawPicGet && !disabled) {
+                retriedKeys.push(key);
+                disabled = true;
+                expect(
+                  (
+                    await api(app as never, R.artifact(orig.id), owner.cookie, {
+                      method: "PATCH",
+                      body: { comments: false },
+                    })
+                  ).status,
+                ).toBe(200);
+              }
+              return putRes;
+            };
+          }
+          if (prop === "delete") {
+            return async (keys: string | string[]) => {
+              deleteAttempts++;
+              if (deleteAttempts === 1) {
+                throw new Error("delete: internal error (10001)");
+              }
+              return target.delete(keys);
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
 
-    const copyRes = await api(
-      app as never,
-      R.copyArtifact(orig.id),
-      viewer.cookie,
-      { method: "POST", body: { copyComments: true } },
-      { ...env, FILES: filesProxy } as Env,
-    );
-    expect(sawPicGet).toBe(true);
-    expect(disabledDuringPicCopy).toBe(true);
-    expect(copyRes.status).toBe(201);
-    expect(copiedPicKeys).toHaveLength(1);
-    const discardedKey = copiedPicKeys[0] as string;
+      const okRes = await api(
+        app as never,
+        R.copyArtifact(orig.id),
+        viewer.cookie,
+        { method: "POST", body: { copyComments: true } },
+        { ...env, FILES: transientProxy } as Env,
+      );
+      expect(okRes.status).toBe(201);
+      expect(deleteAttempts).toBe(2);
+      expect(retriedKeys).toHaveLength(1);
+      expect(await env.FILES.head(retriedKeys[0] as string)).toBeNull();
 
-    const copy = (await copyRes.json()) as ArtifactSummary;
-    expect(discardedKey.startsWith(`files/${copy.id}/`)).toBe(true);
+      // Re-enable comments on orig for the persistent-failure check.
+      expect(
+        (
+          await api(app as never, R.artifact(orig.id), owner.cookie, {
+            method: "PATCH",
+            body: { comments: true },
+          })
+        ).status,
+      ).toBe(200);
+      resetBreaker();
 
-    // Discarded comment picture key must be deleted from destination R2.
-    expect(await env.FILES.head(discardedKey)).toBeNull();
+      const beforeCount = await env.DB.prepare(
+        "select count(*) as n from artifacts where owner_id = ?",
+      )
+        .bind(viewer.userId)
+        .first<{ n: number }>();
 
-    // No comment_pictures rows or comment threads were imported onto the copy.
-    const picCount = await env.DB.prepare(
-      "select count(*) as n from comment_pictures where artifact_id = ?",
-    )
-      .bind(copy.id)
-      .first<{ n: number }>();
-    expect(picCount?.n).toBe(0);
+      // 2) Persistent delete failure rethrows (never 201), runs outer cleanup,
+      // and commits no copy artifact.
+      let sawPicGet2 = false;
+      let disabled2 = false;
+      let failDeleteCalls = 0;
+      const writtenKeys: string[] = [];
+      let outerCleanupKeys: string[] = [];
+      const failingProxy = new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (key: string, options?: R2GetOptions) => {
+              if (key === srcPicKey) sawPicGet2 = true;
+              return target.get(key, options);
+            };
+          }
+          if (prop === "put") {
+            return async (
+              key: string,
+              value: unknown,
+              options?: R2PutOptions,
+            ) => {
+              writtenKeys.push(key);
+              const putRes = await target.put(key, value as never, options);
+              if (sawPicGet2 && !disabled2) {
+                disabled2 = true;
+                expect(
+                  (
+                    await api(app as never, R.artifact(orig.id), owner.cookie, {
+                      method: "PATCH",
+                      body: { comments: false },
+                    })
+                  ).status,
+                ).toBe(200);
+              }
+              return putRes;
+            };
+          }
+          if (prop === "delete") {
+            return async (keys: string | string[]) => {
+              const list = Array.isArray(keys) ? keys : [keys];
+              // Fail all retry attempts of the discarded-picture batch delete;
+              // allow the outer catch full cleanup (which includes page + pic keys).
+              if (list.length === 1) {
+                failDeleteCalls++;
+                throw new Error("delete: internal error (10001)");
+              }
+              outerCleanupKeys = list;
+              return target.delete(keys);
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      });
 
-    const commentsRes = await api(
-      app as never,
-      `${R.comments(copy.id)}?status=all`,
-      viewer.cookie,
-    );
-    expect(commentsRes.status).toBe(200);
-    expect(((await commentsRes.json()) as CommentList).threads).toEqual([]);
+      const failRes = await api(
+        app as never,
+        R.copyArtifact(orig.id),
+        viewer.cookie,
+        { method: "POST", body: { copyComments: true } },
+        { ...env, FILES: failingProxy } as Env,
+      );
+      expect(failRes.status).toBe(503);
+      expect(failDeleteCalls).toBe(3);
+      expect(writtenKeys).toHaveLength(2);
+      expect(outerCleanupKeys).toEqual(writtenKeys);
+      for (const key of writtenKeys) {
+        expect(await env.FILES.head(key)).toBeNull();
+      }
 
-    // The copy's own page file remains intact.
-    const fileRes = await api(
-      app as never,
-      R.versionFile(copy.id, 1, "index.html"),
-      viewer.cookie,
-    );
-    expect(fileRes.status).toBe(200);
-    expect(await fileRes.text()).toBe("<h1>page stays intact</h1>");
+      const afterCount = await env.DB.prepare(
+        "select count(*) as n from artifacts where owner_id = ?",
+      )
+        .bind(viewer.userId)
+        .first<{ n: number }>();
+      expect(afterCount?.n).toBe(beforeCount?.n);
+    } finally {
+      resetBreaker();
+      setRetryDeps(null);
+    }
   });
 });
