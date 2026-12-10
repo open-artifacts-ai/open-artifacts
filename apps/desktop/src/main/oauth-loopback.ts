@@ -10,6 +10,7 @@ import {
   completeAuthCallback,
   createAuthHandoff,
   DEFAULT_AUTH_TTL_MS,
+  normalizeInstanceOrigin,
 } from "@oa/desktop-core";
 
 export type LoopbackOAuthOutcome =
@@ -276,4 +277,88 @@ export function handleDeepLinkCallback(
   now: () => number = Date.now,
 ): AuthCallbackResult {
   return completeAuthCallback(handoff, rawUrl, now);
+}
+
+export interface ExchangeDesktopAuthCodeOptions {
+  readonly instanceOrigin: string;
+  readonly code: string;
+  readonly codeVerifier: string;
+  readonly redirectUri: string;
+  readonly allowDevHttp?: boolean;
+  readonly fetchFn?: typeof fetch;
+}
+
+export interface ExchangeDesktopAuthCodeResult {
+  readonly sessionToken: string;
+  readonly instanceOrigin: string;
+}
+
+const DESKTOP_TOKEN_PATH = "/auth/desktop/token";
+
+/**
+ * Exchanges a single-use OAuth authorization code + PKCE `codeVerifier` for a real desktop
+ * session token over HTTPS with `redirect: "error"` (never leaks code/verifier across redirects
+ * and never accepts an empty or unexchanged token).
+ */
+export async function exchangeDesktopAuthCode(
+  opts: ExchangeDesktopAuthCodeOptions,
+): Promise<ExchangeDesktopAuthCodeResult> {
+  const normalizedOrigin = normalizeInstanceOrigin(opts.instanceOrigin, {
+    allowDevHttp: opts.allowDevHttp,
+  });
+  const code = opts.code.trim();
+  const codeVerifier = opts.codeVerifier.trim();
+  const redirectUri = opts.redirectUri.trim();
+  if (!code || !codeVerifier || !redirectUri) {
+    throw new Error("Missing PKCE exchange parameters");
+  }
+
+  const body = new URLSearchParams({
+    grant_type: "authorization_code",
+    code,
+    code_verifier: codeVerifier,
+    redirect_uri: redirectUri,
+  });
+
+  const doFetch = opts.fetchFn ?? fetch;
+  const res = await doFetch(`${normalizedOrigin}${DESKTOP_TOKEN_PATH}`, {
+    method: "POST",
+    redirect: "error",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Accept: "application/json",
+    },
+    body: body.toString(),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Desktop PKCE token exchange failed (${res.status})`);
+  }
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error("Desktop PKCE token exchange returned invalid JSON");
+  }
+
+  if (!data || typeof data !== "object") {
+    throw new Error("Desktop PKCE token exchange returned invalid payload");
+  }
+  const obj = data as Record<string, unknown>;
+  const token =
+    typeof obj.session_token === "string" && obj.session_token.trim()
+      ? obj.session_token.trim()
+      : typeof obj.access_token === "string" && obj.access_token.trim()
+        ? obj.access_token.trim()
+        : null;
+
+  if (!token) {
+    throw new Error("Desktop PKCE token exchange returned no session token");
+  }
+
+  return {
+    sessionToken: token,
+    instanceOrigin: normalizedOrigin,
+  };
 }

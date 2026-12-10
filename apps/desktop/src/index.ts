@@ -33,9 +33,19 @@ export {
   type DesktopTrayHost,
   type DesktopWindowHost,
   type HostWebContentsViewAdapter,
+  type InstanceConfigStore,
   TITLEBAR_HEIGHT_PX,
 } from "./main/desktop-runtime.ts";
-export { bootElectronDesktop } from "./main/electron-main.ts";
+export {
+  type BootElectronDesktopOptions,
+  bootElectronDesktop,
+  createFileInstanceConfigStore,
+  createFileTokenStore,
+  type ElectronModuleLike,
+  type ElectronSessionLike,
+  registerDesktopSchemes,
+  setupChromeWindowGuards,
+} from "./main/electron-main.ts";
 export {
   type DesktopIpcHandlers,
   type EncryptedTokenStore,
@@ -47,6 +57,9 @@ export {
   type SafeStorageAdapter,
 } from "./main/ipc-router.ts";
 export {
+  type ExchangeDesktopAuthCodeOptions,
+  type ExchangeDesktopAuthCodeResult,
+  exchangeDesktopAuthCode,
   handleDeepLinkCallback,
   type LoopbackOAuthOutcome,
   type LoopbackOAuthSession,

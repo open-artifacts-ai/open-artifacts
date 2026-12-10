@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { basename } from "node:path";
 import {
   CONNECTOR_DOCS_URLS,
@@ -80,12 +81,18 @@ export interface DesktopTrayHost {
   updateMenu(items: readonly TrayMenuItem[]): void;
 }
 
+export interface InstanceConfigStore {
+  getInstanceOrigin(): string | null;
+  setInstanceOrigin(origin: string): void;
+}
+
 export interface DesktopFolderSummary {
   readonly id: string;
   readonly name: string;
   readonly localPath: string;
   readonly syncedCount: number;
   readonly status: "synced" | "syncing" | "paused" | "error";
+  readonly errorMessage?: string;
   readonly skippedFiles: ReadonlyArray<{
     readonly path: string;
     readonly reason: string;
@@ -100,12 +107,14 @@ export interface DesktopRuntimeOptions {
   syncDbPath: string;
   platform?: NodeJS.Platform;
   ipcMain: IpcMainAdapter;
+  expectedSender?: unknown;
   windowHost: DesktopWindowHost;
   createView: (prefs: HardenedWebPreferences) => HostWebContentsViewAdapter;
   dialog: OpenDialogAdapter;
   safeStorage: SafeStorageAdapter;
   tokenStore: EncryptedTokenStore;
   tokenKey?: string;
+  instanceConfigStore?: InstanceConfigStore;
   shell: DesktopShellHost;
   appHost: DesktopAppHost;
   trayHost?: DesktopTrayHost;
@@ -155,6 +164,14 @@ function skipReasonLabel(reason: SkipReason): string {
   }
 }
 
+function canonicalOrRaw(pathValue: string): string {
+  try {
+    return realpathSync.native(pathValue);
+  } catch {
+    return pathValue;
+  }
+}
+
 /**
  * Computes the flush `WebContentsView` content bounds positioned directly beneath
  * the native 40px Desktop titlebar.
@@ -173,9 +190,10 @@ export function computeContentViewBounds(windowSize: {
 
 /**
  * Orchestrates the Electron main-process runtime: strict multi-tab `WebContentsView`
- * bounds/visibility + partition isolation, signed IPC dispatch, `safeStorage` auth token
- * storage, `@oa/local-sync` SQLite folder state & safety scans, connector actions,
- * bundled `oa-bus` supervision, tray menu actions, and the 3-second unsaved Quit Guard.
+ * bounds/visibility + partition isolation, signed IPC dispatch with optional `expectedSender`,
+ * `safeStorage` auth token storage + persistent custom instance origin, `@oa/local-sync`
+ * SQLite folder state & resilient safety scans, connector actions, bundled `oa-bus`
+ * supervision, tray menu actions, idempotent shutdown, and the 3-second unsaved Quit Guard.
  */
 export function createDesktopRuntime(
   opts: DesktopRuntimeOptions,
@@ -189,16 +207,51 @@ export function createDesktopRuntime(
     {
       syncedCount: number;
       skippedFiles: Array<{ path: string; reason: string }>;
+      error?: string;
     }
   >();
 
   let currentInstanceOrigin = normalizeInstanceOrigin(opts.homeUrl, {
     allowDevHttp: opts.allowDevHttp,
   });
+
+  const persistedOrigin = opts.instanceConfigStore?.getInstanceOrigin();
+  if (persistedOrigin) {
+    try {
+      currentInstanceOrigin = normalizeInstanceOrigin(persistedOrigin, {
+        allowDevHttp: opts.allowDevHttp,
+      });
+    } catch {
+      // Ignore corrupt persisted origin fail-closed.
+    }
+  }
+
+  const getAllowedInstanceOrigins = (): readonly string[] => {
+    const set = new Set<string>(opts.allowedInstanceOrigins);
+    set.add(currentInstanceOrigin);
+    return [...set];
+  };
+
   let viewVisible = true;
   const offline = false;
   const pendingDecisions = 0;
   let pendingView: HostWebContentsViewAdapter | null = null;
+  let stopped = false;
+  let quitting = false;
+
+  const stopOnce = (): void => {
+    if (stopped) return;
+    stopped = true;
+    opts.busSupervisor?.stop();
+    syncStore.close();
+  };
+
+  const shutdownAndQuit = (): void => {
+    if (quitting) return;
+    quitting = true;
+    stopOnce();
+    opts.appHost.quitNow();
+  };
 
   const syncBoundsAndVisibility = (): void => {
     const activeId = tabManager.getTabBarSnapshot().activeTabId;
@@ -211,7 +264,7 @@ export function createDesktopRuntime(
 
   const tabManager = createTabManager({
     homeUrl: opts.homeUrl,
-    allowedInstanceOrigins: opts.allowedInstanceOrigins,
+    allowedInstanceOrigins: getAllowedInstanceOrigins,
     allowDevHttp: opts.allowDevHttp,
     localPreviewOrigin: opts.localPreviewOrigin,
     openExternal: (url) => opts.shell.openExternal(url),
@@ -268,46 +321,89 @@ export function createDesktopRuntime(
     },
   };
 
-  const scanAndCacheFolder = (folderId: string, rootPath: string) => {
-    const scan = scanSyncedFolder(rootPath);
-    const entry = {
-      syncedCount: scan.files.length,
-      skippedFiles: scan.skipped.map((s) => ({
-        path: s.relPath,
-        reason: skipReasonLabel(s.reason),
-      })),
-    };
-    folderScanCache.set(folderId, entry);
-    return entry;
+  const scanAndCacheFolderSafe = (
+    folderId: string,
+    rootPath: string,
+  ): {
+    syncedCount: number;
+    skippedFiles: Array<{ path: string; reason: string }>;
+    error?: string;
+  } => {
+    try {
+      const scan = scanSyncedFolder(rootPath);
+      const entry = {
+        syncedCount: scan.files.length,
+        skippedFiles: scan.skipped.map((s) => ({
+          path: s.relPath,
+          reason: skipReasonLabel(s.reason),
+        })),
+      };
+      folderScanCache.set(folderId, entry);
+      return entry;
+    } catch (err) {
+      const entry = {
+        syncedCount: 0,
+        skippedFiles: [],
+        error:
+          err instanceof Error
+            ? err.message
+            : "Synced folder is unavailable on disk",
+      };
+      folderScanCache.set(folderId, entry);
+      return entry;
+    }
+  };
+
+  const resolveFolderStatus = (
+    folderId: string,
+    paused: boolean,
+    cached: { syncedCount: number; error?: string },
+  ): DesktopFolderSummary["status"] => {
+    if (cached.error) return "error";
+    if (paused) return "paused";
+    if (cached.syncedCount === 0) return "synced";
+    const tracked = syncStore.listFiles(currentInstanceOrigin, folderId);
+    if (
+      tracked.length >= cached.syncedCount &&
+      tracked.every((f) => f.syncState === "synced")
+    ) {
+      return "synced";
+    }
+    return "syncing";
   };
 
   const listFolderSummaries = (): DesktopFolderSummary[] => {
+    if (stopped) return [];
     const records = syncStore.listFolders(currentInstanceOrigin);
     return records.map((rec) => {
       const cached =
         folderScanCache.get(rec.folderId) ??
-        scanAndCacheFolder(rec.folderId, rec.rootPath);
+        scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
       return {
         id: rec.folderId,
         name: rec.displayName,
         localPath: rec.rootPath,
         syncedCount: cached.syncedCount,
-        status: rec.paused ? "paused" : "synced",
+        status: resolveFolderStatus(rec.folderId, rec.paused, cached),
+        errorMessage: cached.error,
         skippedFiles: cached.skippedFiles,
       };
     });
   };
 
   const refreshTrayMenu = (): void => {
-    if (!opts.trayHost) return;
+    if (!opts.trayHost || stopped) return;
     const folders = listFolderSummaries();
     const allPaused =
       folders.length > 0 && folders.every((f) => f.status === "paused");
+    const anySyncing = folders.some((f) => f.status === "syncing");
     const syncStatus: TraySyncStatus = offline
       ? "offline"
       : allPaused
         ? "paused"
-        : "synced";
+        : anySyncing
+          ? "syncing"
+          : "synced";
     const items = buildTrayMenuModel({
       syncStatus,
       pendingDecisions,
@@ -328,13 +424,8 @@ export function createDesktopRuntime(
     opts.windowHost.sendToChrome("app:state-changed", {});
   };
 
-  const shutdownAndQuit = (): void => {
-    opts.busSupervisor?.stop();
-    syncStore.close();
-    opts.appHost.quitNow();
-  };
-
   const handleCloseAttempt = async (): Promise<QuitGuardDecision> => {
+    if (quitting) return { action: "proceed" };
     const decision = await wrappedTabManager.requestQuit({
       flushDirty: opts.flushDirtyTabs,
     });
@@ -352,7 +443,8 @@ export function createDesktopRuntime(
 
   registerDesktopIpc({
     ipcMain: opts.ipcMain,
-    allowedInstanceOrigins: opts.allowedInstanceOrigins,
+    expectedSender: opts.expectedSender,
+    allowedInstanceOrigins: getAllowedInstanceOrigins,
     allowDevHttp: opts.allowDevHttp,
     dialog: opts.dialog,
     safeStorage: opts.safeStorage,
@@ -387,6 +479,7 @@ export function createDesktopRuntime(
         currentInstanceOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
           allowDevHttp: opts.allowDevHttp,
         });
+        opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
         notifyStateChanged();
         return { ok: true, instanceOrigin: currentInstanceOrigin };
       },
@@ -419,6 +512,19 @@ export function createDesktopRuntime(
     },
     folders: {
       addPickedFolder: async (pickedPath) => {
+        const canonicalPicked = canonicalOrRaw(pickedPath);
+        const existing = syncStore.listFolders(currentInstanceOrigin);
+        if (
+          existing.some(
+            (rec) => canonicalOrRaw(rec.rootPath) === canonicalPicked,
+          )
+        ) {
+          return {
+            duplicate: true,
+            error: "This folder is already synced with Open Artifacts.",
+          };
+        }
+
         const folderId = `fld_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
         const displayName = basename(pickedPath) || "Synced Folder";
         syncStore.addFolder({
@@ -427,15 +533,35 @@ export function createDesktopRuntime(
           rootPath: pickedPath,
           displayName,
         });
-        const scan = scanAndCacheFolder(folderId, pickedPath);
+
+        let scan: ReturnType<typeof scanSyncedFolder>;
+        try {
+          scan = scanSyncedFolder(pickedPath);
+        } catch (err) {
+          syncStore.removeFolder(currentInstanceOrigin, folderId);
+          throw new Error(
+            err instanceof Error
+              ? `Could not inspect folder: ${err.message}`
+              : "Could not inspect selected folder",
+          );
+        }
+
+        const cached = {
+          syncedCount: scan.files.length,
+          skippedFiles: scan.skipped.map((s) => ({
+            path: s.relPath,
+            reason: skipReasonLabel(s.reason),
+          })),
+        };
+        folderScanCache.set(folderId, cached);
         notifyStateChanged();
         return {
           id: folderId,
           name: displayName,
           localPath: pickedPath,
-          syncedCount: scan.syncedCount,
-          status: "synced",
-          skippedFiles: scan.skippedFiles,
+          syncedCount: cached.syncedCount,
+          status: resolveFolderStatus(folderId, false, cached),
+          skippedFiles: cached.skippedFiles,
         } satisfies DesktopFolderSummary;
       },
       list: () => listFolderSummaries(),
@@ -464,7 +590,7 @@ export function createDesktopRuntime(
       retry: (folderId) => {
         const rec = syncStore.getFolder(currentInstanceOrigin, folderId);
         if (!rec) return { ok: false };
-        scanAndCacheFolder(rec.folderId, rec.rootPath);
+        scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
         notifyStateChanged();
         return { ok: true };
       },
@@ -479,7 +605,27 @@ export function createDesktopRuntime(
         opts.appHost.checkUpdates
           ? opts.appHost.checkUpdates()
           : { status: "idle" },
-      restartToUpdate: () => opts.appHost.restartToUpdate(),
+      restartToUpdate: async () => {
+        const decision = await wrappedTabManager.requestQuit({
+          flushDirty: opts.flushDirtyTabs,
+        });
+        if (decision.action === "prompt") {
+          viewVisible = false;
+          syncBoundsAndVisibility();
+          opts.windowHost.sendToChrome("app:quit-guard", {
+            dirtyTabs: decision.dirtyTabs,
+            reason: "update",
+          });
+          return {
+            ok: false,
+            blockedByDirtyTabs: true,
+            dirtyTabs: decision.dirtyTabs,
+          };
+        }
+        quitting = true;
+        stopOnce();
+        return opts.appHost.restartToUpdate();
+      },
       submitQuitDecision: async (decision: QuitDecisionAction) => {
         if (decision === "cancel") {
           viewVisible = true;
@@ -526,6 +672,7 @@ export function createDesktopRuntime(
       return;
     }
     if (itemId === "toggle-pause") {
+      if (stopped) return;
       const records = syncStore.listFolders(currentInstanceOrigin);
       const allPaused = records.length > 0 && records.every((r) => r.paused);
       for (const rec of records) {
@@ -552,8 +699,7 @@ export function createDesktopRuntime(
       refreshTrayMenu();
     },
     stop() {
-      opts.busSupervisor?.stop();
-      syncStore.close();
+      stopOnce();
     },
     handleWindowResize() {
       syncBoundsAndVisibility();

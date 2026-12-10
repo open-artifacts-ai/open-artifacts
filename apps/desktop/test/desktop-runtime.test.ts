@@ -292,7 +292,8 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       VALID_EVENT,
       {},
     )) as Array<{ id: string; status: string }>;
-    expect(listed[0]?.status).toBe("synced");
+    // Local scan with 1 file pending D2 remote upload reports honest "syncing" (not fake "synced").
+    expect(listed[0]?.status).toBe("syncing");
 
     await ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
       folderId: picked.folder.id,
@@ -337,5 +338,188 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     });
     expect(busStop).toHaveBeenCalledTimes(1);
     expect(quitNow).toHaveBeenCalledTimes(1);
+
+    // Concurrent/repeated stop & quit-anyway are idempotent (never double-close SQLite).
+    expect(() => runtime.stop()).not.toThrow();
+    await expect(
+      ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+        decision: "quit-anyway",
+      }),
+    ).resolves.toBeDefined();
+    expect(busStop).toHaveBeenCalledTimes(1);
+  });
+
+  it("handles missing synced folders without breaking list/tray, rejects duplicates cleanly, persists custom instance origin, and gates restartToUpdate behind quit guard", async () => {
+    const dataDir = makeTempDir("oa-desktop-rt-resilience-");
+    const folderA = join(dataDir, "FolderA");
+    const folderB = join(dataDir, "FolderB");
+    mkdirSync(folderA, { recursive: true });
+    mkdirSync(folderB, { recursive: true });
+    writeFileSync(join(folderA, "a.md"), "# A\n");
+    let nextPicked = folderA;
+    let persistedOrigin: string | null = null;
+    const instanceConfigStore = {
+      getInstanceOrigin: () => persistedOrigin,
+      setInstanceOrigin: (origin: string) => {
+        persistedOrigin = origin;
+      },
+    };
+
+    const makeHarness = () => {
+      const ipcHandlers = new Map<
+        string,
+        (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+      >();
+      const busStop = vi.fn();
+      const restartToUpdate = vi.fn().mockResolvedValue({ ok: true });
+      const runtime = createDesktopRuntime({
+        homeUrl: "https://open-artifacts.app/",
+        allowedInstanceOrigins: ["https://open-artifacts.app"],
+        syncDbPath: join(dataDir, "sync.sqlite"),
+        instanceConfigStore,
+        ipcMain: {
+          handle(channel, handler) {
+            ipcHandlers.set(channel, handler);
+          },
+        },
+        windowHost: {
+          minimize: () => {},
+          maximize: () => {},
+          close: () => {},
+          focus: () => {},
+          getContentBounds: () => ({ width: 1200, height: 800 }),
+          sendToChrome: () => {},
+        },
+        createView: () => ({
+          loadURL: () => {},
+          onWillNavigate: () => {},
+          onWillRedirect: () => {},
+          onWillFrameNavigate: () => {},
+          setWindowOpenHandler: () => {},
+          setBounds: () => {},
+          setVisible: () => {},
+          destroy: () => {},
+        }),
+        dialog: {
+          showOpenDialog: async () => ({
+            canceled: false,
+            filePaths: [nextPicked],
+          }),
+        },
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (s) => Buffer.from(`enc:${s}`),
+          decryptString: (b) => b.toString().replace(/^enc:/, ""),
+        },
+        tokenStore: { get: () => null, set: () => {}, delete: () => {} },
+        shell: { openExternal: () => {}, showItemInFolder: () => {} },
+        appHost: { quitNow: () => {}, restartToUpdate },
+        trayHost: { updateMenu: () => {} },
+        busSupervisor: {
+          start: () => {},
+          stop: busStop,
+          getStatus: () => ({
+            state: "running",
+            pid: 1,
+            restarts: 0,
+            lastExitCode: null,
+            lastError: null,
+          }),
+        },
+        signInRunner: async (origin) => ({
+          sessionToken: "tok_custom",
+          instanceOrigin: origin,
+        }),
+        detectConnectorsFn: async () => [],
+        connectConnectorFn: async (id) => ({
+          ok: true,
+          id,
+          status: "connected",
+          configPath: null,
+          changed: true,
+        }),
+      });
+      return { runtime, ipcHandlers, busStop, restartToUpdate };
+    };
+
+    const first = makeHarness();
+    first.runtime.start();
+
+    // Custom instance sign-in persists origin and immediately allows tabs:open on that origin.
+    await first.ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+      instanceOrigin: "https://team.selfhosted.example",
+    });
+    expect(persistedOrigin).toBe("https://team.selfhosted.example");
+    await expect(
+      first.ipcHandlers.get("tabs:open")?.(VALID_EVENT, {
+        url: "https://team.selfhosted.example/a/doc1",
+      }),
+    ).resolves.toMatchObject({ url: "https://team.selfhosted.example/a/doc1" });
+
+    // Pick folderA + empty folderB, then duplicate folderA returns friendly error (no SQLite UNIQUE throw).
+    const pickA = (await first.ipcHandlers.get("folders:pick-and-add")?.(
+      VALID_EVENT,
+      {},
+    )) as { canceled: boolean; folder: { id: string; status: string } };
+    expect(pickA.folder.status).toBe("syncing");
+
+    nextPicked = folderB;
+    const pickB = (await first.ipcHandlers.get("folders:pick-and-add")?.(
+      VALID_EVENT,
+      {},
+    )) as { canceled: boolean; folder: { id: string; status: string } };
+    expect(pickB.folder.status).toBe("synced");
+
+    nextPicked = folderA;
+    const dup = (await first.ipcHandlers.get("folders:pick-and-add")?.(
+      VALID_EVENT,
+      {},
+    )) as { canceled: boolean; duplicate?: boolean; error?: string };
+    expect(dup.duplicate).toBe(true);
+    expect(dup.error).toMatch(/already synced/i);
+
+    // Deleting folderA on disk degrades only folderA to status: "error"; folderB & tray still work.
+    rmSync(folderA, { recursive: true, force: true });
+    await first.ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+      folderId: pickA.folder.id,
+    });
+    const listAfterDelete = (await first.ipcHandlers.get("folders:list")?.(
+      VALID_EVENT,
+      {},
+    )) as Array<{ id: string; status: string }>;
+    expect(listAfterDelete.find((f) => f.id === pickA.folder.id)?.status).toBe(
+      "error",
+    );
+    expect(listAfterDelete.find((f) => f.id === pickB.folder.id)?.status).toBe(
+      "synced",
+    );
+    expect(() => first.runtime.refreshTrayMenu()).not.toThrow();
+
+    // restartToUpdate is blocked when a tab is dirty, then runs clean stop() + restart when clean.
+    const tab = first.runtime.tabManager.openTab(
+      "https://team.selfhosted.example/a/dirty",
+      "Dirty Doc",
+    );
+    first.runtime.tabManager.markTabDirty(tab.id, true);
+    const blockedRestart = (await first.ipcHandlers.get(
+      "app:restart-to-update",
+    )?.(VALID_EVENT, {})) as { ok: boolean; blockedByDirtyTabs?: boolean };
+    expect(blockedRestart.blockedByDirtyTabs).toBe(true);
+    expect(first.restartToUpdate).not.toHaveBeenCalled();
+
+    first.runtime.tabManager.markTabDirty(tab.id, false);
+    await first.ipcHandlers.get("app:restart-to-update")?.(VALID_EVENT, {});
+    expect(first.busStop).toHaveBeenCalledTimes(1);
+    expect(first.restartToUpdate).toHaveBeenCalledTimes(1);
+
+    // Restarting runtime hydrates persisted custom instance origin & allows tabs:open on it.
+    const second = makeHarness();
+    second.runtime.start();
+    await expect(
+      second.ipcHandlers.get("tabs:open")?.(VALID_EVENT, {
+        url: "https://team.selfhosted.example/a/doc2",
+      }),
+    ).resolves.toMatchObject({ url: "https://team.selfhosted.example/a/doc2" });
+    second.runtime.stop();
   });
 });

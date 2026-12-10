@@ -10,6 +10,7 @@ import {
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 
 export interface IpcInvokeEvent {
+  readonly sender?: unknown;
   readonly senderFrame: IpcSenderFrame | null | undefined;
 }
 
@@ -83,7 +84,8 @@ export interface DesktopIpcHandlers {
 
 export interface RegisterDesktopIpcOptions extends DesktopIpcHandlers {
   ipcMain: IpcMainAdapter;
-  allowedInstanceOrigins: readonly string[];
+  expectedSender?: unknown;
+  allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
   allowDevHttp?: boolean;
   dialog: OpenDialogAdapter;
   safeStorage: SafeStorageAdapter;
@@ -157,10 +159,20 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         if (picked.canceled || picked.filePaths.length === 0) {
           return { canceled: true };
         }
-        const folder = await opts.folders.addPickedFolder(
+        const result = await opts.folders.addPickedFolder(
           picked.filePaths[0] as string,
         );
-        return { canceled: false, folder };
+        if (
+          result &&
+          typeof result === "object" &&
+          (result as Record<string, unknown>).duplicate === true
+        ) {
+          return {
+            canceled: false,
+            ...(result as Record<string, unknown>),
+          };
+        }
+        return { canceled: false, folder: result };
       }
       case "folders:list":
         return opts.folders.list();
@@ -212,15 +224,28 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
 
   for (const channel of DESKTOP_IPC_CHANNELS) {
     opts.ipcMain.handle(channel, async (event, payload) => {
+      if (
+        opts.expectedSender !== undefined &&
+        event?.sender !== opts.expectedSender
+      ) {
+        throw new IpcValidationError(
+          channel,
+          "IPC sender does not match privileged chrome webContents",
+        );
+      }
       if (!event?.senderFrame) {
         throw new IpcValidationError(channel, "Missing IPC senderFrame");
       }
+      const allowedOrigins =
+        typeof opts.allowedInstanceOrigins === "function"
+          ? opts.allowedInstanceOrigins()
+          : opts.allowedInstanceOrigins;
       const validated = validateIpcRequest(channel, payload, {
         sender: {
           url: event.senderFrame.url,
           isMainFrame: event.senderFrame.isMainFrame,
         },
-        allowedInstanceOrigins: opts.allowedInstanceOrigins,
+        allowedInstanceOrigins: allowedOrigins,
         allowDevHttp: opts.allowDevHttp,
       });
       return dispatch(channel, validated);

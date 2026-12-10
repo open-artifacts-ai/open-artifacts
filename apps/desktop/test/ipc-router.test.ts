@@ -148,4 +148,94 @@ describe("main-process Desktop IPC router", () => {
     await handlers.get("auth:sign-out")?.(validEvent, {});
     expect(encryptedStore.has("session_token")).toBe(false);
   });
+
+  it("enforces expectedSender identity and supports dynamic allowedInstanceOrigins", async () => {
+    const handlers = new Map<
+      string,
+      (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+    >();
+    const expectedSender = { id: "chrome_wc" };
+    const allowedOrigins = ["https://open-artifacts.app"];
+
+    registerDesktopIpc({
+      ipcMain: {
+        handle(channel, handler) {
+          handlers.set(channel, handler);
+        },
+      },
+      expectedSender,
+      allowedInstanceOrigins: () => allowedOrigins,
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      },
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (s) => Buffer.from(s),
+        decryptString: (b) => b.toString(),
+      },
+      tokenStore: { get: () => null, set: () => {}, delete: () => {} },
+      tabs: {
+        list: () => [],
+        open: (url) => ({ id: "t1", url }),
+        close: () => true,
+        activate: () => true,
+      },
+      auth: {
+        startSignIn: async () => ({ ok: true }),
+        getInstanceOrigin: () =>
+          allowedOrigins[allowedOrigins.length - 1] ?? null,
+      },
+      connectors: {
+        detect: async () => [],
+        connect: async () => ({ ok: true }),
+        updateAll: async () => ({ updated: 0 }),
+        openDocs: () => ({ ok: true }),
+      },
+      folders: {
+        addPickedFolder: async () => ({}),
+        list: () => [],
+        remove: () => true,
+        reveal: () => ({ ok: true }),
+        pause: () => ({ ok: true }),
+        resume: () => ({ ok: true }),
+        retry: () => ({ ok: true }),
+      },
+      app: {
+        status: () => ({}),
+        checkUpdates: async () => ({}),
+        restartToUpdate: async () => ({}),
+        submitQuitDecision: async () => ({}),
+        setViewVisible: () => ({}),
+      },
+      window: {
+        minimize: () => ({}),
+        maximize: () => ({}),
+        close: () => ({}),
+      },
+    });
+
+    await expect(
+      handlers.get("app:status")?.(
+        {
+          sender: { id: "other_wc" },
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      ),
+    ).rejects.toThrow(IpcValidationError);
+
+    allowedOrigins.push("https://team.internal.example");
+    await expect(
+      handlers.get("tabs:open")?.(
+        {
+          sender: expectedSender,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        { url: "https://team.internal.example/a/doc1" },
+      ),
+    ).resolves.toEqual({
+      id: "t1",
+      url: "https://team.internal.example/a/doc1",
+    });
+  });
 });

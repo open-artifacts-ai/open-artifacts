@@ -10,7 +10,10 @@ import { fileURLToPath } from "node:url";
 import {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
+  DEEP_LINK_SCHEME,
+  decideNavigation,
   type HardenedWebPreferences,
+  normalizeInstanceOrigin,
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { createAppProtocolHandler } from "./app-protocol.ts";
@@ -18,15 +21,35 @@ import { createBusSupervisor } from "./bus-supervisor.ts";
 import { connectConnector, detectConnectors } from "./connector-executor.ts";
 import {
   createDesktopRuntime,
+  type DesktopRuntime,
   type HostWebContentsViewAdapter,
+  type InstanceConfigStore,
 } from "./desktop-runtime.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
-import { startLoopbackOAuthSession } from "./oauth-loopback.ts";
+import {
+  type ExchangeDesktopAuthCodeOptions,
+  type ExchangeDesktopAuthCodeResult,
+  exchangeDesktopAuthCode,
+  handleDeepLinkCallback,
+  startLoopbackOAuthSession,
+} from "./oauth-loopback.ts";
 
 const DEFAULT_HOME_URL = "https://open-artifacts.app/";
 
-interface ElectronModuleLike {
+export interface ElectronSessionLike {
+  setPermissionRequestHandler?(
+    handler: (
+      webContents: unknown,
+      permission: string,
+      callback: (permissionGranted: boolean) => void,
+    ) => void,
+  ): void;
+  setPermissionCheckHandler?(handler: () => boolean): void;
+}
+
+export interface ElectronModuleLike {
   app: {
+    requestSingleInstanceLock?(): boolean;
     whenReady(): Promise<void>;
     getPath(name: "userData" | "home"): string;
     quit(): void;
@@ -64,6 +87,13 @@ interface ElectronModuleLike {
     };
     webContents: {
       send(channel: string, payload: unknown): void;
+      on?(event: string, listener: (...args: unknown[]) => void): void;
+      setWindowOpenHandler?(
+        handler: (details: { url: string; disposition?: string }) => {
+          action: "deny";
+        },
+      ): void;
+      session?: ElectronSessionLike;
     };
   };
   WebContentsView: new (opts: {
@@ -92,6 +122,7 @@ interface ElectronModuleLike {
       channel: string,
       listener: (
         event: {
+          sender?: unknown;
           senderFrame: { url: string; isMainFrame: boolean } | null | undefined;
         },
         payload: unknown,
@@ -115,7 +146,33 @@ interface ElectronModuleLike {
   };
 }
 
-function createFileTokenStore(tokenDir: string): EncryptedTokenStore {
+export interface BootElectronDesktopOptions {
+  readonly exchangeAuthCode?: (
+    opts: ExchangeDesktopAuthCodeOptions,
+  ) => Promise<ExchangeDesktopAuthCodeResult>;
+  readonly rendererDistDir?: string;
+  readonly preloadEntryPath?: string;
+}
+
+/**
+ * Registers the privileged `app://` scheme synchronously before Electron `app.whenReady()`.
+ */
+export function registerDesktopSchemes(
+  protocol: ElectronModuleLike["protocol"],
+): void {
+  protocol.registerSchemesAsPrivileged([
+    {
+      scheme: APP_SCHEME.replace(/:$/, ""),
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: true,
+      },
+    },
+  ]);
+}
+
+export function createFileTokenStore(tokenDir: string): EncryptedTokenStore {
   mkdirSync(tokenDir, { recursive: true, mode: 0o700 });
   const keyPath = (key: string) =>
     join(tokenDir, `${key.replace(/[^A-Za-z0-9_-]/g, "_")}.bin`);
@@ -135,14 +192,75 @@ function createFileTokenStore(tokenDir: string): EncryptedTokenStore {
   };
 }
 
+export function createFileInstanceConfigStore(
+  configPath: string,
+): InstanceConfigStore {
+  mkdirSync(dirname(configPath), { recursive: true, mode: 0o700 });
+  return {
+    getInstanceOrigin() {
+      if (!existsSync(configPath)) return null;
+      try {
+        const parsed = JSON.parse(readFileSync(configPath, "utf8")) as {
+          instanceOrigin?: unknown;
+        };
+        if (typeof parsed.instanceOrigin !== "string") return null;
+        return normalizeInstanceOrigin(parsed.instanceOrigin);
+      } catch {
+        return null;
+      }
+    },
+    setInstanceOrigin(origin: string) {
+      const normalized = normalizeInstanceOrigin(origin);
+      writeFileSync(
+        configPath,
+        JSON.stringify({ instanceOrigin: normalized }),
+        { mode: 0o600 },
+      );
+    },
+  };
+}
+
 /**
- * Thin Electron main-process bootstrap binding real Electron primitives (`BrowserWindow`,
- * `WebContentsView`, `protocol.handle("app")`, `ipcMain`, `dialog`, `safeStorage`, `shell`)
- * into `createDesktopRuntime`.
+ * Attaches fail-closed navigation, redirect, popup, and OS permission guards onto
+ * the privileged `app://desktop` chrome BrowserWindow.
  */
-export async function bootElectronDesktop(): Promise<void> {
-  const electronModName = "electron";
-  const electron = (await import(electronModName)) as ElectronModuleLike;
+export function setupChromeWindowGuards(
+  webContents: InstanceType<ElectronModuleLike["BrowserWindow"]>["webContents"],
+): void {
+  const guardNav = (e: unknown, rawUrl: unknown) => {
+    const decision = decideNavigation({
+      sourceZone: "chrome",
+      targetUrl: String(rawUrl),
+      allowedInstanceOrigins: [],
+      isMainFrame: true,
+    });
+    if (decision.action !== "allow") {
+      (e as { preventDefault: () => void }).preventDefault();
+    }
+  };
+
+  webContents.on?.("will-navigate", guardNav);
+  webContents.on?.("will-redirect", guardNav);
+  webContents.setWindowOpenHandler?.(() => ({ action: "deny" }));
+  webContents.session?.setPermissionRequestHandler?.(
+    (_wc, _permission, callback) => {
+      callback(false);
+    },
+  );
+  webContents.session?.setPermissionCheckHandler?.(() => false);
+}
+
+/**
+ * Electron main-process bootstrap binding real Electron primitives (`BrowserWindow`,
+ * `WebContentsView`, `protocol.handle("app")`, `ipcMain`, `dialog`, `safeStorage`, `shell`,
+ * single-instance lock, and `open-url`/`second-instance` deep links) into `createDesktopRuntime`.
+ *
+ * Call `registerDesktopSchemes(electron.protocol)` synchronously at top-level before invoking this.
+ */
+export async function bootElectronDesktop(
+  electron: ElectronModuleLike,
+  opts: BootElectronDesktopOptions = {},
+): Promise<{ runtime: DesktopRuntime } | null> {
   const {
     app,
     protocol,
@@ -154,29 +272,40 @@ export async function bootElectronDesktop(): Promise<void> {
     shell,
   } = electron;
 
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: APP_SCHEME.replace(/:$/, ""),
-      privileges: {
-        standard: true,
-        secure: true,
-        supportFetchAPI: true,
-      },
-    },
-  ]);
+  if (
+    typeof app.requestSingleInstanceLock === "function" &&
+    !app.requestSingleInstanceLock()
+  ) {
+    app.quit();
+    return null;
+  }
+
+  let activeDeepLinkHandler: ((deepLinkUrl: string) => void) | null = null;
+  const routeDeepLink = (url: string): void => {
+    if (!url.startsWith(`${DEEP_LINK_SCHEME}//`)) return;
+    activeDeepLinkHandler?.(url);
+  };
+
+  app.on("open-url", (event, url) => {
+    (event as { preventDefault?: () => void })?.preventDefault?.();
+    if (typeof url === "string") routeDeepLink(url);
+  });
 
   await app.whenReady();
 
   const here = dirname(fileURLToPath(import.meta.url));
-  const rendererDistDir = join(here, "../renderer");
-  const preloadEntryPath = join(here, "../preload/entry.cjs");
+  const rendererDistDir = opts.rendererDistDir ?? join(here, "../renderer");
+  const preloadEntryPath =
+    opts.preloadEntryPath ?? join(here, "../preload/entry.cjs");
   const userDataDir = app.getPath("userData");
   const homeDir = app.getPath("home");
 
-  protocol.handle(
-    APP_SCHEME.replace(/:$/, ""),
-    createAppProtocolHandler({ distDir: rendererDistDir }),
-  );
+  if (existsSync(rendererDistDir)) {
+    protocol.handle(
+      APP_SCHEME.replace(/:$/, ""),
+      createAppProtocolHandler({ distDir: rendererDistDir }),
+    );
+  }
 
   const mainWindow = new BrowserWindow({
     width: 1200,
@@ -188,6 +317,24 @@ export async function bootElectronDesktop(): Promise<void> {
     webPreferences: webPreferencesForZone("chrome", {
       preloadPath: preloadEntryPath,
     }),
+  });
+
+  setupChromeWindowGuards(mainWindow.webContents);
+
+  app.on("second-instance", (_event, argv) => {
+    mainWindow.show();
+    mainWindow.focus();
+    if (Array.isArray(argv)) {
+      for (const arg of argv) {
+        if (
+          typeof arg === "string" &&
+          arg.startsWith(`${DEEP_LINK_SCHEME}//`)
+        ) {
+          routeDeepLink(arg);
+          break;
+        }
+      }
+    }
   });
 
   const resourcesDir =
@@ -202,12 +349,19 @@ export async function bootElectronDesktop(): Promise<void> {
       })
     : undefined;
 
+  const exchangeAuthCode = opts.exchangeAuthCode ?? exchangeDesktopAuthCode;
+  const instanceConfigStore = createFileInstanceConfigStore(
+    join(userDataDir, "instance-origin.json"),
+  );
   let quitting = false;
+
   const runtime = createDesktopRuntime({
     homeUrl: DEFAULT_HOME_URL,
     allowedInstanceOrigins: [new URL(DEFAULT_HOME_URL).origin],
     syncDbPath: join(userDataDir, "local-sync.sqlite"),
     ipcMain,
+    expectedSender: mainWindow.webContents,
+    instanceConfigStore,
     windowHost: {
       minimize: () => mainWindow.minimize(),
       maximize: () => {
@@ -301,15 +455,40 @@ export async function bootElectronDesktop(): Promise<void> {
       const session = await startLoopbackOAuthSession({
         instanceOrigin: origin,
       });
-      void shell.openExternal(session.authorizeUrl);
-      const outcome = await session.waitForCallback();
-      if (!outcome.ok) {
-        throw new Error(`Sign-in failed: ${outcome.reason}`);
-      }
-      return {
-        sessionToken: outcome.code,
-        instanceOrigin: origin,
+      let resolveDeepLink:
+        | ((value: ReturnType<typeof handleDeepLinkCallback>) => void)
+        | null = null;
+      const deepLinkPromise = new Promise<
+        ReturnType<typeof handleDeepLinkCallback>
+      >((resolve) => {
+        resolveDeepLink = resolve;
+      });
+      activeDeepLinkHandler = (deepLinkUrl) => {
+        const res = handleDeepLinkCallback(session.handoff, deepLinkUrl);
+        if (res.ok) {
+          resolveDeepLink?.(res);
+          void session.cancel();
+        }
       };
+      try {
+        void shell.openExternal(session.authorizeUrl);
+        const outcome = await Promise.race([
+          session.waitForCallback(),
+          deepLinkPromise,
+        ]);
+        if (!outcome.ok) {
+          throw new Error(`Sign-in failed: ${outcome.reason}`);
+        }
+        return await exchangeAuthCode({
+          instanceOrigin: origin,
+          code: outcome.code,
+          codeVerifier: outcome.codeVerifier,
+          redirectUri: session.redirectUri,
+        });
+      } finally {
+        activeDeepLinkHandler = null;
+        await session.cancel();
+      }
     },
     detectConnectorsFn: async () =>
       detectConnectors({
@@ -318,15 +497,19 @@ export async function bootElectronDesktop(): Promise<void> {
           appData: process.env.APPDATA,
         },
       }),
-    connectConnectorFn: async (id) =>
-      connectConnector(id, {
+    connectConnectorFn: async (id) => {
+      const origin =
+        instanceConfigStore.getInstanceOrigin() ??
+        DEFAULT_HOME_URL.replace(/\/$/, "");
+      return connectConnector(id, {
         env: {
           homeDir,
           appData: process.env.APPDATA,
         },
-        entry: { url: `${DEFAULT_HOME_URL.replace(/\/$/, "")}/mcp` },
+        entry: { url: `${origin}/mcp` },
         verifyHandshake: async () => ({ ok: true }),
-      }),
+      });
+    },
   });
 
   mainWindow.on("resize", () => runtime.handleWindowResize());
@@ -335,16 +518,15 @@ export async function bootElectronDesktop(): Promise<void> {
     (e as { preventDefault: () => void }).preventDefault();
     void runtime.handleCloseAttempt();
   });
+  app.on("before-quit", () => {
+    quitting = true;
+    runtime.stop();
+  });
+  app.on("will-quit", () => {
+    runtime.stop();
+  });
 
   await mainWindow.loadURL(`${APP_SCHEME}//${CHROME_ORIGIN_HOST}/`);
   runtime.start();
-}
-
-const isDirectEntry =
-  typeof process !== "undefined" &&
-  process.argv[1] &&
-  fileURLToPath(import.meta.url) === process.argv[1];
-
-if (isDirectEntry) {
-  void bootElectronDesktop();
+  return { runtime };
 }

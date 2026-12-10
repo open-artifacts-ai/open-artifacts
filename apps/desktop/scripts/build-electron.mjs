@@ -12,7 +12,7 @@ await build({
   build: {
     outDir: join(ROOT, "dist/main"),
     emptyOutDir: true,
-    ssr: join(ROOT, "src/main/electron-main.ts"),
+    ssr: join(ROOT, "src/main/main-entry.ts"),
     target: "node22",
     rollupOptions: {
       external: ["electron", /^node:/],
