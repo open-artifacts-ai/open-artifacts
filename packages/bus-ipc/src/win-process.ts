@@ -2,8 +2,8 @@ import { execFile, execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Bounded timeout for one PowerShell CIM/NetTCP query on Windows. */
-export const WIN_PROC_TIMEOUT_MS = 4000;
+/** Bounded timeout for one PowerShell CIM/NetTCP query on Windows (cold PowerShell 5.1 startup can exceed 4s). */
+export const WIN_PROC_TIMEOUT_MS = 10_000;
 const WIN_PROC_MAX_BUFFER = 16 * 1024 * 1024;
 
 export type WinProcessInfo = {
