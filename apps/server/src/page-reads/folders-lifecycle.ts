@@ -1230,6 +1230,8 @@ export async function createSealedPage(
     afterStatements?: (args: {
       id: string;
       now: number;
+      manifest: string;
+      expectedNewVersion?: number;
     }) => D1PreparedStatement[];
     /** True when `beforeStatements` creates the sealed folder inside the same D1 batch. */
     pendingFolder?: boolean;

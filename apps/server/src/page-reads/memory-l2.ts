@@ -13,7 +13,7 @@ import {
   type MemorySource,
   type ProjectKey,
 } from "@oa/shared";
-import { and, eq, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import {
   type Access,
@@ -54,7 +54,6 @@ import {
   MEMORY_FILE,
   parseStoredSources,
   projectFolder,
-  recheckLiveMemoryAccess,
   touchMemoryUsage,
 } from "./memory.js";
 import { authorizePage } from "./proof.js";
@@ -239,10 +238,14 @@ function parse<T>(
   throw bad(i?.message ?? "invalid input", i?.path.map(String).join("."));
 }
 
+const UTF8 = new TextEncoder();
+const utf8ByteLength = (s: string): number => UTF8.encode(s).byteLength;
+
 function sliceLines(
   text: string,
   fromLine = 1,
   maxLines = DEFAULT_MAX_LINES,
+  maxOutputBytes?: number,
 ): {
   slice: string;
   fromLine: number;
@@ -253,8 +256,16 @@ function sliceLines(
   const totalLines = lines.length;
   const start = Math.max(1, Math.min(fromLine, Math.max(1, totalLines)));
   const end = Math.min(totalLines, start + maxLines - 1);
+  const slice = lines.slice(start - 1, end).join("\n");
+  if (maxOutputBytes !== undefined && utf8ByteLength(slice) > maxOutputBytes) {
+    throw new ApiError(
+      "too_large",
+      `Requested line slice exceeds the ${maxOutputBytes} byte verbatim read limit. Pass a smaller maxLines range.`,
+      { limit: maxOutputBytes },
+    );
+  }
   return {
-    slice: lines.slice(start - 1, end).join("\n"),
+    slice,
     fromLine: start,
     toLine: end,
     totalLines,
@@ -266,8 +277,8 @@ function sliceLines(
  * `TextDecoder`: streams arbitrarily large valid text artifacts (> 2 MiB)
  * without buffering the full file in memory, computes exact `totalLines`,
  * and retains ONLY the requested `[fromLine .. fromLine + maxLines - 1]`
- * window in memory (bounded to `maxOutputBytes` to prevent OOM on giant
- * single-line blobs).
+ * window in memory — enforcing exact UTF-8 byte length (`maxOutputBytes`,
+ * including `\n` join separator bytes) so returned slices NEVER exceed 2 MiB.
  */
 async function sliceLinesFromStream(
   body: ReadableStream<Uint8Array>,
@@ -283,38 +294,47 @@ async function sliceLinesFromStream(
   const wantStart = Math.max(1, fromLine);
   const wantEnd = wantStart + maxLines - 1;
   const collected: string[] = [];
-  let collectedChars = 0;
+  let collectedBytes = 0;
   let lineNum = 1;
   let lastLine = "";
   let lastLineOverflow = false;
   let carry = "";
+  let carryBytes = 0;
   let carryOverflow = false;
   const dec = new TextDecoder();
   const reader = body.getReader();
 
+  const tooLargeError = () =>
+    new ApiError(
+      "too_large",
+      `Requested line slice exceeds the ${maxOutputBytes} byte verbatim read limit. Pass a smaller maxLines range.`,
+      { limit: maxOutputBytes },
+    );
+
   const appendSegment = async (seg: string, inWindow: boolean) => {
     if (!seg) return;
+    const segBytes = utf8ByteLength(seg);
     if (inWindow) {
-      if (collectedChars + carry.length + seg.length > maxOutputBytes) {
+      const sepBytes = collected.length > 0 ? 1 : 0;
+      if (collectedBytes + sepBytes + carryBytes + segBytes > maxOutputBytes) {
         await reader.cancel().catch(() => {});
-        throw new ApiError(
-          "too_large",
-          `Requested line slice exceeds the ${maxOutputBytes} byte verbatim read limit. Pass a smaller maxLines range.`,
-          { limit: maxOutputBytes },
-        );
+        throw tooLargeError();
       }
       carry += seg;
+      carryBytes += segBytes;
       return;
     }
     // Outside the requested window: never buffer unbounded lines (e.g. a 10 MiB
     // minified line 1 when caller requested lines 2..50). Keep only up to
     // maxOutputBytes in `carry` in case wantStart clamps to the final line.
     if (carryOverflow) return;
-    if (carry.length + seg.length > maxOutputBytes) {
+    if (carryBytes + segBytes > maxOutputBytes) {
       carry = "";
+      carryBytes = 0;
       carryOverflow = true;
     } else {
       carry += seg;
+      carryBytes += segBytes;
     }
   };
 
@@ -329,12 +349,18 @@ async function sliceLinesFromStream(
           const inWindow = lineNum >= wantStart && lineNum <= wantEnd;
           await appendSegment(chunk.slice(pos, nl), inWindow);
           if (inWindow) {
+            const sepBytes = collected.length > 0 ? 1 : 0;
+            if (collectedBytes + sepBytes + carryBytes > maxOutputBytes) {
+              await reader.cancel().catch(() => {});
+              throw tooLargeError();
+            }
             collected.push(carry);
-            collectedChars += carry.length + (collected.length > 1 ? 1 : 0);
+            collectedBytes += sepBytes + carryBytes;
           }
           lastLine = carry;
           lastLineOverflow = carryOverflow;
           carry = "";
+          carryBytes = 0;
           carryOverflow = false;
           lineNum++;
           pos = nl + 1;
@@ -352,14 +378,12 @@ async function sliceLinesFromStream(
   }
   const finalInWindow = lineNum >= wantStart && lineNum <= wantEnd;
   if (finalInWindow) {
-    if (collectedChars + carry.length > maxOutputBytes) {
-      throw new ApiError(
-        "too_large",
-        `Requested line slice exceeds the ${maxOutputBytes} byte verbatim read limit. Pass a smaller maxLines range.`,
-        { limit: maxOutputBytes },
-      );
+    const sepBytes = collected.length > 0 ? 1 : 0;
+    if (collectedBytes + sepBytes + carryBytes > maxOutputBytes) {
+      throw tooLargeError();
     }
     collected.push(carry);
+    collectedBytes += sepBytes + carryBytes;
   }
   lastLine = carry;
   lastLineOverflow = carryOverflow;
@@ -824,16 +848,197 @@ export async function memorySearch(
   }
 
   const buckets = await Promise.all(tasks);
-  // Re-verify live credential/grant & member eligibility AFTER reading D1
-  // search buckets and BEFORE releasing any search hits.
-  await recheckLiveMemoryAccess(env, who.user.id, opts?.credential);
-  const merged = buckets
-    .flat()
+  // Post-read live recheck: verify live credential/grant, live member
+  // eligibility, AND live per-artifact read visibility (plus comment visibility
+  // and non-held state for comment/decision hits!) AFTER reading D1 search
+  // buckets and BEFORE returning any snippets, dropping any hit whose share or
+  // visibility was revoked mid-flight.
+  const verified = await filterLiveSearchHits(
+    env,
+    who,
+    buckets.flat(),
+    opts?.credential,
+  );
+  const merged = verified
     .sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs)
     .slice(0, limit)
     .map((x) => x.hit);
 
   return { query: input.q, hits: merged };
+}
+
+async function filterLiveSearchHits(
+  env: Env,
+  was: Extract<Caller, { kind: "user" }>,
+  candidates: ScoredHit[],
+  credential?: MemoryCredential,
+): Promise<ScoredHit[]> {
+  if (credential) {
+    await verifyMemoryReadCredential(env, was.user.id, credential);
+  }
+  const liveWho = await callerNow(env, was);
+  if (liveWho?.kind !== "user" || !canConnect(liveWho.user)) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory credential or membership is no longer valid.",
+    );
+  }
+  const credGuard = credential
+    ? memoryReadCredentialGuardSql(env, liveWho.user.id, credential)
+    : undefined;
+  const memberGuard = liveMemoryMemberGuard(env, liveWho.user.id, credGuard);
+  const okMember = await env.DB.prepare(
+    `select 1 as ok where (${memberGuard.sql})`,
+  )
+    .bind(...memberGuard.params)
+    .first<{ ok: number }>();
+  if (!okMember) {
+    throw new ApiError(
+      "unauthorized",
+      "Your memory credential or membership is no longer valid.",
+    );
+  }
+  if (candidates.length === 0) return [];
+
+  const memoryIds = new Set<string>();
+  const artifactIds = new Set<string>();
+  const commentTuples = new Map<
+    string,
+    { artifactId: string; threadId: string; commentId: string }
+  >();
+  for (const item of candidates) {
+    const p = item.hit.pointer;
+    if (p.kind === "memory") {
+      memoryIds.add(p.id);
+    } else if (p.kind === "artifact") {
+      artifactIds.add(p.id);
+    } else if (p.kind === "decision" || p.kind === "thread") {
+      const commentId = p.commentId ?? "";
+      const k = `${p.artifactId}:${p.threadId}:${commentId}`;
+      if (!commentTuples.has(k)) {
+        commentTuples.set(k, {
+          artifactId: p.artifactId,
+          threadId: p.threadId,
+          commentId,
+        });
+      }
+    }
+  }
+
+  const recheckNow = Date.now();
+  const [allowedMemoryIds, allowedArtifactIds, allowedCommentKeys] =
+    await Promise.all([
+      memoryIds.size === 0
+        ? Promise.resolve(new Set<string>())
+        : env.DB.prepare(
+            // page-read-ok: own-rows post-search live visibility recheck of caller's own sealed memory items
+            `select a.id as id
+               from artifacts a
+               left join memory_meta mm on mm.artifact_id = a.id
+              where a.id in (select value from json_each(?1))
+                and a.space_id = ?2
+                and ${sealedRaw("a")}
+                and a.deleted_at is null
+                and (mm.expires_at is null or mm.expires_at > ?3)
+                and (${memberGuard.sql})`,
+          )
+            .bind(
+              JSON.stringify([...memoryIds]),
+              liveWho.user.id,
+              recheckNow,
+              ...memberGuard.params,
+            )
+            .all<{ id: string }>()
+            .then((r) => new Set(r.results.map((x) => x.id))),
+      artifactIds.size === 0
+        ? Promise.resolve(new Set<string>())
+        : pageDb(env)
+            .select({ id: artifacts.id })
+            .from(artifacts)
+            .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+            .leftJoin(shares, callerShareOn(liveWho))
+            .where(
+              and(
+                inArray(artifacts.id, [...artifactIds]),
+                eq(artifacts.archived, 0),
+                listFilterSql(liveWho, "all"),
+                notSealedPageSql(),
+                sameUserSql(liveWho),
+                sqlFromGuard(memberGuard),
+              ),
+            )
+            .then((rows) => new Set(rows.map((x) => x.id))),
+      commentTuples.size === 0
+        ? Promise.resolve(new Set<string>())
+        : pageDb(env)
+            .all<{
+              artifactId: string;
+              threadId: string;
+              commentId: string;
+            }>(sql`select json_extract(c.value, '$.artifactId') as artifactId,
+                          json_extract(c.value, '$.threadId') as threadId,
+                          json_extract(c.value, '$.commentId') as commentId
+                     from json_each(${JSON.stringify([...commentTuples.values()])}) c
+                     join artifacts on artifacts.id = json_extract(c.value, '$.artifactId')
+                     left join spaces on spaces.id = artifacts.space_id
+                     left join shares on ${callerShareOn(liveWho)}
+                    where artifacts.deleted_at is null
+                      and artifacts.comments = 1
+                      and ${notSealedPageSql()}
+                      and ${readableMemoryCommentsSql(liveWho)}
+                      and ${sameUserSql(liveWho)}
+                      and ${sqlFromGuard(memberGuard)}
+                      and not exists (
+                        select 1
+                          from held_request_items hri
+                          join held_requests hr on hr.id = hri.request_id
+                         where hr.receiver_id = ${liveWho.user.id}
+                           and hr.artifact_id = artifacts.id
+                           and hri.thread_id = json_extract(c.value, '$.threadId')
+                           and hri.comment_id = json_extract(c.value, '$.commentId')
+                           and hri.state in ('held', 'lapsed')
+                      )
+                      and not exists (
+                        select 1
+                          from artifact_asks aa
+                         where aa.artifact_id = artifacts.id
+                           and aa.comment_id = json_extract(c.value, '$.commentId')
+                           and aa.addressee = ${liveWho.user.id}
+                           and aa.held = 1
+                      )`)
+            .then(
+              (rows) =>
+                new Set(
+                  rows.map(
+                    (r) => `${r.artifactId}:${r.threadId}:${r.commentId}`,
+                  ),
+                ),
+            ),
+    ]);
+
+  const filtered = candidates.filter((item) => {
+    const p = item.hit.pointer;
+    if (p.kind === "memory") return allowedMemoryIds.has(p.id);
+    if (p.kind === "artifact") return allowedArtifactIds.has(p.id);
+    return allowedCommentKeys.has(
+      `${p.artifactId}:${p.threadId}:${p.commentId ?? ""}`,
+    );
+  });
+
+  if (filtered.length < candidates.length) {
+    const stillOk = await env.DB.prepare(
+      `select 1 as ok where (${memberGuard.sql})`,
+    )
+      .bind(...memberGuard.params)
+      .first<{ ok: number }>();
+    if (!stillOk) {
+      throw new ApiError(
+        "unauthorized",
+        "Your memory credential or membership is no longer valid.",
+      );
+    }
+  }
+  return filtered;
 }
 
 // ---------------------------------------------------------------- memory_read
@@ -1029,7 +1234,12 @@ export async function memoryRead(
           input.maxLines,
           MAX_ARTIFACT_READ_BYTES,
         )
-      : sliceLines(await obj.text(), input.fromLine, input.maxLines);
+      : sliceLines(
+          await obj.text(),
+          input.fromLine,
+          input.maxLines,
+          MAX_ARTIFACT_READ_BYTES,
+        );
     // Re-verify live artifact visibility AND live caller member/connection
     // eligibility + memory credential AFTER fetching R2 content so mid-flight
     // revocation, suspension, restriction, or unshare never leaks content.

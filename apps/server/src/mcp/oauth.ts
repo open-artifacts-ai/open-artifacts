@@ -655,6 +655,28 @@ function authorizeError(e: unknown): Response {
   throw e;
 }
 
+const MEMORY_CONSENT_BLOCK = `<h1>Connect {{client_name}} to {{instance_name}} memory?</h1>
+    <p>If you approve, {{client_name}} can read and write your shared memory here:</p>
+    <ul>
+      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Read your shared memory</b><small>Load your global and project memory and search memory, decisions, threads, and pages you can already read.</small></div></li>
+      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Save and forget memory items</b><small>Create, update, and remove your personal memory notes, and propose always-on rules for your approval.</small></div></li>
+      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Scoped to shared memory</b><small>Only accesses the memory endpoint and cannot modify your other workspace pages or live data.</small></div></li>
+    </ul>`;
+
+/** Consent HTML for `/memory/mcp` grants (#1218), sharing Design's shell & CSS. */
+const MEMORY_CONSENT_TEMPLATE = (() => {
+  const next = CONSENT_TEMPLATE.replace(
+    /<h1>[\s\S]*?<\/ul>/,
+    MEMORY_CONSENT_BLOCK,
+  );
+  if (next === CONSENT_TEMPLATE) {
+    throw new Error(
+      "CONSENT_TEMPLATE layout changed; update MEMORY_CONSENT_BLOCK",
+    );
+  }
+  return next;
+})();
+
 /** An authorization request for the memory endpoint, which cannot be granted yet. */
 const memoryNotOpen = (
   env: Env,
@@ -694,22 +716,26 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     );
     // Refuse /memory/mcp authorization whenever memory.enabled is OFF; allow
     // consent cleanly when memory.enabled is ON (#1218).
-    if (!memoryOn && request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
-      throw memoryNotOpen(c.env, request);
+    const isMemoryResource =
+      request.resource === mcpResource(c.env, MEMORY_MCP_PATH);
+    if (!memoryOn && isMemoryResource) throw memoryNotOpen(c.env, request);
     const details = await oauth.describeConsent(request);
     const consent = await oauth.beginConsent(request);
     const settings = await getSettings(c.env);
-    const page = fillTemplate(CONSENT_TEMPLATE, {
-      client_name: clientNameOf(details.clientName, details.clientId),
-      redirect_host: details.redirectHost,
-      user_email: user.email,
-      instance_name: settings.name,
-      instance_host: c.env.APP_HOST,
-      form_action: OAUTH.authorize,
-      csrf_token: await consentCsrf(c.env, user.id, consent.handle),
-      request_id: consent.handle,
-      switch_url: login,
-    });
+    const page = fillTemplate(
+      isMemoryResource ? MEMORY_CONSENT_TEMPLATE : CONSENT_TEMPLATE,
+      {
+        client_name: clientNameOf(details.clientName, details.clientId),
+        redirect_host: details.redirectHost,
+        user_email: user.email,
+        instance_name: settings.name,
+        instance_host: c.env.APP_HOST,
+        form_action: OAUTH.authorize,
+        csrf_token: await consentCsrf(c.env, user.id, consent.handle),
+        request_id: consent.handle,
+        switch_url: login,
+      },
+    );
     return html(page, 200, consent.headers);
   } catch (e) {
     return authorizeError(e);

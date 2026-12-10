@@ -411,12 +411,32 @@ async function renderedLineLength(
   title: string,
   manifest: string,
 ): Promise<number> {
-  const entry = (JSON.parse(manifest) as { path: string; key: string }[]).find(
-    (e) => e.path === "memory.md",
-  );
-  if (!entry) return title.length + 4;
+  let entries: { path: string; key: string }[];
+  try {
+    const parsed = JSON.parse(manifest);
+    if (!Array.isArray(parsed)) throw new Error("manifest must be an array");
+    entries = parsed as { path: string; key: string }[];
+  } catch {
+    throw new ApiError(
+      "internal",
+      "Memory storage is damaged: invalid memory manifest. Nothing was changed.",
+    );
+  }
+  const entry = entries.find((e) => e.path === "memory.md");
+  if (!entry || typeof entry.key !== "string" || !entry.key) {
+    throw new ApiError(
+      "internal",
+      "Memory storage is damaged: a memory item has no memory.md body. Nothing was changed.",
+    );
+  }
   // page-read-ok: own-rows the owner's own memory item body for L0 cap measurement
   const obj = await env.FILES.get(entry.key);
-  const body = obj ? await obj.text() : "";
+  if (!obj) {
+    throw new ApiError(
+      "internal",
+      "Memory storage is damaged: the stored text of a memory item is missing or unreadable. Nothing was changed.",
+    );
+  }
+  const body = await obj.text();
   return `- ${title}: ${body}`.length;
 }

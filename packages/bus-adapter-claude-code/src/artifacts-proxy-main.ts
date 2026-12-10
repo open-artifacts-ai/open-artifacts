@@ -1,3 +1,11 @@
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
+import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
@@ -108,30 +116,82 @@ export async function startArtifactsProxy(
   await serveProxyOnStdio({ serverName: "open-artifacts", proxy });
 }
 
+const configReadFlags =
+  constants.O_RDONLY |
+  (constants.O_NONBLOCK ?? 0) |
+  (constants.O_NOFOLLOW ?? 0);
+
 /**
- * Resolves the target origin for `oa-bus mcp-memory` without ever reading a
- * main `/mcp` machine token (#3847). Prefers explicit `--instance`, then a sole
- * stored memory credential in `<home>/memory-credentials/`, then the enrolled
- * instance origin as a routing hint only.
+ * Reads only non-secret instance routing info from `<home>/config.json` (never
+ * opening `machine.json` or `instances/*.json` machine-token files).
+ */
+function readConfiguredMemoryOrigin(
+  home: string,
+): { origin: string; instanceName?: string } | undefined {
+  let raw: string;
+  try {
+    const fd = openSync(join(home, "config.json"), configReadFlags);
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile() || (process.getuid && st.uid !== process.getuid())) {
+        return undefined;
+      }
+      raw = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+  try {
+    const cfg = JSON.parse(raw) as Record<string, unknown>;
+    const candidate =
+      typeof cfg.instance === "string"
+        ? cfg.instance
+        : typeof cfg.origin === "string"
+          ? cfg.origin
+          : typeof cfg.hub === "string"
+            ? cfg.hub
+            : undefined;
+    if (!candidate) return undefined;
+    const origin = memoryMcpUrl(originOf(candidate)).origin;
+    const instanceName =
+      typeof cfg.instanceName === "string" &&
+      /^[a-z0-9-]{1,32}$/.test(cfg.instanceName) &&
+      cfg.instanceName !== "main"
+        ? cfg.instanceName
+        : undefined;
+    return { origin, ...(instanceName ? { instanceName } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves the target origin for `oa-bus mcp-memory` WITHOUT ever opening or
+ * reading enrolled machine-token files (`machine.json` / `instances/*.json`,
+ * #3847). Prefers explicit `--instance`, then `OA_MEMORY_ORIGIN`, then a sole
+ * stored memory credential in `<home>/memory-credentials/`, then non-secret
+ * `<home>/config.json`.
  */
 export function resolveMemoryProxyOrigin(
   home: string,
   instance?: string,
+  env?: Record<string, string | undefined>,
 ): { origin: string; instanceName?: string } {
-  const targets = enrolledProxyTargets(home);
   if (instance) {
-    const origin = memoryMcpUrl(originOf(instance)).origin;
-    const matched = targets.find((t) => t.origin === origin);
-    return { origin, ...(matched?.name ? { instanceName: matched.name } : {}) };
+    return { origin: memoryMcpUrl(originOf(instance)).origin };
+  }
+  const envOrigin = env?.OA_MEMORY_ORIGIN?.trim();
+  if (envOrigin) {
+    return { origin: memoryMcpUrl(originOf(envOrigin)).origin };
   }
   const stored = storedMemoryCredentialOrigins(home);
   if (stored.length === 1 && stored[0]) {
-    const origin = stored[0];
-    const matched = targets.find((t) => t.origin === origin);
-    return { origin, ...(matched?.name ? { instanceName: matched.name } : {}) };
+    return { origin: stored[0] };
   }
-  const primary = targets.find((t) => !t.name);
-  if (primary) return { origin: primary.origin };
+  const configured = readConfiguredMemoryOrigin(home);
+  if (configured) return configured;
   throw new Error(
     "No Open Artifacts instance origin found for /memory/mcp. Pass --instance <origin> or store a memory credential.",
   );
@@ -159,6 +219,7 @@ export function createMemoryMcpProxy(opts: {
   const { origin, instanceName } = resolveMemoryProxyOrigin(
     home,
     opts.instance,
+    opts.env,
   );
   const interactiveAuth = opts.interactiveAuth ?? true;
   const tokens = createMemoryTokenStore({
@@ -205,7 +266,7 @@ export async function ensureMemoryMcpProxy(
   opts: Parameters<typeof createMemoryMcpProxy>[0] = {},
 ): Promise<ArtifactsMcpProxy> {
   const home = opts.home ?? busHome();
-  const { origin } = resolveMemoryProxyOrigin(home, opts.instance);
+  const { origin } = resolveMemoryProxyOrigin(home, opts.instance, opts.env);
   const interactiveAuth = opts.interactiveAuth ?? true;
   const tokens = createMemoryTokenStore({
     home,

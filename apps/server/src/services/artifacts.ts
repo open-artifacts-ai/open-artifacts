@@ -361,6 +361,8 @@ export async function publish(
     afterStatements?: (args: {
       id: string;
       now: number;
+      manifest: string;
+      expectedNewVersion?: number;
     }) => D1PreparedStatement[];
   } = {},
 ): Promise<PublishResult> {
@@ -883,6 +885,12 @@ export async function publish(
   }
   const pinLegacy = !create;
   const bump = stmts.length + (pinLegacy ? 1 : 0);
+  const manifestJson = JSON.stringify(manifest);
+  const expectedNewVersion = create
+    ? 1
+    : expected !== undefined
+      ? expected + 1
+      : undefined;
   // For creates, `INSERT INTO artifacts` already evaluated `guard` (uploads +
   // writeGuard) in this same D1 transaction, so gate the v0 -> v1 bump on
   // `current_version = 0 and updated_at = now` rather than re-evaluating
@@ -896,7 +904,7 @@ export async function publish(
       userId: user.id,
       format: plan.format,
       entry: plan.entry,
-      manifest: JSON.stringify(manifest),
+      manifest: manifestJson,
       presenterNotes:
         plan.format === "slides"
           ? JSON.stringify(input.presenterNotes ?? {})
@@ -923,16 +931,24 @@ export async function publish(
   );
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
-  // #1218/#3895: guard every post-version write on the version row actually
-  // having been inserted by this batch (which already passed `writeGuard`
-  // atomically) so a refused edit NEVER mutates search indexes or memory_meta,
-  // and a 1-second tick mid-batch can never split the batch.
-  const writtenGuard = versionWrittenGuard(id, user.id, now);
+  // #1218/#3895: guard every post-version write on the exact version row
+  // inserted by this batch (matching `current_version = expectedNewVersion`
+  // and this publish's unique `manifest`) so a refused or losing edit in the
+  // same millisecond NEVER mutates search indexes or memory_meta.
+  const writtenGuard = versionWrittenGuard(id, user.id, now, {
+    newVersion: expectedNewVersion,
+    manifest: manifestJson,
+  });
   stmts.push(
     seedSearchStmt(db, id, writtenGuard),
     ...scopeCapStatements(db, id),
     ...(opts.afterStatements
-      ? opts.afterStatements({ id, now })
+      ? opts.afterStatements({
+          id,
+          now,
+          manifest: manifestJson,
+          expectedNewVersion,
+        })
       : sealedPage && !create
         ? clearMemoryAlwaysOnStmts(db, id, now, writtenGuard)
         : []),
@@ -958,23 +974,14 @@ export async function publish(
 
   const cleanup = () =>
     written.length ? later(ctx, env.FILES.delete(written)) : undefined;
+  let res: D1Result<{ current_version: number }>[];
   let version: number | undefined;
   try {
     // #3895: in KV / dual OAuth modes, re-verify the live KV grant & access
     // token immediately before committing the D1 batch (after R2 materialize).
     if (wg?.beforeCommit) await wg.beforeCommit();
-    const res = await db.batch<{ current_version: number }>(stmts);
+    res = await db.batch<{ current_version: number }>(stmts);
     version = res[bump]?.results[0]?.current_version;
-    if (
-      version !== undefined &&
-      ((res[bump]?.meta?.changes ?? 1) !== 1 ||
-        (res[bump + 1]?.meta?.changes ?? 0) !== 1)
-    ) {
-      throw new ApiError(
-        "internal",
-        "Version write did not complete atomically; nothing was committed.",
-      );
-    }
   } catch (e) {
     await cleanup();
     const msg = String((e as Error)?.message);
@@ -994,6 +1001,21 @@ export async function publish(
     throw e;
   }
   mark();
+  // #3895: for the guarded memory write path, verify AFTER commit (so R2
+  // cleanup never deletes committed files) that the exact version-bump
+  // (`bump`, via RETURNING row count) and version-insert (`bump + 1`, via
+  // `meta.changes`) statements both succeeded atomically.
+  if (
+    wg &&
+    version !== undefined &&
+    (res[bump]?.results.length !== 1 ||
+      (res[bump + 1]?.meta?.changes ?? 0) !== 1)
+  ) {
+    throw new ApiError(
+      "internal",
+      "Version write did not complete atomically.",
+    );
+  }
   if (version === undefined) {
     await cleanup();
     // #3895: if an atomic writeGuard failed mid-flight (revoked grant/PAT,
@@ -2778,7 +2800,9 @@ export async function restoreVersion(
     );
   }
   const now = Date.now();
-  const writtenGuard = versionWrittenGuard(id, user.id, now);
+  const writtenGuard = versionWrittenGuard(id, user.id, now, {
+    manifest: src.manifest,
+  });
   let res: D1Result<{ current_version: number }>[];
   try {
     res = await env.DB.batch<{ current_version: number }>([

@@ -1,10 +1,17 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createMemoryMcpProxy,
   ensureMemoryMcpProxy,
+  resolveMemoryProxyOrigin,
 } from "../src/artifacts-proxy-main.ts";
 import {
   ArtifactsMcpProxy,
@@ -515,5 +522,82 @@ describe("oa-bus /memory/mcp proxy support (#1218)", () => {
       },
     });
     expect(storeMachine.get()).toBeUndefined();
+  });
+
+  it("Codex v4 Finding 9: oa-bus mcp-memory startup NEVER reads enrolled machine-token files (machine.json or instances/*.json)", () => {
+    const home = makeHome();
+    const origin = "https://artifacts.example.com";
+    const machineFile = join(home, "machine.json");
+    const instancesDir = join(home, "instances");
+    const peerFile = join(instancesDir, "peer.json");
+    mkdirSync(instancesDir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      machineFile,
+      JSON.stringify({
+        hub: "wss://machine-only.example.com/bus",
+        label: "macbook",
+        machine_token: `oa_machine_${"f".repeat(40)}`,
+      }),
+      { mode: 0o600 },
+    );
+    writeFileSync(
+      peerFile,
+      JSON.stringify({
+        name: "peer",
+        hub: "wss://peer.example.com/bus",
+        machine_token: `oa_machine_${"1".repeat(40)}`,
+      }),
+      { mode: 0o600 },
+    );
+
+    // 1. With ONLY machine.json & instances/peer.json present, resolveMemoryProxyOrigin
+    //    MUST NOT fall back to enrolled machine-token files.
+    expect(() => resolveMemoryProxyOrigin(home)).toThrow(
+      /No Open Artifacts instance origin found/i,
+    );
+
+    // 2. Make machine-token files completely unreadable (0o000) to guarantee
+    //    they are NEVER opened or read during explicit --instance, OA_MEMORY_ORIGIN,
+    //    stored memory credential, or non-secret config.json resolution.
+    chmodSync(machineFile, 0o000);
+    chmodSync(peerFile, 0o000);
+    chmodSync(instancesDir, 0o000);
+    try {
+      expect(resolveMemoryProxyOrigin(home, origin)).toEqual({ origin });
+      expect(
+        resolveMemoryProxyOrigin(home, undefined, {
+          OA_MEMORY_ORIGIN: origin,
+        }),
+      ).toEqual({ origin });
+
+      // Non-secret config.json resolves cleanly without touching machine-token files.
+      writeFileSync(
+        join(home, "config.json"),
+        JSON.stringify({ instance: "https://configured.example.com" }),
+        { mode: 0o600 },
+      );
+      expect(resolveMemoryProxyOrigin(home)).toEqual({
+        origin: "https://configured.example.com",
+      });
+
+      // Stored memory credential takes priority over config.json without touching machine-token files.
+      writeSafeMemoryCredential(home, {
+        origin,
+        resource: `${origin}/memory/mcp`,
+        access_token: "u1:g1:mem_only_token",
+      });
+      expect(resolveMemoryProxyOrigin(home)).toEqual({ origin });
+      const proxy = createMemoryMcpProxy({
+        home,
+        instance: origin,
+        env: {},
+        interactiveAuth: false,
+      });
+      expect(proxy).toBeInstanceOf(ArtifactsMcpProxy);
+    } finally {
+      chmodSync(instancesDir, 0o700);
+      chmodSync(peerFile, 0o600);
+      chmodSync(machineFile, 0o600);
+    }
   });
 });

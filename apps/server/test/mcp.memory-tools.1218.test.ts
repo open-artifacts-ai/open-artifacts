@@ -20,6 +20,7 @@ import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
   memoryCredentialGuardSql,
   oauthTokenIdOf,
+  verifyMemoryReadCredential,
   verifyMemoryWriteCredential,
 } from "../src/mcp/memory-auth.js";
 import {
@@ -42,6 +43,7 @@ import {
   recordMemoryAlwaysOnProposal,
   saveMemoryCore,
 } from "../src/page-reads/index.js";
+import { liveMemoryMemberGuard } from "../src/page-reads/memory.js";
 import { runtimeStub } from "../src/runtime/do.js";
 import { publish } from "../src/services/artifacts.js";
 import { addThread } from "../src/services/comments.js";
@@ -56,15 +58,19 @@ import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import {
   APP,
+  authorizeUrl,
   callWorker,
   close,
   connect,
+  consentPage,
   E,
   MCP_URL,
   MEMORY_ENV,
   MEMORY_URL,
   memoryToken,
   oauthToken,
+  pkce,
+  register,
 } from "./mcp-helpers.js";
 
 // #1218 + #3895 + Bitter-Lesson L0/L1/L2: full MCP tool suite over /memory/mcp.
@@ -3055,10 +3061,24 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       ),
     ).toBe(1);
 
-    // 3. Defensive check in publish(): if a batch ever reported a bumped version without inserting the version row,
-    //    publish rejects with internal instead of returning success.
+    // 3. Defensive check in publish() for guarded memory writes: if a batch ever
+    //    reported a bumped version without inserting the version row, publish
+    //    rejects with internal and NEVER deletes R2 files after commit.
+    let deletedR2AfterCommit = false;
     const brokenEnv = {
       ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "delete") {
+            return async (...args: Parameters<R2Bucket["delete"]>) => {
+              deletedR2AfterCommit = true;
+              return target.delete(...args);
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
       DB: new Proxy(env.DB, {
         get(target, prop) {
           if (prop === "batch") {
@@ -3101,8 +3121,10 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
         null,
         undefined,
         "version",
+        { writeGuard: { sql: "1 = 1", params: [] } },
       ),
     ).rejects.toMatchObject({ code: "internal" });
+    expect(deletedR2AfterCommit).toBe(false);
   });
 
   it("Codex v3 Finding 4: mid-request billing downgrade (team -> solo or solo -> lapsed viewOnly) atomically aborts memory create with 0 rows written", async () => {
@@ -3722,5 +3744,663 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
     } finally {
       await close(c);
     }
+  });
+
+  it("Codex v4 Finding 1: publish succeeds when RETURNING reports meta.changes=0 (D1Shim/CPU suite) and never runs R2 cleanup after commit", async () => {
+    const u = await login(`m-v4-f1-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    let deletedR2 = false;
+    const shimDb = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (stmts: D1PreparedStatement[]) => {
+            const real = await target.batch(stmts);
+            // Mirror apps/server/scripts/bench-env.ts D1Shim: any statement
+            // returning rows (`RETURNING current_version`) reports meta.changes = 0.
+            return real.map((r) =>
+              r.results.length > 0
+                ? { ...r, meta: { ...r.meta, changes: 0 } }
+                : r,
+            );
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const shimFiles = new Proxy(env.FILES, {
+      get(target, prop) {
+        if (prop === "delete") {
+          return async (...args: Parameters<R2Bucket["delete"]>) => {
+            deletedR2 = true;
+            return target.delete(...args);
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const shimEnv = { ...memEnv(), DB: shimDb, FILES: shimFiles } as Env;
+
+    // 1. Normal unguarded publish succeeds cleanly with RETURNING meta.changes = 0.
+    const art = await publish(
+      shimEnv,
+      member,
+      {
+        title: "D1Shim Publish",
+        format: "markdown",
+        content: "v1 ok",
+      } as never,
+      null,
+    );
+    expect(art.version).toBe(1);
+    expect(deletedR2).toBe(false);
+
+    // 2. Guarded memory publish ALSO succeeds cleanly when RETURNING has 1 row and version insert has changes=1.
+    const saved = await saveMemoryCore(
+      shimEnv,
+      member,
+      { title: "D1Shim Memory", summary: "s", body: "memory body ok" },
+      null,
+    );
+    expect(saved.output.version).toBe(1);
+    expect(deletedR2).toBe(false);
+  });
+
+  it("Codex v4 Finding 2: dual mode memory grant/token recheck NEVER lets a live D1 row short-circuit a KV revocation or expiry", async () => {
+    const u = await login(`m-v4-f2-${tag}@x.com`);
+    const dualEnv = { ...memEnv(), OAUTH_STORE: "dual" } as Env;
+    const grantId = newId();
+    const tokenId = await oauthTokenIdOf(`${u.userId}:${grantId}:dual-sec`);
+    const grantKey = `grant:${u.userId}:${grantId}`;
+    const tokenKey = `token:${u.userId}:${grantId}:${tokenId}`;
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    const grantVal = JSON.stringify({
+      id: grantId,
+      userId: u.userId,
+      clientId: "dual-client",
+      resource: MEMORY_URL,
+    });
+    const tokenVal = JSON.stringify({
+      id: tokenId,
+      grantId,
+      userId: u.userId,
+      audience: MEMORY_URL,
+      expiresAt: futureExp,
+    });
+
+    // Seed BOTH D1 (oauth_kv) and KV (OAUTH_KV) as live, unexpired rows.
+    await env.DB.batch([
+      env.DB.prepare(
+        `insert into oauth_kv (key, value, expires_at, metadata) values (?1, ?2, ?3, null)`,
+      ).bind(grantKey, grantVal, futureExp),
+      env.DB.prepare(
+        `insert into oauth_kv (key, value, expires_at, metadata) values (?1, ?2, ?3, null)`,
+      ).bind(tokenKey, tokenVal, futureExp),
+    ]);
+    await (dualEnv.OAUTH_KV as KVNamespace).put(grantKey, grantVal);
+    await (dualEnv.OAUTH_KV as KVNamespace).put(tokenKey, tokenVal);
+
+    const cred = {
+      kind: "oauth_grant" as const,
+      grantId,
+      tokenId,
+      expiresAt: futureExp,
+      issuedAt: Date.now() + 10_000,
+    };
+
+    // Baseline: live in both D1 and KV -> succeeds.
+    await expect(
+      verifyMemoryReadCredential(dualEnv, u.userId, cred),
+    ).resolves.toMatchObject({ id: u.userId });
+
+    // 1. Delete grant in KV ONLY while D1 row stays live -> MUST refuse!
+    await (dualEnv.OAUTH_KV as KVNamespace).delete(grantKey);
+    await expect(
+      verifyMemoryReadCredential(dualEnv, u.userId, cred),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(
+      verifyMemoryWriteCredential(dualEnv, u.userId, cred),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // 2. Restore grant in KV, then expire token in KV ONLY while D1 stays live -> MUST refuse!
+    await (dualEnv.OAUTH_KV as KVNamespace).put(grantKey, grantVal);
+    await (dualEnv.OAUTH_KV as KVNamespace).put(
+      tokenKey,
+      JSON.stringify({
+        id: tokenId,
+        grantId,
+        userId: u.userId,
+        audience: MEMORY_URL,
+        expiresAt: Math.floor(Date.now() / 1000) - 5,
+      }),
+    );
+    await expect(
+      verifyMemoryReadCredential(dualEnv, u.userId, cred),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(
+      verifyMemoryWriteCredential(dualEnv, u.userId, cred),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+  });
+
+  it("Codex v4 Finding 3: two concurrent edits in the exact same millisecond NEVER let the losing edit overwrite the winner provenance or TTL", async () => {
+    const u = await login(`m-v4-f3-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const initial = await saveMemoryCore(
+      memEnv(),
+      member,
+      { title: "Concurrent TTL", summary: "v1", body: "initial body" },
+      null,
+    );
+
+    const sameMs = Date.now() + 5_000;
+    const winnerSrcId = newId();
+    const loserSrcId = newId();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(sameMs);
+    try {
+      // Writer A wins v1 -> v2 at exact timestamp `sameMs` with winner provenance + 3600s TTL.
+      const winner = await saveMemoryCore(
+        memEnv(),
+        member,
+        {
+          id: initial.output.id,
+          expectedVersion: 1,
+          title: "Concurrent TTL",
+          summary: "winner v2",
+          body: "winner body",
+          sources: [{ kind: "artifact", id: winnerSrcId, version: 2 }],
+          ttl: 3600,
+        },
+        null,
+      );
+      expect(winner.output.version).toBe(2);
+
+      // Writer B loses the CAS race (stale expectedVersion: 1) in the EXACT SAME millisecond `sameMs`
+      // with different provenance & TTL!
+      await expect(
+        saveMemoryCore(
+          memEnv(),
+          member,
+          {
+            id: initial.output.id,
+            expectedVersion: 1,
+            title: "Concurrent TTL",
+            summary: "loser v2",
+            body: "loser body",
+            sources: [{ kind: "artifact", id: loserSrcId, version: 9 }],
+            ttl: 60,
+          },
+          null,
+        ),
+      ).rejects.toMatchObject({ code: "version_conflict" });
+
+      // Winner's provenance and TTL in memory_meta MUST remain intact!
+      const meta = await env.DB.prepare(
+        "select sources, expires_at from memory_meta where artifact_id = ?1",
+      )
+        .bind(initial.output.id)
+        .first<{ sources: string | null; expires_at: number | null }>();
+      expect(JSON.parse(meta?.sources ?? "[]")).toEqual([
+        { kind: "artifact", id: winnerSrcId, version: 2 },
+      ]);
+      expect(meta?.expires_at).toBe(sameMs + 3600 * 1000);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("Codex v4 Finding 4: billing trial/grace expiry takes effect immediately at ms precision without a 999 ms grace leak", async () => {
+    const ownerEmail = `m-v4-f4-owner-${tag}@x.com`;
+    const memberEmail = `m-v4-f4-member-${tag}@x.com`;
+    await login(ownerEmail, "owner");
+    const memberLogin = await login(memberEmail, "member");
+    const hostedEnv = {
+      ...memEnv(),
+      HOSTED: "1",
+      TIER: "team",
+      OWNER_EMAIL: ownerEmail,
+    } as Env;
+    const billingStub = {
+      fetch: async () => new Response("{}", { status: 200 }),
+    } as unknown as Fetcher;
+
+    const setPlan = async (plan: Record<string, unknown>) => {
+      await env.DB.prepare(
+        `insert into settings (key, value) values (?1, ?2)
+         on conflict(key) do update set value = excluded.value`,
+      )
+        .bind(PLAN_KEY, JSON.stringify(plan))
+        .run();
+    };
+
+    try {
+      await withBrokerProps({ props: { BILLING: billingStub } }, async () => {
+        // Verify SQL predicate uses sub-second precision, never floor-rounded `(unixepoch() * 1000)`.
+        const sqlGuard = liveMemoryMemberGuard(
+          hostedEnv,
+          memberLogin.userId,
+          undefined,
+          { requireCreate: true },
+        );
+        expect(sqlGuard.sql).toContain("unixepoch('subsec')");
+        expect(sqlGuard.sql).not.toContain("(unixepoch() * 1000)");
+        const dbNowRow = await env.DB.prepare(
+          "select cast(round(unixepoch('subsec') * 1000) as integer) as ms",
+        ).first<{ ms: number }>();
+        const dbNowMs = dbNowRow?.ms as number;
+        // Start with active trial so `mayCreate` passes, then expire `trialEndsAt`
+        // to `dbNowMs - 1` (just 1 ms ago!) right before D1 batch commit.
+        await setPlan({
+          tier: "trial",
+          status: "active",
+          trialEndsAt: dbNowMs + 60_000,
+          graceUntil: null,
+          version: 10,
+          asOf: dbNowMs,
+        });
+        const liveMember = (await getUser(
+          hostedEnv,
+          memberLogin.userId,
+        )) as Member;
+        let expiredTrial = false;
+        const racingEnv = {
+          ...hostedEnv,
+          FILES: new Proxy(hostedEnv.FILES, {
+            get(target, prop) {
+              if (prop === "put") {
+                return async (...args: Parameters<R2Bucket["put"]>) => {
+                  const out = await target.put(...args);
+                  if (!expiredTrial) {
+                    expiredTrial = true;
+                    const nowRow = await env.DB.prepare(
+                      "select cast(round(unixepoch('subsec') * 1000) as integer) as ms",
+                    ).first<{ ms: number }>();
+                    const nowAtPut = nowRow?.ms as number;
+                    await setPlan({
+                      tier: "trial",
+                      status: "active",
+                      trialEndsAt: nowAtPut - 1,
+                      graceUntil: null,
+                      version: 11,
+                      asOf: nowAtPut,
+                    });
+                  }
+                  return out;
+                };
+              }
+              const v = Reflect.get(target, prop, target);
+              return typeof v === "function" ? v.bind(target) : v;
+            },
+          }),
+        } as unknown as Env;
+
+        await expect(
+          saveMemoryCore(
+            racingEnv,
+            liveMember,
+            { title: "Ms-expired trial", summary: "s", body: "must fail" },
+            null,
+          ),
+        ).rejects.toMatchObject({ code: "plan_required" });
+        expect(expiredTrial).toBe(true);
+        expect(
+          await countRows(
+            "select 1 from artifacts where space_id = ?",
+            liveMember.id,
+          ),
+        ).toBe(0);
+      });
+    } finally {
+      await env.DB.prepare("delete from settings where key = ?1")
+        .bind(PLAN_KEY)
+        .run();
+    }
+  });
+
+  it("Codex v4 Finding 5: memory_search post-read recheck drops artifact and comment hits whose share or comment visibility was revoked mid-flight", async () => {
+    const owner = await login(`m-v4-f5-owner-${tag}@x.com`);
+    const reader = await login(`m-v4-f5-reader-${tag}@x.com`);
+    const ownerMember = (await getUser(env, owner.userId)) as Member;
+    const readerMember = (await getUser(env, reader.userId)) as Member;
+    const token = `v4revokemid${tag}`;
+
+    // Seed two shared private artifacts (artKeep & artRevoke) for versions search.
+    const artKeep = await publish(
+      memEnv(),
+      ownerMember,
+      {
+        title: `Keep ${token}`,
+        format: "markdown",
+        content: `Body keep ${token}`,
+        visibility: "private",
+      } as never,
+      null,
+    );
+    const artRevoke = await publish(
+      memEnv(),
+      ownerMember,
+      {
+        title: `Revoke ${token}`,
+        format: "markdown",
+        content: `Body revoke ${token}`,
+        visibility: "private",
+      } as never,
+      null,
+    );
+    await putShare(memEnv(), ownerMember, artKeep.id, {
+      email: readerMember.email,
+      role: "commenter",
+    });
+    await putShare(memEnv(), ownerMember, artRevoke.id, {
+      email: readerMember.email,
+      role: "commenter",
+    });
+    await indexVersionOrThrow(memEnv(), artKeep.id, artKeep.version);
+    await indexVersionOrThrow(memEnv(), artRevoke.id, artRevoke.version);
+
+    // Seed a searchable comment on artRevoke (visible to commenter, denied to pure viewer).
+    const threadId = newId();
+    const commentId = newId();
+    const commentTerm = `v4commmid${tag}`;
+    const ins = await env.DB.prepare(
+      `insert into user_words (kind, user_id, artifact_id, thread_id, comment_id, text, guest_text, at, eligible, keywords, guest_keywords)
+       values ('typed_comment', ?1, ?2, ?3, ?4, ?5, ?5, ?6, 1, '[]', '[]') returning id`,
+    )
+      .bind(
+        owner.userId,
+        artRevoke.id,
+        threadId,
+        commentId,
+        `Private thread note ${commentTerm}`,
+        new Date().toISOString(),
+      )
+      .first<{ id: number }>();
+    await env.DB.prepare(
+      "insert into user_words_search (entry_id, guest, term) values (?1, 0, ?2)",
+    )
+      .bind(ins?.id, commentTerm)
+      .run();
+
+    // 1. Mid-flight share revocation during versions search -> drops artRevoke, keeps artKeep!
+    let revokedArtifactMidFlight = false;
+    const wrapAllOnce = (
+      st: D1PreparedStatement,
+      onAfter: () => Promise<void>,
+    ): D1PreparedStatement =>
+      new Proxy(st, {
+        get(stTarget, stProp) {
+          if (stProp === "bind") {
+            return (...args: unknown[]) =>
+              wrapAllOnce(stTarget.bind(...args), onAfter);
+          }
+          if (stProp === "all" || stProp === "raw") {
+            return async (...args: unknown[]) => {
+              const out = await (
+                stTarget[stProp] as (...a: unknown[]) => Promise<unknown>
+              )(...args);
+              await onAfter();
+              return out;
+            };
+          }
+          const sv = Reflect.get(stTarget, stProp, stTarget);
+          return typeof sv === "function" ? sv.bind(stTarget) : sv;
+        },
+      });
+    const racingVersionsEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "prepare") {
+            return (q: string) => {
+              const st = target.prepare(q);
+              if (
+                !revokedArtifactMidFlight &&
+                q.includes("artifact_search") &&
+                q.includes("match")
+              ) {
+                return wrapAllOnce(st, async () => {
+                  if (!revokedArtifactMidFlight) {
+                    revokedArtifactMidFlight = true;
+                    await deleteShare(
+                      memEnv(),
+                      ownerMember,
+                      artRevoke.id,
+                      readerMember.email,
+                    );
+                  }
+                });
+              }
+              return st;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const verRes = await memorySearch(
+      racingVersionsEnv,
+      mintMcpCaller(readerMember),
+      { q: token, scopes: ["versions"] },
+    );
+    expect(revokedArtifactMidFlight).toBe(true);
+    expect(
+      verRes.hits.map((h) =>
+        h.pointer.kind === "artifact" ? h.pointer.id : null,
+      ),
+    ).toEqual([artKeep.id]);
+
+    // 2. Re-share artRevoke as commenter, then downgrade to pure viewer mid-flight during threads search -> drops comment hit!
+    await putShare(memEnv(), ownerMember, artRevoke.id, {
+      email: readerMember.email,
+      role: "commenter",
+    });
+    let downgradedCommentMidFlight = false;
+    const racingCommentsEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "prepare") {
+            return (q: string) => {
+              const st = target.prepare(q);
+              if (
+                !downgradedCommentMidFlight &&
+                q.includes("from user_words w")
+              ) {
+                return wrapAllOnce(st, async () => {
+                  if (!downgradedCommentMidFlight) {
+                    downgradedCommentMidFlight = true;
+                    await putShare(memEnv(), ownerMember, artRevoke.id, {
+                      email: readerMember.email,
+                      role: "viewer",
+                    });
+                  }
+                });
+              }
+              return st;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const commRes = await memorySearch(
+      racingCommentsEnv,
+      mintMcpCaller(readerMember),
+      { q: commentTerm, scopes: ["threads"] },
+    );
+    expect(downgradedCommentMidFlight).toBe(true);
+    expect(commRes.hits).toEqual([]);
+  });
+
+  it("Codex v4 Finding 6: confirmMemoryAlwaysOnProposal fails closed when the proposed rule R2 body is missing/unreadable", async () => {
+    const u = await login(`m-v4-f6-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const saved = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Missing Body Rule",
+        summary: "always on",
+        body: "Some important rule text that must be measured",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const prop = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      saved.alwaysOnProposal?.artifactId as string,
+      saved.alwaysOnProposal?.threadId as string,
+      saved.alwaysOnProposal?.commentId as string,
+    );
+    expect(prop).toBeTruthy();
+
+    // Remove the R2 body object before confirmation.
+    const ver = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 1",
+    )
+      .bind(saved.id)
+      .first<{ manifest: string }>();
+    const entry = (
+      JSON.parse(ver?.manifest ?? "[]") as Array<{ path: string; key: string }>
+    ).find((e) => e.path === "memory.md");
+    expect(entry?.key).toBeTruthy();
+    await env.FILES.delete(entry?.key as string);
+
+    await expect(
+      confirmMemoryAlwaysOnProposal(memEnv(), prop as NonNullable<typeof prop>),
+    ).rejects.toMatchObject({ code: "internal" });
+
+    // Proposal MUST remain pending and memory_meta MUST NOT become always_on = 1 with an undercount!
+    const meta = await env.DB.prepare(
+      "select always_on, always_on_chars from memory_meta where artifact_id = ?1",
+    )
+      .bind(saved.id)
+      .first<{ always_on: number; always_on_chars: number | null }>();
+    expect(meta?.always_on ?? 0).toBe(0);
+    expect(meta?.always_on_chars ?? null).toBeNull();
+    const propRow = await env.DB.prepare(
+      "select status from memory_always_on_proposals where id = ?1",
+    )
+      .bind(prop?.id)
+      .first<{ status: string }>();
+    expect(propRow?.status).toBe("pending");
+  });
+
+  it("Codex v4 Finding 7: memory_read enforces 2 MiB slice cap in UTF-8 bytes including newline separator bytes", async () => {
+    const u = await login(`m-v4-f7-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const TWO_MIB = 2 * 1024 * 1024;
+
+    // 1. Multi-byte UTF-8: 700,000 3-byte chars = 700,000 UTF-16 code units (< 2 MiB)
+    //    but 2,100,000 UTF-8 bytes (> 2,097,152 bytes) -> MUST refuse with too_large!
+    const artUtf8 = await publish(
+      memEnv(),
+      member,
+      { title: "UTF-8 Over 2MiB", format: "markdown", content: "x" } as never,
+      null,
+    );
+    const verUtf8 = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 1",
+    )
+      .bind(artUtf8.id)
+      .first<{ manifest: string }>();
+    const manUtf8 = JSON.parse(verUtf8?.manifest ?? "[]") as Array<{
+      path: string;
+      key: string;
+      size: number;
+      contentType: string;
+    }>;
+    const multibyte = "世".repeat(700_000);
+    expect(multibyte.length).toBeLessThan(TWO_MIB);
+    expect(new TextEncoder().encode(multibyte).byteLength).toBeGreaterThan(
+      TWO_MIB,
+    );
+    await env.FILES.put(manUtf8[0]?.key as string, multibyte, {
+      httpMetadata: { contentType: "text/markdown" },
+    });
+    await expect(
+      memoryRead(memEnv(), mintMcpCaller(member), {
+        kind: "artifact",
+        id: artUtf8.id,
+        fromLine: 1,
+        maxLines: 1,
+      }),
+    ).rejects.toMatchObject({ code: "too_large" });
+
+    // 2. Exact newline boundary: line 1 = 2 MiB exact, line 2 = "" ->
+    //    fromLine:1 maxLines:1 (2 MiB) succeeds, while maxLines:2 (2 MiB + 1 "\n" byte) MUST fail with too_large!
+    const artNl = await publish(
+      memEnv(),
+      member,
+      { title: "Newline Boundary", format: "markdown", content: "x" } as never,
+      null,
+    );
+    const verNl = await env.DB.prepare(
+      "select manifest from versions where artifact_id = ?1 and version = 1",
+    )
+      .bind(artNl.id)
+      .first<{ manifest: string }>();
+    const manNl = JSON.parse(verNl?.manifest ?? "[]") as Array<{
+      path: string;
+      key: string;
+      size: number;
+      contentType: string;
+    }>;
+    await env.FILES.put(manNl[0]?.key as string, `${"a".repeat(TWO_MIB)}\n`, {
+      httpMetadata: { contentType: "text/markdown" },
+    });
+
+    const exact = await memoryRead(memEnv(), mintMcpCaller(member), {
+      kind: "artifact",
+      id: artNl.id,
+      fromLine: 1,
+      maxLines: 1,
+    });
+    expect(exact.kind).toBe("artifact");
+    if (exact.kind === "artifact") {
+      expect(new TextEncoder().encode(exact.content).byteLength).toBe(TWO_MIB);
+    }
+
+    await expect(
+      memoryRead(memEnv(), mintMcpCaller(member), {
+        kind: "artifact",
+        id: artNl.id,
+        fromLine: 1,
+        maxLines: 2,
+      }),
+    ).rejects.toMatchObject({ code: "too_large" });
+  });
+
+  it("Codex v4 Finding 8: OAuth consent for /memory/mcp describes shared-memory permissions, NOT workspace artifact publish/delete/share", async () => {
+    const u = await login(`m-v4-f8-${tag}@x.com`);
+    const e = memEnv();
+    const clientId = await register("Memory Agent", e);
+    const { challenge } = await pkce();
+
+    const memAuthUrl = new URL(authorizeUrl(clientId, challenge));
+    memAuthUrl.searchParams.set("resource", MEMORY_URL);
+    const memPage = await consentPage(memAuthUrl.toString(), u.cookie, e);
+    expect(memPage.r.status).toBe(200);
+    expect(memPage.body).toContain("Read your shared memory");
+    expect(memPage.body).toContain("Save and forget memory items");
+    expect(memPage.body).toContain("Scoped to shared memory");
+    expect(memPage.body).not.toContain("Publish and read artifacts as you");
+    expect(memPage.body).not.toContain("Manage live data");
+    expect(memPage.body).not.toContain("Delete and share as you");
+    expect(memPage.body).not.toContain("\u2014");
+
+    // Standard /mcp consent still renders workspace artifact permissions.
+    const mainPage = await consentPage(
+      authorizeUrl(clientId, challenge),
+      u.cookie,
+      e,
+    );
+    expect(mainPage.r.status).toBe(200);
+    expect(mainPage.body).toContain("Publish and read artifacts as you");
+    expect(mainPage.body).toContain("Delete and share as you");
   });
 });

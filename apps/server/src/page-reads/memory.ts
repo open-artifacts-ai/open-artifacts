@@ -113,7 +113,7 @@ function billingCreateEntitlementSql(env: Env): {
       : 0;
   const bp = `(select bs.value from settings bs where bs.key = '${PLAN_KEY}' and json_valid(bs.value))`;
   const bc = `(select bcs.value from settings bcs where bcs.key = '${CHECK_KEY}' and json_valid(bcs.value))`;
-  const nowMs = `(unixepoch() * 1000)`;
+  const nowMs = `cast(round(unixepoch('subsec') * 1000) as integer)`;
   const isContact = `(mu.role = 'owner' and mu.id is ${contactIdSql("?")})`;
   const noRow = `(${bp} is null or (json_extract(${bp}, '$.version') = 0 and ${provPaid} = 1))`;
   const good = `max(coalesce(json_extract(${bp}, '$.asOf'), -1), coalesce(json_extract(${bc}, '$.lastGoodAt'), -1))`;
@@ -205,19 +205,38 @@ export const EFFECTIVE_ALWAYS_ON_SQL = `(coalesce(mm.always_on, 0) = 1 and mm.al
 
 /**
  * SQL predicate confirming that this batch actually wrote the current version
- * row (`versions.created_at = now` and `created_by = userId`) and that any
- * atomic `writeGuard` still holds — so a refused edit NEVER mutates search
- * indexes or L0 metadata.
+ * row — matching `artifacts.current_version = newVersion` (when known) and
+ * this publish's unique `versions.manifest` (NOT millisecond timestamp alone!)
+ * so two concurrent edits in the same millisecond can NEVER let a losing edit
+ * overwrite the winner's provenance, TTL, search index, or L0 metadata.
  */
 export function versionWrittenGuard(
   id: string,
   userId: string,
   now: number,
-  writeGuard?: MemoryWriteGuard,
+  opts?: {
+    newVersion?: number;
+    manifest?: string;
+    writeGuard?: MemoryWriteGuard;
+  },
 ): MemoryWriteGuard {
+  const versionCond =
+    opts?.newVersion !== undefined ? ` and aw.current_version = ?` : "";
+  const versionParams = opts?.newVersion !== undefined ? [opts.newVersion] : [];
+  const manifestCond =
+    opts?.manifest !== undefined ? ` and vw.manifest = ?` : "";
+  const manifestParams = opts?.manifest !== undefined ? [opts.manifest] : [];
+  const wg = opts?.writeGuard;
   return {
-    sql: `exists (select 1 from versions vw where vw.artifact_id = ? and vw.version = (select current_version from artifacts aw where aw.id = ? and aw.deleted_at is null) and vw.created_at = ? and vw.created_by = ?)${writeGuard ? ` and (${writeGuard.sql})` : ""}`,
-    params: [id, id, now, userId, ...(writeGuard ? writeGuard.params : [])],
+    sql: `exists (select 1 from artifacts aw join versions vw on vw.artifact_id = aw.id and vw.version = aw.current_version where aw.id = ? and aw.deleted_at is null${versionCond} and vw.created_at = ? and vw.created_by = ?${manifestCond})${wg ? ` and (${wg.sql})` : ""}`,
+    params: [
+      id,
+      ...versionParams,
+      now,
+      userId,
+      ...manifestParams,
+      ...(wg ? wg.params : []),
+    ],
   };
 }
 
@@ -1172,7 +1191,7 @@ export async function saveMemoryCore(
         "version",
         {
           writeGuard: guard,
-          afterStatements: ({ now: batchNow }) =>
+          afterStatements: ({ now: batchNow, manifest }) =>
             buildMemoryMetaStmts(env, {
               artifactId: id,
               userId: user.id,
@@ -1182,7 +1201,10 @@ export async function saveMemoryCore(
               now: batchNow,
               expectedVersion: expectedVersion + 1,
               rejectPending: true,
-              guard: versionWrittenGuard(id, user.id, batchNow),
+              guard: versionWrittenGuard(id, user.id, batchNow, {
+                newVersion: expectedVersion + 1,
+                manifest,
+              }),
             }),
         },
       );
@@ -1310,7 +1332,7 @@ export async function saveMemoryCore(
           writeGuard: guard,
           beforeStatements: planned.beforeStatements,
           pendingFolder: !planned.folderExists,
-          afterStatements: ({ id: newArtifactId, now: batchNow }) =>
+          afterStatements: ({ id: newArtifactId, now: batchNow, manifest }) =>
             buildMemoryMetaStmts(env, {
               artifactId: newArtifactId,
               userId: user.id,
@@ -1319,7 +1341,11 @@ export async function saveMemoryCore(
               sources: storedSources,
               expiresAt,
               now: batchNow,
-              guard: versionWrittenGuard(newArtifactId, user.id, batchNow),
+              expectedVersion: 1,
+              guard: versionWrittenGuard(newArtifactId, user.id, batchNow, {
+                newVersion: 1,
+                manifest,
+              }),
             }),
         },
       );
