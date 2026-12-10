@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.407.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.406.0...v0.407.0) (2026-12-10)
+
+
+### Features
+
+* **memory:** /memory/mcp tools, [#3895](https://github.com/open-artifacts-ai/open-artifacts/issues/3895) live-grant guard, Bitter-Lesson L0/L1/L2, and oa-bus proxy ([#1218](https://github.com/open-artifacts-ai/open-artifacts/issues/1218), [#3895](https://github.com/open-artifacts-ai/open-artifacts/issues/3895)) ([#4228](https://github.com/open-artifacts-ai/open-artifacts/issues/4228)) ([f3fa761](https://github.com/open-artifacts-ai/open-artifacts/commit/f3fa7613dd504d40dc373ef882a8bc7dff5acf91))
+
 ## [0.406.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.405.1...v0.406.0) (2026-12-10)
 
 
