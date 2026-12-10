@@ -5495,22 +5495,30 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         habits: () =>
           (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
         linked: (ref, hash, expectedOrigin, instance) => {
-          // The adapter then adds the argument to its calls: only for a hub
-          // whose /mcp strips it (an older one fails a strict tool schema).
+          if (instance !== undefined) {
+            const wantLane = lanes.get(instance);
+            if (!wantLane) return { bound: false, reason: "not_added" };
+            if (wantLane.revoked) return { bound: false, reason: "revoked" };
+          }
           const lane = laneOfRef(ref);
-          if (!lane?.link || !lane.linkArg) return false;
+          const rec = agents.byRef(ref);
+          if (!rec?.live || !lane) return false;
+          if (instance !== undefined && lane.name !== instance) {
+            return { bound: false, reason: "wrong_instance" };
+          }
           // #3995: when the caller specifies the target origin it will send the
           // proof to, refuse to bind unless the agent's lane hub origin matches.
           if (
             expectedOrigin !== undefined &&
             instanceOrigin(lane.cfg.hub) !== expectedOrigin
           ) {
-            return false;
+            return { bound: false, reason: "wrong_instance" };
           }
-          const rec = agents.byRef(ref);
-          if (!rec?.live || (instance !== undefined && lane.name !== instance))
-            return false;
+          // The adapter then adds the argument to its calls: only for a hub
+          // whose /mcp strips it (an older one fails a strict tool schema).
+          if (!lane.link || !lane.linkArg) return false;
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
+          rec.linkedAt = Date.now();
           persistLinks();
           persistAdapterLinks();
           // #3593: bound only once the hub took it. The hash stays on the

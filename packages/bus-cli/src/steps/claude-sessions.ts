@@ -64,6 +64,14 @@ const UNBOUND: Record<string, string> = {
   wrong_instance:
     "the proof was for another instance than the session's, so it was dropped",
   daemon_unreachable: "the daemon did not answer in time, or is not running",
+  invalid_t3code_thread:
+    "T3CODE_THREAD_ID is set in the environment but is not a valid T3 Code thread id",
+  t3code_hello_refused:
+    "the daemon refused the T3 Code thread identity when binding the link proof",
+  t3code_not_bound:
+    "the daemon could not bind the T3 Code thread's link proof on the hub",
+  link_unsupported:
+    "the running daemon does not support hello-based link proofs (update oa-bus)",
 };
 
 /** The helper's logged failures in the last day: reason to count and latest time. */
