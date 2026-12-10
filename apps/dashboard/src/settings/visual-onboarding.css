@@ -1,0 +1,625 @@
+/* Visual Onboarding Instructions (Design of Record v3: yjckoAdbUV3WXQaU).
+   Ported directly from the approved v3 mock styles for Claude Desktop </> chrome,
+   4-tab app picker, copy boxes, and responsive 390px adaptation. */
+
+:root {
+  --vo-ok-border: #9ad7b0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --vo-ok-border: #2b6442;
+  }
+}
+
+:root[data-theme="dark"] {
+  --vo-ok-border: #2b6442;
+}
+
+/* Pills */
+.vo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+
+.vo-pill-ok {
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+  border: 1px solid var(--vo-ok-border);
+}
+
+.vo-pill-rec {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+.vo-pill-acc {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+
+.vo-pill-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.vo-pill-btn:hover {
+  border-color: var(--oa-accent);
+  filter: brightness(0.96);
+}
+
+.vo-pill-btn[aria-expanded="true"] {
+  border-color: var(--oa-accent);
+}
+
+.vo-pill-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.vo-pill-muted {
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-divider);
+}
+
+/* Realistic Claude Desktop macOS Window Frame */
+.vo-cd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.vo-shot-card {
+  border: 1px solid var(--oa-border);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--oa-surface);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.vo-shot-hd {
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oa-text);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.vo-shot-hd code {
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+}
+
+.vo-step-badge {
+  width: 19px;
+  height: 19px;
+  border-radius: 50%;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+
+.vo-cd-win {
+  background: #181817;
+  color: #ecebe7;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  display: grid;
+  grid-template-columns: minmax(0, 224px) minmax(0, 1fr);
+  min-height: 178px;
+  flex: 1;
+}
+
+.vo-cd-side {
+  background: #1f1f1d;
+  border-right: 1px solid #2e2e2b;
+  padding: 10px 10px 12px;
+  display: grid;
+  gap: 9px;
+  align-content: start;
+  min-width: 0;
+}
+
+.vo-cd-topbar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.vo-mac-lights {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.vo-mac-lights i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: block;
+}
+
+.vo-mac-lights .vo-r {
+  background: #ff5f57;
+}
+
+.vo-mac-lights .vo-y {
+  background: #febc2e;
+}
+
+.vo-mac-lights .vo-g {
+  background: #28c840;
+}
+
+.vo-cd-nav-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #8e8d87;
+  flex: none;
+}
+
+.vo-cd-toggle {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  background: #2a2a28;
+  border: 1px solid #3c3c38;
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  flex: none;
+}
+
+.vo-mini-cd-strip .vo-cd-toggle {
+  margin-left: 0;
+}
+
+.vo-cd-mode-btn {
+  width: 28px;
+  height: 24px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: #9b9a94;
+  position: relative;
+}
+
+.vo-cd-mode-btn.vo-dim {
+  opacity: 0.42;
+}
+
+.vo-cd-mode-btn.vo-active-code {
+  background: #3a3a37;
+  color: #ffffff;
+  box-shadow:
+    0 0 0 2px #22c55e,
+    0 0 12px rgba(34, 197, 94, 0.45);
+}
+
+.vo-cd-new-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: #3a3a37;
+  color: #ecebe7;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.vo-cd-side-links {
+  display: grid;
+  gap: 5px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  color: #b8b7b1;
+}
+
+.vo-cd-side-links span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.vo-cd-main-pane {
+  padding: 10px 12px 12px;
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  background: #161615;
+  min-width: 0;
+}
+
+.vo-cd-callout-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  width: fit-content;
+  line-height: 1;
+}
+
+.vo-cd-callout-pill.vo-ok {
+  height: 30px;
+  background: #123321;
+  color: #4ade80;
+  border: 1px solid #22c55e;
+}
+
+.vo-cd-callout-pill.vo-no {
+  padding: 5px 9px;
+  background: #341a18;
+  color: #fca5a5;
+  border: 1px solid #7f1d1d;
+}
+
+.vo-cd-subtext {
+  font-size: 11px;
+  color: #9b9a94;
+  line-height: 1.4;
+}
+
+.vo-cd-subtext strong {
+  color: #ecebe7;
+}
+
+/* Step 2 Claude Desktop Code Composer */
+.vo-cd-code-pane {
+  background: #181817;
+  color: #ecebe7;
+  padding: 12px;
+  flex: 1;
+  display: grid;
+  align-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vo-cd-composer {
+  background: #232321;
+  border: 1px solid #3c3c38;
+  border-radius: 10px;
+  padding: 10px 11px;
+  display: grid;
+  gap: 9px;
+}
+
+.vo-cd-composer code {
+  color: #f2f1ed;
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.vo-cd-comp-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid #333330;
+  flex-wrap: wrap;
+}
+
+.vo-cd-folder-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #1d2b4f;
+  color: #93c5fd;
+  border: 1px solid #3b82f6;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.vo-cd-send-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: #d97757;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+/* Compact Inline Strip */
+.vo-mini-cd-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #1f1f1d;
+  border: 1px solid #353531;
+  color: #ecebe7;
+  min-width: 0;
+}
+
+.vo-mini-cd-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.vo-mini-cd-text {
+  font-size: 12px;
+  color: #e5e4df;
+  line-height: 1.4;
+}
+
+.vo-mini-cd-text strong {
+  color: #ffffff;
+}
+
+/* App Picker Tabs & Panel */
+.vo-picker {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.vo-app-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vo-app-tab {
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  line-height: 1.3;
+}
+
+.vo-app-tab:hover {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+}
+
+.vo-app-tab[aria-selected="true"] {
+  background: var(--oa-accent-soft);
+  border-color: var(--oa-accent);
+  color: var(--oa-accent-fg);
+  font-weight: 600;
+}
+
+.vo-app-tab:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.vo-app-panel {
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+  padding: 12px 13px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.vo-app-panel ol {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+  list-style: decimal;
+}
+
+.vo-app-panel strong {
+  color: var(--oa-text);
+}
+
+/* Copy Box */
+.vo-copy-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  min-width: 0;
+}
+
+.vo-copy-input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  resize: none;
+  overflow: hidden;
+  color: var(--oa-text);
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  field-sizing: content;
+  outline: none;
+}
+
+.vo-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.vo-copy-btn:hover:not(:disabled) {
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong);
+}
+
+.vo-copy-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.vo-note-line {
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  padding-top: 6px;
+  border-top: 1px solid var(--oa-divider);
+  margin: 0;
+}
+
+.vo-toggle-visual {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--oa-accent-fg);
+  cursor: pointer;
+  width: fit-content;
+}
+
+.vo-toggle-visual:hover {
+  text-decoration: underline;
+}
+
+/* Settings > Connections 2-card grid */
+.vo-conn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.vo-conn-card {
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border);
+  border-radius: 10px;
+  padding: 15px 16px;
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+}
+
+.vo-conn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.vo-conn-head h2,
+.vo-conn-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.vo-conn-copy {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+  line-height: 1.48;
+}
+
+.vo-conn-copy strong {
+  color: var(--oa-text);
+}
+
+@media (max-width: 960px) {
+  .vo-cd-grid,
+  .vo-conn-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vo-cd-win {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vo-cd-side {
+    border-right: 0;
+    border-bottom: 1px solid #2e2e2b;
+  }
+}
+
+@media (max-width: 520px) {
+  .vo-app-tabs {
+    gap: 4px;
+  }
+  .vo-app-tab {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .vo-app-panel {
+    padding: 10px;
+  }
+  .vo-copy-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .vo-copy-btn {
+    width: 100%;
+    height: 29px;
+  }
+  .vo-cd-mode-btn {
+    width: 24px;
+    height: 21px;
+  }
+}

@@ -123,7 +123,7 @@ describe("mobile text-field zoom guard (#3438, #3448)", () => {
     const rule = parseMobileZoomRule(STYLES_CSS);
     // Unlayered CSS beats Tailwind @layer utilities without !important.
     expect(rule.layerDepth).toBe(0);
-    // Wrapped in :where() (0 specificity) so larger unlayered fields (.oa-doc-title) keep their size.
+    // Wrapped in :where() (0 specificity) so larger unlayered fields keep their size.
     expect(rule.selector).toMatch(/^:where\([\s\S]+\)$/);
     expect(rule.declarations).toMatch(/font-size:\s*max\(16px,\s*1rem\)/);
     expect(rule.declarations).not.toContain("!important");

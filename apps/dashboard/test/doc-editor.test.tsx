@@ -26,7 +26,6 @@ import {
   toAllowedHref,
 } from "../src/viewer/doc/extensions";
 import { isFresh, markFresh, NEW_DOC_TOAST } from "../src/viewer/doc/fresh";
-import { TITLE_SAVE_MS, TitleField } from "../src/viewer/doc/TitleField";
 import {
   ariaShortcut,
   hasMoreToTheRight,
@@ -800,31 +799,162 @@ describe("DocEditor", () => {
     );
   });
 
-  it("a new doc opens with the title focused and all of it selected", async () => {
+  it("does not render a duplicate artifact title inside the doc canvas (editable and read-only)", async () => {
     const p = fakeProviders();
-    markFresh("A1");
-    render(<DocEditor {...base} canEdit fresh makeProvider={p.make} />);
-    // The room says hello (edit) on open: only then is it editable.
+    const view = render(
+      <DocEditor
+        {...base}
+        title="Quarterly Roadmap"
+        canEdit
+        makeProvider={p.make}
+      />,
+    );
     act(() => p.made.last?.connect(false));
     await screen.findByRole("toolbar");
-    act(() => p.made.last?.connect());
+    const page = document.querySelector(".oa-doc-page");
+    expect(page).not.toBeNull();
+    expect(page?.querySelector(".oa-doc-title")).toBeNull();
+    expect(page?.querySelector("input")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(page?.querySelector(".ProseMirror")?.textContent).not.toContain(
+      "Quarterly Roadmap",
+    );
+    // Print-only heading carries the title for Print / Save as PDF while hidden on screen.
+    const printTitle = page?.querySelector(".oa-doc-print-title");
+    expect(printTitle).not.toBeNull();
+    expect(printTitle).toHaveAttribute("aria-hidden", "true");
+    expect(printTitle).toHaveTextContent("Quarterly Roadmap");
+    expect(
+      screen.queryByRole("heading", { name: "Quarterly Roadmap" }),
+    ).toBeNull();
+    // The ProseMirror editor keeps the artifact title as its accessible name.
+    expect(
+      screen.getByRole("textbox", { name: "Quarterly Roadmap" }),
+    ).toBeInTheDocument();
+
+    view.unmount();
+    const pRo = fakeProviders();
+    render(
+      <DocEditor
+        {...base}
+        title="Quarterly Roadmap"
+        canEdit={false}
+        makeProvider={pRo.make}
+      />,
+    );
+    act(() => pRo.made.last?.connect());
+    const roPage = document.querySelector(".oa-doc-page");
+    expect(roPage).not.toBeNull();
+    expect(roPage?.querySelector(".oa-doc-title")).toBeNull();
+    expect(roPage?.querySelector("input")).toBeNull();
+    expect(roPage?.querySelector(".ProseMirror")?.textContent).not.toContain(
+      "Quarterly Roadmap",
+    );
+    expect(roPage?.querySelector(".oa-doc-print-title")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
+    expect(roPage?.querySelector(".oa-doc-print-title")).toHaveTextContent(
+      "Quarterly Roadmap",
+    );
+  });
+
+  it("renders user-authored headings (including H1) inside the doc body untouched", async () => {
+    const p = fakeProviders();
+    render(<DocEditor {...base} title="Plan" canEdit makeProvider={p.make} />);
+    act(() => p.made.last?.connect(false));
+    await screen.findByRole("toolbar");
+    act(() => {
+      const ydoc = (p.made.last as NonNullable<typeof p.made.last>).doc;
+      const frag = ydoc.getXmlFragment("default");
+      const h1 = new Y.XmlElement("heading");
+      h1.setAttribute("level", 1 as unknown as string);
+      h1.insert(0, [new Y.XmlText("User H1 Heading")]);
+      const h2 = new Y.XmlElement("heading");
+      h2.setAttribute("level", 2 as unknown as string);
+      h2.insert(0, [new Y.XmlText("Section Details")]);
+      const para = new Y.XmlElement("paragraph");
+      para.insert(0, [new Y.XmlText("Body paragraph text.")]);
+      ydoc.transact(() => {
+        frag.insert(0, [h1, h2, para]);
+      });
+    });
+    const prose = document.querySelector(".ProseMirror") as HTMLElement;
+    await waitFor(() =>
+      expect(prose.querySelector("h1")?.textContent).toBe("User H1 Heading"),
+    );
+    expect(prose.querySelector("h2")?.textContent).toBe("Section Details");
+    expect(prose.textContent).toContain("Body paragraph text.");
+    // Still no separate artifact title field outside ProseMirror.
+    expect(document.querySelector(".oa-doc-title")).toBeNull();
+  });
+
+  it("a fresh doc clears the fresh flag without stealing focus and exposes focusBodyRef", async () => {
+    const p = fakeProviders();
+    markFresh("A1");
+    const focusBodyRef = { current: null as (() => void) | null };
+    render(
+      <>
+        <input aria-label="Title" defaultValue="Plan" />
+        <DocEditor
+          {...base}
+          canEdit
+          fresh
+          focusBodyRef={focusBodyRef}
+          makeProvider={p.make}
+        />
+      </>,
+    );
     const title = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
-    await waitFor(() => expect(title).toHaveFocus());
-    expect([title.selectionStart, title.selectionEnd]).toEqual([
-      0,
-      "Plan".length,
-    ]);
+    act(() => title.focus());
+    act(() => p.made.last?.connect(false));
+    await screen.findByRole("toolbar");
+    act(() => p.made.last?.connect());
+    await waitFor(() => expect(isFresh("A1")).toBe(false));
+    expect(title).toHaveFocus();
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
-    // Used up: a later open of this doc is not new.
-    expect(isFresh("A1")).toBe(false);
+    act(() => focusBodyRef.current?.());
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveFocus(),
+    );
   });
 
-  it("typing in the title when the room syncs keeps the cursor there (existing doc)", async () => {
+  it("queues focusBodyRef when Enter is pressed on a fresh title before the room grants editing and focuses once editable", async () => {
     const p = fakeProviders();
-    render(<DocEditor {...base} canEdit makeProvider={p.make} />);
-    // The room says hello (edit) on open: only then is it editable.
+    markFresh("A1");
+    const focusBodyRef = { current: null as (() => void) | null };
+    render(
+      <DocEditor
+        {...base}
+        canEdit
+        fresh
+        focusBodyRef={focusBodyRef}
+        makeProvider={p.make}
+      />,
+    );
+    await waitFor(() => expect(focusBodyRef.current).not.toBeNull());
+    // Press Enter on the fresh title BEFORE the room sends hello(edit).
+    act(() => focusBodyRef.current?.());
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+
+    // As soon as the room grants editing (even before full sync), focus lands in the body.
+    act(() => p.made.last?.connect(false));
+    await screen.findByRole("toolbar");
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveFocus(),
+    );
+  });
+
+  it("typing in another input (e.g. TitleBar rename) when the room syncs keeps focus there", async () => {
+    const p = fakeProviders();
+    render(
+      <>
+        <input aria-label="Title" defaultValue="Plan" />
+        <DocEditor {...base} canEdit makeProvider={p.make} />
+      </>,
+    );
     act(() => p.made.last?.connect(false));
     await screen.findByRole("toolbar");
     const title = screen.getByRole<HTMLInputElement>("textbox", {
@@ -837,57 +967,6 @@ describe("DocEditor", () => {
     expect(title).toHaveFocus();
     expect(title.value).toBe("Plan B");
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
-  });
-
-  it("typing in the title when the room syncs does not select it (new doc)", async () => {
-    const p = fakeProviders();
-    markFresh("A1");
-    render(<DocEditor {...base} canEdit fresh makeProvider={p.make} />);
-    // The room says hello (edit) on open: only then is it editable.
-    act(() => p.made.last?.connect(false));
-    await screen.findByRole("toolbar");
-    const title = screen.getByRole<HTMLInputElement>("textbox", {
-      name: "Title",
-    });
-    act(() => title.focus());
-    fireEvent.change(title, { target: { value: "Mine" } });
-    title.setSelectionRange(4, 4);
-    act(() => p.made.last?.connect());
-    await settle(50);
-    expect(title).toHaveFocus();
-    expect([title.selectionStart, title.selectionEnd]).toEqual([4, 4]);
-  });
-
-  it("the title is the first line of the editing column", async () => {
-    const p = fakeProviders();
-    render(<DocEditor {...base} canEdit makeProvider={p.make} />);
-    // The room says hello (edit) on open: only then is it editable.
-    act(() => p.made.last?.connect(false));
-    await screen.findByRole("toolbar");
-    const page = document.querySelector(".oa-doc-page");
-    expect(page?.firstElementChild).toBe(
-      screen.getByRole("textbox", { name: "Title" }),
-    );
-    expect(screen.getByRole("textbox", { name: "Title" })).toHaveAttribute(
-      "placeholder",
-      "Untitled",
-    );
-  });
-
-  it("Enter and Down in the title move to the body", async () => {
-    const p = fakeProviders();
-    render(<DocEditor {...base} canEdit makeProvider={p.make} />);
-    // The room says hello (edit) on open: only then is it editable.
-    act(() => p.made.last?.connect(false));
-    await screen.findByRole("toolbar");
-    const title = screen.getByRole("textbox", { name: "Title" });
-    for (const key of ["Enter", "ArrowDown"]) {
-      act(() => title.focus());
-      fireEvent.keyDown(title, { key });
-      await waitFor(() =>
-        expect(document.querySelector(".ProseMirror")).toHaveFocus(),
-      );
-    }
   });
 
   describe("the New doc toast", () => {
@@ -922,36 +1001,12 @@ describe("DocEditor", () => {
         ).toBeNull(),
       );
 
-    it("goes away on Enter in the title", async () => {
-      await open();
-      const title = screen.getByRole("textbox", { name: "Title" });
-      fireEvent.keyDown(title, { key: "Enter" });
-      await gone();
-    });
-
     it("goes away on the first key in the body", async () => {
       await open();
       const body = document.querySelector(".ProseMirror") as HTMLElement;
       fireEvent.keyDown(body, { key: "a" });
       await gone();
     });
-
-    it("stays while the person only looks or types in the title", async () => {
-      await open();
-      const title = screen.getByRole("textbox", { name: "Title" });
-      fireEvent.change(title, { target: { value: "Plan B" } });
-      await settle(50);
-      expect(
-        screen.getByText("Type a title, then press Enter to start writing."),
-      ).toBeVisible();
-    });
-  });
-
-  it("a read-only viewer cannot edit the title", async () => {
-    const p = fakeProviders();
-    render(<DocEditor {...base} canEdit={false} makeProvider={p.make} />);
-    const title = await screen.findByRole("textbox", { name: "Title" });
-    expect(title).toHaveAttribute("readonly");
   });
 
   describe("the wire spec", () => {
@@ -1692,108 +1747,6 @@ describe("isDocArtifact", () => {
     expect(isDocArtifact({ id: "m", format: "html" })).toBe(true);
     setMockDoc(null);
     expect(isDocArtifact({ id: "m", format: "html" })).toBe(false);
-  });
-});
-
-describe("TitleField saving", () => {
-  function field(title = "Plan") {
-    const onSave = vi.fn();
-    const ref = { current: null as HTMLInputElement | null };
-    const view = render(
-      <TitleField
-        title={title}
-        editable
-        onSave={onSave}
-        onEnter={() => {}}
-        inputRef={ref}
-      />,
-    );
-    return {
-      onSave,
-      input: screen.getByRole("textbox", { name: "Title" }),
-      view,
-    };
-  }
-  const type = (input: HTMLElement, text: string) =>
-    fireEvent.change(input, { target: { value: text } });
-
-  it("saves after a pause in typing, once", () => {
-    vi.useFakeTimers();
-    try {
-      const { onSave, input } = field();
-      type(input, "Launch");
-      type(input, "Launch plan");
-      vi.advanceTimersByTime(TITLE_SAVE_MS - 1);
-      expect(onSave).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
-      expect(onSave).toHaveBeenCalledExactlyOnceWith("Launch plan");
-      vi.advanceTimersByTime(5000);
-      expect(onSave).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("saves at once on blur, trimmed, and not again after the pause", () => {
-    vi.useFakeTimers();
-    try {
-      const { onSave, input } = field();
-      type(input, "  Roadmap  ");
-      fireEvent.blur(input);
-      expect(onSave).toHaveBeenCalledExactlyOnceWith("Roadmap");
-      vi.advanceTimersByTime(5000);
-      expect(onSave).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("an empty title saves as Untitled", () => {
-    const { onSave, input } = field("Plan");
-    type(input, "   ");
-    fireEvent.blur(input);
-    expect(onSave).toHaveBeenCalledExactlyOnceWith("Untitled");
-  });
-
-  it("saves nothing when the title did not change", () => {
-    const { onSave, input } = field("Plan");
-    type(input, "Plan");
-    fireEvent.blur(input);
-    expect(onSave).not.toHaveBeenCalled();
-  });
-
-  it("a rename from elsewhere shows after blur when the field was untouched", () => {
-    const onSave = vi.fn();
-    const ref = { current: null as HTMLInputElement | null };
-    const props = {
-      editable: true,
-      onSave,
-      onEnter: () => {},
-      inputRef: ref,
-    };
-    const view = render(<TitleField title="Plan" {...props} />);
-    const input = screen.getByRole<HTMLInputElement>("textbox", {
-      name: "Title",
-    });
-    act(() => input.focus());
-    view.rerender(<TitleField title="Roadmap" {...props} />);
-    // Focused and untouched: the field is left alone while the cursor is in it.
-    expect(input.value).toBe("Plan");
-    fireEvent.blur(input);
-    expect(input.value).toBe("Roadmap");
-    expect(onSave).not.toHaveBeenCalled();
-  });
-
-  it("a pending edit is saved when the field goes away", () => {
-    vi.useFakeTimers();
-    try {
-      const { onSave, input, view } = field();
-      type(input, "Gone soon");
-      view.unmount();
-      expect(onSave).toHaveBeenCalledExactlyOnceWith("Gone soon");
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });
 
