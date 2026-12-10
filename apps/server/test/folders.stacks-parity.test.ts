@@ -668,8 +668,16 @@ describe("Folders Slice 2A — Stacks Parity (#1499)", () => {
         spaceId,
       });
 
-      // Find the owner's sealed Memory folder created earlier.
-      const topRes = await api(app, R.folders, ownerCookie, {}, ON);
+      // Find the owner's sealed Memory folder created earlier (visible when memory.enabled=true).
+      const ON_MEMORY = {
+        ...ON,
+        FLAG_OVERRIDES: "folders.enabled=true,memory.enabled=true",
+      } as Env;
+      const topOffRes = await api(app, R.folders, ownerCookie, {}, ON);
+      const topOff = (await topOffRes.json()) as { items: Folder[] };
+      expect(topOff.items.find((f) => f.kind === "sealed")).toBeUndefined();
+
+      const topRes = await api(app, R.folders, ownerCookie, {}, ON_MEMORY);
       const top = (await topRes.json()) as { items: Folder[] };
       const sealed = top.items.find((f) => f.kind === "sealed");
       if (!sealed) throw new Error("expected sealed folder");

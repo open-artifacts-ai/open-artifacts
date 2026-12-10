@@ -14,6 +14,7 @@ import {
 } from "@oa/shared";
 import type { Context } from "hono";
 import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
+import { isSealedKind } from "../auth/sealed.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -145,7 +146,7 @@ export function mountFolders(app: AppType): void {
     const detail = await getFolder(c.env, callerOf(user), idParam(c), {
       excludeMemory: await excludeMemory(c, user),
     });
-    if (detail.kind === "sealed") {
+    if (isSealedKind(detail.kind)) {
       detail.memory = await memoryFolderMeta(c.env, user.id, detail);
     }
     return c.json(detail);
