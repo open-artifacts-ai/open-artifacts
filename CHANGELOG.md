@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.400.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.0...v0.400.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **dashboard:** expand resolved threads and reliably jump on View context and ?thread= ([#4213](https://github.com/open-artifacts-ai/open-artifacts/issues/4213)) ([afe6c12](https://github.com/open-artifacts-ai/open-artifacts/commit/afe6c1270a3abb36ca5ed404ec81f20a13ab088c))
+
 ## [0.400.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.399.0...v0.400.0) (2026-12-10)
 
 
