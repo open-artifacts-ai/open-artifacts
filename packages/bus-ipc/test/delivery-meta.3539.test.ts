@@ -26,8 +26,9 @@ describe("3-state delivery receipts (#3539)", () => {
     ).toBe(
       "○  Offline: queued for codex-a. Not connected; expires within 7 days.",
     );
+    // #4280: an away agent's mail ends with its 1 h reservation.
     expect(receiptText({ state: "pending", queued: "away" }, "codex-a")).toBe(
-      "○  Offline: queued for codex-a. Not connected; expires within 7 days.",
+      "○  Offline: queued for codex-a. Not connected; expires within 1 hour.",
     );
     expect(receiptText({ state: "pending" }, "codex-a")).toBe(
       "○  Queued for codex-a. Not delivered yet; expires within 7 days.",

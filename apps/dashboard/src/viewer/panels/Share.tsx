@@ -25,13 +25,14 @@ import {
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { Lock } from "lucide-react";
 import { useId, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { useAuthProviders } from "../../api/auth";
 import { ApiClientError } from "../../api/client";
 import type { ShareRecipient } from "../../api/contract";
-import { errorCopy } from "../../api/errorCopy";
+import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
 import {
   qk,
@@ -327,6 +328,27 @@ export function Share({
   const domains = useSignInDomains();
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
+  const navigate = useNavigate();
+  /** A refused share or role change. Outside sharing off (#4272) says where
+      it's turned on, with a link for the owner who can. */
+  const failShare = (x: unknown, title: string) => {
+    const off = outsideSharingOff(x, me);
+    if (!off) return fail(x, title);
+    const link = off.link;
+    toast({
+      title,
+      description: off.text,
+      tone: "danger",
+      ...(link
+        ? {
+            action: {
+              label: link.label,
+              onClick: () => void navigate({ to: link.to } as never),
+            },
+          }
+        : {}),
+    });
+  };
   const install = me?.instance.name ?? "";
   const sends = emailEnabled(me);
   const domainList = useSignInDomainList();
@@ -485,7 +507,7 @@ export function Share({
               role: r.role,
             });
           },
-          onError: (x) => fail(x, "Couldn't share"),
+          onError: (x) => failShare(x, "Couldn't share"),
         },
       ),
     );
@@ -811,7 +833,7 @@ export function Share({
                 onChange={(r) =>
                   put.mutate(
                     { email: s.email, role: r },
-                    { onError: (x) => fail(x, "Couldn't change role") },
+                    { onError: (x) => failShare(x, "Couldn't change role") },
                   )
                 }
                 onRemove={() =>

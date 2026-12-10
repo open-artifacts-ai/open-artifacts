@@ -337,6 +337,11 @@ export const StatusRequest = z.object({
   cwd: z.string().min(1).max(4096).optional(),
   /** What this client can decode (ADAPTER_CAPS); absent means none. */
   caps: z.array(z.string().max(32)).max(16).optional(),
+  /** #4274: optional hex challenge nonce for authenticating a Windows named-pipe daemon probe. */
+  nonce: z
+    .string()
+    .regex(/^[0-9a-f]{32,64}$/)
+    .optional(),
 });
 export type StatusRequest = z.infer<typeof StatusRequest>;
 
@@ -815,6 +820,11 @@ export const StatusReply = z.object({
       code: z.enum(["EMFILE", "ENOSPC"]),
       path: z.string().optional(),
     })
+    .optional(),
+  /** #4274: HMAC-SHA256(pipeSecret, "oa-bus-status:" + nonce) proving the listener owns pipe-secret. */
+  proof: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
     .optional(),
 });
 export type StatusReply = z.infer<typeof StatusReply>;

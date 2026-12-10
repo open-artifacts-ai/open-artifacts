@@ -1056,7 +1056,12 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
       DOMAINS_ON,
     );
     expect(c.status).toBe(403);
-    expect((await errOf(c)).code).toBe("outside_sharing_off");
+    // #4272: names where the switch really is.
+    expect(await errOf(c)).toMatchObject({
+      code: "outside_sharing_off",
+      message:
+        "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
+    });
 
     // Restore setting for other tests.
     await env.DB.prepare(

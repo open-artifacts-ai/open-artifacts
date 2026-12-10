@@ -1,5 +1,9 @@
 import { dirname, join } from "node:path";
-import { canonicalHome, daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import {
+  canonicalHome,
+  daemonSocketPath,
+  isNamedPipePath,
+} from "@oa/bus-adapter-claude-code";
 import {
   MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
@@ -358,9 +362,10 @@ async function skippedLines(ctx: Ctx, h: Harness, reason: string) {
   return ctx.copy.skipped(h, reason);
 }
 
-/** The daemon socket as the user named its home (`~/.oa-bus/daemon.sock`), not canonical. */
+/** The daemon socket as the user named its home (`~/.oa-bus/daemon.sock` or Windows named pipe), not canonical. */
 function shownSocket(ctx: Ctx): string {
   const path = daemonSocketPath(ctx.home);
+  if (isNamedPipePath(path)) return path;
   const real = `${canonicalHome(ctx.home)}/`;
   return tilde(
     ctx,

@@ -1723,7 +1723,7 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
 /**
  * One agent on the caller's bus (#1291). `state`: live while its machine is
  * connected, queued otherwise, away (#1295) once its session closed: its
- * mailbox and name are kept for 7 days. `running` is true for open agents and
+ * mailbox and name are kept for 1 hour (#4280). `running` is true for open agents and
  * false for away ones.
  * `since`: when an away agent closed, null for any other. `status*`:
  * self-reported by the agent ("agent says"), absent when none.

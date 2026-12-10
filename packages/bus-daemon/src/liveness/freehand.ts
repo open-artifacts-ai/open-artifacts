@@ -20,7 +20,14 @@ import {
   resolve,
 } from "node:path";
 import { claudeProcStartOf } from "@oa/bus-adapter-claude-code";
-import { systemTool } from "@oa/bus-ipc";
+import {
+  splitWindowsCommandLine,
+  systemTool,
+  type WinOwnerSidDeps,
+  winCurrentUserSid,
+  winProcessInfo,
+  winProcessOwnerSid,
+} from "@oa/bus-ipc";
 import { AgentRefSchema } from "@oa/bus-protocol";
 import { devParts } from "../codex-attest.ts";
 import { type GroupCheck, ownGroup, readOwnFile } from "../own-file.ts";
@@ -402,8 +409,14 @@ export type FreeHandListeningSocket =
 
 export type FreeHandPersistentDeps = {
   platform?: NodeJS.Platform;
-  /** Override expected UID (defaults to `process.getuid?.()`). */
+  /** Override expected UID (defaults to `process.getuid?.()`, or Windows current user SID hash on win32). */
   currentUid?: number;
+  /** Override current Windows user SID on win32 (defaults to `winCurrentUserSid()`). */
+  currentWinSid?: string | null;
+  /** Override reading a Windows PID's owner SID via `Win32_Process.GetOwnerSid()`. */
+  winProcessOwnerSid?: (pid: number, deps?: WinOwnerSidDeps) => string | null;
+  /** Override reading a PID's creation timestamp (used to key Windows owner-SID cache). */
+  procStart?: (pid: number) => string | null;
   /** Override reading a PID's argv vector (`null` when gone/unreadable). */
   procArgv?: (pid: number) => string[] | null;
   /** Override reading a PID's real/effective UID (`null` when gone/unreadable). */
@@ -1529,17 +1542,72 @@ export function defaultFreehandProcArgv(
   deps: Pick<FreeHandPersistentDeps, "platform" | "procRoot"> = {},
 ): string[] | null {
   const platform = deps.platform ?? process.platform;
+  if (platform === "win32") {
+    const cmdLine = winProcessInfo(pid)?.commandLine;
+    return cmdLine ? splitWindowsCommandLine(cmdLine) : null;
+  }
   return platform === "linux"
     ? linuxProcArgv(pid, deps.procRoot)
     : posixProcArgv(pid);
 }
 
+const winSidUid = (sid: string): number =>
+  createHash("sha256")
+    .update(sid.trim().toUpperCase())
+    .digest()
+    .readUInt32BE(0) & 0x7fffffff;
+
+/** Expected current-user UID (POSIX getuid, or deterministic SID-derived UID on win32). */
+export function defaultFreehandCurrentUid(
+  deps: Pick<
+    FreeHandPersistentDeps,
+    "platform" | "currentUid" | "currentWinSid"
+  > = {},
+): number | undefined {
+  if (deps.currentUid !== undefined) return deps.currentUid;
+  const platform = deps.platform ?? process.platform;
+  if (platform === "win32") {
+    const sid =
+      deps.currentWinSid !== undefined
+        ? deps.currentWinSid
+        : winCurrentUserSid();
+    return sid ? winSidUid(sid) : undefined;
+  }
+  return process.getuid?.();
+}
+
 /** Default per-PID UID reader matching `verifyFreehandPersistentDaemon`. */
 export function defaultFreehandProcUid(
   pid: number,
-  deps: Pick<FreeHandPersistentDeps, "platform" | "procRoot"> = {},
+  deps: Pick<
+    FreeHandPersistentDeps,
+    | "platform"
+    | "procRoot"
+    | "currentUid"
+    | "currentWinSid"
+    | "winProcessOwnerSid"
+  > & { procStart?: string | number | null } = {},
 ): { ruid: number; euid: number } | null {
   const platform = deps.platform ?? process.platform;
+  if (platform === "win32") {
+    const ownerSid = (deps.winProcessOwnerSid ?? winProcessOwnerSid)(
+      pid,
+      deps.procStart !== undefined ? { procStartMs: deps.procStart } : {},
+    );
+    if (!ownerSid) return null;
+    const curSid =
+      deps.currentWinSid !== undefined
+        ? deps.currentWinSid
+        : winCurrentUserSid();
+    if (!curSid) return null;
+    const same = ownerSid.trim().toUpperCase() === curSid.trim().toUpperCase();
+    if (deps.currentUid !== undefined) {
+      const uid = same ? deps.currentUid : deps.currentUid + 1;
+      return { ruid: uid, euid: uid };
+    }
+    const uid = winSidUid(ownerSid);
+    return { ruid: uid, euid: uid };
+  }
   return platform === "linux"
     ? linuxProcUid(pid, deps.procRoot)
     : posixProcUid(pid);
@@ -1711,7 +1779,7 @@ export function verifyFreehandPersistentDaemon(opts: {
     return { state: "not_daemon" };
   }
 
-  const expectedUid = deps.currentUid ?? process.getuid?.();
+  const expectedUid = defaultFreehandCurrentUid(deps);
   if (expectedUid === undefined) {
     return {
       state: "invalid",
@@ -1719,7 +1787,16 @@ export function verifyFreehandPersistentDaemon(opts: {
     };
   }
   const procUid =
-    deps.procUid ?? ((pid: number) => defaultFreehandProcUid(pid, deps));
+    deps.procUid ??
+    ((pid: number) =>
+      defaultFreehandProcUid(pid, {
+        platform: deps.platform,
+        procRoot: deps.procRoot,
+        currentUid: deps.currentUid,
+        currentWinSid: deps.currentWinSid,
+        winProcessOwnerSid: deps.winProcessOwnerSid,
+        ...(deps.procStart ? { procStart: deps.procStart(pid) } : {}),
+      }));
   if (
     !freehandUidMatches(procUid(opts.callerPid), expectedUid) ||
     !freehandUidMatches(procUid(daemonPid), expectedUid)

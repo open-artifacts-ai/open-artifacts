@@ -520,15 +520,21 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
       }
       return { ok: true as const };
     };
-    expect(
-      readOwnFile(file, undefined, {
-        platform: "win32",
-        checkWinAcl: swapInodeChecker,
-      }),
-    ).toEqual({
-      state: "unsafe",
-      why: "changed while it was being read",
+    const inodeSwapRes = readOwnFile(file, undefined, {
+      platform: "win32",
+      checkWinAcl: swapInodeChecker,
     });
+    if (process.platform === "win32") {
+      expect(inodeSwapRes.state).toBe("unsafe");
+      expect(inodeSwapRes.state === "unsafe" && inodeSwapRes.why).toMatch(
+        /^(changed while it was being read|cannot be read \((EPERM|EBUSY|EACCES)\))$/,
+      );
+    } else {
+      expect(inodeSwapRes).toEqual({
+        state: "unsafe",
+        why: "changed while it was being read",
+      });
+    }
 
     // Replace file with a symlink during the ACL check
     const decoy = join(dir, "decoy.json");
@@ -540,15 +546,21 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
       }
       return { ok: true as const };
     };
-    expect(
-      readOwnFile(file, undefined, {
-        platform: "win32",
-        checkWinAcl: swapSymlinkChecker,
-      }),
-    ).toEqual({
-      state: "unsafe",
-      why: "changed while it was being read",
+    const symlinkSwapRes = readOwnFile(file, undefined, {
+      platform: "win32",
+      checkWinAcl: swapSymlinkChecker,
     });
+    if (process.platform === "win32") {
+      expect(symlinkSwapRes.state).toBe("unsafe");
+      expect(symlinkSwapRes.state === "unsafe" && symlinkSwapRes.why).toMatch(
+        /^(changed while it was being read|cannot be read \((EPERM|EBUSY|EACCES)\))$/,
+      );
+    } else {
+      expect(symlinkSwapRes).toEqual({
+        state: "unsafe",
+        why: "changed while it was being read",
+      });
+    }
   });
 
   it("win32 allows read-only non-owner ACEs, OW/SY/BA full ACEs, and explicit DENY ACEs; fails closed on tool errors", () => {

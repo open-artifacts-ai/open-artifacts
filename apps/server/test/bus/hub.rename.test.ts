@@ -9,12 +9,12 @@
 // test.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import {
+  AWAY_RETAIN_MS,
   BUS_CAPS,
   type ClientFrame,
   IsoTimeSchema,
   KindTokenSchema,
   LIMITS,
-  MAILBOX_RETAIN_MS,
   MachineLabelSchema,
   MsgIdSchema,
   RENAME_MESSAGES,
@@ -1715,10 +1715,10 @@ describe("OpenBus #451 nits", () => {
       state: "away",
       since: new Date(t0).toISOString(),
     });
-    // OpenBus #451: the close holds the name; past the away reservation (7 d,
-    // #1295) another takes it (#3132: never before), and the old session
-    // reopening finds it taken and is de-collided.
-    await setClock(t0 + MAILBOX_RETAIN_MS + 1000);
+    // OpenBus #451: the close holds the name; past the away reservation (1 h,
+    // #1295, #4280) another takes it (#3132: never before), and the old
+    // session reopening finds it taken and is de-collided.
+    await setClock(t0 + AWAY_RETAIN_MS + 1000);
     expect(await reg(d, "o", dup, n)).toBe(dup);
     expect(await reg(d, "a", dup, n)).toBe(`${dup}-2`);
     const log = await inHub(
@@ -1949,7 +1949,7 @@ describe("OpenBus #451 review of 35017e2", () => {
 describe("OpenBus #451: a session leaving a namespace holds its name there for 1 h", () => {
   // #1448: a revoke holds nothing (its own describe below).
   for (const how of ["agent_down", "sessions"] as const)
-    it(`a close by ${how}: mail is queued for the away agent; the reservation lasts 7 d, then the name is free`, async () => {
+    it(`a close by ${how}: mail is queued for the away agent; the reservation lasts 1 h, then the name is free`, async () => {
       const t0 = Date.now() + 100 * GRACE + seq * 1000;
       await setClock(t0);
       const d = await at();
@@ -1972,11 +1972,12 @@ describe("OpenBus #451: a session leaving a namespace holds its name there for 1
       expect((await send(d, "s", mine)).state).toBe("pending");
       expect(await holds(mine)).toEqual([]);
       expect(await aways(mine)).toEqual([`${n}/0`]);
-      // Still reserved past the hour; free once the 7 d reservation ends.
-      await setClock(t0 + GRACE + 1);
+      // Still reserved just before the hour; free once the 1 h reservation
+      // ends (#4280).
+      await setClock(t0 + AWAY_RETAIN_MS - 1);
       await runDurableObjectAlarm(await hubOf());
       expect(await aways(mine)).toEqual([`${n}/0`]);
-      await setClock(t0 + MAILBOX_RETAIN_MS);
+      await setClock(t0 + AWAY_RETAIN_MS);
       await alarmsUntil(async () => (await aways(mine)).length === 0);
       expect(await aways(mine)).toEqual([]);
       expect(await reg(d, "y", mine, n)).toBe(mine);
@@ -1994,7 +1995,7 @@ describe("OpenBus #451: a session leaving a namespace holds its name there for 1
     await reg(d, "b", uniq("Other"), n);
     const t = await inHub((_, st) => st.storage.getAlarm());
     expect(t).not.toBeNull();
-    expect(t as number).toBeLessThanOrEqual(t0 + MAILBOX_RETAIN_MS);
+    expect(t as number).toBeLessThanOrEqual(t0 + AWAY_RETAIN_MS);
     d.close();
   });
 

@@ -45,12 +45,18 @@ export const LIMITS = {
 } as const;
 
 /**
- * #1295 lasting mailboxes: how long a closed agent keeps its name (an `away`
- * reservation) and its pending mail, and how long any mail lives. The
- * per-address pending caps hold for live and away agents alike, counted
- * across sessions; the hub-wide total bounds every mailbox together.
+ * #1295 lasting mailboxes: how long any mail lives at most. The per-address
+ * pending caps hold for live and away agents alike, counted across
+ * sessions; the hub-wide total bounds every mailbox together.
  */
 export const MAILBOX_RETAIN_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * #4280: how long a closed agent keeps its name (an `away` reservation) and
+ * its pending mail, from when it went away. Past it the hub frees the name
+ * (a new session takes it without a `-2`) and expires the mail, senders
+ * told. Equals LIMITS.formerNameGraceMs and the mail contract's 1 h.
+ */
+export const AWAY_RETAIN_MS = 60 * 60 * 1000;
 export const MAILBOX_PENDING_CAP = 200;
 export const MAILBOX_BYTES_CAP = 10 * 1024 * 1024;
 export const HUB_MAILBOX_BYTES_CAP = 1024 * 1024 * 1024;

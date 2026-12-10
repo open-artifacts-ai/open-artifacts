@@ -29,6 +29,7 @@ import {
   Hello,
   HelloRefused,
   systemTool,
+  winProcessInfo,
 } from "@oa/bus-ipc";
 import { procStartOf } from "./session.ts";
 import {
@@ -69,11 +70,11 @@ export function isAgy(name: string): boolean {
   const normalized = posix.normalize(name.replaceAll("\\", "/"));
   const parts = normalized.split("/");
   if (parts.includes("..")) return false;
-  const base = parts[parts.length - 1] ?? "";
+  const base = (parts[parts.length - 1] ?? "").replace(/\.exe$/i, "");
   if (base === "agy") return true;
   if (
     base !== "language_server" &&
-    !/^language_server_(?:macos|linux|darwin)_[a-z0-9_]+$/.test(base)
+    !/^language_server_(?:macos|linux|darwin|windows)_[a-z0-9_]+$/.test(base)
   )
     return false;
   const dirs = parts.slice(0, -1);
@@ -104,8 +105,14 @@ export function readLinuxProc(
   }
 }
 
-/** `/proc` on Linux; `ps -o ppid=,comm=` elsewhere. */
+/** `/proc` on Linux; `Get-CimInstance Win32_Process` on Windows; `ps -o ppid=,comm=` elsewhere. */
 export const readProc: Proc = (pid) => {
+  if (process.platform === "win32") {
+    const info = winProcessInfo(pid);
+    if (!info) return null;
+    const name = info.executablePath ?? info.name;
+    return name ? { ppid: info.ppid, name } : null;
+  }
   const linux = readLinuxProc(pid);
   if (linux) return linux;
   try {

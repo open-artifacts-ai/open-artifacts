@@ -31,8 +31,10 @@ import {
   type Hello,
   type HelloResult,
   habitsOff,
+  isNamedPipePath,
   isWellFormed,
   lateDeliveredText,
+  probeLivePipe,
   receiptText,
   replyGoneText,
   serveDaemon,
@@ -1395,7 +1397,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
 
   const cl = deps.claude ?? {};
-  const listenPath = deps.socketPath ?? socketPath();
+  let listenPath = deps.socketPath ?? socketPath();
+  let daemonPipeSecret: string | undefined;
   const returnDir = cl.socketsDir ?? claudeReturnDir();
   // Before anything listens: a socket path that cannot work is a lasting failure.
   prepareSocketDir(listenPath, returnDir);
@@ -1967,6 +1970,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   });
   const claude = new ClaudeTransport({
     socketsDir: returnDir,
+    busHome: home(),
+    pipeSecret: () => daemonPipeSecret,
     // A deps.socketsDir is the caller's (tests); ours is re-checked before each bind.
     prepareDir: cl.socketsDir ? undefined : (d) => prepareReturnDir(d),
     heldFile: cl.heldFile ?? join(home(), "claude-held.json"),
@@ -4286,6 +4291,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   const server = await serveDaemon({
     path: listenPath,
+    ...(deps.socketPath ? {} : { pipeHome: home() }),
+    ...(process.platform === "win32" && !deps.socketPath
+      ? {
+          probe: (pipePath: string, pipeSecret?: string) =>
+            probeLivePipe(pipePath, pipeSecret, {
+              timeoutMs: 1000,
+              checkOwnerSid: true,
+            }),
+        }
+      : {}),
     // A codex hello proves one call id, so it buys one request: `hello.pid`
     // is a claim (no peer credentials), and a won race must not become a session.
     oneRequest: (h) => h.kind === "codex",
@@ -5700,19 +5715,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       announceSessions();
     },
   }).catch(socketInUse);
-  // A cleaner or a hand may remove the socket: adapters would get ENOENT forever.
-  const bound = lstatSync(listenPath);
-  const socketWatch = setInterval(() => {
-    let now: ReturnType<typeof lstatSync> | undefined;
-    try {
-      now = lstatSync(listenPath);
-    } catch {}
-    if (now?.ino === bound.ino && now.dev === bound.dev) return;
-    clearInterval(socketWatch);
-    log(`the daemon socket ${listenPath} was removed or replaced`);
-    deps.onSocketLost?.();
-  }, deps.socketCheckMs ?? 60_000);
-  socketWatch.unref();
+  listenPath = server.path;
+  daemonPipeSecret = server.pipeSecret;
+  // A cleaner or a hand may remove a POSIX socket: adapters would get ENOENT forever.
+  // Windows named pipes are kernel objects with no filesystem entry to stat or watch.
+  let socketWatch: ReturnType<typeof setInterval> | undefined;
+  if (!isNamedPipePath(listenPath) && process.platform !== "win32") {
+    const bound = lstatSync(listenPath);
+    socketWatch = setInterval(() => {
+      let now: ReturnType<typeof lstatSync> | undefined;
+      try {
+        now = lstatSync(listenPath);
+      } catch {}
+      if (now?.ino === bound.ino && now.dev === bound.dev) return;
+      if (socketWatch) clearInterval(socketWatch);
+      log(`the daemon socket ${listenPath} was removed or replaced`);
+      deps.onSocketLost?.();
+    }, deps.socketCheckMs ?? 60_000);
+    socketWatch.unref();
+  }
 
   /**
    * agy S2: each live Antigravity conversation, kept so a restarted daemon
@@ -7450,6 +7471,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       `OpenCode ${ocVersion ?? "(version unknown)"} is below ${MIN_PROMPT_ID_VERSION}: a timed-out prompt is never retried`,
     );
   for (const lane of lanes.all()) lane.hub.start();
+  log(`listening on ${listenPath}`);
   ev("daemon_start", { version: deps.version, pid: process.pid });
   // #2552: the self-check after a switch, and the loop (on for a version the instance names).
   const upd = deps.update;
@@ -7462,7 +7484,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         running: runVersion,
         hub: () => hub.open && main.helloed,
         // Socket bound, and every live session announced and answered.
-        local: () => existsSync(listenPath) && main.upIds.size === 0,
+        local: () =>
+          (isNamedPipePath(listenPath) ||
+            process.platform === "win32" ||
+            existsSync(listenPath)) &&
+          main.upIds.size === 0,
         exit: upd.exit,
         log,
         ...(upd.every ? { every: upd.every } : {}),
@@ -7574,7 +7600,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       selfCheck?.stop();
       updater?.stop();
       if (reportTimer) clearInterval(reportTimer);
-      clearInterval(socketWatch);
+      if (socketWatch) clearInterval(socketWatch);
       clearInterval(watcher);
       clearInterval(retry);
       delivery.stop();

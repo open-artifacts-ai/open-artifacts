@@ -61,12 +61,16 @@ export function guardServiceManager(
 ): void {
   if (!env.VITEST) return;
   // Any element, whatever wraps it: env, nohup, timeout, xargs, sh -c "…".
-  if ([cmd, ...args].some((a) => /\b(launchctl|systemctl)\b/.test(a)))
+  if (
+    [cmd, ...args].some((a) =>
+      /\b(launchctl|systemctl|schtasks(?:\.exe)?)\b/i.test(a),
+    )
+  )
     throw new Error(`refusing to run ${cmd} under vitest: inject exec`);
 }
 
 /** The service managers run from the system dirs, never a PATH lookup. */
-const SYSTEM_TOOLS = new Set(["launchctl", "systemctl"]);
+const SYSTEM_TOOLS = new Set(["launchctl", "systemctl", "schtasks"]);
 
 /** What execFile runs for `cmd`: a service manager's absolute path, else `cmd`. */
 export const resolveCmd = (cmd: string): string =>
@@ -128,7 +132,8 @@ export function resolveExecInvocation(
   env: Record<string, string | undefined> = process.env,
   platform: string = process.platform,
 ): ExecInvocation {
-  if (SYSTEM_TOOLS.has(cmd)) return { file: systemTool(cmd), args };
+  if (SYSTEM_TOOLS.has(cmd))
+    return { file: systemTool(cmd, undefined, platform, env), args };
   const isWin = platform.startsWith("win32");
   if (isInvalidRelativeCmd(cmd, isWin)) {
     throw new Error(
@@ -214,6 +219,7 @@ export const makeExec =
               : {}),
             maxBuffer: 8 * 1024 * 1024,
             killSignal: "SIGKILL",
+            windowsHide: true,
           },
           (e, stdout, stderr) => {
             clearTimeout(timer);

@@ -13,6 +13,8 @@ import unicodedata
 
 MAX_COLS = 80
 RETAIN = "7 days"
+# #4280: an away agent's mail ends with its reservation.
+AWAY_RETAIN = "1 hour"
 EXCERPT_CHARS = 40
 STATUS_STALE_MS = 10 * 60_000
 MAIL_AGE_STAMP_MS = 60_000
@@ -150,7 +152,7 @@ def receipt_text(
             )
         if queued in ("away", "offline"):
             return fit_line(
-                lambda v: f"○  Offline: queued for {v}. Not connected; expires within {RETAIN}.",
+                lambda v: f"○  Offline: queued for {v}. Not connected; expires within {AWAY_RETAIN if queued == 'away' else RETAIN}.",
                 to,
             )
         return fit_line(

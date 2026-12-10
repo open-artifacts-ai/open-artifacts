@@ -305,7 +305,7 @@ describe("cross-platform PATH resolver (#4260)", () => {
     });
   });
 
-  describe("POSIX PATH and X_OK", () => {
+  describe.skipIf(process.platform === "win32")("POSIX PATH and X_OK", () => {
     it("finds executable files and rejects non-executable files (X_OK)", () => {
       const bin = mkTmp();
       const execFile = join(bin, "claude");

@@ -251,8 +251,9 @@ whoever holds the name now.
 
 ## Lasting mailboxes (`BUS_CAPS.mailbox`, #1295)
 
-A closed agent keeps its name and its pending mail for 7 days (`away`); the
-fields below go only to a socket whose hello listed `mailbox` (the hub lists it
+A closed agent keeps its name and its pending mail for 1 hour (`away`,
+`AWAY_RETAIN_MS`, #4280; was 7 days), then the name is free and the mail
+expires, its senders told; the fields below go only to a socket whose hello listed `mailbox` (the hub lists it
 in `hello_ok.caps`, also to a hello that listed only `mailbox`). Every other
 socket sees today's shapes: its strict decoder never meets a new key.
 
