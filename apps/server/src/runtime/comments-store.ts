@@ -2078,13 +2078,13 @@ export function releaseAnswerLock(
   );
 }
 
-/** Whether `lockId` still holds an unexpired confirmation lock on `commentId` (and matches `optionId` strictly when provided). */
+/** Whether `lockId` still holds an unexpired confirmation lock on `commentId` for the exact nonempty `optionId`. */
 export function holdsAnswerLock(
   sql: SqlStorage,
   commentId: string,
   lockId: string,
   nowMs: number,
-  optionId?: string,
+  optionId: string,
 ): boolean {
   sql.exec(
     "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
@@ -2097,12 +2097,12 @@ export function holdsAnswerLock(
       commentId,
     )
     .toArray()[0];
-  if (!row || row.lock_id !== lockId) return false;
   if (
-    optionId !== undefined &&
-    (row.option_id === null ||
-      row.option_id === "" ||
-      row.option_id !== optionId)
+    !row ||
+    row.lock_id !== lockId ||
+    !optionId ||
+    !row.option_id ||
+    row.option_id !== optionId
   ) {
     return false;
   }
