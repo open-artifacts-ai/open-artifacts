@@ -22,6 +22,7 @@ import {
   isAgy,
   notASession,
   parseT3CodeAgentRef,
+  parseT3CodeThreadId,
   procStartOf,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
@@ -70,6 +71,7 @@ import {
   inspectT3CodeRuntime,
   inspectT3CodeToken,
   readT3CodeThread,
+  resolveT3CodeThreadWorkspace,
   T3CODE_READ_TIMEOUT_MS,
   type T3CodeFetch,
   type T3CodeLivenessDeps,
@@ -158,6 +160,8 @@ export type Attest =
       cwd?: string;
       pid?: number;
       title?: string;
+      /** #4299: T3 Code says a person (or a naming launch) set the title. */
+      titleChosen?: true;
       linkOnly?: true;
       webHosted?: true;
     }
@@ -501,6 +505,34 @@ function defaultT3CodeProcEnv(
   return null;
 }
 
+/**
+ * #4299: whether `pid` is a provider process T3 Code started for a thread.
+ * Claude Code under T3 still writes `~/.claude/sessions/<pid>.json`, so the
+ * session scan would otherwise register a second, `claude-code` agent for the
+ * same thread. The process env carries `T3CODE_THREAD_ID`; where it cannot be
+ * read, the live T3 server among its ancestors says the same.
+ */
+export function runsUnderT3Code(
+  pid: number,
+  deps: {
+    procEnv?: (pid: number) => Record<string, string> | null;
+    ancestors?: (pid: number) => number[];
+    /** The live T3 Code server's pid, when one runs. */
+    t3ServerPid?: number | null;
+    platform?: NodeJS.Platform;
+  } = {},
+): boolean {
+  const readEnv =
+    deps.procEnv ??
+    ((p: number) => defaultT3CodeProcEnv(p, deps.platform ?? process.platform));
+  const env = readEnv(pid);
+  if (parseT3CodeThreadId(env?.T3CODE_THREAD_ID?.trim())) return true;
+  if (deps.t3ServerPid === undefined || deps.t3ServerPid === null) return false;
+  return (deps.ancestors ?? ancestorChain)(pid)
+    .slice(1)
+    .includes(deps.t3ServerPid);
+}
+
 function canonicalPath(p: string): string {
   try {
     return realpathSync(p);
@@ -565,6 +597,8 @@ export const T3CODE_REFUSALS = {
     "caller working directory does not match T3 Code thread workspace",
   t3code_proc_cwd_mismatch:
     "caller process cwd does not match T3 Code thread workspace",
+  t3code_no_workspace:
+    "could not resolve the T3 Code thread's workspace (no worktreePath, and its project's workspaceRoot was not found)",
 } as const;
 
 /** Maps a T3 Code attestation refusal message to a safe, secret-free event key. */
@@ -827,15 +861,52 @@ export async function attestT3Code(
     };
   }
 
-  if (read.thread.cwd) {
-    if (hello.cwd && !isSameOrSubdir(hello.cwd, read.thread.cwd)) {
+  // #4299: the namespace comes from T3's own record of where the thread
+  // works, never from the caller's hello.cwd: a project-root thread
+  // (worktreePath null) runs in its project's workspaceRoot.
+  const workspace = await resolveT3CodeThreadWorkspace({
+    runtime: runtime.runtime,
+    expectedOrigin: tokenInfo.record.origin,
+    token: tokenInfo.record.token,
+    thread: read.thread,
+    timeoutMs: deps.t3codeReadTimeoutMs ?? T3CODE_READ_TIMEOUT_MS,
+    fetch: deps.t3codeFetch,
+  });
+  if (!workspace.ok) {
+    if (workspace.kind === "unauthorized") {
+      return { ok: false, reason: T3CODE_REFUSALS.t3code_token_rejected };
+    }
+    return { ok: false, reason: T3CODE_REFUSALS.t3code_no_workspace };
+  }
+  const procCwd = deps.t3codeProcCwd ?? cwdOfPid;
+
+  if (workspace.source === "worktree") {
+    if (hello.cwd && !isSameOrSubdir(hello.cwd, workspace.cwd)) {
       return {
         ok: false,
         reason: T3CODE_REFUSALS.t3code_cwd_mismatch,
       };
     }
-    const osCwd = (deps.t3codeProcCwd ?? cwdOfPid)(hello.pid);
-    if (osCwd !== null && !isSameOrSubdir(osCwd, read.thread.cwd)) {
+    const osCwd = procCwd(hello.pid);
+    if (osCwd !== null && !isSameOrSubdir(osCwd, workspace.cwd)) {
+      return {
+        ok: false,
+        reason: T3CODE_REFUSALS.t3code_proc_cwd_mismatch,
+      };
+    }
+  } else {
+    // The MCP process may start in another folder (it can inherit
+    // ~/.claude), so hello.cwd says nothing here. The provider process T3
+    // started for the thread runs in the workspace: some process between the
+    // caller and the T3 server must be in it, by the OS's own word.
+    const chain = (deps.ancestors ?? ancestorChain)(hello.pid);
+    const serverAt = chain.indexOf(runtime.runtime.pid);
+    const below = serverAt === -1 ? [] : chain.slice(0, serverAt);
+    const inWorkspace = below.some((p) => {
+      const c = procCwd(p);
+      return c !== null && isSameOrSubdir(c, workspace.cwd);
+    });
+    if (!inWorkspace) {
       return {
         ok: false,
         reason: T3CODE_REFUSALS.t3code_proc_cwd_mismatch,
@@ -846,8 +917,9 @@ export async function attestT3Code(
   return {
     ok: true,
     pid: runtime.runtime.pid,
-    ...(read.thread.cwd ? { cwd: read.thread.cwd } : {}),
+    cwd: workspace.cwd,
     ...(read.thread.title ? { title: read.thread.title } : {}),
+    ...(read.thread.titleRenamed === true ? { titleChosen: true } : {}),
   };
 }
 

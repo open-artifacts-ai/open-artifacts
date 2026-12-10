@@ -79,9 +79,45 @@ How it works:
 - Each remote `machine.json` is piped over SSH `stdin` (with PTY disabled) and written atomically with mode `0600` inside `0700` `~/.oa-bus/`. Keys are never printed to stdout/stderr and never passed in command-line arguments.
 - Each provisioned host appears as its own entry in **Settings > Machines** and can be revoked in one click without affecting any other machine.
 
+## T3 Code
+
+Each T3 Code thread joins the bus as one `t3code` agent, named after the
+thread's title. Renaming the thread in T3 Code renames the agent within about
+10 seconds. A Claude Code session that T3 Code runs is that same agent: it never
+shows up a second time as a `claude-code` agent. A thread opened at a
+project's root registers under that project's folder (its `workspaceRoot` in
+T3 Code), whatever folder the MCP process started in.
+
+oa-bus delivers messages to a thread with T3 Code's `t3_thread_send`, which
+needs a token whose access is at least the thread's runtime mode. T3 Code
+starts threads in **Full access**, so authorize oa-bus with Full access:
+
+```sh
+oa-bus install --t3code-oauth
+```
+
+The command prints these steps, then opens T3 Code's sign-in page in your
+browser:
+
+1. In T3 Code, open **Settings → Sharing & access** (or run
+   `t3 auth pairing create`) and copy a **Sign-in code**.
+2. Paste it into the browser page.
+3. Under **What it may do**, pick **Full access** (or **Auto**, if your threads
+   run in Auto), then click **Approve**.
+
+**Read only** lets oa-bus list and read threads but never deliver to them. A
+token below a thread's mode cannot deliver to it either: T3 Code answers
+`runtime_mode_escalation_denied`, and the sender sees the message as
+**Refused** (not Queued). Run `oa-bus install --t3code-oauth` again and pick
+Full access, then send it again.
+
+`oa-bus doctor` shows the access the token was granted and warns only when a
+thread T3 Code lists runs above it (or when the token is read only).
+
 ## Diagnostics
 
 Run `oa-bus doctor` to verify:
 - Machine credential status and `0600` file permissions (`~/.oa-bus/machine.json`).
 - Local MCP proxy readiness (`oa-bus mcp-artifacts`).
 - Daemon connectivity, harness wiring, and namespaces.
+- T3 Code: the token's access against the runtime mode of each thread.
