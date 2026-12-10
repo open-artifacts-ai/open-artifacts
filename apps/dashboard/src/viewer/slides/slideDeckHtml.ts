@@ -907,6 +907,10 @@ const DARK_INK_LUM = rgbToLuminance(17, 24, 39);
 const LIGHT_INK_LUM = rgbToLuminance(243, 244, 246);
 const DARK_TAG_LUM = rgbToLuminance(30, 58, 138);
 const LIGHT_TAG_LUM = rgbToLuminance(127, 156, 255);
+const FILMSTRIP_SURFACE_RGBS: readonly (readonly [number, number, number])[] = [
+  [255, 255, 255], // light filmstrip card surface (#ffffff)
+  [28, 31, 35], // dark filmstrip card surface (#1c1f23)
+];
 
 function hslToRgb(
   h: number,
@@ -1137,6 +1141,50 @@ function splitTopLevelWhitespace(input: string): string[] {
   return tokens;
 }
 
+function isValidCssPosition(tokens: readonly string[]): boolean {
+  const isH = (t: string) => t === "left" || t === "right";
+  const isV = (t: string) => t === "top" || t === "bottom";
+  const isC = (t: string) => t === "center";
+  const isL = (t: string) => STOP_POS_RE.test(t);
+
+  if (tokens.length === 1) {
+    const t0 = tokens[0] ?? "";
+    return isH(t0) || isV(t0) || isC(t0) || isL(t0);
+  }
+  if (tokens.length === 2) {
+    const t0 = tokens[0] ?? "";
+    const t1 = tokens[1] ?? "";
+    // Standard x-then-y order, OR swapped keyword-only y-then-x order.
+    // Never allows two horizontal keywords (left/right) or two vertical keywords (top/bottom).
+    const orderedXY =
+      (isH(t0) || isC(t0) || isL(t0)) && (isV(t1) || isC(t1) || isL(t1));
+    const swappedKeywordsYX = (isV(t0) || isC(t0)) && (isH(t1) || isC(t1));
+    return orderedXY || swappedKeywordsYX;
+  }
+  if (tokens.length === 3) {
+    const t0 = tokens[0] ?? "";
+    const t1 = tokens[1] ?? "";
+    const t2 = tokens[2] ?? "";
+    return (
+      (isH(t0) && isL(t1) && (isV(t2) || isC(t2))) ||
+      (isV(t0) && isL(t1) && (isH(t2) || isC(t2))) ||
+      ((isV(t0) || isC(t0)) && isH(t1) && isL(t2)) ||
+      ((isH(t0) || isC(t0)) && isV(t1) && isL(t2))
+    );
+  }
+  if (tokens.length === 4) {
+    const t0 = tokens[0] ?? "";
+    const t1 = tokens[1] ?? "";
+    const t2 = tokens[2] ?? "";
+    const t3 = tokens[3] ?? "";
+    return (
+      (isH(t0) && isL(t1) && isV(t2) && isL(t3)) ||
+      (isV(t0) && isL(t1) && isH(t2) && isL(t3))
+    );
+  }
+  return false;
+}
+
 function isValidRadialPrelude(arg: string): boolean {
   const normalized = arg.trim().toLowerCase().replace(/\s+/g, " ");
   if (!normalized) return false;
@@ -1183,19 +1231,7 @@ function isValidRadialPrelude(arg: string): boolean {
 
   if (posPart) {
     const posTokens = posPart.split(/\s+/).filter(Boolean);
-    if (posTokens.length === 0 || posTokens.length > 4) return false;
-    for (const tok of posTokens) {
-      if (
-        tok !== "left" &&
-        tok !== "center" &&
-        tok !== "right" &&
-        tok !== "top" &&
-        tok !== "bottom" &&
-        !STOP_POS_RE.test(tok)
-      ) {
-        return false;
-      }
-    }
+    if (!isValidCssPosition(posTokens)) return false;
   }
 
   return true;
@@ -1212,10 +1248,38 @@ function parseStrictColorStop(arg: string): ParsedSolidColor | null {
   return color;
 }
 
+interface EffectiveBackdropStop {
+  rgb: readonly [number, number, number];
+  luminance: number;
+}
+
 interface ParsedBackground {
   css: string;
-  stops: ParsedSolidColor[];
+  stops: EffectiveBackdropStop[];
   stopLuminances: number[];
+}
+
+function resolveEffectiveBackdropStops(
+  stops: readonly ParsedSolidColor[],
+): EffectiveBackdropStop[] {
+  const effective: EffectiveBackdropStop[] = [];
+  for (const stop of stops) {
+    if (stop.alpha < 1) {
+      for (const surfaceRgb of FILMSTRIP_SURFACE_RGBS) {
+        const rgb = compositeRgbOver(stop.rgb, stop.alpha, surfaceRgb);
+        effective.push({
+          rgb,
+          luminance: rgbToLuminance(rgb[0], rgb[1], rgb[2]),
+        });
+      }
+    } else {
+      effective.push({
+        rgb: stop.rgb,
+        luminance: stop.luminance,
+      });
+    }
+  }
+  return effective;
 }
 
 function isBrowserSupportedBackground(candidate: string): boolean {
@@ -1284,10 +1348,11 @@ function parseStrictBackground(
   if (solid) {
     if (solid.alpha < MIN_OPAQUE_ALPHA) return null;
     if (!isBrowserSupportedBackground(cleaned)) return null;
+    const effectiveStops = resolveEffectiveBackdropStops([solid]);
     return {
       css: cleaned,
-      stops: [solid],
-      stopLuminances: [solid.luminance],
+      stops: effectiveStops,
+      stopLuminances: effectiveStops.map((s) => s.luminance),
     };
   }
 
@@ -1335,17 +1400,20 @@ function parseStrictBackground(
   const stopArgs = args.slice(stopStart);
   if (stopArgs.length < 2 || stopArgs.length > 16) return null;
 
-  const stops: ParsedSolidColor[] = [];
-  const stopLuminances: number[] = [];
+  const rawStops: ParsedSolidColor[] = [];
   for (const stopArg of stopArgs) {
     const parsedStop = parseStrictColorStop(stopArg);
     if (!parsedStop) return null;
-    stops.push(parsedStop);
-    stopLuminances.push(parsedStop.luminance);
+    rawStops.push(parsedStop);
   }
 
   if (!isBrowserSupportedBackground(cleaned)) return null;
-  return { css: cleaned, stops, stopLuminances };
+  const effectiveStops = resolveEffectiveBackdropStops(rawStops);
+  return {
+    css: cleaned,
+    stops: effectiveStops,
+    stopLuminances: effectiveStops.map((s) => s.luminance),
+  };
 }
 
 function splitCssList(input: string, delimiter: string): string[] {
@@ -1491,7 +1559,7 @@ function minContrastAgainstStops(
 
 function minInkContrastAgainstStops(
   ink: ParsedSolidColor,
-  stops: readonly ParsedSolidColor[],
+  stops: readonly EffectiveBackdropStop[],
 ): number {
   let worst = Number.POSITIVE_INFINITY;
   for (const stop of stops) {

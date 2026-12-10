@@ -924,6 +924,92 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     );
     expect(styles["within-bound"]?.color).toBe("#f3f4f6");
   });
+
+  it("composites translucent background stops over both light (#ffffff) and dark (#1c1f23) filmstrip surfaces before ink contrast checks", () => {
+    const slides: SlidesManifest["slides"] = [
+      {
+        id: "translucent-bg-reject-ink",
+        title: "Reject Ink",
+        text: "",
+        alt: [],
+      },
+      {
+        id: "translucent-bg-grad",
+        title: "Reject Grad Ink",
+        text: "",
+        alt: [],
+      },
+      {
+        id: "translucent-bg-keep-ink",
+        title: "Keep Strong Ink",
+        text: "",
+        alt: [],
+      },
+    ];
+    const html = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="translucent-bg-reject-ink" style="background: rgba(255,255,255,0.85); color: rgba(90,90,90,0.85)"><h1>1</h1></section>
+      <section class="slide" data-slide-id="translucent-bg-grad" style="background: linear-gradient(rgba(255,255,255,0.85), rgba(248,250,252,0.85)); color: rgba(90,90,90,0.85)"><h1>2</h1></section>
+      <section class="slide" data-slide-id="translucent-bg-keep-ink" style="background: rgba(255,255,255,0.85); color: rgba(0,0,0,0.85)"><h1>3</h1></section>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(slides, html);
+
+    // rgba(90,90,90,0.85) over rgba(255,255,255,0.85) composited on #1c1f23 drops below 4.5:1 -> rejects extracted ink and selects #111827
+    expect(styles["translucent-bg-reject-ink"]?.background).toBe(
+      "rgba(255,255,255,0.85)",
+    );
+    expect(styles["translucent-bg-reject-ink"]?.color).toBe("#111827");
+
+    expect(styles["translucent-bg-grad"]?.background).toBe(
+      "linear-gradient(rgba(255,255,255,0.85), rgba(248,250,252,0.85))",
+    );
+    expect(styles["translucent-bg-grad"]?.color).toBe("#111827");
+
+    // Strong dark ink rgba(0,0,0,0.85) stays >= 4.5:1 across both light and dark surface composites
+    expect(styles["translucent-bg-keep-ink"]?.background).toBe(
+      "rgba(255,255,255,0.85)",
+    );
+    expect(styles["translucent-bg-keep-ink"]?.color).toBe("rgba(0,0,0,0.85)");
+  });
+
+  it("strictly rejects invalid radial-gradient at-position axis combinations even when globalThis.CSS is undefined", () => {
+    vi.stubGlobal("CSS", undefined);
+
+    const slides: SlidesManifest["slides"] = [
+      { id: "bad-left-left", title: "Left Left", text: "", alt: [] },
+      { id: "bad-left-right", title: "Left Right", text: "", alt: [] },
+      { id: "bad-top-top", title: "Top Top", text: "", alt: [] },
+      { id: "bad-top-bottom", title: "Top Bottom", text: "", alt: [] },
+      { id: "bad-four-same-axis", title: "Four Same Axis", text: "", alt: [] },
+      { id: "ok-top-left", title: "Top Left", text: "", alt: [] },
+      { id: "ok-four-val", title: "Four Val", text: "", alt: [] },
+    ];
+    const html = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="bad-left-left" style="background: radial-gradient(circle at left left, white, snow)"><h1>1</h1></section>
+      <section class="slide" data-slide-id="bad-left-right" style="background: radial-gradient(circle at left right, white, snow)"><h1>2</h1></section>
+      <section class="slide" data-slide-id="bad-top-top" style="background: radial-gradient(circle at top top, white, snow)"><h1>3</h1></section>
+      <section class="slide" data-slide-id="bad-top-bottom" style="background: radial-gradient(circle at top bottom, white, snow)"><h1>4</h1></section>
+      <section class="slide" data-slide-id="bad-four-same-axis" style="background: radial-gradient(circle at left 10px right 20px, white, snow)"><h1>5</h1></section>
+      <section class="slide" data-slide-id="ok-top-left" style="background: radial-gradient(circle at top left, #0f172a, #1e293b)"><h1>6</h1></section>
+      <section class="slide" data-slide-id="ok-four-val" style="background: radial-gradient(circle at left 10px top 20px, #0f172a, #1e293b)"><h1>7</h1></section>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(slides, html);
+
+    expect(styles["bad-left-left"]).toBeUndefined();
+    expect(styles["bad-left-right"]).toBeUndefined();
+    expect(styles["bad-top-top"]).toBeUndefined();
+    expect(styles["bad-top-bottom"]).toBeUndefined();
+    expect(styles["bad-four-same-axis"]).toBeUndefined();
+    expect(styles["ok-top-left"]?.background).toBe(
+      "radial-gradient(circle at top left, #0f172a, #1e293b)",
+    );
+    expect(styles["ok-top-left"]?.color).toBe("#f3f4f6");
+    expect(styles["ok-four-val"]?.background).toBe(
+      "radial-gradient(circle at left 10px top 20px, #0f172a, #1e293b)",
+    );
+    expect(styles["ok-four-val"]?.color).toBe("#f3f4f6");
+  });
 });
 
 describe("Slides manual editing UI (#4232 slice 1)", () => {
