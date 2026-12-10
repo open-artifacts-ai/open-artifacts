@@ -32,6 +32,7 @@ import {
   MessageSquarePlus,
 } from "lucide-react";
 import {
+  type FocusEventHandler,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -209,16 +210,20 @@ const H1_EDITING =
 function TitleTooltip({
   title,
   editable = false,
+  onFocus,
   children,
 }: {
   title: string;
   editable?: boolean;
+  onFocus?: FocusEventHandler<HTMLButtonElement>;
   children: ReactNode;
 }) {
   return (
-    <TooltipProvider disableHoverableContent>
+    <TooltipProvider delayDuration={400} disableHoverableContent>
       <Tooltip>
-        <TooltipTrigger asChild>{children}</TooltipTrigger>
+        <TooltipTrigger asChild onFocus={onFocus}>
+          {children}
+        </TooltipTrigger>
         <TooltipContent
           side="bottom"
           align="start"
@@ -260,6 +265,8 @@ function EditableTitle({
   const inputRef = useRef<HTMLInputElement>(null);
   // Enter/Escape return focus to the title; a blur elsewhere keeps it there.
   const refocus = useRef(false);
+  // Suppress focus-triggered tooltip while programmatically refocusing after rename (#4268).
+  const suppressFocusTip = useRef(false);
   // A fresh doc opens with its TitleBar title focused and selected, ready to type over.
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount only for a fresh doc.
   useEffect(() => {
@@ -270,7 +277,12 @@ function EditableTitle({
   useEffect(() => {
     if (!editing && refocus.current) {
       refocus.current = false;
-      button.current?.focus();
+      suppressFocusTip.current = true;
+      try {
+        button.current?.focus();
+      } finally {
+        suppressFocusTip.current = false;
+      }
     }
   }, [editing]);
 
@@ -312,7 +324,13 @@ function EditableTitle({
   if (!editing)
     return (
       <h1 className={H1}>
-        <TitleTooltip title={artifact.title} editable>
+        <TitleTooltip
+          title={artifact.title}
+          editable
+          onFocus={(e) => {
+            if (suppressFocusTip.current) e.preventDefault();
+          }}
+        >
           <button
             ref={button}
             type="button"

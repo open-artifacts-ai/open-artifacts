@@ -210,3 +210,49 @@ test("390px mobile preserves two-row phone layout with long title + folder pill"
   expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
   expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
 });
+
+for (const width of [1280, 390] as const) {
+  test(`${width}px rename: Enter and Escape refocus title without opening tooltip, while keyboard Tab focus still opens it`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/a/${ARTIFACT_ID}?flags=folders.enabled`);
+
+    const bar = page.locator(".oa-vt").first();
+    const renameBtn = bar.locator("h1 [data-rename-title]");
+    const tooltip = page.locator('[data-slot="tooltip-content"]');
+    await expect(renameBtn).toBeVisible();
+    await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
+
+    // Escape exits rename and returns focus to the title button with no tooltip.
+    await renameBtn.click();
+    const input = bar.getByRole("textbox", { name: "Title" });
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await input.press("Escape");
+    await expect(input).toHaveCount(0);
+    await expect(renameBtn).toBeFocused();
+    await expect(tooltip).toHaveCount(0);
+
+    // Enter saves rename and returns focus to the title button with no tooltip.
+    await renameBtn.click();
+    await expect(input).toBeVisible();
+    await input.fill("Renamed Without Tooltip Flash");
+    await input.press("Enter");
+    await expect(input).toHaveCount(0);
+    await expect(renameBtn).toHaveText("Renamed Without Tooltip Flash");
+    await expect(renameBtn).toBeFocused();
+    await expect(tooltip).toHaveCount(0);
+
+    // Normal keyboard Tab focus onto the title button still opens the tooltip.
+    await page.keyboard.press("Tab");
+    await expect(renameBtn).not.toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(renameBtn).toBeFocused();
+    await expect(tooltip.first()).toBeVisible();
+    await expect(tooltip.first()).toContainText(
+      "Renamed Without Tooltip Flash",
+    );
+    await expect(tooltip.first()).toContainText("Click to rename");
+  });
+}

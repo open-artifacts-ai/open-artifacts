@@ -152,9 +152,11 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     expect(titleBar.querySelector("[data-access-label]")).toBeNull();
     expect(titleBar.querySelector("[data-publisher]")).toBeNull();
 
-    // Escape restores secondary pills and truncate immediately.
+    // Escape restores secondary pills and truncate immediately without popping the title tooltip.
     fireEvent.keyDown(input, { key: "Escape" });
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(document.querySelector("[data-rename-title]")).toHaveFocus();
+    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
     expect(titleBar.querySelector("h1")).toHaveClass("truncate");
     expect(
       titleBar.querySelector("[data-viewer-folder-pill]"),
@@ -184,7 +186,7 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     expect(titleBar.querySelector("[data-access-label]")).toBeInTheDocument();
     expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
 
-    // Enter saves and restores secondary pills immediately.
+    // Enter saves and restores secondary pills immediately without popping the title tooltip.
     fireEvent.click(
       document.querySelector("[data-rename-title]") as HTMLElement,
     );
@@ -195,6 +197,8 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     fireEvent.change(inputEnter, { target: { value: "Mobile Renamed Title" } });
     fireEvent.keyDown(inputEnter, { key: "Enter" });
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    expect(document.querySelector("[data-rename-title]")).toHaveFocus();
+    expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
     expect(
       titleBar.querySelector("[data-viewer-folder-pill]"),
     ).toBeInTheDocument();

@@ -94,6 +94,13 @@ function serveLongTitleArtifact({ editable }: { editable: boolean }) {
   };
   server.use(
     http.get(`*${R.artifact(a.id)}`, () => HttpResponse.json(enriched)),
+    http.patch(`*${R.artifact(a.id)}`, async ({ request }) => {
+      const body = (await request.json()) as { title?: string };
+      return HttpResponse.json({
+        ...enriched,
+        title: body.title ?? enriched.title,
+      });
+    }),
   );
   return enriched;
 }
@@ -176,9 +183,71 @@ describe("TitleBar desktop single-row truncation & tooltip (#4268)", () => {
       act(() => {
         fireEvent.pointerMove(heading);
       });
+      // delayDuration={400}: moving across the title does not flash immediately.
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]'),
+      ).toBeNull();
       const tip = await screen.findByRole("tooltip");
       expect(tip.textContent).toBe(LONG_TITLE);
       expect(tip.textContent).not.toContain("Click to rename");
+    });
+  }
+
+  for (const width of [1280, 390] as const) {
+    it(`does not open tooltip when refocusing title button after Escape or Enter in rename at ${width}px, while normal focus still opens it`, async () => {
+      mockViewportWidth(width);
+      const artifact = serveLongTitleArtifact({ editable: true });
+
+      mount(viewerPath(artifact.id));
+      await screen.findByRole("heading", { level: 1, name: LONG_TITLE });
+
+      // Escape returns focus to the title button without opening the tooltip.
+      fireEvent.click(
+        document.querySelector("[data-rename-title]") as HTMLElement,
+      );
+      const inputEsc = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Title",
+      });
+      fireEvent.keyDown(inputEsc, { key: "Escape" });
+      expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+      const btnAfterEsc = document.querySelector(
+        "[data-rename-title]",
+      ) as HTMLElement;
+      expect(btnAfterEsc).toHaveFocus();
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]'),
+      ).toBeNull();
+      expect(screen.queryByRole("tooltip")).toBeNull();
+
+      // Enter saves and returns focus to the title button without opening the tooltip.
+      fireEvent.click(btnAfterEsc);
+      const inputEnter = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Title",
+      });
+      fireEvent.change(inputEnter, {
+        target: { value: "Renamed Without Focus Tooltip" },
+      });
+      fireEvent.keyDown(inputEnter, { key: "Enter" });
+      expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+      const btnAfterEnter = document.querySelector(
+        "[data-rename-title]",
+      ) as HTMLElement;
+      expect(btnAfterEnter).toHaveFocus();
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]'),
+      ).toBeNull();
+      expect(screen.queryByRole("tooltip")).toBeNull();
+
+      // Subsequent normal keyboard focus still opens the tooltip.
+      act(() => {
+        fireEvent.blur(btnAfterEnter);
+        fireEvent.focus(btnAfterEnter);
+      });
+      const tip = await screen.findByRole("tooltip");
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]'),
+      ).not.toBeNull();
+      expect(tip.textContent).toContain("Click to rename");
     });
   }
 

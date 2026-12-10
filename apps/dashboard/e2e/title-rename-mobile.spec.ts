@@ -137,9 +137,13 @@ for (const colorScheme of ["light", "dark"] as const) {
         expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
         expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
 
-        // Escape restores secondary pills immediately.
+        // Escape restores secondary pills immediately without opening the title tooltip.
         await input.press("Escape");
         await expect(input).toHaveCount(0);
+        await expect(bar.locator("[data-rename-title]")).toBeFocused();
+        await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(
+          0,
+        );
         await expect(bar.locator("[data-chip-opens-sheet]")).toBeVisible();
         await expect(bar.locator("[data-publisher]")).toBeVisible();
         if (withFolder) {
@@ -158,7 +162,7 @@ for (const colorScheme of ["light", "dark"] as const) {
           await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
         }
 
-        // Enter saves and restores secondary pills immediately.
+        // Enter saves and restores secondary pills immediately without opening the title tooltip.
         await bar.locator("[data-rename-title]").click();
         await expect(input).toBeVisible();
         await input.fill("Updated Mobile Title");
@@ -166,6 +170,10 @@ for (const colorScheme of ["light", "dark"] as const) {
         await expect(input).toHaveCount(0);
         await expect(bar.locator("[data-rename-title]")).toHaveText(
           "Updated Mobile Title",
+        );
+        await expect(bar.locator("[data-rename-title]")).toBeFocused();
+        await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(
+          0,
         );
         await expect(bar.locator("[data-chip-opens-sheet]")).toBeVisible();
         await expect(bar.locator("[data-publisher]")).toBeVisible();
@@ -254,6 +262,27 @@ test.describe("tablet and desktop viewports (>= 768px with folder pill)", () => 
       expect(m.inputRight).toBeLessThanOrEqual((m.folderLeft as number) + 0.5);
       expect(m.barScrollWidth).toBeLessThanOrEqual(m.barClientWidth);
       expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
+
+      // Escape and Enter refocus the title button without popping the title tooltip.
+      await input.press("Escape");
+      await expect(input).toHaveCount(0);
+      await expect(bar.locator("[data-rename-title]")).toBeFocused();
+      await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(
+        0,
+      );
+
+      await bar.locator("[data-rename-title]").click();
+      await expect(input).toBeVisible();
+      await input.fill(`Renamed At ${width}px`);
+      await input.press("Enter");
+      await expect(input).toHaveCount(0);
+      await expect(bar.locator("[data-rename-title]")).toHaveText(
+        `Renamed At ${width}px`,
+      );
+      await expect(bar.locator("[data-rename-title]")).toBeFocused();
+      await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(
+        0,
+      );
     });
   }
 });
