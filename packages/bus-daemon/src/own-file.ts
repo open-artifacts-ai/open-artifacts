@@ -75,8 +75,100 @@ const SDDL_DENY_ACE_TYPES = new Set(["D", "OD", "XD"]);
 /** Explicit SDDL allow ACE types in a DACL. */
 const SDDL_ALLOW_ACE_TYPES = new Set(["A", "OA", "XA", "ZA"]);
 
+/** Official Microsoft SDDL SACL ACE types (Sddl.h / ace-strings). */
+const SDDL_SACL_ACE_TYPES = new Set([
+  "AU",
+  "AL",
+  "OU",
+  "OL",
+  "ML",
+  "SP",
+  "RA",
+  "XU",
+  "TL",
+  "FL",
+]);
+
+/**
+ * Official Microsoft SDDL 2-letter SID string aliases
+ * (https://learn.microsoft.com/en-us/windows/win32/secauthz/sid-strings).
+ */
+const SDDL_SID_ALIASES = new Set([
+  "AA",
+  "AC",
+  "AN",
+  "AO",
+  "AP",
+  "AU",
+  "BA",
+  "BG",
+  "BO",
+  "BU",
+  "CA",
+  "CD",
+  "CG",
+  "CN",
+  "CO",
+  "CY",
+  "DA",
+  "DC",
+  "DD",
+  "DG",
+  "DU",
+  "EA",
+  "ED",
+  "EK",
+  "ER",
+  "ES",
+  "HA",
+  "HI",
+  "HO",
+  "IS",
+  "IU",
+  "KA",
+  "LA",
+  "LG",
+  "LS",
+  "LU",
+  "LW",
+  "ME",
+  "MP",
+  "MU",
+  "NO",
+  "NS",
+  "NU",
+  "OW",
+  "PA",
+  "PO",
+  "PS",
+  "PU",
+  "RA",
+  "RC",
+  "RD",
+  "RE",
+  "RM",
+  "RO",
+  "RS",
+  "RU",
+  "SA",
+  "SH",
+  "SI",
+  "SO",
+  "SS",
+  "SU",
+  "SY",
+  "UD",
+  "WD",
+  "WR",
+]);
+
 /** Strict Microsoft SDDL DACL/SACL flag tokens (`P`, `AR`, `AI`; MS-DTYP 2.5.1.1). */
 const SDDL_ACL_FLAGS_RE = /^(?:P|AR|AI)*$/i;
+
+function isValidSddlSid(raw: string): boolean {
+  const upper = raw.trim().toUpperCase();
+  return WIN_SID_RE.test(upper) || SDDL_SID_ALIASES.has(upper);
+}
 
 /**
  * Walks consecutive top-level `(...)` SDDL ACE blocks starting at `startIdx`,
@@ -180,21 +272,26 @@ export function parseWinSddlAcl(
 
   // Locate the SDDL line and require an explicit Owner (`O:<ownerSid>`) + DACL (`D:...`).
   let rawOwner: string | undefined;
+  let rawGroup: string | undefined;
   let daclAndTail: string | undefined;
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || /^[A-Z]:[\\/]/i.test(line)) continue;
     const sddlMatch =
-      /^O:([A-Z]{2}|S-1-\d+(?:-\d+)+)(?:G:(?:[A-Z]{2}|S-1-\d+(?:-\d+)+))?D:([^\r\n]*)$/i.exec(
+      /^O:([A-Z]{2}|S-1-\d+(?:-\d+)+)(?:G:([A-Z]{2}|S-1-\d+(?:-\d+)+))?D:([^\r\n]*)$/i.exec(
         line,
       );
     if (!sddlMatch) continue;
     rawOwner = (sddlMatch[1] ?? "").trim();
-    daclAndTail = (sddlMatch[2] ?? "").trim();
+    rawGroup = sddlMatch[2]?.trim();
+    daclAndTail = (sddlMatch[3] ?? "").trim();
     break;
   }
 
   if (!rawOwner || !daclAndTail) {
+    return { ok: false, why: "cannot verify Windows ACL" };
+  }
+  if (rawGroup && !isValidSddlSid(rawGroup)) {
     return { ok: false, why: "cannot verify Windows ACL" };
   }
   const normalizedOwner = rawOwner.toUpperCase();
@@ -240,8 +337,10 @@ export function parseWinSddlAcl(
           return { ok: false, why: "cannot verify Windows ACL" };
         }
         for (const saclAce of parsedSacl.aces) {
-          const saclAceType = (saclAce.split(";")[0] ?? "").trim();
-          if (!/^[A-Z]{1,2}$/i.test(saclAceType)) {
+          const saclAceType = (saclAce.split(";")[0] ?? "")
+            .trim()
+            .toUpperCase();
+          if (!SDDL_SACL_ACE_TYPES.has(saclAceType)) {
             return { ok: false, why: "cannot verify Windows ACL" };
           }
         }
