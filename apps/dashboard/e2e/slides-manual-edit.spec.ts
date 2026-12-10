@@ -46,9 +46,9 @@ const SAMPLE_DECK_HTML = `<!doctype html>
 </head>
 <body>
 <div class="os-stage"><div class="os-frame" id="os-frame" data-osd-canvas>
-  <div class="os-page" data-idx="0"><main data-slide-id="cover"><h1>The Invisible Architecture of Color.</h1></main></div>
-  <div class="os-page" data-idx="1" hidden><main data-slide-id="trap"><h1>HSL Trap</h1></main></div>
-  <div class="os-page" data-idx="2" hidden><main data-slide-id="oklch"><h1>Enter OKLCH.</h1></main></div>
+  <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec"><h1>The Invisible Architecture of Color.</h1></main></div>
+  <div class="os-page" data-idx="1" hidden><main data-slide-id="trap" style="background:#0f2636;color:#f4efe6"><h1>HSL Trap</h1></main></div>
+  <div class="os-page" data-idx="2" hidden><main data-slide-id="oklch" style="background:#f6f3ec"><h1>Enter OKLCH.</h1></main></div>
 </div></div>
 <div class="os-counter"><span id="os-cur">1</span> / <span id="os-total">3</span></div>
 <script>
@@ -334,9 +334,15 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     await expect(page.locator("[data-slides-filmstrip]")).toBeVisible();
     await expect(page.locator("[data-slides-floating-bar]")).toBeVisible();
 
-    // Visual parity with DoR: dark contrasting filmstrip miniature stage + soft-tinted Ask Agent pill
+    // Visual parity with DoR (/tmp/dor-4232-v3.html): per-slide miniature backgrounds, 6px padding (0px border), and soft-tinted Ask Agent pill
+    await expect(page.locator(".oa-slides-film-mini").nth(0)).toHaveCSS(
+      "background-color",
+      "rgb(11, 13, 18)",
+    );
     const lightVisuals = await page.evaluate(() => {
-      const mini = document.querySelector(".oa-slides-film-mini");
+      const minis = Array.from(
+        document.querySelectorAll<HTMLElement>(".oa-slides-film-mini"),
+      );
       const ask = document.querySelector(
         "[data-slides-bottom-dock] .oa-ask-trigger",
       );
@@ -349,12 +355,20 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
       const expectedBorder = getComputedStyle(probe).borderTopColor;
       const expectedFg = getComputedStyle(probe).color;
       probe.remove();
-      const miniStyle = mini ? getComputedStyle(mini) : null;
+      const miniStyles = minis.map((m) => {
+        const cs = getComputedStyle(m);
+        return {
+          justify: cs.justifyContent,
+          bg: cs.backgroundColor,
+          color: cs.color,
+          paddingTop: cs.paddingTop,
+          paddingLeft: cs.paddingLeft,
+          borderTopWidth: cs.borderTopWidth,
+        };
+      });
       const askStyle = ask ? getComputedStyle(ask) : null;
       return {
-        miniJustify: miniStyle?.justifyContent,
-        miniBgImage: miniStyle?.backgroundImage,
-        miniColor: miniStyle?.color,
+        miniStyles,
         hasSnippet: Boolean(
           document.querySelector(".oa-slides-film-mini-snippet"),
         ),
@@ -366,8 +380,24 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
         expectedFg,
       };
     });
-    expect(lightVisuals.miniJustify).toBe("space-between");
-    expect(lightVisuals.miniBgImage).toContain("linear-gradient");
+    expect(lightVisuals.miniStyles).toHaveLength(3);
+    expect(lightVisuals.miniStyles[0]).toMatchObject({
+      justify: "space-between",
+      bg: "rgb(11, 13, 18)",
+      color: "rgb(246, 243, 236)",
+      paddingTop: "6px",
+      paddingLeft: "6px",
+      borderTopWidth: "0px",
+    });
+    expect(lightVisuals.miniStyles[1]).toMatchObject({
+      bg: "rgb(15, 38, 54)",
+      color: "rgb(244, 239, 230)",
+    });
+    // Light slide (#f6f3ec) automatically gets dark contrasting ink (#111418)!
+    expect(lightVisuals.miniStyles[2]).toMatchObject({
+      bg: "rgb(246, 243, 236)",
+      color: "rgb(17, 20, 24)",
+    });
     expect(lightVisuals.hasSnippet).toBe(false);
     expect(lightVisuals.askBg).toBe(lightVisuals.expectedSoft);
     expect(lightVisuals.askBorder).toBe(lightVisuals.expectedBorder);

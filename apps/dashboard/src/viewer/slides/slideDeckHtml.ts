@@ -162,7 +162,8 @@ function resolveSlideDeck(
     };
   }
 
-  // If slide nodes carry explicit IDs, require a strict 1:1 bijection with slides.json.
+  // If slide nodes carry explicit IDs, require a strict 1:1 ORDER + ID match with slides.json.
+  // Never mutate when HTML DOM slide order disagrees with slides.json.
   if (withIds.length !== ctx.nodes.length) return null;
 
   const nodeById = new Map<string, HTMLElement>();
@@ -171,7 +172,7 @@ function resolveSlideDeck(
     const info = extracted[i];
     const node = ctx.nodes[i];
     if (!info?.id || !node) return null;
-    if (!manifestIdSet.has(info.id)) return null;
+    if (info.id !== manifestIds[i]) return null;
     if (nodeById.has(info.id)) return null;
     if (info.attr === "data-slide-id") hasDataSlideId = true;
     nodeById.set(info.id, node);
@@ -266,29 +267,56 @@ function buildNewOsPageNode(
 function buildNewSlideElementNode(
   doc: Document,
   marker: SlideElementMarker,
+  existingNodes: readonly HTMLElement[],
   slideId: string,
   title: string,
   body: string,
   idAttr: ExplicitIdAttr,
 ): HTMLElement {
-  const section = doc.createElement("section");
-  if (marker === "data-slide-id") {
-    section.setAttribute("data-slide-id", slideId);
-  } else if (marker === "data-slide") {
-    section.setAttribute("data-slide", "");
-    if (idAttr === "data-slide-id") {
-      section.setAttribute("data-slide-id", slideId);
-    } else if (idAttr === "id") {
-      section.setAttribute("id", slideId);
-    }
-  } else {
-    section.className = "slide";
-    if (idAttr === "data-slide-id") {
-      section.setAttribute("data-slide-id", slideId);
-    } else if (idAttr === "id") {
-      section.setAttribute("id", slideId);
-    }
+  const firstTag = existingNodes[0]?.tagName.toLowerCase();
+  const tag =
+    firstTag &&
+    (firstTag === "section" || firstTag === "div" || firstTag === "article") &&
+    existingNodes.every((n) => n.tagName.toLowerCase() === firstTag)
+      ? firstTag
+      : "section";
+  const section = doc.createElement(tag);
+
+  // Preserve every shared slide selector marker (class="slide", data-slide, data-slide-id / id)
+  // so decks like `.slide[data-slide-id]` keep matching `.slide` counts after Add.
+  const allHaveSlideClass =
+    marker === "class-slide" ||
+    (existingNodes.length > 0 &&
+      existingNodes.every((n) => n.classList.contains("slide")));
+  if (allHaveSlideClass) {
+    section.classList.add("slide");
   }
+
+  const allHaveDataSlide =
+    marker === "data-slide" ||
+    (existingNodes.length > 0 &&
+      existingNodes.every((n) => n.hasAttribute("data-slide")));
+  if (allHaveDataSlide) {
+    section.setAttribute("data-slide", "");
+  }
+
+  if (marker === "data-slide-id" || idAttr === "data-slide-id") {
+    section.setAttribute("data-slide-id", slideId);
+    if (
+      existingNodes.length > 0 &&
+      existingNodes.every(
+        (n) =>
+          n.hasAttribute("id") &&
+          n.getAttribute("id")?.trim() ===
+            n.getAttribute("data-slide-id")?.trim(),
+      )
+    ) {
+      section.setAttribute("id", slideId);
+    }
+  } else if (idAttr === "id") {
+    section.setAttribute("id", slideId);
+  }
+
   const h1 = doc.createElement("h1");
   h1.textContent = title;
   const p = doc.createElement("p");
@@ -395,6 +423,7 @@ export function addSlideToDeck(
     const node = buildNewSlideElementNode(
       ctx.doc,
       ctx.marker,
+      ctx.nodes,
       slideId,
       title,
       body,
@@ -557,4 +586,624 @@ export function deleteSlideFromDeck(
     selectedIndex: nextIndex,
     slideId: nextSlide?.id ?? "",
   };
+}
+
+export interface SlideMiniStyle {
+  background: string;
+  color: string;
+  tagColor: string;
+}
+
+const UNSAFE_CSS_RE =
+  /(?:url|image-set|expression|attr|env)\s*\(|@import|[;{}<>\\]/i;
+const CSS_KEYWORD_SKIP_RE =
+  /^(?:none|transparent|inherit|initial|unset|revert|revert-layer|currentcolor)$/i;
+const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const FUNC_COLOR_RE =
+  /^(?:rgb|rgba|hsl|hsla|hwb|oklch|oklab|lch|lab|color-mix)\([^;{}<>\\]+\)$/i;
+const GRADIENT_RE =
+  /^(?:repeating-)?(?:linear|radial|conic)-gradient\([^;{}<>\\]+\)$/i;
+const NAMED_COLOR_RE = /^[a-z]{3,24}$/i;
+
+const NAMED_RGB: Readonly<Record<string, [number, number, number]>> = {
+  black: [0, 0, 0],
+  white: [255, 255, 255],
+  ivory: [255, 255, 240],
+  beige: [245, 245, 220],
+  linen: [250, 240, 230],
+  snow: [255, 250, 250],
+  cream: [255, 253, 208],
+  whitesmoke: [245, 245, 245],
+  gainsboro: [220, 220, 220],
+  lightgray: [211, 211, 211],
+  lightgrey: [211, 211, 211],
+  silver: [192, 192, 192],
+  gray: [128, 128, 128],
+  grey: [128, 128, 128],
+  darkgray: [169, 169, 169],
+  darkgrey: [169, 169, 169],
+  dimgray: [105, 105, 105],
+  dimgrey: [105, 105, 105],
+  slategray: [112, 128, 144],
+  darkslategray: [47, 79, 79],
+  navy: [0, 0, 128],
+  midnightblue: [25, 25, 112],
+  darkblue: [0, 0, 139],
+  blue: [0, 0, 255],
+  royalblue: [65, 105, 225],
+  skyblue: [135, 206, 235],
+  lightblue: [173, 216, 230],
+  aliceblue: [240, 248, 255],
+  teal: [0, 128, 128],
+  cyan: [0, 255, 255],
+  aqua: [0, 255, 255],
+  mintcream: [245, 255, 250],
+  green: [0, 128, 0],
+  darkgreen: [0, 100, 0],
+  forestgreen: [34, 139, 34],
+  lime: [0, 255, 0],
+  yellow: [255, 255, 0],
+  lightyellow: [255, 255, 224],
+  gold: [255, 215, 0],
+  orange: [255, 165, 0],
+  coral: [255, 127, 80],
+  tomato: [255, 99, 71],
+  red: [255, 0, 0],
+  darkred: [139, 0, 0],
+  crimson: [220, 20, 60],
+  maroon: [128, 0, 0],
+  pink: [255, 192, 203],
+  lavender: [230, 230, 250],
+  purple: [128, 0, 128],
+  indigo: [75, 0, 130],
+  violet: [238, 130, 238],
+  plum: [221, 160, 221],
+  brown: [165, 42, 42],
+  tan: [210, 180, 140],
+  wheat: [245, 222, 179],
+};
+
+function hasBalancedParens(value: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
+function resolveCssVars(
+  raw: string,
+  vars: ReadonlyMap<string, string>,
+  depth = 0,
+): string {
+  if (depth > 4 || !raw.includes("var(")) return raw;
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const start = raw.indexOf("var(", i);
+    if (start < 0) {
+      out += raw.slice(i);
+      break;
+    }
+    out += raw.slice(i, start);
+    let paren = 1;
+    let j = start + 4;
+    while (j < raw.length && paren > 0) {
+      if (raw[j] === "(") paren += 1;
+      else if (raw[j] === ")") paren -= 1;
+      j += 1;
+    }
+    if (paren !== 0) {
+      out += raw.slice(start);
+      break;
+    }
+    const inner = raw.slice(start + 4, j - 1).trim();
+    const comma = inner.indexOf(",");
+    const name = (comma >= 0 ? inner.slice(0, comma) : inner).trim();
+    const fallback = comma >= 0 ? inner.slice(comma + 1).trim() : "";
+    const resolved = vars.get(name);
+    if (resolved !== undefined) {
+      out += resolveCssVars(resolved, vars, depth + 1);
+    } else if (fallback) {
+      out += resolveCssVars(fallback, vars, depth + 1);
+    } else {
+      out += raw.slice(start, j);
+    }
+    i = j;
+  }
+  return out;
+}
+
+function stripImportant(value: string): string {
+  return value.replace(/\s*!important\s*$/i, "").trim();
+}
+
+function sanitizeCssColor(
+  raw: string | undefined,
+  vars: ReadonlyMap<string, string>,
+): string | null {
+  if (!raw) return null;
+  const cleaned = stripImportant(resolveCssVars(raw.trim(), vars));
+  if (!cleaned || cleaned.length > 160) return null;
+  if (cleaned.includes("var(") || UNSAFE_CSS_RE.test(cleaned)) return null;
+  if (CSS_KEYWORD_SKIP_RE.test(cleaned)) return null;
+  if (!hasBalancedParens(cleaned)) return null;
+  if (
+    HEX_COLOR_RE.test(cleaned) ||
+    FUNC_COLOR_RE.test(cleaned) ||
+    (NAMED_COLOR_RE.test(cleaned) &&
+      Object.hasOwn(NAMED_RGB, cleaned.toLowerCase()))
+  ) {
+    return cleaned;
+  }
+  return null;
+}
+
+function sanitizeCssBackground(
+  raw: string | undefined,
+  vars: ReadonlyMap<string, string>,
+): string | null {
+  if (!raw) return null;
+  const cleaned = stripImportant(resolveCssVars(raw.trim(), vars));
+  if (!cleaned || cleaned.length > 400) return null;
+  if (cleaned.includes("var(") || UNSAFE_CSS_RE.test(cleaned)) return null;
+  if (CSS_KEYWORD_SKIP_RE.test(cleaned)) return null;
+  if (!hasBalancedParens(cleaned)) return null;
+
+  if (GRADIENT_RE.test(cleaned)) {
+    return cleaned;
+  }
+  const directColor = sanitizeCssColor(cleaned, vars);
+  if (directColor) return directColor;
+
+  // Handle CSS shorthand values like `#0f2636 no-repeat center` or `linear-gradient(...) #0f2636`
+  const gradMatch = cleaned.match(
+    /(?:repeating-)?(?:linear|radial|conic)-gradient\(/i,
+  );
+  if (gradMatch && gradMatch.index !== undefined) {
+    const start = gradMatch.index;
+    let depth = 0;
+    let end = start;
+    for (let i = start; i < cleaned.length; i += 1) {
+      if (cleaned[i] === "(") depth += 1;
+      else if (cleaned[i] === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    const candidate = cleaned.slice(start, end).trim();
+    if (GRADIENT_RE.test(candidate)) return candidate;
+  }
+
+  for (const token of cleaned.split(/\s+/)) {
+    const color = sanitizeCssColor(token, vars);
+    if (color) return color;
+  }
+  return null;
+}
+
+function splitCssList(input: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input[i];
+    if (quote) {
+      if (ch === quote && input[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === delimiter && depth === 0) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(input.slice(start));
+  return parts;
+}
+
+interface ParsedCssDecls {
+  bg?: string;
+  color?: string;
+  vars: Map<string, string>;
+}
+
+function parseCssDeclarations(body: string): ParsedCssDecls {
+  let bg: string | undefined;
+  let color: string | undefined;
+  const vars = new Map<string, string>();
+  for (const item of splitCssList(body, ";")) {
+    const colon = item.indexOf(":");
+    if (colon <= 0) continue;
+    const prop = item.slice(0, colon).trim().toLowerCase();
+    const val = item.slice(colon + 1).trim();
+    if (!val) continue;
+    if (prop.startsWith("--")) {
+      vars.set(prop, stripImportant(val));
+    } else if (
+      prop === "background" ||
+      prop === "background-color" ||
+      prop === "background-image"
+    ) {
+      bg = val;
+    } else if (prop === "color") {
+      color = val;
+    }
+  }
+  return { bg, color, vars };
+}
+
+interface ParsedCssRule {
+  selectors: string[];
+  decls: ParsedCssDecls;
+}
+
+function parseStyleRules(css: string): ParsedCssRule[] {
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules: ParsedCssRule[] = [];
+  let i = 0;
+  while (i < stripped.length) {
+    while (i < stripped.length && /\s/.test(stripped[i] ?? "")) i += 1;
+    if (i >= stripped.length) break;
+    if (stripped[i] === "@") {
+      const semi = stripped.indexOf(";", i);
+      const brace = stripped.indexOf("{", i);
+      if (semi >= 0 && (brace < 0 || semi < brace)) {
+        i = semi + 1;
+        continue;
+      }
+      if (brace < 0) break;
+      let depth = 1;
+      let j = brace + 1;
+      while (j < stripped.length && depth > 0) {
+        if (stripped[j] === "{") depth += 1;
+        else if (stripped[j] === "}") depth -= 1;
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    const brace = stripped.indexOf("{", i);
+    if (brace < 0) break;
+    const selectorText = stripped.slice(i, brace).trim();
+    let depth = 1;
+    let j = brace + 1;
+    while (j < stripped.length && depth > 0) {
+      if (stripped[j] === "{") depth += 1;
+      else if (stripped[j] === "}") depth -= 1;
+      j += 1;
+    }
+    const body = stripped.slice(brace + 1, j - 1);
+    const selectors = splitCssList(selectorText, ",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (selectors.length > 0) {
+      rules.push({ selectors, decls: parseCssDeclarations(body) });
+    }
+    i = j;
+  }
+  return rules;
+}
+
+function rgbToLuminance(r: number, g: number, b: number): number {
+  const lin = (c: number) => {
+    const s = Math.max(0, Math.min(255, c)) / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function hslToRgb(
+  h: number,
+  sPct: number,
+  lPct: number,
+): [number, number, number] {
+  const s = Math.max(0, Math.min(100, sPct)) / 100;
+  const l = Math.max(0, Math.min(100, lPct)) / 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const hp = (((h % 360) + 360) % 360) / 60;
+  const x = c * (1 - Math.abs((hp % 2) - 1));
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+  if (hp < 1) [r1, g1, b1] = [c, x, 0];
+  else if (hp < 2) [r1, g1, b1] = [x, c, 0];
+  else if (hp < 3) [r1, g1, b1] = [0, c, x];
+  else if (hp < 4) [r1, g1, b1] = [0, x, c];
+  else if (hp < 5) [r1, g1, b1] = [x, 0, c];
+  else [r1, g1, b1] = [c, 0, x];
+  const m = l - c / 2;
+  return [(r1 + m) * 255, (g1 + m) * 255, (b1 + m) * 255];
+}
+
+function parseColorLuminance(token: string): number | null {
+  const t = token.trim().toLowerCase();
+  if (HEX_COLOR_RE.test(t)) {
+    const hex = t.slice(1);
+    if (hex.length === 3 || hex.length === 4) {
+      const r = Number.parseInt(`${hex[0]}${hex[0]}`, 16);
+      const g = Number.parseInt(`${hex[1]}${hex[1]}`, 16);
+      const b = Number.parseInt(`${hex[2]}${hex[2]}`, 16);
+      return rgbToLuminance(r, g, b);
+    }
+    const r = Number.parseInt(hex.slice(0, 2), 16);
+    const g = Number.parseInt(hex.slice(2, 4), 16);
+    const b = Number.parseInt(hex.slice(4, 6), 16);
+    return rgbToLuminance(r, g, b);
+  }
+  const rgbMatch = t.match(
+    /^rgba?\(\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)\s*[,\s]\s*([0-9.]+%?)/,
+  );
+  if (rgbMatch) {
+    const ch = (s: string | undefined) => {
+      if (!s) return 0;
+      return s.endsWith("%")
+        ? (Number.parseFloat(s) / 100) * 255
+        : Number.parseFloat(s);
+    };
+    return rgbToLuminance(ch(rgbMatch[1]), ch(rgbMatch[2]), ch(rgbMatch[3]));
+  }
+  const hslMatch = t.match(
+    /^hsla?\(\s*([0-9.-]+)(?:deg)?\s*[,\s]\s*([0-9.]+)%\s*[,\s]\s*([0-9.]+)%/,
+  );
+  if (hslMatch) {
+    const [r, g, b] = hslToRgb(
+      Number.parseFloat(hslMatch[1] ?? "0"),
+      Number.parseFloat(hslMatch[2] ?? "0"),
+      Number.parseFloat(hslMatch[3] ?? "50"),
+    );
+    return rgbToLuminance(r, g, b);
+  }
+  const oklchMatch = t.match(/^oklch\(\s*([0-9.]+)(%?)/);
+  if (oklchMatch) {
+    const rawL = Number.parseFloat(oklchMatch[1] ?? "0");
+    const normL = oklchMatch[2] === "%" ? rawL / 100 : rawL;
+    // Approximate sRGB relative luminance from OKLCH perceptual lightness L.
+    const clamped = Math.max(0, Math.min(1, normL));
+    return clamped ** 3;
+  }
+  if (Object.hasOwn(NAMED_RGB, t)) {
+    const rgb = NAMED_RGB[t];
+    if (rgb) return rgbToLuminance(rgb[0], rgb[1], rgb[2]);
+  }
+  return null;
+}
+
+function estimateBackgroundLuminance(bg: string): number | null {
+  const direct = parseColorLuminance(bg);
+  if (direct !== null) return direct;
+  const matches = bg.match(/#[0-9a-f]{3,8}\b|(?:rgba?|hsla?|oklch)\([^)]+\)/gi);
+  if (!matches || matches.length === 0) return null;
+  let sum = 0;
+  let count = 0;
+  for (const m of matches.slice(0, 4)) {
+    const lum = parseColorLuminance(m);
+    if (lum !== null) {
+      sum += lum;
+      count += 1;
+    }
+  }
+  return count > 0 ? sum / count : null;
+}
+
+function contrastRatio(l1: number, l2: number): number {
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function isSpecificSlideSelector(selector: string): boolean {
+  return (
+    selector.includes("#") ||
+    /\[data-slide-id\b|\[data-idx\b|:(?:nth-child|nth-of-type|first-child|last-child)\b/i.test(
+      selector,
+    )
+  );
+}
+
+function matchesSelectorSafely(el: HTMLElement, selector: string): boolean {
+  if (/::|:(?:hover|focus|active|visited|focus-visible)\b/i.test(selector)) {
+    return false;
+  }
+  try {
+    return el.matches(selector);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extract per-slide miniature background & contrasting text colors from `deck.html`
+ * for the edit-only filmstrip (inline background/background-color, data-bg, or
+ * per-slide CSS rules matching slide id / data-slide-id / data-idx / nth-child).
+ */
+export function extractSlideMiniStyles(
+  slides: readonly SlidesManifest["slides"][number][],
+  html: string | null | undefined,
+): Record<string, SlideMiniStyle> {
+  if (!html || slides.length === 0) return {};
+  const ctx = parseDeckDocument(html);
+  const doc = ctx.doc;
+
+  // Map each manifest slide to its DOM element (preferring explicit ID match, falling back to index).
+  const slideNodes: Array<{
+    slideId: string;
+    node: HTMLElement;
+    inner: HTMLElement | null;
+  }> = [];
+
+  if (ctx.kind !== "unknown") {
+    const byId = new Map<string, HTMLElement>();
+    for (const node of ctx.nodes) {
+      const info = extractNodeSlideId(node, ctx.kind);
+      if (info.id && !byId.has(info.id)) {
+        byId.set(info.id, node);
+      }
+    }
+    slides.forEach((slide, idx) => {
+      const node = byId.get(slide.id) ?? ctx.nodes[idx];
+      if (!node) return;
+      const inner =
+        ctx.kind === "os-page"
+          ? (node.querySelector<HTMLElement>(
+              ":scope > main, :scope > section, :scope > article, :scope > div",
+            ) ?? null)
+          : (node.querySelector<HTMLElement>(":scope > main") ?? null);
+      slideNodes.push({ slideId: slide.id, node, inner });
+    });
+  } else {
+    const allWithDataId = Array.from(
+      doc.querySelectorAll<HTMLElement>("[data-slide-id]"),
+    );
+    for (const slide of slides) {
+      const node =
+        allWithDataId.find(
+          (el) => el.getAttribute("data-slide-id")?.trim() === slide.id,
+        ) ?? doc.getElementById(slide.id);
+      if (node) {
+        slideNodes.push({ slideId: slide.id, node, inner: null });
+      }
+    }
+  }
+
+  if (slideNodes.length === 0) return {};
+
+  // Parse all <style> rules and collect :root / html / body custom properties.
+  const cssText = Array.from(doc.querySelectorAll("style"))
+    .map((s) => s.textContent ?? "")
+    .join("\n");
+  const rules = cssText ? parseStyleRules(cssText) : [];
+  const rootVars = new Map<string, string>();
+
+  for (const rule of rules) {
+    const isRoot = rule.selectors.some((sel) =>
+      /^(?::root|html|body)$/i.test(sel),
+    );
+    if (isRoot) {
+      for (const [k, v] of rule.decls.vars) rootVars.set(k, v);
+    }
+  }
+
+  const out: Record<string, SlideMiniStyle> = {};
+
+  for (const entry of slideNodes) {
+    const targets = entry.inner ? [entry.node, entry.inner] : [entry.node];
+    const localVars = new Map(rootVars);
+
+    // Collect inline custom properties from node & inner.
+    for (const el of targets) {
+      const styleAttr = el.getAttribute("style");
+      if (styleAttr) {
+        const parsed = parseCssDeclarations(styleAttr);
+        for (const [k, v] of parsed.vars) localVars.set(k, v);
+      }
+    }
+
+    let bgTier = -1;
+    let bestBg: string | null = null;
+    let colorTier = -1;
+    let bestColor: string | null = null;
+
+    // Tier 1 (shared slide CSS) & Tier 2 (per-slide CSS rules)
+    for (const rule of rules) {
+      if (!rule.decls.bg && !rule.decls.color) continue;
+      for (const sel of rule.selectors) {
+        if (/^(?::root|html|body|\*)$/i.test(sel)) continue;
+        const matched = targets.some((t) => matchesSelectorSafely(t, sel));
+        if (!matched) continue;
+        const tier = isSpecificSlideSelector(sel) ? 2 : 1;
+        if (rule.decls.bg && tier >= bgTier) {
+          const safeBg = sanitizeCssBackground(rule.decls.bg, localVars);
+          if (safeBg) {
+            bgTier = tier;
+            bestBg = safeBg;
+          }
+        }
+        if (rule.decls.color && tier >= colorTier) {
+          const safeColor = sanitizeCssColor(rule.decls.color, localVars);
+          if (safeColor) {
+            colorTier = tier;
+            bestColor = safeColor;
+          }
+        }
+      }
+    }
+
+    // Tier 3: inline style & data-bg / data-fg / data-color (inner overrides outer wrapper)
+    for (const el of targets) {
+      const styleAttr = el.getAttribute("style");
+      if (styleAttr) {
+        const parsed = parseCssDeclarations(styleAttr);
+        const safeBg = sanitizeCssBackground(parsed.bg, localVars);
+        if (safeBg) {
+          bgTier = 3;
+          bestBg = safeBg;
+        }
+        const safeColor = sanitizeCssColor(parsed.color, localVars);
+        if (safeColor) {
+          colorTier = 3;
+          bestColor = safeColor;
+        }
+      }
+      const dataBg = sanitizeCssBackground(
+        el.getAttribute("data-bg") ?? undefined,
+        localVars,
+      );
+      if (dataBg) {
+        bgTier = 3;
+        bestBg = dataBg;
+      }
+      const dataFg = sanitizeCssColor(
+        el.getAttribute("data-fg") ??
+          el.getAttribute("data-color") ??
+          undefined,
+        localVars,
+      );
+      if (dataFg) {
+        colorTier = 3;
+        bestColor = dataFg;
+      }
+    }
+
+    if (!bestBg) continue;
+
+    const bgLum = estimateBackgroundLuminance(bestBg);
+    const isLight = bgLum !== null && bgLum > 0.42;
+    const fallbackFg = isLight ? "#111418" : "#f3f4f6";
+    const tagColor = isLight ? "#3b5bdb" : "#7f9cff";
+
+    let finalColor = fallbackFg;
+    if (bestColor) {
+      const fgLum = parseColorLuminance(bestColor);
+      if (
+        bgLum === null ||
+        fgLum === null ||
+        contrastRatio(bgLum, fgLum) >= 3.0
+      ) {
+        finalColor = bestColor;
+      }
+    }
+
+    out[entry.slideId] = {
+      background: bestBg,
+      color: finalColor,
+      tagColor,
+    };
+  }
+
+  return out;
 }

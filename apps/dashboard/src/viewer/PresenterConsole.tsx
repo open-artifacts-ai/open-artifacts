@@ -137,6 +137,8 @@ function PresenterContent({
   const can = useCan(artifact);
   const me = useMe();
   const [activeVersion, setActiveVersion] = useState(version);
+  const activeVersionRef = useRef(activeVersion);
+  activeVersionRef.current = activeVersion;
   const [versionSyncRev, setVersionSyncRev] = useState(0);
   const info = useVersionInfo(artifact.id, version);
   const format =
@@ -220,12 +222,16 @@ function PresenterContent({
           setBlank(message.blank);
           setConnected(true);
           const nextVersion = message.version;
-          if (nextVersion !== undefined) {
-            setActiveVersion((prev) =>
-              prev === nextVersion ? prev : nextVersion,
-            );
+          if (
+            nextVersion !== undefined &&
+            nextVersion !== activeVersionRef.current
+          ) {
+            activeVersionRef.current = nextVersion;
+            setActiveVersion(nextVersion);
           }
         } else if (message.type === "version") {
+          if (message.version === activeVersionRef.current) return;
+          activeVersionRef.current = message.version;
           setActiveVersion(message.version);
           setVersionSyncRev((rev) => rev + 1);
         } else if (message.type === "notes") {
@@ -234,9 +240,9 @@ function PresenterContent({
       },
     );
     channel.current = connection;
-    connection.send({ type: "ready" });
+    connection.send({ type: "ready", version: activeVersionRef.current });
     const ping = setInterval(() => {
-      connection.send({ type: "ready" });
+      connection.send({ type: "ready", version: activeVersionRef.current });
       if (Date.now() - lastAudienceState.current > 4_000) {
         setConnected(false);
         setBlank(null);

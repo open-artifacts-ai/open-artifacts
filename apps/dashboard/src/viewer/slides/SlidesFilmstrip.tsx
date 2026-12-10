@@ -1,9 +1,12 @@
 import { SLIDES_LIMITS, type SlidesManifest } from "@oa/shared";
 import { ChevronDown, ChevronUp, Copy, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { extractSlideMiniStyles } from "./slideDeckHtml";
 
 export interface SlidesFilmstripProps {
   slides: SlidesManifest["slides"];
+  /** Current deck HTML used to extract each slide's miniature background & contrast colors. */
+  deckHtml?: string | null;
   currentIndex: number;
   /** True when in Editing mode for an owner/editor (enables add/duplicate/reorder/delete). */
   canMutate: boolean;
@@ -25,6 +28,7 @@ export interface SlidesFilmstripProps {
  */
 export function SlidesFilmstrip({
   slides,
+  deckHtml,
   currentIndex,
   canMutate,
   disabled = false,
@@ -36,6 +40,10 @@ export function SlidesFilmstrip({
 }: SlidesFilmstripProps) {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const miniStyles = useMemo(
+    () => extractSlideMiniStyles(slides, deckHtml),
+    [slides, deckHtml],
+  );
   const atSlideLimit = slides.length >= SLIDES_LIMITS.slides;
   const canDelete = canMutate && !disabled && slides.length > 1;
 
@@ -56,6 +64,7 @@ export function SlidesFilmstrip({
             dragIndex !== null && dropIndex === index && dragIndex !== index;
           const slideNum = String(index + 1).padStart(2, "0");
           const label = slide.title.trim() || `Slide ${index + 1}`;
+          const miniStyle = miniStyles[slide.id];
 
           return (
             <li
@@ -100,12 +109,23 @@ export function SlidesFilmstrip({
               <button
                 type="button"
                 className="oa-slides-film-mini"
+                style={
+                  miniStyle
+                    ? {
+                        background: miniStyle.background,
+                        color: miniStyle.color,
+                      }
+                    : undefined
+                }
                 aria-current={isActive ? "true" : undefined}
                 aria-label={`Select slide ${index + 1}: ${label}`}
                 data-slide-select={index}
                 onClick={() => onSelect(index)}
               >
-                <span className="oa-slides-film-mini-tag">
+                <span
+                  className="oa-slides-film-mini-tag"
+                  style={miniStyle ? { color: miniStyle.tagColor } : undefined}
+                >
                   {slideNum} · {slide.id}
                 </span>
                 <span className="oa-slides-film-mini-title">{label}</span>

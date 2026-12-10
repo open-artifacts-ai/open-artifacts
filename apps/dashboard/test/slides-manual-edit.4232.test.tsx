@@ -21,13 +21,16 @@ import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PresenterConsole } from "../src/viewer/PresenterConsole";
 import { connectSlidesPresenterChannel } from "../src/viewer/slides";
+import { SlidesFilmstrip } from "../src/viewer/slides/SlidesFilmstrip";
 import {
   addSlideToDeck,
   canMutateDeckHtml,
   deleteSlideFromDeck,
   duplicateSlideInDeck,
+  extractSlideMiniStyles,
   reorderSlideInDeck,
 } from "../src/viewer/slides/slideDeckHtml";
+import { useSlidesEditor } from "../src/viewer/slides/useSlidesEditor";
 import { installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -123,6 +126,7 @@ function setupSlidesMock(opts: {
     manifest: [] as number[],
     html: [] as number[],
     notes: [] as number[],
+    contentUrl: [] as number[],
   };
 
   const slideArtifact = {
@@ -201,6 +205,7 @@ function setupSlidesMock(opts: {
       const search = new URL(request.url).searchParams;
       const vParam = search.get("v") ?? search.get("version");
       const v = vParam ? Number(vParam) : currentVersion;
+      requestedVersions.contentUrl.push(v);
       return HttpResponse.json({
         url: `https://content.example/p/${SLIDE_DECK_ID}/v${v}/__view`,
         expiresAt: null,
@@ -461,7 +466,8 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     ).toBeNull();
   });
 
-  it("resolves delete, duplicate, and reorder by explicit slide ID even when DOM order is reversed relative to slides.json", () => {
+  it("fails closed when explicit slide IDs are in a different DOM order than slides.json, and preserves matching .slide + attribute selectors on Add", () => {
+    // Reversed explicit data-slide-id order MUST fail closed cleanly (no desynced mutation)
     const reversedDataSlideHtml = `<!doctype html><html><body><div class="deck">
       <section class="slide" data-slide-id="oklch"><h1>OKLCH</h1></section>
       <section class="slide" data-slide-id="trap"><h1>HSL Trap</h1></section>
@@ -469,74 +475,160 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     </div></body></html>`;
 
     expect(canMutateDeckHtml(SAMPLE_MANIFEST, reversedDataSlideHtml)).toBe(
-      true,
+      false,
     );
+    expect(
+      addSlideToDeck(SAMPLE_MANIFEST, reversedDataSlideHtml, {}),
+    ).toBeNull();
+    expect(
+      duplicateSlideInDeck(SAMPLE_MANIFEST, reversedDataSlideHtml, {}, 0),
+    ).toBeNull();
+    expect(
+      reorderSlideInDeck(SAMPLE_MANIFEST, reversedDataSlideHtml, {}, 0, 2),
+    ).toBeNull();
+    expect(
+      deleteSlideFromDeck(SAMPLE_MANIFEST, reversedDataSlideHtml, {}, 0),
+    ).toBeNull();
 
-    // Delete index 0 ("cover" in slides.json, but DOM index 2 in HTML) -> deletes "cover", NOT "oklch"!
-    const deleted = deleteSlideFromDeck(
-      SAMPLE_MANIFEST,
-      reversedDataSlideHtml,
-      { cover: "Cover note", oklch: "OKLCH note" },
-      0,
-    );
-    expect(deleted).not.toBeNull();
-    if (!deleted) throw new Error("deleteSlideFromDeck returned null");
-    expect(deleted.deck.slides.map((s) => s.id)).toEqual(["trap", "oklch"]);
-    const deletedDoc = new DOMParser().parseFromString(
-      deleted.html,
-      "text/html",
-    );
-    const remainingIds = Array.from(
-      deletedDoc.querySelectorAll("[data-slide-id]"),
-    ).map((el) => el.getAttribute("data-slide-id"));
-    expect(remainingIds).toEqual(["oklch", "trap"]);
-    expect(remainingIds).not.toContain("cover");
-    expect(deleted.notes).toEqual({ oklch: "OKLCH note" });
-
-    // Duplicate index 0 ("cover") -> clones "cover" node with unique ID "cover-copy"
-    const duplicated = duplicateSlideInDeck(
-      SAMPLE_MANIFEST,
-      reversedDataSlideHtml,
-      { cover: "Cover note" },
-      0,
-    );
-    expect(duplicated).not.toBeNull();
-    if (!duplicated) throw new Error("duplicateSlideInDeck returned null");
-    const dupDoc = new DOMParser().parseFromString(
-      duplicated.html,
-      "text/html",
-    );
-    const copiedNode = dupDoc.querySelector('[data-slide-id="cover-copy"]');
-    expect(copiedNode?.textContent).toBe("Cover");
-
-    // Reorder index 0 ("cover") -> index 2 aligns DOM nodes to [trap, oklch, cover] by ID!
+    // Reversed explicit id="..." order MUST also fail closed cleanly
     const reversedIdAttrHtml = `<!doctype html><html><body><div class="deck">
       <section class="slide" id="oklch"><h1>OKLCH</h1></section>
       <section class="slide" id="trap"><h1>HSL Trap</h1></section>
       <section class="slide" id="cover"><h1>Cover</h1></section>
     </div></body></html>`;
-    const reordered = reorderSlideInDeck(
-      SAMPLE_MANIFEST,
-      reversedIdAttrHtml,
-      {},
-      0,
-      2,
+    expect(canMutateDeckHtml(SAMPLE_MANIFEST, reversedIdAttrHtml)).toBe(false);
+    expect(
+      reorderSlideInDeck(SAMPLE_MANIFEST, reversedIdAttrHtml, {}, 0, 2),
+    ).toBeNull();
+
+    // Aligned 3-slide `.slide[data-slide-id]` deck -> Add MUST produce 4 `.slide` elements matching 4 manifest entries!
+    const alignedClassDataIdHtml = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="cover"><h1>Cover</h1></section>
+      <section class="slide" data-slide-id="trap"><h1>HSL Trap</h1></section>
+      <section class="slide" data-slide-id="oklch"><h1>OKLCH</h1></section>
+    </div></body></html>`;
+    expect(canMutateDeckHtml(SAMPLE_MANIFEST, alignedClassDataIdHtml)).toBe(
+      true,
     );
-    expect(reordered).not.toBeNull();
-    if (!reordered) throw new Error("reorderSlideInDeck returned null");
-    expect(reordered.deck.slides.map((s) => s.id)).toEqual([
-      "trap",
-      "oklch",
-      "cover",
-    ]);
-    const reorderedDoc = new DOMParser().parseFromString(
-      reordered.html,
+    const addedDataId = addSlideToDeck(
+      SAMPLE_MANIFEST,
+      alignedClassDataIdHtml,
+      {},
+    );
+    expect(addedDataId).not.toBeNull();
+    if (!addedDataId) throw new Error("addSlideToDeck returned null");
+    expect(addedDataId.deck.slides).toHaveLength(4);
+    const addedDoc = new DOMParser().parseFromString(
+      addedDataId.html,
       "text/html",
     );
-    const reorderedIds = Array.from(
-      reorderedDoc.querySelectorAll(".slide"),
-    ).map((el) => el.getAttribute("id"));
-    expect(reorderedIds).toEqual(["trap", "oklch", "cover"]);
+    const slideNodes = Array.from(addedDoc.querySelectorAll(".slide"));
+    expect(slideNodes).toHaveLength(4);
+    expect(
+      Array.from(addedDoc.querySelectorAll(".slide[data-slide-id]")).map((el) =>
+        el.getAttribute("data-slide-id"),
+      ),
+    ).toEqual(addedDataId.deck.slides.map((s) => s.id));
+    expect(canMutateDeckHtml(addedDataId.deck, addedDataId.html)).toBe(true);
+
+    // Aligned `.slide[id]` and `[data-slide]` decks also preserve exact class + attribute on Add
+    const alignedClassIdHtml = `<!doctype html><html><body><div class="deck">
+      <section class="slide" id="cover"><h1>Cover</h1></section>
+      <section class="slide" id="trap"><h1>HSL Trap</h1></section>
+      <section class="slide" id="oklch"><h1>OKLCH</h1></section>
+    </div></body></html>`;
+    const addedClassId = addSlideToDeck(
+      SAMPLE_MANIFEST,
+      alignedClassIdHtml,
+      {},
+    );
+    expect(addedClassId).not.toBeNull();
+    const addedClassIdDoc = new DOMParser().parseFromString(
+      addedClassId?.html ?? "",
+      "text/html",
+    );
+    expect(addedClassIdDoc.querySelectorAll(".slide[id]")).toHaveLength(4);
+
+    const alignedDataSlideHtml = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide data-slide-id="cover"><h1>Cover</h1></section>
+      <section class="slide" data-slide data-slide-id="trap"><h1>HSL Trap</h1></section>
+      <section class="slide" data-slide data-slide-id="oklch"><h1>OKLCH</h1></section>
+    </div></body></html>`;
+    const addedDataSlide = addSlideToDeck(
+      SAMPLE_MANIFEST,
+      alignedDataSlideHtml,
+      {},
+    );
+    expect(addedDataSlide).not.toBeNull();
+    const addedDataSlideDoc = new DOMParser().parseFromString(
+      addedDataSlide?.html ?? "",
+      "text/html",
+    );
+    expect(
+      addedDataSlideDoc.querySelectorAll(".slide[data-slide][data-slide-id]"),
+    ).toHaveLength(4);
+  });
+
+  it("extracts per-slide miniature backgrounds from inline style, data-bg, and CSS rules with contrasting text colors and safe fallback", () => {
+    const styledHtml = `<!doctype html><html><head><style>
+      .os-page:nth-child(2) main { background: linear-gradient(135deg, #0f2636 0%, #1b435c 100%); }
+      [data-slide-id="oklch"] { background-color: #f6f3ec; }
+    </style></head><body><div class="os-frame" id="os-frame" data-osd-canvas>
+      <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec"><h1>Cover</h1></main></div>
+      <div class="os-page" data-idx="1" hidden><main data-slide-id="trap"><h1>HSL Trap</h1></main></div>
+      <div class="os-page" data-idx="2" hidden><main data-slide-id="oklch"><h1>Enter OKLCH.</h1></main></div>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(SAMPLE_MANIFEST.slides, styledHtml);
+    expect(styles.cover?.background).toBe("#0b0d12");
+    expect(styles.cover?.color).toBe("#f6f3ec");
+    expect(styles.trap?.background).toBe(
+      "linear-gradient(135deg, #0f2636 0%, #1b435c 100%)",
+    );
+    expect(styles.trap?.color).toBe("#f3f4f6");
+    // Light slide background (#f6f3ec) automatically gets contrasting dark ink!
+    expect(styles.oklch?.background).toBe("#f6f3ec");
+    expect(styles.oklch?.color).toBe("#111418");
+
+    // data-bg attribute + unsafe url(...) rejection + clean fallback when none declared
+    const dataBgAndUnsafeHtml = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="cover" data-bg="#f5efe6"><h1>Cover</h1></section>
+      <section class="slide" data-slide-id="trap" style="background:url(https://evil.example/track.png)"><h1>Trap</h1></section>
+      <section class="slide" data-slide-id="oklch"><h1>OKLCH</h1></section>
+    </div></body></html>`;
+    const styles2 = extractSlideMiniStyles(
+      SAMPLE_MANIFEST.slides,
+      dataBgAndUnsafeHtml,
+    );
+    expect(styles2.cover?.background).toBe("#f5efe6");
+    expect(styles2.cover?.color).toBe("#111418");
+    expect(styles2.trap).toBeUndefined();
+    expect(styles2.oklch).toBeUndefined();
+
+    // Filmstrip component renders distinct per-slide miniature backgrounds & contrasting colors
+    const { container, unmount } = render(
+      <SlidesFilmstrip
+        slides={SAMPLE_MANIFEST.slides}
+        deckHtml={styledHtml}
+        currentIndex={0}
+        canMutate={true}
+        onSelect={() => {}}
+        onAdd={() => {}}
+        onDuplicate={() => {}}
+        onReorder={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    const minis = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".oa-slides-film-mini"),
+    );
+    expect(minis).toHaveLength(3);
+    expect(minis[0]?.style.background).toContain("rgb(11, 13, 18)");
+    expect(minis[0]?.style.color).toBe("rgb(246, 243, 236)");
+    expect(minis[1]?.style.background).toContain("linear-gradient");
+    expect(minis[2]?.style.background).toContain("rgb(246, 243, 236)");
+    expect(minis[2]?.style.color).toBe("rgb(17, 20, 24)");
+    unmount();
   });
 });
 
@@ -1086,6 +1178,24 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       ),
     );
 
+    // 3b. Shell only broadcasts `{ type: "version", version: 2 }` when Presenter reports an older version,
+    // NEVER on repeated `{ type: "ready", version: 2 }` heartbeats!
+    received.length = 0;
+    act(() => {
+      presenter.send({ type: "ready", version: 1 });
+    });
+    expect(received).toContainEqual({ type: "version", version: 2 });
+
+    received.length = 0;
+    act(() => {
+      presenter.send({ type: "ready", version: 2 });
+      presenter.send({ type: "ready", version: 2 });
+      presenter.send({ type: "ready", version: 2 });
+    });
+    expect(
+      received.filter((m) => (m as { type?: string }).type === "version"),
+    ).toEqual([]);
+
     // 4. Blanking command from Presenter Console reaches audience viewer cleanly!
     act(() => {
       presenter.send({ type: "blank", color: "black" });
@@ -1383,5 +1493,274 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       "text/html",
     );
     expect(finalDoc.querySelectorAll(".os-page")).toHaveLength(6);
+  });
+
+  it("ignores duplicate v2 version broadcasts and repeated 1s Presenter ready heartbeats with 0 extra manifest, notes, or preview fetches", async () => {
+    class FakeChannel {
+      static all: FakeChannel[] = [];
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      closed = false;
+      constructor(readonly name: string) {
+        FakeChannel.all.push(this);
+      }
+      postMessage(data: unknown) {
+        for (const peer of FakeChannel.all) {
+          if (!peer.closed && peer !== this && peer.name === this.name) {
+            peer.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+
+    const v2Manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        ...SAMPLE_MANIFEST.slides,
+        {
+          id: "slide-4",
+          title: "Version 2 New Slide",
+          text: "Added while presenting",
+          alt: [],
+        },
+      ],
+    };
+    const mock = setupSlidesMock({
+      access: "owner",
+      currentVersion: 1,
+      manifestsByVersion: { 1: SAMPLE_MANIFEST, 2: v2Manifest },
+      notesByVersion: {
+        1: { cover: "V1 note" },
+        2: { cover: "V2 note" },
+      },
+    });
+
+    const token = "e".repeat(24);
+    let audienceLiveVer = 1;
+    const readyVersionsReceived: Array<number | undefined> = [];
+    const versionBroadcastsSent: number[] = [];
+    const audience = connectSlidesPresenterChannel(
+      SLIDE_DECK_ID,
+      1,
+      token,
+      "audience",
+      (sig) => {
+        if (sig.type === "ready") {
+          readyVersionsReceived.push(sig.version);
+          const presenterKnownVer = sig.version ?? 1;
+          if (audienceLiveVer !== presenterKnownVer) {
+            versionBroadcastsSent.push(audienceLiveVer);
+            audience.send({ type: "version", version: audienceLiveVer });
+          }
+          audience.send({
+            type: "state",
+            state: {
+              index: 0,
+              count: audienceLiveVer === 2 ? 4 : 3,
+              step: 0,
+              steps: 0,
+            },
+            blank: null,
+            version: audienceLiveVer,
+          });
+        }
+      },
+    );
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const presenterQc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const presenterMount = render(
+      <QueryClientProvider client={presenterQc}>
+        <PresenterConsole id={SLIDE_DECK_ID} version={1} session={token} />
+      </QueryClientProvider>,
+    );
+    const scoped = within(presenterMount.container);
+    expect(await scoped.findByText("V1 note")).toBeVisible();
+
+    // Bump audience from v1 -> v2 once and wait for v2 manifest, notes, and preview iframes to settle
+    audienceLiveVer = 2;
+    act(() => {
+      audience.send({ type: "version", version: 2 });
+      audience.send({
+        type: "state",
+        state: { index: 0, count: 4, step: 0, steps: 0 },
+        blank: null,
+        version: 2,
+      });
+    });
+
+    expect(await scoped.findByText("V2 note")).toBeVisible();
+    const curPreview = (await scoped.findByTitle(
+      "Current slide preview",
+    )) as HTMLIFrameElement;
+    const nextPreview = (await scoped.findByTitle(
+      "Next slide preview",
+    )) as HTMLIFrameElement;
+    await waitFor(() => {
+      expect(curPreview.src).toContain("/v2/__view");
+      expect(nextPreview.src).toContain("/v2/__view");
+    });
+
+    const { frameLoad } = await import("../src/viewer/frame");
+    const curNonceBefore = frameLoad(curPreview)?.nonce;
+    const nextNonceBefore = frameLoad(nextPreview)?.nonce;
+    expect(curNonceBefore).toBeTruthy();
+    expect(nextNonceBefore).toBeTruthy();
+
+    const manifestV2Before = mock.requestedVersions.manifest.filter(
+      (v) => v === 2,
+    ).length;
+    const notesV2Before = mock.requestedVersions.notes.filter(
+      (v) => v === 2,
+    ).length;
+    const contentUrlV2Before = mock.requestedVersions.contentUrl.filter(
+      (v) => v === 2,
+    ).length;
+    const readyCountBefore = readyVersionsReceived.length;
+    const versionSentBefore = versionBroadcastsSent.length;
+
+    // Advance 5 full seconds of Presenter ready heartbeats + also inject duplicate v2 version broadcasts!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      audience.send({ type: "version", version: 2 });
+      audience.send({ type: "version", version: 2 });
+    });
+
+    // Heartbeats fired at v2, audience sent ZERO redundant version broadcasts, and ZERO extra fetches/reloads occurred!
+    const v2Heartbeats = readyVersionsReceived
+      .slice(readyCountBefore)
+      .filter((v) => v === 2);
+    expect(v2Heartbeats.length).toBeGreaterThanOrEqual(4);
+    expect(versionBroadcastsSent.length).toBe(versionSentBefore);
+    expect(mock.requestedVersions.manifest.filter((v) => v === 2).length).toBe(
+      manifestV2Before,
+    );
+    expect(mock.requestedVersions.notes.filter((v) => v === 2).length).toBe(
+      notesV2Before,
+    );
+    expect(
+      mock.requestedVersions.contentUrl.filter((v) => v === 2).length,
+    ).toBe(contentUrlV2Before);
+    expect(frameLoad(curPreview)?.nonce).toBe(curNonceBefore);
+    expect(frameLoad(nextPreview)?.nonce).toBe(nextNonceBefore);
+
+    audience.close();
+    presenterMount.unmount();
+  });
+
+  it("preserves a saved Source deck.html title when slides.json is edited while the deck.html save is in flight, followed by filmstrip Add", async () => {
+    const releaseQueue: Array<() => void> = [];
+    const mock = setupSlidesMock({
+      access: "owner",
+      onSave: async () => {
+        await new Promise<void>((resolve) => {
+          releaseQueue.push(resolve);
+        });
+        return undefined;
+      },
+    });
+
+    let editorApi: ReturnType<typeof useSlidesEditor> | null = null;
+    function EditorHarness() {
+      const api = useSlidesEditor({
+        artifactId: SLIDE_DECK_ID,
+        version: 1,
+        currentVersion: 1,
+        entry: "deck.html",
+        files: [
+          {
+            path: "deck.html",
+            size: SAMPLE_DECK_HTML.length,
+            contentType: "text/html; charset=utf-8",
+          },
+          {
+            path: SLIDES_MANIFEST_PATH,
+            size: JSON.stringify(SAMPLE_MANIFEST).length,
+            contentType: "application/json; charset=utf-8",
+          },
+        ],
+        enabled: true,
+        canEdit: true,
+        sourceMode: true,
+      });
+      editorApi = api;
+      return null;
+    }
+
+    const { unmount } = render(<EditorHarness />);
+    await waitFor(() => {
+      expect(editorApi?.canMutateDeck).toBe(true);
+      expect(editorApi?.source.loadedByPath.get("deck.html")?.status).toBe(
+        "ready",
+      );
+      expect(
+        editorApi?.source.loadedByPath.get(SLIDES_MANIFEST_PATH)?.status,
+      ).toBe("ready");
+    });
+
+    // 1. Source edit to deck.html changing Slide 1 title, and start save #1 in flight
+    const editedHtml = SAMPLE_DECK_HTML.replace(
+      "The Invisible Architecture of Color.",
+      "Saved Source HTML Title",
+    );
+    let flushDone: Promise<boolean> | undefined;
+    act(() => {
+      editorApi?.source.onFileChange("deck.html", editedHtml);
+      flushDone = editorApi?.flush();
+    });
+    await waitFor(() => expect(releaseQueue).toHaveLength(1));
+
+    // 2. While deck.html save #1 is STILL in flight, edit slides.json in Source
+    const editedManifest: SlidesManifest = {
+      ...SAMPLE_MANIFEST,
+      slides: SAMPLE_MANIFEST.slides.map((s, i) =>
+        i === 0 ? { ...s, title: "Updated Manifest Title" } : s,
+      ),
+    };
+    act(() => {
+      editorApi?.source.onFileChange(
+        SLIDES_MANIFEST_PATH,
+        `${JSON.stringify(editedManifest, null, 2)}\n`,
+      );
+    });
+
+    // 3. Complete save #1 (deck.html) -> MUST still reconcile deckHtmlRef even though slides.json changed!
+    act(() => {
+      releaseQueue.shift()?.();
+    });
+    await waitFor(() => expect(releaseQueue).toHaveLength(1));
+    // Complete save #2 (slides.json)
+    await act(async () => {
+      releaseQueue.shift()?.();
+      await flushDone;
+    });
+
+    await waitFor(() => {
+      expect(editorApi?.deckHtml).toContain("Saved Source HTML Title");
+      expect(editorApi?.deck?.slides[0]?.title).toBe("Updated Manifest Title");
+    });
+
+    // 4. Return to filmstrip and click Add -> MUST preserve the saved Source HTML title!
+    act(() => {
+      expect(editorApi?.addSlide()).toBe(3);
+    });
+    await waitFor(() => expect(releaseQueue).toHaveLength(1));
+    act(() => {
+      releaseQueue.shift()?.();
+    });
+    await waitFor(() => expect(mock.getManifest().slides).toHaveLength(4));
+
+    expect(mock.getHtml()).toContain("Saved Source HTML Title");
+    expect(mock.getHtml()).not.toContain(
+      "The Invisible Architecture of Color.",
+    );
+    expect(mock.getManifest().slides[0]?.title).toBe("Updated Manifest Title");
+    unmount();
   });
 });

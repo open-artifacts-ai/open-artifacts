@@ -684,7 +684,8 @@ function Viewer({
             setSlideBlank(null);
           }, 3_000);
           const liveVer = effectiveSessionVerRef.current;
-          if (liveVer !== presenterChannelVersion) {
+          const presenterKnownVer = message.version ?? presenterChannelVersion;
+          if (liveVer !== presenterKnownVer) {
             lastPresenterBroadcastVerRef.current = liveVer;
             channel.send({ type: "version", version: liveVer });
           }
@@ -2749,6 +2750,7 @@ function Viewer({
                       slidesEditor.deck && (
                         <SlidesFilmstrip
                           slides={slidesEditor.deck.slides}
+                          deckHtml={slidesEditor.deckHtml}
                           currentIndex={Math.min(
                             selectedSlideIdx,
                             Math.max(0, slidesEditor.deck.slides.length - 1),

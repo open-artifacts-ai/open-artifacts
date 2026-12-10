@@ -187,6 +187,9 @@ export function useSlidesEditor({
   const sessionIdRef = useRef<string>(`sle-${newNonce()}`);
   const sessionGenRef = useRef(0);
   const localRevRef = useRef(0);
+  const manifestRevRef = useRef(0);
+  const htmlRevRef = useRef(0);
+  const notesRevRef = useRef(0);
   const expectedVersionRef = useRef<number>(version);
   const expectedContentHashRef = useRef<string | null>(contentHash ?? null);
   const skipHashCheckRef = useRef(false);
@@ -230,6 +233,9 @@ export function useSlidesEditor({
     void artifactId;
     sessionGenRef.current += 1;
     localRevRef.current += 1;
+    manifestRevRef.current += 1;
+    htmlRevRef.current += 1;
+    notesRevRef.current += 1;
     sessionIdRef.current = `sle-${newNonce()}`;
     clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = undefined;
@@ -271,6 +277,9 @@ export function useSlidesEditor({
   useEffect(() => {
     if (!enabled) {
       localRevRef.current += 1;
+      manifestRevRef.current += 1;
+      htmlRevRef.current += 1;
+      notesRevRef.current += 1;
       clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = undefined;
       dirtyFilesRef.current.clear();
@@ -293,7 +302,9 @@ export function useSlidesEditor({
       return;
     }
     const abort = new AbortController();
-    const fetchRev = localRevRef.current;
+    const fetchManifestRev = manifestRevRef.current;
+    const fetchHtmlRev = htmlRevRef.current;
+    const fetchNotesRev = notesRevRef.current;
     const fetchVer =
       dirtyFilesRef.current.size > 0 || dirtyNotesRef.current
         ? Math.max(version, expectedVersionRef.current)
@@ -303,7 +314,7 @@ export function useSlidesEditor({
       (manifest) => {
         if (
           abort.signal.aborted ||
-          localRevRef.current !== fetchRev ||
+          manifestRevRef.current !== fetchManifestRev ||
           dirtyFilesRef.current.has(SLIDES_MANIFEST_PATH) ||
           inFlightRef.current !== null
         )
@@ -334,7 +345,7 @@ export function useSlidesEditor({
           const text = await res.text();
           if (
             abort.signal.aborted ||
-            localRevRef.current !== fetchRev ||
+            htmlRevRef.current !== fetchHtmlRev ||
             dirtyFilesRef.current.has(entryPath) ||
             inFlightRef.current !== null
           )
@@ -361,7 +372,7 @@ export function useSlidesEditor({
           async (res) => {
             if (
               abort.signal.aborted ||
-              localRevRef.current !== fetchRev ||
+              notesRevRef.current !== fetchNotesRev ||
               dirtyNotesRef.current ||
               inFlightRef.current !== null
             )
@@ -373,7 +384,7 @@ export function useSlidesEditor({
             const hash = await sha256NotesHex(res.notes);
             if (
               !abort.signal.aborted &&
-              localRevRef.current === fetchRev &&
+              notesRevRef.current === fetchNotesRev &&
               !dirtyNotesRef.current
             ) {
               baseNotesHashRef.current = hash;
@@ -384,7 +395,7 @@ export function useSlidesEditor({
             // omit presenterNotes and never erase existing server-side speaker notes.
             if (
               !abort.signal.aborted &&
-              localRevRef.current === fetchRev &&
+              notesRevRef.current === fetchNotesRev &&
               !dirtyNotesRef.current
             ) {
               notesLoadedRef.current = false;
@@ -418,6 +429,9 @@ export function useSlidesEditor({
 
     const gen = sessionGenRef.current;
     const revAtSend = localRevRef.current;
+    const manifestRevAtSend = manifestRevRef.current;
+    const htmlRevAtSend = htmlRevRef.current;
+    const notesRevAtSend = notesRevRef.current;
     const filesBatch = Array.from(dirtyFilesRef.current.entries()).map(
       ([path, content]) => ({ path, content }),
     );
@@ -485,14 +499,18 @@ export function useSlidesEditor({
       baseNotesHashRef.current = notesHash;
 
       const hasNewerLocalEdits = localRevRef.current !== revAtSend;
+      const manifestUnchanged = manifestRevRef.current === manifestRevAtSend;
+      const htmlUnchanged = htmlRevRef.current === htmlRevAtSend;
+      const notesUnchanged = notesRevRef.current === notesRevAtSend;
       const currentNotesJson = canonicalPresenterNotesJson(notesRef.current);
       if (
         sendNotes &&
+        notesUnchanged &&
         currentNotesJson === canonicalPresenterNotesJson(notesSnapshot)
       ) {
         dirtyNotesRef.current = false;
       }
-      if (!hasNewerLocalEdits && !dirtyNotesRef.current) {
+      if (notesUnchanged && !dirtyNotesRef.current) {
         notesRef.current = res.presenterNotes;
         setNotes(res.presenterNotes);
         notesLoadedRef.current = true;
@@ -505,10 +523,11 @@ export function useSlidesEditor({
         pendingTargetSlideRef.current = undefined;
       }
 
-      // Only reconcile local manifest/HTML when no newer local edits arrived while
-      // this save was in flight; otherwise preserve newer local state for the next save.
+      // Reconcile each file independently against its own revision counter so an
+      // in-flight edit to slides.json never skips updating deckHtmlRef when an
+      // earlier deck.html Source save acknowledges (and vice versa).
       if (
-        !hasNewerLocalEdits &&
+        manifestUnchanged &&
         !dirtyFilesRef.current.has(SLIDES_MANIFEST_PATH)
       ) {
         const updatedManifest = filesBatch.find(
@@ -526,7 +545,7 @@ export function useSlidesEditor({
           }
         }
       }
-      if (!hasNewerLocalEdits && !dirtyFilesRef.current.has(entryPath)) {
+      if (htmlUnchanged && !dirtyFilesRef.current.has(entryPath)) {
         const updatedEntry = filesBatch.find((f) => f.path === entryPath);
         if (updatedEntry) {
           deckHtmlRef.current = updatedEntry.content;
@@ -534,7 +553,7 @@ export function useSlidesEditor({
         }
       }
 
-      if (!hasNewerLocalEdits && !dirtyNotesRef.current) {
+      if (notesUnchanged && !dirtyNotesRef.current) {
         onNotesChangedRef.current?.(res.presenterNotes);
       }
       onSavedRef.current?.(res, {
@@ -639,6 +658,11 @@ export function useSlidesEditor({
         notesLoadedRef.current && prevNotesCanonical !== nextNotesCanonical;
 
       localRevRef.current += 1;
+      manifestRevRef.current += 1;
+      htmlRevRef.current += 1;
+      if (notesMutated) {
+        notesRevRef.current += 1;
+      }
       setDeck(nextDeck);
       setDeckHtml(nextHtml);
       deckRef.current = nextDeck;
@@ -808,6 +832,7 @@ export function useSlidesEditor({
         delete nextNotes[slideId];
       }
       localRevRef.current += 1;
+      notesRevRef.current += 1;
       notesRef.current = nextNotes;
       setNotes(nextNotes);
       dirtyNotesRef.current = true;
@@ -912,6 +937,11 @@ export function useSlidesEditor({
       const cur = loadedRef.current.get(path);
       if (cur?.status !== "ready" || cur.text === nextText) return;
       localRevRef.current += 1;
+      if (path === SLIDES_MANIFEST_PATH) {
+        manifestRevRef.current += 1;
+      } else if (path === entryPath) {
+        htmlRevRef.current += 1;
+      }
       setHasLocalSourceEdits(true);
       dirtyFilesRef.current.set(path, nextText);
       updateLoaded((next) => {
@@ -923,7 +953,7 @@ export function useSlidesEditor({
       setError((prev) => (prev?.kind === "error" ? null : prev));
       scheduleAutosave();
     },
-    [canEdit, scheduleAutosave, updateLoaded],
+    [canEdit, entryPath, scheduleAutosave, updateLoaded],
   );
 
   const retry = useCallback(async () => {
@@ -947,6 +977,9 @@ export function useSlidesEditor({
     const targetVer =
       error?.kind === "conflict" ? error.currentVersion : undefined;
     localRevRef.current += 1;
+    manifestRevRef.current += 1;
+    htmlRevRef.current += 1;
+    notesRevRef.current += 1;
     clearTimeout(debounceTimerRef.current);
     dirtyFilesRef.current.clear();
     dirtyNotesRef.current = false;

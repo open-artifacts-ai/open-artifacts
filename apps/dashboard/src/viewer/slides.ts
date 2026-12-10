@@ -27,7 +27,7 @@ export type SlideTarget = { index: number; step?: number };
 export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
-  | { type: "ready" }
+  | { type: "ready"; version?: number }
   | {
       type: "state";
       state: SlideState;
@@ -111,8 +111,16 @@ const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
   if (!signal || typeof signal !== "object") return false;
   const s = signal as Record<string, unknown>;
   switch (s.type) {
-    case "ready":
-      return Object.keys(s).length === 1;
+    case "ready": {
+      const hasVersion = "version" in s;
+      return (
+        Object.keys(s).length === (hasVersion ? 2 : 1) &&
+        (!hasVersion ||
+          (typeof s.version === "number" &&
+            Number.isSafeInteger(s.version) &&
+            s.version >= 1))
+      );
+    }
     case "state": {
       const hasVersion = "version" in s;
       return (

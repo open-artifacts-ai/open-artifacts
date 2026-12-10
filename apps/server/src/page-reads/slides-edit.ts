@@ -818,7 +818,7 @@ export async function applySlidesEdit(
     clearPreviousSlidesBodyStmt(db, id),
     seedSearchStmt(db, id),
   ];
-  const creator = creatorStmt(env, user.id, id, now);
+  const creator = creatorStmt(env, user.id, id, now, 0);
   if (creator) stmts.push(creator);
 
   let newVersion: number | undefined;
