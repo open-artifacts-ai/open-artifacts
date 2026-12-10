@@ -23,6 +23,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { resetFlagsMemoryCache, runtimeFlags } from "../src/flags/index.js";
 import worker from "../src/index.js";
 import {
   authKindOf,
@@ -30,6 +31,7 @@ import {
   errorCodeFromThrown,
   errorCodeFromToolResult,
 } from "../src/mcp/analytics.js";
+import * as analyticsService from "../src/services/analytics.js";
 import {
   MCP_CLIENT_PRODUCTS,
   MCP_ERROR_CODES,
@@ -41,8 +43,6 @@ import {
   normalizeMcpProtocolVersion,
   normalizeMcpToolName,
   resetAnalyticsMemo,
-  sendMcpSessionInitialized,
-  sendMcpToolCalled,
   trackMcpSessionInitialized,
   trackMcpToolCalled,
 } from "../src/services/analytics.js";
@@ -362,104 +362,39 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
     ).toBe("forbidden");
   });
 
-  it("fails closed: never emits without ctx or without an explicit valid non-guest role", async () => {
+  it("fails closed: raw send helpers are unexported and track helpers require flag ON, callable ctx.waitUntil, valid non-guest role, and non-empty userId", async () => {
+    expect("sendMcpToolCalled" in analyticsService).toBe(false);
+    expect("sendMcpSessionInitialized" in analyticsService).toBe(false);
+
     const onFlags = {
       ...DEFAULT_RUNTIME_FLAGS,
       [ANALYTICS_MCP_TRACKING_FLAG]: true,
     };
-    await sendMcpToolCalled(hostedEnv(), {
-      userId: "guest-user-1",
-      userRole: "guest",
-      endpoint: MCP_PATH,
-      toolName: "list_artifacts",
-      status: "ok",
-      durationMs: 10,
-      clientProduct: "claude_code",
-      authKind: "pat",
-    });
-    await sendMcpToolCalled(hostedEnv(), {
-      userId: "missing-role-user",
-      endpoint: MCP_PATH,
-      toolName: "list_artifacts",
-      status: "ok",
-      durationMs: 10,
-      clientProduct: "claude_code",
-      authKind: "pat",
-    });
-    await sendMcpToolCalled(hostedEnv(), {
-      userId: "invalid-role-user",
-      userRole: "unknown_role" as never,
-      endpoint: MCP_PATH,
-      toolName: "list_artifacts",
-      status: "ok",
-      durationMs: 10,
-      clientProduct: "claude_code",
-      authKind: "pat",
-    });
-    await sendMcpSessionInitialized(hostedEnv(), {
-      userId: "",
-      userRole: "member",
-      endpoint: MCP_PATH,
-      clientProduct: "claude_code",
-      protocolVersion: "2025-06-18",
-      authKind: "pat",
-    });
-    await sendMcpSessionInitialized(hostedEnv(), {
-      userId: "   ",
-      userRole: "member",
-      endpoint: MCP_PATH,
-      clientProduct: "claude_code",
-      protocolVersion: "2025-06-18",
-      authKind: "pat",
-    });
-    await sendMcpSessionInitialized(hostedEnv(), {
-      userId: "missing-role-init",
-      endpoint: MCP_PATH,
-      clientProduct: "claude_code",
-      protocolVersion: "2025-06-18",
-      authKind: "pat",
-    });
-    // Calling trackMcpToolCalled / trackMcpSessionInitialized WITHOUT ctx must
-    // fail closed and never fire-and-forget outside ctx.waitUntil.
-    trackMcpToolCalled(hostedEnv(), onFlags, {
-      userId: "member-no-ctx",
-      userRole: "member",
-      endpoint: MCP_PATH,
-      toolName: "list_artifacts",
-      status: "ok",
-      durationMs: 5,
-      clientProduct: "codex",
-      authKind: "pat",
-    });
-    trackMcpSessionInitialized(hostedEnv(), onFlags, {
-      userId: "member-no-ctx",
-      userRole: "member",
-      endpoint: MEMORY_MCP_PATH,
-      clientProduct: "codex",
-      protocolVersion: "2026-07-28",
-      authKind: "oauth",
-    });
-    // Calling with ctx but missing role, guest role, or non-member role must also fail closed.
+    const offFlags = { ...DEFAULT_RUNTIME_FLAGS };
+    const badCtx = { waitUntil: "nope" } as unknown as typeof fakeCtx;
+
+    // Flag OFF / undefined -> fail closed.
     trackMcpToolCalled(
       hostedEnv(),
-      onFlags,
+      offFlags,
       {
-        userId: "guest-user-2",
-        userRole: "guest",
-        endpoint: MEMORY_MCP_PATH,
-        toolName: "load_memory",
+        userId: "member-flag-off",
+        userRole: "member",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
         status: "ok",
         durationMs: 5,
         clientProduct: "codex",
-        authKind: "oauth",
+        authKind: "pat",
       },
       fakeCtx,
     );
     trackMcpToolCalled(
       hostedEnv(),
-      onFlags,
+      undefined,
       {
-        userId: "no-role-user-2",
+        userId: "member-flag-undef",
+        userRole: "member",
         endpoint: MCP_PATH,
         toolName: "list_artifacts",
         status: "ok",
@@ -471,6 +406,126 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
     );
     trackMcpSessionInitialized(
       hostedEnv(),
+      offFlags,
+      {
+        userId: "member-flag-off",
+        userRole: "member",
+        endpoint: MCP_PATH,
+        clientProduct: "codex",
+        protocolVersion: "2025-06-18",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpSessionInitialized(
+      hostedEnv(),
+      undefined,
+      {
+        userId: "member-flag-undef",
+        userRole: "member",
+        endpoint: MEMORY_MCP_PATH,
+        clientProduct: "codex",
+        protocolVersion: "2025-06-18",
+        authKind: "oauth",
+      },
+      fakeCtx,
+    );
+
+    // Missing ctx or non-callable ctx.waitUntil -> fail closed, never fire-and-forget.
+    trackMcpToolCalled(hostedEnv(), onFlags, {
+      userId: "member-no-ctx",
+      userRole: "member",
+      endpoint: MCP_PATH,
+      toolName: "list_artifacts",
+      status: "ok",
+      durationMs: 5,
+      clientProduct: "codex",
+      authKind: "pat",
+    });
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "member-bad-ctx",
+        userRole: "member",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 5,
+        clientProduct: "codex",
+        authKind: "pat",
+      },
+      badCtx,
+    );
+    trackMcpSessionInitialized(hostedEnv(), onFlags, {
+      userId: "member-no-ctx",
+      userRole: "member",
+      endpoint: MEMORY_MCP_PATH,
+      clientProduct: "codex",
+      protocolVersion: "2026-07-28",
+      authKind: "oauth",
+    });
+    trackMcpSessionInitialized(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "member-bad-ctx",
+        userRole: "member",
+        endpoint: MEMORY_MCP_PATH,
+        clientProduct: "codex",
+        protocolVersion: "2026-07-28",
+        authKind: "oauth",
+      },
+      badCtx,
+    );
+
+    // Guest, missing, or invalid role -> fail closed.
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "guest-user-1",
+        userRole: "guest",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 10,
+        clientProduct: "claude_code",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "missing-role-user",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 10,
+        clientProduct: "claude_code",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "invalid-role-user",
+        userRole: "unknown_role" as never,
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 10,
+        clientProduct: "claude_code",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpSessionInitialized(
+      hostedEnv(),
       onFlags,
       {
         userId: "guest-user-2",
@@ -486,26 +541,114 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
       hostedEnv(),
       onFlags,
       {
-        userId: "no-role-init-2",
+        userId: "missing-role-init",
         endpoint: MCP_PATH,
-        clientProduct: "codex",
+        clientProduct: "claude_code",
         protocolVersion: "2025-06-18",
         authKind: "pat",
       },
       fakeCtx,
     );
+    trackMcpSessionInitialized(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "invalid-role-init",
+        userRole: "unknown_role" as never,
+        endpoint: MCP_PATH,
+        clientProduct: "claude_code",
+        protocolVersion: "2025-06-18",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+
+    // Empty or whitespace-only userId -> fail closed.
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "",
+        userRole: "member",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 5,
+        clientProduct: "claude_code",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "   ",
+        userRole: "admin",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 5,
+        clientProduct: "claude_code",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpSessionInitialized(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "",
+        userRole: "member",
+        endpoint: MCP_PATH,
+        clientProduct: "claude_code",
+        protocolVersion: "2025-06-18",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpSessionInitialized(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "   ",
+        userRole: "owner",
+        endpoint: MCP_PATH,
+        clientProduct: "claude_code",
+        protocolVersion: "2025-06-18",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+
     await flushFakeCtx();
     await Promise.resolve();
     expect(held).toHaveLength(0);
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Positive control: explicit valid non-guest member role + valid ctx emits via ctx.waitUntil.
+    // Positive control: explicit allowlisted non-guest roles (owner/admin/member)
+    // + flag ON + callable ctx.waitUntil emit via ctx.waitUntil.
     trackMcpToolCalled(
       hostedEnv(),
       onFlags,
       {
         userId: "member-ok-1",
         userRole: "member",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 5,
+        clientProduct: "claude_code",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "admin-ok-1",
+        userRole: "admin",
         endpoint: MCP_PATH,
         toolName: "list_artifacts",
         status: "ok",
@@ -528,9 +671,9 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
       },
       fakeCtx,
     );
-    expect(held).toHaveLength(2);
+    expect(held).toHaveLength(3);
     await flushFakeCtx();
-    expect(mcpEvents()).toHaveLength(2);
+    expect(mcpEvents()).toHaveLength(3);
   });
 });
 
@@ -1428,6 +1571,111 @@ describe("MCP PostHog tracking end-to-end across /mcp and /memory/mcp (#4251)", 
       endpoint: "/mcp",
       client_product: "opencode",
       protocol_version: "other",
+      auth_kind: "pat",
+    });
+  });
+
+  it("cold Quonfig cache + flag OFF: read-only PAT 403 refusal makes ZERO outbound fetch calls (Quonfig or PostHog)", async () => {
+    const email = `mcp-cold-403-${tag}@x.com`;
+    const u = await login(email);
+    const roPat = (await createPat(env, u.userId, "ro-cold-403", "read")).token;
+    // Pre-mark the pre-existing one-time `agent_connected` activation step so
+    // we can assert strictly ZERO outbound fetch calls (Quonfig or PostHog).
+    await env.DB.prepare(
+      "insert into settings (key, value) values (?1, ?2) on conflict (key) do nothing",
+    )
+      .bind(`analytics:first:agent_connected:${u.userId}`, String(Date.now()))
+      .run();
+
+    // Cold cache (cleared memory + fresh unique QUONFIG_SDK_KEY) and flag OFF.
+    resetFlagsMemoryCache();
+    const coldSdkKey = `qf_sk_cold_${newId()}`;
+    const coldEnv = hostedEnv({
+      QUONFIG_SDK_KEY: coldSdkKey,
+      FLAG_OVERRIDES: undefined,
+    });
+
+    const res = await callMcpRpc(
+      rpcReq(
+        MCP_URL,
+        roPat,
+        {
+          method: "tools/call",
+          params: {
+            name: "publish_artifact",
+            arguments: { title: "nope", format: "markdown", content: "secret" },
+          },
+        },
+        { [LINK_KIND_HEADER]: "claude_code" },
+      ),
+      coldEnv,
+    );
+    expect(res.status).toBe(403);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Warm the Quonfig cache with analytics.mcp_tracking = true, then verify a
+    // subsequent read-only PAT 403 emits the expected PostHog event with ZERO
+    // outbound Quonfig fetches on the refusal path.
+    const warmSdkKey = `qf_sk_warm_${newId()}`;
+    const warmEnv = hostedEnv({
+      QUONFIG_SDK_KEY: warmSdkKey,
+      FLAG_OVERRIDES: undefined,
+    });
+    const warmSnap = {
+      configs: [
+        {
+          key: ANALYTICS_MCP_TRACKING_FLAG,
+          type: "feature_flag",
+          valueType: "bool",
+          default: {
+            rules: [{ criteria: [], value: { type: "bool", value: true } }],
+          },
+        },
+      ],
+    };
+    const warmedFlags = await runtimeFlags(
+      warmEnv,
+      { id: u.userId, role: "owner", email },
+      undefined,
+      {
+        fetchImpl: (async () =>
+          new Response(JSON.stringify(warmSnap), {
+            status: 200,
+          })) as unknown as typeof fetch,
+      },
+    );
+    expect(warmedFlags[ANALYTICS_MCP_TRACKING_FLAG]).toBe(true);
+    fetchSpy.mockClear();
+
+    const warmRes = await callMcpRpc(
+      rpcReq(
+        MCP_URL,
+        roPat,
+        {
+          method: "tools/call",
+          params: {
+            name: "publish_artifact",
+            arguments: { title: "nope", format: "markdown", content: "secret" },
+          },
+        },
+        { [LINK_KIND_HEADER]: "claude_code" },
+      ),
+      warmEnv,
+    );
+    expect(warmRes.status).toBe(403);
+    const quonfigCalls = fetchSpy.mock.calls.filter(([url]) =>
+      String(url).includes("quonfig.com"),
+    );
+    expect(quonfigCalls).toHaveLength(0);
+    const events = mcpEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0].event).toBe("mcp_tool_called");
+    expect(events[0].properties).toMatchObject({
+      endpoint: "/mcp",
+      tool_name: "publish_artifact",
+      status: "error",
+      error_code: "forbidden",
+      client_product: "claude_code",
       auth_kind: "pat",
     });
   });

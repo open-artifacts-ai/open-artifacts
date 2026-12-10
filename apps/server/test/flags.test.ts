@@ -17,6 +17,7 @@ import { evaluateSnapshot, type FlagSnapshot } from "../src/flags/evaluator.js";
 import {
   buildFlagContexts,
   cacheDigest,
+  cachedRuntimeFlags,
   finalizeFlags,
   offlineFlags,
   parseSnapshot,
@@ -506,6 +507,76 @@ describe("caching and stale-while-revalidate", () => {
       { fetchImpl, cache: fakeCache(), now, allowStale: false },
     );
     expect(failClosed["folders.enabled"]).toBe(false);
+  });
+
+  it("cachedRuntimeFlags never fetches over HTTP on cold or expired caches and serves fresh memory/edge cache", async () => {
+    let t = 1_000;
+    const now = () => t;
+    const cache = fakeCache();
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      // Cold cache with QUONFIG_SDK_KEY set -> zero fetches, fails closed to offlineFlags.
+      const cold = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache, now },
+      );
+      expect(cold).toEqual({ ...DEFAULT_RUNTIME_FLAGS });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Cold cache still honors local FLAG_OVERRIDES without fetching.
+      const coldOverride = await cachedRuntimeFlags(
+        E({
+          QUONFIG_SDK_KEY: "qf_sk_cached_only",
+          FLAG_OVERRIDES: "analytics.mcp_tracking=true",
+        }),
+        user,
+        { cache, now },
+      );
+      expect(coldOverride["analytics.mcp_tracking"]).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Fresh edge cache -> evaluated without fetching and promoted into memory cache.
+      const key = `https://oa-flags.invalid/v1/${await cacheDigest(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+      )}/snapshot`;
+      await cache.put(
+        key,
+        new Response(JSON.stringify({ snapshot: snap(true), at: t }), {
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const fromEdge = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache, now },
+      );
+      expect(fromEdge["folders.enabled"]).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Within TTL -> served from memory cache even with an empty edge cache.
+      t = 15_000;
+      const fromMem = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache: fakeCache(), now },
+      );
+      expect(fromMem["folders.enabled"]).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Past 30s TTL -> fails closed to offlineFlags with zero fetches (no SWR).
+      t = 35_000;
+      const expired = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache, now },
+      );
+      expect(expired["folders.enabled"]).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

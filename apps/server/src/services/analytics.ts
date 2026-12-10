@@ -619,9 +619,10 @@ export type McpSessionInitializedInput = {
 
 /**
  * Sends one privacy-safe `mcp_tool_called` event now; never throws.
- * Exported for unit tests. Callers in request paths should use `trackMcpToolCalled`.
+ * Internal helper — callers must go through `trackMcpToolCalled` so
+ * `mcpTrackingOn(env, flags)` and `ctx.waitUntil` can never be bypassed.
  */
-export async function sendMcpToolCalled(
+async function sendMcpToolCalled(
   env: Env,
   input: McpToolCalledInput,
   now = Date.now(),
@@ -681,9 +682,10 @@ export function trackMcpToolCalled(
 
 /**
  * Sends one privacy-safe `mcp_session_initialized` event now; never throws.
- * Exported for unit tests. Callers in request paths should use `trackMcpSessionInitialized`.
+ * Internal helper — callers must go through `trackMcpSessionInitialized` so
+ * `mcpTrackingOn(env, flags)` and `ctx.waitUntil` can never be bypassed.
  */
-export async function sendMcpSessionInitialized(
+async function sendMcpSessionInitialized(
   env: Env,
   input: McpSessionInitializedInput,
   now = Date.now(),

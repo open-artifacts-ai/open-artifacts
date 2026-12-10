@@ -18,7 +18,7 @@ import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
 import { withReadBudget, withRetries } from "./db/retry.js";
 import type { Env } from "./env.js";
-import { runtimeFlags } from "./flags/index.js";
+import { cachedRuntimeFlags, runtimeFlags } from "./flags/index.js";
 import { ApiError, errorJson } from "./http/errors.js";
 import { appHostOpts, withSecurityHeaders } from "./http/middleware.js";
 import {
@@ -168,19 +168,31 @@ async function mcpWithPatUnguarded(
   if (pat.scope === "read") {
     const refused = await refuseReadOnlyMcpCall(capped, endpoint);
     if (refused) {
-      if (analyticsOn(env)) {
-        flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
-        await trackPreDispatchMcpRejection(capped, refused.status, {
-          env,
-          flags,
-          endpoint,
-          user,
-          agent: null,
-          credential: patCred,
-          linkKind: capped.headers.get(LINK_KIND_HEADER) ?? undefined,
-          exec: ctx,
-          startedAt,
-        });
+      // Never await flag fetches or analytics before returning 403, and never
+      // hit Quonfig over HTTP on a cold cache when MCP tracking is disabled.
+      if (analyticsOn(env) && (!flags || mcpTrackingOn(env, flags))) {
+        const refusedFlags = flags;
+        const refusedReq = capped.clone();
+        const refusedStatus = refused.status;
+        ctx.waitUntil(
+          (async () => {
+            const effectiveFlags =
+              refusedFlags ?? (await cachedRuntimeFlags(env, user));
+            const pending: Promise<unknown>[] = [];
+            await trackPreDispatchMcpRejection(refusedReq, refusedStatus, {
+              env,
+              flags: effectiveFlags,
+              endpoint,
+              user,
+              agent: null,
+              credential: patCred,
+              linkKind: refusedReq.headers.get(LINK_KIND_HEADER) ?? undefined,
+              exec: { waitUntil: (p) => void pending.push(p) },
+              startedAt,
+            });
+            await Promise.allSettled(pending);
+          })().catch(() => {}),
+        );
       }
       return refused;
     }
