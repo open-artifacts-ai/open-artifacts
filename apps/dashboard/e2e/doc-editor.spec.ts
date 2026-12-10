@@ -99,7 +99,7 @@ for (const width of [1280, 390]) {
     expect(box?.width ?? 0).toBeGreaterThan(1);
     await expect(
       page.locator(".oa-vt").getByRole("button", { name: "Landing page" }),
-    ).toHaveAttribute("title", "Rename");
+    ).toHaveAttribute("data-rename-title", "");
   });
 }
 

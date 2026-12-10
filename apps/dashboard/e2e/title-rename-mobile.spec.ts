@@ -78,7 +78,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await page.goto(url);
 
         const bar = page.locator(".oa-vt").first();
-        const renameBtn = bar.getByTitle("Rename");
+        const renameBtn = bar.locator("[data-rename-title]");
         await expect(renameBtn).toBeVisible();
         // Resting 390px TitleBar must apply max-[600px]:py-2 (8px vertical padding, not 10px).
         const restingPad = await bar.evaluate((el) => {
@@ -147,7 +147,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         }
 
         // Blur restores secondary pills immediately.
-        await bar.getByTitle("Rename").click();
+        await bar.locator("[data-rename-title]").click();
         await expect(input).toBeVisible();
         await expect(bar.locator("[data-chip-opens-sheet]")).toHaveCount(0);
         await input.blur();
@@ -159,12 +159,12 @@ for (const colorScheme of ["light", "dark"] as const) {
         }
 
         // Enter saves and restores secondary pills immediately.
-        await bar.getByTitle("Rename").click();
+        await bar.locator("[data-rename-title]").click();
         await expect(input).toBeVisible();
         await input.fill("Updated Mobile Title");
         await input.press("Enter");
         await expect(input).toHaveCount(0);
-        await expect(bar.getByTitle("Rename")).toHaveText(
+        await expect(bar.locator("[data-rename-title]")).toHaveText(
           "Updated Mobile Title",
         );
         await expect(bar.locator("[data-chip-opens-sheet]")).toBeVisible();
@@ -189,7 +189,7 @@ test.describe("compact boundary viewports (599px, 600px, 601px, 680px with folde
       await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
       await expect(bar.locator("[data-publisher]")).toBeVisible();
 
-      await bar.getByTitle("Rename").click();
+      await bar.locator("[data-rename-title]").click();
       const input = bar.getByRole("textbox", { name: "Title" });
       await expect(input).toBeVisible();
       await expect(input).toBeFocused();
@@ -234,7 +234,7 @@ test.describe("tablet and desktop viewports (>= 768px with folder pill)", () => 
 
       const bar = page.locator(".oa-vt").first();
       await expect(bar.locator("[data-viewer-folder-pill]")).toBeVisible();
-      await bar.getByTitle("Rename").click();
+      await bar.locator("[data-rename-title]").click();
       const input = bar.getByRole("textbox", { name: "Title" });
       await expect(input).toBeVisible();
 

@@ -99,7 +99,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     const { artifact, patched } = serveEditableArtifactWithPills();
 
     mount(viewerPath(artifact.id));
-    await screen.findByTitle("Rename");
+    await waitFor(() =>
+      expect(document.querySelector("[data-rename-title]")).not.toBeNull(),
+    );
 
     const titleBar = document.querySelector(".oa-vt") as HTMLElement;
     expect(titleBar).not.toBeNull();
@@ -120,7 +122,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
 
     // Enter editing mode: <h1> drops truncate and keeps min-w-[180px] flex-1 max-w-[480px];
     // <Input> uses responsive w-full max-w-[480px] min-w-0; secondary pills hide.
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const input = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
@@ -162,7 +166,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
 
     // Blur restores secondary pills immediately.
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const inputBlur = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
@@ -179,7 +185,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
 
     // Enter saves and restores secondary pills immediately.
-    fireEvent.click(screen.getByTitle("Rename"));
+    fireEvent.click(
+      document.querySelector("[data-rename-title]") as HTMLElement,
+    );
     const inputEnter = screen.getByRole<HTMLInputElement>("textbox", {
       name: "Title",
     });
@@ -210,7 +218,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
       const { artifact } = serveEditableArtifactWithPills();
 
       mount(viewerPath(artifact.id));
-      await screen.findByTitle("Rename");
+      await waitFor(() =>
+        expect(document.querySelector("[data-rename-title]")).not.toBeNull(),
+      );
 
       const titleBar = document.querySelector(".oa-vt") as HTMLElement;
       await waitFor(() => {
@@ -223,7 +233,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
         expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
       });
 
-      fireEvent.click(screen.getByTitle("Rename"));
+      fireEvent.click(
+        document.querySelector("[data-rename-title]") as HTMLElement,
+      );
       const input = screen.getByRole<HTMLInputElement>("textbox", {
         name: "Title",
       });
@@ -248,7 +260,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
       const { artifact } = serveEditableArtifactWithPills();
 
       mount(viewerPath(artifact.id));
-      await screen.findByTitle("Rename");
+      await waitFor(() =>
+        expect(document.querySelector("[data-rename-title]")).not.toBeNull(),
+      );
 
       const titleBar = document.querySelector(".oa-vt") as HTMLElement;
       await waitFor(() => {
@@ -261,7 +275,9 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
         expect(titleBar.querySelector("[data-publisher]")).toBeInTheDocument();
       });
 
-      fireEvent.click(screen.getByTitle("Rename"));
+      fireEvent.click(
+        document.querySelector("[data-rename-title]") as HTMLElement,
+      );
       const input = screen.getByRole<HTMLInputElement>("textbox", {
         name: "Title",
       });
@@ -361,6 +377,6 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     // Re-enabling edit access returns the Rename button instead of reopening the input.
     fireEvent.click(document.querySelector("[data-toggle-ro]") as HTMLElement);
     expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
-    expect(screen.getByTitle("Rename")).toBeInTheDocument();
+    expect(titleBar.querySelector("[data-rename-title]")).toBeInTheDocument();
   });
 });

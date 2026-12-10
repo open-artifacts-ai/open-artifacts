@@ -162,7 +162,7 @@ describe("viewer shell", () => {
     mount(viewerPath(VIEWER));
     await frame();
     expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
-    expect(screen.queryByTitle("Rename")).toBeNull();
+    expect(document.querySelector("[data-rename-title]")).toBeNull();
     fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), {
       key: "Enter",
     });
@@ -252,7 +252,9 @@ describe("viewer shell", () => {
     const edit = async () => {
       mount(viewerPath(EDITOR));
       await frame();
-      fireEvent.click(screen.getByTitle("Rename"));
+      fireEvent.click(
+        document.querySelector("[data-rename-title]") as HTMLElement,
+      );
       return screen.getByLabelText("Title") as HTMLInputElement;
     };
 
@@ -284,7 +286,11 @@ describe("viewer shell", () => {
       const input = await edit();
       fireEvent.change(input, { target: { value: "   " } });
       fireEvent.blur(input);
-      await screen.findByTitle("Rename");
+      await waitFor(() =>
+        expect(
+          document.querySelector("[data-rename-title]"),
+        ).toBeInTheDocument(),
+      );
       expect(patched).toBe(false);
     });
 
@@ -299,8 +305,11 @@ describe("viewer shell", () => {
       const input = await edit();
       fireEvent.change(input, { target: { value: "Nope" } });
       fireEvent.keyDown(input, { key: "Escape" });
-      await screen.findByTitle("Rename");
-      expect(screen.getByTitle("Rename")).toHaveTextContent("Shared draft");
+      await waitFor(() =>
+        expect(document.querySelector("[data-rename-title]")).toHaveTextContent(
+          "Shared draft",
+        ),
+      );
       expect(patched).toBe(false);
     });
   });

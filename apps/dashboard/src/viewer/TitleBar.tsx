@@ -129,14 +129,16 @@ const shortfall = (el: HTMLElement) => {
   let cut = 0;
   if (text && node?.nodeType === Node.TEXT_NODE) {
     const r = document.createRange();
-    r.setStart(node, 0);
-    r.setEnd(node, Math.min(TITLE_FLOOR, node.textContent?.length ?? 0));
-    const em = Number.parseFloat(getComputedStyle(text).fontSize) || 16;
-    const floor = Math.min(
-      text.scrollWidth,
-      r.getBoundingClientRect().width + 0.8 * em,
-    );
-    cut = Math.ceil(floor - text.clientWidth);
+    if (typeof r.getBoundingClientRect === "function") {
+      r.setStart(node, 0);
+      r.setEnd(node, Math.min(TITLE_FLOOR, node.textContent?.length ?? 0));
+      const em = Number.parseFloat(getComputedStyle(text).fontSize) || 16;
+      const floor = Math.min(
+        text.scrollWidth,
+        r.getBoundingClientRect().width + 0.8 * em,
+      );
+      cut = Math.ceil(floor - text.clientWidth);
+    }
   }
   return Math.max(0, over, cut);
 };
@@ -198,9 +200,42 @@ export function useBarStage(
 /** The page h1: Design's 20/600. */
 const H1 =
   "min-w-0 truncate text-[length:var(--oa-text-xl)] leading-tight font-semibold";
+/** #4268: full-title tooltip sizing so even a 200-char title wraps cleanly inside the viewport. */
+const TITLE_TIP_CLASS = "max-w-[min(480px,calc(100vw-32px))] break-words";
 /** #4250: while editing, drop truncate (overflow: hidden) so focus ring and borders never clip, and keep a 180px floor so the input never shrinks under sibling pills. */
 const H1_EDITING =
   "flex min-w-[180px] flex-1 max-w-[480px] items-center py-0.5 text-[length:var(--oa-text-xl)] leading-tight font-semibold";
+
+function TitleTooltip({
+  title,
+  editable = false,
+  children,
+}: {
+  title: string;
+  editable?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <TooltipProvider disableHoverableContent>
+      <Tooltip>
+        <TooltipTrigger asChild>{children}</TooltipTrigger>
+        <TooltipContent
+          side="bottom"
+          align="start"
+          collisionPadding={8}
+          className={TITLE_TIP_CLASS}
+        >
+          <span className="block">{title}</span>
+          {editable && (
+            <span className="mt-0.5 block text-[11px] opacity-75">
+              Click to rename
+            </span>
+          )}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
 
 function EditableTitle({
   artifact,
@@ -277,21 +312,23 @@ function EditableTitle({
   if (!editing)
     return (
       <h1 className={H1}>
-        <button
-          ref={button}
-          type="button"
-          className="max-w-full cursor-text truncate border-0 bg-transparent p-0 [font:inherit] underline-offset-[3px] hover:underline hover:decoration-dotted focus-visible:rounded-sm focus-visible:underline focus-visible:decoration-dotted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
-          title="Rename"
-          onClick={() => {
-            done.current = false;
-            dirty.current = false;
-            openedTitle.current = artifact.title;
-            setDraft(artifact.title);
-            onEditingChange(true);
-          }}
-        >
-          {artifact.title}
-        </button>
+        <TitleTooltip title={artifact.title} editable>
+          <button
+            ref={button}
+            type="button"
+            data-rename-title=""
+            className="block max-w-full cursor-text truncate border-0 bg-transparent p-0 [font:inherit] underline-offset-[3px] hover:underline hover:decoration-dotted focus-visible:rounded-sm focus-visible:underline focus-visible:decoration-dotted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+            onClick={() => {
+              done.current = false;
+              dirty.current = false;
+              openedTitle.current = artifact.title;
+              setDraft(artifact.title);
+              onEditingChange(true);
+            }}
+          >
+            {artifact.title}
+          </button>
+        </TitleTooltip>
       </h1>
     );
   return (
@@ -444,25 +481,6 @@ export function TitleBar({
   const pill = waiting && !asks.inPanel && !phone;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
   const [editingTitle, setEditingTitle] = useState(freshTitle);
-  const stage = useBarStage(
-    bar,
-    inBetween,
-    [
-      artifact.title,
-      artifact.visibility,
-      org,
-      pill ? asks.count : "",
-      comments?.open,
-      comments?.selecting,
-      version,
-      !!live,
-      !!properties,
-      !!docMode,
-      !!inlineEdit,
-      editingTitle,
-      authed,
-    ].join("|"),
-  );
   const qc = useQueryClient();
   const del = useDeleteArtifact(artifact.id);
   const offerUndo = useOfferUndo();
@@ -545,6 +563,7 @@ export function TitleBar({
     pictureOnly,
     [
       artifact.title,
+      foldersEnabled ? (artifact.folder?.name ?? "") : "",
       artifact.visibility,
       org,
       version,
@@ -556,6 +575,32 @@ export function TitleBar({
       !!docMode,
       !!inlineEdit,
       titleEditing,
+      authed,
+    ].join("|"),
+  );
+  // #2503, #4268: on the single-row bar (> 600px, not editing), step down
+  // secondary labels if the bar overflows or squeezes the title below TITLE_FLOOR.
+  // On wide desktop (>= 960px), wait until PublisherLine has collapsed to its
+  // avatar first so publisher metadata gives way before right-hand controls.
+  const barStageActive =
+    !phone && !titleEditing && (inBetween || !publisher || pStage === 3);
+  const stage = useBarStage(
+    bar,
+    barStageActive,
+    [
+      artifact.title,
+      foldersEnabled ? (artifact.folder?.name ?? "") : "",
+      artifact.visibility,
+      org,
+      pill ? asks.count : "",
+      comments?.open,
+      comments?.selecting,
+      version,
+      !!live,
+      !!properties,
+      !!docMode,
+      !!inlineEdit,
+      editingTitle,
       authed,
     ].join("|"),
   );
@@ -751,15 +796,15 @@ export function TitleBar({
   ];
 
   return (
-    // #2486: between phones and wide windows the title and the buttons share one line; the title truncates.
+    // #2486, #4268: above phones (> 600px, when not inline-renaming) the title
+    // and the right-hand actions share one single row; left shrinks cleanly and
+    // the title truncates with ellipsis while right stays flex-none.
     <div
       ref={bar}
-      data-bar-stage={inBetween ? stage : undefined}
+      data-bar-stage={barStageActive ? stage : undefined}
       className={[
         "oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2",
-        titleEditing
-          ? ""
-          : "[@media(width>600px)_and_(width<960px)]:flex-nowrap",
+        titleEditing ? "" : "[@media(width>600px)]:flex-nowrap",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -767,7 +812,7 @@ export function TitleBar({
       <div
         ref={left}
         data-editing-title={titleEditing ? "" : undefined}
-        className={`flex items-center gap-2 ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%]"}`}
+        className={`flex items-center gap-2 ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%] [@media(width>600px)]:flex-1"}`}
       >
         {phone && !outsider && (
           <ShButton
@@ -788,7 +833,7 @@ export function TitleBar({
           />
         )}
         {!hideCompactPills && iconFormat === "slides" && (
-          <span className="oa-muted">Slides</span>
+          <span className="oa-muted shrink-0">Slides</span>
         )}
         {canEdit ? (
           <EditableTitle
@@ -800,17 +845,21 @@ export function TitleBar({
           />
         ) : opensSheet ? (
           <h1 className={H1}>
-            <button
-              type="button"
-              data-title-opens-sheet=""
-              onClick={() => setSheet(true)}
-              className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-inherit outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
-            >
-              {artifact.title}
-            </button>
+            <TitleTooltip title={artifact.title}>
+              <button
+                type="button"
+                data-title-opens-sheet=""
+                onClick={() => setSheet(true)}
+                className="block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-inherit outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+              >
+                {artifact.title}
+              </button>
+            </TitleTooltip>
           </h1>
         ) : (
-          <h1 className={H1}>{artifact.title}</h1>
+          <TitleTooltip title={artifact.title}>
+            <h1 className={H1}>{artifact.title}</h1>
+          </TitleTooltip>
         )}
         {!hideCompactPills &&
           foldersEnabled &&
@@ -947,7 +996,7 @@ export function TitleBar({
       </div>
       <div
         ref={right}
-        className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
+        className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:gap-[6px] [@media(width>600px)]:flex-none"
       >
         {!phone && docMode}
         {pill && (
