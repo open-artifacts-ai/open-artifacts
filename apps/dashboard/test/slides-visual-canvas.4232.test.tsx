@@ -1732,9 +1732,21 @@ describe("Codex round-2 review regressions (#4249 remaining 7 findings)", () => 
     // Inherited color & font-family from .col-left preserved!
     expect(movedH1?.style.color).toBe("rgb(255, 107, 74)");
     expect(movedH1?.style.fontFamily).toBe("monospace");
-    // Empty wrapper columns pruned cleanly and untouched siblings keep materialized slide-relative positions
-    expect(savedDoc.querySelector(".col-left")).toBeNull();
-    expect(savedDoc.querySelector(".col-right")).toBeNull();
+    // Untouched siblings stay inside their original containers (NEVER reparented!)
+    // while an inert flow spacer preserves document order and layout spacing
+    const colLeft = savedDoc.querySelector(".col-left");
+    const colRight = savedDoc.querySelector(".col-right");
+    expect(colLeft).not.toBeNull();
+    expect(colRight).not.toBeNull();
+    expect(
+      colLeft?.querySelector(`[data-oa-flow-spacer="${h1El.id}"]`),
+    ).not.toBeNull();
+    expect(colLeft?.querySelector(":scope > p")?.textContent).toBe(
+      "Nested Copy",
+    );
+    expect(colRight?.querySelector(":scope > p")?.textContent).toBe(
+      "Right Column",
+    );
 
     const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
     expect(reparsed?.elements.map((e) => e.text)).toEqual([
@@ -2175,16 +2187,26 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     expect(movedH1?.style.left).toBe("35%");
     expect(movedH1?.style.top).toBe("20%");
 
-    // Untouched sibling <p> keeps its original vertical position (46%, NOT shifted to 16%!)
-    const untouchedP = movedDoc.querySelector<HTMLElement>(
-      '[data-slide-id="cover"] > p',
-    );
+    // Untouched sibling <p> stays inside .col-left (NEVER reparented!) preceded by an inert flow spacer,
+    // and keeps its original parsed vertical position (46%, NOT shifted to 16%!)
+    const untouchedP = movedDoc.querySelector<HTMLElement>(".col-left > p");
     expect(untouchedP?.textContent).toBe("Untouched Sibling Paragraph");
-    expect(untouchedP?.style.top).toBe("46%");
+    const spacer = movedDoc.querySelector<HTMLElement>(
+      `.col-left > span[data-oa-flow-spacer="${h1El.id}"]`,
+    );
+    expect(spacer).not.toBeNull();
+    expect(spacer?.getAttribute("aria-hidden")).toBe("true");
+    expect(spacer?.textContent).toBe("");
+    const reparsedMoved = parseSlideCanvas(moved.deck, moved.html, 0);
+    expect(
+      reparsedMoved?.elements.find(
+        (e) => e.text === "Untouched Sibling Paragraph",
+      )?.y,
+    ).toBe(46);
 
-    // Untouched sibling <a href="#appendix"><img></a> remains 100% intact inside its anchor!
+    // Untouched sibling <a href="#appendix"><img></a> remains 100% intact inside .col-right > <a>!
     const anchor = movedDoc.querySelector<HTMLAnchorElement>(
-      '[data-slide-id="cover"] > a[href="#appendix"]',
+      '.col-right > a[href="#appendix"]',
     );
     expect(anchor).not.toBeNull();
     const anchoredImg = anchor?.querySelector<HTMLImageElement>(
@@ -2193,7 +2215,7 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
     expect(anchoredImg).not.toBeNull();
     expect(anchoredImg?.parentElement).toBe(anchor);
 
-    // 2. Resize h2 (sole child of .solo-wrap) -> promotes ONLY h2 and prunes now-empty .solo-wrap, still leaving anchor intact!
+    // 2. Resize h2 (sole child of .solo-wrap) -> promotes ONLY h2, leaves inert flow spacer in .solo-wrap, and keeps anchor intact!
     const resized = resizeCanvasElementInDeck(
       moved.deck,
       moved.html,
@@ -2208,10 +2230,14 @@ describe("Codex round-3 review regressions (#4249 5 surgical findings)", () => {
       resized.html,
       "text/html",
     );
-    expect(resizedDoc.querySelector(".solo-wrap")).toBeNull();
     expect(
       resizedDoc.querySelector(
-        'a[href="#appendix"] > img[src="assets/diagram.png"]',
+        `.solo-wrap > span[data-oa-flow-spacer="${h2El.id}"]`,
+      ),
+    ).not.toBeNull();
+    expect(
+      resizedDoc.querySelector(
+        '.col-right > a[href="#appendix"] > img[src="assets/diagram.png"]',
       ),
     ).not.toBeNull();
 
@@ -2578,5 +2604,352 @@ describe("Codex round-4 review regressions (#4249 3 surgical findings)", () => {
       "Second Edited",
       "Third",
     ]);
+  });
+});
+
+describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
+  it("v5 Fix 1: preserves quoted CSS fill:url(\"#warm\") / url('#warm') and unquoted url(#warm) on save while strictly rejecting external, data:/javascript:, mismatched quotes, missing IDs, and mask", () => {
+    const cssQuotedSvgHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <svg aria-label="Quoted CSS SVG" viewBox="0 0 100 100">
+            <defs>
+              <linearGradient id="warm" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#ff6b4a" />
+                <stop offset="100%" stop-color="#f6b26b" />
+              </linearGradient>
+              <clipPath id="clipBox"><rect x="0" y="0" width="90" height="90" /></clipPath>
+              <mask id="secretMask"><rect x="0" y="0" width="100" height="100" fill="#ffffff" /></mask>
+            </defs>
+            <rect class="double-quoted" x="0" y="0" width="50" height="50" style='fill:url("#warm");clip-path:url("#clipBox");mask:url("#secretMask")' />
+            <rect class="single-quoted" x="50" y="0" width="50" height="50" style="fill:url('#warm');stroke:url('#missing')" />
+            <rect class="unquoted" x="0" y="50" width="50" height="50" style="fill:url(#warm)" fill='url("#warm")' />
+            <circle class="bad-quotes" cx="75" cy="75" r="10" style='fill:url("#warm&#39;)' />
+            <path class="bad-external" d="M0 0 L10 10" style='fill:url("https://evil.test/g#warm");stroke:url("data:image/svg+xml,<svg/>")' />
+            <line class="bad-js" x1="0" y1="0" x2="10" y2="10" style='stroke:url("javascript:alert(1)")' />
+          </svg>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Quoted SVG", text: "", alt: [] }],
+    };
+
+    const parsed = parseSlideCanvas(manifest, cssQuotedSvgHtml, 0);
+    const svgEl = parsed?.elements[0];
+    expect(svgEl?.kind).toBe("graphic");
+    if (!svgEl) throw new Error("Missing SVG element");
+    // Quoted presentation attribute `fill='url("#warm")'` is normalized and scoped in preview AST
+    const unquotedPreviewRect = svgEl.graphic?.svgTree?.children.find(
+      (c) => c.tag === "rect" && c.attrs.y === "50",
+    );
+    expect(unquotedPreviewRect?.attrs.fill).toBe(
+      `url(#${svgEl.graphic?.svgTree?.idScope}-warm)`,
+    );
+
+    const moved = moveCanvasElementInDeck(
+      manifest,
+      cssQuotedSvgHtml,
+      {},
+      0,
+      svgEl.id,
+      12,
+      18,
+    );
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("Move SVG failed");
+
+    const savedDoc = new DOMParser().parseFromString(moved.html, "text/html");
+    const dq = savedDoc.querySelector<SVGElement>("rect.double-quoted");
+    const sq = savedDoc.querySelector<SVGElement>("rect.single-quoted");
+    const uq = savedDoc.querySelector<SVGElement>("rect.unquoted");
+    const badQuotes = savedDoc.querySelector<SVGElement>("circle.bad-quotes");
+    const badExt = savedDoc.querySelector<SVGElement>("path.bad-external");
+    const badJs = savedDoc.querySelector<SVGElement>("line.bad-js");
+
+    expect(dq?.style.getPropertyValue("fill")).toMatch(
+      /^url\(["']?#warm["']?\)$/,
+    );
+    expect(dq?.style.getPropertyValue("clip-path")).toMatch(
+      /^url\(["']?#clipBox["']?\)$/,
+    );
+    expect(dq?.style.getPropertyValue("mask")).toBe("");
+
+    expect(sq?.style.getPropertyValue("fill")).toMatch(
+      /^url\(["']?#warm["']?\)$/,
+    );
+    expect(sq?.style.getPropertyValue("stroke")).toBe("");
+
+    expect(uq?.style.getPropertyValue("fill")).toMatch(
+      /^url\(["']?#warm["']?\)$/,
+    );
+    expect(uq?.getAttribute("fill")).toBe('url("#warm")');
+
+    expect(badQuotes?.style.getPropertyValue("fill")).toBe("");
+    expect(badExt?.style.getPropertyValue("fill")).toBe("");
+    expect(badExt?.style.getPropertyValue("stroke")).toBe("");
+    expect(badJs?.style.getPropertyValue("stroke")).toBe("");
+  });
+
+  it("v5 Fix 2: moving nested heading leaves untouched .copy > p inside .copy, inserts zero-text inert flow spacer preserving 46% Y, leaves <a href='#appendix'><img></a> intact, excludes spacers from canvas items, and preserves Reading mode order with standalone <a> First before nested Second", () => {
+    const html = `<!doctype html><html><head><style>.copy > p { color: #ff6b4a; }</style></head><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="cover" style="background:#0b0d12;color:#f6f3ec">
+          <div class="copy" style="position:relative;width:50%;height:100%">
+            <h1>Nested Heading</h1>
+            <p>Untouched Subtitle</p>
+          </div>
+          <div class="col-right" style="position:relative;width:50%;height:100%">
+            <a href="#appendix"><img src="assets/diagram.png" alt="Appendix Diagram" /></a>
+          </div>
+        </main></div>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: ["assets/diagram.png"],
+      slides: [
+        {
+          id: "cover",
+          title: "Nested Heading",
+          text: "Untouched Subtitle",
+          alt: [],
+        },
+      ],
+    };
+
+    const initial = parseSlideCanvas(manifest, html, 0);
+    const heading = initial?.elements.find((e) => e.tag === "h1");
+    const subtitle = initial?.elements.find(
+      (e) => e.text === "Untouched Subtitle",
+    );
+    expect(subtitle?.y).toBe(46);
+    if (!heading || !subtitle) throw new Error("Missing elements");
+
+    const moved = moveCanvasElementInDeck(
+      manifest,
+      html,
+      {},
+      0,
+      heading.id,
+      32,
+      14,
+    );
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("Move heading failed");
+
+    const movedDoc = new DOMParser().parseFromString(moved.html, "text/html");
+    const slideRoot = movedDoc.querySelector('[data-slide-id="cover"]');
+    const copyDiv = movedDoc.querySelector(".copy");
+    const untouchedP = movedDoc.querySelector<HTMLElement>(".copy > p");
+    const spacer = movedDoc.querySelector<HTMLElement>(
+      `.copy > span[data-oa-flow-spacer="${heading.id}"]`,
+    );
+    const movedH1 = movedDoc.querySelector<HTMLElement>(
+      `[data-oa-el-id="${heading.id}"]`,
+    );
+
+    // Untouched .copy > p stays inside .copy (never reparented!), <a href="#appendix"><img></a> stays intact
+    expect(untouchedP).not.toBeNull();
+    expect(untouchedP?.parentElement).toBe(copyDiv);
+    expect(
+      movedDoc.querySelector(
+        '.col-right > a[href="#appendix"] > img[src="assets/diagram.png"]',
+      ),
+    ).not.toBeNull();
+
+    // Only moved h1 was lifted to slide root, leaving an inert zero-text spacer at its exact DOM slot
+    expect(movedH1?.parentElement).toBe(slideRoot);
+    expect(spacer).not.toBeNull();
+    expect(spacer?.getAttribute("aria-hidden")).toBe("true");
+    expect(spacer?.textContent).toBe("");
+    expect(spacer?.style.display).toBe("block");
+    expect(spacer?.style.visibility).toBe("hidden");
+    expect(spacer?.style.pointerEvents).toBe("none");
+    expect(spacer?.style.width).toBe(`${heading.w}%`);
+    expect(spacer?.style.height).toBe(`${heading.h}%`);
+    expect(spacer?.nextElementSibling).toBe(untouchedP);
+
+    // Reparsing excludes [data-oa-flow-spacer] from editable canvas items AND keeps subtitle at 46% Y!
+    const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
+    expect(reparsed?.elements).toHaveLength(3);
+    expect(reparsed?.elements.some((e) => e.tag === "span")).toBe(false);
+    expect(reparsed?.elements.find((e) => e.id === subtitle.id)?.y).toBe(46);
+
+    // Moving a second time reuses the existing spacer (zero duplicate spacers!)
+    const movedTwice = moveCanvasElementInDeck(
+      moved.deck,
+      moved.html,
+      {},
+      0,
+      heading.id,
+      40,
+      20,
+    );
+    expect(movedTwice).not.toBeNull();
+    const twiceDoc = new DOMParser().parseFromString(
+      movedTwice?.html ?? "",
+      "text/html",
+    );
+    expect(twiceDoc.querySelectorAll("[data-oa-flow-spacer]")).toHaveLength(1);
+
+    // Reading mode order with standalone <a> "First" before nested "Second" & "Third"
+    const anchorOrderHtml = `<!doctype html><html><body>
+      <div class="os-frame" id="os-frame" data-osd-canvas>
+        <div class="os-page" data-idx="0"><main data-slide-id="anchor-order" style="background:#0b0d12;color:#f6f3ec">
+          <div class="copy" style="position:relative;width:50%;height:100%">
+            <a href="#first">First</a>
+            <p>Second</p>
+            <p>Third</p>
+          </div>
+        </main></div>
+      </div></body></html>`;
+    const anchorOrderManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "anchor-order",
+          title: "First",
+          text: "Second\nThird",
+          alt: [],
+        },
+      ],
+    };
+    const parsedAnchorOrder = parseSlideCanvas(
+      anchorOrderManifest,
+      anchorOrderHtml,
+      0,
+    );
+    const secondEl = parsedAnchorOrder?.elements.find(
+      (e) => e.text === "Second",
+    );
+    if (!secondEl) throw new Error("Missing Second paragraph");
+
+    const movedSecond = moveCanvasElementInDeck(
+      anchorOrderManifest,
+      anchorOrderHtml,
+      {},
+      0,
+      secondEl.id,
+      28,
+      40,
+    );
+    expect(movedSecond).not.toBeNull();
+    if (!movedSecond) throw new Error("Move second failed");
+
+    const editedSecond = updateCanvasElementTextInDeck(
+      movedSecond.deck,
+      movedSecond.html,
+      {},
+      0,
+      secondEl.id,
+      "Second Edited",
+    );
+    expect(editedSecond).not.toBeNull();
+    expect(editedSecond?.deck.slides[0]?.title).toBe("First");
+    expect(editedSecond?.deck.slides[0]?.text).toBe("Second Edited\nThird");
+
+    // Deleting a moved element also removes its inert flow spacer cleanly
+    const deletedMoved = deleteCanvasElementInDeck(
+      movedSecond.deck,
+      movedSecond.html,
+      {},
+      0,
+      secondEl.id,
+    );
+    const afterDeleteDoc = new DOMParser().parseFromString(
+      deletedMoved?.html ?? "",
+      "text/html",
+    );
+    expect(afterDeleteDoc.querySelector("[data-oa-flow-spacer]")).toBeNull();
+  });
+
+  it("v5 Fix 3: persists deleted positional IDs on <section data-oa-deleted-ids> across full module reload so deleting #80 then reloading and deleting #79 on an 82-paragraph slide NEVER reuses retired cover-el-80 for #82", async () => {
+    const paragraphs = Array.from(
+      { length: 82 },
+      (_, idx) => `<p>Paragraph ${idx + 1}</p>`,
+    ).join("");
+    const html82 = `<!doctype html><html><body>
+      <div class="deck">
+        <section class="slide" data-slide-id="cover">
+          ${paragraphs}
+        </section>
+      </div></body></html>`;
+    const manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [{ id: "cover", title: "Dense 82", text: "", alt: [] }],
+    };
+
+    const initial = parseSlideCanvas(manifest, html82, 0);
+    expect(initial?.elements).toHaveLength(80);
+    expect(initial?.elements[79]?.id).toBe("cover-el-80");
+    expect(initial?.elements[79]?.text).toBe("Paragraph 80");
+
+    // Step 1: Delete #80 -> Paragraph 81 promoted with non-reused ID; cover-el-80 persisted on <section data-oa-deleted-ids>
+    const afterDelete80 = deleteCanvasElementInDeck(
+      manifest,
+      html82,
+      {},
+      0,
+      "cover-el-80",
+    );
+    expect(afterDelete80).not.toBeNull();
+    if (!afterDelete80) throw new Error("Delete #80 failed");
+
+    const docAfter80 = new DOMParser().parseFromString(
+      afterDelete80.html,
+      "text/html",
+    );
+    const sectionAfter80 = docAfter80.querySelector(
+      'section[data-slide-id="cover"]',
+    );
+    expect(sectionAfter80?.getAttribute("data-oa-deleted-ids")).toBe(
+      "cover-el-80",
+    );
+
+    // Step 2: Simulate full page reload by resetting Vitest module registry (wipes in-memory deletedElementIdsBySlide Map!)
+    vi.resetModules();
+    const freshCanvasMod = await import("../src/viewer/slides/slideCanvasHtml");
+
+    // Step 3: After reload, delete #79 -> Paragraph 82 enters the 80-element window and MUST NOT reuse retired cover-el-80!
+    const afterDelete79 = freshCanvasMod.deleteCanvasElementInDeck(
+      afterDelete80.deck,
+      afterDelete80.html,
+      {},
+      0,
+      "cover-el-79",
+    );
+    expect(afterDelete79).not.toBeNull();
+    if (!afterDelete79) throw new Error("Delete #79 after reload failed");
+
+    const docAfter79 = new DOMParser().parseFromString(
+      afterDelete79.html,
+      "text/html",
+    );
+    const sectionAfter79 = docAfter79.querySelector(
+      'section[data-slide-id="cover"]',
+    );
+    expect(sectionAfter79?.getAttribute("data-oa-deleted-ids")).toBe(
+      "cover-el-80,cover-el-79",
+    );
+
+    const reparsed = freshCanvasMod.parseSlideCanvas(
+      afterDelete79.deck,
+      afterDelete79.html,
+      0,
+    );
+    expect(reparsed?.elements).toHaveLength(80);
+    const p81 = reparsed?.elements.find((e) => e.text === "Paragraph 81");
+    const p82 = reparsed?.elements.find((e) => e.text === "Paragraph 82");
+    expect(p81?.id).toBeTruthy();
+    expect(p82?.id).toBeTruthy();
+    expect(p81?.id).not.toBe("cover-el-80");
+    expect(p82?.id).not.toBe("cover-el-80");
+    expect(p82?.id).not.toBe("cover-el-79");
+    expect(p82?.id).not.toBe(p81?.id);
+    expect(reparsed?.elements.some((e) => e.id === "cover-el-80")).toBe(false);
+    expect(reparsed?.elements.some((e) => e.id === "cover-el-79")).toBe(false);
   });
 });

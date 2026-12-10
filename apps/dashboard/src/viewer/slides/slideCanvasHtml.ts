@@ -123,9 +123,13 @@ const MAX_SVG_DEPTH = 16;
 const STRICT_HEX6_RE = /^#[0-9a-f]{6}$/i;
 const SAFE_SVG_ID_RE = /^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$/;
 const SAFE_SVG_LOCAL_URL_RE =
-  /^url\(\s*(['"]?)#([a-zA-Z_][a-zA-Z0-9_-]{0,63})\1\s*\)$/i;
+  /^url\(\s*(?:#([a-zA-Z_][a-zA-Z0-9_-]{0,63})|"#([a-zA-Z_][a-zA-Z0-9_-]{0,63})"|'#([a-zA-Z_][a-zA-Z0-9_-]{0,63})')\s*\)$/i;
 const UNSAFE_SVG_ATTR_VAL_RE =
-  /(?:javascript|vbscript|data)\s*:|expression\s*\(|@import|url\s*\(\s*['"]?(?!#)/i;
+  /(?:javascript|vbscript|data)\s*:|expression\s*\(|@import|url\s*\((?!\s*(?:#[a-zA-Z_][a-zA-Z0-9_-]{0,63}|"#[a-zA-Z_][a-zA-Z0-9_-]{0,63}"|'#[a-zA-Z_][a-zA-Z0-9_-]{0,63}')\s*\))/i;
+const FLOW_SPACER_ATTR = "data-oa-flow-spacer";
+const FLOW_SPACER_CURSOR_ATTR = "data-oa-flow-cursor";
+const DELETED_IDS_ATTR = "data-oa-deleted-ids";
+const MAX_PERSISTED_DELETED_IDS_PER_SLIDE = 256;
 
 /**
  * Raw-text, executable, form, and non-content HTML tags that must NEVER be
@@ -521,7 +525,11 @@ function extractContentEditableContainer(container: Node): string {
     if (node.nodeType !== 1) return;
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
-    if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag)) return;
+    if (
+      RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) ||
+      el.hasAttribute(FLOW_SPACER_ATTR)
+    )
+      return;
 
     if (tag === "br") {
       // Chromium inserts a trailing sentinel <br> at the end of a contentEditable
@@ -610,7 +618,11 @@ export function extractPlainTextWithLineBreaks(
     if (node.nodeType !== 1) return;
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
-    if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag)) return;
+    if (
+      RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) ||
+      el.hasAttribute(FLOW_SPACER_ATTR)
+    )
+      return;
 
     if (tag === "br") {
       pushBreak();
@@ -742,8 +754,8 @@ const SVG_PAINT_DEF_TAGS = new Set<AllowedSvgTag>([
 ]);
 
 function extractLocalSvgUrlId(raw: string): string | null {
-  const match = raw.match(SAFE_SVG_LOCAL_URL_RE);
-  return match?.[2] ?? null;
+  const match = raw.trim().match(SAFE_SVG_LOCAL_URL_RE);
+  return match?.[1] ?? match?.[2] ?? match?.[3] ?? null;
 }
 
 function sanitizeSvgPaintValue(
@@ -1118,6 +1130,43 @@ function recordDeletedCanvasElementId(
   set.add(elementId);
 }
 
+/** Read bounded, schema-valid deleted element IDs persisted on the slide DOM across reloads. */
+function readPersistedDeletedElementIds(
+  ...nodes: ReadonlyArray<Element | null | undefined>
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const node of nodes) {
+    const raw = node?.getAttribute(DELETED_IDS_ATTR);
+    if (!raw) continue;
+    for (const part of raw.split(",")) {
+      const id = part.trim();
+      if (!id || !SLIDE_ELEMENT_ID_RE.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (out.length >= MAX_PERSISTED_DELETED_IDS_PER_SLIDE) return out;
+    }
+  }
+  return out;
+}
+
+/** Persist a retired element ID onto the slide element so reloads never reassign retired positional IDs. */
+function persistDeletedElementIdOnSlide(
+  host: Element,
+  fallbackNodes: ReadonlyArray<Element | null | undefined>,
+  elementId: string,
+): void {
+  if (!SLIDE_ELEMENT_ID_RE.test(elementId)) return;
+  const existing = readPersistedDeletedElementIds(host, ...fallbackNodes);
+  const next = existing.filter((id) => id !== elementId);
+  next.push(elementId);
+  const bounded =
+    next.length > MAX_PERSISTED_DELETED_IDS_PER_SLIDE
+      ? next.slice(next.length - MAX_PERSISTED_DELETED_IDS_PER_SLIDE)
+      : next;
+  host.setAttribute(DELETED_IDS_ATTR, bounded.join(","));
+}
+
 function randomElementUuid(): string {
   const c = globalThis.crypto;
   if (c && typeof c.randomUUID === "function") {
@@ -1328,7 +1377,8 @@ function hasChildBlockOrGraphic(el: Element): boolean {
       RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) ||
       SAFE_GRAPHIC_TAGS.has(tag) ||
       child.hasAttribute("data-canvas-el") ||
-      child.hasAttribute("data-oa-el-id")
+      child.hasAttribute("data-oa-el-id") ||
+      child.hasAttribute(FLOW_SPACER_ATTR)
     ) {
       return true;
     }
@@ -1345,13 +1395,44 @@ function hasChildBlockOrGraphic(el: Element): boolean {
   return false;
 }
 
+function isInsideHiddenOrForbidden(el: Element, stopAt: Element): boolean {
+  let cur: Element | null = el.parentElement;
+  while (cur && cur !== stopAt) {
+    const tag = cur.tagName.toLowerCase();
+    if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) || isHiddenElement(cur)) {
+      return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+function collectFlowSpacersByElId(root: HTMLElement): Map<string, Element> {
+  const byId = new Map<string, Element>();
+  for (const spacer of Array.from(
+    root.querySelectorAll(`[${FLOW_SPACER_ATTR}]`),
+  )) {
+    if (isHiddenElement(spacer) || isInsideHiddenOrForbidden(spacer, root)) {
+      continue;
+    }
+    const id = spacer.getAttribute(FLOW_SPACER_ATTR)?.trim();
+    if (id && !byId.has(id)) {
+      byId.set(id, spacer);
+    }
+  }
+  return byId;
+}
+
 /**
  * Walk the slide DOM to collect allowlisted leaf text, shape, and graphic
  * elements in document order.
  *
  * - Strictly excludes raw-text/executable/non-content tags (`script`, `style`,
  *   `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript`,
- *   `template`, etc.).
+ *   `template`, etc.) and inert flow spacers (`[data-oa-flow-spacer]`).
+ * - When hitting an inert `[data-oa-flow-spacer="<elId>"]` placeholder left by
+ *   a relocated element, emits the moved element at its ORIGINAL document slot
+ *   and skips the relocated copy later in the slide root.
  * - Walks through layout containers (`div`, `section`, `header`, `ul`, etc.)
  *   down to leaf text/graphic elements so editing a headline NEVER destroys
  *   sibling headings, subtitles, or SVGs.
@@ -1366,6 +1447,40 @@ function collectEditableLeafNodes(
   const out: Element[] = [];
   const forReadingMode = Boolean(opts?.forReadingMode);
 
+  const nodeByElId = new Map<string, Element>();
+  for (const el of Array.from(root.querySelectorAll("[data-oa-el-id]"))) {
+    if (el.hasAttribute(FLOW_SPACER_ATTR)) continue;
+    const id = el.getAttribute("data-oa-el-id")?.trim();
+    if (id && !nodeByElId.has(id)) {
+      nodeByElId.set(id, el);
+    }
+  }
+
+  const spacerTargetBySpacer = new Map<Element, Element>();
+  const relocatedTargets = new Set<Element>();
+  for (const spacer of Array.from(
+    root.querySelectorAll(`[${FLOW_SPACER_ATTR}]`),
+  )) {
+    if (isHiddenElement(spacer) || isInsideHiddenOrForbidden(spacer, root)) {
+      continue;
+    }
+    const targetId = spacer.getAttribute(FLOW_SPACER_ATTR)?.trim();
+    if (!targetId) continue;
+    const target = nodeByElId.get(targetId);
+    if (
+      !target ||
+      target === spacer ||
+      target.contains(spacer) ||
+      spacer.contains(target) ||
+      relocatedTargets.has(target)
+    ) {
+      continue;
+    }
+    spacerTargetBySpacer.set(spacer, target);
+    relocatedTargets.add(target);
+  }
+  const emittedRelocated = new Set<Element>();
+
   const visitChildren = (parent: Element): void => {
     for (const child of Array.from(parent.children)) {
       if (out.length >= limit) return;
@@ -1373,8 +1488,19 @@ function collectEditableLeafNodes(
     }
   };
 
-  const visit = (el: Element): void => {
+  const visit = (el: Element, viaSpacer = false): void => {
     if (out.length >= limit) return;
+    if (el.hasAttribute(FLOW_SPACER_ATTR)) {
+      const target = spacerTargetBySpacer.get(el);
+      if (target && !emittedRelocated.has(target)) {
+        emittedRelocated.add(target);
+        visit(target, true);
+      }
+      return;
+    }
+    if (!viaSpacer && relocatedTargets.has(el)) {
+      return;
+    }
     const tag = el.tagName.toLowerCase();
     if (RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag)) return;
     if (isHiddenElement(el)) return;
@@ -1553,10 +1679,16 @@ function isEyebrowLikeNode(
 interface ResolvedSlideCanvasInternal {
   parsed: ParsedSlideCanvas;
   doc: Document;
+  slideNode: HTMLElement;
+  slideAttrHost: HTMLElement;
   root: HTMLElement;
   container: HTMLElement;
   basis: { w: number; h: number };
-  entries: Array<{ element: SlideCanvasElement; node: Element }>;
+  entries: Array<{
+    element: SlideCanvasElement;
+    node: Element;
+    hasExplicitBox: boolean;
+  }>;
 }
 
 function resolveSlideCanvasInternal(
@@ -1575,6 +1707,11 @@ function resolveSlideCanvasInternal(
   if (!slideNode) return null;
 
   const root = resolveSlideContentRoot(slideNode, resolved.ctx.kind);
+  const slideAttrHost = slideNode.hasAttribute("data-slide-id")
+    ? slideNode
+    : root.hasAttribute("data-slide-id")
+      ? root
+      : slideNode;
   const container = root;
   const basis = detectSlideBasis(root);
 
@@ -1583,6 +1720,7 @@ function resolveSlideCanvasInternal(
   const foreground = mini?.color ?? DEFAULT_CANVAS_FG;
 
   const nodes = collectEditableLeafNodes(root, MAX_ELEMENTS_PER_SLIDE);
+  const flowSpacersById = collectFlowSpacersByElId(root);
   const persistedDomIds = new Set<string>();
   for (const el of Array.from(root.querySelectorAll("[data-oa-el-id]"))) {
     const pid = el.getAttribute("data-oa-el-id")?.trim();
@@ -1591,6 +1729,9 @@ function resolveSlideCanvasInternal(
     }
   }
   const positionalUsedIds = new Set<string>(persistedDomIds);
+  for (const did of readPersistedDeletedElementIds(slideNode, root)) {
+    positionalUsedIds.add(did);
+  }
   if (extraUsedIds) {
     for (const uid of extraUsedIds) positionalUsedIds.add(uid);
   }
@@ -1613,7 +1754,11 @@ function resolveSlideCanvasInternal(
   let sawHeading = false;
   let subtitleAssigned = false;
 
-  const entries: Array<{ element: SlideCanvasElement; node: Element }> = [];
+  const entries: Array<{
+    element: SlideCanvasElement;
+    node: Element;
+    hasExplicitBox: boolean;
+  }> = [];
 
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
@@ -1712,19 +1857,39 @@ function resolveSlideCanvasInternal(
       ? parseDimensionPct(wrapperDecls.get("height"), basis.h)
       : ownH;
 
-    let box: { x: number; y: number; w: number; h: number };
-    if (
+    const hasExplicitBox =
       parsedLeft !== null &&
       parsedTop !== null &&
       parsedW !== null &&
-      parsedH !== null
-    ) {
+      parsedH !== null;
+    const flowSpacer = flowSpacersById.get(id);
+
+    let box: { x: number; y: number; w: number; h: number };
+    if (hasExplicitBox) {
       box = clampCanvasBox({
         x: parsedLeft,
         y: parsedTop,
         w: parsedW,
         h: parsedH,
       });
+      if (
+        flowSpacer &&
+        flowSpacer.getAttribute(FLOW_SPACER_CURSOR_ATTR) === "1"
+      ) {
+        const spacerDecls = parseInlineDecls(flowSpacer);
+        const spacerH =
+          parseDimensionPct(spacerDecls.get("height"), basis.h) ?? box.h;
+        if (kind === "shape") {
+          const colH = Math.max(MIN_EL_H, Math.min(100, spacerH));
+          const y = Math.min(68, Math.max(44, cursorY));
+          shapeCol += 1;
+          if (shapeCol % 2 === 0) cursorY = Math.min(82, y + colH + 4);
+        } else if (kind !== "graphic") {
+          const h = Math.max(MIN_EL_H, Math.min(100, spacerH));
+          const y = Math.min(100 - h - 4, cursorY);
+          cursorY = Math.min(84, y + h + 4);
+        }
+      }
     } else if (kind === "graphic") {
       box = clampCanvasBox(
         splitTwoCol
@@ -1773,6 +1938,7 @@ function resolveSlideCanvasInternal(
 
     entries.push({
       node,
+      hasExplicitBox,
       element: {
         id,
         hasPersistedId,
@@ -1803,6 +1969,8 @@ function resolveSlideCanvasInternal(
       elements: entries.map((e) => e.element),
     },
     doc: resolved.ctx.doc,
+    slideNode,
+    slideAttrHost,
     root,
     container,
     basis,
@@ -1970,78 +2138,100 @@ function applyAnchorChildFillStyle(node: Element): void {
   }
 }
 
-/**
- * Promote a nested canvas element (or its intact `<a>` wrapper) directly onto
- * the slide root (`container`) immediately before its top-level ancestor so
- * `position: absolute; left/top/width/height: %` coordinates are ALWAYS
- * slide-relative while preserving exact document order and inherited styles.
- */
-function promoteNodeToSlideRoot(node: Element, container: HTMLElement): void {
-  const oldParent = node.parentElement;
-  if (!oldParent || oldParent === container) return;
-
-  preserveInheritedInlineStyles(node, container);
-
-  let topAncestor: Element = oldParent;
-  while (topAncestor.parentElement && topAncestor.parentElement !== container) {
-    topAncestor = topAncestor.parentElement;
-  }
-  if (topAncestor.parentElement === container) {
-    container.insertBefore(node, topAncestor);
-  } else {
-    container.appendChild(node);
-  }
-
-  let prune: Element | null = oldParent;
-  while (prune && prune !== container) {
-    const nextParent: Element | null = prune.parentElement;
-    const tag = prune.tagName.toLowerCase();
-    if (
-      !RAW_TEXT_OR_FORBIDDEN_TAGS.has(tag) &&
-      prune.children.length === 0 &&
-      (prune.textContent ?? "").trim().length === 0
-    ) {
-      prune.remove();
-      prune = nextParent;
-    } else {
-      break;
+function findFlowSpacerForElement(
+  root: HTMLElement,
+  elementId: string,
+): Element | null {
+  for (const spacer of Array.from(
+    root.querySelectorAll(`[${FLOW_SPACER_ATTR}]`),
+  )) {
+    if (spacer.getAttribute(FLOW_SPACER_ATTR)?.trim() === elementId) {
+      return spacer;
     }
   }
+  return null;
+}
+
+function createFlowSpacer(
+  doc: Document,
+  elementId: string,
+  preMoveBox: { w: number; h: number },
+  margin: string,
+  advanceCursor: boolean,
+): HTMLSpanElement {
+  const spacer = doc.createElement("span");
+  spacer.setAttribute(FLOW_SPACER_ATTR, elementId);
+  spacer.setAttribute("aria-hidden", "true");
+  if (advanceCursor) {
+    spacer.setAttribute(FLOW_SPACER_CURSOR_ATTR, "1");
+  }
+  spacer.style.display = "block";
+  spacer.style.visibility = "hidden";
+  spacer.style.pointerEvents = "none";
+  spacer.style.width = `${preMoveBox.w}%`;
+  spacer.style.height = `${preMoveBox.h}%`;
+  spacer.style.margin = margin || "0";
+  return spacer;
 }
 
 /**
- * Materialize slide-relative boxes for all canvas elements in document order:
- * - Preserves untouched sibling vertical positions (e.g. Subtitle stays at ~46%
- *   when the heading above it moves) and Reading mode order (`First, Second, Third`).
- * - Preserves `<a href="..."><img></a>` wrappers intact (never unwrapping an
- *   element out of its `<a>` link).
+ * Lift ONLY the moved/resized element (or its intact `<a>` wrapper) onto the
+ * slide root so `position: absolute; left/top/width/height: %` coordinates are
+ * slide-relative WITHOUT reparenting any untouched siblings (leaving `.copy > p`
+ * CSS selectors and `<a href="#appendix"><img></a>` wrappers intact). Inserts a
+ * zero-text inert flow spacer at the element's exact original DOM slot to
+ * preserve sibling flow spacing and Reading mode document order.
  */
-function materializeSlideLayout(ctx: ResolvedSlideCanvasInternal): void {
+function liftTargetElementToSlideRoot(
+  ctx: ResolvedSlideCanvasInternal,
+  target: ResolvedSlideCanvasInternal["entries"][number],
+  box: { x: number; y: number; w: number; h: number },
+): void {
   applyPositionedCanvasContainer(ctx.container);
-  const promotedMultiAnchors = new Set<Element>();
-  for (const { node, element } of ctx.entries) {
-    stampElementIdentity(node, element);
-    const layoutNode = resolveLayoutWrapper(node, ctx.container);
-    if (layoutNode !== node) {
-      promoteNodeToSlideRoot(layoutNode, ctx.container);
-      applyElementBoxStyle(layoutNode, element);
-      const anchorStyle = getInlineStyle(layoutNode);
-      if (anchorStyle && !parseInlineDecls(layoutNode).has("display")) {
-        anchorStyle.display = "block";
-      }
-      applyAnchorChildFillStyle(node);
-      continue;
+  stampAllElementIdentities(ctx.entries);
+
+  const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
+  const liftedNode =
+    targetLayoutNode !== target.node
+      ? targetLayoutNode
+      : (findClosestAnchorInside(target.node, ctx.container) ?? target.node);
+
+  const existingSpacer = findFlowSpacerForElement(ctx.root, target.element.id);
+  const oldParent = liftedNode.parentElement;
+  const isNested = Boolean(oldParent && oldParent !== ctx.container);
+  const needsFlowCursor =
+    !target.hasExplicitBox && target.element.kind !== "graphic";
+
+  if (!existingSpacer && oldParent && (isNested || needsFlowCursor)) {
+    const ownMargin = parseInlineDecls(liftedNode).get("margin") ?? "0";
+    const spacer = createFlowSpacer(
+      ctx.doc,
+      target.element.id,
+      { w: target.element.w, h: target.element.h },
+      ownMargin,
+      needsFlowCursor,
+    );
+    oldParent.insertBefore(spacer, liftedNode);
+  }
+
+  if (isNested) {
+    preserveInheritedInlineStyles(liftedNode, ctx.container);
+    ctx.container.appendChild(liftedNode);
+  } else if (
+    !existingSpacer &&
+    needsFlowCursor &&
+    oldParent === ctx.container
+  ) {
+    ctx.container.appendChild(liftedNode);
+  }
+
+  applyElementBoxStyle(liftedNode, box);
+  if (targetLayoutNode !== target.node) {
+    const anchorStyle = getInlineStyle(liftedNode);
+    if (anchorStyle && !parseInlineDecls(liftedNode).has("display")) {
+      anchorStyle.display = "block";
     }
-    const enclosingAnchor = findClosestAnchorInside(node, ctx.container);
-    if (enclosingAnchor) {
-      if (!promotedMultiAnchors.has(enclosingAnchor)) {
-        promotedMultiAnchors.add(enclosingAnchor);
-        promoteNodeToSlideRoot(enclosingAnchor, ctx.container);
-      }
-      continue;
-    }
-    promoteNodeToSlideRoot(node, ctx.container);
-    applyElementBoxStyle(node, element);
+    applyAnchorChildFillStyle(target.node);
   }
 }
 
@@ -2053,6 +2243,9 @@ function collectSlideUsedElementIds(
   for (const node of Array.from(ctx.root.querySelectorAll("[data-oa-el-id]"))) {
     const id = node.getAttribute("data-oa-el-id")?.trim();
     if (id) used.add(id);
+  }
+  for (const did of readPersistedDeletedElementIds(ctx.slideNode, ctx.root)) {
+    used.add(did);
   }
   const deleted = deletedElementIdsBySlide.get(ctx.parsed.slideId);
   if (deleted) {
@@ -2273,19 +2466,13 @@ export function moveCanvasElementInDeck(
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
 
-  materializeSlideLayout(ctx);
   const nextBox = clampCanvasBox({
     x,
     y,
     w: target.element.w,
     h: target.element.h,
   });
-  const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
-  const anchorToPosition =
-    targetLayoutNode !== target.node
-      ? targetLayoutNode
-      : (findClosestAnchorInside(target.node, ctx.container) ?? target.node);
-  applyElementBoxStyle(anchorToPosition, nextBox);
+  liftTargetElementToSlideRoot(ctx, target, nextBox);
   if (target.element.kind === "graphic") {
     sanitizeSerializedSvgRefs(target.node);
   }
@@ -2315,14 +2502,8 @@ export function resizeCanvasElementInDeck(
   const target = ctx.entries.find((e) => e.element.id === elementId);
   if (!target) return null;
 
-  materializeSlideLayout(ctx);
   const nextBox = clampCanvasBox(box);
-  const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
-  const anchorToPosition =
-    targetLayoutNode !== target.node
-      ? targetLayoutNode
-      : (findClosestAnchorInside(target.node, ctx.container) ?? target.node);
-  applyElementBoxStyle(anchorToPosition, nextBox);
+  liftTargetElementToSlideRoot(ctx, target, nextBox);
   if (target.element.kind === "graphic") {
     sanitizeSerializedSvgRefs(target.node);
   }
@@ -2613,9 +2794,21 @@ export function deleteCanvasElementInDeck(
   const nextSelected = survivor?.element.id ?? null;
 
   recordDeletedCanvasElementId(ctx.parsed.slideId, target.element.id);
+  persistDeletedElementIdOnSlide(
+    ctx.slideAttrHost,
+    [ctx.slideNode, ctx.root],
+    target.element.id,
+  );
   const usedIds = collectSlideUsedElementIds(ctx, opts?.usedIds);
   const targetLayoutNode = resolveLayoutWrapper(target.node, ctx.container);
   targetLayoutNode.remove();
+  for (const spacer of Array.from(
+    ctx.root.querySelectorAll(`[${FLOW_SPACER_ATTR}]`),
+  )) {
+    if (spacer.getAttribute(FLOW_SPACER_ATTR)?.trim() === target.element.id) {
+      spacer.remove();
+    }
+  }
 
   // If removing this element promotes an unstamped element past the 80-element
   // cap into the visible canvas window (e.g. paragraph 81 on an 81-paragraph
