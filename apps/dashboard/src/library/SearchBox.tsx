@@ -40,24 +40,21 @@ const useMedia = (query: string) => {
 export function SearchBox() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const searchStr = useRouterState({ select: (s) => s.location.searchStr });
   const onSearch = pathname === "/search";
   const address = useSearch({ strict: false }) as Record<string, unknown>;
   const filters = onSearch
     ? { ...address, q: undefined, space: undefined, folderId: undefined }
     : {};
-  const urlQ = useRouterState({
-    select: (s) =>
-      s.location.pathname === "/search"
-        ? (new URLSearchParams(s.location.searchStr).get("q") ?? "")
-        : "",
-  });
+  const locationParams = new URLSearchParams(searchStr);
+  const urlQ = onSearch ? (locationParams.get("q") ?? "") : "";
   const foldersEnabled = useFlag("folders.enabled");
   const pathFolderId = foldersEnabled
     ? decodeSegment(folderIdFromPath(pathname))
     : undefined;
   const searchFolderId =
-    foldersEnabled && onSearch && typeof address.folderId === "string"
-      ? address.folderId || undefined
+    foldersEnabled && onSearch
+      ? locationParams.get("folderId") || undefined
       : undefined;
   const activeFolderId = pathFolderId ?? searchFolderId;
   const folderQ = useFolder(activeFolderId, {
@@ -70,12 +67,12 @@ export function SearchBox() {
   // chip. Folder scope supersedes space scope since a folder lives in a space.
   const { space } = useCurrentSpace();
   const folderScope: SearchScope | null =
-    foldersEnabled && folderQ.data
+    foldersEnabled && activeFolderId
       ? {
           kind: "folder",
-          id: folderQ.data.id,
-          name: folderQ.data.name,
-          key: `folder:${folderQ.data.id}`,
+          id: activeFolderId,
+          name: folderQ.data?.name ?? "Folder",
+          key: `folder:${activeFolderId}`,
         }
       : null;
   const spaceScope: SearchScope | null = space
@@ -141,6 +138,23 @@ export function SearchBox() {
 
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const input = useRef<HTMLInputElement>(null);
+  const folderReturnSearch = useRef<{
+    folderId: string;
+    search: Record<string, unknown>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (pathFolderId) {
+      folderReturnSearch.current = {
+        folderId: pathFolderId,
+        search: Object.fromEntries(new URLSearchParams(searchStr)),
+      };
+    } else if (
+      !onSearch ||
+      folderReturnSearch.current?.folderId !== searchFolderId
+    ) {
+      folderReturnSearch.current = null;
+    }
+  }, [pathFolderId, onSearch, searchFolderId, searchStr]);
   // Don't clobber what's being typed when the URL syncs back.
   useEffect(() => {
     if (document.activeElement !== input.current) setValue(urlQ);
@@ -160,9 +174,14 @@ export function SearchBox() {
   // Clearing an unfiltered keyword search returns to the Folder (#4223) or Library (#1640).
   const leave = (target?: SearchScope | null) => {
     if (target?.kind === "folder") {
+      const savedSearch =
+        folderReturnSearch.current?.folderId === target.id
+          ? folderReturnSearch.current.search
+          : {};
       void navigate({
         to: "/f/$folderId",
         params: { folderId: target.id },
+        search: savedSearch,
         replace: true,
       } as never);
       return;
@@ -175,7 +194,7 @@ export function SearchBox() {
   };
   const withScope = (q: string) =>
     scope?.kind === "folder"
-      ? { q, folderId: scope.id, space: undefined }
+      ? { q, folderId: scope.id }
       : scope?.kind === "space"
         ? { q, space: scope.id, folderId: undefined }
         : { q };

@@ -1,6 +1,7 @@
 import {
   type ArtifactSummary,
   DEFAULT_RUNTIME_FLAGS,
+  R,
   SNIPPET_MARK,
 } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
@@ -11,11 +12,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { http } from "msw";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { installClock } from "./clock";
 import {
   arts,
+  calls,
   installHarness,
   intersect,
   mount,
@@ -290,5 +292,216 @@ describe("Search", () => {
       expect(nextChip).toHaveAttribute("data-scope-kind", "space");
       expect(nextChip).toHaveTextContent("in Engineering");
     });
+  });
+
+  it("editing and submitting a folder-scoped query on /search preserves existing space param so removing folder chip falls back to space (#4223)", async () => {
+    const space = "SpEngNpQrSt2uVwX";
+    server.use(
+      ...createHandlers({
+        hosted: true,
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      }),
+    );
+    const router = mount(
+      `/search?q=Meeting&folderId=FldQ4Launch00001&space=${space}`,
+    );
+    const input = await screen.findByRole("searchbox", {
+      name: "Search in Q4 Launch",
+    });
+
+    // Debounced edit preserves space alongside folderId.
+    fireEvent.change(input, { target: { value: "Meetings" } });
+    await wait(300);
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/search");
+      expect(router.state.location.search).toMatchObject({
+        q: "Meetings",
+        folderId: "FldQ4Launch00001",
+        space,
+      });
+    });
+
+    // Immediate Enter submit also preserves space alongside folderId.
+    fireEvent.change(input, { target: { value: "Meeting notes" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        q: "Meeting notes",
+        folderId: "FldQ4Launch00001",
+        space,
+      });
+    });
+
+    // Clicking × on the folder chip now cleanly falls back to searching the Space.
+    fireEvent.click(screen.getByRole("button", { name: "Search everywhere" }));
+    await waitFor(() => {
+      expect(router.state.location.searchStr).not.toContain("folderId=");
+      expect(router.state.location.search).toMatchObject({
+        q: "Meeting notes",
+        space,
+      });
+    });
+    await waitFor(() => {
+      const nextChip = document.querySelector("[data-scope-chip]");
+      expect(nextChip).toHaveAttribute("data-scope-kind", "space");
+      expect(nextChip).toHaveTextContent("in Engineering");
+    });
+  });
+
+  it("clearing a search started from /f/:folderId?view=list preserves the folder route query params (#4223)", async () => {
+    server.use(
+      ...createHandlers({
+        hosted: false,
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      }),
+    );
+    const router = mount("/f/FldQ4Launch00001?view=list");
+    const input = await screen.findByRole("searchbox", {
+      name: "Search in Q4 Launch",
+    });
+    expect(router.state.location.search).toEqual({ view: "list" });
+
+    input.focus();
+    fireEvent.change(input, { target: { value: "Meeting" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/search");
+      expect(router.state.location.search).toMatchObject({
+        q: "Meeting",
+        folderId: "FldQ4Launch00001",
+      });
+    });
+
+    // Refining on /search keeps the saved folder query params intact.
+    fireEvent.change(input, { target: { value: "Meeting notes" } });
+    await wait(300);
+    await waitFor(() => {
+      expect(router.state.location.search).toMatchObject({
+        q: "Meeting notes",
+        folderId: "FldQ4Launch00001",
+      });
+    });
+
+    // Clearing returns to /f/FldQ4Launch00001?view=list with focus preserved.
+    fireEvent.change(input, { target: { value: "" } });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
+      expect(router.state.location.search).toEqual({ view: "list" });
+      expect(router.state.location.searchStr).toBe("?view=list");
+    });
+    expect(
+      await screen.findByRole("searchbox", { name: "Search in Q4 Launch" }),
+    ).toHaveFocus();
+
+    // Navigating to a different folder without query params does not leak view=list.
+    await act(async () => {
+      await router.navigate({
+        to: "/f/$folderId",
+        params: { folderId: "FldResearch00003" },
+        search: {},
+      } as never);
+    });
+    const otherInput = await screen.findByRole("searchbox", {
+      name: "Search in Research Notes",
+    });
+    fireEvent.change(otherInput, { target: { value: "Notes" } });
+    fireEvent.keyDown(otherInput, { key: "Enter" });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/search");
+      expect(router.state.location.search).toMatchObject({
+        q: "Notes",
+        folderId: "FldResearch00003",
+      });
+    });
+    fireEvent.change(otherInput, { target: { value: "" } });
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/f/FldResearch00003");
+      expect(router.state.location.searchStr).toBe("");
+    });
+  });
+
+  it("submitting search on /f/:folderId before folder details finish loading still includes folderId and shows fallback chip (#4223)", async () => {
+    let releaseFolder!: () => void;
+    const folderGate = new Promise<void>((resolve) => {
+      releaseFolder = resolve;
+    });
+    server.use(
+      ...createHandlers({
+        hosted: false,
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      }),
+    );
+    server.use(
+      http.get(`*${R.folder("FldQ4Launch00001")}`, async () => {
+        await folderGate;
+        return HttpResponse.json({
+          id: "FldQ4Launch00001",
+          spaceId: "usr_demo",
+          parentId: null,
+          name: "Q4 Launch",
+          kind: "normal",
+          depth: 1,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          deletedAt: null,
+          access: "owner",
+          breadcrumb: [
+            { id: "FldQ4Launch00001", name: "Q4 Launch", parentId: null },
+          ],
+          can: {
+            rename: true,
+            move: true,
+            share: true,
+            trash: true,
+            createFolder: true,
+            createPage: true,
+          },
+        });
+      }),
+    );
+
+    try {
+      const getCalls = calls("GET");
+      const router = mount("/f/FldQ4Launch00001");
+      const input = await screen.findByRole("searchbox", {
+        name: "Search in Folder",
+      });
+      const chip = document.querySelector("[data-scope-chip]") as HTMLElement;
+      expect(chip).toBeTruthy();
+      expect(chip).toHaveAttribute("data-scope-kind", "folder");
+      expect(chip).toHaveTextContent("in Folder");
+
+      // Submit while folder details are still pending: must still pass folderId.
+      fireEvent.change(input, { target: { value: "Meeting" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe("/search");
+        expect(router.state.location.search).toMatchObject({
+          q: "Meeting",
+          folderId: "FldQ4Launch00001",
+        });
+      });
+      const folderSearchCalls = () =>
+        getCalls.filter((c) => c.path.endsWith("/search"));
+      await waitFor(() =>
+        expect(folderSearchCalls().length).toBeGreaterThan(0),
+      );
+      expect(
+        folderSearchCalls().every(
+          (c) => c.search.get("folderId") === "FldQ4Launch00001",
+        ),
+      ).toBe(true);
+
+      // Once folder details resolve, the chip updates from fallback to the real folder name.
+      releaseFolder();
+      expect(
+        await screen.findByRole("searchbox", { name: "Search in Q4 Launch" }),
+      ).toBeVisible();
+      expect(document.querySelector("[data-scope-chip]")).toHaveTextContent(
+        "in Q4 Launch",
+      );
+    } finally {
+      releaseFolder();
+    }
   });
 });
