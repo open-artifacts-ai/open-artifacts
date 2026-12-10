@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.414.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.413.1...v0.414.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add apps/desktop D1 Electron shell, preload bridge, OAuth loopback, bus supervisor, connectors & updater (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4290](https://github.com/open-artifacts-ai/open-artifacts/issues/4290)) ([301914a](https://github.com/open-artifacts-ai/open-artifacts/commit/301914ae21a951399b741a2b616cea1788460e14))
+
 ## [0.413.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.413.0...v0.413.1) (2026-12-10)
 
 
