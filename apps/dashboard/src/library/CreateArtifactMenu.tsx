@@ -40,7 +40,11 @@ import {
 } from "../api/folders";
 import { qk } from "../api/queries";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
-import { AccessPreviewBox, folderPreviewError } from "../folders/accessSummary";
+import {
+  AccessPreviewBox,
+  folderPreviewError,
+  hasAccessChanges,
+} from "../folders/accessSummary";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
@@ -721,6 +725,8 @@ function PendingFolderConfirmModal({
   } | null>(null);
 
   const destLabel = pending.folderName ?? "this folder";
+  const overBound = Boolean(pending.preview.overBound);
+  const showDetailedPreview = !overBound || hasAccessChanges(pending.preview);
 
   const invalidateFiled = (artifactId: string) => {
     void qc.invalidateQueries({ queryKey: ["artifacts"] });
@@ -842,7 +848,23 @@ function PendingFolderConfirmModal({
       }
     >
       <div className="grid gap-[var(--oa-space-3)]">
-        <AccessPreviewBox preview={pending.preview} />
+        {showDetailedPreview && <AccessPreviewBox preview={pending.preview} />}
+        {overBound && (
+          <div
+            role="alert"
+            data-access-preview-overbound=""
+            className="rounded-md border border-[var(--oa-warning)] bg-[var(--oa-warning-soft)] p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+          >
+            <p className="m-0 font-medium text-[var(--oa-warning)]">
+              Access preview incomplete
+            </p>
+            <p className="mt-[var(--oa-space-1)] mb-0 text-foreground">
+              This folder has too many items or members to preview every access
+              change. Moving this design into {destLabel} may widen access to
+              existing folder members.
+            </p>
+          </div>
+        )}
         {error && (
           <p
             role="alert"

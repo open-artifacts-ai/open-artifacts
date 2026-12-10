@@ -1087,6 +1087,81 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       ).toBeVisible();
       expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["folders"] });
     });
+
+    it("shows an over-bound warning and NEVER 'No access changes for this action.' when an overBound-only preview is returned", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "design.enabled": true,
+      });
+      const movePosts: Array<{
+        folderId: string | null;
+        confirmToken?: string;
+      }> = [];
+      server.use(
+        http.post("*/api/v1/design", () =>
+          HttpResponse.json(
+            {
+              format: "design",
+              id: "DsgOverBound0001",
+              version: 1,
+              url: "https://example.test/a/DsgOverBound0001",
+            },
+            { status: 201 },
+          ),
+        ),
+        http.post(
+          `*${R.moveArtifactFolder("DsgOverBound0001")}`,
+          async ({ request }) => {
+            const body = (await request.json()) as {
+              folderId: string | null;
+              confirmToken?: string;
+            };
+            movePosts.push(body);
+            return HttpResponse.json({
+              preview: true,
+              confirmToken: "tok-overbound-1",
+              expiresAt: "2026-12-31T00:00:00Z",
+              gains: [],
+              losses: { people: 0, pages: 0, folders: 0 },
+              roleChanges: [],
+              trashedOpens: { people: 0, pages: 0, folders: 0 },
+              publicLinksLost: { lost: false, pages: 0 },
+              overBound: true,
+            });
+          },
+        ),
+      );
+
+      const router = mount("/f/FldQ4Launch00001");
+      await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
+
+      const plusBtn = await screen.findByRole("button", {
+        name: "Create new artifact",
+      });
+      fireEvent.click(plusBtn);
+      const menu = await screen.findByRole("menu", { name: "Create artifact" });
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+      );
+
+      const dialog = await screen.findByRole("dialog", {
+        name: 'Move "Untitled design" into Q4 Launch?',
+      });
+      expect(dialog).toBeVisible();
+      const warning = within(dialog).getByRole("alert");
+      expect(warning).toHaveAttribute("data-access-preview-overbound", "");
+      expect(warning).toHaveTextContent(/too many items or members/i);
+      expect(warning).toHaveTextContent(
+        /may widen access to existing folder members/i,
+      );
+      expect(
+        within(dialog).queryByText(/No access changes for this action/i),
+      ).toBeNull();
+      expect(movePosts).toEqual([{ folderId: "FldQ4Launch00001" }]);
+      expect(movePosts.some((p) => Boolean(p.confirmToken))).toBe(false);
+      expect(router.state.location.pathname).toBe("/f/FldQ4Launch00001");
+    });
   });
 
   describe("Keyboard navigation & Escape focus return", () => {
