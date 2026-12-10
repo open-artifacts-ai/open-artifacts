@@ -1,18 +1,92 @@
+import type { SuggestionItem } from "@oa/doc-schema";
 import {
   DEFAULT_RUNTIME_FLAGS,
   type Me,
+  R,
   SLIDES_MANIFEST_PATH,
   viewerPath,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
+import type { DocSuggestionActions } from "../src/viewer/doc/DocSuggestionsContext";
 import { loadArtifactFrame } from "../src/viewer/frame";
 import type { SlideState } from "../src/viewer/slides";
 import { installClock, settle } from "./clock";
 import { calls, installHarness, lastClient, mount, server } from "./harness";
+
+let docStubState: {
+  initialSuggestions: SuggestionItem[];
+  onSuggestionsChange?: (next: SuggestionItem[]) => void;
+} = { initialSuggestions: [] };
+
+vi.mock("../src/viewer/doc/DocEditor", async (orig) => {
+  const actual = await orig<typeof import("../src/viewer/doc/DocEditor")>();
+  return {
+    ...actual,
+    DocEditor: (props: {
+      onSuggestionsChange?: (next: SuggestionItem[]) => void;
+      suggestionActionsRef?: { current: DocSuggestionActions | null };
+    }) => {
+      const { onSuggestionsChange, suggestionActionsRef } = props;
+      useEffect(() => {
+        docStubState.onSuggestionsChange = onSuggestionsChange;
+        let current = [...docStubState.initialSuggestions];
+        onSuggestionsChange?.(current);
+        if (suggestionActionsRef) {
+          suggestionActionsRef.current = {
+            accept: (id, authorId) => {
+              const found = current.find(
+                (s) =>
+                  s.suggestionId === id &&
+                  (authorId === undefined || s.authorId === authorId),
+              );
+              if (!found) return false;
+              current = current.filter((s) => s !== found);
+              onSuggestionsChange?.(current);
+              return true;
+            },
+            reject: (id, authorId) => {
+              const found = current.find(
+                (s) =>
+                  s.suggestionId === id &&
+                  (authorId === undefined || s.authorId === authorId),
+              );
+              if (!found) return false;
+              current = current.filter((s) => s !== found);
+              onSuggestionsChange?.(current);
+              return true;
+            },
+            undo: (id, authorId) => {
+              const found = docStubState.initialSuggestions.find(
+                (s) =>
+                  s.suggestionId === id &&
+                  (authorId === undefined || s.authorId === authorId),
+              );
+              if (!found) return false;
+              if (!current.includes(found)) {
+                current = [...current, found];
+                onSuggestionsChange?.(current);
+              }
+              return true;
+            },
+            focus: () => true,
+          };
+        }
+      }, [onSuggestionsChange, suggestionActionsRef]);
+      return <div data-testid="doc-editor-stub" />;
+    },
+  };
+});
 
 const dispose = vi.fn();
 const createBridge = vi.fn(() => ({
@@ -31,6 +105,7 @@ installClock();
 beforeEach(() => {
   createBridge.mockClear();
   dispose.mockClear();
+  docStubState = { initialSuggestions: [] };
 });
 
 const id = (title: string) =>
@@ -571,6 +646,343 @@ describe("viewer shell", () => {
       if (origExitDesc)
         Object.defineProperty(document, "exitFullscreen", origExitDesc);
       else Reflect.deleteProperty(document, "exitFullscreen");
+    }
+  });
+
+  it("keeps the suggestion-backed Comments tab reachable at panel width when comments and chat are disabled", async () => {
+    const base = fixtures.artifacts.find((a) => a.id === OWNED);
+    if (!base) throw new Error("missing fixture");
+    const docArtifact = {
+      ...base,
+      format: "doc" as const,
+      comments: false,
+      chat: false,
+      capabilities: {
+        ...base.capabilities,
+        comments: false,
+      },
+    };
+    const suggestion: SuggestionItem = {
+      suggestionId: "s-panel-1",
+      authorId: "commenter-1",
+      authorName: "Sam",
+      authorKind: "user",
+      createdAt: "2026-12-09T04:00:00.000Z",
+      kind: "replace",
+      deletedText: "Thursday",
+      insertedText: "Friday",
+      from: 1,
+      to: 9,
+    };
+    docStubState = { initialSuggestions: [suggestion] };
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "docs.suggesting_and_ask_bar": true,
+          },
+        }),
+      ),
+      http.get(`*/api/v1/artifacts/${OWNED}`, () =>
+        HttpResponse.json(docArtifact),
+      ),
+    );
+
+    // Default jsdom matchMedia returns false for both WIDE_QUERY and PHONE_QUERY -> panel surface.
+    mount(viewerPath(OWNED));
+    await screen.findByTestId("doc-editor-stub");
+
+    // Toolbar exposes the suggestion-backed Comments button (not mislabeled as Chat).
+    const commentsBtn = await screen.findByRole("button", {
+      name: /^Comments, 1 open$/,
+    });
+    fireEvent.click(commentsBtn);
+
+    // SidePanel stays on the Comments tab instead of redirecting to Versions.
+    const panelCommentsTab = await screen.findByRole("tab", {
+      name: "Comments, 1 open",
+    });
+    expect(panelCommentsTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+
+    // Accept moves the only suggestion into Resolved: Comments tab MUST still stay open
+    // (no redirect to Versions) so Show resolved and Undo remain reachable.
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(
+      await screen.findByRole("button", { name: "Show resolved (1)" }),
+    ).toBeInTheDocument();
+    const panelTabList = screen.getByRole("complementary", {
+      name: "Side panel",
+    });
+    const activePanelTab = panelTabList.querySelector(
+      '[role="tab"][data-slot="tabs-trigger"][aria-selected="true"]',
+    );
+    expect(activePanelTab?.textContent).toContain("Comments");
+    expect(screen.getByRole("tab", { name: "Versions" })).toHaveAttribute(
+      "aria-selected",
+      "false",
+    );
+
+    // Show resolved reveals the accepted card, and Undo restores the open suggestion.
+    fireEvent.click(screen.getByRole("button", { name: "Show resolved (1)" }));
+    expect(screen.getByText("Accepted")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(
+      await screen.findByRole("button", { name: "Accept" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the Comments tab selectable alongside Chat at panel width when comments are disabled and doc suggestions exist", async () => {
+    const base = fixtures.artifacts.find((a) => a.id === OWNED);
+    if (!base) throw new Error("missing fixture");
+    const docArtifact = {
+      ...base,
+      format: "doc" as const,
+      comments: false,
+      chat: true,
+      capabilities: {
+        ...base.capabilities,
+        comments: false,
+      },
+    };
+    const suggestion: SuggestionItem = {
+      suggestionId: "s-panel-chat-1",
+      authorId: "commenter-1",
+      authorName: "Sam",
+      authorKind: "user",
+      createdAt: "2026-12-09T04:00:00.000Z",
+      kind: "replace",
+      deletedText: "Thursday",
+      insertedText: "Friday",
+      from: 1,
+      to: 9,
+    };
+    docStubState = { initialSuggestions: [suggestion] };
+
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: {
+            ...DEFAULT_RUNTIME_FLAGS,
+            "docs.suggesting_and_ask_bar": true,
+          },
+        }),
+      ),
+      http.get(`*/api/v1/artifacts/${OWNED}`, () =>
+        HttpResponse.json(docArtifact),
+      ),
+      http.get(`*${R.chat(OWNED)}`, () =>
+        HttpResponse.json({
+          agent: null,
+          answering: false,
+          unread: null,
+          messages: [],
+        }),
+      ),
+    );
+
+    // Default jsdom matchMedia returns false for WIDE_QUERY and PHONE_QUERY -> panel surface.
+    mount(viewerPath(OWNED));
+    await screen.findByTestId("doc-editor-stub");
+
+    // Toolbar exposes the suggestion-backed Comments button (not Chat-only).
+    const commentsBtn = await screen.findByRole("button", {
+      name: /^Comments, 1 open$/,
+    });
+    fireEvent.click(commentsBtn);
+
+    // SidePanel opens directly on Comments (not forced to Chat), with Chat selectable beside it and no Decisions tab.
+    const panelCommentsTab = await screen.findByRole("tab", {
+      name: "Comments, 1 open",
+    });
+    const panelChatTab = screen.getByRole("tab", { name: "Chat" });
+    expect(panelCommentsTab).toHaveAttribute("aria-selected", "true");
+    expect(panelChatTab).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByRole("tab", { name: /Decisions/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
+
+    // Switching to Chat and back to Comments works cleanly while the suggestion is active.
+    fireEvent.mouseDown(panelChatTab, { button: 0 });
+    expect(
+      await screen.findByText("No agent is answering."),
+    ).toBeInTheDocument();
+    expect(panelChatTab).toHaveAttribute("aria-selected", "true");
+    fireEvent.mouseDown(panelCommentsTab, { button: 0 });
+    expect(
+      await screen.findByRole("button", { name: "Accept" }),
+    ).toBeInTheDocument();
+    expect(panelCommentsTab).toHaveAttribute("aria-selected", "true");
+
+    // Accepting moves the only suggestion into Resolved: Comments tab stays visible and selected
+    // alongside Chat so Show resolved and Undo remain reachable.
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(
+      await screen.findByRole("button", { name: "Show resolved (1)" }),
+    ).toBeInTheDocument();
+    const sidePanel = screen.getByRole("complementary", { name: "Side panel" });
+    const panelTabList = sidePanel.querySelector<HTMLElement>(
+      '[data-slot="tabs-list"]',
+    );
+    expect(panelTabList).not.toBeNull();
+    if (!panelTabList) throw new Error("missing side panel tabs list");
+    const resolvedCommentsTab = within(panelTabList).getByRole("tab", {
+      name: "Comments",
+    });
+    expect(resolvedCommentsTab).toHaveAttribute("aria-selected", "true");
+    expect(
+      within(panelTabList).getByRole("tab", { name: "Chat" }),
+    ).toHaveAttribute("aria-selected", "false");
+
+    // Switching to Chat and back to Comments still preserves access to Show resolved and Undo.
+    fireEvent.mouseDown(
+      within(panelTabList).getByRole("tab", { name: "Chat" }),
+      { button: 0 },
+    );
+    expect(
+      await screen.findByText("No agent is answering."),
+    ).toBeInTheDocument();
+    fireEvent.mouseDown(
+      within(panelTabList).getByRole("tab", { name: "Comments" }),
+      { button: 0 },
+    );
+    const showResolvedBtn = await screen.findByRole("button", {
+      name: "Show resolved (1)",
+    });
+    fireEvent.click(showResolvedBtn);
+    expect(screen.getByText("Accepted")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(
+      await screen.findByRole("button", { name: "Accept" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps CommentsTabs selectable alongside Chat at column width when comments are disabled and doc suggestions exist", async () => {
+    const base = fixtures.artifacts.find((a) => a.id === OWNED);
+    if (!base) throw new Error("missing fixture");
+    const docArtifact = {
+      ...base,
+      format: "doc" as const,
+      comments: false,
+      chat: true,
+      capabilities: {
+        ...base.capabilities,
+        comments: false,
+      },
+    };
+    const suggestion: SuggestionItem = {
+      suggestionId: "s-col-chat-1",
+      authorId: "commenter-1",
+      authorName: "Sam",
+      authorKind: "user",
+      createdAt: "2026-12-09T04:00:00.000Z",
+      kind: "replace",
+      deletedText: "old",
+      insertedText: "new",
+      from: 1,
+      to: 4,
+    };
+    docStubState = { initialSuggestions: [suggestion] };
+
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn((query: string) => ({
+      matches: query === "(min-width: 960px)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+
+    try {
+      server.use(
+        http.get("*/api/v1/me", () =>
+          HttpResponse.json({
+            ...fixtures.me,
+            flags: {
+              ...DEFAULT_RUNTIME_FLAGS,
+              "docs.suggesting_and_ask_bar": true,
+            },
+          }),
+        ),
+        http.get(`*/api/v1/artifacts/${OWNED}`, () =>
+          HttpResponse.json(docArtifact),
+        ),
+        http.get(`*${R.chat(OWNED)}`, () =>
+          HttpResponse.json({
+            agent: null,
+            answering: false,
+            unread: null,
+            messages: [],
+          }),
+        ),
+      );
+
+      mount(viewerPath(OWNED));
+      await screen.findByTestId("doc-editor-stub");
+
+      const commentsBtn = await screen.findByRole("button", {
+        name: /^Comments, 1 open$/,
+      });
+      fireEvent.click(commentsBtn);
+
+      const column = await screen.findByRole("complementary", {
+        name: "Comments",
+      });
+      const tabsEl = column.querySelector<HTMLElement>("[data-comments-tabs]");
+      expect(tabsEl).not.toBeNull();
+      if (!tabsEl) throw new Error("missing CommentsTabs");
+
+      const colCommentsTab = within(tabsEl).getByRole("tab", {
+        name: /Comments/,
+      });
+      const colChatTab = within(tabsEl).getByRole("tab", { name: "Chat" });
+      expect(colCommentsTab).toHaveAttribute("aria-selected", "true");
+      expect(colChatTab).toHaveAttribute("aria-selected", "false");
+      expect(
+        within(tabsEl).queryByRole("tab", { name: /Decisions/ }),
+      ).toBeNull();
+      expect(
+        within(column).getByRole("button", { name: "Accept" }),
+      ).toBeInTheDocument();
+
+      // Switch to Chat and back via CommentsTabs.
+      fireEvent.click(colChatTab);
+      expect(
+        await within(column).findByText("No agent is answering."),
+      ).toBeInTheDocument();
+      expect(within(tabsEl).getByRole("tab", { name: "Chat" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      fireEvent.click(within(tabsEl).getByRole("tab", { name: /Comments/ }));
+      expect(
+        await within(column).findByRole("button", { name: "Accept" }),
+      ).toBeInTheDocument();
+
+      // Accept -> resolved suggestion keeps Comments tab visible and Undo reachable.
+      fireEvent.click(within(column).getByRole("button", { name: "Accept" }));
+      fireEvent.click(
+        await within(column).findByRole("button", {
+          name: "Show resolved (1)",
+        }),
+      );
+      expect(within(column).getByText("Accepted")).toBeInTheDocument();
+      expect(
+        within(tabsEl).getByRole("tab", { name: /Comments/ }),
+      ).toHaveAttribute("aria-selected", "true");
+      fireEvent.click(within(column).getByRole("button", { name: "Undo" }));
+      expect(
+        await within(column).findByRole("button", { name: "Accept" }),
+      ).toBeInTheDocument();
+    } finally {
+      window.matchMedia = origMatchMedia;
     }
   });
 });

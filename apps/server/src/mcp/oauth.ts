@@ -30,6 +30,7 @@ import { withCred } from "../auth/cred.js";
 import { orgCan } from "../auth/policy.js";
 import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody, readCappedRequest } from "../http/body.js";
 import { ApiError, errorJson } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -205,6 +206,10 @@ async function apiFetch(
       ...(verdict === "must" ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
+    const flags =
+      endpoint === MEMORY_MCP_PATH
+        ? undefined
+        : await runtimeFlags(env, user, ctx, { allowStale: false });
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
@@ -221,6 +226,7 @@ async function apiFetch(
                   agent,
                   exec: ctx,
                   clientVersion: true,
+                  flags,
                 });
           return server;
         },

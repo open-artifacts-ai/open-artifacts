@@ -61,7 +61,7 @@ import {
   PinBeside,
 } from "./comments/CommentsBody";
 import { quoteToNote } from "./comments/noteQuote";
-import { threadSuggestionId } from "./comments/SuggestionCards";
+import { countPairedOpenSuggestionThreads } from "./comments/SuggestionCards";
 import {
   CommentsColumn,
   CommentsDialog,
@@ -781,6 +781,14 @@ function Viewer({
   inlineEditRef.current = inlineEdit;
   const canInlineEditRef = useRef(canInlineEdit && canDirectInlineFormat);
   canInlineEditRef.current = canInlineEdit && canDirectInlineFormat;
+  const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
+  const [resolvedSuggestions, setResolvedSuggestions] = useState<
+    ResolvedSuggestionItem[]
+  >([]);
+  const hasDocSuggestions =
+    isDocEarly &&
+    showDocSuggestions &&
+    (docSuggestions.length > 0 || resolvedSuggestions.length > 0);
   const cmt = useCommentsController({
     artifact,
     version,
@@ -802,6 +810,7 @@ function Viewer({
     activeState,
     viewState,
     chatTextState,
+    hasDocSuggestions,
   });
   // The card being read is a pin's: the phone sheet shortens so its pin stays
   // in view (#1657).
@@ -831,9 +840,10 @@ function Viewer({
   const commentsOn =
     cmt.chatEnabled ||
     (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
-  // The panel's Comments tab: offered only where comments are on and the list
-  // isn't a dialog; a link to it elsewhere falls back to Versions.
-  const commentsTab = commentsOn && surface !== "dialog";
+  const effectiveCommentsOn = commentsOn || hasDocSuggestions;
+  // The panel's Comments tab: offered only where comments (or doc suggestions)
+  // are on and the list isn't a dialog; a link to it elsewhere falls back to Versions.
+  const commentsTab = effectiveCommentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
   const rootRef = viewerElement;
   useCommentsWidthVar(rootRef);
@@ -1012,10 +1022,6 @@ function Viewer({
   const [docStatus, setDocStatus] = useState<DocLabel | null>(null);
   const [docRoomRole, setDocRoomRole] = useState<DocSnapshot["role"]>(null);
   const [pickedDocMode, setPickedDocMode] = useState<DocMode | null>(null);
-  const [docSuggestions, setDocSuggestions] = useState<SuggestionItem[]>([]);
-  const [resolvedSuggestions, setResolvedSuggestions] = useState<
-    ResolvedSuggestionItem[]
-  >([]);
   const [activeSuggestionKey, setActiveSuggestionKey] = useState<string | null>(
     null,
   );
@@ -1140,6 +1146,28 @@ function Viewer({
     },
     [docCanAcceptReject],
   );
+  const beginResolveThreads = useCallback(
+    (id: string, authorId: string, threadIds: readonly string[]) => {
+      if (threadIds.length === 0) return;
+      const key = suggestionKey(id, authorId);
+      setResolvedSuggestions((prev) =>
+        prev.map((r) => {
+          if (
+            suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId) !==
+            key
+          ) {
+            return r;
+          }
+          const merged = new Set(r.pendingResolveThreadIds ?? []);
+          for (const tid of threadIds) {
+            if (!r.resolvedThreadIds.includes(tid)) merged.add(tid);
+          }
+          return { ...r, pendingResolveThreadIds: [...merged] };
+        }),
+      );
+    },
+    [],
+  );
   const recordResolvedThread = useCallback(
     (id: string, authorId: string, threadId: string) => {
       const key = suggestionKey(id, authorId);
@@ -1151,10 +1179,46 @@ function Viewer({
           ) {
             return r;
           }
-          if (r.resolvedThreadIds.includes(threadId)) return r;
+          const nextPending = r.pendingResolveThreadIds?.filter(
+            (tid) => tid !== threadId,
+          );
+          const hasThread = r.resolvedThreadIds.includes(threadId);
+          if (
+            hasThread &&
+            (nextPending?.length ?? 0) ===
+              (r.pendingResolveThreadIds?.length ?? 0)
+          ) {
+            return r;
+          }
           return {
             ...r,
-            resolvedThreadIds: [...r.resolvedThreadIds, threadId],
+            resolvedThreadIds: hasThread
+              ? r.resolvedThreadIds
+              : [...r.resolvedThreadIds, threadId],
+            pendingResolveThreadIds: nextPending,
+          };
+        }),
+      );
+    },
+    [],
+  );
+  const finishResolveThread = useCallback(
+    (id: string, authorId: string, threadId: string) => {
+      const key = suggestionKey(id, authorId);
+      setResolvedSuggestions((prev) =>
+        prev.map((r) => {
+          if (
+            suggestionKey(r.suggestion.suggestionId, r.suggestion.authorId) !==
+            key
+          ) {
+            return r;
+          }
+          if (!r.pendingResolveThreadIds?.includes(threadId)) return r;
+          return {
+            ...r,
+            pendingResolveThreadIds: r.pendingResolveThreadIds.filter(
+              (tid) => tid !== threadId,
+            ),
           };
         }),
       );
@@ -1191,6 +1255,7 @@ function Viewer({
       setActiveSuggestionKey(
         suggestionKey(id, authorId ?? match?.authorId ?? ""),
       );
+      cmtRef.current.setView("comments");
       openSurface.current();
     },
     [],
@@ -1208,7 +1273,9 @@ function Viewer({
             selectSuggestion,
             accept: acceptDocSuggestion,
             reject: rejectDocSuggestion,
+            beginResolveThreads,
             recordResolvedThread,
+            finishResolveThread,
             undo: undoDocSuggestion,
           }
         : null,
@@ -1225,30 +1292,26 @@ function Viewer({
       selectSuggestion,
       acceptDocSuggestion,
       rejectDocSuggestion,
+      beginResolveThreads,
       recordResolvedThread,
+      finishResolveThread,
       undoDocSuggestion,
     ],
   );
-  const uniqueActiveSuggestionIds = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const s of docSuggestions) {
-      counts.set(s.suggestionId, (counts.get(s.suggestionId) ?? 0) + 1);
-    }
-    const unique = new Set<string>();
-    for (const [sid, count] of counts) {
-      if (count === 1) unique.add(sid);
-    }
-    return unique;
-  }, [docSuggestions]);
   const pairedOpenSuggestions = useMemo(() => {
-    if (!isDoc || !showDocSuggestions || uniqueActiveSuggestionIds.size === 0)
-      return 0;
-    return cmt.threads.filter((t) => {
-      if (t.status !== "open") return false;
-      const sid = threadSuggestionId(t);
-      return sid !== null && uniqueActiveSuggestionIds.has(sid);
-    }).length;
-  }, [isDoc, showDocSuggestions, cmt.threads, uniqueActiveSuggestionIds]);
+    if (!isDoc || !showDocSuggestions) return 0;
+    return countPairedOpenSuggestionThreads(
+      cmt.threads,
+      docSuggestions,
+      resolvedSuggestions,
+    );
+  }, [
+    isDoc,
+    showDocSuggestions,
+    cmt.threads,
+    docSuggestions,
+    resolvedSuggestions,
+  ]);
   const docTitleReadOnly =
     isDoc &&
     shown &&
@@ -1826,8 +1889,6 @@ function Viewer({
       ? Math.max(0, cmt.listedOpen - pairedOpenSuggestions) +
         docSuggestions.length
       : cmt.listedOpen;
-  const effectiveCommentsOn =
-    commentsOn || (isDoc && showDocSuggestions && docSuggestions.length > 0);
   const listButton = effectiveCommentsOn
     ? surface === "column"
       ? {
@@ -1855,7 +1916,7 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
-    chatOnly: !cmt.enabled,
+    chatOnly: !cmt.enabled && !hasDocSuggestions,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
@@ -2376,8 +2437,7 @@ function Viewer({
                 version={version}
                 authed={authed}
                 comments={
-                  commentsTab ||
-                  (isDoc && showDocSuggestions && docSuggestions.length > 0) ? (
+                  commentsTab ? (
                     <CompactComments value={surface === "panel"}>
                       <CommentsBody
                         textFormat={textFormat}
@@ -2388,9 +2448,7 @@ function Viewer({
                 }
                 // #2486: between phones and wide windows the open count is on the tab, not in a band.
                 commentsCount={
-                  surface === "panel" &&
-                  (commentsTab ||
-                    (isDoc && showDocSuggestions && docSuggestions.length > 0))
+                  surface === "panel" && commentsTab
                     ? totalCommentsOpen
                     : undefined
                 }

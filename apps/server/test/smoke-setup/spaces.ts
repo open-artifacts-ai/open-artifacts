@@ -26,6 +26,6 @@ export function skillEtagPattern(
   const tpl = spaces === undefined ? "(nospaces-)?" : spaces ? "" : "nospaces-";
   // Cloudflare weakens the ETag when it compresses the response (W/"…").
   return new RegExp(
-    `^(W/)?"${version.replace(/[.+]/g, "\\$&")}-(free|paid)-${tpl}[0-9a-f]{8}"$`,
+    `^(W/)?"${version.replace(/[.+]/g, "\\$&")}-(free|paid)(?:-docs)?-${tpl}[0-9a-f]{8}"$`,
   );
 }
