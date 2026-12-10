@@ -237,6 +237,7 @@ export function mountFolders(app: AppType): void {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
+    const opts = { excludeMemory: await excludeMemory(c, user) };
     if (c.req.query("inherited") === "1") {
       return c.json(
         await listFolderInheritedShares(
@@ -244,10 +245,11 @@ export function mountFolders(app: AppType): void {
           user,
           idParam(c),
           c.req.query("cursor") || undefined,
+          opts,
         ),
       );
     }
-    return c.json(await listFolderShares(c.env, user, idParam(c)));
+    return c.json(await listFolderShares(c.env, user, idParam(c), opts));
   });
 
   app.put(`${FOLDER}/shares`, async (c) => {

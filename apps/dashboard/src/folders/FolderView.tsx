@@ -172,8 +172,12 @@ export function FolderView({ folderId }: { folderId: string }) {
   const filePickerRef = useRef<HTMLInputElement>(null);
 
   const folderQ = useFolder(folderId);
+  const folder = folderQ.data;
+  const hiddenSealedFolder = Boolean(
+    folder && folder.kind === "sealed" && !memoryEnabled,
+  );
   const childrenQ = useFolderChildren(folderId, {
-    enabled: folderQ.isSuccess,
+    enabled: folderQ.isSuccess && !hiddenSealedFolder,
   });
   const trashFolder = useTrashFolder();
   const restoreFolder = useRestoreFolder();
@@ -214,15 +218,22 @@ export function FolderView({ folderId }: { folderId: string }) {
       q: debouncedQuery,
       folderId: folderScoped ? folderId : undefined,
     },
-    { enabled: foldersEnabled && folderQ.isSuccess && isSearching },
+    {
+      enabled:
+        foldersEnabled &&
+        folderQ.isSuccess &&
+        !hiddenSealedFolder &&
+        isSearching,
+    },
   );
   const allLibraryQ = useLibraryQuery(
     { scope: "all" },
-    { enabled: folderQ.isSuccess && isBrowsingAllLibrary },
+    {
+      enabled: folderQ.isSuccess && !hiddenSealedFolder && isBrowsingAllLibrary,
+    },
   );
 
-  const folder = folderQ.data;
-  useDocumentTitle(folder?.name ?? "Folder");
+  useDocumentTitle(hiddenSealedFolder ? "Folder" : (folder?.name ?? "Folder"));
 
   const meId = me.status === "authed" ? me.me.user.id : undefined;
   const docs = me.status === "authed" ? me.me.instance.docs : undefined;
@@ -374,9 +385,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
   }
 
-  if (folderQ.isError || !folder) {
+  if (folderQ.isError || !folder || hiddenSealedFolder) {
     const notFound =
-      folderQ.error instanceof ApiClientError && folderQ.error.status === 404;
+      hiddenSealedFolder ||
+      (folderQ.error instanceof ApiClientError && folderQ.error.status === 404);
     return (
       <section className={PAGE}>
         {notFound ? (

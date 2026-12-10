@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   type ArtifactSummary,
   type CommentThread,
@@ -20,7 +22,10 @@ import {
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { MemoryAlwaysOnAskCard } from "../src/folders/MemoryAlwaysOnAskCard";
-import { isAlwaysOnMemoryAsk } from "../src/viewer/comments/asks";
+import {
+  isAlwaysOnMemoryAsk,
+  resolveAlwaysOnProposalOptionIds,
+} from "../src/viewer/comments/asks";
 import { installHarness, mount, seen, server } from "./harness";
 
 vi.mock("../src/viewer/bridge", () => ({
@@ -365,7 +370,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     can: memoryPage.can,
   };
 
-  it("when memory.enabled=false, sealed folder renders legacy FolderView with no Memory meter or locked Share button", async () => {
+  it("when memory.enabled=false, FolderView hides a loaded/cached sealed memory folder behind Folder not found instead of rendering cached sealed contents", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": false });
     const root = makeSealedRoot({ memory: undefined });
     server.use(
@@ -381,7 +386,12 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       ),
     );
     mount(`/f/${MEMORY_ROOT_ID}`);
-    await screen.findByRole("heading", { level: 1, name: "Memory" });
+    await screen.findByText("Folder not found");
+    expect(
+      screen.queryByRole("heading", { level: 1, name: "Memory" }),
+    ).toBeNull();
+    expect(screen.queryByText(memoryPage.title)).toBeNull();
+    expect(document.querySelector("[data-folder-view]")).toBeNull();
     expect(document.querySelector("[data-memory-folder]")).toBeNull();
     expect(document.querySelector("[data-memory-always-on-meter]")).toBeNull();
     expect(document.querySelector("[data-memory-share-btn]")).toBeNull();
@@ -641,16 +651,16 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     // 1-click optimistic pick
     fireEvent.click(alwaysBtn);
     await waitFor(() => expect(onPick).toHaveBeenCalledWith("always"));
+    expect(
+      await screen.findByText("Decided just now. Claude Code was told."),
+    ).toBeInTheDocument();
     expect(alwaysBtn).toHaveClass("picked");
     expect(within(alwaysBtn).getByText(/You decided/)).toBeInTheDocument();
-    expect(
-      screen.getByText("Decided just now. Claude Code was told."),
-    ).toBeInTheDocument();
 
     // Change clears pick
     fireEvent.click(screen.getByRole("button", { name: "Change" }));
     await waitFor(() => expect(onPick).toHaveBeenCalledWith(null));
-    expect(alwaysBtn).not.toHaveClass("picked");
+    await waitFor(() => expect(alwaysBtn).not.toHaveClass("picked"));
 
     // Failed pick rolls back cleanly with visible alert
     onPick.mockRejectedValueOnce(new Error("Server refused"));
@@ -659,6 +669,112 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
       "Server refused",
     );
     expect(alwaysBtn).not.toHaveClass("picked");
+  });
+
+  it("shows pending status while answer request is in flight and only shows agent-told copy after resolution", async () => {
+    let resolvePick!: () => void;
+    let rejectSecondPick!: (err: Error) => void;
+    const onPick = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolvePick = res;
+          }),
+      )
+      .mockImplementationOnce(() => Promise.resolve())
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_res, rej) => {
+            rejectSecondPick = rej;
+          }),
+      );
+
+    render(
+      <MemoryAlwaysOnAskCard
+        agentName="Claude Code"
+        ruleText="Prefer concise diffs."
+        ruleChars={21}
+        currentAlwaysOnChars={400}
+        onPick={onPick}
+      />,
+    );
+
+    const alwaysBtn = screen.getByRole("button", { name: /Add to Always-on/i });
+    fireEvent.click(alwaysBtn);
+
+    // While pending: MUST show pending status and MUST NOT claim agent was told
+    expect(
+      await screen.findByText("Sending your decision..."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/was told/i)).toBeNull();
+    expect(screen.queryByText(/^Decided /i)).toBeNull();
+    expect(alwaysBtn).toBeDisabled();
+
+    // Resolve request -> now confirmed copy appears and pending status clears
+    resolvePick();
+    expect(
+      await screen.findByText("Decided just now. Claude Code was told."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Sending your decision...")).toBeNull();
+
+    // Clear pick and verify rejected request never claims agent was told
+    fireEvent.click(screen.getByRole("button", { name: "Change" }));
+    await screen.findByText("One click confirms. No standalone Decide button.");
+
+    fireEvent.click(alwaysBtn);
+    expect(
+      await screen.findByText("Sending your decision..."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/was told/i)).toBeNull();
+
+    rejectSecondPick(new Error("Network offline"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Network offline",
+    );
+    expect(screen.queryByText(/was told/i)).toBeNull();
+    expect(screen.queryByText("Sending your decision...")).toBeNull();
+  });
+
+  it("resolveAlwaysOnProposalOptionIds never maps two choices to the same option ID when optional fields are omitted", () => {
+    // Explicit always maps to index 1 ("opt-b") while regular is omitted:
+    // regular MUST NOT fall back to ask.options[1] ("opt-b") and collide!
+    const partialOverlap = resolveAlwaysOnProposalOptionIds({
+      options: [{ id: "opt-a" }, { id: "opt-b" }, { id: "opt-c" }],
+      memoryProposal: {
+        options: { always: "opt-b" },
+      },
+    });
+    expect(partialOverlap.always).toBe("opt-b");
+    expect(partialOverlap.regular).toBeUndefined();
+    expect(partialOverlap.discard).toBe("opt-c");
+    const nonEmptyOverlap = Object.values(partialOverlap).filter(Boolean);
+    expect(new Set(nonEmptyOverlap).size).toBe(nonEmptyOverlap.length);
+
+    // Canonical id "always" placed at index 1 with no explicit mapping:
+    // regular MUST NOT fall back to index 1 ("always")!
+    const canonicalAtWrongIndex = resolveAlwaysOnProposalOptionIds({
+      options: [{ id: "custom-0" }, { id: "always" }, { id: "custom-2" }],
+      memoryProposal: {},
+    });
+    expect(canonicalAtWrongIndex.always).toBe("always");
+    expect(canonicalAtWrongIndex.regular).toBeUndefined();
+    expect(canonicalAtWrongIndex.discard).toBe("custom-2");
+    const nonEmptyCanonical = Object.values(canonicalAtWrongIndex).filter(
+      Boolean,
+    );
+    expect(new Set(nonEmptyCanonical).size).toBe(nonEmptyCanonical.length);
+
+    // Duplicate explicit mapping never assigns the same id twice
+    const dupExplicit = resolveAlwaysOnProposalOptionIds({
+      options: [{ id: "opt-a" }, { id: "opt-b" }],
+      memoryProposal: {
+        options: { always: "opt-a", regular: "opt-a" },
+      },
+    });
+    expect(dupExplicit.always).toBe("opt-a");
+    expect(dupExplicit.regular).toBeUndefined();
+    expect(dupExplicit.discard).toBeUndefined();
   });
 
   it("blocks Add to Always-on cleanly when adding rule would exceed 1,500 chars", () => {
@@ -874,5 +990,70 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
       within(memCard).getByRole("button", { name: /Add to Always-on/i }),
     );
     await waitFor(() => expect(answeredOptionId).toBe("opt-always"));
+  });
+});
+
+describe("Shared Memory UI (#3846): Revoke button WCAG AA contrast tokens", () => {
+  const relativeLuminance = (hex: string): number => {
+    const clean = hex.trim().replace(/^#/, "");
+    const channels = [0, 2, 4].map((i) => {
+      const v = Number.parseInt(clean.slice(i, i + 2), 16) / 255;
+      return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    });
+    const [r = 0, g = 0, b = 0] = channels;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  const contrastRatio = (fg: string, bg: string): number => {
+    const l1 = relativeLuminance(fg);
+    const l2 = relativeLuminance(bg);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+
+  const extractTokens = (block: string) => {
+    const pick = (name: string): string => {
+      const m = block.match(new RegExp(`${name}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
+      expect(m, `missing token ${name}`).not.toBeNull();
+      return (m as RegExpMatchArray)[1] as string;
+    };
+    return {
+      bg: pick("--oa-mem-danger-bg"),
+      hoverBg: pick("--oa-mem-danger-hover-bg"),
+      fg: pick("--oa-mem-danger-fg"),
+    };
+  };
+
+  it("maintains >= 4.5:1 WCAG AA contrast for .oa-mem-btn-danger in light and dark (normal + hover)", () => {
+    const css = readFileSync(
+      resolve(__dirname, "../src/folders/memoryUi.css"),
+      "utf8",
+    );
+
+    // .oa-mem-btn-danger must use dedicated high-contrast tokens, not raw --oa-danger
+    const btnRule = css.match(/\.oa-mem-btn-danger\s*\{[^}]*\}/)?.[0] ?? "";
+    const hoverRule =
+      css.match(
+        /\.oa-mem-btn-danger:hover:not\(:disabled\)\s*\{[^}]*\}/,
+      )?.[0] ?? "";
+    expect(btnRule).toContain("var(--oa-mem-danger-bg)");
+    expect(btnRule).toContain("var(--oa-mem-danger-fg)");
+    expect(btnRule).not.toContain("var(--oa-danger)");
+    expect(hoverRule).toContain("var(--oa-mem-danger-hover-bg)");
+    expect(hoverRule).toContain("var(--oa-mem-danger-fg)");
+    expect(hoverRule).not.toContain("var(--oa-danger)");
+
+    const lightBlock = css.match(/:root\s*\{[^}]*\}/)?.[0] ?? "";
+    const darkMediaBlock =
+      css.match(
+        /@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme="light"\]\)\s*\{[^}]*\}/,
+      )?.[0] ?? "";
+    const darkAttrBlock =
+      css.match(/:root\[data-theme="dark"\]\s*\{[^}]*\}/)?.[0] ?? "";
+
+    for (const block of [lightBlock, darkMediaBlock, darkAttrBlock]) {
+      const t = extractTokens(block);
+      expect(contrastRatio(t.fg, t.bg)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(t.fg, t.hoverBg)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

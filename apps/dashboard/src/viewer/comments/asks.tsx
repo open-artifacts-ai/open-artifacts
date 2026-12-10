@@ -289,6 +289,71 @@ export const isRiskyAsk = (ask: AskT): boolean =>
 export const isAlwaysOnMemoryAsk = (ask: AskT): boolean =>
   ask.memoryProposal?.kind === "always_on_memory";
 
+const ALWAYS_ON_CHOICES: readonly AlwaysOnProposalChoice[] = [
+  "always",
+  "regular",
+  "discard",
+];
+
+/**
+ * Resolve option IDs for the three always-on memory proposal choices without
+ * ever allowing two displayed choices to collide on the same option ID.
+ * Priority: explicit mapping -> canonical choice id -> unused positional fallback.
+ */
+export function resolveAlwaysOnProposalOptionIds(ask: {
+  options: readonly { id: string }[];
+  memoryProposal?: {
+    options?: Partial<Record<AlwaysOnProposalChoice, string>>;
+  };
+}): Record<AlwaysOnProposalChoice, string | undefined> {
+  const mapped = ask.memoryProposal?.options;
+  const validIds = new Set(ask.options.map((o) => o.id));
+  const used = new Set<string>();
+  const resolved: Record<AlwaysOnProposalChoice, string | undefined> = {
+    always: undefined,
+    regular: undefined,
+    discard: undefined,
+  };
+
+  // Pass 1: honor explicit option mappings first (must exist in ask.options and stay distinct).
+  for (const choice of ALWAYS_ON_CHOICES) {
+    const explicit = mapped?.[choice];
+    if (
+      explicit !== undefined &&
+      validIds.has(explicit) &&
+      !used.has(explicit)
+    ) {
+      resolved[choice] = explicit;
+      used.add(explicit);
+    }
+  }
+
+  // Pass 2: for omitted mappings, prefer exact canonical IDs if not already claimed.
+  for (const choice of ALWAYS_ON_CHOICES) {
+    if (mapped?.[choice] !== undefined || resolved[choice] !== undefined) {
+      continue;
+    }
+    if (validIds.has(choice) && !used.has(choice)) {
+      resolved[choice] = choice;
+      used.add(choice);
+    }
+  }
+
+  // Pass 3: for remaining omitted mappings, fall back positionally only if that option ID is still unused.
+  ALWAYS_ON_CHOICES.forEach((choice, idx) => {
+    if (mapped?.[choice] !== undefined || resolved[choice] !== undefined) {
+      return;
+    }
+    const positional = ask.options[idx]?.id;
+    if (positional !== undefined && !used.has(positional)) {
+      resolved[choice] = positional;
+      used.add(positional);
+    }
+  });
+
+  return resolved;
+}
+
 /** Open asks addressed to the viewer that nobody has answered, in the given order. */
 export function asksForMe(threads: readonly CommentThread[]): string[] {
   return threads
@@ -1646,20 +1711,10 @@ export function AskBlock({
     );
   if (memoryEnabled && isAlwaysOnMemoryAsk(ask) && ask.memoryProposal) {
     const proposal = ask.memoryProposal;
-    const optIds: Record<AlwaysOnProposalChoice, string | undefined> = {
-      always:
-        proposal.options?.always ??
-        ask.options.find((o) => o.id === "always")?.id ??
-        ask.options[0]?.id,
-      regular:
-        proposal.options?.regular ??
-        ask.options.find((o) => o.id === "regular")?.id ??
-        ask.options[1]?.id,
-      discard:
-        proposal.options?.discard ??
-        ask.options.find((o) => o.id === "discard")?.id ??
-        ask.options[2]?.id,
-    };
+    const optIds = resolveAlwaysOnProposalOptionIds(ask);
+    const unavailableChoices = ALWAYS_ON_CHOICES.filter(
+      (choice) => optIds[choice] === undefined,
+    );
     const initialPick: AlwaysOnProposalChoice | null =
       picked !== undefined && picked === optIds.always
         ? "always"
@@ -1682,6 +1737,8 @@ export function AskBlock({
         maxAlwaysOnChars={proposal.maxAlwaysOnChars}
         initialPick={initialPick}
         disabled={!canAnswerProposal}
+        sending={answer.isPending || isSendingAnswer(ask.answer)}
+        unavailableChoices={unavailableChoices}
         onPick={async (choice) => {
           if (choice === null) return;
           const optionId = optIds[choice];

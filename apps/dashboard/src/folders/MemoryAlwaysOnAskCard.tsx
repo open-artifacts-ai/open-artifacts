@@ -15,6 +15,8 @@ export interface MemoryAlwaysOnAskProps {
   maxAlwaysOnChars?: number;
   initialPick?: AlwaysOnProposalChoice | null;
   disabled?: boolean;
+  sending?: boolean;
+  unavailableChoices?: readonly AlwaysOnProposalChoice[];
   /** Called optimistically on 1-click pick; throwing rolls back cleanly with error feedback. */
   onPick?: (choice: AlwaysOnProposalChoice | null) => void | Promise<void>;
 }
@@ -37,6 +39,8 @@ export function MemoryAlwaysOnAskCard({
   maxAlwaysOnChars = MEMORY_LIMITS.alwaysOnChars,
   initialPick = null,
   disabled = false,
+  sending = false,
+  unavailableChoices,
   onPick,
 }: MemoryAlwaysOnAskProps) {
   const [picked, setPicked] = useState<AlwaysOnProposalChoice | null>(
@@ -49,13 +53,14 @@ export function MemoryAlwaysOnAskCard({
   }
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isPending = pending || sending;
 
   const nextChars = currentAlwaysOnChars + ruleChars;
   const overCap = nextChars > maxAlwaysOnChars;
   const overBy = nextChars - maxAlwaysOnChars;
 
   const commit = async (choice: AlwaysOnProposalChoice | null) => {
-    if (pending || disabled) return;
+    if (isPending || disabled) return;
     const prev = picked;
     setError(null);
     setPicked(choice);
@@ -138,7 +143,8 @@ export function MemoryAlwaysOnAskCard({
           </svg>
         </span>
         <span>
-          <strong>{agentName}</strong> {picked ? "asked" : "asks"} you · {when}
+          <strong>{agentName}</strong> {picked && !isPending ? "asked" : "asks"}{" "}
+          you · {when}
         </span>
       </div>
 
@@ -164,7 +170,12 @@ export function MemoryAlwaysOnAskCard({
               className={`oa-mem-ask-opt${isPicked ? " picked" : ""}`}
               data-memory-ask-opt={o.id}
               aria-pressed={isPicked}
-              disabled={disabled || pending || Boolean(o.disabled)}
+              disabled={
+                disabled ||
+                isPending ||
+                Boolean(o.disabled) ||
+                Boolean(unavailableChoices?.includes(o.id))
+              }
               onClick={() => void commit(o.id)}
             >
               <span className="oa-mem-ask-opt-top">
@@ -199,7 +210,14 @@ export function MemoryAlwaysOnAskCard({
       )}
 
       <div className="oa-mem-ask-foot">
-        {picked ? (
+        {isPending ? (
+          <>
+            <span role="status" aria-live="polite" data-memory-ask-pending="">
+              Sending your decision...
+            </span>
+            <span>Personal memory</span>
+          </>
+        ) : picked ? (
           <>
             <span>
               Decided {decidedWhen ?? when}. {agentName} was told.
@@ -208,7 +226,6 @@ export function MemoryAlwaysOnAskCard({
               <button
                 type="button"
                 className="oa-mem-link"
-                disabled={pending}
                 onClick={() => void commit(null)}
               >
                 Change

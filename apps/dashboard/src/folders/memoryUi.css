@@ -1,5 +1,25 @@
 /* #3846 Shared Memory UI styles — ported from DoR K1HXhLzgqsb4pV48 (Studio tokens). */
 
+:root {
+  --oa-mem-danger-bg: #be2f1c;
+  --oa-mem-danger-hover-bg: #a32515;
+  --oa-mem-danger-fg: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --oa-mem-danger-bg: #b91c1c;
+    --oa-mem-danger-hover-bg: #991b1b;
+    --oa-mem-danger-fg: #ffffff;
+  }
+}
+
+:root[data-theme="dark"] {
+  --oa-mem-danger-bg: #b91c1c;
+  --oa-mem-danger-hover-bg: #991b1b;
+  --oa-mem-danger-fg: #ffffff;
+}
+
 .oa-mem-badge {
   display: inline-flex;
   align-items: center;
@@ -152,15 +172,15 @@
 }
 
 .oa-mem-btn-danger {
-  border-color: var(--oa-danger);
-  background: var(--oa-danger);
-  color: #ffffff;
+  border-color: var(--oa-mem-danger-bg);
+  background: var(--oa-mem-danger-bg);
+  color: var(--oa-mem-danger-fg);
 }
 
 .oa-mem-btn-danger:hover:not(:disabled) {
-  border-color: var(--oa-danger);
-  background: var(--oa-danger);
-  opacity: 0.92;
+  border-color: var(--oa-mem-danger-hover-bg);
+  background: var(--oa-mem-danger-hover-bg);
+  color: var(--oa-mem-danger-fg);
 }
 
 /* Inline revoke confirmation banner inside Connected apps (DoR K1HXhLzgqsb4pV48) */

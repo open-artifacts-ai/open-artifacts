@@ -474,6 +474,64 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     );
     expect(offChildrenRes.status).toBe(404);
 
+    // Direct and inherited folder-share reads ALSO return 404 (not 403 sealed_folder) when memory.enabled=false
+    const offDirectSharesRes = await app.fetch(
+      new Request(`http://app.localhost${R.folderShares(root?.id ?? "")}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersOnlyEnv(),
+    );
+    expect(offDirectSharesRes.status).toBe(404);
+    expect(
+      ((await offDirectSharesRes.json()) as { error?: { code?: string } }).error
+        ?.code,
+    ).toBe("not_found");
+
+    const offInheritedSharesRes = await app.fetch(
+      new Request(
+        `http://app.localhost${R.folderShares(root?.id ?? "")}?inherited=1`,
+        { headers: { cookie: m.cookie } },
+      ),
+      foldersOnlyEnv(),
+    );
+    expect(offInheritedSharesRes.status).toBe(404);
+    expect(
+      (
+        (await offInheritedSharesRes.json()) as {
+          error?: { code?: string };
+        }
+      ).error?.code,
+    ).toBe("not_found");
+
+    // memory.enabled=true -> direct & inherited share reads refuse sealed folder with 403 sealed_folder
+    const onDirectSharesRes = await app.fetch(
+      new Request(`http://app.localhost${R.folderShares(root?.id ?? "")}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(onDirectSharesRes.status).toBe(403);
+    expect(
+      ((await onDirectSharesRes.json()) as { error?: { code?: string } }).error
+        ?.code,
+    ).toBe("sealed_folder");
+
+    const onInheritedSharesRes = await app.fetch(
+      new Request(
+        `http://app.localhost${R.folderShares(root?.id ?? "")}?inherited=1`,
+        { headers: { cookie: m.cookie } },
+      ),
+      foldersAndMemoryEnv(),
+    );
+    expect(onInheritedSharesRes.status).toBe(403);
+    expect(
+      (
+        (await onInheritedSharesRes.json()) as {
+          error?: { code?: string };
+        }
+      ).error?.code,
+    ).toBe("sealed_folder");
+
     // memory.enabled=true -> root has always-on meter, global stats, and subfolder stats
     const onDetailRes = await app.fetch(
       new Request(`http://app.localhost${R.folder(root?.id ?? "")}`, {
@@ -503,8 +561,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     expect(projStats.itemCount).toBe(1);
     expect(projStats.bytes).toBeGreaterThan(0);
 
-    // Project subfolder detail has scope: "project" and projectKey when memory.enabled=true,
-    // and returns 404 when memory.enabled=false
+    // Project subfolder detail and share reads return 404 when memory.enabled=false
     const offProjRes = await app.fetch(
       new Request(`http://app.localhost${R.folder(projFolderId)}`, {
         headers: { cookie: m.cookie },
@@ -512,6 +569,23 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
       foldersOnlyEnv(),
     );
     expect(offProjRes.status).toBe(404);
+
+    const offProjSharesRes = await app.fetch(
+      new Request(`http://app.localhost${R.folderShares(projFolderId)}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersOnlyEnv(),
+    );
+    expect(offProjSharesRes.status).toBe(404);
+
+    const offProjInheritedRes = await app.fetch(
+      new Request(
+        `http://app.localhost${R.folderShares(projFolderId)}?inherited=1`,
+        { headers: { cookie: m.cookie } },
+      ),
+      foldersOnlyEnv(),
+    );
+    expect(offProjInheritedRes.status).toBe(404);
 
     const projRes = await app.fetch(
       new Request(`http://app.localhost${R.folder(projFolderId)}`, {
