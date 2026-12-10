@@ -78,6 +78,7 @@ import {
   discoverT3AgyMcpConfigs,
   discoverT3AgyProviders,
   installAgyPlugin,
+  readRegularFileNonBlocking,
   readRegularNoFollow,
   uninstallAgyPlugin,
   writeRegularNoFollow,
@@ -654,11 +655,11 @@ const listed = (doc: Doc, plugin: string) =>
 
 const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
 
-/** agy's mcp_config.json as text: missing is empty, unparsable throws. */
+/** agy's mcp_config.json as text: missing is empty, unparsable or non-regular (e.g. FIFO) throws. */
 function readAgy(path: string): string {
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    text = readRegularFileNonBlocking(path);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw e;
@@ -718,6 +719,70 @@ function saveT3Agy(
   return true;
 }
 
+/** Extracts an explicit bus home pin (`env.OA_BUS_HOME` or `--home`) from an MCP server entry, if any. */
+function pinnedEntryHome(
+  entry: Doc,
+  opts: { envKey?: "env" | "environment"; argsKey?: "args" | "command" } = {},
+): string | undefined {
+  const envKey = opts.envKey ?? "env";
+  const env = entry[envKey];
+  if (
+    isObj(env) &&
+    typeof env.OA_BUS_HOME === "string" &&
+    env.OA_BUS_HOME.trim() !== ""
+  ) {
+    return resolve(env.OA_BUS_HOME);
+  }
+  const argsKey = opts.argsKey ?? "args";
+  const args = entry[argsKey];
+  if (Array.isArray(args)) {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (
+        a === "--home" &&
+        typeof args[i + 1] === "string" &&
+        (args[i + 1] as string).trim() !== ""
+      ) {
+        return resolve(args[i + 1] as string);
+      }
+      if (
+        typeof a === "string" &&
+        a.startsWith("--home=") &&
+        a.slice(7).trim() !== ""
+      ) {
+        return resolve(a.slice(7));
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Whether an existing `oa_bus` MCP entry belongs to the bus home being uninstalled:
+ * - An entry explicitly pinned (via `OA_BUS_HOME` or `--home`) to a DIFFERENT bus home is ALWAYS preserved.
+ * - An entry pinned to THIS bus home IS removed.
+ * - An unpinned legacy/default entry is removed ONLY when uninstalling the default bus home.
+ */
+function ownsMcpEntry(
+  entry: Doc,
+  deps: Pick<AdapterDeps, "home" | "busHome">,
+  opts?: { envKey?: "env" | "environment"; argsKey?: "args" | "command" },
+): boolean {
+  const pinned = pinnedEntryHome(entry, opts);
+  const thisHome = resolve(agyHookHome(deps));
+  if (pinned !== undefined) return pinned === thisHome;
+  return movedHome(deps) === undefined;
+}
+
+/** Whether `args` runs the `mcp antigravity` subcommand (with or without `--home`). */
+function isAgyMcpArgs(args: unknown): boolean {
+  if (!Array.isArray(args)) return false;
+  for (let i = 0; i < args.length - 1; i++) {
+    if (args[i] === "mcp" && args[i + 1] === "antigravity") return true;
+  }
+  return false;
+}
+
 /** Our entry in agy's config runs this bus's server, for this bus home. */
 function agyEntryIs(
   doc: Doc,
@@ -744,6 +809,35 @@ function agyEntryIs(
     e.url === undefined &&
     e.serverUrl === undefined
   );
+}
+
+/**
+ * Ownership check for Antigravity `oa_bus` uninstall:
+ * - Always preserves any entry explicitly pinned (`env.OA_BUS_HOME` or `--home`) to a different bus home.
+ * - Removes entries pinned to this bus home.
+ * - On default-home standalone uninstall (`allowLegacyUnpinned: true`), also removes unpinned legacy
+ *   `mcp antigravity` entries written by older default-home installs; on non-default homes, only
+ *   entries belonging to that non-default home are removed.
+ */
+function agyEntryOwnedForUninstall(
+  doc: Doc,
+  deps: Pick<AdapterDeps, "home" | "busHome">,
+  allowLegacyUnpinned: boolean,
+): boolean {
+  const e = (doc.mcpServers as Doc | undefined)?.[NAME];
+  if (!isObj(e)) return false;
+  if (
+    typeof e.command !== "string" ||
+    !isAgyMcpArgs(e.args) ||
+    e.url !== undefined ||
+    e.serverUrl !== undefined
+  ) {
+    return false;
+  }
+  const pinned = pinnedEntryHome(e);
+  const thisHome = resolve(agyHookHome(deps));
+  if (pinned !== undefined) return pinned === thisHome;
+  return allowLegacyUnpinned && movedHome(deps) === undefined;
 }
 
 const signedOrigin = (deps: Pick<AdapterDeps, "home" | "busHome" | "hub">) =>
@@ -866,6 +960,9 @@ export const agyEntryIo = (
   return {
     machine: origin ? { origin, busBin: deps.busBin } : undefined,
     file: p.agyMcp,
+    fileRoot: dirname(dirname(p.agyMcp)),
+    allowFileAncestorGroupWrite: true,
+    createFileParentDir: true,
     settings: agySettingsFile(deps.home),
     moved: p.agyPages,
     movedRoot: p.busDir,
@@ -916,7 +1013,10 @@ export const t3AgyEntryIo = (
           }
         } catch {}
       }
-      writeRegularNoFollow(moved, data, { rootDir: p.busDir });
+      writeRegularNoFollow(moved, data, {
+        rootDir: p.busDir,
+        allowRootGroupWrite: true,
+      });
     },
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
@@ -1679,10 +1779,15 @@ const uninstall: Record<Harness, Step> = {
     const path = paths(deps).claude;
     // Nothing to remove: say nothing was removed, whatever the CLI exits with.
     // A file that cannot be read is no proof of that: the CLI gets its turn.
+    let claudeDoc: Doc | undefined;
     try {
-      if ((readDoc(path).mcpServers as Doc | undefined)?.[NAME] === undefined)
-        return "none";
+      claudeDoc = readDoc(path);
     } catch {}
+    if (claudeDoc !== undefined) {
+      const entry = (claudeDoc.mcpServers as Doc | undefined)?.[NAME];
+      if (entry === undefined) return "none";
+      if (isObj(entry) && !ownsMcpEntry(entry, deps)) return "none";
+    }
     if (deps.which("claude")) {
       const r = await run(deps, "claude", [
         "mcp",
@@ -1693,7 +1798,10 @@ const uninstall: Record<Harness, Step> = {
       ]);
       if (r.code === 0) return "done";
     }
-    const doc = readDoc(path);
+    const doc = claudeDoc ?? readDoc(path);
+    const entry = (doc.mcpServers as Doc | undefined)?.[NAME];
+    if (entry === undefined) return "none";
+    if (isObj(entry) && !ownsMcpEntry(entry, deps)) return "none";
     if (!save(path, doc, removeMcpServer(doc, NAME))) return "none";
     notes.push(`removed oa_bus from ${path} directly`);
     return "done";
@@ -1722,13 +1830,33 @@ const uninstall: Record<Harness, Step> = {
     const edits = [...p.opencodeConfigs.filter(present), p.opencodeCli].map(
       (file) => {
         const before = readJsonc(file);
-        const next = prune(
+        if (file === p.opencodeCli) {
+          return {
+            file,
+            before,
+            next: prune(file, removePlugin(before, p.opencodePlugin)),
+            owned: true,
+          };
+        }
+        const doc = parseJsonc(before, file);
+        const entry = (servers(doc)?.[NAME] ??
+          (doc.mcp as Doc | undefined)?.[NAME]) as unknown;
+        if (
+          entry !== undefined &&
+          isObj(entry) &&
+          !ownsMcpEntry(entry, deps, {
+            envKey: "environment",
+            argsKey: "command",
+          })
+        ) {
+          return { file, before, next: before, owned: false };
+        }
+        return {
           file,
-          file === p.opencodeCli
-            ? removePlugin(before, p.opencodePlugin)
-            : removeOpencodeMcp(before, NAME),
-        );
-        return { file, before, next };
+          before,
+          next: prune(file, removeOpencodeMcp(before, NAME)),
+          owned: true,
+        };
       },
     );
     // Configs first, the plugin folder last: a failed save must not leave
@@ -1742,12 +1870,14 @@ const uninstall: Record<Harness, Step> = {
       ),
     );
     const left = { ...record };
-    for (const { file } of edits) delete left[file];
+    for (const { file, owned } of edits) if (owned) delete left[file];
     writeRecord(p.record, record, left);
     const hadPlugin = existsSync(p.opencodePlugin);
     rmSync(p.opencodePlugin, { recursive: true, force: true });
-    const hadV1 = existsSync(p.opencodeV1Plugin);
-    rmSync(p.opencodeV1Plugin, { force: true });
+    const hadV1 =
+      existsSync(p.opencodeV1Plugin) &&
+      homed(p.opencodeV1Plugin, movedHome(deps));
+    if (hadV1) rmSync(p.opencodeV1Plugin, { force: true });
     const touchedV2 = saved.some(Boolean) || hadPlugin || restored;
     if (!touchedV2 && !hadV1) return "none";
     if (touchedV2 && deps.which("opencode"))
@@ -1759,7 +1889,7 @@ const uninstall: Record<Harness, Step> = {
   async cyberstrike(deps) {
     pluginProxy(deps, "cyberstrike").restore();
     const path = paths(deps).cyberstrikePlugin;
-    if (!existsSync(path)) return "none";
+    if (!existsSync(path) || !homed(path, movedHome(deps))) return "none";
     rmSync(path, { force: true });
     return "done";
   },
@@ -1779,7 +1909,8 @@ const uninstall: Record<Harness, Step> = {
       throw new Error("kept the extension, the entry is still moved");
     }
     const path = paths(deps).pi;
-    if (!existsSync(path)) return restored ? "done" : "none";
+    if (!existsSync(path) || !homed(path, movedHome(deps)))
+      return restored ? "done" : "none";
     rmSync(path, { force: true });
     return "done";
   },
@@ -1791,7 +1922,7 @@ const uninstall: Record<Harness, Step> = {
     if (sharedFile(deps) && done.includes("pi")) return "done";
     if (sharedFile(deps) && existsSync(paths(deps).piEntry)) return "none";
     const path = paths(deps).omp;
-    if (!existsSync(path)) return "none";
+    if (!existsSync(path) || !homed(path, movedHome(deps))) return "none";
     rmSync(path, { force: true });
     return "done";
   },
@@ -1810,10 +1941,13 @@ const uninstall: Record<Harness, Step> = {
     }
     if (present(p.codex)) {
       const { text, doc } = readToml(p.codex);
-      const next = removeCodexEntry(p.codex, text, doc);
-      if (next !== text) {
-        writeAtomic(p.codex, next);
-        saved = true;
+      const entry = codexEntryOf(doc);
+      if (isObj(entry) && ownsMcpEntry(entry, deps)) {
+        const next = removeCodexEntry(p.codex, text, doc);
+        if (next !== text) {
+          writeAtomic(p.codex, next);
+          saved = true;
+        }
       }
     }
     const hook = uninstallCodexHook(
@@ -1861,13 +1995,12 @@ const uninstall: Record<Harness, Step> = {
         agyWatchCommand(deps.busBin, agyHookHome(deps)),
       );
       const plugin = folder || rule;
-      const hookHome = agyHookHome(deps);
       let saved = false;
       if (present(p.agyMcp)) {
         const before = readAgy(p.agyMcp);
         const doc = parseAgyMcp(before, p.agyMcp);
         const record = readRecord(p.record);
-        if (agyEntryIs(doc, undefined, hookHome)) {
+        if (agyEntryOwnedForUninstall(doc, deps, true)) {
           const next = (record[p.agyMcp] ?? []).reduce(
             removeAgyIfEmpty,
             removeAgyMcp(before, NAME),
@@ -1916,7 +2049,7 @@ const uninstall: Record<Harness, Step> = {
           const before = readT3Agy(file, t3Home);
           const doc = parseT3AgyMcp(before, file);
           const record = readRecord(p.record);
-          if (agyEntryIs(doc, undefined, hookHome)) {
+          if (agyEntryOwnedForUninstall(doc, deps, false)) {
             const next = (record[file] ?? []).reduce(
               removeAgyIfEmpty,
               removeAgyMcp(before, NAME),
@@ -2332,7 +2465,7 @@ export function checkAdapters(
       const standaloneOk =
         !hasStandaloneAgy(deps) ||
         (agyEntryIs(
-          parseAgyMcp(readFileSync(p.agyMcp, "utf8"), p.agyMcp),
+          parseAgyMcp(readRegularFileNonBlocking(p.agyMcp), p.agyMcp),
           deps.busBin === undefined ? undefined : agyServer(deps.busBin),
           agyHookHome(deps),
         ) &&
@@ -2570,7 +2703,10 @@ export function isAntigravityWired(
 
   if (present(p.agyMcp)) {
     try {
-      const doc = parseAgyMcp(readFileSync(p.agyMcp, "utf8"), p.agyMcp);
+      const doc = parseAgyMcp(
+        readRegularFileNonBlocking(p.agyMcp, { noFollow: true }),
+        p.agyMcp,
+      );
       if (agyEntryIs(doc, undefined, hookHome)) return true;
       const map = isObj(doc.mcpServers) ? doc.mcpServers : {};
       if (hasHomeProxy(map)) return true;
@@ -2602,7 +2738,7 @@ export function agyProblem(
   const file = paths(deps as AdapterDeps).agyMcp;
   if (present(file)) {
     try {
-      const doc = parseAgyMcp(readFileSync(file, "utf8"), file);
+      const doc = parseAgyMcp(readRegularFileNonBlocking(file), file);
       const servers = doc.mcpServers;
       if (
         servers !== undefined &&

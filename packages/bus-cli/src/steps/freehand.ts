@@ -714,7 +714,20 @@ export function uninstallFreehand(deps: {
     }
 
     if (isPlainObject(orig.mcp_servers)) {
-      if (isOurFreehandMcp(orig.mcp_servers.oa_bus, ownership)) {
+      const oaEntry = orig.mcp_servers.oa_bus;
+      const oaPinnedHome =
+        isPlainObject(oaEntry) &&
+        isPlainObject(oaEntry.env) &&
+        typeof oaEntry.env.OA_BUS_HOME === "string" &&
+        oaEntry.env.OA_BUS_HOME.trim() !== ""
+          ? resolve(oaEntry.env.OA_BUS_HOME)
+          : undefined;
+      const thisHome = resolvedBusHome(ownership);
+      const foreignPin =
+        oaPinnedHome !== undefined &&
+        thisHome !== null &&
+        oaPinnedHome !== thisHome;
+      if (!foreignPin && isOurFreehandMcp(oaEntry, ownership)) {
         text = removeJsoncValue(text, ["mcp_servers", "oa_bus"]);
       }
       const marker = readOpenArtifactsMarker(markerPath);

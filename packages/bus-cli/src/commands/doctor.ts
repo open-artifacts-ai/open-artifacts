@@ -526,7 +526,12 @@ export async function doctor(ctx: Ctx): Promise<number> {
                 );
               else warn(c.agyPagesLeft(l.note));
           }
-        } catch {}
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          fail([
+            `Antigravity: could not inspect Open Artifacts entries (${safeText(msg.replaceAll(ctx.userHome, "~"), 240)}).`,
+          ]);
+        }
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
       // agy S3: the always-allow rule for exactly the watcher's line.

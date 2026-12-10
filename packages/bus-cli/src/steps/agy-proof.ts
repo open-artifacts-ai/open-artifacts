@@ -55,6 +55,15 @@ export type AgyEntryIo = {
   moved: string;
   /** Optional trusted root directory for `file` and its sibling `.oa-bus-claims` directory. */
   fileRoot?: string;
+  /**
+   * Permit Linux UPG `umask 0002` (`0o775`) on standalone `file` ancestor dirs
+   * (e.g. `~/.gemini` and `~/.gemini/config`) while still rejecting symlinks,
+   * foreign ownership, world-writable (`0o002`), and any group/world-writable
+   * `.oa-bus-claims` dir or claim file.
+   */
+  allowFileAncestorGroupWrite?: boolean;
+  /** Allow creating missing parent dirs under `fileRoot` after verifying existing ancestors (standalone only). */
+  createFileParentDir?: boolean;
   /** Optional trusted root directory for `moved` restore records. */
   movedRoot?: string;
   /** Optional custom reader (e.g. strict trust-chain + O_NOFOLLOW for T3 provider configs). */
@@ -88,22 +97,24 @@ function currentUid(): number | undefined {
 
 /**
  * Verifies every directory segment from `rootDir` down to `targetDir` when
- * `rootDir` is given (or `targetDir` itself otherwise). Returns `false` if any
- * segment does not yet exist (`ENOENT`); throws if any existing segment is a
- * symlink, non-directory, foreign-owned, or group/world-writable.
+ * `rootDir` is given (or `targetDir` itself otherwise). Returns `undefined` if
+ * any segment does not yet exist (`ENOENT`); throws if any existing segment is
+ * a symlink, non-directory, foreign-owned, or has unsafe write permissions.
  */
 function verifyOptionalTrustedDirChain(
   targetDir: string,
   rootDir: string | undefined,
   expectedUid: number | undefined,
-): boolean {
+  opts?: { allowRootGroupWrite?: boolean; allowGroupWrite?: boolean },
+): Stats | undefined {
   const target = resolve(targetDir);
   if (rootDir === undefined) {
     try {
-      assertTrustedDir(target, expectedUid);
-      return true;
+      return assertTrustedDir(target, expectedUid, {
+        allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
+      });
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw e;
     }
   }
@@ -114,11 +125,19 @@ function verifyOptionalTrustedDirChain(
       `${target} is outside trusted root ${root}; left it untouched`,
     );
   }
+  const rootOpts =
+    opts?.allowGroupWrite || opts?.allowRootGroupWrite
+      ? { allowGroupWrite: true }
+      : undefined;
+  const childOpts = opts?.allowGroupWrite
+    ? { allowGroupWrite: true }
+    : undefined;
   let cur = root;
+  let lastStat: Stats;
   try {
-    assertTrustedDir(cur, expectedUid);
+    lastStat = assertTrustedDir(cur, expectedUid, rootOpts);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw e;
   }
   if (rel !== "") {
@@ -126,14 +145,14 @@ function verifyOptionalTrustedDirChain(
       if (!segment || segment === ".") continue;
       cur = join(cur, segment);
       try {
-        assertTrustedDir(cur, expectedUid);
+        lastStat = assertTrustedDir(cur, expectedUid, childOpts);
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code === "ENOENT") return false;
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return undefined;
         throw e;
       }
     }
   }
-  return true;
+  return lastStat;
 }
 
 function readFdRegular(
@@ -176,7 +195,11 @@ function readFdRegular(
 
 function readMoved(io: Pick<AgyEntryIo, "moved" | "movedRoot">): Moved[] {
   const uid = currentUid();
-  if (!verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid)) {
+  if (
+    !verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid, {
+      allowRootGroupWrite: true,
+    })
+  ) {
     return [];
   }
   const raw = readFdRegular(io.moved, true, true);
@@ -200,7 +223,11 @@ function readMoved(io: Pick<AgyEntryIo, "moved" | "movedRoot">): Moved[] {
 
 function unlinkMovedSafe(io: Pick<AgyEntryIo, "moved" | "movedRoot">): void {
   const uid = currentUid();
-  if (!verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid)) {
+  if (
+    !verifyOptionalTrustedDirChain(dirname(io.moved), io.movedRoot, uid, {
+      allowRootGroupWrite: true,
+    })
+  ) {
     return;
   }
   let st: Stats;
@@ -263,40 +290,24 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
   const path = join(dir, mine);
   const uid = currentUid();
 
-  const verifyParent = (allowMissing: boolean): boolean => {
+  const parentOpts = io.allowFileAncestorGroupWrite
+    ? { allowGroupWrite: true }
+    : undefined;
+
+  const verifyParent = (allowMissing: boolean): Stats | undefined => {
     if (io.fileRoot !== undefined) {
       if (allowMissing) {
-        return verifyOptionalTrustedDirChain(parentDir, io.fileRoot, uid);
+        return verifyOptionalTrustedDirChain(
+          parentDir,
+          io.fileRoot,
+          uid,
+          parentOpts,
+        );
       }
-      verifyTrustedDirChain(io.fileRoot, parentDir, uid);
-      return true;
+      return verifyTrustedDirChain(io.fileRoot, parentDir, uid, parentOpts);
     }
-    let st: Stats;
     try {
-      st = lstatSync(parentDir);
-    } catch (e) {
-      if (allowMissing && (e as NodeJS.ErrnoException).code === "ENOENT") {
-        return false;
-      }
-      throw e;
-    }
-    if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new Error(
-        `${parentDir} is a symlink or not a directory; left it untouched`,
-      );
-    }
-    if (uid !== undefined && st.uid !== uid) {
-      throw new Error(
-        `${parentDir} is not owned by the current user; left it untouched`,
-      );
-    }
-    return true;
-  };
-
-  const verifyClaimsDir = (allowMissing: boolean): Stats | undefined => {
-    if (!verifyParent(allowMissing)) return undefined;
-    try {
-      return assertTrustedDir(dir, uid);
+      return assertTrustedDir(parentDir, uid, { allowGroupWrite: true });
     } catch (e) {
       if (allowMissing && (e as NodeJS.ErrnoException).code === "ENOENT") {
         return undefined;
@@ -305,9 +316,38 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
     }
   };
 
-  const assertSameDir = (expected: Stats) => {
-    const cur = assertTrustedDir(dir, uid);
-    if (cur.dev !== expected.dev || cur.ino !== expected.ino) {
+  const verifyClaimsDir = (
+    allowMissing: boolean,
+  ): { parent: Stats; claims: Stats } | undefined => {
+    const parent = verifyParent(allowMissing);
+    if (!parent) return undefined;
+    try {
+      const claims = assertTrustedDir(dir, uid);
+      return { parent, claims };
+    } catch (e) {
+      if (allowMissing && (e as NodeJS.ErrnoException).code === "ENOENT") {
+        return undefined;
+      }
+      throw e;
+    }
+  };
+
+  const assertSameDir = (expected: { parent: Stats; claims: Stats }) => {
+    const curParent = verifyParent(false);
+    if (
+      !curParent ||
+      curParent.dev !== expected.parent.dev ||
+      curParent.ino !== expected.parent.ino
+    ) {
+      throw new Error(
+        `${parentDir} changed during operation; left it untouched`,
+      );
+    }
+    const curClaims = assertTrustedDir(dir, uid);
+    if (
+      curClaims.dev !== expected.claims.dev ||
+      curClaims.ino !== expected.claims.ino
+    ) {
       throw new Error(`${dir} changed during operation; left it untouched`);
     }
   };
@@ -333,7 +373,7 @@ function nativeClaim(io: AgyEntryIo, name: string, fingerprint: string) {
     mine,
     owners,
     add() {
-      if (io.fileRoot === undefined) {
+      if (io.fileRoot === undefined || io.createFileParentDir) {
         if (!verifyParent(true)) {
           mkdirSync(parentDir, { recursive: true, mode: 0o700 });
         }

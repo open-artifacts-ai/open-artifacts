@@ -304,6 +304,17 @@ export type TrustOptions = {
   uid?: number;
   /** Trusted root directory whose full segment chain down to the target must be verified. */
   rootDir?: string;
+  /**
+   * Permit group-writable (e.g. Linux UPG `umask 0002` `0o775`) on the root
+   * directory itself while still rejecting world-writable (`0o002`), symlinks,
+   * foreign ownership, and group/world-writable descendant directories/files.
+   */
+  allowRootGroupWrite?: boolean;
+  /**
+   * Permit group-writable (`0o775`) on verified directory segments while still
+   * rejecting world-writable (`0o002`), symlinks, and foreign ownership.
+   */
+  allowGroupWrite?: boolean;
 };
 
 export type T3AgyProvider =
@@ -350,6 +361,7 @@ function isTrustedFileStat(
 export function assertTrustedDir(
   dirPath: string,
   expectedUid: number | undefined,
+  opts?: { allowGroupWrite?: boolean },
 ): Stats {
   const st = lstatSync(dirPath);
   if (st.isSymbolicLink() || !st.isDirectory()) {
@@ -363,7 +375,11 @@ export function assertTrustedDir(
         `${dirPath} is not owned by the current user; left it untouched`,
       );
     }
-    if ((st.mode & 0o022) !== 0) {
+    if (opts?.allowGroupWrite) {
+      if ((st.mode & 0o002) !== 0) {
+        throw new Error(`${dirPath} is world-writable; left it untouched`);
+      }
+    } else if ((st.mode & 0o022) !== 0) {
       throw new Error(
         `${dirPath} is group- or world-writable; left it untouched`,
       );
@@ -398,13 +414,18 @@ export function assertTrustedFile(
 
 /**
  * Validates EVERY directory segment from `rootDir` down to `targetDir`:
- * non-symlink, directory, owned by current UID on POSIX, and not
- * group/world-writable (`(mode & 0o022) === 0`). Returns `lstatSync(targetDir)`.
+ * non-symlink, directory, owned by current UID on POSIX, and safe permissions
+ * (strict `(mode & 0o022) === 0` by default; `allowRootGroupWrite` permits
+ * `0o775` only on `rootDir` itself for Linux `umask 0002` parent homes while
+ * keeping descendant segments strict; `allowGroupWrite` permits `0o775` on
+ * user-managed standalone config ancestors while still rejecting `0o002`).
+ * Returns `lstatSync(targetDir)`.
  */
 export function verifyTrustedDirChain(
   rootDir: string,
   targetDir: string,
   uid?: number,
+  opts?: { allowRootGroupWrite?: boolean; allowGroupWrite?: boolean },
 ): Stats {
   const expectedUid = resolvedUid(uid);
   const root = resolve(rootDir);
@@ -415,13 +436,20 @@ export function verifyTrustedDirChain(
       `${target} is outside trusted root ${root}; left it untouched`,
     );
   }
+  const rootOpts =
+    opts?.allowGroupWrite || opts?.allowRootGroupWrite
+      ? { allowGroupWrite: true }
+      : undefined;
+  const childOpts = opts?.allowGroupWrite
+    ? { allowGroupWrite: true }
+    : undefined;
   let cur = root;
-  let lastStat = assertTrustedDir(cur, expectedUid);
+  let lastStat = assertTrustedDir(cur, expectedUid, rootOpts);
   if (rel !== "") {
     for (const segment of rel.split(sep)) {
       if (!segment || segment === ".") continue;
       cur = join(cur, segment);
-      lastStat = assertTrustedDir(cur, expectedUid);
+      lastStat = assertTrustedDir(cur, expectedUid, childOpts);
     }
   }
   return lastStat;
@@ -496,8 +524,11 @@ export function discoverT3AgyProviders(
     let st: Stats;
     try {
       st = lstatSync(seg);
-    } catch {
-      return [];
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return [];
+      untrustedRootReason ??= `${seg} cannot be accessed (${code ?? String(e)})`;
+      break;
     }
     if (st.isSymbolicLink()) {
       untrustedRootReason ??= describeUntrustedDir(seg, st, expectedUid);
@@ -528,8 +559,18 @@ export function discoverT3AgyProviders(
   let entries: string[];
   try {
     entries = readdirSync(agyDir).sort();
-  } catch {
-    return [];
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return [];
+    return [
+      {
+        providerDir: agyDir,
+        configDir: agyDir,
+        mcpFile: agyDir,
+        status: "untrusted",
+        reason: `${agyDir} cannot be read (${code ?? String(e)})`,
+      },
+    ];
   }
   const found: T3AgyProvider[] = [];
   for (const entry of entries) {
@@ -548,7 +589,16 @@ export function discoverT3AgyProviders(
     let providerStat: Stats;
     try {
       providerStat = lstatSync(providerDir);
-    } catch {
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") continue;
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: `${providerDir} cannot be accessed (${code ?? String(e)})`,
+      });
       continue;
     }
     if (!providerStat.isSymbolicLink() && !providerStat.isDirectory()) {
@@ -577,12 +627,21 @@ export function discoverT3AgyProviders(
     try {
       configStat = lstatSync(configDir);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
         found.push({
           providerDir,
           configDir,
           mcpFile,
           status: "missing-config",
+        });
+      } else {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "untrusted",
+          reason: `${configDir} cannot be accessed (${code ?? String(e)})`,
         });
       }
       continue;
@@ -602,12 +661,21 @@ export function discoverT3AgyProviders(
     try {
       mcpStat = lstatSync(mcpFile);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
         found.push({
           providerDir,
           configDir,
           mcpFile,
           status: "missing-config",
+        });
+      } else {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "untrusted",
+          reason: `${mcpFile} cannot be accessed (${code ?? String(e)})`,
         });
       }
       continue;
@@ -648,6 +716,31 @@ export function discoverT3AgyMcpConfigs(
 }
 
 /**
+ * Reads a regular file without blocking on FIFOs (`O_RDONLY | O_NONBLOCK`,
+ * plus `O_NOFOLLOW` when `noFollow` is true) and verifies `fstatSync(fd).isFile()`.
+ */
+export function readRegularFileNonBlocking(
+  filePath: string,
+  opts?: { noFollow?: boolean },
+): string {
+  const fd = openSync(
+    filePath,
+    constants.O_RDONLY |
+      (constants.O_NONBLOCK ?? 0) |
+      (opts?.noFollow ? (constants.O_NOFOLLOW ?? 0) : 0),
+  );
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`${filePath} is not a regular file; left it untouched`);
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * Reads a regular file without following symlinks or blocking on FIFOs
  * (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`), validating directory trust chain,
  * `fstatSync(fd).isFile()`, POSIX owner UID, and `(mode & 0o022) === 0`.
@@ -658,10 +751,19 @@ export function readRegularNoFollow(
 ): string {
   const expectedUid = resolvedUid(opts?.uid);
   const dir = dirname(filePath);
+  const dirOpts =
+    opts?.allowRootGroupWrite || opts?.allowGroupWrite
+      ? {
+          allowRootGroupWrite: opts?.allowRootGroupWrite,
+          allowGroupWrite: opts?.allowGroupWrite,
+        }
+      : undefined;
   if (opts?.rootDir !== undefined) {
-    verifyTrustedDirChain(opts.rootDir, dir, opts.uid);
+    verifyTrustedDirChain(opts.rootDir, dir, opts.uid, dirOpts);
   } else {
-    assertTrustedDir(dir, expectedUid);
+    assertTrustedDir(dir, expectedUid, {
+      allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
+    });
   }
   const fd = openSync(
     filePath,
@@ -691,10 +793,19 @@ export function writeRegularNoFollow(
 ): void {
   const expectedUid = resolvedUid(opts?.uid);
   const dir = dirname(filePath);
+  const dirOpts =
+    opts?.allowRootGroupWrite || opts?.allowGroupWrite
+      ? {
+          allowRootGroupWrite: opts?.allowRootGroupWrite,
+          allowGroupWrite: opts?.allowGroupWrite,
+        }
+      : undefined;
   const verifiedDirStat =
     opts?.rootDir !== undefined
-      ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
-      : assertTrustedDir(dir, expectedUid);
+      ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid, dirOpts)
+      : assertTrustedDir(dir, expectedUid, {
+          allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
+        });
   try {
     assertTrustedFile(filePath, lstatSync(filePath), expectedUid);
   } catch (e) {
@@ -725,8 +836,10 @@ export function writeRegularNoFollow(
 
     const recheckDirStat =
       opts?.rootDir !== undefined
-        ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
-        : assertTrustedDir(dir, expectedUid);
+        ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid, dirOpts)
+        : assertTrustedDir(dir, expectedUid, {
+            allowGroupWrite: opts?.allowGroupWrite || opts?.allowRootGroupWrite,
+          });
     if (
       recheckDirStat.dev !== verifiedDirStat.dev ||
       recheckDirStat.ino !== verifiedDirStat.ino

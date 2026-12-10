@@ -26,6 +26,7 @@ import { uninstall } from "../src/commands/uninstall.ts";
 import type { Ctx } from "../src/context.ts";
 import {
   type AdapterDeps,
+  agyEntryIo,
   agyProblem,
   checkAdapters,
   inspectT3AgyConfigs,
@@ -270,6 +271,143 @@ describe("Antigravity wiring (agy S1b)", () => {
     const uninstB = await uninstallAdapters({ ...deps, busHome: busHomeB });
     expect(uninstB.removed).toContain("antigravity");
     expect(read(file)).toBe(THEIRS);
+  });
+
+  it("default-home standalone uninstall removes legacy unpinned oa_bus while non-default uninstall preserves it, and foreign pins are always preserved", async () => {
+    const { h, deps, file } = setup();
+    const busHomeA = join(h, "bus-home-a");
+    const busHomeB = join(h, "bus-home-b");
+    const legacyUnpinned = `${JSON.stringify(
+      {
+        mcpServers: {
+          fs: { command: "npx", args: ["-y", "fs"] },
+          oa_bus: {
+            command: BIN[0],
+            args: [BIN[1], "mcp", "antigravity"],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(file, legacyUnpinned);
+
+    // Non-default home uninstall MUST NOT remove legacy unpinned default-home oa_bus
+    const nonDefault = await uninstallAdapters({ ...deps, busHome: busHomeA });
+    expect(nonDefault.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(legacyUnpinned);
+
+    // Default-home uninstall MUST remove legacy unpinned oa_bus
+    const defaultRm = await uninstallAdapters(deps);
+    expect(defaultRm.removed).toContain("antigravity");
+    expect(JSON.parse(read(file))).toEqual({
+      mcpServers: { fs: { command: "npx", args: ["-y", "fs"] } },
+    });
+
+    // Entry explicitly pinned to bus home B via env.OA_BUS_HOME MUST be preserved by default-home uninstall
+    const pinnedByEnv = `${JSON.stringify(
+      {
+        mcpServers: {
+          oa_bus: ours(busHomeB),
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(file, pinnedByEnv);
+    const defaultSkipEnv = await uninstallAdapters(deps);
+    expect(defaultSkipEnv.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(pinnedByEnv);
+
+    // Entry explicitly pinned to bus home B via --home flag MUST be preserved by default-home uninstall
+    const pinnedByFlag = `${JSON.stringify(
+      {
+        mcpServers: {
+          oa_bus: {
+            command: BIN[0],
+            args: [BIN[1], "--home", busHomeB, "mcp", "antigravity"],
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(file, pinnedByFlag);
+    const defaultSkipFlag = await uninstallAdapters(deps);
+    expect(defaultSkipFlag.removed).not.toContain("antigravity");
+    expect(read(file)).toBe(pinnedByFlag);
+  });
+
+  it("wiredTo() and isAntigravityWired() do not block on a FIFO at standalone mcp_config.json", () => {
+    if (process.platform === "win32") return;
+    const { h, file } = setup();
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    execFileSync("mkfifo", [file]);
+
+    const busHomeA = join(h, "non-default-bus");
+    expect(isAntigravityWired({ home: h, busHome: busHomeA, env: {} })).toBe(
+      false,
+    );
+    const ctx = fakeCtx({
+      userHome: h,
+      home: busHomeA,
+      which: (cmd) => cmd === "agy",
+    });
+    expect(wiredTo(ctx)).toBe(false);
+  });
+
+  it("standalone agyEntryIo verifies full ~/.gemini ancestor trust chain and rejects symlinked/world-writable ancestors while allowing 0o775 umask 0002 dirs", () => {
+    if (process.platform === "win32") return;
+    const { h, deps, file } = setup();
+    const busHome = join(h, ".oa-bus");
+    const geminiDir = join(h, ".gemini");
+    const configDir = join(geminiDir, "config");
+
+    // 1. Standard Linux umask 0002 (0o775) on busHome, ~/.gemini, ~/.gemini/config works cleanly
+    mkdirSync(busHome, { recursive: true });
+    mkdirSync(configDir, { recursive: true });
+    chmodSync(busHome, 0o775);
+    chmodSync(geminiDir, 0o775);
+    chmodSync(configDir, 0o775);
+    writeFileSync(file, "{}\n", { mode: 0o600 });
+
+    const io = agyEntryIo({ ...deps, busHome, hub: HUB });
+    expect(io.fileRoot).toBe(geminiDir);
+    installAgyEntries(io, [{ origin: HUB }]);
+    expect(JSON.parse(read(file)).mcpServers["open-artifacts"]).toEqual({
+      serverUrl: `${HUB}/mcp`,
+    });
+
+    // 2. Group-writable restore record (0o660) MUST still be rejected
+    chmodSync(io.moved, 0o660);
+    expect(() => restoreAgyEntries(io)).toThrow(/group- or world-writable/i);
+    chmodSync(io.moved, 0o600);
+
+    // 3. World-writable ~/.gemini ancestor (0o777) MUST be rejected by standalone claim verification
+    chmodSync(geminiDir, 0o777);
+    expect(() => restoreAgyEntries(io)).toThrow(/world-writable/i);
+    chmodSync(geminiDir, 0o775);
+
+    // 4. Clean restore works once ancestor is safe again
+    expect(restoreAgyEntries(io).restored).toEqual(["open-artifacts"]);
+
+    // 5. Symlinked ~/.gemini ancestor MUST be rejected on claim creation
+    const hSym = mkdtempSync(join(tmpdir(), "ob-agy-symroot-"));
+    const outsideGemini = join(hSym, "outside-gemini");
+    mkdirSync(join(outsideGemini, "config"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(outsideGemini, "config", "mcp_config.json"), "{}\n", {
+      mode: 0o600,
+    });
+    symlinkSync(outsideGemini, join(hSym, ".gemini"));
+    const symIo = agyEntryIo({
+      ...deps,
+      home: hSym,
+      busHome: join(hSym, ".oa-bus"),
+      hub: HUB,
+    });
+    expect(() => installAgyEntries(symIo, [{ origin: HUB }])).toThrow(
+      /symlink/i,
+    );
   });
 });
 
@@ -1248,5 +1386,174 @@ describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
     expect(await uninstall({ purge: false }, uninstCtx)).toBe(0);
     expect(JSON.parse(read(healthyCfg))).toEqual({});
     expect(read(corruptCfg)).toBe(corruptBody);
+  });
+
+  it("uninstalling non-default bus home A cleans home A healthy T3 provider while preserving Claude oa_bus pinned to bus home B", async () => {
+    const tmpBinBase = mkdtempSync(join(tmpdir(), "ob-agy-bin-"));
+    const bin = realBin(tmpBinBase);
+    const ctxA = make(true, {
+      which: (c) => c === "claude",
+      service: {
+        kind: "launchd" as const,
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({ unit: "launchd" as const })),
+        cli: () => bin,
+        argv: () => bin,
+      },
+    });
+    const busHomeA = ctxA.home;
+    const busHomeB = join(ctxA.userHome, "bus-home-b");
+    const t3Home = join(ctxA.userHome, ".t3");
+    const corruptCfg = t3AgyPath(t3Home, "hash-1-corrupt");
+    const healthyCfg = t3AgyPath(t3Home, "hash-2-healthy");
+    const corruptBody = "{ invalid json";
+    putT3(t3Home, corruptCfg, corruptBody);
+    putT3(t3Home, healthyCfg, "");
+
+    // Install home A (wires healthy T3 provider alongside corrupt sibling)
+    expect(
+      await install(
+        { label: LABEL, hub: HUB },
+        fakeCtx({
+          home: busHomeA,
+          userHome: ctxA.userHome,
+          which: () => false,
+          service: ctxA.service,
+          status: ctxA.status,
+        }),
+      ),
+    ).toBe(0);
+
+    // Claude config has oa_bus explicitly pinned to bus home B!
+    const claudeFile = join(ctxA.userHome, ".claude.json");
+    const claudeB = `${JSON.stringify(
+      {
+        mcpServers: {
+          oa_bus: {
+            type: "stdio",
+            command: bin[0],
+            args: [bin[1], "mcp", "claude"],
+            env: { OA_BUS_HOME: busHomeB },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    writeFileSync(claudeFile, claudeB);
+
+    // OpenCode config also has oa_bus explicitly pinned to bus home B!
+    const ocFile = join(ctxA.userHome, ".config", "opencode", "opencode.json");
+    const ocB = `${JSON.stringify(
+      {
+        mcp: {
+          servers: {
+            oa_bus: {
+              type: "local",
+              command: [bin[0], bin[1], "mcp", "opencode"],
+              environment: { OA_BUS_HOME: busHomeB },
+            },
+          },
+        },
+      },
+      null,
+      2,
+    )}\n`;
+    put(ocFile, ocB);
+
+    const execSpy = vi.fn(async () => ({ code: 0, stdout: "", stderr: "" }));
+    const uninstCtx = fakeCtx({
+      home: busHomeA,
+      userHome: ctxA.userHome,
+      which: (c) => c === "claude",
+      exec: execSpy,
+      service: ctxA.service,
+      status: ctxA.status,
+    });
+    expect(wiredTo(uninstCtx)).toBe(true);
+    expect(await uninstall({ purge: false }, uninstCtx)).toBe(0);
+
+    // Home A's healthy T3 provider was cleaned, corrupt sibling untouched
+    expect(JSON.parse(read(healthyCfg))).toEqual({});
+    expect(read(corruptCfg)).toBe(corruptBody);
+    // Claude oa_bus pinned to bus home B MUST be preserved untouched (and claude mcp remove NOT called!)
+    expect(read(claudeFile)).toBe(claudeB);
+    expect(execSpy).not.toHaveBeenCalledWith(
+      "claude",
+      expect.arrayContaining(["mcp", "remove"]),
+      expect.anything(),
+    );
+    // OpenCode oa_bus pinned to bus home B MUST also be preserved untouched
+    expect(read(ocFile)).toBe(ocB);
+  });
+
+  it("discoverT3AgyProviders emits untrusted (and doctor fails) when a provider config dir lacks search permission (chmod 0o000) alongside a healthy sibling", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const tmpBinBase = mkdtempSync(join(tmpdir(), "ob-agy-bin-"));
+    const bin = realBin(tmpBinBase);
+    const ctx = make(false, {
+      which: (c) => c === "t3",
+      service: {
+        kind: "launchd" as const,
+        ensure: vi.fn(async () => ({})),
+        remove: vi.fn(async () => ({ unit: "launchd" as const })),
+        cli: () => bin,
+        argv: () => bin,
+      },
+    });
+    const t3Home = join(ctx.userHome, ".t3");
+    writeT3CodeToken(ctx.home, {
+      token: "t3_eacces_valid_token",
+      t3Home,
+      label: "oa-bus",
+      source: "cli",
+    });
+
+    const healthyCfg = t3AgyPath(t3Home, "hash-1-healthy");
+    const lockedCfg = t3AgyPath(t3Home, "hash-2-locked");
+    putT3(t3Home, healthyCfg, "");
+    putT3(t3Home, lockedCfg, "");
+    expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
+
+    const lockedConfigDir = dirname(lockedCfg);
+    chmodSync(lockedConfigDir, 0o000);
+    try {
+      const providers = discoverT3AgyProviders(ctx.userHome);
+      expect(providers).toContainEqual({
+        providerDir: dirname(lockedConfigDir),
+        configDir: lockedConfigDir,
+        mcpFile: lockedCfg,
+        status: "untrusted",
+        reason: expect.stringMatching(/EACCES|cannot be accessed/i),
+      });
+      expect(
+        inspectT3AgyConfigs({
+          home: ctx.userHome,
+          busHome: ctx.home,
+          busBin: bin,
+          which: ctx.which,
+        }).problems,
+      ).toContainEqual({
+        file: lockedCfg,
+        problem: "untrusted",
+        reason: expect.stringMatching(/EACCES|cannot be accessed/i),
+      });
+
+      const docCtx = fakeCtx({
+        home: ctx.home,
+        userHome: ctx.userHome,
+        which: ctx.which,
+        service: ctx.service,
+        status: ctx.status,
+      });
+      expect(await doctor(docCtx)).toBe(1);
+      const output = docCtx.all().join("\n");
+      expect(output).not.toContain("Antigravity wired");
+      expect(output).not.toContain("T3 Code wired");
+      expect(output).toContain("is untrusted");
+      expect(output).toContain("EACCES");
+    } finally {
+      chmodSync(lockedConfigDir, 0o700);
+    }
   });
 });

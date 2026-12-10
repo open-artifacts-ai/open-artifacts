@@ -2,6 +2,7 @@
 // A fake agy (deps.which, a fake process table) and a scratch HOME only.
 import { execFileSync, spawn } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -502,6 +503,18 @@ describe("install, doctor and uninstall --purge with the plugin (agy S2)", () =>
       "Antigravity: open-artifacts uses the local machine MCP proxy.",
     );
     expect(output).not.toContain("the machine MCP proxy entry is missing");
+  });
+  it("doctor surfaces restore-record trust failures instead of swallowing them", async () => {
+    if (process.platform === "win32") return;
+    const ctx = make();
+    await install({ label: LABEL, hub: HUB, noService: true }, ctx);
+    const moved = join(ctx.home, "agy-pages-entries.json");
+    chmodSync(moved, 0o660);
+    const start = ctx.all().length;
+    expect(await doctor(ctx)).toBe(1);
+    const output = ctx.all().slice(start).join("\n");
+    expect(output).toContain("could not inspect Open Artifacts entries");
+    expect(output).toContain("group- or world-writable");
   });
   it.each([false, true])(
     "doctor shows Antigravity habits without a shell flag (opt-out %s)",

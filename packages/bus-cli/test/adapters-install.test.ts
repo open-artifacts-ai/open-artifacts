@@ -1011,7 +1011,11 @@ describe("a non-default bus home reaches every harness entry (#1443)", () => {
     const { h, deps } = setup(["claude", "opencode", "pi"]);
     deps.busHome = moved(h);
     await installAdapters(deps);
-    put(p.claude(h), { mcpServers: { oa_bus: { type: "stdio" } } });
+    put(p.claude(h), {
+      mcpServers: {
+        oa_bus: { type: "stdio", env: { OA_BUS_HOME: moved(h) } },
+      },
+    });
     const out = await uninstallAdapters(deps);
     expect(out.removed).toEqual(["claude", "opencode", "pi"]);
     expect(existsSync(p.pi(h))).toBe(false);
