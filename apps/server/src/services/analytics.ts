@@ -18,13 +18,23 @@
 // SESSION_SECRET is ever rotated every member gets a new id and the funnel
 // restarts: that is accepted. Never "fix" it by storing the ids.
 
-import { WELCOME_TITLE } from "@oa/shared";
+import {
+  ANALYTICS_MCP_TRACKING_FLAG,
+  type ErrorCode,
+  MCP_PATH,
+  MEMORY_MCP_PATH,
+  type Member,
+  type RuntimeFlags,
+  STATUS_FOR,
+  WELCOME_TITLE,
+} from "@oa/shared";
 import { deriveKey } from "../auth/keys.js";
 import { isGuestRole } from "../auth/policy.js";
 import { billingOn, readPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../mcp/tool-defs.js";
 import {
   NOT_A_WELCOME,
   SELF_TEST,
@@ -94,6 +104,20 @@ export async function memberDistinctId(
     .join("");
 }
 
+/** Sends one already-built PostHog capture payload; never throws. */
+async function postCapture(
+  env: Env,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const res = await fetch(captureUrl(env), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) logWarn("analytics_send_failed", { code: `http_${res.status}` });
+}
+
 /**
  * Sends one event for one member now; never throws. `at` is the original time
  * of a backfilled first (PostHog's `timestamp` and our `time` both use it).
@@ -112,27 +136,20 @@ export async function sendActivation(
     const distinctId = await memberDistinctId(env, userId);
     const plan = (await readPlan(env, now).catch(() => null))?.tier ?? null;
     const when = new Date(at ?? now).toISOString();
-    const res = await fetch(captureUrl(env), {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
-      body: JSON.stringify({
-        api_key: env.POSTHOG_KEY?.trim(),
-        event,
-        distinct_id: distinctId,
-        ...(at === undefined ? {} : { timestamp: when }),
-        properties: {
-          instance_id: id,
-          plan,
-          time: when,
-          $groups: { instance: id },
-          // No location is derived from this server's IP.
-          $geoip_disable: true,
-        },
-      }),
+    await postCapture(env, {
+      api_key: env.POSTHOG_KEY?.trim(),
+      event,
+      distinct_id: distinctId,
+      ...(at === undefined ? {} : { timestamp: when }),
+      properties: {
+        instance_id: id,
+        plan,
+        time: when,
+        $groups: { instance: id },
+        // No location is derived from this server's IP.
+        $geoip_disable: true,
+      },
     });
-    if (!res.ok)
-      logWarn("analytics_send_failed", { code: `http_${res.status}` });
   } catch (e) {
     logWarn("analytics_send_failed", {
       code: e instanceof Error ? e.name : "error",
@@ -414,4 +431,301 @@ export async function backfillFirstComment(
       code: e instanceof Error ? e.name : "error",
     });
   }
+}
+
+// ------------------------------------------------------------ MCP tracking (#4251)
+
+export type McpAnalyticsEndpoint = typeof MCP_PATH | typeof MEMORY_MCP_PATH;
+export type McpAuthKind = "oauth" | "pat" | "linked_proxy";
+
+export const MCP_ERROR_CODES = [
+  "unauthorized",
+  "forbidden",
+  "not_found",
+  "invalid_input",
+  "rate_limited",
+  "conflict",
+  "internal",
+  "unknown",
+] as const;
+export type McpAnalyticsErrorCode = (typeof MCP_ERROR_CODES)[number];
+
+export const MCP_CLIENT_PRODUCTS = [
+  "claude_code",
+  "claude_desktop",
+  "codex",
+  "antigravity",
+  "cursor",
+  "opencode",
+  "freehand",
+  "t3_code",
+  "pi",
+  "hermes",
+  "other",
+] as const;
+export type McpClientProduct = (typeof MCP_CLIENT_PRODUCTS)[number];
+
+const MCP_ERROR_CODE_SET: ReadonlySet<string> = new Set(MCP_ERROR_CODES);
+const MCP_CLIENT_PRODUCT_SET: ReadonlySet<string> = new Set(
+  MCP_CLIENT_PRODUCTS,
+);
+const MAIN_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(
+  TOOL_DEFS.map((t) => t.name),
+);
+const MEMORY_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(MEMORY_TOOL_NAMES);
+const ALL_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...MAIN_MCP_TOOL_NAMES,
+  ...MEMORY_MCP_TOOL_NAMES,
+]);
+const MCP_PROTOCOL_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
+const CLIENT_NAME_SCAN_MAX = 256;
+
+/**
+ * Synchronous fail-closed gate for MCP PostHog tracking (#4251): requires BOTH
+ * `analyticsOn(env)` (hosted + POSTHOG_KEY + INSTALL_ID) AND Quonfig flag
+ * `analytics.mcp_tracking === true`. When false, zero D1 or network work runs.
+ */
+export const mcpTrackingOn = (
+  env: Env,
+  flags?: Pick<RuntimeFlags, typeof ANALYTICS_MCP_TRACKING_FLAG>,
+): boolean => analyticsOn(env) && flags?.[ANALYTICS_MCP_TRACKING_FLAG] === true;
+
+/** Normalizes an MCP endpoint to the two allowed paths. */
+export const normalizeMcpEndpoint = (endpoint: string): McpAnalyticsEndpoint =>
+  endpoint === MEMORY_MCP_PATH ? MEMORY_MCP_PATH : MCP_PATH;
+
+/**
+ * Strict static allowlist for MCP tool names: only server-registered tools on
+ * the endpoint pass through verbatim; anything unrecognized becomes "unknown".
+ */
+export function normalizeMcpToolName(
+  name: string | null | undefined,
+  endpoint?: McpAnalyticsEndpoint,
+): string {
+  if (typeof name !== "string" || !name) return "unknown";
+  const allow =
+    endpoint === MEMORY_MCP_PATH
+      ? MEMORY_MCP_TOOL_NAMES
+      : endpoint === MCP_PATH
+        ? MAIN_MCP_TOOL_NAMES
+        : ALL_MCP_TOOL_NAMES;
+  return allow.has(name) ? name : "unknown";
+}
+
+/**
+ * Maps any internal/API error code string to our fixed 8-value enum.
+ * Never returns raw error text.
+ */
+export function normalizeMcpErrorCode(
+  raw: string | null | undefined,
+): McpAnalyticsErrorCode {
+  if (typeof raw !== "string") return "unknown";
+  const code = raw.trim().toLowerCase();
+  if (!code) return "unknown";
+  if (MCP_ERROR_CODE_SET.has(code)) return code as McpAnalyticsErrorCode;
+  if (Object.hasOwn(STATUS_FOR, code)) {
+    const status = STATUS_FOR[code as ErrorCode];
+    if (status === 401) return "unauthorized";
+    if (status === 403) return "forbidden";
+    if (status === 404 || status === 410) return "not_found";
+    if (status === 400 || status === 413 || status === 422)
+      return "invalid_input";
+    if (status === 429) return "rate_limited";
+    if (status === 409) return "conflict";
+    if (status >= 500) return "internal";
+  }
+  return "unknown";
+}
+
+/**
+ * Maps any client name / harness kind / User-Agent string to the strict
+ * allowlisted product bucket. Freeform strings never leave the server.
+ */
+export function normalizeMcpClientProduct(
+  raw: string | null | undefined,
+): McpClientProduct {
+  if (typeof raw !== "string") return "other";
+  const s = raw.slice(0, CLIENT_NAME_SCAN_MAX).trim().toLowerCase();
+  if (!s) return "other";
+  if (MCP_CLIENT_PRODUCT_SET.has(s)) return s as McpClientProduct;
+  if (/claude[\s_-]*desktop|^claude[\s_-]*ai$/i.test(s))
+    return "claude_desktop";
+  if (/claude[\s_-]*code|\bclaude\b/i.test(s)) return "claude_code";
+  if (/\bcodex\b|codex[-_]/i.test(s)) return "codex";
+  if (/antigravity|^agy(?:$|[^a-z0-9])|\bagy\b/i.test(s)) return "antigravity";
+  if (/\bcursor\b|cursor[-_]/i.test(s)) return "cursor";
+  if (/opencode/i.test(s)) return "opencode";
+  if (/freehand/i.test(s)) return "freehand";
+  if (/t3[\s_-]*code|\bt3code\b/i.test(s)) return "t3_code";
+  if (/\bhermes\b|hermes[-_]/i.test(s)) return "hermes";
+  if (/^pi(?:$|[-_\s/])|\bpi[-_](?:code|mcp|agent)\b/i.test(s)) return "pi";
+  return "other";
+}
+
+/** Allowlists MCP protocol versions matching YYYY-MM-DD, else "other". */
+export function normalizeMcpProtocolVersion(
+  raw: string | null | undefined,
+): string {
+  if (typeof raw !== "string") return "other";
+  const v = raw.trim();
+  return MCP_PROTOCOL_VERSION_RE.test(v) ? v : "other";
+}
+
+/** Clamps duration to a non-negative integer millisecond value. */
+export const normalizeMcpDurationMs = (durationMs: number): number =>
+  Number.isFinite(durationMs) ? Math.max(0, Math.round(durationMs)) : 0;
+
+/** Strict allowlist for MCP auth kinds. */
+export const normalizeMcpAuthKind = (kind: string): McpAuthKind =>
+  kind === "pat" || kind === "linked_proxy" || kind === "oauth"
+    ? kind
+    : "oauth";
+
+const isTrackableMember = (
+  userId: string | null | undefined,
+  userRole?: Member["role"],
+): userId is string =>
+  typeof userId === "string" &&
+  userId.trim().length > 0 &&
+  (userRole === undefined || !isGuestRole(userRole));
+
+export type McpToolCalledInput = {
+  userId: string;
+  userRole?: Member["role"];
+  endpoint: McpAnalyticsEndpoint;
+  toolName: string | null | undefined;
+  status: "ok" | "error";
+  errorCode?: string | null;
+  durationMs: number;
+  clientProduct: string | null | undefined;
+  authKind: McpAuthKind;
+};
+
+export type McpSessionInitializedInput = {
+  userId: string;
+  userRole?: Member["role"];
+  endpoint: McpAnalyticsEndpoint;
+  clientProduct: string | null | undefined;
+  protocolVersion: string | null | undefined;
+  authKind: McpAuthKind;
+};
+
+/**
+ * Sends one privacy-safe `mcp_tool_called` event now; never throws.
+ * Exported for unit tests. Callers in request paths should use `trackMcpToolCalled`.
+ */
+export async function sendMcpToolCalled(
+  env: Env,
+  input: McpToolCalledInput,
+  now = Date.now(),
+): Promise<void> {
+  if (!analyticsOn(env)) return;
+  if (!isTrackableMember(input.userId, input.userRole)) return;
+  try {
+    const id = installId(env) as string;
+    const distinctId = await memberDistinctId(env, input.userId);
+    const plan = (await readPlan(env, now).catch(() => null))?.tier ?? null;
+    const when = new Date(now).toISOString();
+    const endpoint = normalizeMcpEndpoint(input.endpoint);
+    const status = input.status === "error" ? "error" : "ok";
+    await postCapture(env, {
+      api_key: env.POSTHOG_KEY?.trim(),
+      event: "mcp_tool_called",
+      distinct_id: distinctId,
+      properties: {
+        instance_id: id,
+        plan,
+        time: when,
+        $groups: { instance: id },
+        $geoip_disable: true,
+        endpoint,
+        tool_name: normalizeMcpToolName(input.toolName, endpoint),
+        status,
+        ...(status === "error"
+          ? { error_code: normalizeMcpErrorCode(input.errorCode) }
+          : {}),
+        duration_ms: normalizeMcpDurationMs(input.durationMs),
+        client_product: normalizeMcpClientProduct(input.clientProduct),
+        auth_kind: normalizeMcpAuthKind(input.authKind),
+      },
+    });
+  } catch (e) {
+    logWarn("analytics_send_failed", {
+      code: e instanceof Error ? e.name : "error",
+    });
+  }
+}
+
+/**
+ * Enqueues one `mcp_tool_called` event via `ctx.waitUntil` when BOTH
+ * `analyticsOn(env)` and `flags["analytics.mcp_tracking"]` are on. Never blocks or throws.
+ */
+export function trackMcpToolCalled(
+  env: Env,
+  flags: Pick<RuntimeFlags, typeof ANALYTICS_MCP_TRACKING_FLAG> | undefined,
+  input: McpToolCalledInput,
+  ctx?: Ctx,
+): void {
+  if (!mcpTrackingOn(env, flags)) return;
+  if (!isTrackableMember(input.userId, input.userRole)) return;
+  const p = sendMcpToolCalled(env, input);
+  if (ctx) ctx.waitUntil(p);
+  else void p;
+}
+
+/**
+ * Sends one privacy-safe `mcp_session_initialized` event now; never throws.
+ * Exported for unit tests. Callers in request paths should use `trackMcpSessionInitialized`.
+ */
+export async function sendMcpSessionInitialized(
+  env: Env,
+  input: McpSessionInitializedInput,
+  now = Date.now(),
+): Promise<void> {
+  if (!analyticsOn(env)) return;
+  if (!isTrackableMember(input.userId, input.userRole)) return;
+  try {
+    const id = installId(env) as string;
+    const distinctId = await memberDistinctId(env, input.userId);
+    const plan = (await readPlan(env, now).catch(() => null))?.tier ?? null;
+    const when = new Date(now).toISOString();
+    const endpoint = normalizeMcpEndpoint(input.endpoint);
+    await postCapture(env, {
+      api_key: env.POSTHOG_KEY?.trim(),
+      event: "mcp_session_initialized",
+      distinct_id: distinctId,
+      properties: {
+        instance_id: id,
+        plan,
+        time: when,
+        $groups: { instance: id },
+        $geoip_disable: true,
+        endpoint,
+        client_product: normalizeMcpClientProduct(input.clientProduct),
+        protocol_version: normalizeMcpProtocolVersion(input.protocolVersion),
+        auth_kind: normalizeMcpAuthKind(input.authKind),
+      },
+    });
+  } catch (e) {
+    logWarn("analytics_send_failed", {
+      code: e instanceof Error ? e.name : "error",
+    });
+  }
+}
+
+/**
+ * Enqueues one `mcp_session_initialized` event via `ctx.waitUntil` when BOTH
+ * `analyticsOn(env)` and `flags["analytics.mcp_tracking"]` are on. Never blocks or throws.
+ */
+export function trackMcpSessionInitialized(
+  env: Env,
+  flags: Pick<RuntimeFlags, typeof ANALYTICS_MCP_TRACKING_FLAG> | undefined,
+  input: McpSessionInitializedInput,
+  ctx?: Ctx,
+): void {
+  if (!mcpTrackingOn(env, flags)) return;
+  if (!isTrackableMember(input.userId, input.userRole)) return;
+  const p = sendMcpSessionInitialized(env, input);
+  if (ctx) ctx.waitUntil(p);
+  else void p;
 }

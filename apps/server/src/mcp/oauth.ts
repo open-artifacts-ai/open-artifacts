@@ -9,12 +9,14 @@ import {
   ApprovedFromSchema,
   AUTH,
   MCP_PATH,
+  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   type Member,
   type OAuthClient,
   OAuthClientPatchSchema,
   R,
   RedirectKindSchema,
+  type RuntimeFlags,
   resourceEndpointPath,
   stripNameControls,
 } from "@oa/shared";
@@ -190,11 +192,12 @@ async function apiFetch(
       return mcpUnauthorized(env, "Only members can connect agents", endpoint);
     // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
     // before initializing or exposing L0 instructions on /memory/mcp.
-    if (
-      endpoint === MEMORY_MCP_PATH &&
-      !(await isMemoryEnabled(env, ctx, user))
-    ) {
-      return errorJson(404, "not_found", "Not found");
+    let flags: RuntimeFlags | undefined;
+    if (endpoint === MEMORY_MCP_PATH) {
+      flags = await runtimeFlags(env, user, ctx, { allowStale: false });
+      if (flags[MEMORY_FLAG] !== true) {
+        return errorJson(404, "not_found", "Not found");
+      }
     }
     const capped0 = await capMcpBody(req, env);
     if (capped0 instanceof Response) return capped0;
@@ -244,10 +247,7 @@ async function apiFetch(
         throw e;
       }
     }
-    const flags =
-      endpoint === MEMORY_MCP_PATH
-        ? undefined
-        : await runtimeFlags(env, user, ctx, { allowStale: false });
+    flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
@@ -264,6 +264,8 @@ async function apiFetch(
                   credential: oauthCred,
                   exec: ctx,
                   clientVersion: true,
+                  linkKind: link.linkKind,
+                  flags,
                   alwaysOn,
                 })
               : createServer({
@@ -274,6 +276,7 @@ async function apiFetch(
                   credential: oauthCred,
                   exec: ctx,
                   clientVersion: true,
+                  linkKind: link.linkKind,
                   flags,
                 });
           return server;

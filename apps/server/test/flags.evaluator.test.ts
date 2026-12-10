@@ -78,6 +78,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "library.header_v2": false,
       "library.dnd_context_menu": false,
       "memory.enabled": false,
+      "analytics.mcp_tracking": false,
     });
   });
 

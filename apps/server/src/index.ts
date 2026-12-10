@@ -1,7 +1,9 @@
 import {
   MCP_PATH,
+  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   normalizeHost as normHost,
+  type RuntimeFlags,
 } from "@oa/shared";
 import { app } from "./app.js";
 import { canConnect } from "./auth/agents.js";
@@ -140,11 +142,12 @@ async function mcpWithPatUnguarded(
     return mcpUnauthorized(env, "Only members can connect agents", endpoint);
   // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
   // before initializing or exposing L0 instructions on /memory/mcp.
-  if (
-    endpoint === MEMORY_MCP_PATH &&
-    !(await isMemoryEnabled(env, ctx, user))
-  ) {
-    return errorJson(404, "not_found", "Not found");
+  let flags: RuntimeFlags | undefined;
+  if (endpoint === MEMORY_MCP_PATH) {
+    flags = await runtimeFlags(env, user, ctx, { allowStale: false });
+    if (flags[MEMORY_FLAG] !== true) {
+      return errorJson(404, "not_found", "Not found");
+    }
   }
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
@@ -186,10 +189,7 @@ async function mcpWithPatUnguarded(
       throw e;
     }
   }
-  const flags =
-    endpoint === MEMORY_MCP_PATH
-      ? undefined
-      : await runtimeFlags(env, user, ctx, { allowStale: false });
+  flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
   // Audit rows from these tools name the PAT (by id, never its text).
   return withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(
@@ -204,6 +204,8 @@ async function mcpWithPatUnguarded(
               credential: patCred,
               exec: ctx,
               tokenScope: pat.scope,
+              linkKind: link.linkKind,
+              flags,
               alwaysOn,
             })
           : createServer({
@@ -214,6 +216,7 @@ async function mcpWithPatUnguarded(
               credential: patCred,
               exec: ctx,
               tokenScope: pat.scope,
+              linkKind: link.linkKind,
               flags,
             }),
       endpoint,
@@ -300,6 +303,7 @@ async function mcpWithMachineUnguarded(
         agent,
         credential: machineCred,
         exec: ctx,
+        linkKind: link.linkKind,
         flags,
       }),
     ).fetch(link.req, {

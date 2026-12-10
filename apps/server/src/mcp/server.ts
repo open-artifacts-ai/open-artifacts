@@ -34,6 +34,7 @@ import { machineLinkState } from "../services/bus.js";
 import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
+import { instrumentMcpServer } from "./analytics.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
 import type { MemoryCredential } from "./memory-auth.js";
 import {
@@ -74,6 +75,8 @@ export type McpContext = {
   tokenScope?: TokenScope;
   /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
   credential?: MemoryCredential;
+  /** Validated harness kind from X-OA-Agent-Link-Kind (if present on linked proxy calls). */
+  linkKind?: string;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
 };
@@ -297,6 +300,17 @@ export function createServer(ctx: McpContext): McpServer {
       }),
     );
   }
+  instrumentMcpServer(server, {
+    env: ctx.env,
+    flags,
+    endpoint: MCP_PATH,
+    user: ctx.user,
+    agent: ctx.agent,
+    credential: ctx.credential,
+    linkKind: ctx.linkKind,
+    clientVersion: ctx.clientVersion,
+    exec: ctx.exec,
+  });
   return server;
 }
 
