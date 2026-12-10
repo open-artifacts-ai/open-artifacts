@@ -164,6 +164,7 @@ export async function attachAlwaysOnConfirmCard(args: {
         userId: user.id,
         artifactId,
         version,
+        title,
         askArtifactId: artifactId,
         threadId: card.threadId,
         commentId: card.commentId,

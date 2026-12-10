@@ -4,7 +4,11 @@ import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
-import { JSON_BODY_MAX, readCappedAhead } from "../http/body.js";
+import {
+  JSON_BODY_MAX,
+  PUBLISH_BODY_MAX,
+  readCappedAhead,
+} from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx, resolveSession } from "../http/middleware.js";
 import {
@@ -321,7 +325,9 @@ export const enforcePolicy = (
         // targets, and the handler gives its own 413 or 400.
         let body: Record<string, unknown> | null = null;
         if (entry.targets.some((x) => x.startsWith("body."))) {
-          const buf = await readCappedAhead(c, JSON_BODY_MAX);
+          const cap =
+            key === "POST /api/v1/artifacts" ? PUBLISH_BODY_MAX : JSON_BODY_MAX;
+          const buf = await readCappedAhead(c, cap);
           if (buf) {
             try {
               const j: unknown = JSON.parse(utf8Decoder.decode(buf));

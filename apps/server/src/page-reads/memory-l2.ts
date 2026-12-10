@@ -27,6 +27,12 @@ import { can, capsReads, isGuestRole, isTeamRole } from "../auth/policy.js";
 import { artifacts, shares, spaces, versions } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import {
+  type MemoryCredential,
+  type MemoryWriteGuard,
+  memoryReadCredentialGuardSql,
+  verifyMemoryReadCredential,
+} from "../mcp/memory-auth.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
@@ -41,8 +47,10 @@ import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { inheritedCommentAccessSql } from "./caps.js";
 import { pageDb } from "./db.js";
 import { commenterPathSql, mergedShareRoleSql } from "./grants.js";
-import { callerNow, callerShareOn, recheck, sameUserSql } from "./guard.js";
+import { callerNow, callerShareOn, readableSql, sameUserSql } from "./guard.js";
 import {
+  EFFECTIVE_ALWAYS_ON_SQL,
+  liveMemoryMemberGuard,
   MEMORY_FILE,
   parseStoredSources,
   projectFolder,
@@ -63,7 +71,8 @@ const ALL_SCOPES: readonly MemorySearchScope[] = [
   "threads",
   "versions",
 ];
-const MAX_READ_BYTES = 64 * 1024;
+/** Safe upper bound for full-text artifact streaming reads (2 MiB, never silently truncated at 64 KiB). */
+export const MAX_ARTIFACT_READ_BYTES = 2 * 1024 * 1024;
 const DEFAULT_MAX_LINES = 400;
 /** Strict upper bound on candidate readable artifacts inspected for historical version messages. */
 export const MAX_VERSION_MSG_ARTIFACTS = 64;
@@ -113,32 +122,90 @@ function mayReadMemoryComments(
   return false;
 }
 
+/** Converts a positional `?`-bound SQL guard into a Drizzle SQL fragment. */
+function sqlFromGuard(guard: MemoryWriteGuard): SQL {
+  const parts = guard.sql.split("?");
+  if (parts.length - 1 !== guard.params.length) {
+    throw new Error("memory guard placeholder mismatch");
+  }
+  const chunks: SQL[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i]) chunks.push(sql.raw(parts[i] as string));
+    if (i < guard.params.length) chunks.push(sql`${guard.params[i]}`);
+  }
+  return sql.join(chunks, sql``);
+}
+
 /**
- * Post-DO recheck for comment/decision reads: verifies live user status,
- * `comments = 1`, and #4201 Viewer comment-read eligibility in one statement.
+ * Post-fetch live recheck for `memory_read` (memory pages, text artifacts, and
+ * comment/decision threads): verifies live caller member/connection eligibility
+ * (active, team role, non-restricted, non-directory-mismatched, non-suspended),
+ * live memory credential (OAuth grant + access token or PAT, evaluated against
+ * SQLite `unixepoch()`), AND live page visibility in ONE atomic D1 statement
+ * AFTER fetching from R2 / DO and BEFORE returning any content.
  */
-async function recheckCommentsRead(
+async function recheckMemoryRead(
   env: Env,
   page: string,
   was: Caller,
+  mode: "memory" | "artifact" | "comments",
+  credential?: MemoryCredential,
 ): Promise<void> {
+  if (was.kind !== "user") {
+    throw new ApiError("unauthorized", "Sign in first.");
+  }
+  if (credential) {
+    await verifyMemoryReadCredential(env, was.user.id, credential);
+  }
   const who = await callerNow(env, was);
-  if (who?.kind !== "user") throw notFound();
+  if (who?.kind !== "user" || !canConnect(who.user)) {
+    throw new ApiError(
+      "unauthorized",
+      "Only active members who can connect agents can access memory.",
+    );
+  }
+  const credGuard = credential
+    ? memoryReadCredentialGuardSql(env, who.user.id, credential)
+    : undefined;
+  const memberGuard = liveMemoryMemberGuard(env, who.user.id, credGuard);
+  const visibilityWhere =
+    mode === "memory"
+      ? and(
+          eq(artifacts.spaceId, who.user.id),
+          sql.raw(sealedRaw("artifacts")),
+          sql`artifacts.deleted_at is null`,
+        )
+      : mode === "comments"
+        ? and(eq(artifacts.comments, 1), readableMemoryCommentsSql(who))
+        : readableSql(who);
   const [row] = await pageDb(env)
-    .select({ ok: sql<number>`1`.as("memory_l2_comments_recheck") })
+    .select({ ok: sql<number>`1`.as("memory_l2_recheck") })
     .from(artifacts)
     .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
     .leftJoin(shares, callerShareOn(who))
     .where(
       and(
         eq(artifacts.id, page),
-        eq(artifacts.comments, 1),
-        readableMemoryCommentsSql(who),
+        visibilityWhere,
         sameUserSql(who),
+        sqlFromGuard(memberGuard),
       ),
     )
     .limit(1);
-  if (!row) throw notFound();
+  if (!row) {
+    const okMember = await env.DB.prepare(
+      `select 1 as ok where (${memberGuard.sql})`,
+    )
+      .bind(...memberGuard.params)
+      .first<{ ok: number }>();
+    if (!okMember) {
+      throw new ApiError(
+        "unauthorized",
+        "Your memory credential or membership is no longer valid.",
+      );
+    }
+    throw notFound();
+  }
 }
 
 const bad = (message: string, path?: string) =>
@@ -189,6 +256,90 @@ function sliceLines(
     slice: lines.slice(start - 1, end).join("\n"),
     fromLine: start,
     toLine: end,
+    totalLines,
+  };
+}
+
+/**
+ * Streaming line scanner over a text R2 body: reads up to `maxBytes` (2 MiB)
+ * without truncating at 64 KiB, computes exact `totalLines` across the entire
+ * text artifact, and retains only the requested `[fromLine .. fromLine + maxLines - 1]`
+ * window in memory. Refuses with `too_large` if the object exceeds `maxBytes`.
+ */
+async function sliceLinesFromStream(
+  body: ReadableStream<Uint8Array>,
+  fromLine = 1,
+  maxLines = DEFAULT_MAX_LINES,
+  maxBytes = MAX_ARTIFACT_READ_BYTES,
+): Promise<{
+  slice: string;
+  fromLine: number;
+  toLine: number;
+  totalLines: number;
+}> {
+  const wantStart = Math.max(1, fromLine);
+  const wantEnd = wantStart + maxLines - 1;
+  const collected: string[] = [];
+  let lineNum = 1;
+  let lastLine = "";
+  let carry = "";
+  let bytesRead = 0;
+  const dec = new TextDecoder();
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      let chunk: string;
+      if (done) {
+        chunk = dec.decode();
+      } else {
+        bytesRead += value.byteLength;
+        if (bytesRead > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new ApiError(
+            "too_large",
+            `Artifact exceeds the ${maxBytes} byte verbatim read limit.`,
+            { limit: maxBytes },
+          );
+        }
+        chunk = dec.decode(value, { stream: true });
+      }
+      if (chunk.length > 0) {
+        carry += chunk;
+        let nl = carry.indexOf("\n");
+        while (nl >= 0) {
+          const line = carry.slice(0, nl);
+          carry = carry.slice(nl + 1);
+          if (lineNum >= wantStart && lineNum <= wantEnd) {
+            collected.push(line);
+          }
+          lastLine = line;
+          lineNum++;
+          nl = carry.indexOf("\n");
+        }
+      }
+      if (done) break;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (lineNum >= wantStart && lineNum <= wantEnd) {
+    collected.push(carry);
+  }
+  lastLine = carry;
+  const totalLines = lineNum;
+  if (wantStart > totalLines) {
+    return {
+      slice: lastLine,
+      fromLine: totalLines,
+      toLine: totalLines,
+      totalLines,
+    };
+  }
+  return {
+    slice: collected.join("\n"),
+    fromLine: wantStart,
+    toLine: Math.min(totalLines, wantEnd),
     totalLines,
   };
 }
@@ -349,6 +500,24 @@ async function searchWordsScope(
       and artifacts.comments = 1
       and ${sql.raw(notSealedRaw("artifacts"))}
       and ${readableMemoryCommentsSql(caller)}
+      and not exists (
+        select 1
+          from held_request_items hri
+          join held_requests hr on hr.id = hri.request_id
+         where hr.receiver_id = ${caller.user.id}
+           and hr.artifact_id = w.artifact_id
+           and hri.thread_id = w.thread_id
+           and hri.comment_id = w.comment_id
+           and hri.state = 'held'
+      )
+      and not exists (
+        select 1
+          from artifact_asks aa
+         where aa.artifact_id = w.artifact_id
+           and aa.comment_id = w.comment_id
+           and aa.addressee = ${caller.user.id}
+           and aa.held = 1
+      )
       and (${scoreExpr}) > 0
     order by matchedTerms desc, w.at desc, w.artifact_id desc, w.comment_id desc
     limit ${limit}`);
@@ -514,12 +683,14 @@ async function searchArtifactVersions(
             from json_each(${JSON.stringify(
               [...candMap.entries()].map(([id, cur]) => ({
                 id,
-                minV: Math.max(0, cur - MAX_VERSIONS_PER_ARTIFACT),
+                minV: Math.max(1, cur - (MAX_VERSIONS_PER_ARTIFACT - 1)),
+                maxV: cur,
               })),
             )}) cand
             cross join versions
               on versions.artifact_id = json_extract(cand.value, '$.id')
-             and versions.version > json_extract(cand.value, '$.minV')
+             and versions.version between json_extract(cand.value, '$.minV')
+                                      and json_extract(cand.value, '$.maxV')
             join artifacts on artifacts.id = versions.artifact_id
             left join spaces on spaces.id = artifacts.space_id
             left join shares on shares.artifact_id = artifacts.id and ${email ? sql`shares.email = ${email}` : sql`0`}
@@ -569,8 +740,12 @@ export async function memorySearch(
   env: Env,
   caller: Caller,
   rawInput: MemorySearchInput,
+  opts?: { credential?: MemoryCredential },
 ): Promise<MemorySearchOutput> {
   const who = requireConnectableUser(caller);
+  if (opts?.credential) {
+    await verifyMemoryReadCredential(env, who.user.id, opts.credential);
+  }
   const input = parse<MemorySearchInput>(MemorySearchInputSchema, rawInput);
   const ftsExpr = sanitizeQuery(input.q);
   if (!ftsExpr) throw bad("q has no searchable words", "q");
@@ -661,7 +836,7 @@ export async function memoryRead(
   caller: RequestCaller,
   rawInput: MemoryReadInput,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-  opts?: { agent?: AgentAttr | null },
+  opts?: { agent?: AgentAttr | null; credential?: MemoryCredential },
 ): Promise<MemoryReadOutput> {
   requestCallerOf(caller);
   const who = requireConnectableUser(caller);
@@ -674,7 +849,7 @@ export async function memoryRead(
       `select a.id as id, a.title as title, coalesce(a.description, '') as summary,
               a.current_version as currentVersion, a.updated_at as updatedAt,
               mp.key as projectKey,
-              coalesce(mm.always_on, 0) as alwaysOn,
+              case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as alwaysOn,
               mm.sources as sources,
               mm.last_used_at as lastUsedAt,
               coalesce(mm.hit_count, 0) as hitCount,
@@ -724,8 +899,8 @@ export async function memoryRead(
     const obj = await env.FILES.get(entry.key);
     if (!obj) throw notFound();
     const rawBody = await obj.text();
-    // Re-verify live access after R2 fetch (catches mid-flight trash/suspension/restriction).
-    await recheck(env, row.id, caller);
+    // Re-verify live access, member eligibility, and memory credential after R2 fetch.
+    await recheckMemoryRead(env, row.id, caller, "memory", opts?.credential);
     const sliced = sliceLines(rawBody, input.fromLine, input.maxLines);
 
     const now = Date.now();
@@ -798,19 +973,34 @@ export async function memoryRead(
         `Artifact ${artifact.id} v${targetVersion} (${fmt}) is binary and cannot be read verbatim as text.`,
       );
     }
+    if (entry.size > MAX_ARTIFACT_READ_BYTES) {
+      throw new ApiError(
+        "too_large",
+        `Artifact ${artifact.id} v${targetVersion} (${entry.size} bytes) exceeds the ${MAX_ARTIFACT_READ_BYTES} byte verbatim read limit.`,
+        { bytes: entry.size, limit: MAX_ARTIFACT_READ_BYTES },
+      );
+    }
     // page-read-ok: authorized by authorize(view[/versions]) immediately above
-    const obj = await env.FILES.get(
-      entry.key,
-      entry.size > MAX_READ_BYTES
-        ? { range: { offset: 0, length: MAX_READ_BYTES } }
-        : undefined,
-    );
+    const obj = await env.FILES.get(entry.key);
     if (!obj) throw notFound();
-    const text = await obj.text();
-    // Re-verify live artifact read access AFTER fetching R2 content so a private
-    // share or membership revoked during fetch never leaks content.
-    await recheck(env, artifact.id, caller);
-    const sliced = sliceLines(text, input.fromLine, input.maxLines);
+    const sliced = obj.body
+      ? await sliceLinesFromStream(
+          obj.body,
+          input.fromLine,
+          input.maxLines,
+          MAX_ARTIFACT_READ_BYTES,
+        )
+      : sliceLines(await obj.text(), input.fromLine, input.maxLines);
+    // Re-verify live artifact visibility AND live caller member/connection
+    // eligibility + memory credential AFTER fetching R2 content so mid-flight
+    // revocation, suspension, restriction, or unshare never leaks content.
+    await recheckMemoryRead(
+      env,
+      artifact.id,
+      caller,
+      "artifact",
+      opts?.credential,
+    );
     return {
       kind: "artifact",
       id: artifact.id,
@@ -835,8 +1025,14 @@ export async function memoryRead(
   const thread = await storeCall(() =>
     runtimeStub(env, proof.page).commentsGet(threadId),
   );
-  // Recheck live comment-read access BEFORE handing stored comments to the serializer.
-  await recheckCommentsRead(env, proof.page, proof.caller);
+  // Recheck live comment-read access + member/credential eligibility BEFORE handing stored comments to the serializer.
+  await recheckMemoryRead(
+    env,
+    proof.page,
+    proof.caller,
+    "comments",
+    opts?.credential,
+  );
   if (
     input.commentId !== undefined &&
     !thread.comments.some((c) => c.id === input.commentId)
@@ -871,8 +1067,14 @@ export async function memoryRead(
       skipBus: true,
     },
   );
-  // Recheck live comment-read access AGAIN before releasing masked comments.
-  await recheckCommentsRead(env, proof.page, proof.caller);
+  // Recheck live comment-read access + member/credential eligibility AGAIN before releasing masked comments.
+  await recheckMemoryRead(
+    env,
+    proof.page,
+    proof.caller,
+    "comments",
+    opts?.credential,
+  );
   const maskedThread = masked.threads[0];
   const comments = (maskedThread?.comments ?? []).map(toReadComment);
   return {

@@ -64,6 +64,7 @@ import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { CONSENT_TEMPLATE } from "./consent-template.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
+import { oauthTokenIdOf } from "./memory-auth.js";
 import { createMemoryServer, loadPerUserAlwaysOn } from "./memory-server.js";
 import {
   asIssuerRequest,
@@ -189,9 +190,16 @@ async function apiFetch(
     if (capped0 instanceof Response) return capped0;
     const link = await linkOrUnlinked(env, user.id, capped0, ctx);
     const capped = link.req;
-    const grantId = grantIdOf(
-      (ctx as ExecutionContext & { auth?: { token?: string } }).auth?.token,
-    );
+    const authInfo = (
+      ctx as ExecutionContext & {
+        auth?: { token?: string; expiresAt?: number };
+      }
+    ).auth;
+    const grantId = grantIdOf(authInfo?.token);
+    const tokenId =
+      endpoint === MEMORY_MCP_PATH && authInfo?.token
+        ? await oauthTokenIdOf(authInfo.token)
+        : null;
     const verdict = grantId
       ? await reportLink(env, user.id, `grant:${grantId}`, link)
       : "never";
@@ -229,6 +237,8 @@ async function apiFetch(
                   credential: {
                     kind: "oauth_grant",
                     grantId,
+                    tokenId,
+                    expiresAt: authInfo?.expiresAt ?? null,
                     issuedAt: props?.issuedAt,
                   },
                   exec: ctx,

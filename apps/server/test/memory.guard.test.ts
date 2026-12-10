@@ -379,6 +379,16 @@ describe("REST", () => {
       .bind(Date.now(), trashed)
       .run();
     const reqs: [string, string, unknown?][] = [
+      [
+        "POST",
+        R.artifacts,
+        {
+          title: "sneak into sealed memory folder",
+          format: "markdown",
+          content: "nope",
+          folderId: root,
+        },
+      ],
       ["DELETE", R.artifact(mem)],
       ["POST", R.versions(mem), body],
       ["POST", R.restoreDeleted(trashed)],
@@ -398,6 +408,27 @@ describe("REST", () => {
       expect(r.status, `${method} ${path}`).toBe(403);
       expect((await errOf(r)).code, `${method} ${path}`).toBe("memory_folder");
     }
+    // Stranger targeting the owner's sealed folderId on POST /api/v1/artifacts gets zero memory_folder oracle.
+    const strangerSealed = await api(app, R.artifacts, strangerPat, {
+      method: "POST",
+      body: {
+        title: "stranger probe",
+        format: "markdown",
+        content: "x",
+        folderId: root,
+      },
+    });
+    expect((await errOf(strangerSealed)).code).not.toBe("memory_folder");
+    // Large (> 32 KiB) valid inline publish over PAT still passes the body-target guard cleanly.
+    const bigOk = await api(app, R.artifacts, ownerPat, {
+      method: "POST",
+      body: {
+        title: "large pat publish",
+        format: "markdown",
+        content: "a".repeat(48 * 1024),
+      },
+    });
+    expect(bigOk.status, await bigOk.clone().text()).toBe(201);
   });
 
   it("a session cookie keeps delete, undelete and restore version; share and visibility stay refused", async () => {

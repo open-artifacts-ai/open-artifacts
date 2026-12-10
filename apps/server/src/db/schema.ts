@@ -1627,6 +1627,8 @@ export const memoryMeta = sqliteTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     alwaysOn: integer("always_on").notNull().default(0),
+    alwaysOnVersion: integer("always_on_version"),
+    alwaysOnTitle: text("always_on_title"),
     sources: text("sources"),
     lastUsedAt: integer("last_used_at"),
     hitCount: integer("hit_count").notNull().default(0),
@@ -1641,6 +1643,10 @@ export const memoryMeta = sqliteTable(
       t.hitCount,
     ),
     check("memory_meta_always_on_check", sql`${t.alwaysOn} in (0, 1)`),
+    check(
+      "memory_meta_always_on_version_check",
+      sql`${t.alwaysOnVersion} is null or ${t.alwaysOnVersion} >= 1`,
+    ),
     check("memory_meta_hit_count_check", sql`${t.hitCount} >= 0`),
   ],
 );
@@ -1662,6 +1668,7 @@ export const memoryAlwaysOnProposals = sqliteTable(
       .notNull()
       .references(() => artifacts.id, { onDelete: "cascade" }),
     version: integer("version").notNull(),
+    title: text("title").notNull(),
     askArtifactId: text("ask_artifact_id")
       .notNull()
       .references(() => artifacts.id, { onDelete: "cascade" }),

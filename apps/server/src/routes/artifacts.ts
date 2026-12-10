@@ -36,7 +36,12 @@ import {
   publicPrefix,
   signContent,
 } from "../content/signing.js";
-import { cappedJson, jsonBody, readCapped } from "../http/body.js";
+import {
+  cappedJson,
+  JSON_BODY_MAX,
+  PUBLISH_BODY_MAX,
+  readCapped,
+} from "../http/body.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import {
@@ -95,7 +100,7 @@ import type { AppType } from "./index.js";
 // content: 413 with the upload hint, from Content-Length before it is read or
 // parsed, so an oversize burst costs no JSON.parse. (Text of control
 // characters, escaped 6×, can be refused under the limit; uploads take it.)
-const MAX_BODY = 2 * LIMITS.inlineBytes + 64 * 1024;
+const MAX_BODY = PUBLISH_BODY_MAX;
 const MAX_INLINE_EDIT_BODY =
   2 * INLINE_EDIT_LIMITS.maxRequestTextBytes + 64 * 1024;
 const MAX_INLINE_EDIT_SOURCE_BODY =
@@ -293,7 +298,11 @@ export function mountArtifacts(app: AppType): void {
     requireSpaces(c.env);
     const user = requireUser(c);
     const id = idParam(c);
-    const { spaceId } = await jsonBody(c, MoveArtifactInputSchema);
+    const { spaceId } = await cappedJson(
+      c,
+      MoveArtifactInputSchema,
+      JSON_BODY_MAX,
+    );
     return c.json(await moveArtifact(c.env, user, id, spaceId, execCtx(c)));
   });
 
@@ -303,7 +312,11 @@ export function mountArtifacts(app: AppType): void {
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw new ApiError("not_found", "Not found");
     const id = idParam(c);
-    const body = await jsonBody(c, MoveArtifactFolderInputSchema);
+    const body = await cappedJson(
+      c,
+      MoveArtifactFolderInputSchema,
+      JSON_BODY_MAX,
+    );
     return c.json(
       await moveArtifactFolder(
         c.env,
@@ -320,7 +333,11 @@ export function mountArtifacts(app: AppType): void {
     requireSpaces(c.env);
     const user = requireUser(c);
     const id = idParam(c);
-    const { userId } = await jsonBody(c, TransferArtifactInputSchema);
+    const { userId } = await cappedJson(
+      c,
+      TransferArtifactInputSchema,
+      JSON_BODY_MAX,
+    );
     return c.json(await transferArtifact(c.env, user, id, userId, execCtx(c)));
   });
 
@@ -698,7 +715,7 @@ export function mountArtifacts(app: AppType): void {
   app.post(`${ARTIFACT}/doc/versions`, async (c) => {
     const user = requireUser(c);
     const id = idParam(c);
-    const body = await jsonBody(c, DocSaveVersionBodySchema);
+    const body = await cappedJson(c, DocSaveVersionBodySchema, JSON_BODY_MAX);
     return c.json(await saveDocVersion(c.env, user, agentOf(c), id, body), 201);
   });
 

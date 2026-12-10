@@ -12,11 +12,14 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { authorize, callerOf } from "../src/auth/authz.js";
+import { withBrokerProps } from "../src/auth/broker-transport.js";
 import { createPat } from "../src/auth/pat.js";
+import { PLAN_KEY } from "../src/billing/plan.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
   memoryCredentialGuardSql,
+  oauthTokenIdOf,
   verifyMemoryWriteCredential,
 } from "../src/mcp/memory-auth.js";
 import {
@@ -25,6 +28,7 @@ import {
   MEMORY_TOOL_NAMES,
 } from "../src/mcp/memory-server.js";
 import { oauthApi } from "../src/mcp/oauth-api.js";
+import { oauthEnv } from "../src/mcp/oauth-store.js";
 import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
 import {
   confirmMemoryAlwaysOnProposal,
@@ -64,7 +68,7 @@ import {
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
-const memEnv = () => MEMORY_ENV({ PLAN: "paid", FEATURES: "spaces" });
+const memEnv = () => MEMORY_ENV({ PLAN: "paid", FEATURES: "spaces" }) as Env;
 
 const countRows = async (sql: string, ...args: unknown[]) =>
   (
@@ -1390,9 +1394,11 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     const oauthM = await memoryToken(`m-f3-oauth-${tag}@x.com`);
     const m3 = (await getUser(env, oauthM.member.userId)) as Member;
     const grantId3 = oauthM.accessToken.split(":")[1] ?? "";
+    const tokenId3 = await oauthTokenIdOf(oauthM.accessToken);
     const guard3 = memoryCredentialGuardSql(memEnv(), m3.id, {
       kind: "oauth_grant",
       grantId: grantId3,
+      tokenId: tokenId3,
       issuedAt: Date.now(),
     });
     // First save succeeds while grant is live.
@@ -1934,10 +1940,11 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
            from json_each(?1) cand
            cross join versions
              on versions.artifact_id = json_extract(cand.value, '$.id')
-            and versions.version > json_extract(cand.value, '$.minV')
+            and versions.version between json_extract(cand.value, '$.minV')
+                                     and json_extract(cand.value, '$.maxV')
            join artifacts on artifacts.id = versions.artifact_id`,
       )
-        .bind(JSON.stringify([{ id: art.id, minV: 2 }]))
+        .bind(JSON.stringify([{ id: art.id, minV: 3, maxV: 22 }]))
         .all<{ detail: string }>()
     ).results;
     const planText = planRows.map((r) => r.detail).join("\n");
@@ -1983,5 +1990,795 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     expect(fullInstructions.length).toBeGreaterThan(1000);
     expect(fullInstructions.length).toBeLessThanOrEqual(1500);
     await close(cCheck);
+  });
+
+  // ------------------------------------------------------------------ Codex v2 findings (1-6, 8-9)
+
+  it("Codex v2 Finding 1: individual OAuth access-token revocation & live SQLite unixepoch() expiry abort write batch", async () => {
+    const tok = await memoryToken(`m-v2-f1-${tag}@x.com`);
+    const member = (await getUser(env, tok.member.userId)) as Member;
+    const grantId = tok.accessToken.split(":")[1] ?? "";
+    const tokenId = await oauthTokenIdOf(tok.accessToken);
+    const tokenKey = `token:${member.id}:${grantId}:${tokenId}`;
+
+    const guard = memoryCredentialGuardSql(memEnv(), member.id, {
+      kind: "oauth_grant",
+      grantId,
+      tokenId,
+      issuedAt: Date.now(),
+    });
+    // Must evaluate live SQLite unixepoch() inside SQL (never a precomputed JS timestamp!).
+    expect(guard.sql).toContain("unixepoch()");
+    expect(guard.sql).not.toMatch(/expires_at\s*(?:>|<=)\s*\?/);
+
+    // 1. Live save succeeds while both grant and individual access token are live.
+    const saved = await saveMemoryCore(
+      memEnv(),
+      member,
+      {
+        title: "Live token item",
+        summary: "initial",
+        body: "v1 body",
+      },
+      null,
+      undefined,
+      { writeGuard: guard },
+    );
+    expect(saved.output.version).toBe(1);
+
+    // 2. Expire ONLY the individual access token in oauth_kv AFTER `guard` was constructed
+    //    (grant stays live!), and verify the SAME `guard` aborts the write batch via unixepoch().
+    await env.DB.prepare(
+      `insert into oauth_kv (key, value, expires_at, metadata)
+       values (?1, ?2, unixepoch() - 5, null)
+       on conflict(key) do update set value = excluded.value, expires_at = excluded.expires_at`,
+    )
+      .bind(
+        tokenKey,
+        JSON.stringify({
+          id: tokenId,
+          grantId,
+          userId: member.id,
+          expiresAt: Math.floor(Date.now() / 1000) - 5,
+        }),
+      )
+      .run();
+
+    await expect(
+      saveMemoryCore(
+        memEnv(),
+        member,
+        {
+          id: saved.output.id,
+          expectedVersion: 1,
+          title: "Expired token edit",
+          summary: "must abort",
+          body: "never written",
+        },
+        null,
+        undefined,
+        { writeGuard: guard },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // Also verify `verifyMemoryWriteCredential` refuses when ONLY the individual access token
+    // is deleted/revoked through oauthEnv (while the grant itself stays live!).
+    await oauthEnv(memEnv()).OAUTH_KV.delete(tokenKey);
+    await expect(
+      verifyMemoryWriteCredential(memEnv(), member.id, {
+        kind: "oauth_grant",
+        grantId,
+        tokenId,
+        issuedAt: Date.now(),
+      }),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // 3. Also verify explicit `expiresAt` in the past fails via SQLite unixepoch() even in kv mode.
+    const expGuard = memoryCredentialGuardSql(memEnv(), member.id, {
+      kind: "oauth_grant",
+      grantId,
+      tokenId,
+      expiresAt: Math.floor(Date.now() / 1000) - 10,
+      issuedAt: Date.now(),
+    });
+    expect(expGuard.sql).toContain("unixepoch()");
+    await expect(
+      forgetMemory(
+        memEnv(),
+        member,
+        { id: saved.output.id, expectedVersion: 1 },
+        undefined,
+        { writeGuard: expGuard },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+  });
+
+  it("Codex v2 Finding 2: hosted billing suspension blocks memory writes atomically even while users.status stays active", async () => {
+    const owner = await login(`m-v2-f2-owner-${tag}@x.com`, "owner");
+    const u = await login(`m-v2-f2-mem-${tag}@x.com`, "member");
+    const member = (await getUser(env, u.userId)) as Member;
+    const hostedEnv = {
+      ...memEnv(),
+      HOSTED: "1",
+      OWNER_EMAIL: `m-v2-f2-owner-${tag}@x.com`,
+    } as unknown as Env;
+    const fakeBilling = {
+      fetch: async () => Response.json({ ok: true }),
+    } as unknown as Fetcher;
+
+    // Seed billing.plan = suspended while member's user row remains status='active'.
+    const suspendedPlan = JSON.stringify({
+      tier: "team",
+      status: "suspended",
+      trialEndsAt: null,
+      graceUntil: null,
+      version: 2,
+      asOf: Date.now(),
+    });
+    const prevPlan = await env.DB.prepare(
+      "select value from settings where key = ?",
+    )
+      .bind(PLAN_KEY)
+      .first<{ value: string }>();
+    try {
+      await env.DB.prepare(
+        `insert into settings (key, value) values (?1, ?2)
+         on conflict (key) do update set value = excluded.value`,
+      )
+        .bind(PLAN_KEY, suspendedPlan)
+        .run();
+
+      await withBrokerProps({ props: { BILLING: fakeBilling } }, async () => {
+        // Pre-write check refuses via canConnect, AND atomic saveMemoryCore refuses with zero rows!
+        await expect(
+          saveMemoryCore(
+            hostedEnv,
+            member,
+            {
+              project: "github.com/acme/suspended-write",
+              title: "Suspended member rule",
+              summary: "must leave zero rows",
+              body: "never committed",
+            },
+            null,
+          ),
+        ).rejects.toMatchObject({ code: "unauthorized" });
+      });
+
+      // Confirm users.status is still active, yet ZERO rows were created.
+      expect(
+        (
+          await env.DB.prepare("select status from users where id = ?")
+            .bind(u.userId)
+            .first<{ status: string }>()
+        )?.status,
+      ).toBe("active");
+      expect(
+        await countRows("select 1 from folders where space_id = ?", u.userId),
+      ).toBe(0);
+      expect(
+        await countRows(
+          "select 1 from memory_projects where user_id = ?",
+          u.userId,
+        ),
+      ).toBe(0);
+      expect(
+        await countRows("select 1 from artifacts where space_id = ?", u.userId),
+      ).toBe(0);
+    } finally {
+      if (prevPlan) {
+        await env.DB.prepare("update settings set value = ? where key = ?")
+          .bind(prevPlan.value, PLAN_KEY)
+          .run();
+      } else {
+        await env.DB.prepare("delete from settings where key = ?")
+          .bind(PLAN_KEY)
+          .run();
+      }
+      void owner;
+    }
+  });
+
+  it("Codex v2 Finding 3: refused memory edit (revoked mid-flight) NEVER mutates artifact_search", async () => {
+    const u = await login(`m-v2-f3-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { id: patId } = await createPat(env, u.userId, "v2-f3-pat");
+    const guard = memoryCredentialGuardSql(memEnv(), member.id, {
+      kind: "pat",
+      tokenId: patId,
+      scope: "full",
+    });
+
+    const saved = await saveMemoryCore(
+      memEnv(),
+      member,
+      {
+        title: "Original Search Title",
+        summary: "Original Search Summary",
+        body: "original body",
+      },
+      null,
+      undefined,
+      { writeGuard: guard },
+    );
+    await indexVersionOrThrow(memEnv(), saved.output.id, 1);
+
+    // 1. Delete FTS row to also prove seedSearchStmt does NOT re-seed on a refused edit.
+    const rowid = (
+      await env.DB.prepare("select rowid as r from artifacts where id = ?")
+        .bind(saved.output.id)
+        .first<{ r: number }>()
+    )?.r;
+    expect(rowid).toBeDefined();
+    await env.DB.prepare("delete from artifact_search where rowid = ?")
+      .bind(rowid)
+      .run();
+
+    // Revoke PAT mid-flight and attempt edit.
+    await env.DB.prepare("update tokens set revoked_at = ? where id = ?")
+      .bind(Date.now(), patId)
+      .run();
+
+    await expect(
+      saveMemoryCore(
+        memEnv(),
+        member,
+        {
+          id: saved.output.id,
+          expectedVersion: 1,
+          title: "Refused Mutated Title",
+          summary: "Refused Mutated Summary",
+          body: "mutated body",
+        },
+        null,
+        undefined,
+        { writeGuard: guard },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // seedSearchStmt MUST NOT have inserted a row on the refused edit!
+    expect(
+      await countRows("select 1 from artifact_search where rowid = ?", rowid),
+    ).toBe(0);
+
+    // 2. Re-index original v1, then attempt another refused edit and verify syncTitleStmt
+    //    does NOT mutate the existing FTS row!
+    await indexVersionOrThrow(memEnv(), saved.output.id, 1);
+    await env.DB.prepare(
+      "update artifact_search set title = 'SENTINEL_FTS_TITLE' where rowid = ?",
+    )
+      .bind(rowid)
+      .run();
+
+    await expect(
+      saveMemoryCore(
+        memEnv(),
+        member,
+        {
+          id: saved.output.id,
+          expectedVersion: 1,
+          title: "Another Refused Title",
+          summary: "Another Refused Summary",
+          body: "never written",
+        },
+        null,
+        undefined,
+        { writeGuard: guard },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // If syncTitleStmt had run unguarded, it would have overwritten SENTINEL_FTS_TITLE!
+    const ftsAfter = await env.DB.prepare(
+      "select title, description from artifact_search where rowid = ?",
+    )
+      .bind(rowid)
+      .first<{ title: string; description: string }>();
+    expect(ftsAfter?.title).toBe("SENTINEL_FTS_TITLE");
+    expect(ftsAfter?.description).toBe("Original Search Summary");
+  });
+
+  it("Codex v2 Finding 4: memory_search filters held asks and recipient holds so masked words never leak", async () => {
+    const sender = await login(`m-v2-f4-sender-${tag}@x.com`);
+    const receiver = await login(`m-v2-f4-recv-${tag}@x.com`);
+    const senderMember = (await getUser(env, sender.userId)) as Member;
+    const { token: recvPat } = await createPat(
+      env,
+      receiver.userId,
+      "v2-f4-recv",
+    );
+    const { token: senderPat } = await createPat(
+      env,
+      sender.userId,
+      "v2-f4-sender",
+    );
+
+    const sharedDoc = await publish(
+      memEnv(),
+      senderMember,
+      {
+        title: "Held Words Doc",
+        format: "markdown",
+        content: "doc content",
+        visibility: "team",
+      } as never,
+      null,
+    );
+
+    const threadId = newId();
+    const heldCommentId = newId();
+    const heldAskCommentId = newId();
+    const visibleCommentId = newId();
+    const heldToken = `heldsecret${tag}`;
+    const heldAskToken = `heldasksecret${tag}`;
+    const visibleToken = `visibleword${tag}`;
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+
+    // Seed user_words entries (trigger populates user_words_search automatically from keywords):
+    // one held via held_request_items, one held via artifact_asks.held = 1, and one unheld control.
+    const reqId = newId();
+    await env.DB.batch([
+      env.DB.prepare(
+        `insert into user_words (user_id, kind, artifact_id, thread_id, comment_id, question, text, option_label, guest_question, guest_text, guest_option_label, at, eligible, keywords, guest_keywords)
+         values (?1, 'typed_comment', ?2, ?3, ?4, null, ?5, null, null, ?5, null, ?6, 0, ?7, ?7)`,
+      ).bind(
+        sender.userId,
+        sharedDoc.id,
+        threadId,
+        heldCommentId,
+        `Secret held request ${heldToken}`,
+        nowIso,
+        JSON.stringify([heldToken]),
+      ),
+      env.DB.prepare(
+        `insert into held_requests (id, receiver_id, sender_id, artifact_id, created_at, last_at)
+         values (?1, ?2, ?3, ?4, ?5, ?5)`,
+      ).bind(reqId, receiver.userId, sender.userId, sharedDoc.id, now),
+      env.DB.prepare(
+        `insert into held_request_items (id, request_id, thread_id, comment_id, agent_key, way, state, created_at, expires_at)
+         values (?1, ?2, ?3, ?4, 'agent:recv', 'mention', 'held', ?5, ?6)`,
+      ).bind(reqId, reqId, threadId, heldCommentId, now, now + 86_400_000),
+      env.DB.prepare(
+        `insert into user_words (user_id, kind, artifact_id, thread_id, comment_id, question, text, option_label, guest_question, guest_text, guest_option_label, at, eligible, keywords, guest_keywords)
+         values (?1, 'decision', ?2, ?3, ?4, ?5, ?5, 'Approve', ?5, ?5, 'Approve', ?6, 0, ?7, ?7)`,
+      ).bind(
+        sender.userId,
+        sharedDoc.id,
+        threadId,
+        heldAskCommentId,
+        `Approve held ask ${heldAskToken}?`,
+        nowIso,
+        JSON.stringify([heldAskToken]),
+      ),
+      env.DB.prepare(
+        `insert into artifact_asks (artifact_id, thread_id, comment_id, addressee, open, answered, held)
+         values (?1, ?2, ?3, ?4, 1, 0, 1)`,
+      ).bind(sharedDoc.id, threadId, heldAskCommentId, receiver.userId),
+      env.DB.prepare(
+        `insert into user_words (user_id, kind, artifact_id, thread_id, comment_id, question, text, option_label, guest_question, guest_text, guest_option_label, at, eligible, keywords, guest_keywords)
+         values (?1, 'typed_comment', ?2, ?3, ?4, null, ?5, null, null, ?5, null, ?6, 0, ?7, ?7)`,
+      ).bind(
+        sender.userId,
+        sharedDoc.id,
+        threadId,
+        visibleCommentId,
+        `Publicly visible comment ${visibleToken}`,
+        nowIso,
+        JSON.stringify([visibleToken]),
+      ),
+    ]);
+
+    const cRecv = await connect(recvPat, { url: MEMORY_URL, env: memEnv() });
+    const cSender = await connect(senderPat, {
+      url: MEMORY_URL,
+      env: memEnv(),
+    });
+    try {
+      // Receiver MUST NOT see either held request comment OR held ask in memory_search!
+      const rHeld = asResult(
+        await cRecv.callTool({
+          name: "memory_search",
+          arguments: { q: heldToken, scopes: ["threads", "decisions"] },
+        }),
+      ).structuredContent as unknown as MemorySearchOutput;
+      expect(rHeld.hits).toEqual([]);
+
+      const rHeldAsk = asResult(
+        await cRecv.callTool({
+          name: "memory_search",
+          arguments: { q: heldAskToken, scopes: ["threads", "decisions"] },
+        }),
+      ).structuredContent as unknown as MemorySearchOutput;
+      expect(rHeldAsk.hits).toEqual([]);
+
+      // Receiver DOES see the unheld control comment.
+      const rVis = asResult(
+        await cRecv.callTool({
+          name: "memory_search",
+          arguments: { q: visibleToken, scopes: ["threads"] },
+        }),
+      ).structuredContent as unknown as MemorySearchOutput;
+      expect(rVis.hits).toHaveLength(1);
+
+      // Sender (not held) still sees their own words.
+      const sHeld = asResult(
+        await cSender.callTool({
+          name: "memory_search",
+          arguments: { q: heldToken, scopes: ["threads"] },
+        }),
+      ).structuredContent as unknown as MemorySearchOutput;
+      expect(sHeld.hits).toHaveLength(1);
+    } finally {
+      await close(cRecv);
+      await close(cSender);
+    }
+  });
+
+  it("Codex v2 Finding 5: post-R2 live recheck refuses revoked credential & mid-flight restriction even on public artifacts", async () => {
+    const u = await login(`m-v2-f5-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { id: patId } = await createPat(env, u.userId, "v2-f5-pat");
+    const pubArt = await publish(
+      memEnv(),
+      member,
+      {
+        title: "Public Recheck Doc",
+        format: "markdown",
+        content: "public line 1\npublic line 2",
+        visibility: "public",
+      } as never,
+      null,
+    );
+
+    // 1. Revoke PAT mid-flight during R2 fetch -> MUST refuse with unauthorized even though artifact is public!
+    const racingPatEnv = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (...args: Parameters<R2Bucket["get"]>) => {
+              const obj = await target.get(...args);
+              await env.DB.prepare(
+                "update tokens set revoked_at = ? where id = ?",
+              )
+                .bind(Date.now(), patId)
+                .run();
+              return obj;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      memoryRead(
+        racingPatEnv,
+        mintMcpCaller(member),
+        { kind: "artifact", id: pubArt.id },
+        undefined,
+        { credential: { kind: "pat", tokenId: patId, scope: "full" } },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+
+    // 2. Restrict member mid-flight during R2 fetch (with a fresh live PAT) -> MUST refuse even on public artifact!
+    const { id: livePatId } = await createPat(env, u.userId, "v2-f5-pat2");
+    const racingRestrictEnv = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (...args: Parameters<R2Bucket["get"]>) => {
+              const obj = await target.get(...args);
+              await env.DB.prepare(
+                "update users set restricted_manual = 1 where id = ?",
+              )
+                .bind(u.userId)
+                .run();
+              return obj;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      memoryRead(
+        racingRestrictEnv,
+        mintMcpCaller(member),
+        { kind: "artifact", id: pubArt.id },
+        undefined,
+        { credential: { kind: "pat", tokenId: livePatId, scope: "full" } },
+      ),
+    ).rejects.toMatchObject({ code: "unauthorized" });
+  });
+
+  it("Codex v2 Finding 6: L0 approval is bound to confirmed version + title; dashboard rename & version restore clear always-on", async () => {
+    const u = await login(`m-v2-f6-${tag}@x.com`);
+    const { token: pat } = await createPat(env, u.userId, "v2-f6-pat");
+    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    try {
+      // Save v1 and confirm always-on.
+      const s1 = asResult(
+        await c.callTool({
+          name: "save_memory",
+          arguments: {
+            title: "Confirmed Rule V1",
+            summary: "s1",
+            body: "Safe confirmed wording v1",
+            alwaysOn: true,
+          },
+        }),
+      ).structuredContent as unknown as SaveMemoryOutput;
+      const p1 = s1.alwaysOnProposal;
+      if (!p1) throw new Error("expected p1");
+      const ok1 = await api(
+        app,
+        `/api/v1/artifacts/${p1.artifactId}/comments/${p1.threadId}/comments/${p1.commentId}/answer`,
+        u.cookie,
+        {
+          method: "POST",
+          body: {
+            optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p1.proposalId}`,
+          },
+        },
+        memEnv(),
+      );
+      expect(ok1.status).toBe(200);
+
+      // Verify confirmed v1 IS in L0 instructions.
+      const cL0 = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+      expect(cL0.getInstructions() ?? "").toContain("Confirmed Rule V1");
+      await close(cL0);
+
+      // 1. Dashboard rename (PATCH /api/v1/artifacts/:id) MUST clear always_on and NEVER inject renamed title!
+      const renameRes = await api(
+        app,
+        `/api/v1/artifacts/${s1.id}`,
+        u.cookie,
+        {
+          method: "PATCH",
+          body: { title: "Injected Unconfirmed Title" },
+        },
+        memEnv(),
+      );
+      expect(renameRes.status).toBe(200);
+      const cAfterRename = await connect(pat, {
+        url: MEMORY_URL,
+        env: memEnv(),
+      });
+      expect(cAfterRename.getInstructions() ?? "").not.toContain(
+        "Injected Unconfirmed Title",
+      );
+      await close(cAfterRename);
+
+      // 2. Save v2, confirm v2 as always-on, then dashboard-restore v1 -> MUST clear always_on!
+      const s2 = asResult(
+        await c.callTool({
+          name: "save_memory",
+          arguments: {
+            id: s1.id,
+            expectedVersion: 1,
+            title: "Confirmed Rule V2",
+            summary: "s2",
+            body: "Safe confirmed wording v2",
+            alwaysOn: true,
+          },
+        }),
+      ).structuredContent as unknown as SaveMemoryOutput;
+      const p2 = s2.alwaysOnProposal;
+      if (!p2) throw new Error("expected p2");
+      const ok2 = await api(
+        app,
+        `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`,
+        u.cookie,
+        {
+          method: "POST",
+          body: {
+            optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p2.proposalId}`,
+          },
+        },
+        memEnv(),
+      );
+      expect(ok2.status).toBe(200);
+
+      const restoreRes = await api(
+        app,
+        `/api/v1/artifacts/${s1.id}/versions/1/restore`,
+        u.cookie,
+        { method: "POST" },
+        memEnv(),
+      );
+      expect(restoreRes.status).toBeLessThan(300);
+      const cAfterRestore = await connect(pat, {
+        url: MEMORY_URL,
+        env: memEnv(),
+      });
+      expect(cAfterRestore.getInstructions() ?? "").not.toContain(
+        "Safe confirmed wording v1",
+      );
+      expect(cAfterRestore.getInstructions() ?? "").not.toContain(
+        "Confirmed Rule V2",
+      );
+      await close(cAfterRestore);
+
+      // 3. Defense-in-depth: even if memory_meta.always_on = 1 with stale version/title, SQL binding rejects it!
+      await env.DB.prepare(
+        "update memory_meta set always_on = 1, always_on_version = 2, always_on_title = 'Confirmed Rule V2' where artifact_id = ?",
+      )
+        .bind(s1.id)
+        .run();
+      const loaded = asResult(
+        await c.callTool({ name: "load_memory", arguments: {} }),
+      ).structuredContent as unknown as LoadMemoryOutput;
+      expect(loaded.global.alwaysOn).toEqual([]);
+      const cStale = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+      expect(cStale.getInstructions() ?? "").not.toContain(
+        "Safe confirmed wording v1",
+      );
+      await close(cStale);
+    } finally {
+      await close(c);
+    }
+  });
+
+  it("Codex v2 Finding 8: bounded version history query caps BOTH ends so concurrent publishes cannot exceed 20 versions", async () => {
+    const u = await login(`m-v2-f8-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const art = await publish(
+      memEnv(),
+      member,
+      {
+        title: "Concurrent Versions Doc",
+        format: "markdown",
+        content: "body",
+        message: "v1-initial",
+      } as never,
+      null,
+    );
+    const now = Date.now();
+    const seed: D1PreparedStatement[] = [];
+    for (let v = 2; v <= 20; v++) {
+      seed.push(
+        env.DB.prepare(
+          `insert into versions (artifact_id, version, entry, manifest, language, message, created_by, created_at, format)
+           values (?1, ?2, 'index.md', '[]', null, ?3, ?4, ?5, 'markdown')`,
+        ).bind(art.id, v, `v${v}-filler`, member.id, now + v),
+      );
+    }
+    seed.push(
+      env.DB.prepare(
+        "update artifacts set current_version = 20 where id = ?",
+      ).bind(art.id),
+    );
+    await env.DB.batch(seed);
+
+    // Insert concurrent versions 21..30 right before the version-history query runs
+    // (after candMap captured cur = 20) — upper bound `between minV and maxV` MUST cap at 20!
+    const concurrentNeedle = `concurrent-v25-${tag}`;
+    let injected = false;
+    const racingEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "prepare") {
+            return (q: string) => {
+              const st = target.prepare(q);
+              if (
+                !injected &&
+                q.includes("versions.version between json_extract")
+              ) {
+                injected = true;
+                return new Proxy(st, {
+                  get(stTarget, stProp) {
+                    if (stProp === "all") {
+                      return async () => {
+                        const burst: D1PreparedStatement[] = [];
+                        for (let v = 21; v <= 30; v++) {
+                          burst.push(
+                            target
+                              .prepare(
+                                `insert into versions (artifact_id, version, entry, manifest, language, message, created_by, created_at, format)
+                                 values (?1, ?2, 'index.md', '[]', null, ?3, ?4, ?5, 'markdown')`,
+                              )
+                              .bind(
+                                art.id,
+                                v,
+                                v === 25 ? concurrentNeedle : `burst-v${v}`,
+                                member.id,
+                                now + v,
+                              ),
+                          );
+                        }
+                        burst.push(
+                          target
+                            .prepare(
+                              "update artifacts set current_version = 30 where id = ?",
+                            )
+                            .bind(art.id),
+                        );
+                        await target.batch(burst);
+                        return stTarget.all();
+                      };
+                    }
+                    const sv = Reflect.get(stTarget, stProp, stTarget);
+                    return typeof sv === "function" ? sv.bind(stTarget) : sv;
+                  },
+                });
+              }
+              return st;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const { memorySearch } = await import("../src/page-reads/index.js");
+    const res = await memorySearch(racingEnv, mintMcpCaller(member), {
+      q: concurrentNeedle,
+      scopes: ["versions"],
+    });
+    expect(injected).toBe(true);
+    // Version 25 was beyond candMap's maxV=20 cap, so the bounded query did NOT scan > 20 versions!
+    expect(res.hits).toEqual([]);
+  });
+
+  it("Codex v2 Finding 9: memory_read reads full >64 KiB text artifacts without truncation so later lines and totalLines are exact", async () => {
+    const u = await login(`m-v2-f9-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { token: pat } = await createPat(env, u.userId, "v2-f9-pat");
+
+    // Build a ~110 KiB markdown artifact with 1,500 lines (line 1450 is well past 64 KiB!).
+    const pad = "x".repeat(60);
+    const lines = Array.from(
+      { length: 1500 },
+      (_, idx) => `L${String(idx + 1).padStart(4, "0")}: ${pad}`,
+    );
+    const marker = `PAST_64K_MARKER_${tag}`;
+    lines[1449] = `L1450: ${marker}`;
+    const fullText = lines.join("\n");
+    expect(new TextEncoder().encode(fullText).byteLength).toBeGreaterThan(
+      90 * 1024,
+    );
+
+    const bigArt = await publish(
+      memEnv(),
+      member,
+      {
+        title: "Large Text Artifact >64KiB",
+        format: "markdown",
+        content: fullText,
+      } as never,
+      null,
+    );
+
+    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    try {
+      const read = asResult(
+        await c.callTool({
+          name: "memory_read",
+          arguments: {
+            kind: "artifact",
+            id: bigArt.id,
+            fromLine: 1448,
+            maxLines: 5,
+          },
+        }),
+      ).structuredContent as unknown as MemoryReadOutput;
+      expect(read.kind).toBe("artifact");
+      if (read.kind === "artifact") {
+        expect(read.totalLines).toBe(1500);
+        expect(read.fromLine).toBe(1448);
+        expect(read.toLine).toBe(1452);
+        expect(read.content).toContain(marker);
+      }
+    } finally {
+      await close(c);
+    }
   });
 });

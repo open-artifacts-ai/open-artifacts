@@ -85,6 +85,24 @@ export {
 } from "./freehand.ts";
 export { frameOf, type InjectArgs, InjectError, inject } from "./inject.ts";
 export {
+  buildMemoryAuthorizeUrl,
+  createMemoryTokenStore,
+  createPkcePair,
+  discoverMemoryOAuth,
+  exchangeMemoryOAuthCode,
+  MemoryAuthRequiredError,
+  type MemoryCredentialRecord,
+  type MemoryOAuthMetadata,
+  type MemoryTokenStoreOpts,
+  memoryAuthLock,
+  memoryCredentialPath,
+  memoryCredentialsDir,
+  readSafeMemoryCredential,
+  refreshMemoryOAuthToken,
+  storedMemoryCredentialOrigins,
+  writeSafeMemoryCredential,
+} from "./memory-auth.ts";
+export {
   ancestorChain,
   busHome,
   type ClaudeProcStartDeps,

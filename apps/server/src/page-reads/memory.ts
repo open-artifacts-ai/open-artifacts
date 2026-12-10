@@ -28,7 +28,13 @@ import {
 } from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
 import { sealedKindRaw } from "../auth/sealed.js";
-import { planError, refuseViewOnly } from "../billing/plan.js";
+import { configuredOwnerEmail, contactIdSql } from "../billing/contact.js";
+import {
+  billingActive,
+  PLAN_KEY,
+  planError,
+  refuseViewOnly,
+} from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
@@ -74,19 +80,106 @@ const isUniqueErr = (e: unknown): boolean =>
 
 /**
  * #3895: live member eligibility predicate embedded directly inside every
- * memory write batch (active, non-guest team role, not manually or
- * sync-restricted), optionally combined with a credential liveness predicate.
+ * memory write batch and post-fetch read recheck: active, non-guest team role,
+ * not manually or sync-restricted, not blocked by directory `customer_mismatch`,
+ * and not blocked by hosted billing instance suspension (matching `canConnect`
+ * and `getUserWithEpoch` on main `/mcp`), optionally combined with a credential
+ * liveness predicate.
  */
 export function liveMemoryMemberGuard(
+  env: Env,
   userId: string,
   extra?: MemoryWriteGuard,
 ): MemoryWriteGuard {
-  const baseSql = `exists (select 1 from users mu where mu.id = ? and mu.status = 'active' and mu.role in ('owner', 'admin', 'member') and mu.restricted_manual = 0 and mu.restricted_sync = 0)`;
-  if (!extra) return { sql: baseSql, params: [userId] };
+  const mismatchGuard = `not (coalesce((select ds.value from directory_state ds where ds.key = 'sync.state'), '') = 'customer_mismatch' and exists (select 1 from identities di where di.user_id = mu.id and di.provider = 'google' and di.directory_bound = 1))`;
+  const hosted = billingActive(env);
+  const billingSuspendedGuard = hosted
+    ? ` and (not exists (select 1 from settings bs where bs.key = '${PLAN_KEY}' and json_valid(bs.value) and json_extract(bs.value, '$.status') = 'suspended') or (mu.role = 'owner' and mu.id is ${contactIdSql("?")}))`
+    : "";
+  const baseSql = `exists (select 1 from users mu where mu.id = ? and mu.status = 'active' and mu.role in ('owner', 'admin', 'member') and mu.restricted_manual = 0 and mu.restricted_sync = 0 and ${mismatchGuard}${billingSuspendedGuard})`;
+  const baseParams: unknown[] = hosted
+    ? [userId, configuredOwnerEmail(env)]
+    : [userId];
+  if (!extra) return { sql: baseSql, params: baseParams };
   return {
     sql: `(${baseSql} and (${extra.sql}))`,
-    params: [userId, ...extra.params],
+    params: [...baseParams, ...extra.params],
   };
+}
+
+/**
+ * Strict L0 binding (#1218): a memory item is active always-on ONLY when
+ * confirmed (`always_on = 1`) AND both its version and title still match the
+ * exact confirmed wording (`always_on_version = a.current_version` and
+ * `always_on_title = a.title`). Dashboard renames, edits, or version restores
+ * can NEVER inject unconfirmed wording into `/memory/mcp` instructions.
+ */
+export const EFFECTIVE_ALWAYS_ON_SQL = `(coalesce(mm.always_on, 0) = 1 and mm.always_on_version = a.current_version and mm.always_on_title = a.title)`;
+
+/**
+ * SQL predicate confirming that this batch actually wrote the current version
+ * row (`versions.created_at = now` and `created_by = userId`) and that any
+ * atomic `writeGuard` still holds — so a refused edit NEVER mutates search
+ * indexes or L0 metadata.
+ */
+export function versionWrittenGuard(
+  id: string,
+  userId: string,
+  now: number,
+  writeGuard?: MemoryWriteGuard,
+): MemoryWriteGuard {
+  return {
+    sql: `exists (select 1 from versions vw where vw.artifact_id = ? and vw.version = (select current_version from artifacts aw where aw.id = ? and aw.deleted_at is null) and vw.created_at = ? and vw.created_by = ?)${writeGuard ? ` and (${writeGuard.sql})` : ""}`,
+    params: [id, id, now, userId, ...(writeGuard ? writeGuard.params : [])],
+  };
+}
+
+/**
+ * Clears active L0 always-on status and rejects any pending always-on
+ * confirmation proposal for `artifactId` when a dashboard rename changes its
+ * title (guarded on the renamed title actually having landed).
+ */
+export function clearMemoryAlwaysOnOnRename(
+  db: D1Database,
+  artifactId: string,
+  newTitle: string,
+  now: number,
+): D1PreparedStatement[] {
+  return clearMemoryAlwaysOnStmts(db, artifactId, now, {
+    sql: `exists (select 1 from artifacts aw where aw.id = ? and aw.deleted_at is null and aw.title = ?)`,
+    params: [artifactId, newTitle],
+  });
+}
+
+/**
+ * Clears active L0 always-on status and rejects any pending always-on
+ * confirmation proposal for `artifactId` when a dashboard rename, version
+ * restore, or non-memory version edit changes its wording.
+ */
+export function clearMemoryAlwaysOnStmts(
+  db: D1Database,
+  artifactId: string,
+  now: number,
+  when?: { sql: string; params: unknown[] },
+): D1PreparedStatement[] {
+  const guard = when ? ` and (${when.sql})` : "";
+  const guardParams = when ? when.params : [];
+  return [
+    db
+      .prepare(
+        `update memory_meta
+            set always_on = 0, always_on_version = null, always_on_title = null
+          where artifact_id = ? and always_on = 1${guard}`,
+      )
+      .bind(artifactId, ...guardParams),
+    db
+      .prepare(
+        `update memory_always_on_proposals
+            set status = 'rejected', decided_at = ?
+          where artifact_id = ? and status = 'pending'${guard}`,
+      )
+      .bind(now, artifactId, ...guardParams),
+  ];
 }
 
 /**
@@ -325,7 +418,7 @@ async function scopeItems(
             a.created_at as createdAt, a.updated_at as updatedAt,
             v.agent_name as agent, v.manifest as manifest,
             ${ITEM_BYTES_SQL} as bytes,
-            coalesce(mm.always_on, 0) as alwaysOn,
+            case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as alwaysOn,
             mm.sources as sources,
             mm.last_used_at as lastUsedAt,
             coalesce(mm.hit_count, 0) as hitCount,
@@ -362,7 +455,7 @@ async function memoryItem(
 } | null> {
   return await env.DB.prepare(
     `select a.id as id, a.folder_id as folderId, a.current_version as version,
-            coalesce(mm.always_on, 0) as alwaysOn,
+            case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as alwaysOn,
             mm.sources as sources,
             mm.expires_at as expiresAt
        from artifacts a
@@ -644,11 +737,13 @@ function buildMemoryMetaStmts(
       : [args.artifactId];
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
-      `insert into memory_meta (artifact_id, user_id, always_on, sources, last_used_at, hit_count, expires_at)
-       select ?, ?, ?, ?, ?, 0, ?
+      `insert into memory_meta (artifact_id, user_id, always_on, always_on_version, always_on_title, sources, last_used_at, hit_count, expires_at)
+       select ?, ?, ?, null, null, ?, ?, 0, ?
         where ${artExists} and (${args.guard.sql})
        on conflict (artifact_id) do update
           set always_on = excluded.always_on,
+              always_on_version = null,
+              always_on_title = null,
               sources = excluded.sources,
               last_used_at = excluded.last_used_at,
               expires_at = excluded.expires_at`,
@@ -891,7 +986,7 @@ export async function saveMemoryCore(
       { bytes, limit: MEMORY_LIMITS.itemBytes },
     );
   const now = Date.now();
-  const guard = liveMemoryMemberGuard(user.id, opts?.writeGuard);
+  const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard);
   const scope = project === undefined ? "global" : "project";
   const files = { [MEMORY_FILE]: body };
   const content = {
@@ -1181,7 +1276,7 @@ export async function forgetMemory(
   const input = parse<ForgetMemoryInput>(ForgetMemoryInputSchema, rawInput);
   const it = await memoryItem(env, user.id, input.id);
   if (!it) throw notFound();
-  const guard = liveMemoryMemberGuard(user.id, opts?.writeGuard);
+  const guard = liveMemoryMemberGuard(env, user.id, opts?.writeGuard);
   // The reason is the member's own words and may name the very rule being
   // forgotten: it goes to memory_forgets (owner only), never to the org-visible
   // audit log, which keeps the event alone.

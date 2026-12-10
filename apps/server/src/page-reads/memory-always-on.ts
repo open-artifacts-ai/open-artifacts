@@ -2,7 +2,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
-import { liveMemoryMemberGuard } from "./memory.js";
+import { EFFECTIVE_ALWAYS_ON_SQL, liveMemoryMemberGuard } from "./memory.js";
 import { sealedRaw } from "./sealed.js";
 
 // #1218: D1 persistence for always-on rule confirmation Ask card proposals
@@ -13,6 +13,7 @@ export type MemoryAlwaysOnProposalRow = {
   userId: string;
   artifactId: string;
   version: number;
+  title: string;
   askArtifactId: string;
   threadId: string;
   commentId: string;
@@ -21,14 +22,15 @@ export type MemoryAlwaysOnProposalRow = {
   decidedAt: number | null;
 };
 
-const PROPOSAL_COLS = `id, user_id as userId, artifact_id as artifactId, version,
+const PROPOSAL_COLS = `id, user_id as userId, artifact_id as artifactId, version, title,
   ask_artifact_id as askArtifactId, thread_id as threadId, comment_id as commentId,
   status, created_at as createdAt, decided_at as decidedAt`;
 
 /**
  * Records a new server-authored Ask card binding for an always-on memory rule,
  * atomically verifying in SQL that the member + write credential are still live
- * and that the memory item is still live, sealed, and at `row.version`.
+ * and that the memory item is still live, sealed, at `row.version`, and (when
+ * provided) still titled `row.title`.
  */
 export async function recordMemoryAlwaysOnProposal(
   env: Env,
@@ -37,6 +39,7 @@ export async function recordMemoryAlwaysOnProposal(
     userId: string;
     artifactId: string;
     version: number;
+    title?: string;
     askArtifactId: string;
     threadId: string;
     commentId: string;
@@ -44,8 +47,10 @@ export async function recordMemoryAlwaysOnProposal(
   },
   opts?: { writeGuard?: MemoryWriteGuard },
 ): Promise<void> {
-  const guard = liveMemoryMemberGuard(row.userId, opts?.writeGuard);
-  const liveItem = `exists (select 1 from artifacts a where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null and a.current_version = ?)`;
+  const guard = liveMemoryMemberGuard(env, row.userId, opts?.writeGuard);
+  const titleMatch = row.title !== undefined ? ` and a.title = ?` : "";
+  const titleArgs = row.title !== undefined ? [row.title] : [];
+  const liveItem = `exists (select 1 from artifacts a where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null and a.current_version = ?${titleMatch})`;
   const results = await env.DB.batch([
     // Supersede any older pending proposal on the same memory item only if this write is still valid.
     env.DB.prepare(
@@ -60,13 +65,17 @@ export async function recordMemoryAlwaysOnProposal(
       row.artifactId,
       row.userId,
       row.version,
+      ...titleArgs,
       ...guard.params,
     ),
     env.DB.prepare(
       `insert into memory_always_on_proposals
-         (id, user_id, artifact_id, version, ask_artifact_id, thread_id, comment_id, status, created_at, decided_at)
-       select ?, ?, ?, ?, ?, ?, ?, 'pending', ?, null
-        where ${liveItem} and (${guard.sql})`,
+         (id, user_id, artifact_id, version, title, ask_artifact_id, thread_id, comment_id, status, created_at, decided_at)
+       select ?, ?, ?, ?, a.title, ?, ?, ?, 'pending', ?, null
+         from artifacts a
+        where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null
+          and a.current_version = ?${titleMatch}
+          and (${guard.sql})`,
     ).bind(
       row.id,
       row.userId,
@@ -79,6 +88,7 @@ export async function recordMemoryAlwaysOnProposal(
       row.artifactId,
       row.userId,
       row.version,
+      ...titleArgs,
       ...guard.params,
     ),
   ]);
@@ -117,11 +127,13 @@ export async function findMemoryAlwaysOnProposalByCard(
 
 /**
  * Atomically confirms a pending always-on proposal, turning `memory_meta.always_on = 1`
- * only if the memory item is still live, sealed, owned by the user, and still at
- * `proposal.version` — enforced ATOMICALLY inside the UPDATE/INSERT SQL so a race
- * can NEVER activate wording the owner never approved. Enforces the 1,500-char
- * complete `/memory/mcp` instructions cap by demoting the coldest existing
- * always-on entries if needed (never truncating a rule).
+ * and binding `always_on_version = proposal.version` and `always_on_title = proposal.title`
+ * only if the memory item is still live, sealed, owned by the user, still at
+ * `proposal.version`, AND still titled `proposal.title` — enforced ATOMICALLY
+ * inside the UPDATE/INSERT SQL so a race or dashboard rename/restore can NEVER
+ * activate wording the owner never approved. Enforces the 1,500-char complete
+ * `/memory/mcp` instructions cap by demoting the coldest existing always-on
+ * entries if needed (never truncating a rule).
  */
 export async function confirmMemoryAlwaysOnProposal(
   env: Env,
@@ -145,7 +157,7 @@ export async function confirmMemoryAlwaysOnProposal(
       "This memory item no longer exists, so it cannot be made always-on.",
     );
   }
-  if (item.version !== proposal.version) {
+  if (item.version !== proposal.version || item.title !== proposal.title) {
     throw new ApiError(
       "version_conflict",
       `This memory item changed (now version ${item.version}, proposed at version ${proposal.version}). Save again with alwaysOn: true to confirm the latest text.`,
@@ -174,7 +186,7 @@ export async function confirmMemoryAlwaysOnProposal(
        join memory_meta mm on mm.artifact_id = a.id
        join versions v on v.artifact_id = a.id and v.version = a.current_version
       where a.space_id = ?1 and ${sealedRaw("a")} and a.deleted_at is null
-        and mm.always_on = 1 and a.id <> ?2
+        and ${EFFECTIVE_ALWAYS_ON_SQL} and a.id <> ?2
         and (mm.expires_at is null or mm.expires_at > ?3)`,
   )
     .bind(proposal.userId, proposal.artifactId, now)
@@ -215,9 +227,9 @@ export async function confirmMemoryAlwaysOnProposal(
     }
   }
 
-  // Enforce `a.current_version = memory_always_on_proposals.version` ATOMICALLY
+  // Enforce `a.current_version = p.version AND a.title = p.title` ATOMICALLY
   // inside every statement of the confirmation D1 batch so a concurrent edit
-  // can NEVER activate wording the owner did not approve.
+  // or dashboard rename can NEVER activate wording the owner did not approve.
   const confirmedNowGuard = `exists (
     select 1 from memory_always_on_proposals p
       join artifacts a on a.id = p.artifact_id
@@ -229,6 +241,7 @@ export async function confirmMemoryAlwaysOnProposal(
        and ${sealedRaw("a")}
        and a.deleted_at is null
        and a.current_version = p.version
+       and a.title = p.title
   )`;
 
   const stmts: D1PreparedStatement[] = [
@@ -239,6 +252,7 @@ export async function confirmMemoryAlwaysOnProposal(
           and user_id = ?3
           and artifact_id = ?4
           and version = ?5
+          and title = ?6
           and status = 'pending'
           and exists (
             select 1 from artifacts a
@@ -247,6 +261,7 @@ export async function confirmMemoryAlwaysOnProposal(
                and ${sealedRaw("a")}
                and a.deleted_at is null
                and a.current_version = memory_always_on_proposals.version
+               and a.title = memory_always_on_proposals.title
           )`,
     ).bind(
       now,
@@ -254,21 +269,32 @@ export async function confirmMemoryAlwaysOnProposal(
       proposal.userId,
       proposal.artifactId,
       proposal.version,
+      proposal.title,
     ),
     env.DB.prepare(
-      `insert into memory_meta (artifact_id, user_id, always_on, last_used_at, hit_count)
-       select ?1, ?2, 1, ?3, 0
+      `insert into memory_meta (artifact_id, user_id, always_on, always_on_version, always_on_title, last_used_at, hit_count)
+       select ?1, ?2, 1, ?5, ?6, ?3, 0
         where ${confirmedNowGuard}
        on conflict (artifact_id) do update
-          set always_on = 1, last_used_at = excluded.last_used_at`,
-    ).bind(proposal.artifactId, proposal.userId, now, proposal.id),
+          set always_on = 1,
+              always_on_version = excluded.always_on_version,
+              always_on_title = excluded.always_on_title,
+              last_used_at = excluded.last_used_at`,
+    ).bind(
+      proposal.artifactId,
+      proposal.userId,
+      now,
+      proposal.id,
+      proposal.version,
+      proposal.title,
+    ),
   ];
 
   for (const demoteId of demotedIds) {
     stmts.push(
       env.DB.prepare(
         `update memory_meta
-            set always_on = 0
+            set always_on = 0, always_on_version = null, always_on_title = null
           where artifact_id = ?1 and user_id = ?2
             and ${confirmedNowGuard}`,
       ).bind(demoteId, proposal.userId, now, proposal.id),
@@ -277,22 +303,25 @@ export async function confirmMemoryAlwaysOnProposal(
 
   const results = await env.DB.batch(stmts);
   if ((results[0]?.meta?.changes ?? 0) === 0) {
-    // Re-read the artifact to report whether it was deleted, edited mid-flight, or already decided.
-    // page-read-ok: own-rows checks live version after atomic confirmation no-op
+    // Re-read the artifact to report whether it was deleted, edited/renamed mid-flight, or already decided.
+    // page-read-ok: own-rows checks live version and title after atomic confirmation no-op
     const latest = await env.DB.prepare(
-      `select a.current_version as version
+      `select a.current_version as version, a.title as title
          from artifacts a
         where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")} and a.deleted_at is null`,
     )
       .bind(proposal.artifactId, proposal.userId)
-      .first<{ version: number }>();
+      .first<{ version: number; title: string }>();
     if (!latest) {
       throw new ApiError(
         "not_found",
         "This memory item no longer exists, so it cannot be made always-on.",
       );
     }
-    if (latest.version !== proposal.version) {
+    if (
+      latest.version !== proposal.version ||
+      latest.title !== proposal.title
+    ) {
       throw new ApiError(
         "version_conflict",
         `This memory item changed (now version ${latest.version}, proposed at version ${proposal.version}). Save again with alwaysOn: true to confirm the latest text.`,

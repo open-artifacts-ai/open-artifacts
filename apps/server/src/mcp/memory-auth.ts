@@ -4,26 +4,36 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { getUserWithEpoch } from "../services/users.js";
 import { lookupUserGrant } from "./oauth-api.js";
-import { oauthStoreMode } from "./oauth-store.js";
+import { oauthEnv, oauthStoreMode } from "./oauth-store.js";
 import { mcpResource } from "./server.js";
 
 /**
  * The credential backing a `/memory/mcp` request (#3895).
  * Verified live before any memory write side effect (creating root folder,
  * memory_projects row, or memory page), AND re-verified atomically inside the
- * D1 write batch (`memoryCredentialGuardSql`).
+ * D1 write batch (`memoryCredentialGuardSql`) and post-fetch read rechecks
+ * (`memoryReadCredentialGuardSql`).
  *
  * #3847: bus machine tokens (`oa_machine_...`) are scoped strictly to `/mcp`
  * and are unconditionally refused on `/memory/mcp`.
  */
 export type MemoryCredential =
-  | { kind: "oauth_grant"; grantId: string | null; issuedAt?: number }
+  | {
+      kind: "oauth_grant";
+      grantId: string | null;
+      /** SHA-256 hex token id of the individual OAuth access token (`token:<userId>:<grantId>:<tokenId>`). */
+      tokenId?: string | null;
+      /** Individual access token expiry in Unix seconds (`ctx.auth?.expiresAt`). */
+      expiresAt?: number | null;
+      issuedAt?: number;
+    }
   | { kind: "pat"; tokenId: string; scope: TokenScope }
   | { kind: "machine"; machineId: string };
 
 /**
  * SQL predicate fragment `{ sql, params }` embedded directly into D1 write
- * batches so revocation, expiry, or status changes mid-flight commit zero rows.
+ * batches and post-fetch read rechecks so revocation, expiry, or status changes
+ * mid-flight commit zero rows and release no content.
  */
 export type MemoryWriteGuard = {
   sql: string;
@@ -31,64 +41,129 @@ export type MemoryWriteGuard = {
 };
 
 /**
+ * Computes the individual OAuth access-token id (lowercase SHA-256 hex) matching
+ * `@cloudflare/workers-oauth-provider`'s `token:<userId>:<grantId>:<id>` KV key.
+ */
+export async function oauthTokenIdOf(accessToken: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(accessToken),
+  );
+  return Array.from(new Uint8Array(digest), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+type StoredOAuthAccessToken = {
+  id?: string;
+  grantId?: string;
+  userId?: string;
+  expiresAt?: number;
+  audience?: string | string[];
+};
+
+/**
+ * Direct read of the provider's individual access-token record
+ * (`token:<userId>:<grantId>:<tokenId>`). Returns null when absent, revoked,
+ * expired, or bound to another user/grant.
+ */
+export async function lookupUserAccessToken(
+  env: Env,
+  userId: string,
+  grantId: string,
+  tokenId: string,
+): Promise<StoredOAuthAccessToken | null> {
+  const t = await oauthEnv(env).OAUTH_KV.get<StoredOAuthAccessToken>(
+    `token:${userId}:${grantId}:${tokenId}`,
+    "json",
+  );
+  if (!t) return null;
+  if (t.userId && t.userId !== userId) return null;
+  if (t.grantId && t.grantId !== grantId) return null;
+  const nowS = Math.floor(Date.now() / 1000);
+  if (typeof t.expiresAt === "number" && t.expiresAt <= nowS) return null;
+  return t;
+}
+
+function buildCredentialGuardSql(
+  env: Env,
+  userId: string,
+  cred: MemoryCredential,
+  allowReadOnlyPat: boolean,
+): MemoryWriteGuard {
+  if (cred.kind === "machine") {
+    return { sql: "0", params: [] };
+  }
+  if (cred.kind === "pat") {
+    if (!allowReadOnlyPat && cred.scope === "read") {
+      return { sql: "0", params: [] };
+    }
+    const scopeClause = allowReadOnlyPat ? "" : " and tok.scope <> 'read'";
+    return {
+      sql: `exists (select 1 from tokens tok where tok.id = ? and tok.user_id = ? and tok.revoked_at is null${scopeClause})`,
+      params: [cred.tokenId, userId],
+    };
+  }
+  // cred.kind === "oauth_grant"
+  if (!cred.grantId || !cred.tokenId) return { sql: "0", params: [] };
+  const grantKey = `grant:${userId}:${cred.grantId}`;
+  const tokenKey = `token:${userId}:${cred.grantId}:${cred.tokenId}`;
+  const statusCheck = `exists (select 1 from users ug where ug.id = ? and (ug.status_changed_at is null or ? > ug.status_changed_at))`;
+  const hasExp = typeof cred.expiresAt === "number";
+  // Compare against live SQLite unixepoch() at statement execution time (never a
+  // precomputed JS timestamp) so mid-flight expiry or revocation aborts cleanly.
+  const expCheck = hasExp ? ` and ? > unixepoch()` : "";
+  const expParams = hasExp ? [cred.expiresAt] : [];
+  const mode = oauthStoreMode(env);
+  if (mode === "d1") {
+    return {
+      sql: `(${statusCheck}${expCheck} and exists (select 1 from oauth_kv ok where ok.key = ? and (ok.expires_at is null or ok.expires_at > unixepoch()) and (not json_valid(ok.value) or json_extract(ok.value, '$.expiresAt') is null or json_extract(ok.value, '$.expiresAt') > unixepoch())) and exists (select 1 from oauth_kv ot where ot.key = ? and (ot.expires_at is null or ot.expires_at > unixepoch()) and (not json_valid(ot.value) or json_extract(ot.value, '$.expiresAt') is null or json_extract(ot.value, '$.expiresAt') > unixepoch())))`,
+      params: [userId, cred.issuedAt ?? 0, ...expParams, grantKey, tokenKey],
+    };
+  }
+  // kv / dual: every revokeGrant / token delete writes a tombstone
+  // (`expires_at = -now <= unixepoch()`) in oauth_kv, and live/dual rows carry
+  // expires_at / JSON expiresAt evaluated against SQLite unixepoch().
+  return {
+    sql: `(${statusCheck}${expCheck} and not exists (select 1 from oauth_kv ok where ok.key = ? and ((ok.expires_at is not null and ok.expires_at <= unixepoch()) or (json_valid(ok.value) and json_extract(ok.value, '$.expiresAt') is not null and json_extract(ok.value, '$.expiresAt') <= unixepoch()))) and not exists (select 1 from oauth_kv ot where ot.key = ? and ((ot.expires_at is not null and ot.expires_at <= unixepoch()) or (json_valid(ot.value) and json_extract(ot.value, '$.expiresAt') is not null and json_extract(ot.value, '$.expiresAt') <= unixepoch()))))`,
+    params: [userId, cred.issuedAt ?? 0, ...expParams, grantKey, tokenKey],
+  };
+}
+
+/**
  * Builds the credential-level SQL predicate for `#3895` atomic write batches:
  * - PAT: token row still exists for this user, `revoked_at is null`, `scope <> 'read'`.
  * - OAuth grant: `users.status_changed_at` has not overtaken `issuedAt`, AND
- *   in `d1` mode the grant row is still live in `oauth_kv`, or in `kv`/`dual`
- *   mode no revocation tombstone or expiry exists in `oauth_kv`.
+ *   BOTH the grant row (`grant:<u>:<g>`) AND the individual access-token row
+ *   (`token:<u>:<g>:<id>`) are live and unexpired against SQLite `unixepoch()`.
  * - Machine token: always `0` (fail closed; #3847 machine token isolation).
  */
 export function memoryCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
-  nowMs = Date.now(),
 ): MemoryWriteGuard {
-  if (cred.kind === "machine") {
-    return { sql: "0", params: [] };
-  }
-  if (cred.kind === "pat") {
-    if (cred.scope === "read") return { sql: "0", params: [] };
-    return {
-      sql: `exists (select 1 from tokens tok where tok.id = ? and tok.user_id = ? and tok.revoked_at is null and tok.scope <> 'read')`,
-      params: [cred.tokenId, userId],
-    };
-  }
-  // cred.kind === "oauth_grant"
-  if (!cred.grantId) return { sql: "0", params: [] };
-  const grantKey = `grant:${userId}:${cred.grantId}`;
-  const nowS = Math.floor(nowMs / 1000);
-  const statusCheck = `exists (select 1 from users ug where ug.id = ? and (ug.status_changed_at is null or ? > ug.status_changed_at))`;
-  const mode = oauthStoreMode(env);
-  if (mode === "d1") {
-    return {
-      sql: `(${statusCheck} and exists (select 1 from oauth_kv ok where ok.key = ? and (ok.expires_at is null or ok.expires_at > ?)))`,
-      params: [userId, cred.issuedAt ?? 0, grantKey, nowS],
-    };
-  }
-  // kv / dual: every revokeGrant writes a tombstone (`expires_at = -now <= nowS`) in oauth_kv.
-  return {
-    sql: `(${statusCheck} and not exists (select 1 from oauth_kv ok where ok.key = ? and ok.expires_at is not null and ok.expires_at <= ?))`,
-    params: [userId, cred.issuedAt ?? 0, grantKey, nowS],
-  };
+  return buildCredentialGuardSql(env, userId, cred, false);
 }
 
 /**
- * #3895 pre-write liveness check: verifies right before any side effect in
- * `save_memory` or `forget_memory` that:
- * 1. The member still exists and can still connect agents (`canConnect`).
- * 2. Their `/memory/mcp` OAuth grant or PAT is still live (not revoked, not
- *    expired, not outlived by a user status change, and not a read-only PAT
- *    or wrong-resource grant).
- * 3. #3847: machine tokens are unconditionally refused on `/memory/mcp`.
- *
- * Returns the freshly loaded `Member` row from D1 so downstream create checks
- * use live role/restriction state.
+ * Builds the credential-level SQL predicate for post-fetch `/memory/mcp` read
+ * rechecks (allows read-only PATs while still verifying live revocation/expiry
+ * via SQLite `unixepoch()`).
  */
-export async function verifyMemoryWriteCredential(
+export function memoryReadCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
+): MemoryWriteGuard {
+  return buildCredentialGuardSql(env, userId, cred, true);
+}
+
+async function verifyMemoryCredential(
+  env: Env,
+  userId: string,
+  cred: MemoryCredential,
+  allowReadOnlyPat: boolean,
 ): Promise<Member> {
   if (cred.kind === "machine") {
     throw new ApiError(
@@ -101,7 +176,7 @@ export async function verifyMemoryWriteCredential(
   if (!row || !canConnect(row.user)) {
     throw new ApiError(
       "unauthorized",
-      "Only active members who can connect agents can change memory.",
+      "Only active members who can connect agents can access memory.",
     );
   }
 
@@ -112,42 +187,68 @@ export async function verifyMemoryWriteCredential(
     ) {
       throw new ApiError(
         "unauthorized",
-        "Your memory connection grant is no longer valid. Reconnect to change memory.",
+        "Your memory connection grant is no longer valid. Reconnect to access memory.",
       );
     }
-    if (!cred.grantId) {
+    if (!cred.grantId || !cred.tokenId) {
       throw new ApiError(
         "unauthorized",
         "Your memory connection grant could not be verified.",
       );
     }
-    const grant = await lookupUserGrant(env, userId, cred.grantId);
+    const nowS = Math.floor(Date.now() / 1000);
+    if (typeof cred.expiresAt === "number" && cred.expiresAt <= nowS) {
+      throw new ApiError(
+        "unauthorized",
+        "Your memory access token expired. Reconnect to access memory.",
+      );
+    }
+    const memoryRes = mcpResource(env, MEMORY_MCP_PATH);
+    const [grant, accessToken] = await Promise.all([
+      lookupUserGrant(env, userId, cred.grantId),
+      lookupUserAccessToken(env, userId, cred.grantId, cred.tokenId),
+    ]);
     if (!grant) {
       throw new ApiError(
         "unauthorized",
-        "Your memory connection grant was revoked. Reconnect to change memory.",
+        "Your memory connection grant was revoked. Reconnect to access memory.",
       );
     }
     const resource = (grant as { resource?: string }).resource;
-    if (resource && resource !== mcpResource(env, MEMORY_MCP_PATH)) {
+    if (resource && resource !== memoryRes) {
       throw new ApiError(
         "unauthorized",
         "This OAuth grant is not bound to the memory endpoint.",
+      );
+    }
+    if (!accessToken) {
+      throw new ApiError(
+        "unauthorized",
+        "Your memory access token was revoked or expired. Reconnect to access memory.",
+      );
+    }
+    const aud = accessToken.audience;
+    const audList = Array.isArray(aud) ? aud : aud ? [aud] : [];
+    if (audList.length > 0 && !audList.includes(memoryRes)) {
+      throw new ApiError(
+        "unauthorized",
+        "This OAuth access token is not bound to the memory endpoint.",
       );
     }
     return row.user;
   }
 
   // cred.kind === "pat"
-  if (cred.scope === "read") {
+  if (!allowReadOnlyPat && cred.scope === "read") {
     throw new ApiError(
       "insufficient_scope",
       "This API key is read-only and does not allow changing memory.",
     );
   }
+  const scopeClause = allowReadOnlyPat ? "" : " and scope <> 'read'";
   const live = await env.DB.prepare(
     `select 1 as ok from tokens
-      where id = ?1 and user_id = ?2 and revoked_at is null and scope <> 'read'`,
+      where id = ?1 and user_id = ?2 and revoked_at is null${scopeClause}`,
   )
     .bind(cred.tokenId, userId)
     .first<{ ok: number }>();
@@ -158,4 +259,37 @@ export async function verifyMemoryWriteCredential(
     );
   }
   return row.user;
+}
+
+/**
+ * #3895 pre-write liveness check: verifies right before any side effect in
+ * `save_memory` or `forget_memory` that:
+ * 1. The member still exists and can still connect agents (`canConnect`).
+ * 2. Their `/memory/mcp` OAuth grant + individual access token or PAT is still
+ *    live (not revoked, not expired, not outlived by a user status change, and
+ *    not a read-only PAT or wrong-resource grant/token).
+ * 3. #3847: machine tokens are unconditionally refused on `/memory/mcp`.
+ *
+ * Returns the freshly loaded `Member` row from D1 so downstream create checks
+ * use live role/restriction/billing state.
+ */
+export async function verifyMemoryWriteCredential(
+  env: Env,
+  userId: string,
+  cred: MemoryCredential,
+): Promise<Member> {
+  return await verifyMemoryCredential(env, userId, cred, false);
+}
+
+/**
+ * Post-fetch read liveness check for `/memory/mcp` reads (`memory_read` /
+ * `memory_search`): verifies live member eligibility (`canConnect`), non-revoked
+ * OAuth grant + individual access token or PAT (read-only PATs permitted).
+ */
+export async function verifyMemoryReadCredential(
+  env: Env,
+  userId: string,
+  cred: MemoryCredential,
+): Promise<Member> {
+  return await verifyMemoryCredential(env, userId, cred, true);
 }

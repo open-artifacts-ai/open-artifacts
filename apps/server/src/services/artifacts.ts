@@ -97,11 +97,14 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  clearMemoryAlwaysOnOnRename,
+  clearMemoryAlwaysOnStmts,
   inTrashedFolder,
   isScopeCap,
   scopeCapStatements,
   scopeFullRefusal,
   sharedByName,
+  versionWrittenGuard,
   withMemoryShapeGuard,
 } from "../page-reads/index.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
@@ -897,12 +900,20 @@ export async function publish(
   );
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
-  // #1218: a sealed memory scope's cap is checked in this same batch, plus any
-  // atomic post-version statements (e.g. memory_meta always_on=0).
+  // #1218/#3895: guard every search-index write on the version row actually
+  // having been written by this batch (plus any atomic writeGuard) so a
+  // refused edit (0 rows updated / revoked mid-flight) NEVER mutates the
+  // search index. A sealed memory scope's cap is checked in this same batch,
+  // plus any atomic post-version statements (e.g. memory_meta always_on=0).
+  const writtenGuard = versionWrittenGuard(id, user.id, now, wg);
   stmts.push(
-    seedSearchStmt(db, id),
+    seedSearchStmt(db, id, writtenGuard),
     ...scopeCapStatements(db, id),
-    ...(opts.afterStatements?.({ id, now }) ?? []),
+    ...(opts.afterStatements
+      ? opts.afterStatements({ id, now })
+      : sealedPage && !create
+        ? clearMemoryAlwaysOnStmts(db, id, now, writtenGuard)
+        : []),
   );
   // Hosted billing: the publisher is this month's creator once the version
   // row exists (an agent's publish counts for its owner). restoreVersion
@@ -910,7 +921,7 @@ export async function publish(
   const creator = opts.noCreator ? null : creatorStmt(env, user.id, id, now);
   if (creator) stmts.push(creator);
   if (!create && (input.title !== undefined || input.description !== undefined))
-    stmts.push(syncTitleStmt(env, id));
+    stmts.push(syncTitleStmt(env, id, writtenGuard));
   // Last: the guard above still sees every listed upload unconsumed.
   if (n)
     stmts.push(
@@ -2732,6 +2743,7 @@ export async function restoreVersion(
     );
   }
   const now = Date.now();
+  const writtenGuard = versionWrittenGuard(id, user.id, now);
   let res: D1Result<{ current_version: number }>[];
   try {
     res = await env.DB.batch<{ current_version: number }>([
@@ -2749,8 +2761,11 @@ export async function restoreVersion(
         pinLegacy: true,
         ...withMemoryShapeGuard(sealed, src.format, src.entry),
       }),
-      seedSearchStmt(env.DB, id),
+      seedSearchStmt(env.DB, id, writtenGuard),
       ...scopeCapStatements(env.DB, id),
+      ...(sealed
+        ? clearMemoryAlwaysOnStmts(env.DB, id, now, writtenGuard)
+        : []),
     ]);
   } catch (e) {
     if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
@@ -2952,7 +2967,8 @@ export async function patch(
     set("allow_anonymous_writes = ?", dataWriters === "viewers" ? 1 : 0);
   }
   if (sets.length) {
-    set("updated_at = ?", Date.now());
+    const patchNow = Date.now();
+    set("updated_at = ?", patchNow);
     // Compare-and-set on the visibility and space checked above (#484).
     const cas = p.visibility !== undefined;
     const ownerOnly =
@@ -2972,7 +2988,13 @@ export async function patch(
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
     if (p.title !== undefined || p.description !== undefined)
-      batch.push(syncTitleStmt(env, id), ...scopeCapStatements(env.DB, id));
+      batch.push(
+        syncTitleStmt(env, id),
+        ...scopeCapStatements(env.DB, id),
+        ...(access.sealed && p.title !== undefined && p.title !== a.title
+          ? clearMemoryAlwaysOnOnRename(env.DB, id, p.title, patchNow)
+          : []),
+      );
     let res: D1Result | undefined;
     try {
       res = batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();

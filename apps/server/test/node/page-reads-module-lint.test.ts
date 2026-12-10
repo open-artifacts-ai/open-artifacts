@@ -95,6 +95,8 @@ const API = [
   "captureMovedPages",
   "checkNothingLeft",
   "clearInboxLaterKeys",
+  "clearMemoryAlwaysOnOnRename",
+  "clearMemoryAlwaysOnStmts",
   "clearSlugRedirectIfLiveStmt",
   "closeRuntimeTargets",
   "commenterPathSql",
@@ -245,6 +247,7 @@ const API = [
   "undoMergeFolder",
   "unreadChatMessage",
   "verifyMovePreviewFresh",
+  "versionWrittenGuard",
   "widenBounds",
   "withMemoryShapeGuard",
 ].sort();

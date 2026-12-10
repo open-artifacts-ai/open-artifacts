@@ -119,14 +119,11 @@ export const SESSION_ONLY_ROUTES: readonly (readonly [string, string])[] = [
  * `param.<name>` from the route path and `body.<field>` from the JSON body.
  */
 export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
-  // Create mode only: an existing id is refused as not_reserved, so today it
-  // cannot name a memory item. `folderId` can name a sealed Memory folder, and
-  // the service refuses it (sealed_folder, folderTarget): only the sealed-folder
-  // writer files a page there.
-  "POST /api/v1/artifacts": {
-    exempt:
-      "create mode; an existing id is refused (not_reserved), and a sealed folderId is refused (sealed_folder)",
-  },
+  // Create mode: an existing id is refused as not_reserved, and `folderId` may
+  // name a sealed Memory folder — token-authenticated REST calls targeting the
+  // owner's sealed memory folder must be refused with `memory_folder` (matching
+  // MCP `publish_artifact`).
+  "POST /api/v1/artifacts": { targets: ["body.folderId"] },
   // Settings, visibility and sharing changes: also refused by the sealed-folder
   // rule for every caller; this table is the memory layer on top.
   "PATCH /api/v1/artifacts/:id": { targets: ID },

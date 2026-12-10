@@ -524,6 +524,15 @@ export class MachineRevokedError extends McpError {
   }
 }
 
+export class MemoryAuthRequiredError extends McpError {
+  constructor(
+    message = "Open Artifacts memory credential is missing, expired, or revoked. Authenticate a memory-scoped OAuth grant or PAT for /memory/mcp (main /mcp machine tokens are not accepted on /memory/mcp).",
+  ) {
+    super(-32001, message);
+    this.name = "MemoryAuthRequiredError";
+  }
+}
+
 export type ArtifactsLinkSession =
   | PiArtifactsPeer
   | {
@@ -1247,12 +1256,16 @@ export class ArtifactsMcpProxy {
         );
         if (retry.status === 401) {
           this.deps.onRevoked?.(nextToken);
-          throw new MachineRevokedError();
+          throw this.url.pathname === "/memory/mcp"
+            ? new MemoryAuthRequiredError()
+            : new MachineRevokedError();
         }
         return this.decode(retry);
       }
       this.deps.onRevoked?.(firstToken);
-      throw new MachineRevokedError();
+      throw this.url.pathname === "/memory/mcp"
+        ? new MemoryAuthRequiredError()
+        : new MachineRevokedError();
     }
     return this.decode(res);
   }
@@ -1269,6 +1282,15 @@ export class ArtifactsMcpProxy {
       accept: "application/json, text/event-stream",
     };
     if (token) {
+      // #3847: never send main /mcp machine credentials to /memory/mcp.
+      if (
+        this.url.pathname === "/memory/mcp" &&
+        (token.startsWith("oa_machine_") || isMachineToken(token))
+      ) {
+        throw new MemoryAuthRequiredError(
+          "Refusing to send a main /mcp machine token to /memory/mcp; configure a memory-scoped OAuth credential or PAT.",
+        );
+      }
       headers.authorization = `Bearer ${token}`;
       if (link?.proof) headers[LINK_PROOF_HEADER] = link.proof;
       if (link?.kind) headers[LINK_KIND_HEADER] = link.kind;

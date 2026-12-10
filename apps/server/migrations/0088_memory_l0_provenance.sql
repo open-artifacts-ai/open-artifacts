@@ -2,13 +2,15 @@
 -- and server-bound always-on confirmation ask-card proposals (Leo's decision La72ZFBH7y8rU2RR: confirm-card).
 -- Additive: new tables and indexes only, no backfill, no write to an existing row.
 CREATE TABLE memory_meta (
-  artifact_id  TEXT NOT NULL PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
-  user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  always_on    INTEGER NOT NULL DEFAULT 0 CHECK (always_on IN (0, 1)),
-  sources      TEXT,
-  last_used_at INTEGER,
-  hit_count    INTEGER NOT NULL DEFAULT 0 CHECK (hit_count >= 0),
-  expires_at   INTEGER
+  artifact_id       TEXT NOT NULL PRIMARY KEY REFERENCES artifacts(id) ON DELETE CASCADE,
+  user_id           TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  always_on         INTEGER NOT NULL DEFAULT 0 CHECK (always_on IN (0, 1)),
+  always_on_version INTEGER CHECK (always_on_version IS NULL OR always_on_version >= 1),
+  always_on_title   TEXT,
+  sources           TEXT,
+  last_used_at      INTEGER,
+  hit_count         INTEGER NOT NULL DEFAULT 0 CHECK (hit_count >= 0),
+  expires_at        INTEGER
 ) WITHOUT ROWID;
 --> statement-breakpoint
 CREATE INDEX memory_meta_user ON memory_meta(user_id);
@@ -20,6 +22,7 @@ CREATE TABLE memory_always_on_proposals (
   user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   artifact_id     TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
   version         INTEGER NOT NULL CHECK (version >= 1),
+  title           TEXT NOT NULL,
   ask_artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
   thread_id       TEXT NOT NULL,
   comment_id      TEXT NOT NULL,

@@ -244,6 +244,8 @@ export {
 } from "./folder-suggest.js";
 export {
   CLOSE_MATCHES,
+  clearMemoryAlwaysOnOnRename,
+  clearMemoryAlwaysOnStmts,
   ensureMemoryRoot,
   ensureProjectFolder,
   forgetMemory,
@@ -260,6 +262,7 @@ export {
   saveMemory,
   saveMemoryCore,
   touchMemoryUsage,
+  versionWrittenGuard,
 } from "./memory.js";
 export {
   confirmMemoryAlwaysOnProposal,

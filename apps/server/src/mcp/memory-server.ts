@@ -342,7 +342,9 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     },
     (input) =>
       runTool("memory_search", async () => {
-        const res = await memorySearch(ctx.env, ctx.caller, input);
+        const res = await memorySearch(ctx.env, ctx.caller, input, {
+          credential: ctx.credential,
+        });
         return memoryResult(
           `Found ${res.hits.length} result(s) for "${res.query}".`,
           res as unknown as Record<string, unknown>,
@@ -366,6 +368,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       runTool("memory_read", async () => {
         const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec, {
           agent: agentNow(),
+          credential: ctx.credential,
         });
         const summary =
           res.kind === "memory"

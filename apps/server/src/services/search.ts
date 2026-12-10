@@ -487,25 +487,37 @@ export async function indexVersionOrThrow(
  * row exists; joins the publish/undelete batch.
  */
 // page-read-ok: system FTS indexing job
-export const seedSearchStmt = (db: D1Database, id: string) =>
+export const seedSearchStmt = (
+  db: D1Database,
+  id: string,
+  when?: { sql: string; params: unknown[] },
+) =>
   db
     .prepare(
       `insert into artifact_search (rowid, artifact_id, title, description, body)
        select rowid, id, ${UNMARKED}, '' from artifacts a
        where id = ? and deleted_at is null
-         and not exists (select 1 from artifact_search s where s.rowid = a.rowid)`,
+         and not exists (select 1 from artifact_search s where s.rowid = a.rowid)${
+           when ? ` and (${when.sql})` : ""
+         }`,
     )
-    .bind(id);
+    .bind(id, ...(when ? when.params : []));
 
 /** Keeps the FTS title/description in step with a PATCH (body unchanged). */
 // page-read-ok: system FTS indexing job
-export const syncTitleStmt = (env: Env, id: string) =>
+export const syncTitleStmt = (
+  env: Env,
+  id: string,
+  when?: { sql: string; params: unknown[] },
+) =>
   env.DB.prepare(
     `update artifact_search set
-       title = (select ${unmarkSql("title")} from artifacts where id = ?1),
-       description = (select ${unmarkSql("description")} from artifacts where id = ?1)
-     where rowid = (select rowid from artifacts where id = ?1 and deleted_at is null)`,
-  ).bind(id);
+       title = (select ${unmarkSql("title")} from artifacts where id = ?),
+       description = (select ${unmarkSql("description")} from artifacts where id = ?)
+     where rowid = (select rowid from artifacts where id = ? and deleted_at is null)${
+       when ? ` and (${when.sql})` : ""
+     }`,
+  ).bind(id, id, id, ...(when ? when.params : []));
 
 /**
  * Viewer+ (else 404; a version that doesn't exist → 404). Applies only if the
