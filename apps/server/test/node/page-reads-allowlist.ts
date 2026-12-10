@@ -60,7 +60,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
       "ROUTE_POLICY [45a0e9e781db] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
-      "TOOL_POLICY [de6f8b694682] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
+      "TOOL_POLICY [b142dcd1cede] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
   "billing/caps.ts": {
@@ -276,7 +276,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [095947cd8b31] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [f16a616a5716] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [1adaacf87d87] for (const t of entry.targets) { let v: unknown; if (...": 1,
       "memoryTargets [30f200b8c094] if (!entry) throw new Error(`memory guard: unclassifi...": 1,
@@ -325,8 +325,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [8b1b47532ab4] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [a46ba9c0513d] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [08c962dc5b72] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [68e596b9c65f] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [0e2bf8d91e9f] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [2927d3a5ea21] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -404,7 +404,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [88d9a4307cbf] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
-      'TOOL_DEFS [59dcc751339d] export const TOOL_DEFS = [ { name: "design_create", i...': 17,
+      'TOOL_DEFS [fff0e2e2ee88] export const TOOL_DEFS = [ { name: "design_create", i...': 17,
       "toolConfig [03e9def4edbc] return { description: descriptionFor(name, spaces), /...": 2,
       "toolConfig [128851ff4465] export const toolConfig = <N extends ToolName>( name:...": 1,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,

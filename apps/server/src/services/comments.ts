@@ -25,6 +25,7 @@ import {
   type KeyRef,
   MENTIONS_MAX,
   type Member,
+  type MemoryProposalMeta,
   type MentionDelivery,
   type PageAgent,
   type PassAskBody,
@@ -1657,6 +1658,7 @@ const maskHeld = (v: Comment): Comment => {
             shape: undefined,
             signoffState: undefined,
             signoffAction: undefined,
+            memoryProposal: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
@@ -1750,6 +1752,9 @@ const commentOfRaw = (
               : {}),
             to: c.ask.to.map((p) => partyView(p, viewer, users, c.createdAt)),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.memoryProposal
+              ? { memoryProposal: c.ask.memoryProposal }
+              : {}),
             ...(c.ask.replaces ? { replaces: c.ask.replaces } : {}),
             ...(c.ask.replacedBy ? { replacedBy: c.ask.replacedBy } : {}),
             ...(c.ask.withdrawn
@@ -2434,6 +2439,10 @@ export type ExtrasOpts = {
   caller?: Caller;
   /** #3882: reply mirrors an own-words decision already indexed on the ask. */
   ownWordsMirror?: boolean;
+  /** #3846/#1218: server-authored metadata for an always-on global memory proposal card. */
+  memoryProposal?: MemoryProposalMeta;
+  /** #1218: server-preallocated thread & root comment IDs so D1 bindings exist BEFORE the DO card becomes answerable. */
+  preallocatedIds?: { threadId: string; commentId: string };
 };
 
 type Resolved = {
@@ -2943,6 +2952,7 @@ async function resolveExtras(
     ask = {
       ...(askIn.shape ? { shape: askIn.shape } : {}),
       ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
+      ...(opts.memoryProposal ? { memoryProposal: opts.memoryProposal } : {}),
       question: askIn.question,
       options: askIn.options.sort(
         (a, b) => Number(!!b.picture) - Number(!!a.picture),
@@ -3408,6 +3418,12 @@ async function addThreadInner(
   try {
     t = await call(() =>
       stub(env, a.id).commentsAdd({
+        ...(opts.preallocatedIds
+          ? {
+              threadId: opts.preallocatedIds.threadId,
+              commentId: opts.preallocatedIds.commentId,
+            }
+          : {}),
         actor: actorOf(who),
         rate: rateKeyOf(who),
         counted: true,
@@ -4068,6 +4084,8 @@ export async function answerAsk(
   beforeCommit?: {
     requireUnedited: boolean;
     requireUnanswered?: boolean;
+    allowIdempotentSameOption?: boolean;
+    onLockConflict?: () => Promise<boolean>;
     run: () => Promise<void>;
   },
 ): Promise<Comment> {
@@ -4095,7 +4113,9 @@ export async function answerAsk(
     );
   if (ask.withdrawn) throw new ApiError("withdrawn", "This ask was withdrawn");
   let lockId: string | undefined;
+  let allowAlreadyCommitted = false;
   let expectedEditedAt: string | null | undefined;
+  let idempotentComment: StoredComment | undefined;
   if (beforeCommit) {
     const addToAnswer = typeof pick === "string" ? undefined : pick.addToAnswer;
     if (
@@ -4109,7 +4129,7 @@ export async function answerAsk(
         "conflict",
         "The original move confirmation card requires your direct approval.",
       );
-    lockId = await reserveAskAnswerLock(
+    const reserved = await reserveAskAnswerLock(
       env,
       artifactId,
       {
@@ -4124,40 +4144,65 @@ export async function answerAsk(
         canDecide: caps.canDecide,
         requireUnedited: beforeCommit.requireUnedited,
         ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
+        ...(beforeCommit.allowIdempotentSameOption
+          ? { allowIdempotentSameOption: true }
+          : {}),
+        ...(beforeCommit.onLockConflict ? { returnOnLockConflict: true } : {}),
       },
       beforeCommit.run,
+      beforeCommit.onLockConflict,
     );
-    expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+    if (reserved.alreadyAnswered) {
+      idempotentComment = reserved.comment;
+    } else if (reserved.alreadyCommitted) {
+      allowAlreadyCommitted = true;
+      expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+    } else {
+      lockId = reserved.lockId;
+      expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+    }
   }
   let answerResult: {
     comment: StoredComment;
     unchanged: boolean;
     decided: boolean;
   };
-  try {
-    answerResult = await call(() =>
-      stub(env, artifactId).commentsAnswer({
-        threadId,
-        commentId,
-        by: actorOf(who),
-        optionId,
-        ...(typeof pick !== "string" && pick.addToAnswer
-          ? { addToAnswer: pick.addToAnswer }
-          : {}),
-        ...(ownWords !== undefined ? { ownWords } : {}),
-        rate: rateKeyOf(who),
-        ...(lockId ? { counted: true, lockId } : {}),
-        ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
-        ...(reason ? { reason } : {}),
-        canDecide: caps.canDecide,
-        guest: caps.guest,
-      }),
-    );
-  } catch (err) {
-    if (lockId) {
-      await releaseAskAnswerLock(env, artifactId, commentId, lockId);
+  if (idempotentComment) {
+    answerResult = {
+      comment: idempotentComment,
+      unchanged: true,
+      decided: true,
+    };
+  } else {
+    try {
+      answerResult = await call(() =>
+        stub(env, artifactId).commentsAnswer({
+          threadId,
+          commentId,
+          by: actorOf(who),
+          optionId,
+          ...(typeof pick !== "string" && pick.addToAnswer
+            ? { addToAnswer: pick.addToAnswer }
+            : {}),
+          ...(ownWords !== undefined ? { ownWords } : {}),
+          rate: rateKeyOf(who),
+          ...(lockId
+            ? { counted: true, lockId }
+            : allowAlreadyCommitted
+              ? { counted: true, allowAlreadyCommitted: true }
+              : {}),
+          ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+          ...(reason ? { reason } : {}),
+          canDecide: caps.canDecide,
+          guest: caps.guest,
+        }),
+      );
+    } catch (err) {
+      if (lockId) {
+        await releaseAskAnswerLock(env, artifactId, commentId, lockId);
+      }
+      throw err;
     }
-    throw err;
   }
   const { comment: c, unchanged, decided } = answerResult;
   // #2458: a risky decision (a passkey ask, or any option names an action, so

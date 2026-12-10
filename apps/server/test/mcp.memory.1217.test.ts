@@ -402,14 +402,20 @@ describe("the memory connection (#1217): tokens do not cross (memory.enabled=tru
 });
 
 describe("the memory connection (#1217): the server", () => {
-  it("is open-artifacts-memory, with the preamble, and lists no tools", async () => {
+  it("is open-artifacts-memory, with the preamble, and lists the 5 memory tools", async () => {
     const { accessToken } = await memoryToken(`mem-srv-${tag}@x.com`);
     const c = await connect(accessToken, { url: MEMORY_URL, env: memEnv() });
     expect(c.getServerVersion()?.name).toBe("open-artifacts-memory");
     expect(c.getInstructions()).toMatch(
       /^This is your owner's memory connection/,
     );
-    expect((await c.listTools()).tools).toEqual([]);
+    expect((await c.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      "forget_memory",
+      "load_memory",
+      "memory_read",
+      "memory_search",
+      "save_memory",
+    ]);
     await close(c);
     const main = await oauthToken(`mem-srv-main-${tag}@x.com`);
     const m = await connect(main.accessToken, { env: memEnv() });
@@ -580,11 +586,27 @@ describe("the memory connection (#1217): metadata", () => {
 
 const MEMORY_PATH_SLASH = `${MEMORY_MCP_PATH}/`;
 
-describe("the memory connection (#1217, #3846): consent screen gating", () => {
+describe("the memory connection (#1217/#1218, #3846): OAuth consent gating", () => {
   const fresh = async (email: string) => {
     const m = await login(email);
     return { m, clientId: await register("Memory Asker") };
   };
+
+  it("when memory.enabled is OFF, a memory authorization request is refused before consent with invalid_target", async () => {
+    const { m, clientId } = await fresh(`mem-consent-off-${tag}@x.com`);
+    const url = authorizeUrl(clientId, (await pkce()).challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+    expect(url).toContain(encodeURIComponent(MEMORY_URL));
+    const page = await consentPage(url, m.cookie, E());
+    expect(page.r.status).toBe(302);
+    const loc = new URL(page.r.headers.get("location") ?? "");
+    expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
+    expect(loc.searchParams.get("error")).toBe("invalid_target");
+    expect(loc.searchParams.get("state")).toBe("st4te");
+    expect(page.csrf).toBe("");
+  });
 
   it("when memory.enabled=true, a memory authorization request renders the #3846 memory consent screen", async () => {
     const { m, clientId } = await fresh(`mem-consent-${tag}@x.com`);
@@ -601,6 +623,70 @@ describe("the memory connection (#1217, #3846): consent screen gating", () => {
     expect(page.body).toContain("/memory/mcp");
     expect(page.body).toContain("What it reaches");
     expect(page.csrf).not.toBe("");
+  });
+
+  it("Codex v3 Finding 10: when memory.enabled is ON, /memory/mcp OAuth consent & token exchange succeed cleanly and mint a /memory/mcp-scoped token", async () => {
+    const { m, clientId } = await fresh(`mem-consent-on-${tag}@x.com`);
+    const { verifier, challenge } = await pkce();
+    const url = authorizeUrl(clientId, challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+    const page = await consentPage(url, m.cookie, memEnv());
+    expect(page.r.status).toBe(200);
+    expect(page.csrf).not.toBe("");
+    expect(page.request).not.toBe("");
+
+    const approveBody = new URLSearchParams({
+      request: page.request,
+      csrf: page.csrf,
+      decision: "approve",
+    }).toString();
+    const approved = await callWorker(
+      new Request(`${APP}/oauth/authorize`, {
+        method: "POST",
+        headers: {
+          cookie: [m.cookie, ...page.cookies].join("; "),
+          "content-type": "application/x-www-form-urlencoded",
+          "content-length": String(approveBody.length),
+          "sec-fetch-site": "same-origin",
+        },
+        body: approveBody,
+      }),
+      memEnv(),
+    );
+    expect(approved.status).toBe(302);
+    const redir = new URL(approved.headers.get("location") ?? "");
+    expect(`${redir.origin}${redir.pathname}`).toBe(REDIRECT);
+    const code = redir.searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    const tokRes = await callWorker(
+      new Request(`${APP}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: code as string,
+          redirect_uri: REDIRECT,
+          client_id: clientId,
+          code_verifier: verifier,
+          resource: MEMORY_URL,
+        }).toString(),
+      }),
+      memEnv(),
+    );
+    expect(tokRes.status).toBe(200);
+    const tok = (await tokRes.json()) as {
+      access_token: string;
+      refresh_token?: string;
+    };
+    expect(tok.access_token).toBeTruthy();
+    // Accepted on /memory/mcp, refused on /mcp!
+    expect((await rpc(MEMORY_URL, `Bearer ${tok.access_token}`)).status).toBe(
+      200,
+    );
+    expect((await rpc(MCP_URL, `Bearer ${tok.access_token}`)).status).toBe(401);
   });
 
   it("no resource means /mcp (consent shows); an unknown resource is invalid_target", async () => {

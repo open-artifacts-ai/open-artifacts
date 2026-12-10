@@ -2,7 +2,7 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   dataLimits,
   MCP_PATH,
-  type MEMORY_MCP_PATH,
+  MEMORY_MCP_PATH,
   type Member,
   mcpBodyLimit,
   mcpTooLargeMessage,
@@ -35,6 +35,7 @@ import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
+import type { MemoryCredential } from "./memory-auth.js";
 import {
   formatFeaturesOf,
   IMPORT_DOC_URI,
@@ -50,6 +51,7 @@ import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerEsigningTools } from "./tools/esigning.js";
 import { registerGithubTools } from "./tools/github.js";
+import { registerMemoryTools } from "./tools/memory.js";
 import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
@@ -70,6 +72,8 @@ export type McpContext = {
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
+  credential?: MemoryCredential;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
 };
@@ -221,6 +225,7 @@ export function createServer(ctx: McpContext): McpServer {
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);
+  registerMemoryTools(server, t);
   registerStreamTools(server, t);
   // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {
@@ -421,13 +426,26 @@ function normalizeMcpExtensionOrigin(request: Request): Request {
   return request;
 }
 
+/** Mints a RequestCaller for an authenticated MCP member (kept in mcp/server.ts per CALLER_MINTERS). */
+export function mintMcpCaller(user: Member): RequestCaller {
+  return mintRequestCaller(callerOf(user));
+}
+
+/** #1218: Read-only tools permitted on `/memory/mcp` for a read-only PAT (`scope: "read"`). */
+export const MEMORY_READONLY_TOOLS: ReadonlySet<string> = new Set([
+  "load_memory",
+  "memory_search",
+  "memory_read",
+]);
+
 /**
- * #3997: refuses any MCP `tools/call` for a tool outside READONLY_TOKEN_TOOLS
- * with HTTP 403 `insufficient_scope` before the MCP SDK runs. Fails closed on
- * unknown, missing, or newly added tool names.
+ * #3997: refuses any MCP `tools/call` for a tool outside the endpoint's
+ * read-only allowlist with HTTP 403 `insufficient_scope` before the MCP SDK
+ * runs. Fails closed on unknown, missing, or newly added tool names.
  */
 export async function refuseReadOnlyMcpCall(
   req: Request,
+  endpoint: McpEndpoint = MCP_PATH,
 ): Promise<Response | null> {
   if (req.method !== "POST") return null;
   let parsed: unknown;
@@ -436,6 +454,8 @@ export async function refuseReadOnlyMcpCall(
   } catch {
     return null;
   }
+  const allowed =
+    endpoint === MEMORY_MCP_PATH ? MEMORY_READONLY_TOOLS : READONLY_TOKEN_TOOLS;
   const messages = Array.isArray(parsed) ? parsed : [parsed];
   for (const msg of messages) {
     if (
@@ -450,7 +470,7 @@ export async function refuseReadOnlyMcpCall(
         typeof (params as { name?: unknown }).name === "string"
           ? (params as { name: string }).name
           : "";
-      if (!READONLY_TOKEN_TOOLS.has(toolName)) {
+      if (!allowed.has(toolName)) {
         return errorJson(
           403,
           "insufficient_scope",
@@ -514,16 +534,13 @@ const isVisibilityOnlyCall = (args: unknown): boolean => {
   );
 };
 /**
- * #3593: a write by a must-link session (its credential has linked before)
- * that carries no link proof this time is refused BEFORE the tool runs, so
- * nothing is written. Reads and never-linked credentials are never refused.
+ * #3593: shared must-link / link-unknown refusal for write tools across both
+ * `/mcp` and `/memory/mcp`. Returns a retryable `not_linked` CallToolResult
+ * when the write must be refused before any side effect, or null if allowed.
  */
-function notLinkedRefusal(
-  name: string | undefined,
-  t: ToolEnv,
+export function notLinkedWriteRefusal(
+  a: AgentAttr | null,
 ): CallToolResult | null {
-  if (!name || !WRITE_TOOLS.has(name)) return null;
-  const a = t.agentNow();
   if (!a) return null;
   // #3593 review: a linked write whose must-link registration did not land
   // (the verdict RPC failed) is refused too, so an acknowledged linked write
@@ -561,6 +578,19 @@ function notLinkedRefusal(
     ],
     structuredContent: { notLinked: line, retryable: true },
   };
+}
+
+/**
+ * #3593: a write by a must-link session (its credential has linked before)
+ * that carries no link proof this time is refused BEFORE the tool runs, so
+ * nothing is written. Reads and never-linked credentials are never refused.
+ */
+function notLinkedRefusal(
+  name: string | undefined,
+  t: ToolEnv,
+): CallToolResult | null {
+  if (!name || !WRITE_TOOLS.has(name)) return null;
+  return notLinkedWriteRefusal(t.agentNow());
 }
 /** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
 const PUBLISH_EXISTING = { artifact: "publish" } as const;

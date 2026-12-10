@@ -89,6 +89,7 @@ import { assignArtifactSlug, isSlugUrlsEnabled } from "../services/slugs.js";
 import { requireSpaces } from "../services/spaces.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
+import { clearMemoryAlwaysOnStmts, versionWrittenGuard } from "./memory.js";
 import {
   isScopeCap,
   scopeCapStatements,
@@ -350,7 +351,7 @@ export function allocateVersion(
         `insert into versions (artifact_id, version, entry, manifest, slides, presenter_notes, language, message,
            agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format, native_design)
          select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
-         where id = ? and deleted_at is null${after}${guard}${storage.nativeDesign === 1 ? " and changes() = 1" : ""}`,
+         where id = ? and deleted_at is null and native_design = ? and changes() = 1${after}`,
       )
       .bind(
         a.entry,
@@ -380,8 +381,8 @@ export function allocateVersion(
         storage.format,
         storage.nativeDesign,
         a.id,
+        storage.nativeDesign,
         ...afterArgs,
-        ...guardArgs,
       ),
     ...(a.versionAudit ? [a.versionAudit] : []),
     ...(storage.nativeDesign === 1
@@ -439,6 +440,28 @@ export async function publishNative(
     noCreator?: boolean;
     sealedFolderId?: string;
     design?: DesignWrite;
+    /**
+     * #3895: atomic SQL predicate (`{ sql, params, beforeCommit? }`) embedded
+     * into the D1 write batch so mid-flight revocation/suspension commits zero rows.
+     */
+    writeGuard?: {
+      sql: string;
+      params: unknown[];
+      beforeCommit?: () => Promise<void>;
+    };
+    /** #3895: statements prepended to the create batch (e.g. atomic sealed folder creation). */
+    beforeStatements?: D1PreparedStatement[];
+    /** #3895: true when `beforeStatements` creates `sealedFolderId` in this same batch. */
+    pendingFolder?: boolean;
+    /** #1218/#3895: statements appended to the batch (e.g. atomic memory_meta updates). */
+    afterStatements?: (args: {
+      id: string;
+      now: number;
+      manifest: string;
+      expectedNewVersion?: number;
+    }) => D1PreparedStatement[];
+    /** #1218: receives the D1 batch results of `beforeStatements` once the version write commits atomically. */
+    onBeforeResults?: (results: D1Result<unknown>[]) => void;
   } = {},
 ): Promise<PublishResult> {
   const { design } = opts;
@@ -875,9 +898,18 @@ export async function publishNative(
   // stay reachable through the D1 batch and enqueue awaits below.
   plan.files.length = 0;
 
-  // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery).
+  // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery),
+  // plus any optional #3895 atomic writeGuard (live member + live credential).
+  // Evaluate `memWg` ONCE at the earliest write statement in the batch so a
+  // mid-batch 1-second tick of `unixepoch()` can NEVER split a create or
+  // version allocation into a half-written row (`current_version` bumped
+  // without a matching `versions` row).
   const n = uploadIds.length;
   const ids = JSON.stringify(uploadIds);
+  const memWg = opts.writeGuard;
+  const skipCreateWg = Boolean(
+    opts.beforeStatements?.length && opts.pendingFolder && !n && !design,
+  );
   let writeGuard: { sql: string; params: unknown[] } | null = null;
   try {
     writeGuard =
@@ -908,15 +940,17 @@ export async function publishNative(
   const guard =
     uploadsGuard +
     (writeGuard ? ` and ${writeGuard.sql}` : "") +
-    (createUserGuard ? ` and ${createUserGuard.sql}` : "");
+    (createUserGuard ? ` and ${createUserGuard.sql}` : "") +
+    (memWg ? ` and (${memWg.sql})` : "");
   const guardArgs = [
     ...(n ? [ids, n] : []),
     ...(writeGuard?.params ?? []),
     ...(createUserGuard?.params ?? []),
+    ...(memWg ? memWg.params : []),
   ];
 
   const storage = encodeFormat(plan.format);
-  const stmts: D1PreparedStatement[] = [];
+  const stmts: D1PreparedStatement[] = [...(opts.beforeStatements ?? [])];
   if (create) {
     const folderIn = opts.sealedFolderId ?? inFolder;
     // A public create into a shared space re-checks the space's public-links
@@ -942,7 +976,7 @@ export async function publishNative(
              current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id)
            select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
-           }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${guard}${reservationGuard}`,
+           }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${skipCreateWg ? "" : guard}${reservationGuard}`,
         )
         .bind(
           id,
@@ -972,7 +1006,7 @@ export async function publishNative(
           ...(links ? [spaceId] : []),
           ...role.params,
           ...(folderIn ? [folderIn, spaceId] : []),
-          ...guardArgs,
+          ...(skipCreateWg ? [] : guardArgs),
           ...(reservationGuard ? [id, user.id] : []),
         ),
     );
@@ -1031,11 +1065,30 @@ export async function publishNative(
   const pinLegacy = !create && !design;
   const bump = stmts.length + (pinLegacy ? 1 : 0);
   const manifestJson = JSON.stringify(manifest);
+  const expectedNewVersion = create
+    ? 1
+    : expected !== undefined
+      ? expected + 1
+      : undefined;
   // Each Design attempt gets a fresh source object key. Its manifest proves
   // this batch wrote the version, even when another write has advanced head.
   const designVersionWritten = `exists (select 1 from versions v
        where v.artifact_id = artifacts.id and v.version = artifacts.current_version
          and v.native_design = 1 and v.manifest = ?)`;
+  // For non-design creates, `INSERT INTO artifacts` already evaluated `guard`
+  // (uploads + memWg) in this same D1 transaction, so gate the v0 -> v1 bump on
+  // `current_version = 0 and updated_at = now` rather than re-evaluating
+  // `unixepoch()`. Inside `allocateVersion`, the `versions` insert uses
+  // `changes() = 1`, so bump + version insert share ONE single atomic guard.
+  const allocGuard = create && !design ? "" : guard;
+  const allocGuardArgs = create && !design ? [] : guardArgs;
+  const allocCas: { before: Guard; after: Guard } | null =
+    create && !design
+      ? {
+          before: [" and current_version = 0 and updated_at = ?", [now]],
+          after: [" and current_version = 1", []],
+        }
+      : cas;
   stmts.push(
     ...allocateVersion(db, {
       id,
@@ -1056,10 +1109,10 @@ export async function publishNative(
         sealedPage,
         plan.format,
         plan.entry,
-        guard,
-        guardArgs,
+        allocGuard,
+        allocGuardArgs,
       ),
-      cas,
+      cas: allocCas,
       pinLegacy,
       versionAudit: visAudit ?? undefined,
     }),
@@ -1088,9 +1141,33 @@ export async function publishNative(
   }
   // Title/description searchable now (a new row, or the existing row synced
   // on rename); the body is indexed asynchronously.
+  // #1218/#3895: guard every post-version write on the exact version row
+  // inserted by this batch (matching `current_version = expectedNewVersion`
+  // and this publish's unique `manifest`) so a refused or losing edit in the
+  // same millisecond NEVER mutates search indexes or memory_meta.
+  const writtenGuard = versionWrittenGuard(id, user.id, now, {
+    newVersion: expectedNewVersion,
+    manifest: manifestJson,
+  });
   stmts.push(
-    seedSearchStmt(db, id, design ? manifestJson : undefined),
+    seedSearchStmt(
+      db,
+      id,
+      design ? manifestJson : undefined,
+      false,
+      design ? undefined : writtenGuard,
+    ),
     ...scopeCapStatements(db, id),
+    ...(opts.afterStatements
+      ? opts.afterStatements({
+          id,
+          now,
+          manifest: manifestJson,
+          expectedNewVersion,
+        })
+      : sealedPage && !create
+        ? clearMemoryAlwaysOnStmts(db, id, now, writtenGuard)
+        : []),
   );
   // Hosted billing: the publisher is this month's creator once the version
   // row exists (an agent's publish counts for its owner). restoreVersion
@@ -1108,35 +1185,54 @@ export async function publishNative(
         );
   if (creator) stmts.push(creator);
   if (!create && (input.title !== undefined || input.description !== undefined))
-    stmts.push(syncTitleStmt(env, id, design ? manifestJson : undefined));
-  // Last: the guard above still sees every listed upload unconsumed.
+    stmts.push(
+      syncTitleStmt(
+        env,
+        id,
+        design ? manifestJson : undefined,
+        design ? undefined : writtenGuard,
+      ),
+    );
+  // Last: mark uploads consumed only if this batch actually wrote the version.
   if (n)
     stmts.push(
-      db
-        .prepare(
-          `update uploads set consumed = 1
-           where id in (select value from json_each(?)) and consumed = 0
-             and exists (select 1 from artifacts where id = ? and deleted_at is null
-               and native_design = ?${cas ? cas.after[0] : ""}
-               ${design ? `and ${designVersionWritten}` : ""})${guard}`,
-        )
-        .bind(
-          ids,
-          id,
-          storage.nativeDesign,
-          ...(cas ? cas.after[1] : []),
-          ...(design ? [manifestJson] : []),
-          ...guardArgs,
-        ),
+      design
+        ? db
+            .prepare(
+              `update uploads set consumed = 1
+               where id in (select value from json_each(?)) and consumed = 0
+                 and exists (select 1 from artifacts where id = ? and deleted_at is null
+                   and native_design = ?${cas ? cas.after[0] : ""}
+                   and ${designVersionWritten})${guard}`,
+            )
+            .bind(
+              ids,
+              id,
+              storage.nativeDesign,
+              ...(cas ? cas.after[1] : []),
+              manifestJson,
+              ...guardArgs,
+            )
+        : db
+            .prepare(
+              `update uploads set consumed = 1
+               where id in (select value from json_each(?)) and consumed = 0
+                 and (${writtenGuard.sql})`,
+            )
+            .bind(ids, ...writtenGuard.params),
     );
 
   const cleanup = async () => {
     if (!written.length) return;
     return later(ctx, env.FILES.delete(written));
   };
+  let res: D1Result<{ current_version: number }>[] | undefined;
   let version: number | undefined;
   try {
-    const res = await db.batch<{ current_version: number }>(stmts);
+    // #3895: in KV / dual OAuth modes, re-verify the live KV grant & access
+    // token immediately before committing the D1 batch (after R2 materialize).
+    if (memWg?.beforeCommit) await memWg.beforeCommit();
+    res = await db.batch<{ current_version: number }>(stmts);
     version = res[bump]?.results[0]?.current_version;
   } catch (e) {
     const msg = String((e as Error)?.message);
@@ -1181,8 +1277,38 @@ export async function publishNative(
     if (version === undefined) throw e;
   }
   mark();
+  // #3895: for the guarded memory write path, verify AFTER commit (so R2
+  // cleanup never deletes committed files) that the exact version-bump
+  // (`bump`, via RETURNING row count) and version-insert (`bump + 1`, via
+  // `meta.changes`) statements both succeeded atomically.
+  if (
+    memWg &&
+    version !== undefined &&
+    res &&
+    (res[bump]?.results.length !== 1 ||
+      (res[bump + 1]?.meta?.changes ?? 0) !== 1)
+  ) {
+    throw new ApiError(
+      "internal",
+      "Version write did not complete atomically.",
+    );
+  }
   if (version === undefined) {
     await cleanup();
+    // #3895: if an atomic writeGuard failed mid-flight (revoked grant/PAT,
+    // suspended/restricted/demoted member), surface unauthorized cleanly.
+    if (memWg) {
+      const okGuard = await db
+        .prepare(`select 1 as ok where (${memWg.sql})`)
+        .bind(...memWg.params)
+        .first<{ ok: number }>();
+      if (!okGuard) {
+        throw new ApiError(
+          "unauthorized",
+          "Your memory write credential or membership is no longer valid.",
+        );
+      }
+    }
     // A create writes nothing only when its space changed (the public-links
     // re-check) or an upload was used.
     if (create)
@@ -1216,6 +1342,9 @@ export async function publishNative(
             "An upload was already used. Create a new one with create_upload.",
           );
     throw notFound();
+  }
+  if (opts.beforeStatements?.length && opts.onBeforeResults && res) {
+    opts.onBeforeResults(res.slice(0, opts.beforeStatements.length));
   }
   if (create) {
     if (await isSlugUrlsEnabled(env, user, ctx)) {
@@ -1276,6 +1405,22 @@ export async function publishNative(
   };
 }
 
+export type RestoreVersionOpts = {
+  expectedVersion?: number;
+  expectedTitle?: string;
+  expectedDescription?: string | null;
+  description?: string | null;
+  /** #1218: extra atomic SQL guard embedded in the restore UPDATE and version INSERT WHERE clauses. */
+  whereGuard?: {
+    sql: string;
+    params: unknown[];
+  };
+  extraStatements?: (writtenGuard: {
+    sql: string;
+    params: unknown[];
+  }) => D1PreparedStatement[];
+};
+
 export async function restoreVersion(
   env: Env,
   who: RequestCaller,
@@ -1284,11 +1429,42 @@ export async function restoreVersion(
   agent: AgentAttr | null,
   ctx?: Ctx,
 ): Promise<PublishResult> {
+  return await restoreVersionWithOpts(env, who, id, v, agent, ctx);
+}
+
+/** Internal page-reads restore with CAS/guard/extra-statement support (#1218). */
+export async function restoreVersionWithOpts(
+  env: Env,
+  who: RequestCaller,
+  id: string,
+  v: number,
+  agent: AgentAttr | null,
+  ctx?: Ctx,
+  opts?: RestoreVersionOpts,
+): Promise<PublishResult> {
   requestCallerOf(who);
   if (who.kind !== "user") throw notFound();
   const user = who.user;
   const restoreProof = await authorizePage(env, who, id, "restore");
   const { artifact, sealed } = restoreProof;
+  if (
+    opts?.expectedVersion !== undefined &&
+    artifact.currentVersion !== opts.expectedVersion
+  ) {
+    throw versionConflict(artifact.currentVersion);
+  }
+  if (
+    opts?.expectedTitle !== undefined &&
+    artifact.title !== opts.expectedTitle
+  ) {
+    throw versionConflict(artifact.currentVersion);
+  }
+  if (
+    opts?.expectedDescription !== undefined &&
+    artifact.description !== opts.expectedDescription
+  ) {
+    throw versionConflict(artifact.currentVersion);
+  }
   if (artifact.nativeDesign === 1) {
     const { requireDesignEnabled } = await import(
       "../services/design-enabled.js"
@@ -1437,6 +1613,52 @@ export async function restoreVersion(
   }
   const now = Date.now();
   const pinLegacy = src.format !== "design";
+  const writtenGuard = versionWrittenGuard(id, user.id, now, {
+    ...(opts?.expectedVersion !== undefined
+      ? { newVersion: opts.expectedVersion + 1 }
+      : {}),
+    manifest: src.manifest,
+    ...(opts?.whereGuard ? { writeGuard: opts.whereGuard } : {}),
+  });
+  const beforeParts: string[] = [];
+  const beforeArgs: unknown[] = [];
+  const afterParts: string[] = [];
+  const afterArgs: unknown[] = [];
+  if (opts?.expectedVersion !== undefined) {
+    beforeParts.push(" and current_version = ?");
+    beforeArgs.push(opts.expectedVersion);
+    afterParts.push(" and current_version = ?");
+    afterArgs.push(opts.expectedVersion + 1);
+  }
+  if (opts?.expectedTitle !== undefined) {
+    beforeParts.push(" and title = ?");
+    beforeArgs.push(opts.expectedTitle);
+    afterParts.push(" and title = ?");
+    afterArgs.push(opts.expectedTitle);
+  }
+  if (opts?.expectedDescription !== undefined) {
+    beforeParts.push(" and description is ?");
+    beforeArgs.push(opts.expectedDescription);
+    afterParts.push(" and description is ?");
+    afterArgs.push(
+      opts.description !== undefined
+        ? opts.description
+        : opts.expectedDescription,
+    );
+  }
+  if (opts?.whereGuard) {
+    beforeParts.push(` and (${opts.whereGuard.sql})`);
+    beforeArgs.push(...opts.whereGuard.params);
+    afterParts.push(` and (${opts.whereGuard.sql})`);
+    afterArgs.push(...opts.whereGuard.params);
+  }
+  const cas =
+    beforeParts.length > 0
+      ? {
+          before: [beforeParts.join(""), beforeArgs] as Guard,
+          after: [afterParts.join(""), afterArgs] as Guard,
+        }
+      : null;
   let res: D1Result<{ current_version: number }>[];
   try {
     res = await env.DB.batch<{ current_version: number }>([
@@ -1452,6 +1674,10 @@ export async function restoreVersion(
         language: src.language,
         message: `Restored v${v}`,
         pinLegacy,
+        ...(opts?.description !== undefined
+          ? { extra: [["description", opts.description] as [string, unknown]] }
+          : {}),
+        ...(cas ? { cas } : {}),
         ...withMemoryShapeGuard(
           sealed,
           src.format,
@@ -1465,15 +1691,28 @@ export async function restoreVersion(
         id,
         src.format === "design" ? src.manifest : undefined,
         src.format === "design",
+        src.format === "design" ? undefined : writtenGuard,
       ),
+      ...(opts?.description !== undefined
+        ? [syncTitleStmt(env, id, undefined, writtenGuard)]
+        : []),
       ...scopeCapStatements(env.DB, id),
+      ...(sealed
+        ? clearMemoryAlwaysOnStmts(env.DB, id, now, writtenGuard)
+        : []),
+      ...(opts?.extraStatements ? opts.extraStatements(writtenGuard) : []),
     ]);
   } catch (e) {
     if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
     throw e;
   }
   const version = res[pinLegacy ? 1 : 0]?.results[0]?.current_version;
-  if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
+  if (version === undefined) {
+    if (cas) {
+      throw versionConflict(opts?.expectedVersion ?? artifact.currentVersion);
+    }
+    throw sealed ? memoryShapeRefusal() : notFound();
+  }
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,

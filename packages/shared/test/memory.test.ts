@@ -8,6 +8,7 @@ import {
   MCP_PATH,
   MEMORY_LIMITS,
   MEMORY_MCP_PATH,
+  MemoryReadInputSchema,
   newId,
   normalizeProjectKey,
   ProjectKeySchema,
@@ -277,26 +278,99 @@ describe("checkMemoryCaps", () => {
       false,
     );
   });
+  it("enforces the 100-item per-scope limit alongside the byte cap", () => {
+    const ninetyNine = Array.from({ length: 99 }, (_, i) =>
+      item(`m${String(i).padStart(3, "0")}`, 10),
+    );
+    // 100th item fits cleanly
+    expect(checkMemoryCaps(ninetyNine, cand(10, "global"))).toEqual({
+      ok: true,
+      totalBytes: 1000,
+    });
+    const hundred = [...ninetyNine, item("m099", 10)];
+    // 101st new item is rejected cleanly with memory_full even when bytes are well below 25,600
+    const over = checkMemoryCaps(hundred, cand(10, "global"));
+    expect(over).toMatchObject({
+      ok: false,
+      code: "memory_full",
+      totalBytes: 1010,
+      limit: MEMORY_LIMITS.globalBytes,
+      totalItems: 101,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+    });
+    // Updating an existing item at 100 items still fits
+    expect(checkMemoryCaps(hundred, cand(20, "global"), "m050")).toEqual({
+      ok: true,
+      totalBytes: 1010,
+    });
+  });
 });
 
 describe("SaveMemoryInputSchema", () => {
   const ok = { title: "t", summary: "s", body: "b" };
   const id = "a".repeat(16);
-  it("takes a new item and an update with its version", () => {
+  it("takes a new item, update with version, alwaysOn (global only), sources and ttl", () => {
     expect(SaveMemoryInputSchema.safeParse(ok).success).toBe(true);
     expect(
       SaveMemoryInputSchema.safeParse({ ...ok, id, expectedVersion: 1 })
         .success,
     ).toBe(true);
+    expect(
+      SaveMemoryInputSchema.safeParse({ ...ok, alwaysOn: true }).success,
+    ).toBe(true);
+    expect(
+      SaveMemoryInputSchema.safeParse({
+        ...ok,
+        ttl: 3600,
+        sources: [
+          { kind: "artifact", id, version: 2, label: "design doc" },
+          { kind: "thread", artifactId: id, threadId: "t1" },
+          { kind: "decision", artifactId: id, threadId: "t1", commentId: "c1" },
+          { kind: "url", url: "https://example.com/pr/1", label: "PR #1" },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(SaveMemoryInputSchema.safeParse({ ...ok, ttl: null }).success).toBe(
+      true,
+    );
   });
-  it("refuses alwaysOn, an id without a version, a version without an id and a multi-line summary", () => {
+  it("refuses alwaysOn with a project, invalid sources/ttl, id without version, version without id, and multi-line summary", () => {
     for (const bad of [
-      { ...ok, alwaysOn: true },
+      { ...ok, project: "github.com/o/r", alwaysOn: true },
+      { ...ok, project: "github.com/o/r", alwaysOn: false },
+      { ...ok, ttl: 0 },
+      { ...ok, ttl: -5 },
+      { ...ok, sources: [{ kind: "url", url: "javascript:alert(1)" }] },
       { ...ok, id },
       { ...ok, expectedVersion: 1 },
       { ...ok, summary: "a\nb" },
     ])
       expect(SaveMemoryInputSchema.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe("MemoryReadInputSchema pointer alignment", () => {
+  const id = newId();
+  it("accepts exact memory_search pointer shapes (id and artifactId) and refuses missing or mismatched ids", () => {
+    for (const good of [
+      { kind: "memory", id, version: 1 },
+      { kind: "artifact", id, version: 2 },
+      { kind: "artifact", artifactId: id, version: 2 },
+      { kind: "thread", artifactId: id, threadId: "t1", commentId: "c1" },
+      { kind: "decision", artifactId: id, threadId: "t1", commentId: "c1" },
+      { kind: "decision", id, threadId: "t1", commentId: "c1" },
+      { kind: "artifact", id, artifactId: id, version: 1 },
+    ]) {
+      expect(MemoryReadInputSchema.safeParse(good).success).toBe(true);
+    }
+    for (const bad of [
+      { kind: "artifact" },
+      { kind: "artifact", id, artifactId: newId() },
+      { kind: "decision", artifactId: id },
+      { kind: "thread", artifactId: id },
+    ]) {
+      expect(MemoryReadInputSchema.safeParse(bad).success).toBe(false);
+    }
   });
 });
 

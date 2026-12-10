@@ -37,6 +37,8 @@ export const TOOLS = [
   "list_versions",
   "restore_version",
   "share_artifact",
+  "memory_search",
+  "memory_read",
   "stream_health",
   "unshare_artifact",
   "set_visibility",

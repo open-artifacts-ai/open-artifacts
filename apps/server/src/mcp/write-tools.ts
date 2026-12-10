@@ -64,6 +64,8 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "github_list_releases",
   "github_get_file",
   "github_get_diff",
+  "memory_search",
+  "memory_read",
   "stream_health",
 ]);
 
@@ -88,4 +90,10 @@ export const READONLY_TOKEN_TOOLS: ReadonlySet<string> = new Set([
   "list_chat",
   "get_comment_picture",
   "get_chat_picture",
+]);
+
+/** #1218/#3593: `/memory/mcp` tools that mutate state (enforced by bus mustLink/linkUnknown). */
+export const MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "save_memory",
+  "forget_memory",
 ]);

@@ -55,7 +55,8 @@ export function MemoryAlwaysOnAskCard({
   const [error, setError] = useState<string | null>(null);
   const isPending = pending || sending;
 
-  const nextChars = currentAlwaysOnChars + ruleChars;
+  const nextChars =
+    currentAlwaysOnChars + (currentAlwaysOnChars > 0 ? 1 : 0) + ruleChars;
   const overCap = nextChars > maxAlwaysOnChars;
   const overBy = nextChars - maxAlwaysOnChars;
 

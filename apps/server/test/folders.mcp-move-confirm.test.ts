@@ -836,13 +836,13 @@ describe("refusals: sealed/memory, cross-space, cycle, read-only PAT, unauthoriz
     expect(rMemOut.isError).toBe(true);
     expect(textOf(rMemOut)).toContain("memory_folder");
 
-    // Moving a normal page into a sealed folder -> sealed_folder
+    // Moving a normal page into a sealed folder -> memory_folder
     const rIntoSealed = await tool(c, "move_artifact_folder", {
       id: normalPage.id,
       folderId: sealed.id,
     });
     expect(rIntoSealed.isError).toBe(true);
-    expect(textOf(rIntoSealed)).toContain("sealed_folder");
+    expect(textOf(rIntoSealed)).toContain("memory_folder");
 
     // Using a memory item as askArtifactId -> memory_folder
     const rMemHost = await tool(c, "move_artifact_folder", {
@@ -853,20 +853,20 @@ describe("refusals: sealed/memory, cross-space, cycle, read-only PAT, unauthoriz
     expect(rMemHost.isError).toBe(true);
     expect(textOf(rMemHost)).toContain("memory_folder");
 
-    // Moving a sealed folder or into a sealed folder -> sealed_folder
+    // Moving a sealed folder or into a sealed folder -> memory_folder
     const rMoveSealed = await tool(c, "move_folder", {
       id: sealed.id,
       parentId: normalFolder.id,
     });
     expect(rMoveSealed.isError).toBe(true);
-    expect(textOf(rMoveSealed)).toContain("sealed_folder");
+    expect(textOf(rMoveSealed)).toContain("memory_folder");
 
     const rMoveIntoSealed = await tool(c, "move_folder", {
       id: normalFolder.id,
       parentId: sealed.id,
     });
     expect(rMoveIntoSealed.isError).toBe(true);
-    expect(textOf(rMoveIntoSealed)).toContain("sealed_folder");
+    expect(textOf(rMoveIntoSealed)).toContain("memory_folder");
   });
 
   it("refuses cross-space moves, cycles, read-only PATs, and unauthorized callers", async () => {

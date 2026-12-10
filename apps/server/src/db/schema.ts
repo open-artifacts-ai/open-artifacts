@@ -1631,6 +1631,102 @@ export const memoryForgets = sqliteTable(
   ],
 );
 
+/**
+ * #1218: Bitter-Lesson L0/L1/L2 metadata for a sealed memory page: always-on
+ * flag, provenance source pointers (JSON), usage tracking (`last_used_at`,
+ * `hit_count`), and optional TTL (`expires_at`). Sealed folder kind remains the
+ * sole marker of a memory page. The migration declares this table WITHOUT ROWID.
+ */
+export const memoryMeta = sqliteTable(
+  "memory_meta",
+  {
+    artifactId: text("artifact_id")
+      .primaryKey()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    alwaysOn: integer("always_on").notNull().default(0),
+    alwaysOnVersion: integer("always_on_version"),
+    alwaysOnTitle: text("always_on_title"),
+    alwaysOnChars: integer("always_on_chars"),
+    sources: text("sources"),
+    lastUsedAt: integer("last_used_at"),
+    hitCount: integer("hit_count").notNull().default(0),
+    expiresAt: integer("expires_at"),
+  },
+  (t) => [
+    index("memory_meta_user").on(t.userId),
+    index("memory_meta_user_always_on").on(
+      t.userId,
+      t.alwaysOn,
+      t.lastUsedAt,
+      t.hitCount,
+    ),
+    check("memory_meta_always_on_check", sql`${t.alwaysOn} in (0, 1)`),
+    check(
+      "memory_meta_always_on_version_check",
+      sql`${t.alwaysOnVersion} is null or ${t.alwaysOnVersion} >= 1`,
+    ),
+    check("memory_meta_hit_count_check", sql`${t.hitCount} >= 0`),
+  ],
+);
+
+/**
+ * #1218: server-authored Ask card binding for confirming an always-on global
+ * memory rule (Leo's decision La72ZFBH7y8rU2RR: confirm-card). An agent can
+ * propose an always-on rule, but it stays off until the owner taps Confirm on
+ * the bound Ask card in an interactive browser session. WITHOUT ROWID in SQL.
+ */
+export const memoryAlwaysOnProposals = sqliteTable(
+  "memory_always_on_proposals",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    title: text("title").notNull(),
+    proposedSummary: text("proposed_summary"),
+    priorSummary: text("prior_summary"),
+    askArtifactId: text("ask_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    commentId: text("comment_id").notNull(),
+    status: text("status").notNull().default("pending"),
+    discardedArtifact: integer("discarded_artifact"),
+    revertedVersion: integer("reverted_version"),
+    createdAt: integer("created_at").notNull(),
+    decidedAt: integer("decided_at"),
+  },
+  (t) => [
+    uniqueIndex("memory_always_on_proposals_card").on(
+      t.askArtifactId,
+      t.threadId,
+      t.commentId,
+    ),
+    index("memory_always_on_proposals_user").on(t.userId, t.status),
+    index("memory_always_on_proposals_artifact").on(t.artifactId, t.status),
+    check("memory_always_on_proposals_version_check", sql`${t.version} >= 1`),
+    check(
+      "memory_always_on_proposals_discarded_artifact_check",
+      sql`${t.discardedArtifact} is null or ${t.discardedArtifact} in (0, 1)`,
+    ),
+    check(
+      "memory_always_on_proposals_reverted_version_check",
+      sql`${t.revertedVersion} is null or ${t.revertedVersion} >= 1`,
+    ),
+    check(
+      "memory_always_on_proposals_status_check",
+      inList("status", ["pending", "confirmed", "rejected", "discarded"]),
+    ),
+  ],
+);
+
 /** #1499: the closure of folders.parent_id; one row per folder and each ancestor or itself. */
 export const folderPaths = sqliteTable(
   "folder_paths",

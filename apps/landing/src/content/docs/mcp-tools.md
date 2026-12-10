@@ -191,6 +191,13 @@ When a self-hosted instance connects its GitHub App and your agent connection or
 - `github_get_file`: reads one UTF-8 file at a pinned 40-hex commit SHA (`repo`, `sha`, `path`), capped at 128 KiB.
 - `github_get_diff`: reads a pull request or commit diff (`repo`, with `prNumber` or 40-hex `sha`), capped at 128 KiB.
 
+## Shared memory
+
+With `memory.enabled` enabled on the instance, these read-only tools search and read your private memory notes and readable workspace context:
+
+- `memory_search`: full-text search across your private memory notes and readable workspace context (decisions, comment threads, and page revisions). Filter by scopes, project, or limit; returns ranked snippets and exact pointers to pass to `memory_read`.
+- `memory_read`: reads verbatim lines from a private memory note or a readable workspace artifact, comment thread, or decision returned by `memory_search`, enforcing per-user access controls and comment masking.
+
 ## Live streams
 
 - `stream_health`: inspects a named live telemetry stream you own (`stream`), returning producer connection status, last frame timestamp, accepted/refused frame counts, active viewers, buffered frames, and allowlisted action IDs. Offered only when live streams are enabled.

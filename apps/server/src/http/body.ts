@@ -1,3 +1,4 @@
+import { LIMITS } from "@oa/shared";
 import type { Context } from "hono";
 import { utf8Decoder } from "../util/text.js";
 import { ApiError } from "./errors.js";
@@ -46,6 +47,8 @@ const guardRead = new WeakMap<Request, { buf: Uint8Array | null }>();
  * body it should accept.
  */
 export const JSON_BODY_MAX = 32 * 1024;
+/** The cap on POST /api/v1/artifacts publish bodies (shared by route-policy guard & routes/artifacts.ts). */
+export const PUBLISH_BODY_MAX = 2 * LIMITS.inlineBytes + 64 * 1024;
 
 /**
  * Reads the body once, with `max`, for a gate that runs before the handler
