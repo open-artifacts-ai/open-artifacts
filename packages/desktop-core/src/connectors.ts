@@ -166,11 +166,16 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const SAFE_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const SECRET_KEY_RE =
-  /^(?:(?:proxy[-_])?authorization|cookie|credential(?:s)?|.*(?:^|[-_])(?:token|key|secret|password|passwd|pwd)(?:s)?)$/i;
+  /^(?:(?:proxy[-_])?authorization|cookie|credential(?:s)?|.*(?:secret|password|passwd|api[-_]?key|(?:access|auth|api|refresh|session|pat|bearer|oa)[-_]?token).*|.*(?:^|[-_])(?:token|key|pwd)(?:s)?)$/i;
+const TOKEN_COUNT_KEY_RE =
+  /^(?:[a-z0-9]+[-_])*(?:max|min|prompt|completion|context|input|output|total)[-_](?:(?:input|output|prompt|completion|context|max)[-_])?tokens$/i;
 const NON_SECRET_KEY_ALLOWLIST = new Set([
   "max_tokens",
   "maxtokens",
   "max-tokens",
+  "max_completion_tokens",
+  "max_output_tokens",
+  "max_input_tokens",
   "prompt_tokens",
   "completion_tokens",
   "context_tokens",
@@ -301,9 +306,13 @@ function inspectSecretValue(value: unknown, seen: Set<unknown>): void {
     const normalizedKey = k
       .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
       .toLowerCase();
+    const isExemptKey =
+      NON_SECRET_KEY_ALLOWLIST.has(k.toLowerCase()) ||
+      NON_SECRET_KEY_ALLOWLIST.has(normalizedKey) ||
+      TOKEN_COUNT_KEY_RE.test(k) ||
+      TOKEN_COUNT_KEY_RE.test(normalizedKey);
     if (
-      !NON_SECRET_KEY_ALLOWLIST.has(k.toLowerCase()) &&
-      !NON_SECRET_KEY_ALLOWLIST.has(normalizedKey) &&
+      !isExemptKey &&
       (SECRET_KEY_RE.test(k) || SECRET_KEY_RE.test(normalizedKey)) &&
       typeof v === "string" &&
       v.trim().length > 0

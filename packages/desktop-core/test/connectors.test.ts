@@ -116,9 +116,13 @@ describe("model- and harness-independent Connector Registry", () => {
       assertNoPlaintextSecrets({
         command: "/Applications/OpenArtifacts/OpenArtifacts",
         args: ["mcp", "claude"],
-        env: { ELECTRON_RUN_AS_NODE: "1" },
+        env: {
+          ELECTRON_RUN_AS_NODE: "1",
+          CLAUDE_CODE_MAX_OUTPUT_TOKENS: "16384",
+        },
         max_tokens: 4096,
         maxTokens: "4096",
+        max_completion_tokens: "8192",
       }),
     ).not.toThrow();
 
@@ -134,6 +138,12 @@ describe("model- and harness-independent Connector Registry", () => {
       { env: { SLACK_BOT_TOKEN: "xoxb-12345" } },
       { env: { private_key: "-----BEGIN PRIVATE KEY-----" } },
       { env: { X_API_KEY: "key-123" } },
+      { env: { PGPASSWORD: "db-password-123" } },
+      { env: { apikey: "plain-api-key" } },
+      { env: { clientsecret: "oauth-client-secret" } },
+      { env: { accesstoken: "oauth-access-token" } },
+      { env: { password_hash: "scrypt$12345" } },
+      { env: { SECRET_VALUE: "top-secret" } },
       { args: ["--token", "oa_pat_AbCdEf1234567890"] },
       { url: "https://user:pass@artifacts.leourbina.com/mcp" },
       {

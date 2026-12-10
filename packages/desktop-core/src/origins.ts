@@ -29,8 +29,8 @@ export interface NavigationInput {
   allowedInstanceOrigins: readonly string[];
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
-  /** False when the navigation originates from a subframe (`will-frame-navigate` / `!isMainFrame`). */
-  isMainFrame?: boolean;
+  /** Must be `true` for main-frame navigations; omitted or `false` fails closed on external navigation. */
+  isMainFrame: boolean;
   /** True when the navigation is an HTTP/client redirect (`will-redirect`). */
   isRedirect?: boolean;
 }
@@ -71,7 +71,8 @@ const BLOCKED_SCHEMES = new Set([
 ]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in URLs and paths
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const POSIX_LOCAL_ABS_RE = /^\/(?!\/)/;
+const UNC_OR_NETWORK_PREFIX_RE = /^[/\\]{2}/;
+const POSIX_LOCAL_ABS_RE = /^\/(?![/\\])/;
 const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 // Sandboxed Electron renderers cannot load ESM (.mjs) preload scripts.
 const PRELOAD_EXT_RE = /\.(?:js|cjs)$/i;
@@ -173,7 +174,7 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
     if (isRedirect) {
       return { action: "block", reason: "redirect_off_allowed_origin" };
     }
-    if (input.isMainFrame === false) {
+    if (input.isMainFrame !== true) {
       return { action: "block", reason: "chrome_subframe_external_blocked" };
     }
     if (isAllowedHttpUrl(url, allowDevHttp)) {
@@ -198,7 +199,7 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
       if (isRedirect) {
         return { action: "block", reason: "redirect_off_allowed_origin" };
       }
-      if (input.isMainFrame === false) {
+      if (input.isMainFrame !== true) {
         return { action: "block", reason: "server_subframe_external_blocked" };
       }
       return {
@@ -262,7 +263,11 @@ export function decideWindowOpen(
 }
 
 function assertValidPreloadPath(preloadPath: string): string {
-  if (!preloadPath || CONTROL_CHAR_RE.test(preloadPath)) {
+  if (
+    !preloadPath ||
+    CONTROL_CHAR_RE.test(preloadPath) ||
+    UNC_OR_NETWORK_PREFIX_RE.test(preloadPath)
+  ) {
     throw new Error("Invalid preloadPath");
   }
   const isLocalAbs =

@@ -97,6 +97,7 @@ describe("origins & partition security policy", () => {
               sourceZone: zone,
               targetUrl,
               allowedInstanceOrigins: allowed,
+              isMainFrame: true,
             }).action,
           ).toBe("block");
         }
@@ -109,6 +110,7 @@ describe("origins & partition security policy", () => {
           sourceZone: "chrome",
           targetUrl: "app://desktop/index.html",
           allowedInstanceOrigins: allowed,
+          isMainFrame: true,
         }).action,
       ).toBe("allow");
 
@@ -117,6 +119,7 @@ describe("origins & partition security policy", () => {
           sourceZone: "chrome",
           targetUrl: "app://evil/index.html",
           allowedInstanceOrigins: allowed,
+          isMainFrame: true,
         }).action,
       ).toBe("block");
 
@@ -125,11 +128,21 @@ describe("origins & partition security policy", () => {
           sourceZone: "chrome",
           targetUrl: "https://example.com/docs",
           allowedInstanceOrigins: allowed,
+          isMainFrame: true,
         }),
       ).toMatchObject({
         action: "open-external",
         url: "https://example.com/docs",
       });
+
+      // Missing/untyped isMainFrame fails closed on external chrome links.
+      expect(
+        decideNavigation({
+          sourceZone: "chrome",
+          targetUrl: "https://example.com/docs",
+          allowedInstanceOrigins: allowed,
+        } as unknown as Parameters<typeof decideNavigation>[0]).action,
+      ).toBe("block");
     });
 
     it("allows same-origin instance navigation in server zone, blocks off-instance redirects and subframes, and opens main-frame external links", () => {
@@ -138,6 +151,7 @@ describe("origins & partition security policy", () => {
           sourceZone: "server",
           targetUrl: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
           allowedInstanceOrigins: allowed,
+          isMainFrame: true,
         }).action,
       ).toBe("allow");
 
@@ -151,7 +165,7 @@ describe("origins & partition security policy", () => {
         }).action,
       ).toBe("open-external");
 
-      // Subframe navigation to off-instance host is blocked (prevents hidden iframe OS browser pop).
+      // Subframe or omitted isMainFrame navigation to off-instance host fails closed.
       expect(
         decideNavigation({
           sourceZone: "server",
@@ -160,6 +174,13 @@ describe("origins & partition security policy", () => {
           isMainFrame: false,
         }).action,
       ).toBe("block");
+      expect(
+        decideNavigation({
+          sourceZone: "server",
+          targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
+          allowedInstanceOrigins: allowed,
+        } as unknown as Parameters<typeof decideNavigation>[0]).action,
+      ).toBe("block");
 
       // Server 302 redirect off an allowed origin is always blocked.
       expect(
@@ -167,6 +188,7 @@ describe("origins & partition security policy", () => {
           sourceZone: "server",
           targetUrl: "https://evil.example.com/phish",
           allowedInstanceOrigins: allowed,
+          isMainFrame: true,
           isRedirect: true,
         }).action,
       ).toBe("block");
@@ -176,6 +198,7 @@ describe("origins & partition security policy", () => {
           sourceZone: "server",
           targetUrl: "app://desktop/index.html",
           allowedInstanceOrigins: allowed,
+          isMainFrame: true,
         }).action,
       ).toBe("block");
     });
@@ -188,6 +211,7 @@ describe("origins & partition security policy", () => {
           targetUrl: "http://127.0.0.1:49152/preview/doc.html",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: localOrigin,
+          isMainFrame: true,
         }).action,
       ).toBe("allow");
 
@@ -198,6 +222,7 @@ describe("origins & partition security policy", () => {
           targetUrl: "open-artifacts://auth/callback?code=stolen",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: "app://desktop",
+          isMainFrame: true,
         }).action,
       ).toBe("block");
 
@@ -207,6 +232,7 @@ describe("origins & partition security policy", () => {
           targetUrl: "ms-settings:network",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: "app://desktop",
+          isMainFrame: true,
         }).action,
       ).toBe("block");
 
@@ -217,6 +243,7 @@ describe("origins & partition security policy", () => {
           targetUrl: "http://remote.example.com/evil.html",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: "http://remote.example.com",
+          isMainFrame: true,
         }).action,
       ).toBe("block");
 
@@ -227,6 +254,7 @@ describe("origins & partition security policy", () => {
           targetUrl: "https://artifacts.leourbina.com/settings",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: "https://artifacts.leourbina.com",
+          isMainFrame: true,
         }).action,
       ).toBe("block");
 
@@ -237,6 +265,7 @@ describe("origins & partition security policy", () => {
           targetUrl: "https://example.com/docs",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: localOrigin,
+          isMainFrame: true,
         }).action,
       ).toBe("block");
     });
@@ -292,17 +321,17 @@ describe("origins & partition security policy", () => {
       expect(() =>
         webPreferencesForZone("chrome", { preloadPath: "/app/preload.mjs" }),
       ).toThrow();
-      // Reject UNC / network-share preload paths on both Windows and POSIX.
-      expect(() =>
-        webPreferencesForZone("chrome", {
-          preloadPath: "\\\\attacker\\share\\preload.cjs",
-        }),
-      ).toThrow();
-      expect(() =>
-        webPreferencesForZone("chrome", {
-          preloadPath: "//attacker/share/preload.js",
-        }),
-      ).toThrow();
+      // Reject UNC / network-share preload paths (including mixed-slash UNC) on both Windows and POSIX.
+      for (const uncPath of [
+        "\\\\attacker\\share\\preload.cjs",
+        "//attacker/share/preload.js",
+        "/\\attacker\\share\\preload.js",
+        "\\/attacker/share/preload.cjs",
+      ]) {
+        expect(() =>
+          webPreferencesForZone("chrome", { preloadPath: uncPath }),
+        ).toThrow();
+      }
 
       const macPrefs = webPreferencesForZone("chrome", {
         preloadPath: "/Applications/OpenArtifacts/preload.cjs",
