@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.411.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.3...v0.411.4) (2026-12-10)
+
+
+### Bug Fixes
+
+* **bus:** bind Claude Code mcp-proof link proofs inside T3 Code ([#2688](https://github.com/open-artifacts-ai/open-artifacts/issues/2688)) ([#4269](https://github.com/open-artifacts-ai/open-artifacts/issues/4269)) ([fd7bc53](https://github.com/open-artifacts-ai/open-artifacts/commit/fd7bc53c8737cff5d088c1ed72f42d7a394b06cc))
+
 ## [0.411.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.2...v0.411.3) (2026-12-10)
 
 
