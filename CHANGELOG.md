@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.411.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.1...v0.411.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **bus:** issue mcp-client subject for T3 Code and verify live token ([#2688](https://github.com/open-artifacts-ai/open-artifacts/issues/2688)) ([#4224](https://github.com/open-artifacts-ai/open-artifacts/issues/4224)) ([414b740](https://github.com/open-artifacts-ai/open-artifacts/commit/414b7406193da56128ecc09a356fb0a317735971))
+
 ## [0.411.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.0...v0.411.1) (2026-12-10)
 
 
