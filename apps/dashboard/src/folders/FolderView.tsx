@@ -59,6 +59,7 @@ import { FolderMergeDialog } from "./FolderMergeDialog";
 import { FolderMoveDialog } from "./FolderMoveDialog";
 import { FolderNameDialog } from "./FolderNameDialog";
 import { FolderShareDialog } from "./FolderShareDialog";
+import { MemoryFolderView } from "./MemoryFolderView";
 
 function BreadcrumbDropLink({
   href,
@@ -153,6 +154,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hosted = useHosted();
   const { spaces, personalSpaceId, soloPaused } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
+  const memoryEnabled = useFlag("memory.enabled");
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as { view?: LibraryView };
@@ -447,6 +449,29 @@ export function FolderView({ folderId }: { folderId: string }) {
     (a) => artifactPermissions(a, hosted).delete,
   );
   const showSelectToggle = selecting || hasManageablePages;
+
+  if (memoryEnabled && folder.kind === "sealed") {
+    return (
+      <MemoryFolderView
+        folder={folder}
+        spaceLabel={spaceLabel}
+        spaceRootHref={spaceRootHref}
+        subfolders={subfolders}
+        pages={pages}
+        childrenPending={childrenQ.isPending}
+        childrenError={childrenQ.isError}
+        childrenErrorObj={childrenQ.error}
+        onRetryChildren={() =>
+          void (childrenQ.isFetchNextPageError
+            ? childrenQ.fetchNextPage()
+            : childrenQ.refetch())
+        }
+        hasNextPage={Boolean(childrenQ.hasNextPage)}
+        isFetchingNextPage={childrenQ.isFetchingNextPage}
+        onLoadMore={() => void childrenQ.fetchNextPage()}
+      />
+    );
+  }
 
   return (
     <section className={PAGE} data-folder-view={folder.id}>

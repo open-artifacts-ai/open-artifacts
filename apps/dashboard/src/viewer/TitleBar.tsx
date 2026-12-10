@@ -26,6 +26,7 @@ import {
   ArrowLeft,
   ChevronDown,
   Folder as FolderIcon,
+  Lock,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
@@ -405,7 +406,10 @@ export function TitleBar({
   const canCreate =
     authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const can = useCan(artifact);
-  const canShare = authed && !outsider && (can.share || can.setVisibility);
+  const memoryEnabled = useFlag("memory.enabled");
+  const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const canShare =
+    authed && !outsider && (can.share || can.setVisibility || isMemoryLocked);
   const canDelete = authed && can.delete;
   const canEdit = authed && can.edit;
   // Live data the caller can't change: guests and contractors (D10), and
@@ -1001,10 +1005,15 @@ export function TitleBar({
         {canShare && (
           <ShButton
             size="xs"
+            variant={isMemoryLocked ? "outline" : "default"}
             className={BARP}
             disabled={gone}
+            data-memory-share-locked-btn={isMemoryLocked ? "" : undefined}
             onClick={onShare}
           >
+            {isMemoryLocked && (
+              <Lock className="size-3 flex-none" aria-hidden="true" />
+            )}
             Share
           </ShButton>
         )}

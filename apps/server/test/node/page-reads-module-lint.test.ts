@@ -235,6 +235,9 @@ const API = [
   "undoMergeFolder",
   "unreadChatMessage",
   "verifyMovePreviewFresh",
+  "formatMemoryReaches",
+  "memoryConsentSummary",
+  "memoryFolderMeta",
   "widenBounds",
   "withMemoryShapeGuard",
 ].sort();

@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Folder as FolderIcon,
   FolderOpen,
+  Lock,
 } from "lucide-react";
 import {
   type DragEvent,
@@ -86,6 +87,7 @@ function FolderBranch({
 }) {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
+  const memoryEnabled = useFlag("memory.enabled");
   const dnd = useFolderDnd();
   const ctx = useLibraryContextMenu();
   const hosted = useHosted();
@@ -348,6 +350,13 @@ function FolderBranch({
               <FolderIcon className="size-4 flex-none" aria-hidden="true" />
             )}
             <span className="truncate">{folder.name}</span>
+            {memoryEnabled && folder.kind === "sealed" && (
+              <Lock
+                className="ml-auto size-3 flex-none text-muted-foreground"
+                aria-label="Private memory folder"
+                data-memory-rail-lock=""
+              />
+            )}
           </a>
         </SidebarMenuButton>
       ) : (
@@ -368,6 +377,13 @@ function FolderBranch({
               <FolderIcon className="size-3.5 flex-none" aria-hidden="true" />
             )}
             <span className="truncate">{folder.name}</span>
+            {memoryEnabled && folder.kind === "sealed" && (
+              <Lock
+                className="ml-auto size-3 flex-none text-muted-foreground"
+                aria-label="Private memory folder"
+                data-memory-rail-lock=""
+              />
+            )}
           </a>
         </SidebarMenuSubButton>
       )}

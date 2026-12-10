@@ -16,6 +16,7 @@ import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
+import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import { toFolder } from "../services/folder-access.js";
 import {
   getFolder,
@@ -37,6 +38,7 @@ import {
   trashFolder,
   undoMergeFolder,
 } from "../services/folders.js";
+import { memoryFolderMeta } from "../services/memory.js";
 import type { AppType } from "./index.js";
 
 // The folders API (#1499 slice 1, PR 3). Literal paths so Hono infers the
@@ -132,11 +134,16 @@ export function mountFolders(app: AppType): void {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
-    return c.json(
-      await getFolder(c.env, callerOf(user), idParam(c), {
-        excludeMemory: !interactiveSession(c),
-      }),
-    );
+    const detail = await getFolder(c.env, callerOf(user), idParam(c), {
+      excludeMemory: !interactiveSession(c),
+    });
+    if (
+      detail.kind === "sealed" &&
+      (await isMemoryEnabled(c.env, execCtx(c), user))
+    ) {
+      detail.memory = await memoryFolderMeta(c.env, user.id, detail);
+    }
+    return c.json(detail);
   });
 
   app.patch(FOLDER, async (c) => {

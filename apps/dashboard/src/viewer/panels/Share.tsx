@@ -52,6 +52,7 @@ import {
   useSignInDomains,
 } from "../../auth/reach";
 import { useMe } from "../../auth/useMe";
+import { MemoryLockedShare } from "../../folders/MemoryLockedShare";
 import { endDate, firstName } from "../../foryou/held";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
 import { CopyLink } from "../../layout/CopyLink";
@@ -269,8 +270,13 @@ export function Share({
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
   const foldersEnabled = useFlag("folders.enabled");
-  const shares = useShares(id, people);
-  const inheritedShares = useArtifactInheritedShares(id, people);
+  const memoryEnabled = useFlag("memory.enabled");
+  const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const shares = useShares(id, people && !memoryLocked);
+  const inheritedShares = useArtifactInheritedShares(
+    id,
+    people && !memoryLocked,
+  );
   const inheritedRows =
     foldersEnabled && people
       ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
@@ -511,6 +517,14 @@ export function Share({
       .writeText(link)
       .then(() => toast({ title: "Link copied", tone: "success" }), failed);
   };
+
+  if (memoryLocked) {
+    return (
+      <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">
+        <MemoryLockedShare flat variant="page" />
+      </div>
+    );
+  }
 
   return (
     <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">

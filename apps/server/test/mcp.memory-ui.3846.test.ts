@@ -1,0 +1,453 @@
+import { env } from "cloudflare:workers";
+import {
+  type FolderDetail,
+  MCP_PATH,
+  MEMORY_MCP_PATH,
+  newId,
+  type OAuthClient,
+  R,
+} from "@oa/shared";
+import { describe, expect, it } from "vitest";
+import designMemoryConsent from "../../../design/screens/oauth-memory-consent.html?raw";
+import { createApp } from "../src/app.js";
+import { MEMORY_CONSENT_TEMPLATE } from "../src/mcp/consent-template.js";
+import { stripTemplateComment } from "../src/mcp/template.js";
+import { formatMemoryReaches, saveMemory } from "../src/services/memory.js";
+import { getUser } from "../src/services/users.js";
+import { api, login } from "./helpers.js";
+import {
+  APP,
+  authorizeUrl,
+  callWorker,
+  consentPage,
+  E,
+  MCP_URL,
+  MEMORY_ENV,
+  MEMORY_URL,
+  memoryToken,
+  nextIp,
+  oauthToken,
+  pkce,
+  REDIRECT,
+  register,
+  tokenRequest,
+} from "./mcp-helpers.js";
+
+const app = createApp();
+const tag = newId().slice(0, 6).toLowerCase();
+const memEnv = () => MEMORY_ENV();
+const foldersAndMemoryEnv = () =>
+  E({ FLAG_OVERRIDES: "folders.enabled=1,memory.enabled=1" });
+const foldersOnlyEnv = () =>
+  E({ FLAG_OVERRIDES: "folders.enabled=1,memory.enabled=0" });
+
+describe("Shared Memory UI server (#3846): consent template and helper", () => {
+  it("MEMORY_CONSENT_TEMPLATE matches design/screens/oauth-memory-consent.html with comment stripped", () => {
+    expect(MEMORY_CONSENT_TEMPLATE).toBe(
+      stripTemplateComment(designMemoryConsent),
+    );
+    expect(MEMORY_CONSENT_TEMPLATE).not.toContain("\u2014");
+  });
+
+  it("formatMemoryReaches handles empty, populated, and >3 projects cleanly", () => {
+    expect(
+      formatMemoryReaches({
+        globalItems: 0,
+        alwaysOnCount: 0,
+        alwaysOnChars: 0,
+        projectCount: 0,
+        projectNames: [],
+        projectItems: 0,
+      }),
+    ).toEqual({
+      reaches_state: "empty",
+      global_label: "No memories saved yet",
+      global_summary: "0 items · 0 projects",
+      projects_label: "",
+      projects_summary: "",
+      reaches_guard:
+        "New memories stay private under My Artifacts > Memory. Does not reach shared artifacts or folders.",
+    });
+
+    expect(
+      formatMemoryReaches({
+        globalItems: 14,
+        alwaysOnCount: 4,
+        alwaysOnChars: 920,
+        projectCount: 5,
+        projectNames: ["alpha", "beta", "gamma", "delta", "epsilon"],
+        projectItems: 38,
+      }),
+    ).toEqual({
+      reaches_state: "populated",
+      global_label: "Global memory",
+      global_summary: "14 items · 4 always-on (920 / 1,500 chars)",
+      projects_label: "Project folders (5)",
+      projects_summary: "alpha, beta, gamma +2 more · 38 items",
+      reaches_guard:
+        "Does not reach your shared artifacts, folders, or spaces.",
+    });
+  });
+});
+
+describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
+  it("fails closed with invalid_target when memory.enabled=false", async () => {
+    const m = await login(`m3846-off-${tag}@x.com`);
+    const clientId = await register("Claude Code", E());
+    const { challenge } = await pkce();
+    const url = authorizeUrl(clientId, challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+    const page = await consentPage(url, m.cookie, E());
+    expect(page.r.status).toBe(302);
+    const loc = new URL(page.r.headers.get("location") ?? "");
+    expect(`${loc.origin}${loc.pathname}`).toBe(REDIRECT);
+    expect(loc.searchParams.get("error")).toBe("invalid_target");
+    expect(page.body).not.toContain("wants to read and change");
+  });
+
+  it("renders empty and populated live 'What it reaches' counts, escapes client name, and completes full OAuth flow when memory.enabled=true", async () => {
+    const m = await login(`m3846-on-${tag}@x.com`);
+    const member = await getUser(env, m.userId);
+    expect(member).toBeTruthy();
+
+    const clientId = await register("Claude Code <script>", memEnv());
+    const { verifier, challenge } = await pkce();
+    const url = authorizeUrl(clientId, challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+
+    // 1. First-time empty memory consent screen
+    const emptyPage = await consentPage(url, m.cookie, memEnv());
+    expect(emptyPage.r.status).toBe(200);
+    expect(emptyPage.body).toContain(
+      "Claude Code &lt;script&gt; wants to read and change your shared memory",
+    );
+    expect(emptyPage.body).not.toContain("<script>");
+    expect(emptyPage.body).not.toContain("\u2014");
+    expect(emptyPage.body).toContain('data-consent-reaches="empty"');
+    expect(emptyPage.body).toContain("No memories saved yet");
+    expect(emptyPage.body).toContain("0 items · 0 projects");
+    expect(emptyPage.body).toContain("/memory/mcp");
+    expect(emptyPage.body).toContain("Read your global and project memory");
+    expect(emptyPage.body).toContain("Save and forget memories");
+    expect(emptyPage.body).toContain("Propose always-on rules");
+
+    // 2. Seed global + project memories and verify live counts appear on consent
+    await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        title: "No em dashes",
+        summary: "Keep replies terse",
+        body: "Avoid em dashes in all replies.",
+        confirmNew: true,
+      },
+      null,
+    );
+    await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        project: "github.com/open-artifacts-ai/open-artifacts",
+        title: "Worktree cleanup",
+        summary: "Always clean git worktrees",
+        body: "Remove finished worktrees immediately.",
+        confirmNew: true,
+      },
+      null,
+    );
+    await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        project: "github.com/open-artifacts-ai/quonfig",
+        title: "Fail closed",
+        summary: "Default flags off in prod",
+        body: "Every new flag defaults to false.",
+        confirmNew: true,
+      },
+      null,
+    );
+
+    const populated = await consentPage(url, m.cookie, memEnv());
+    expect(populated.r.status).toBe(200);
+    expect(populated.body).toContain('data-consent-reaches="populated"');
+    expect(populated.body).toContain("Global memory");
+    expect(populated.body).toContain("1 item · 0 always-on (0 / 1,500 chars)");
+    expect(populated.body).toContain("Project folders (2)");
+    expect(populated.body).toContain("open-artifacts, quonfig · 2 items");
+    expect(populated.body).toContain(
+      "Does not reach your shared artifacts, folders, or spaces.",
+    );
+
+    // 3. Approve memory consent and exchange code for a memory-only access token
+    const form = new URLSearchParams({
+      csrf: populated.csrf,
+      request: populated.request,
+      decision: "approve",
+    }).toString();
+    const approved = await callWorker(
+      new Request(`${APP}/oauth/authorize`, {
+        method: "POST",
+        headers: {
+          cookie: [m.cookie, ...populated.cookies].join("; "),
+          "content-type": "application/x-www-form-urlencoded",
+          "content-length": String(form.length),
+        },
+        body: form,
+      }),
+      memEnv(),
+    );
+    expect(approved.status).toBe(302);
+    const code = new URL(
+      approved.headers.get("location") ?? "",
+    ).searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    const tok = await tokenRequest(
+      {
+        grant_type: "authorization_code",
+        code: code ?? "",
+        redirect_uri: REDIRECT,
+        client_id: clientId,
+        code_verifier: verifier,
+      },
+      memEnv(),
+    );
+    expect(tok.status).toBe(200);
+    const { access_token } = (await tok.json()) as { access_token: string };
+
+    const callRpc = (endpointUrl: string) =>
+      callWorker(
+        new Request(endpointUrl, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${access_token}`,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "cf-connecting-ip": nextIp(),
+          },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/list",
+          }),
+        }),
+        memEnv(),
+      );
+    expect((await callRpc(MEMORY_URL)).status).toBe(200);
+    expect((await callRpc(MCP_URL)).status).toBe(401);
+  });
+
+  it("denying memory consent redirects with access_denied; flipping memory.enabled off before POST fails closed", async () => {
+    const m = await login(`m3846-deny-${tag}@x.com`);
+    const clientId = await register("Deny Agent", memEnv());
+    const url = authorizeUrl(clientId, (await pkce()).challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+
+    const p1 = await consentPage(url, m.cookie, memEnv());
+    expect(p1.r.status).toBe(200);
+    const denyForm = new URLSearchParams({
+      csrf: p1.csrf,
+      request: p1.request,
+      decision: "deny",
+    }).toString();
+    const denied = await callWorker(
+      new Request(`${APP}/oauth/authorize`, {
+        method: "POST",
+        headers: {
+          cookie: [m.cookie, ...p1.cookies].join("; "),
+          "content-type": "application/x-www-form-urlencoded",
+          "content-length": String(denyForm.length),
+        },
+        body: denyForm,
+      }),
+      memEnv(),
+    );
+    expect(denied.status).toBe(302);
+    expect(
+      new URL(denied.headers.get("location") ?? "").searchParams.get("error"),
+    ).toBe("access_denied");
+
+    // Start consent with flag ON, then submit approve after flag flips OFF -> fails closed
+    const p2 = await consentPage(url, m.cookie, memEnv());
+    expect(p2.r.status).toBe(200);
+    const approveForm = new URLSearchParams({
+      csrf: p2.csrf,
+      request: p2.request,
+      decision: "approve",
+    }).toString();
+    const closed = await callWorker(
+      new Request(`${APP}/oauth/authorize`, {
+        method: "POST",
+        headers: {
+          cookie: [m.cookie, ...p2.cookies].join("; "),
+          "content-type": "application/x-www-form-urlencoded",
+          "content-length": String(approveForm.length),
+        },
+        body: approveForm,
+      }),
+      E(),
+    );
+    expect(closed.status).toBe(302);
+    expect(
+      new URL(closed.headers.get("location") ?? "").searchParams.get("error"),
+    ).toBe("invalid_target");
+  });
+});
+
+describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder memory metadata", () => {
+  it("OAuth clients list returns resource only when memory.enabled=true and refuses githubReads on memory grants", async () => {
+    const email = `m3846-grants-${tag}@x.com`;
+    const main = await oauthToken(email, "Claude Main");
+    const mem = await memoryToken(email, "Claude Memory", main.member);
+
+    // Flag OFF: resource omitted, existing shape preserved
+    const offRes = await app.fetch(
+      new Request(`http://app.localhost${R.oauthClients}`, {
+        headers: { cookie: main.member.cookie },
+      }),
+      E(),
+    );
+    expect(offRes.status).toBe(200);
+    const offList = (await offRes.json()) as OAuthClient[];
+    expect(offList.length).toBeGreaterThanOrEqual(2);
+    for (const c of offList) {
+      expect(c.resource).toBeUndefined();
+    }
+
+    // Flag ON: resource distinguishes /mcp vs /memory/mcp
+    const onRes = await app.fetch(
+      new Request(`http://app.localhost${R.oauthClients}`, {
+        headers: { cookie: main.member.cookie },
+      }),
+      memEnv(),
+    );
+    expect(onRes.status).toBe(200);
+    const onList = (await onRes.json()) as OAuthClient[];
+    const mainGrantId = main.accessToken.split(":")[1];
+    const memGrantId = mem.accessToken.split(":")[1];
+    expect(onList.find((c) => c.grantId === mainGrantId)?.resource).toBe(
+      MCP_PATH,
+    );
+    expect(onList.find((c) => c.grantId === memGrantId)?.resource).toBe(
+      MEMORY_MCP_PATH,
+    );
+
+    // PATCH githubReads on a memory grant is refused cleanly
+    const patchRes = await api(
+      app,
+      R.oauthClient(memGrantId ?? ""),
+      main.member.cookie,
+      { method: "PATCH", body: { githubReads: true } },
+      memEnv(),
+    );
+    expect(patchRes.status).toBe(400);
+  });
+
+  it("GET /api/v1/folders/:id attaches live memory metadata on sealed Memory folders only when memory.enabled=true", async () => {
+    const m = await login(`m3846-folder-${tag}@x.com`);
+    const member = await getUser(env, m.userId);
+    expect(member).toBeTruthy();
+
+    await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        title: "Terse replies",
+        summary: "Short answers",
+        body: "Keep answers brief.",
+        confirmNew: true,
+      },
+      null,
+    );
+    await saveMemory(
+      env,
+      member as NonNullable<typeof member>,
+      {
+        project: "github.com/open-artifacts-ai/open-artifacts",
+        title: "Flags default false",
+        summary: "Quonfig rule",
+        body: "Always default flags to false in prod.",
+        confirmNew: true,
+      },
+      null,
+    );
+
+    const topRes = await app.fetch(
+      new Request(`http://app.localhost${R.folders}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(topRes.status).toBe(200);
+    const top = (await topRes.json()) as {
+      items: { id: string; name: string; kind: string }[];
+    };
+    const root = top.items.find((f) => f.kind === "sealed");
+    expect(root).toBeTruthy();
+
+    // memory.enabled=false -> no `memory` metadata
+    const offDetailRes = await app.fetch(
+      new Request(`http://app.localhost${R.folder(root?.id ?? "")}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersOnlyEnv(),
+    );
+    expect(offDetailRes.status).toBe(200);
+    const offDetail = (await offDetailRes.json()) as FolderDetail;
+    expect(offDetail.memory).toBeUndefined();
+
+    // memory.enabled=true -> root has always-on meter, global stats, and subfolder stats
+    const onDetailRes = await app.fetch(
+      new Request(`http://app.localhost${R.folder(root?.id ?? "")}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(onDetailRes.status).toBe(200);
+    const onDetail = (await onDetailRes.json()) as FolderDetail;
+    expect(onDetail.memory).toBeDefined();
+    expect(onDetail.memory?.scope).toBe("global");
+    expect(onDetail.memory?.alwaysOnLimit).toBe(1500);
+    expect(onDetail.memory?.itemLimit).toBe(100);
+    expect(onDetail.memory?.bytesLimit).toBe(25600);
+    expect(onDetail.memory?.itemCount).toBe(1);
+    expect(onDetail.memory?.bytes).toBeGreaterThan(0);
+
+    const subEntries = Object.entries(onDetail.memory?.subfolders ?? {});
+    expect(subEntries).toHaveLength(1);
+    const [projFolderId, projStats] = subEntries[0] as [
+      string,
+      { itemCount: number; bytes: number; projectKey?: string },
+    ];
+    expect(projStats.projectKey).toBe(
+      "github.com/open-artifacts-ai/open-artifacts",
+    );
+    expect(projStats.itemCount).toBe(1);
+    expect(projStats.bytes).toBeGreaterThan(0);
+
+    // Project subfolder detail has scope: "project" and projectKey
+    const projRes = await app.fetch(
+      new Request(`http://app.localhost${R.folder(projFolderId)}`, {
+        headers: { cookie: m.cookie },
+      }),
+      foldersAndMemoryEnv(),
+    );
+    expect(projRes.status).toBe(200);
+    const projDetail = (await projRes.json()) as FolderDetail;
+    expect(projDetail.memory?.scope).toBe("project");
+    expect(projDetail.memory?.projectKey).toBe(
+      "github.com/open-artifacts-ai/open-artifacts",
+    );
+    expect(projDetail.memory?.itemCount).toBe(1);
+  });
+});
+
+// Keep api import referenced for consistency with oauth tests
+void api;
