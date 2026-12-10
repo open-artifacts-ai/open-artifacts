@@ -2158,13 +2158,12 @@ function preserveInheritedInlineStyles(
   }
 }
 
-function isSingleChildAnchorWrapper(
+function isSoleChildWrapper(
   parent: Element | null,
   child: Element,
   container: HTMLElement,
-): parent is HTMLAnchorElement {
+): parent is Element {
   if (!parent || parent === container) return false;
-  if (parent.tagName.toLowerCase() !== "a") return false;
   if (parent.children.length !== 1 || parent.firstElementChild !== child) {
     return false;
   }
@@ -2172,16 +2171,23 @@ function isSingleChildAnchorWrapper(
 }
 
 /**
- * When a canvas element (e.g. `<img>` or `<svg>`) is the sole child of an
- * `<a href="...">` link wrapper inside the slide root, return that `<a>` so
+ * When a canvas element (e.g. `<h1>`, `<img>`, or `<svg>`) is wrapped by an
+ * enclosing `<a href="...">` inside the slide root through a chain of
+ * sole-child wrapper ancestors (e.g. `<a href="#card"><div><h1>Title</h1></div></a>`)
+ * where every ancestor along the chain up to and including `<a>` has NO other
+ * sibling elements or non-whitespace text nodes, return that `<a>` so
  * promoting/positioning keeps the element intact inside its anchor.
  */
 function resolveLayoutWrapper(node: Element, container: HTMLElement): Element {
   let cur: Element = node;
-  while (isSingleChildAnchorWrapper(cur.parentElement, cur, container)) {
+  let anchor: Element | null = null;
+  while (isSoleChildWrapper(cur.parentElement, cur, container)) {
     cur = cur.parentElement;
+    if (cur.tagName.toLowerCase() === "a") {
+      anchor = cur;
+    }
   }
-  return cur;
+  return anchor ?? node;
 }
 
 function applyAnchorChildFillStyle(node: Element): void {
@@ -2244,7 +2250,7 @@ function createFlowSpacer(
     if (node !== spacer) {
       const descStyle = getInlineStyle(node);
       if (descStyle) {
-        descStyle.removeProperty("visibility");
+        descStyle.setProperty("visibility", "hidden", "important");
         descStyle.removeProperty("pointer-events");
         descStyle.removeProperty("user-select");
       }
@@ -2264,14 +2270,22 @@ function createFlowSpacer(
 
   const spacerStyle = getInlineStyle(spacer);
   if (spacerStyle) {
-    spacerStyle.setProperty("visibility", "hidden");
-    spacerStyle.setProperty("pointer-events", "none");
-    spacerStyle.setProperty("user-select", "none");
+    spacerStyle.setProperty("opacity", "0", "important");
+    spacerStyle.setProperty("visibility", "hidden", "important");
+    spacerStyle.setProperty("pointer-events", "none", "important");
+    spacerStyle.setProperty("user-select", "none", "important");
   }
-  if (!parseInlineDecls(spacer).has("user-select")) {
+  const userSelectVal = parseInlineDecls(spacer)
+    .get("user-select")
+    ?.toLowerCase()
+    .replace(/\s+/g, " ");
+  if (userSelectVal !== "none !important") {
     const existingStyle = (spacer.getAttribute("style") ?? "").trim();
     const sep = existingStyle && !existingStyle.endsWith(";") ? ";" : "";
-    spacer.setAttribute("style", `${existingStyle}${sep}user-select:none`);
+    spacer.setAttribute(
+      "style",
+      `${existingStyle}${sep}user-select:none !important`,
+    );
   }
   return spacer;
 }
@@ -2328,7 +2342,11 @@ function liftTargetElementToSlideRoot(
     if (anchorStyle && !parseInlineDecls(liftedNode).has("display")) {
       anchorStyle.display = "block";
     }
-    applyAnchorChildFillStyle(target.node);
+    let inner: Element | null = target.node;
+    while (inner && inner !== targetLayoutNode) {
+      applyAnchorChildFillStyle(inner);
+      inner = inner.parentElement;
+    }
   }
 }
 

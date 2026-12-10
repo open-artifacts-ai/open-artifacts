@@ -491,9 +491,9 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
     await expect(page.locator("[data-slides-floating-bar]")).toHaveCount(0);
     await expect(page.locator("[data-slides-filmstrip]")).toHaveCount(0);
 
-    const stageColBox = await page
-      .locator(".oa-slides-stage-col")
-      .boundingBox();
+    const stageCol = page.locator(".oa-slides-stage-col");
+    await expect(stageCol).toBeVisible();
+    const stageColBox = await stageCol.boundingBox();
     const readerBox = await reader.boundingBox();
     expect(stageColBox).not.toBeNull();
     expect(readerBox).not.toBeNull();
@@ -1987,5 +1987,170 @@ test.describe("Slides visual canvas & bottom tools E2E (#4232 slice 2)", () => {
     expect(sharedResult.movedH1AtSlideRoot).toBe(true);
     expect(sharedResult.title).toBe("Shared Heading Edited");
     expect(sharedResult.text).toBe("Sibling\nThird");
+  });
+
+  test("sole-child <a><div><h1>Title</h1></div></a> preserves link on move AND span { visibility: visible } inside moved heading renders hidden / 0 opacity inside inert spacer in Chromium", async ({
+    page,
+    context,
+  }) => {
+    const v7Html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Sole-Child Anchor Chain + Spacer Ghosting Guard</title>
+<style>
+  html, body { margin: 0; padding: 0; }
+  section.slide {
+    position: relative;
+    width: 800px;
+    height: 450px;
+    overflow: hidden;
+    box-sizing: border-box;
+  }
+  .copy {
+    display: flow-root;
+    width: 60%;
+    height: 100%;
+    box-sizing: border-box;
+  }
+  .copy h1 {
+    font-size: 40px;
+    line-height: 56px;
+    margin: 40px 0 16px 0;
+  }
+  span {
+    visibility: visible;
+  }
+</style>
+</head>
+<body>
+<div class="deck">
+  <section class="slide" data-slide-id="sole-chain-and-ghost" style="width:800px;height:450px;background:#0b0d12;color:#f6f3ec">
+    <div class="copy">
+      <a href="#card"><div><h1>Linked <span>Badge</span> Title</h1></div></a>
+      <p>Following Copy</p>
+    </div>
+  </section>
+</div>
+</body>
+</html>`;
+    const v7Manifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "sole-chain-and-ghost",
+          title: "Linked Badge Title",
+          text: "Following Copy",
+          alt: [],
+        },
+      ],
+    };
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await wireSlidesMock(page, {
+      manualEdit: true,
+      theme: "dark",
+      html: v7Html,
+      manifest: v7Manifest,
+    });
+    await page.goto(`/a/${DECK_ID}`);
+
+    const canvas = page.locator("[data-slides-visual-canvas]");
+    await expect(canvas).toBeVisible();
+    await expect(canvas.locator("[data-canvas-el]")).toHaveCount(2);
+
+    const heading = canvas.locator('[data-canvas-el-label="Title box"]');
+    await expect(heading).toBeVisible();
+    const hBox = await heading.boundingBox();
+    expect(hBox).not.toBeNull();
+    if (!hBox) throw new Error("Missing linked heading box");
+
+    const savesBefore = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { saves: number } })
+          .__oaSlidesState?.saves ?? 0,
+    );
+    await page.mouse.move(hBox.x + hBox.width / 2, hBox.y + hBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      hBox.x + hBox.width / 2 + 75,
+      hBox.y + hBox.height / 2 + 28,
+      { steps: 5 },
+    );
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            (window as unknown as { __oaSlidesState?: { saves: number } })
+              .__oaSlidesState?.saves ?? 0,
+        ),
+      )
+      .toBeGreaterThan(savesBefore);
+
+    await expect(canvas.locator("[data-canvas-el]")).toHaveCount(2);
+
+    const savedHtml = await page.evaluate(
+      () =>
+        (window as unknown as { __oaSlidesState?: { html: string } })
+          .__oaSlidesState?.html ?? "",
+    );
+
+    const deckPage = await context.newPage();
+    try {
+      await deckPage.setViewportSize({ width: 800, height: 450 });
+      await deckPage.setContent(savedHtml, { waitUntil: "load" });
+
+      const metrics = await deckPage.evaluate(() => {
+        const slide = document.querySelector<HTMLElement>(
+          'section[data-slide-id="sole-chain-and-ghost"]',
+        );
+        const movedAnchor = slide?.querySelector<HTMLAnchorElement>(
+          ':scope > a[href="#card"]',
+        );
+        const movedH1 = movedAnchor?.querySelector<HTMLElement>(
+          ":scope > div > h1[data-oa-el-id]",
+        );
+        const spacer = slide?.querySelector<HTMLElement>(
+          ".copy > a[data-oa-flow-spacer]",
+        );
+        const spacerSpan = spacer?.querySelector<HTMLElement>("span") ?? null;
+        if (!slide || !movedAnchor || !movedH1 || !spacer || !spacerSpan) {
+          return null;
+        }
+        const spacerCs = window.getComputedStyle(spacer);
+        const spanCs = window.getComputedStyle(spacerSpan);
+        return {
+          anchorHref: movedAnchor.getAttribute("href"),
+          anchorPosition: movedAnchor.style.position,
+          movedH1Text: movedH1.textContent?.trim() ?? "",
+          spacerHasHref: spacer.hasAttribute("href"),
+          spacerOpacity: spacerCs.opacity,
+          spacerVisibility: spacerCs.visibility,
+          spacerPointerEvents: spacerCs.pointerEvents,
+          spacerUserSelect: spacerCs.userSelect,
+          spacerSpanVisibility: spanCs.visibility,
+          spacerSpanInlineVisibility: spacerSpan.style.visibility,
+          spacerSpanVisibilityPriority:
+            spacerSpan.style.getPropertyPriority("visibility"),
+        };
+      });
+
+      expect(metrics).not.toBeNull();
+      expect(metrics?.anchorHref).toBe("#card");
+      expect(metrics?.anchorPosition).toBe("absolute");
+      expect(metrics?.movedH1Text).toBe("Linked Badge Title");
+      expect(metrics?.spacerHasHref).toBe(false);
+      expect(metrics?.spacerOpacity).toBe("0");
+      expect(metrics?.spacerVisibility).toBe("hidden");
+      expect(metrics?.spacerPointerEvents).toBe("none");
+      expect(metrics?.spacerUserSelect).toBe("none");
+      expect(metrics?.spacerSpanVisibility).toBe("hidden");
+      expect(metrics?.spacerSpanInlineVisibility).toBe("hidden");
+      expect(metrics?.spacerSpanVisibilityPriority).toBe("important");
+    } finally {
+      await deckPage.close();
+    }
   });
 });

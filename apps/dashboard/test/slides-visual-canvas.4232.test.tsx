@@ -3165,9 +3165,17 @@ describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
     expect(h1Spacer?.hasAttribute("tabindex")).toBe(false);
     expect(h1Spacer?.hasAttribute("autofocus")).toBe(false);
     expect(h1Spacer?.hasAttribute("onclick")).toBe(false);
+    expect(h1Spacer?.style.opacity).toBe("0");
+    expect(h1Spacer?.style.getPropertyPriority("opacity")).toBe("important");
     expect(h1Spacer?.style.visibility).toBe("hidden");
+    expect(h1Spacer?.style.getPropertyPriority("visibility")).toBe("important");
     expect(h1Spacer?.style.pointerEvents).toBe("none");
-    expect(h1Spacer?.getAttribute("style")).toMatch(/user-select\s*:\s*none/i);
+    expect(h1Spacer?.style.getPropertyPriority("pointer-events")).toBe(
+      "important",
+    );
+    expect(h1Spacer?.getAttribute("style")).toMatch(
+      /user-select\s*:\s*none\s*!important/i,
+    );
     // Stylesheet layout properties are NEVER overridden inline!
     expect(h1Spacer?.style.margin).toBe("");
     expect(h1Spacer?.style.padding).toBe("");
@@ -3183,7 +3191,10 @@ describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
     expect(clonedLink?.hasAttribute("tabindex")).toBe(false);
     expect(clonedLink?.hasAttribute("autofocus")).toBe(false);
     expect(clonedLink?.hasAttribute("onclick")).toBe(false);
-    expect(clonedLink?.style.visibility).toBe("");
+    expect(clonedLink?.style.visibility).toBe("hidden");
+    expect(clonedLink?.style.getPropertyPriority("visibility")).toBe(
+      "important",
+    );
     expect(clonedLink?.style.pointerEvents).toBe("");
 
     // Cloned form controls inside figure spacer are disabled and stripped of interactive attrs
@@ -3248,5 +3259,206 @@ describe("Codex round-5 review regressions (#4249 3 surgical fixes)", () => {
     expect(
       reparsed?.elements.filter((e) => e.kind === "text").map((e) => e.text),
     ).toEqual(["Updated Hero", "Untouched Subtitle"]);
+  });
+
+  it("v7 Fix 1: sole-child wrapper chain up to enclosing <a> preserves <a href='#card'><div><h1>Title</h1></div></a> on move while sibling elements or text anywhere along the chain lift ONLY <h1>", () => {
+    const soleChainHtml = `<!doctype html><html><body>
+      <div class="deck">
+        <section class="slide" data-slide-id="sole-chain" style="background:#0b0d12;color:#f6f3ec">
+          <div class="copy">
+            <a href="#card"><div><h1>Linked Card Title</h1></div></a>
+            <p>After Card</p>
+          </div>
+        </section>
+      </div></body></html>`;
+    const soleManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "sole-chain",
+          title: "Linked Card Title",
+          text: "After Card",
+          alt: [],
+        },
+      ],
+    };
+
+    const parsed = parseSlideCanvas(soleManifest, soleChainHtml, 0);
+    const h1 = parsed?.elements.find((e) => e.tag === "h1");
+    if (!h1) throw new Error("Missing linked heading");
+
+    const moved = moveCanvasElementInDeck(
+      soleManifest,
+      soleChainHtml,
+      {},
+      0,
+      h1.id,
+      18,
+      24,
+    );
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("Move sole-chain heading failed");
+
+    const doc = new DOMParser().parseFromString(moved.html, "text/html");
+    const slideRoot = doc.querySelector('section[data-slide-id="sole-chain"]');
+    const movedAnchor = doc.querySelector<HTMLAnchorElement>(
+      'section[data-slide-id="sole-chain"] > a[href="#card"]',
+    );
+    const movedDiv = movedAnchor?.querySelector<HTMLElement>(":scope > div");
+    const movedH1 = movedDiv?.querySelector<HTMLElement>(
+      `:scope > h1[data-oa-el-id="${h1.id}"]`,
+    );
+    const spacer = doc.querySelector<HTMLElement>(
+      `.copy > a[data-oa-flow-spacer="${h1.id}"]`,
+    );
+
+    // Enclosing <a> was lifted to slide root with <div><h1> intact inside!
+    expect(movedAnchor?.parentElement).toBe(slideRoot);
+    expect(movedAnchor?.style.position).toBe("absolute");
+    expect(movedAnchor?.style.left).toBe("18%");
+    expect(movedAnchor?.style.top).toBe("24%");
+    expect(movedAnchor?.style.display).toBe("block");
+    expect(movedDiv?.style.display).toBe("block");
+    expect(movedDiv?.style.width).toBe("100%");
+    expect(movedDiv?.style.height).toBe("100%");
+    expect(movedH1).not.toBeNull();
+
+    // Cloned inert spacer in .copy stripped href and preserves layout slot before <p>After Card</p>
+    expect(spacer).not.toBeNull();
+    expect(spacer?.hasAttribute("href")).toBe(false);
+    expect(spacer?.nextElementSibling?.textContent).toBe("After Card");
+
+    // Reparse picks up moved coordinates from enclosing <a> cleanly
+    const reparsed = parseSlideCanvas(moved.deck, moved.html, 0);
+    const reparsedH1 = reparsed?.elements.find((e) => e.id === h1.id);
+    expect(reparsedH1?.x).toBe(18);
+    expect(reparsedH1?.y).toBe(24);
+
+    // Sibling element on <a> outside <div> OR inside <div> OR non-whitespace text in chain MUST NOT promote <a>!
+    const blockedCases = [
+      {
+        name: "sibling on <a> outside <div>",
+        inner: `<a href="#card"><div><h1>Title</h1></div><p class="sibling">Sibling</p></a>`,
+      },
+      {
+        name: "sibling inside <div>",
+        inner: `<a href="#card"><div><h1>Title</h1><p class="sibling">Sibling</p></div></a>`,
+      },
+      {
+        name: "text sibling on <a>",
+        inner: `<a href="#card">Lead <div><h1>Title</h1></div></a>`,
+      },
+      {
+        name: "text sibling inside <div>",
+        inner: `<a href="#card"><div>Lead <h1>Title</h1></div></a>`,
+      },
+    ];
+    for (const tc of blockedCases) {
+      const caseHtml = `<!doctype html><html><body>
+        <div class="deck">
+          <section class="slide" data-slide-id="blocked" style="background:#0b0d12;color:#f6f3ec">
+            <div class="copy">${tc.inner}</div>
+          </section>
+        </div></body></html>`;
+      const caseManifest: SlidesManifest = {
+        schemaVersion: 1,
+        assets: [],
+        slides: [{ id: "blocked", title: "Title", text: "", alt: [] }],
+      };
+      const caseH1 = parseSlideCanvas(caseManifest, caseHtml, 0)?.elements.find(
+        (e) => e.tag === "h1",
+      );
+      if (!caseH1) throw new Error(`Missing h1 for ${tc.name}`);
+      const caseMoved = moveCanvasElementInDeck(
+        caseManifest,
+        caseHtml,
+        {},
+        0,
+        caseH1.id,
+        28,
+        15,
+      );
+      const caseDoc = new DOMParser().parseFromString(
+        caseMoved?.html ?? "",
+        "text/html",
+      );
+      const caseRoot = caseDoc.querySelector(
+        'section[data-slide-id="blocked"]',
+      );
+      const liftedH1 = caseDoc.querySelector(`[data-oa-el-id="${caseH1.id}"]`);
+      expect(liftedH1?.parentElement, tc.name).toBe(caseRoot);
+      expect(
+        caseDoc.querySelector('.copy > a[href="#card"]'),
+        tc.name,
+      ).not.toBeNull();
+    }
+  });
+
+  it("v7 Fix 2: spacer ghosting guard stamps opacity: 0 !important, visibility: hidden !important, pointer-events: none !important, user-select: none !important on root AND visibility: hidden !important on every descendant (beating span { visibility: visible })", () => {
+    const ghostHtml = `<!doctype html><html><head><style>
+      span { visibility: visible; }
+    </style></head><body>
+      <div class="deck">
+        <section class="slide" data-slide-id="ghost" style="background:#0b0d12;color:#f6f3ec">
+          <div class="copy">
+            <h1>Moved <span class="badge">Inner <em>Highlight</em></span></h1>
+            <p>Subtitle</p>
+          </div>
+        </section>
+      </div></body></html>`;
+    const ghostManifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [
+        {
+          id: "ghost",
+          title: "Moved Inner Highlight",
+          text: "Subtitle",
+          alt: [],
+        },
+      ],
+    };
+
+    const h1 = parseSlideCanvas(ghostManifest, ghostHtml, 0)?.elements.find(
+      (e) => e.tag === "h1",
+    );
+    if (!h1) throw new Error("Missing ghost heading");
+
+    const moved = moveCanvasElementInDeck(
+      ghostManifest,
+      ghostHtml,
+      {},
+      0,
+      h1.id,
+      30,
+      20,
+    );
+    expect(moved).not.toBeNull();
+    if (!moved) throw new Error("Move ghost heading failed");
+
+    const doc = new DOMParser().parseFromString(moved.html, "text/html");
+    const spacer = doc.querySelector<HTMLElement>(
+      `.copy > h1[data-oa-flow-spacer="${h1.id}"]`,
+    );
+    expect(spacer).not.toBeNull();
+    expect(spacer?.style.opacity).toBe("0");
+    expect(spacer?.style.getPropertyPriority("opacity")).toBe("important");
+    expect(spacer?.style.visibility).toBe("hidden");
+    expect(spacer?.style.getPropertyPriority("visibility")).toBe("important");
+    expect(spacer?.style.pointerEvents).toBe("none");
+    expect(spacer?.style.getPropertyPriority("pointer-events")).toBe(
+      "important",
+    );
+    expect(spacer?.getAttribute("style")).toMatch(
+      /user-select\s*:\s*none\s*!important/i,
+    );
+
+    const spanDesc = spacer?.querySelector<HTMLElement>("span.badge");
+    const emDesc = spacer?.querySelector<HTMLElement>("em");
+    expect(spanDesc?.style.visibility).toBe("hidden");
+    expect(spanDesc?.style.getPropertyPriority("visibility")).toBe("important");
+    expect(emDesc?.style.visibility).toBe("hidden");
+    expect(emDesc?.style.getPropertyPriority("visibility")).toBe("important");
   });
 });
