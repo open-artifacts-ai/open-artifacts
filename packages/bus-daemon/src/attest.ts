@@ -29,6 +29,8 @@ import {
   type Hello,
   SPAWNED_SOURCES,
   systemTool,
+  winBasename,
+  winProcessInfo,
 } from "@oa/bus-ipc";
 import { cwdOfPid } from "./agy-procs.ts";
 import {
@@ -838,6 +840,8 @@ export function freehandSessionLockHolders(
     return scanned ? (scanned.get(lockPath) ?? []) : null;
   }
 
+  if (platform === "win32") return null;
+
   let realLock: string;
   try {
     realLock = realpathSync(lockPath);
@@ -1338,7 +1342,9 @@ function attestProcBinary(
   if (!hello.attest.proc_start) {
     return { ok: false, reason: `${kind} hello has no proc_start` };
   }
-  if (basename((deps.comm ?? commOf)(hello.pid) ?? "") !== expectedComm) {
+  if (
+    winBasename((deps.comm ?? commOf)(hello.pid) ?? "", true) !== expectedComm
+  ) {
     return { ok: false, reason: `${kind} pid does not run ${expectedComm}` };
   }
   const start = (deps.procStart ?? procStartOf)(hello.pid);
@@ -1360,7 +1366,7 @@ function attestOpenCode(hello: Hello, deps: AttestDeps): Attest {
     return { ok: false, reason: "opencode hello has no session_id" };
   const comm = deps.comm ?? commOf;
   const service = (deps.ancestors ?? ancestorChain)(hello.pid).find(
-    (pid) => basename(comm(pid) ?? "") === "opencode",
+    (pid) => winBasename(comm(pid) ?? "", true) === "opencode",
   );
   if (service === undefined)
     return { ok: false, reason: "not running under an OpenCode service" };
@@ -1374,7 +1380,14 @@ function attestOpenCode(hello: Hello, deps: AttestDeps): Attest {
   return { ok: true, pid: service };
 }
 
-export function commOf(pid: number): string | null {
+export function commOf(
+  pid: number,
+  platform: string = process.platform,
+): string | null {
+  if (platform.startsWith("win32")) {
+    const info = winProcessInfo(pid);
+    return info ? (info.executablePath ?? (info.name || null)) : null;
+  }
   try {
     return (
       execFileSync(systemTool("ps"), ["-o", "comm=", "-p", String(pid)], {

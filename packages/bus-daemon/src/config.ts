@@ -15,6 +15,7 @@ import {
   busHome,
   daemonSocketPath,
   ensureSocketDir,
+  isNamedPipePath,
   MAX_SOCKET_PATH,
   claudeReturnDir as sharedReturnDir,
   shortSocketDir,
@@ -72,6 +73,7 @@ export function prepareSocketDir(
   returnDir: string,
   h = home(),
 ): void {
+  if (isNamedPipePath(listenPath) || process.platform === "win32") return;
   if (Buffer.byteLength(listenPath) > MAX_SOCKET_PATH)
     throw new StartError(
       "SOCKET_PATH",
@@ -93,6 +95,10 @@ export function prepareSocketDir(
  * another user recreated one, since the daemon started. Null when safe.
  */
 export function prepareReturnDir(dir: string, h = home()): string | null {
+  if (process.platform === "win32") {
+    mkdirSync(dir, { recursive: true });
+    return null;
+  }
   const short = shortSocketDir(h);
   if (dir.startsWith(`${short}/`)) {
     const why = ensureSocketDir(short) ?? ensureSocketDir(dir);

@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import { daemonSocketPath, isNamedPipePath } from "@oa/bus-adapter-claude-code";
 import {
   type Doc,
   jsoncValue,
@@ -104,7 +104,8 @@ export function busStopped(
   const home = owner ?? join(userHome, ".oa-bus");
   try {
     if (!existsSync(home)) return true;
-    if (existsSync(daemonSocketPath(home))) return false;
+    const sock = daemonSocketPath(home);
+    if (!isNamedPipePath(sock) && existsSync(sock)) return false;
     return !opts.retired || !existsSync(join(home, "install.json"));
   } catch {
     return false;

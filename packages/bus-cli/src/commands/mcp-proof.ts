@@ -19,6 +19,9 @@ import {
   daemonLinkProofResult,
   type LinkProofReply,
   systemTool,
+  winBasename,
+  winProcessInfo,
+  winProcessSnapshot,
 } from "@oa/bus-ipc";
 import { PS_TIMEOUT_MS } from "@oa/bus-ipc/process-start";
 import { LINK_PROOF_HEADER, LINK_WHY_HEADER } from "@oa/bus-protocol";
@@ -52,9 +55,10 @@ export type ProofDeps = {
   currentPpid?: () => number;
 };
 
-/** Claude's process: its name is `claude` (the native build's file is named by version). */
+/** Claude's process: its name is `claude` (or `claude.exe`, or the native build's versions file). */
 const isClaude = (name: string) =>
-  name === "claude" || /\/claude\/versions\/[^/]+$/.test(name);
+  /^claude(?:\.exe)?$/i.test(name) ||
+  /[\\/]claude[\\/]versions[\\/][^\\/]+$/i.test(name);
 
 /** One `ps -o ppid=,comm=` line. The full path is kept when it is Claude's versions file. */
 export function parsePs(out: string): { ppid: number; name: string } | null {
@@ -97,6 +101,20 @@ export function parsePsSnapshot(out: string): Map<number, PsRow> {
  * forks), which a loaded Mac could not finish inside Claude's wait.
  */
 function psSnapshot(): Map<number, PsRow> | null {
+  if (process.platform === "win32") {
+    const snap = winProcessSnapshot();
+    if (!snap) return null;
+    const rows = new Map<number, PsRow>();
+    for (const [pid, info] of snap) {
+      const comm = info.executablePath ?? info.name;
+      rows.set(pid, {
+        ppid: info.ppid,
+        name: isClaude(comm) ? comm : winBasename(comm, true),
+        start: info.creationDate ?? "",
+      });
+    }
+    return rows.size > 0 ? rows : null;
+  }
   try {
     const out = execFileSync(
       systemTool("ps"),
@@ -178,8 +196,19 @@ export function processReads(
   };
 }
 
-/** `/proc` on Linux; `ps` elsewhere. */
+/** `/proc` on Linux; Windows CIM on win32; `ps` elsewhere. */
 function readProc(pid: number): { ppid: number; name: string } | null {
+  if (process.platform === "win32") {
+    const info = winProcessInfo(pid);
+    if (!info) return null;
+    const comm = info.executablePath ?? info.name;
+    return comm
+      ? {
+          ppid: info.ppid,
+          name: isClaude(comm) ? comm : winBasename(comm, true),
+        }
+      : null;
+  }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const ppid = Number(stat.slice(stat.lastIndexOf(")") + 1).split(/\s+/)[2]);

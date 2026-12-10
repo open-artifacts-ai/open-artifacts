@@ -1018,22 +1018,31 @@ export function canonicalHome(p: string): string {
   }
 }
 
+/** True for a Windows named pipe path (`\\.\pipe\...` or `\\?\pipe\...`). */
+export function isNamedPipePath(path: string): boolean {
+  return /^\\\\[.?]\\pipe\\/i.test(path);
+}
+
 /**
  * Why a socket folder must not be used, or null when it is safe. Another
  * local user could create it first, so it must be ours, a real folder (not a
  * symlink) and 0700. A missing folder is safe: the daemon creates it.
  */
-export function unsafeSocketDir(dir: string): string | null {
+export function unsafeSocketDir(
+  dir: string,
+  platform: string = process.platform,
+): string | null {
   let st: ReturnType<typeof lstatSync>;
   try {
     st = lstatSync(dir);
   } catch {
     return null;
   }
-  if (st.uid !== process.getuid?.()) return NOT_OURS;
+  const isWin = platform.startsWith("win32");
+  if (!isWin && st.uid !== process.getuid?.()) return NOT_OURS;
   if (st.isSymbolicLink()) return "is a symlink";
   if (!st.isDirectory()) return "is not a folder";
-  if ((st.mode & 0o777) !== 0o700)
+  if (!isWin && (st.mode & 0o777) !== 0o700)
     return `is open to other users (mode ${(st.mode & 0o777).toString(8)})`;
   return null;
 }
@@ -1050,7 +1059,7 @@ export function socketBase(
 ): string {
   if (platform !== "linux") return "/tmp";
   try {
-    if (lstatSync(runDir).isDirectory() && !unsafeSocketDir(runDir))
+    if (lstatSync(runDir).isDirectory() && !unsafeSocketDir(runDir, platform))
       return runDir;
   } catch {}
   return "/tmp";
@@ -1067,33 +1076,64 @@ export function shortSocketDir(home: string): string {
 
 const fits = (p: string) => Buffer.byteLength(p) <= MAX_SOCKET_PATH;
 
-/** Where the daemon listens: `<home>/daemon.sock`, unless that is too long for a unix socket. */
-export function daemonSocketPath(home: string): string {
+const normalizeWindowsHome = (home: string): string =>
+  canonicalHome(home).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+
+/**
+ * Where the daemon listens: `\\.\pipe\oa-bus-<hash>` on Windows, else
+ * `<home>/daemon.sock` unless that is too long for a unix socket.
+ */
+export function daemonSocketPath(
+  home: string,
+  platform: string = process.platform,
+): string {
+  if (platform.startsWith("win32")) {
+    const hash = createHash("sha256")
+      .update(normalizeWindowsHome(home))
+      .digest("hex")
+      .slice(0, 24);
+    return `\\\\.\\pipe\\oa-bus-${hash}`;
+  }
   const plain = join(canonicalHome(home), "daemon.sock");
   return fits(plain) ? plain : join(shortSocketDir(home), "daemon.sock");
 }
 
 /** Claude's return sockets (`<8 hex>.sock`): under the home, or the short folder when they would not fit. */
-export function claudeReturnDir(home: string): string {
+export function claudeReturnDir(
+  home: string,
+  platform: string = process.platform,
+): string {
   const dir = join(canonicalHome(home), "claude-return");
+  if (platform.startsWith("win32")) return dir;
   return fits(join(dir, "00000000.sock"))
     ? dir
     : join(shortSocketDir(home), "claude-return");
 }
 
 /** Whether the daemon socket or the Claude return sockets live in the short folder. */
-export function shortDirInUse(home: string): boolean {
+export function shortDirInUse(
+  home: string,
+  platform: string = process.platform,
+): boolean {
+  if (platform.startsWith("win32")) return false;
   const dir = shortSocketDir(home);
-  return [daemonSocketPath(home), claudeReturnDir(home)].some((p) =>
-    p.startsWith(`${dir}/`),
-  );
+  return [
+    daemonSocketPath(home, platform),
+    claudeReturnDir(home, platform),
+  ].some((p) => p.startsWith(`${dir}/`));
 }
 
 /** Why the daemon socket for `home` must not be dialed or bound, or null. */
-export function socketDirProblem(home: string): string | null {
+export function socketDirProblem(
+  home: string,
+  platform: string = process.platform,
+): string | null {
+  if (platform.startsWith("win32")) return null;
+  const sock = daemonSocketPath(home, platform);
+  if (isNamedPipePath(sock)) return null;
   const dir = shortSocketDir(home);
-  if (dirname(daemonSocketPath(home)) !== dir) return null;
-  const why = unsafeSocketDir(dir);
+  if (dirname(sock) !== dir) return null;
+  const why = unsafeSocketDir(dir, platform);
   return why && `${dir} ${why}`;
 }
 // </socket-path>
@@ -1103,8 +1143,36 @@ const home = (): string =>
 
 export const socketPath = (): string => daemonSocketPath(home());
 
-/** `TZ=UTC LC_ALL=C ps -o lstart=`, the form the daemon re-reads to attest this process. */
+/** Process start time in the form the daemon re-reads to attest this process. */
 function procStart(): string | undefined {
+  if (process.platform === "win32") {
+    const pid = process.pid;
+    if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+    const sysRoot = process.env.SystemRoot ?? process.env.WINDIR;
+    const ps = sysRoot
+      ? join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+      : "powershell.exe";
+    try {
+      const out = execFileSync(
+        ps,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`,
+        ],
+        {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          timeout: 4000,
+          windowsHide: true,
+        },
+      ).trim();
+      return out || undefined;
+    } catch {
+      return undefined;
+    }
+  }
   try {
     return (
       execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], {

@@ -1,0 +1,363 @@
+import { execFile, execFileSync } from "node:child_process";
+import { join } from "node:path";
+
+/** Bounded timeout for one PowerShell CIM/NetTCP query on Windows. */
+export const WIN_PROC_TIMEOUT_MS = 4000;
+const WIN_PROC_MAX_BUFFER = 16 * 1024 * 1024;
+
+export type WinProcessInfo = {
+  pid: number;
+  ppid: number;
+  name: string;
+  executablePath: string | null;
+  commandLine: string | null;
+  creationDate: string | null;
+};
+
+export type WinTcpPair = { local: string; remote: string };
+
+export type WinExecDeps = {
+  execSync?: (
+    file: string,
+    args: string[],
+    opts: {
+      encoding: "utf8";
+      timeout: number;
+      maxBuffer: number;
+      stdio: ["ignore", "pipe", "ignore"];
+      windowsHide: boolean;
+    },
+  ) => string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+  throwOnTimeout?: boolean;
+};
+
+export type WinExecAsyncDeps = {
+  exec?: (
+    file: string,
+    args: string[],
+    opts: {
+      encoding: "utf8";
+      timeout: number;
+      maxBuffer: number;
+      windowsHide: boolean;
+    },
+  ) => Promise<string>;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+};
+
+/** Strict numeric Windows PID validation: positive 32-bit safe integer only. */
+export function isValidPid(pid: number): boolean {
+  return Number.isSafeInteger(pid) && pid > 0 && pid <= 0xffffffff;
+}
+
+/** Resolves Windows PowerShell from SystemRoot, avoiding PATH shadowing. */
+export function windowsPowerShellPath(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const sysRoot = env.SystemRoot ?? env.WINDIR;
+  return sysRoot
+    ? join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    : "powershell.exe";
+}
+
+/** Parses an ISO-8601 string or PowerShell `/Date(<ms>)/` JSON value to a UTC ISO string. */
+export function parseWinDate(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim();
+  if (!s) return null;
+  const msMatch = /^\/Date\((-?\d+)(?:[+-]\d{4})?\)\/$/.exec(s);
+  if (msMatch?.[1]) {
+    const ms = Number(msMatch[1]);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
+  return s;
+}
+
+function toWinProcessInfo(raw: unknown): WinProcessInfo | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw))
+    return null;
+  const r = raw as Record<string, unknown>;
+  const pid = Number(r.ProcessId);
+  const ppid = Number(r.ParentProcessId ?? 0);
+  if (!isValidPid(pid) || !Number.isSafeInteger(ppid) || ppid < 0) return null;
+  const name = typeof r.Name === "string" ? r.Name.trim() : "";
+  const executablePath =
+    typeof r.ExecutablePath === "string" && r.ExecutablePath.trim()
+      ? r.ExecutablePath.trim()
+      : null;
+  const commandLine =
+    typeof r.CommandLine === "string" && r.CommandLine.trim()
+      ? r.CommandLine.trim()
+      : null;
+  const creationDate = parseWinDate(r.CreationDateUtc ?? r.CreationDate);
+  return { pid, ppid, name, executablePath, commandLine, creationDate };
+}
+
+/** Parses PowerShell `ConvertTo-Json` output for a single process query. */
+export function parseWinProcessJson(stdout: string): WinProcessInfo | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed)) return toWinProcessInfo(parsed[0]);
+    return toWinProcessInfo(parsed);
+  } catch {
+    return null;
+  }
+}
+
+/** Parses PowerShell `ConvertTo-Json` output for a list (handles 0, 1, or N items). */
+export function parseWinProcessListJson(stdout: string): WinProcessInfo[] {
+  const trimmed = stdout.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    const out: WinProcessInfo[] = [];
+    for (const item of items) {
+      const info = toWinProcessInfo(item);
+      if (info) out.push(info);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Splits a Windows command line into argv tokens following standard Win32
+ * `CommandLineToArgvW` quoting and backslash-escaping rules.
+ */
+export function splitWindowsCommandLine(cmdLine: string): string[] {
+  const args: string[] = [];
+  let i = 0;
+  const n = cmdLine.length;
+  while (i < n) {
+    while (i < n && (cmdLine[i] === " " || cmdLine[i] === "\t")) i++;
+    if (i >= n) break;
+    let cur = "";
+    let inQuotes = false;
+    while (i < n) {
+      const ch = cmdLine[i] as string;
+      if (ch === "\\") {
+        let bs = 0;
+        while (i < n && cmdLine[i] === "\\") {
+          bs++;
+          i++;
+        }
+        if (i < n && cmdLine[i] === '"') {
+          cur += "\\".repeat(Math.floor(bs / 2));
+          if (bs % 2 === 1) {
+            cur += '"';
+            i++;
+          }
+        } else {
+          cur += "\\".repeat(bs);
+        }
+      } else if (ch === '"') {
+        if (inQuotes && cmdLine[i + 1] === '"') {
+          cur += '"';
+          i += 2;
+        } else {
+          inQuotes = !inQuotes;
+          i++;
+        }
+      } else if (!inQuotes && (ch === " " || ch === "\t")) {
+        break;
+      } else {
+        cur += ch;
+        i++;
+      }
+    }
+    args.push(cur);
+  }
+  return args;
+}
+
+/** Basename handling both `/` and `\` separators, with optional `.exe` stripping. */
+export function winBasename(path: string, stripExe = false): string {
+  const base = path.split(/[\\/]/).filter(Boolean).pop() ?? "";
+  return stripExe ? base.replace(/\.exe$/i, "") : base;
+}
+
+const SINGLE_PROC_SCRIPT = (pid: number): string =>
+  `Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,@{Name='CreationDateUtc';Expression={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{$null}}} | ConvertTo-Json -Compress`;
+
+const ANCESTOR_CHAIN_SCRIPT = (pid: number, maxDepth: number): string =>
+  `$map = @{}; Get-CimInstance Win32_Process | ForEach-Object { $map[[int]$_.ProcessId] = $_ }; $cur = ${pid}; $out = @(); for ($i = 0; $i -lt ${maxDepth} -and $cur -gt 0; $i++) { $p = $map[$cur]; if (-not $p) { break }; $out += [pscustomobject]@{ ProcessId = [int]$p.ProcessId; ParentProcessId = [int]$p.ParentProcessId; Name = $p.Name; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationDateUtc = if ($p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') } else { $null } }; $next = [int]$p.ParentProcessId; if ($next -le 0 -or $next -eq $cur) { break }; $cur = $next }; if ($out.Count -gt 0) { $out | ConvertTo-Json -Compress }`;
+
+const ALL_PROCS_SCRIPT =
+  "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,@{Name='CreationDateUtc';Expression={if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}else{$null}}} | ConvertTo-Json -Compress";
+
+const ESTABLISHED_TCP_SCRIPT = (pid: number): string =>
+  `Get-NetTCPConnection -OwningProcess ${pid} -State Established -ErrorAction SilentlyContinue | Select-Object LocalAddress,LocalPort,RemoteAddress,RemotePort | ConvertTo-Json -Compress`;
+
+function runPowerShellSync(
+  script: string,
+  deps: WinExecDeps = {},
+): string | null {
+  const ps = windowsPowerShellPath(deps.env);
+  const args = ["-NoProfile", "-NonInteractive", "-Command", script];
+  const opts = {
+    encoding: "utf8" as const,
+    timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,
+    maxBuffer: WIN_PROC_MAX_BUFFER,
+    stdio: ["ignore", "pipe", "ignore"] as ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+  };
+  try {
+    return deps.execSync
+      ? deps.execSync(ps, args, opts)
+      : execFileSync(ps, args, opts);
+  } catch (e) {
+    if (
+      deps.throwOnTimeout &&
+      (e as NodeJS.ErrnoException | null)?.code === "ETIMEDOUT"
+    ) {
+      throw e;
+    }
+    return null;
+  }
+}
+
+function runPowerShellAsync(
+  script: string,
+  deps: WinExecAsyncDeps = {},
+): Promise<string | null> {
+  const ps = windowsPowerShellPath(deps.env);
+  const args = ["-NoProfile", "-NonInteractive", "-Command", script];
+  const opts = {
+    encoding: "utf8" as const,
+    timeout: deps.timeoutMs ?? WIN_PROC_TIMEOUT_MS,
+    maxBuffer: WIN_PROC_MAX_BUFFER,
+    windowsHide: true,
+  };
+  if (deps.exec) {
+    return deps.exec(ps, args, opts).catch(() => null);
+  }
+  return new Promise((resolve) => {
+    execFile(ps, args, opts, (err, stdout) => resolve(err ? null : stdout));
+  });
+}
+
+/** Inspects a single Windows process by numeric PID via `Get-CimInstance Win32_Process`. */
+export function winProcessInfo(
+  pid: number,
+  deps: WinExecDeps = {},
+): WinProcessInfo | null {
+  if (!isValidPid(pid)) return null;
+  const out = runPowerShellSync(SINGLE_PROC_SCRIPT(pid), deps);
+  return out === null ? null : parseWinProcessJson(out);
+}
+
+/** Async version of `winProcessInfo`. */
+export async function winProcessInfoAsync(
+  pid: number,
+  deps: WinExecAsyncDeps = {},
+): Promise<WinProcessInfo | null> {
+  if (!isValidPid(pid)) return null;
+  const out = await runPowerShellAsync(SINGLE_PROC_SCRIPT(pid), deps);
+  return out === null ? null : parseWinProcessJson(out);
+}
+
+/** Command line of Windows process `pid`, or undefined when gone/unreadable. */
+export function winProcessArgs(
+  pid: number,
+  deps: WinExecDeps = {},
+): string | undefined {
+  return winProcessInfo(pid, deps)?.commandLine ?? undefined;
+}
+
+/** Async command line of Windows process `pid`, or undefined when gone/unreadable. */
+export async function winProcessArgsAsync(
+  pid: number,
+  deps: WinExecAsyncDeps = {},
+): Promise<string | undefined> {
+  return (await winProcessInfoAsync(pid, deps))?.commandLine ?? undefined;
+}
+
+/**
+ * Walks process ancestry starting at `pid` up to `maxDepth` hops in one
+ * PowerShell invocation. Returns `[]` when `pid` is invalid or the query fails.
+ */
+export function winAncestorChain(
+  pid: number,
+  maxDepth = 12,
+  deps: WinExecDeps = {},
+): WinProcessInfo[] {
+  if (!isValidPid(pid)) return [];
+  const depth = Number.isSafeInteger(maxDepth)
+    ? Math.max(1, Math.min(maxDepth, 64))
+    : 12;
+  const out = runPowerShellSync(ANCESTOR_CHAIN_SCRIPT(pid, depth), deps);
+  return out === null ? [] : parseWinProcessListJson(out);
+}
+
+/** Sync process table snapshot keyed by PID, or null on query failure. */
+export function winProcessSnapshot(
+  deps: WinExecDeps = {},
+): Map<number, WinProcessInfo> | null {
+  const out = runPowerShellSync(ALL_PROCS_SCRIPT, deps);
+  if (out === null) return null;
+  const list = parseWinProcessListJson(out);
+  if (list.length === 0) return null;
+  return new Map(list.map((p) => [p.pid, p]));
+}
+
+/** Async list of all running Windows processes, or null on query failure. */
+export async function winProcessListAsync(
+  deps: WinExecAsyncDeps = {},
+): Promise<WinProcessInfo[] | null> {
+  const out = await runPowerShellAsync(ALL_PROCS_SCRIPT, deps);
+  return out === null ? null : parseWinProcessListJson(out);
+}
+
+function formatWinEndpoint(addr: string, port: number): string | null {
+  const a = addr.trim();
+  if (!a || !Number.isSafeInteger(port) || port < 0 || port > 65535)
+    return null;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(a);
+  if (mapped?.[1]) return `${mapped[1]}:${port}`;
+  if (a.includes(":")) return `[${a.toLowerCase()}]:${port}`;
+  return `${a}:${port}`;
+}
+
+/** Parses `Get-NetTCPConnection | ConvertTo-Json` output into endpoint pairs. */
+export function parseWinNetTcpJson(stdout: string): WinTcpPair[] {
+  const trimmed = stdout.trim();
+  if (!trimmed) return [];
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    const items = Array.isArray(parsed) ? parsed : [parsed];
+    const out: WinTcpPair[] = [];
+    for (const item of items) {
+      if (typeof item !== "object" || item === null || Array.isArray(item))
+        continue;
+      const r = item as Record<string, unknown>;
+      if (
+        typeof r.LocalAddress !== "string" ||
+        typeof r.RemoteAddress !== "string"
+      )
+        continue;
+      const local = formatWinEndpoint(r.LocalAddress, Number(r.LocalPort));
+      const remote = formatWinEndpoint(r.RemoteAddress, Number(r.RemotePort));
+      if (local && remote) out.push({ local, remote });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** Established TCP connections owned by Windows process `pid`, or null on failure. */
+export function winEstablishedTcp(
+  pid: number,
+  deps: WinExecDeps = {},
+): WinTcpPair[] | null {
+  if (!isValidPid(pid)) return null;
+  const out = runPowerShellSync(ESTABLISHED_TCP_SCRIPT(pid), deps);
+  return out === null ? null : parseWinNetTcpJson(out);
+}

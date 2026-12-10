@@ -25,7 +25,12 @@ import {
 import { fileURLToPath } from "node:url";
 import { installVersion, isSafeVersion } from "@oa/bus-daemon";
 import { BUS_CMD } from "@oa/bus-protocol";
-import type { Isolation, Service, ServiceProblem } from "../context.ts";
+import type {
+  Isolation,
+  Service,
+  ServiceKind,
+  ServiceProblem,
+} from "../context.ts";
 import type { Deps } from "../deps.ts";
 import type { Env } from "../term.ts";
 import { codexHomeEnv } from "./codex.ts";
@@ -39,6 +44,7 @@ import { readInstallFile, updateInstallFile } from "./step.ts";
 
 export const LAUNCHD_LABEL = "com.open-artifacts.bus";
 export const SYSTEMD_UNIT = "oa-bus.service";
+export const WINDOWS_TASK = "OpenArtifactsBus";
 /** EX_CONFIG: the daemon's exit on revoke. systemd never restarts it. */
 export const REVOKED_EXIT = 78;
 /** An npx cache or a package's own .bin: never for a long-lived service. */
@@ -61,7 +67,7 @@ export function servicePath(
   platform: NodeJS.Platform,
 ): string {
   if (platform !== "darwin" && platform !== "linux")
-    return env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+    return env.PATH ?? env.Path ?? "/usr/local/bin:/usr/bin:/bin";
   const system = [
     "/usr/local/bin",
     ...(platform === "darwin" ? ["/opt/homebrew/bin"] : []),
@@ -157,6 +163,156 @@ StandardError=append:${specifiers(u.err)}
 
 [Install]
 WantedBy=default.target
+`;
+}
+
+/** Per-user runner script under `<home>` that Windows Task Scheduler invokes. */
+export const windowsRunnerOf = (home: string): string =>
+  join(home, "service-runner.mjs");
+
+/** Formats the current Windows account for per-user Task Scheduler XML (`DOMAIN\User` or `User`). */
+export function windowsTaskUserId(
+  user: string,
+  env: Env = {},
+): string | undefined {
+  const u = user.trim();
+  if (!u) return undefined;
+  if (u.includes("\\") || u.includes("@")) return oneLine(u);
+  const domain = (env.USERDOMAIN ?? env.COMPUTERNAME ?? "").trim();
+  return oneLine(domain ? `${domain}\\${u}` : u);
+}
+
+/** Quotes a path for Windows Task Scheduler `<Arguments>`. */
+const winArgQuote = (v: string): string =>
+  `"${oneLine(v).replaceAll('"', '\\"')}"`;
+
+/**
+ * Self-contained Node ESM runner executed by Windows Task Scheduler.
+ * Applies `u.env`, appends stdout/stderr to `u.out` (so `oa-bus logs` works on
+ * Windows), hides the console window, and maps `REVOKED_EXIT` (78) to exit 0
+ * so Task Scheduler does not restart a revoked machine.
+ */
+export function renderWindowsRunner(u: Unit): string {
+  oneLine(u.node);
+  oneLine(u.entry);
+  oneLine(u.out);
+  oneLine(u.err);
+  for (const [k, v] of Object.entries(u.env)) {
+    oneLine(k);
+    oneLine(v);
+  }
+  const cfg = JSON.stringify({
+    node: u.node,
+    entry: u.entry,
+    env: u.env,
+    out: u.out,
+    err: u.err,
+  });
+  return `// Written by oa-bus install: runs the bus daemon under Windows Task Scheduler.
+import { spawn } from "node:child_process";
+import { closeSync, mkdirSync, openSync } from "node:fs";
+import { dirname } from "node:path";
+
+const cfg = ${cfg};
+mkdirSync(dirname(cfg.out), { recursive: true });
+mkdirSync(dirname(cfg.err), { recursive: true });
+const outFd = openSync(cfg.out, "a");
+const errFd = cfg.err === cfg.out ? outFd : openSync(cfg.err, "a");
+const child = spawn(cfg.node, [cfg.entry, "daemon"], {
+  stdio: ["ignore", outFd, errFd],
+  windowsHide: true,
+  env: { ...process.env, ...cfg.env },
+});
+const forward = () => {
+  try {
+    child.kill("SIGTERM");
+  } catch {}
+};
+process.once("SIGINT", forward);
+process.once("SIGTERM", forward);
+child.once("error", () => {
+  try {
+    closeSync(outFd);
+    if (errFd !== outFd) closeSync(errFd);
+  } catch {}
+  process.exit(1);
+});
+child.once("exit", (code) => {
+  try {
+    closeSync(outFd);
+    if (errFd !== outFd) closeSync(errFd);
+  } catch {}
+  if (code === 0 || code === ${REVOKED_EXIT}) process.exit(0);
+  process.exit(code ?? 1);
+});
+`;
+}
+
+export type WindowsTaskXmlOpts = {
+  node: string;
+  runner: string;
+  workDir: string;
+  userId?: string;
+  description?: string;
+};
+
+/**
+ * Windows Task Scheduler v1.2 XML definition for a per-user daemon task that
+ * starts at user logon (`LogonTrigger`) and restarts on failure
+ * (`RestartOnFailure`) with `LeastPrivilege` (no Administrator elevation).
+ */
+export function renderWindowsTaskXml(opts: WindowsTaskXmlOpts): string {
+  const userTag = opts.userId
+    ? `\n      <UserId>${xml(opts.userId)}</UserId>`
+    : "";
+  const desc = opts.description ?? "Open Artifacts bus daemon";
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>${xml(desc)}</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>${userTag}
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">${userTag}
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>true</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+    <RestartOnFailure>
+      <Interval>PT1M</Interval>
+      <Count>999</Count>
+    </RestartOnFailure>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>${xml(opts.node)}</Command>
+      <Arguments>${xml(winArgQuote(opts.runner))}</Arguments>
+      <WorkingDirectory>${xml(opts.workDir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
 `;
 }
 
@@ -375,6 +531,7 @@ export function serviceNames(home: string, userHome: string) {
   return {
     label: suffix ? `${LAUNCHD_LABEL}.${suffix}` : LAUNCHD_LABEL,
     unit: suffix ? `oa-bus-${suffix}.service` : SYSTEMD_UNIT,
+    task: suffix ? `${WINDOWS_TASK}-${suffix}` : WINDOWS_TASK,
   };
 }
 
@@ -386,15 +543,21 @@ const VALUE_FLAGS = new Set(["--home", "--instance"]);
  * terminal, with any global flags before the command.
  */
 export function isOurDaemon(args: string, entry: string): boolean {
-  // The entry's path may hold spaces: one word.
-  const words = args.replaceAll(entry, "\0entry").split(/\s+/);
+  // The entry's path may hold spaces and quotes on Windows: collapse to one word.
+  const words = args
+    .replaceAll(entry, "\0entry")
+    .split(/\s+/)
+    .map((w) => w.replace(/^["']+|["']+$/g, ""))
+    .filter(Boolean);
   const at = words.findIndex(
     (w) =>
       w === "\0entry" ||
       // The bin, the workspace shim, or the package's bundle (an npx cache).
-      /(^|\/)oa-bus(\.m?js|\/dist\/index\.js)?$/.test(w),
+      /(^|[\\/])oa-bus(\.m?js|[\\/]dist[\\/]index\.js)?$/i.test(w) ||
+      /(^|[\\/])service-runner\.mjs$/i.test(w),
   );
   if (at < 0) return false;
+  if (/(^|[\\/])service-runner\.mjs$/i.test(words[at] as string)) return true;
   for (let i = at + 1; i < words.length; i++) {
     const w = words[i] as string;
     if (VALUE_FLAGS.has(w)) i++;
@@ -443,7 +606,7 @@ export type ServiceDeps = {
 };
 
 type Record_ = {
-  kind?: "launchd" | "systemd";
+  kind?: ServiceKind;
   node?: string;
   entry?: string;
   unit?: string;
@@ -455,14 +618,16 @@ type Record_ = {
   env?: Record<string, string>;
 };
 
-/** launchd on macOS, systemd --user on Linux, else a background daemon. */
+/** launchd on macOS, systemd --user on Linux, Task Scheduler on Windows, else a background daemon. */
 export function systemService(d: ServiceDeps): Service {
-  const manager =
+  const manager: ServiceKind | undefined =
     d.platform === "darwin"
       ? "launchd"
       : d.platform === "linux"
         ? "systemd"
-        : undefined;
+        : d.platform === "win32"
+          ? "task-scheduler"
+          : undefined;
   const home = () => resolve(d.home());
   const names = () => serviceNames(home(), d.userHome);
   // win32 has no sh: it keeps the node install ran under.
@@ -478,12 +643,26 @@ export function systemService(d: ServiceDeps): Service {
   // systemd ignores an empty or relative XDG_CONFIG_HOME.
   const xdg = d.env.XDG_CONFIG_HOME;
   const configHome = xdg && isAbsolute(xdg) ? xdg : join(d.userHome, ".config");
+  const localAppData = d.env.LOCALAPPDATA;
+  const winTasksDir = join(
+    localAppData && isAbsolute(localAppData)
+      ? localAppData
+      : join(d.userHome, "AppData", "Local"),
+    "oa-bus",
+    "tasks",
+  );
   const fileName = () =>
-    manager === "launchd" ? `${names().label}.plist` : names().unit;
+    manager === "launchd"
+      ? `${names().label}.plist`
+      : manager === "task-scheduler"
+        ? `${names().task}.xml`
+        : names().unit;
   const fresh = () =>
     manager === "launchd"
       ? join(d.userHome, "Library/LaunchAgents", fileName())
-      : join(configHome, "systemd/user", fileName());
+      : manager === "task-scheduler"
+        ? join(winTasksDir, fileName())
+        : join(configHome, "systemd/user", fileName());
   /** The unit install recorded for this home, if it is one of ours. */
   const recorded = () => {
     const r = record().unit;
@@ -499,6 +678,7 @@ export function systemService(d: ServiceDeps): Service {
   const installed = () => manager !== undefined && present(file());
   /** Doctor checks the launcher named by the installed unit, including pre-rename units. */
   const installedRescue = (): string | undefined => {
+    if (manager === "task-scheduler") return undefined;
     try {
       const unit = readFileSync(file(), "utf8");
       const launchProgram =
@@ -516,7 +696,9 @@ export function systemService(d: ServiceDeps): Service {
   };
   /** HOME or the bus home points away from the account's: its manager is not ours to touch. */
   const fold = (p: string) =>
-    d.platform === "darwin" ? real(p, true).toLowerCase() : real(p, true);
+    d.platform === "darwin" || d.platform === "win32"
+      ? real(p, true).toLowerCase()
+      : real(p, true);
   const insideAccount = (p: string) => {
     if (d.accountHome === undefined) return true;
     const r = relative(fold(d.accountHome), fold(p));
@@ -524,7 +706,7 @@ export function systemService(d: ServiceDeps): Service {
   };
   const isolated = (): Isolation | undefined => {
     if (manager === undefined || d.accountHome === undefined) return undefined;
-    // macOS volumes are case-insensitive (fold).
+    // macOS and Windows volumes are case-insensitive (fold).
     const account = fold(d.accountHome);
     if (fold(d.userHome) !== account) return "home";
     if (!insideAccount(home())) return "bus-home";
@@ -535,6 +717,7 @@ export function systemService(d: ServiceDeps): Service {
   const domain = `gui/${d.uid}`;
   const systemctl = (...args: string[]) =>
     d.exec("systemctl", ["--user", ...args]);
+  const schtasks = (...args: string[]) => d.exec("schtasks", args);
 
   /** Waits, bounded, for the socket to go quiet; the pid still answering, if any. */
   async function quiet(): Promise<number | undefined> {
@@ -593,6 +776,36 @@ export function systemService(d: ServiceDeps): Service {
       if (args[0] !== "daemon-reload") await systemctl("disable", unit);
       rmSync(f, { force: true });
       if (args[0] !== "daemon-reload") await systemctl("daemon-reload");
+      return "failed";
+    }
+    return "started";
+  }
+
+  async function startWindowsTask(
+    f: string,
+    u: Unit,
+  ): Promise<"started" | "failed"> {
+    const task = names().task;
+    const runner = windowsRunnerOf(home());
+    writeReplacing(runner, renderWindowsRunner(u));
+    writeReplacing(
+      f,
+      renderWindowsTaskXml({
+        node: u.node,
+        runner,
+        workDir: home(),
+        userId: windowsTaskUserId(d.user, d.env),
+      }),
+    );
+    if ((await schtasks("/Create", "/TN", task, "/XML", f, "/F")).code !== 0) {
+      rmSync(f, { force: true });
+      rmSync(runner, { force: true });
+      return "failed";
+    }
+    if ((await schtasks("/Run", "/TN", task)).code !== 0) {
+      await schtasks("/Delete", "/TN", task, "/F");
+      rmSync(f, { force: true });
+      rmSync(runner, { force: true });
       return "failed";
     }
     return "started";
@@ -660,6 +873,8 @@ export function systemService(d: ServiceDeps): Service {
         await d.exec("launchctl", ["bootout", `${domain}/${names().label}`]);
       else if (manager === "systemd" && installed())
         await systemctl("stop", names().unit);
+      else if (manager === "task-scheduler" && installed())
+        await schtasks("/End", "/TN", names().task);
       // Isolated: only the fallback daemon this home recorded is ours to stop.
       const left = await stopDaemon(skipped !== undefined);
       if (left !== undefined) return { running: left };
@@ -678,7 +893,9 @@ export function systemService(d: ServiceDeps): Service {
           ? await startLaunchd(f, unit)
           : manager === "systemd"
             ? await startSystemd(f, unit)
-            : "failed";
+            : manager === "task-scheduler"
+              ? await startWindowsTask(f, unit)
+              : "failed";
       if (started === "started") {
         retireLegacyRescue(h);
         updateInstallFile(installFile(), {
@@ -724,12 +941,21 @@ export function systemService(d: ServiceDeps): Service {
         return { stopped: true };
       }
       const f = file();
-      const { label, unit } = names();
+      const { label, unit, task } = names();
       if (manager === "launchd")
         await d.exec("launchctl", ["bootout", `${domain}/${label}`]);
-      else await systemctl("disable", "--now", unit);
+      else if (manager === "task-scheduler") {
+        await schtasks("/End", "/TN", task);
+        await schtasks("/Delete", "/TN", task, "/F");
+        rmSync(windowsRunnerOf(home()), { force: true });
+      } else await systemctl("disable", "--now", unit);
       rmSync(f, { force: true });
       if (manager === "systemd") await systemctl("daemon-reload");
+      if (manager === "task-scheduler") {
+        // Task Scheduler /End terminates the runner; ensure the child daemon stops too.
+        const still = await stopDaemon();
+        if (still !== undefined) return { unit: manager, running: still };
+      }
       // `--purge` next refuses while the daemon still answers.
       const left = await quiet();
       if (left !== undefined) return { unit: manager, running: left };
@@ -805,6 +1031,20 @@ export function systemService(d: ServiceDeps): Service {
           // A loaded job with no pid has exited (or not spawned yet).
           return r.code === 0 && /\bpid = \d+/.test(r.stdout);
         }
+        if (manager === "task-scheduler") {
+          const r = await schtasks(
+            "/Query",
+            "/TN",
+            names().task,
+            "/FO",
+            "LIST",
+          );
+          if (r.code !== 0) return false;
+          if (/(?:^|\r?\n)Status:\s*Running\b/i.test(r.stdout)) return true;
+          if (/(?:^|\r?\n)Status:\s*\S+/i.test(r.stdout)) return false;
+          // Non-English Windows localizes the Status label: fall back to live pipe probe.
+          return (await d.daemonPid()) !== undefined;
+        }
         const r = await systemctl(
           "show",
           "-p",
@@ -835,11 +1075,13 @@ export function systemService(d: ServiceDeps): Service {
       const re =
         manager === "launchd"
           ? /^com\.open-artifacts\.bus\.[0-9a-f]{8}\.plist$/
-          : /^oa-bus-[0-9a-f]{8}\.service$/;
+          : manager === "task-scheduler"
+            ? /^OpenArtifactsBus-[0-9a-f]{8}\.xml$/
+            : /^oa-bus-[0-9a-f]{8}\.service$/;
       try {
         return readdirSync(dir)
           .filter((f) => re.test(f) && f !== own)
-          .map((f) => f.replace(/\.(plist|service)$/, ""))
+          .map((f) => f.replace(/\.(plist|service|xml)$/, ""))
           .sort();
       } catch {
         return [];
@@ -857,6 +1099,11 @@ export function systemService(d: ServiceDeps): Service {
         !existsSync(join(d.lingerDir ?? "/var/lib/systemd/linger", d.user))
       )
         out.push({ kind: "linger-off" });
+      if (manager === "task-scheduler") {
+        const runner = windowsRunnerOf(home());
+        if (!existsSync(runner))
+          out.push({ kind: "rescue-missing", path: runner });
+      }
       // A unit that runs the rescue shim needs it there and owner-only (#2552).
       const r = installedRescue();
       if (r) {

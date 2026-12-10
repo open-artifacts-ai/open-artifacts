@@ -1,0 +1,366 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { guardServiceManager } from "../src/deps.ts";
+import {
+  isOurDaemon,
+  REVOKED_EXIT,
+  renderWindowsRunner,
+  renderWindowsTaskXml,
+  serviceNames,
+  systemService,
+  WINDOWS_TASK,
+  windowsRunnerOf,
+  windowsTaskUserId,
+} from "../src/steps/service.ts";
+
+const dirs: string[] = [];
+const mkTmp = () => {
+  const d = mkdtempSync(join(tmpdir(), "oa-win-svc-"));
+  dirs.push(d);
+  return d;
+};
+
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+describe("Windows Task Scheduler XML, runner, and helpers (#2792, #4260)", () => {
+  it("names default and alongside Windows tasks deterministically", () => {
+    const userHome = mkTmp();
+    const def = join(userHome, ".oa-bus");
+    const other = join(userHome, ".oa-bus-alt");
+    expect(serviceNames(def, userHome).task).toBe(WINDOWS_TASK);
+    expect(serviceNames(other, userHome).task).toMatch(
+      /^OpenArtifactsBus-[0-9a-f]{8}$/,
+    );
+  });
+
+  it("formats per-user Windows Task Scheduler UserId safely", () => {
+    expect(windowsTaskUserId("alice", { USERDOMAIN: "MYPC" })).toBe(
+      "MYPC\\alice",
+    );
+    expect(windowsTaskUserId("alice", { COMPUTERNAME: "BOX" })).toBe(
+      "BOX\\alice",
+    );
+    expect(windowsTaskUserId("CORP\\alice", { USERDOMAIN: "IGNORED" })).toBe(
+      "CORP\\alice",
+    );
+    expect(windowsTaskUserId("alice@corp.local", {})).toBe("alice@corp.local");
+    expect(windowsTaskUserId("alice", {})).toBe("alice");
+    expect(windowsTaskUserId("   ", {})).toBeUndefined();
+  });
+
+  it("renders valid LeastPrivilege LogonTrigger + RestartOnFailure Task Scheduler XML", () => {
+    const xml = renderWindowsTaskXml({
+      node: "C:\\Program Files\\nodejs\\node.exe",
+      runner: "C:\\Users\\Jane & Doe\\.oa-bus\\service-runner.mjs",
+      workDir: "C:\\Users\\Jane & Doe\\.oa-bus",
+      userId: "DESKTOP-1\\Jane & Doe",
+    });
+    expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
+    expect(xml).toContain("<LogonTrigger>");
+    expect(xml).toContain("<UserId>DESKTOP-1\\Jane &amp; Doe</UserId>");
+    expect(xml).toContain("<LogonType>InteractiveToken</LogonType>");
+    expect(xml).toContain("<RunLevel>LeastPrivilege</RunLevel>");
+    expect(xml).toContain("<RestartOnFailure>");
+    expect(xml).toContain("<Interval>PT1M</Interval>");
+    expect(xml).toContain("<Count>999</Count>");
+    expect(xml).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>");
+    expect(xml).toContain(
+      "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+    );
+    expect(xml).toContain(
+      "<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+    );
+    expect(xml).toContain(
+      "<Command>C:\\Program Files\\nodejs\\node.exe</Command>",
+    );
+    expect(xml).toContain(
+      "<Arguments>&quot;C:\\Users\\Jane &amp; Doe\\.oa-bus\\service-runner.mjs&quot;</Arguments>",
+    );
+    expect(() =>
+      renderWindowsTaskXml({
+        node: "C:\\node.exe\nmalicious",
+        runner: "C:\\runner.mjs",
+        workDir: "C:\\home",
+      }),
+    ).toThrow(/line break/);
+  });
+
+  it("renders self-contained Windows runner handling REVOKED_EXIT and windowsHide", () => {
+    const runner = renderWindowsRunner({
+      node: "C:\\Program Files\\nodejs\\node.exe",
+      entry: "C:\\Users\\alice\\.oa-bus\\bin\\dist\\index.js",
+      env: { OA_BUS_SERVICE: "1", PATH: "C:\\Program Files\\nodejs" },
+      out: "C:\\Users\\alice\\.oa-bus\\logs\\daemon.log",
+      err: "C:\\Users\\alice\\.oa-bus\\logs\\daemon.log",
+    });
+    expect(runner).toContain("windowsHide: true");
+    expect(runner).toContain(`code === ${REVOKED_EXIT}`);
+    expect(runner).toContain('"OA_BUS_SERVICE":"1"');
+    expect(() =>
+      renderWindowsRunner({
+        node: "C:\\node.exe",
+        entry: "C:\\entry.js",
+        env: { BAD: "line1\nline2" },
+        out: "C:\\out.log",
+        err: "C:\\err.log",
+      }),
+    ).toThrow(/line break/);
+  });
+
+  it("isOurDaemon recognizes Windows quoted paths, backslashes, and service-runner.mjs", () => {
+    const entry = "C:\\Users\\Jane Doe\\.oa-bus\\bin\\dist\\index.js";
+    expect(
+      isOurDaemon(
+        `"C:\\Program Files\\nodejs\\node.exe" "${entry}" daemon`,
+        entry,
+      ),
+    ).toBe(true);
+    expect(
+      isOurDaemon(
+        '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\alice\\.oa-bus\\service-runner.mjs"',
+        entry,
+      ),
+    ).toBe(true);
+    expect(
+      isOurDaemon(
+        '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\alice\\oa-bus\\dist\\index.js" --home C:\\x daemon',
+        entry,
+      ),
+    ).toBe(true);
+    expect(
+      isOurDaemon(
+        `"C:\\Program Files\\nodejs\\node.exe" "${entry}" doctor`,
+        entry,
+      ),
+    ).toBe(false);
+    expect(
+      isOurDaemon('"C:\\Program Files\\nodejs\\node.exe" server.js', entry),
+    ).toBe(false);
+  });
+
+  it("guardServiceManager refuses unmocked schtasks under vitest", () => {
+    expect(() =>
+      guardServiceManager("schtasks", ["/Create"], { VITEST: "true" }),
+    ).toThrow(/refusing to run schtasks under vitest/);
+    expect(() =>
+      guardServiceManager("schtasks.exe", ["/Query"], { VITEST: "true" }),
+    ).toThrow(/refusing to run schtasks\.exe under vitest/);
+  });
+});
+
+describe("systemService on win32 (Task Scheduler lifecycle)", () => {
+  function setup(
+    opts: {
+      exec?: (
+        cmd: string,
+        args: string[],
+      ) => Promise<{ code: number; stdout: string; stderr: string }>;
+      daemonPid?: () => Promise<number | undefined>;
+      processArgs?: (pid: number) => string | undefined;
+      accountHome?: string;
+      busHome?: string;
+    } = {},
+  ) {
+    const root = mkTmp();
+    const userHome = join(root, "user");
+    const home = opts.busHome ?? join(userHome, ".oa-bus");
+    const localAppData = join(userHome, "AppData", "Local");
+    const fakeNode = join(root, "node.exe");
+    const fakePkg = join(root, "pkg");
+    mkdirSync(join(fakePkg, "dist"), { recursive: true });
+    mkdirSync(userHome, { recursive: true });
+    writeFileSync(fakeNode, "");
+    writeFileSync(join(fakePkg, "dist", "index.js"), "console.log('ok');\n");
+    writeFileSync(
+      join(fakePkg, "package.json"),
+      JSON.stringify({ version: "0.411.2" }),
+    );
+
+    const calls: Array<{ cmd: string; args: string[] }> = [];
+    const exec =
+      opts.exec ??
+      (async (cmd: string, args: string[]) => {
+        calls.push({ cmd, args });
+        if (cmd === "schtasks" && args[0] === "/Query") {
+          return {
+            code: 0,
+            stdout: "TaskName: \\OpenArtifactsBus\r\nStatus: Running\r\n",
+            stderr: "",
+          };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      });
+    const spawnDaemon = vi.fn(() => 9999);
+    const kill = vi.fn();
+
+    const svc = systemService({
+      platform: "win32",
+      userHome,
+      accountHome: opts.accountHome ?? userHome,
+      home: () => home,
+      env: {
+        LOCALAPPDATA: localAppData,
+        USERDOMAIN: "WORKSTATION",
+        PATH: root,
+      },
+      exec,
+      sleep: async () => {},
+      execPath: fakeNode,
+      uid: 0,
+      user: "alice",
+      source: () => ({
+        kind: "bundle",
+        file: join(fakePkg, "dist", "index.js"),
+      }),
+      daemonPid: opts.daemonPid ?? (async () => undefined),
+      processArgs: opts.processArgs ?? (() => undefined),
+      kill,
+      spawnDaemon,
+    });
+
+    const xmlFile = join(
+      localAppData,
+      "oa-bus",
+      "tasks",
+      `${WINDOWS_TASK}.xml`,
+    );
+    return {
+      svc,
+      root,
+      userHome,
+      home,
+      localAppData,
+      fakeNode,
+      xmlFile,
+      calls,
+      spawnDaemon,
+      kill,
+    };
+  }
+
+  it("ensure installs XML + runner, registers & runs Task Scheduler task, and reports alive/problems/others", async () => {
+    const t = setup();
+    expect(t.svc.kind).toBeUndefined();
+
+    const res = await t.svc.ensure();
+    expect(res).toEqual({});
+    expect(t.svc.kind).toBe("task-scheduler");
+    expect(t.svc.fallback).toBe(false);
+    expect(t.spawnDaemon).not.toHaveBeenCalled();
+
+    expect(existsSync(t.xmlFile)).toBe(true);
+    expect(existsSync(windowsRunnerOf(t.home))).toBe(true);
+    const xmlText = readFileSync(t.xmlFile, "utf8");
+    expect(xmlText).toContain("<LogonTrigger>");
+    expect(xmlText).toContain("<RestartOnFailure>");
+    expect(xmlText).toContain("<UserId>WORKSTATION\\alice</UserId>");
+
+    expect(t.calls).toEqual([
+      {
+        cmd: "schtasks",
+        args: ["/Create", "/TN", WINDOWS_TASK, "/XML", t.xmlFile, "/F"],
+      },
+      { cmd: "schtasks", args: ["/Run", "/TN", WINDOWS_TASK] },
+    ]);
+
+    expect(await t.svc.alive?.()).toBe(true);
+    expect(t.svc.problems?.()).toEqual([]);
+
+    // Missing runner is reported by doctor problems().
+    rmSync(windowsRunnerOf(t.home));
+    expect(t.svc.problems?.()).toEqual([
+      { kind: "rescue-missing", path: windowsRunnerOf(t.home) },
+    ]);
+
+    // Missing node is reported by doctor problems().
+    rmSync(t.fakeNode);
+    expect(t.svc.problems?.()).toContainEqual({
+      kind: "node-missing",
+      node: t.fakeNode,
+    });
+
+    // others() lists other hashed task XML files in the same tasks dir.
+    const tasksDir = join(t.localAppData, "oa-bus", "tasks");
+    writeFileSync(join(tasksDir, "OpenArtifactsBus-1234abcd.xml"), "<Task/>");
+    writeFileSync(join(tasksDir, "unrelated.xml"), "<Task/>");
+    expect(t.svc.others?.()).toEqual(["OpenArtifactsBus-1234abcd"]);
+  });
+
+  it("remove ends & deletes the scheduled task and cleans up XML and runner", async () => {
+    const t = setup();
+    await t.svc.ensure();
+    t.calls.length = 0;
+
+    const removed = await t.svc.remove();
+    expect(removed).toEqual({ unit: "task-scheduler" });
+    expect(t.calls).toEqual([
+      { cmd: "schtasks", args: ["/End", "/TN", WINDOWS_TASK] },
+      { cmd: "schtasks", args: ["/Delete", "/TN", WINDOWS_TASK, "/F"] },
+    ]);
+    expect(existsSync(t.xmlFile)).toBe(false);
+    expect(existsSync(windowsRunnerOf(t.home))).toBe(false);
+    expect(t.svc.kind).toBeUndefined();
+  });
+
+  it("alive handles Status: Ready, failed Query, and localized Windows fallback to daemonPid", async () => {
+    let queryOut = { code: 0, stdout: "Status: Ready\r\n", stderr: "" };
+    let livePid: number | undefined = 777;
+    const t = setup({
+      daemonPid: async () => livePid,
+      exec: async (cmd, args) => {
+        if (cmd === "schtasks" && args[0] === "/Query") return queryOut;
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    // Ensure needs daemonPid undefined during initial stop check.
+    livePid = undefined;
+    await t.svc.ensure();
+
+    expect(await t.svc.alive?.()).toBe(false);
+
+    queryOut = { code: 1, stdout: "", stderr: "not found" };
+    expect(await t.svc.alive?.()).toBe(false);
+
+    // Non-English Windows: no ASCII "Status:" line -> falls back to daemonPid().
+    queryOut = { code: 0, stdout: "Estado: En ejecucion\r\n", stderr: "" };
+    livePid = 777;
+    expect(await t.svc.alive?.()).toBe(true);
+    livePid = undefined;
+    expect(await t.svc.alive?.()).toBe(false);
+  });
+
+  it("falls back to spawnDaemon and removes task files when schtasks /Create fails", async () => {
+    const t = setup({
+      exec: async () => ({ code: 1, stdout: "", stderr: "Access is denied." }),
+    });
+    const res = await t.svc.ensure();
+    expect(res).toEqual({});
+    expect(t.svc.kind).toBeUndefined();
+    expect(t.svc.fallback).toBe(true);
+    expect(t.spawnDaemon).toHaveBeenCalledTimes(1);
+    expect(existsSync(t.xmlFile)).toBe(false);
+    expect(existsSync(windowsRunnerOf(t.home))).toBe(false);
+  });
+
+  it("respects isolation when bus home is outside accountHome", async () => {
+    const outside = mkTmp();
+    const t = setup({
+      busHome: join(outside, ".oa-bus"),
+    });
+    expect(t.svc.isolated).toBe("bus-home");
+    const res = await t.svc.ensure();
+    expect(res.skipped).toBe("bus-home");
+    expect(t.calls).toEqual([]);
+  });
+});

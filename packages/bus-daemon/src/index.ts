@@ -31,6 +31,7 @@ import {
   type Hello,
   type HelloResult,
   habitsOff,
+  isNamedPipePath,
   isWellFormed,
   lateDeliveredText,
   receiptText,
@@ -5692,19 +5693,23 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       announceSessions();
     },
   }).catch(socketInUse);
-  // A cleaner or a hand may remove the socket: adapters would get ENOENT forever.
-  const bound = lstatSync(listenPath);
-  const socketWatch = setInterval(() => {
-    let now: ReturnType<typeof lstatSync> | undefined;
-    try {
-      now = lstatSync(listenPath);
-    } catch {}
-    if (now?.ino === bound.ino && now.dev === bound.dev) return;
-    clearInterval(socketWatch);
-    log(`the daemon socket ${listenPath} was removed or replaced`);
-    deps.onSocketLost?.();
-  }, deps.socketCheckMs ?? 60_000);
-  socketWatch.unref();
+  // A cleaner or a hand may remove a POSIX socket: adapters would get ENOENT forever.
+  // Windows named pipes are kernel objects with no filesystem entry to stat or watch.
+  let socketWatch: ReturnType<typeof setInterval> | undefined;
+  if (!isNamedPipePath(listenPath) && process.platform !== "win32") {
+    const bound = lstatSync(listenPath);
+    socketWatch = setInterval(() => {
+      let now: ReturnType<typeof lstatSync> | undefined;
+      try {
+        now = lstatSync(listenPath);
+      } catch {}
+      if (now?.ino === bound.ino && now.dev === bound.dev) return;
+      if (socketWatch) clearInterval(socketWatch);
+      log(`the daemon socket ${listenPath} was removed or replaced`);
+      deps.onSocketLost?.();
+    }, deps.socketCheckMs ?? 60_000);
+    socketWatch.unref();
+  }
 
   /**
    * agy S2: each live Antigravity conversation, kept so a restarted daemon
@@ -7454,7 +7459,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         running: runVersion,
         hub: () => hub.open && main.helloed,
         // Socket bound, and every live session announced and answered.
-        local: () => existsSync(listenPath) && main.upIds.size === 0,
+        local: () =>
+          (isNamedPipePath(listenPath) ||
+            process.platform === "win32" ||
+            existsSync(listenPath)) &&
+          main.upIds.size === 0,
         exit: upd.exit,
         log,
         ...(upd.every ? { every: upd.every } : {}),
@@ -7566,7 +7575,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       selfCheck?.stop();
       updater?.stop();
       if (reportTimer) clearInterval(reportTimer);
-      clearInterval(socketWatch);
+      if (socketWatch) clearInterval(socketWatch);
       clearInterval(watcher);
       clearInterval(retry);
       delivery.stop();

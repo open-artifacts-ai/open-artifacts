@@ -24,34 +24,37 @@ afterEach(() => {
 });
 
 describe("logs win32 POSIX mode-bit guard (#4260)", () => {
-  it("POSIX rejects 0o755 and 0o777 logs folders while accepting 0o700", async () => {
-    for (const badMode of [0o755, 0o777]) {
-      const ctx = fakeCtx({ platform: "linux x64" });
-      const logDir = join(ctx.home, "logs");
-      mkdirSync(logDir, { recursive: true });
-      chmodSync(logDir, badMode);
-      writeFileSync(join(logDir, "daemon.log"), "secret line\n");
+  it.skipIf(process.platform === "win32")(
+    "POSIX rejects 0o755 and 0o777 logs folders while accepting 0o700",
+    async () => {
+      for (const badMode of [0o755, 0o777]) {
+        const ctx = fakeCtx({ platform: "linux x64" });
+        const logDir = join(ctx.home, "logs");
+        mkdirSync(logDir, { recursive: true });
+        chmodSync(logDir, badMode);
+        writeFileSync(join(logDir, "daemon.log"), "secret line\n");
 
-      expect(checkLogDir(logDir, "linux")).toEqual({
-        ok: false,
-        why: "it is open to other users (want mode 0700)",
-      });
-      expect(await logs(ctx)).toBe(1);
-      expect(ctx.out().join("\n")).toContain(
-        "it is open to other users (want mode 0700)",
-      );
-    }
+        expect(checkLogDir(logDir, "linux")).toEqual({
+          ok: false,
+          why: "it is open to other users (want mode 0700)",
+        });
+        expect(await logs(ctx)).toBe(1);
+        expect(ctx.out().join("\n")).toContain(
+          "it is open to other users (want mode 0700)",
+        );
+      }
 
-    const okCtx = fakeCtx({ platform: "darwin arm64" });
-    const okDir = join(okCtx.home, "logs");
-    mkdirSync(okDir, { recursive: true });
-    chmodSync(okDir, 0o700);
-    writeFileSync(join(okDir, "daemon.log"), "started\n");
+      const okCtx = fakeCtx({ platform: "darwin arm64" });
+      const okDir = join(okCtx.home, "logs");
+      mkdirSync(okDir, { recursive: true });
+      chmodSync(okDir, 0o700);
+      writeFileSync(join(okDir, "daemon.log"), "started\n");
 
-    expect(checkLogDir(okDir, "darwin").ok).toBe(true);
-    expect(await logs(okCtx)).toBe(0);
-    expect(okCtx.out()).toEqual(["started"]);
-  });
+      expect(checkLogDir(okDir, "darwin").ok).toBe(true);
+      expect(await logs(okCtx)).toBe(0);
+      expect(okCtx.out()).toEqual(["started"]);
+    },
+  );
 
   it("win32 skips POSIX mode-bit rejection for 0o755 and 0o777 logs folders", async () => {
     for (const mode of [0o755, 0o777]) {
@@ -96,7 +99,9 @@ describe("logs win32 POSIX mode-bit guard (#4260)", () => {
   });
 
   it("both POSIX and win32 skip symlinked daemon.log files", async () => {
-    for (const platform of ["linux x64", "win32 x64"]) {
+    const platforms =
+      process.platform === "win32" ? ["win32 x64"] : ["linux x64", "win32 x64"];
+    for (const platform of platforms) {
       const outside = mkTmp();
       const secret = join(outside, "secret.txt");
       writeFileSync(secret, "do not leak\n");

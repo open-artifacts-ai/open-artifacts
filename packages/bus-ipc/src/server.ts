@@ -109,11 +109,57 @@ export type ServeOptions = {
 
 export type ServedDaemon = { close: () => Promise<void>; mode: number };
 
+/** True for a Windows named pipe path (`\\.\pipe\...` or `\\?\pipe\...`). */
+export function isNamedPipePath(path: string): boolean {
+  return /^\\\\[.?]\\pipe\\/i.test(path);
+}
+
+/** Injectable I/O seams for cross-platform unit tests. */
+export type ServeIo = {
+  platform?: string;
+  probe?: (path: string) => Promise<boolean>;
+  createServer?: typeof createServer;
+  mkdirSync?: typeof mkdirSync;
+  chmodSync?: typeof chmodSync;
+  lstatSync?: typeof lstatSync;
+  rmSync?: typeof rmSync;
+  statSync?: typeof statSync;
+  linkSync?: typeof linkSync;
+  renameSync?: typeof renameSync;
+};
+
+/** Probes whether a live listener already answers on `path`. */
+function probeLiveSocket(path: string, timeoutMs = 500): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const done = (v: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(v);
+    };
+    const probe = connect(path);
+    probe.once("connect", () => {
+      probe.destroy();
+      done(true);
+    });
+    probe.once("error", () => done(false));
+    probe.setTimeout(timeoutMs, () => {
+      probe.destroy();
+      done(false);
+    });
+  });
+}
+
+const addrInUseError = (path: string) =>
+  Object.assign(new Error(`daemon already listening on ${path}`), {
+    code: "EADDRINUSE",
+  });
+
 /** Unlinks a socket file left by a dead daemon; throws EADDRINUSE if something still answers. */
-async function clearStale(path: string): Promise<void> {
+async function clearStale(path: string, io: ServeIo = {}): Promise<void> {
   let st: ReturnType<typeof lstatSync>;
   try {
-    st = lstatSync(path);
+    st = (io.lstatSync ?? lstatSync)(path);
   } catch {
     return;
   }
@@ -122,39 +168,59 @@ async function clearStale(path: string): Promise<void> {
       code: "ENOTSOCK",
     });
   }
-  const live = await new Promise<boolean>((resolve) => {
-    const probe = connect(path);
-    probe.once("connect", () => {
-      probe.destroy();
-      resolve(true);
-    });
-    probe.once("error", () => resolve(false));
-  });
-  if (live) {
-    throw Object.assign(new Error(`daemon already listening on ${path}`), {
-      code: "EADDRINUSE",
-    });
-  }
-  rmSync(path, { force: true });
+  const live = await (io.probe ?? probeLiveSocket)(path);
+  if (live) throw addrInUseError(path);
+  (io.rmSync ?? rmSync)(path, { force: true });
 }
 
-export async function serveDaemon(opts: ServeOptions): Promise<ServedDaemon> {
-  const parent = dirname(opts.path);
-  mkdirSync(parent, { recursive: true, mode: 0o700 });
-  chmodSync(parent, 0o700);
-  await clearStale(opts.path);
+export async function serveDaemon(
+  opts: ServeOptions,
+  io: ServeIo = {},
+): Promise<ServedDaemon> {
+  const namedPipe =
+    isNamedPipePath(opts.path) || (io.platform ?? process.platform) === "win32";
+  if (namedPipe) {
+    // Named pipes are kernel objects on Windows: never mkdir, chmod, lstat, or unlink.
+    if (await (io.probe ?? probeLiveSocket)(opts.path))
+      throw addrInUseError(opts.path);
+  } else {
+    const parent = dirname(opts.path);
+    (io.mkdirSync ?? mkdirSync)(parent, { recursive: true, mode: 0o700 });
+    (io.chmodSync ?? chmodSync)(parent, 0o700);
+    await clearStale(opts.path, io);
+  }
   const sockets = new Set<Socket>();
-  const server: Server = createServer((sock: Socket) => {
+  const server: Server = (io.createServer ?? createServer)((sock: Socket) => {
     sockets.add(sock);
     sock.once("close", () => sockets.delete(sock));
     handle(sock, opts);
   });
   await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(opts.path, () => resolve());
+    server.once("error", (err: NodeJS.ErrnoException) => {
+      if (namedPipe && err.code === "EADDRINUSE") {
+        reject(addrInUseError(opts.path));
+        return;
+      }
+      reject(err);
+    });
+    if (namedPipe) {
+      server.listen({ path: opts.path, exclusive: true }, () => resolve());
+    } else {
+      server.listen(opts.path, () => resolve());
+    }
   });
-  chmodSync(opts.path, 0o600);
-  const st = statSync(opts.path);
+  if (namedPipe) {
+    return {
+      mode: 0o600,
+      close: () =>
+        new Promise<void>((resolve) => {
+          for (const s of sockets) s.destroy();
+          server.close(() => resolve());
+        }),
+    };
+  }
+  (io.chmodSync ?? chmodSync)(opts.path, 0o600);
+  const st = (io.statSync ?? statSync)(opts.path);
   const mode = st.mode & 0o777;
   return {
     mode,
@@ -165,16 +231,16 @@ export async function serveDaemon(opts: ServeOptions): Promise<ServedDaemon> {
         // it is no longer our socket, park a hard link and put it back after.
         let parked: string | undefined;
         try {
-          const now = statSync(opts.path);
+          const now = (io.statSync ?? statSync)(opts.path);
           if (now.ino !== st.ino || now.dev !== st.dev) {
             parked = `${opts.path}.keep-${process.pid}`;
-            linkSync(opts.path, parked);
+            (io.linkSync ?? linkSync)(opts.path, parked);
           }
         } catch {}
         server.close(() => {
           if (parked) {
             try {
-              renameSync(parked, opts.path);
+              (io.renameSync ?? renameSync)(parked, opts.path);
             } catch {}
           }
           resolve();

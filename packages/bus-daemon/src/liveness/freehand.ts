@@ -20,7 +20,11 @@ import {
   resolve,
 } from "node:path";
 import { claudeProcStartOf } from "@oa/bus-adapter-claude-code";
-import { systemTool } from "@oa/bus-ipc";
+import {
+  splitWindowsCommandLine,
+  systemTool,
+  winProcessInfo,
+} from "@oa/bus-ipc";
 import { AgentRefSchema } from "@oa/bus-protocol";
 import { devParts } from "../codex-attest.ts";
 import { type GroupCheck, ownGroup, readOwnFile } from "../own-file.ts";
@@ -1529,6 +1533,10 @@ export function defaultFreehandProcArgv(
   deps: Pick<FreeHandPersistentDeps, "platform" | "procRoot"> = {},
 ): string[] | null {
   const platform = deps.platform ?? process.platform;
+  if (platform === "win32") {
+    const cmdLine = winProcessInfo(pid)?.commandLine;
+    return cmdLine ? splitWindowsCommandLine(cmdLine) : null;
+  }
   return platform === "linux"
     ? linuxProcArgv(pid, deps.procRoot)
     : posixProcArgv(pid);
@@ -1540,6 +1548,7 @@ export function defaultFreehandProcUid(
   deps: Pick<FreeHandPersistentDeps, "platform" | "procRoot"> = {},
 ): { ruid: number; euid: number } | null {
   const platform = deps.platform ?? process.platform;
+  if (platform === "win32") return null;
   return platform === "linux"
     ? linuxProcUid(pid, deps.procRoot)
     : posixProcUid(pid);

@@ -12,6 +12,7 @@ import {
   type DaemonClient,
   type Hello,
 } from "@oa/bus-ipc";
+import { procStartOf } from "@oa/bus-ipc/process-start";
 import type { Root } from "./roots.ts";
 
 /** What a Link is: the bus-ipc client. Replaced in tests. */
@@ -27,8 +28,15 @@ export class LinkError extends Error {
   }
 }
 
-/** `TZ=UTC LC_ALL=C ps -o lstart=`: the form the daemon re-reads to attest this process. */
+/** Process start time matching what bus-daemon re-reads to attest this process. */
 export function procStart(pid: number = process.pid): string | undefined {
+  if (process.platform === "win32") {
+    try {
+      return procStartOf(pid) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
   try {
     return (
       execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {

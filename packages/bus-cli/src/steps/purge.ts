@@ -30,6 +30,7 @@ const FILES = [
   "rescue",
   "rescue-node",
   "rescue.mjs",
+  "service-runner.mjs",
   "update-reports.json",
   "update-request.json",
   "login.active",
@@ -52,6 +53,7 @@ const TEMP = [
   /^update-request\.json\.(\d+\.tmp|taken\.\d+)$/,
   /^bin\.\d+\.rescue$/,
   /^rescue(-node|\.mjs)?\.\d+\.tmp$/,
+  /^service-runner\.mjs\.\d+\.tmp$/,
 ];
 /**
  * Folders Open Artifacts bus creates, and what in them is the bus's. A folder goes only
@@ -188,6 +190,6 @@ export function purge(
     }
     if (rmdirIfEmpty(dir)) removed.push(folder.path);
   }
-  purgeShort(short, removed);
+  if (process.platform !== "win32") purgeShort(short, removed);
   return { removed, leftDir: !rmdirIfEmpty(home) };
 }

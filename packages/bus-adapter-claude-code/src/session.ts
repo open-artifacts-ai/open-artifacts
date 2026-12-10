@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { ADAPTER_CAPS, CLIENT_VERSION, fitName, Hello } from "@oa/bus-ipc";
+import {
+  ADAPTER_CAPS,
+  CLIENT_VERSION,
+  fitName,
+  Hello,
+  winAncestorChain,
+} from "@oa/bus-ipc";
 
 import { procStartOf, psField } from "@oa/bus-ipc/process-start";
 
@@ -214,6 +220,9 @@ export function ancestorChain(
   pid: number,
   platform = process.platform,
 ): number[] {
+  if (platform.startsWith("win32")) {
+    return winAncestorChain(pid, 12).map((p) => p.pid);
+  }
   const out: number[] = [];
   let cur = pid;
   for (let i = 0; i < 12 && cur > 1; i += 1) {

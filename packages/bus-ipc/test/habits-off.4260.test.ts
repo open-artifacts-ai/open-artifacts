@@ -23,20 +23,23 @@ afterEach(() => {
 });
 
 describe("habitsOff win32 POSIX mode guard (#4260)", () => {
-  it("POSIX rejects group/world-writable install.json while accepting 0o600", () => {
-    const home = mkTmp();
-    const file = join(home, "install.json");
-    writeFileSync(file, JSON.stringify({ habits: { optedOut: true } }));
+  it.skipIf(process.platform === "win32")(
+    "POSIX rejects group/world-writable install.json while accepting 0o600",
+    () => {
+      const home = mkTmp();
+      const file = join(home, "install.json");
+      writeFileSync(file, JSON.stringify({ habits: { optedOut: true } }));
 
-    chmodSync(file, 0o666);
-    expect(habitsOff(home, "linux")).toBe(false);
+      chmodSync(file, 0o666);
+      expect(habitsOff(home, "linux")).toBe(false);
 
-    chmodSync(file, 0o664);
-    expect(habitsOff(home, "darwin")).toBe(false);
+      chmodSync(file, 0o664);
+      expect(habitsOff(home, "darwin")).toBe(false);
 
-    chmodSync(file, 0o600);
-    expect(habitsOff(home, "linux")).toBe(true);
-  });
+      chmodSync(file, 0o600);
+      expect(habitsOff(home, "linux")).toBe(true);
+    },
+  );
 
   it("win32 skips POSIX mode-bit rejection while still rejecting symlinks and directories", () => {
     const home = mkTmp();

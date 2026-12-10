@@ -127,6 +127,7 @@ export {
   claudeReturnDir,
   daemonSocketPath,
   ensureSocketDir,
+  isNamedPipePath,
   MAX_SOCKET_PATH,
   NOT_OURS,
   shortDirInUse,

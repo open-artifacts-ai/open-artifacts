@@ -13,7 +13,12 @@ import {
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { busHome } from "@oa/bus-adapter-claude-code";
-import { type Hello, SPAWNED_SOURCES, systemTool } from "@oa/bus-ipc";
+import {
+  type Hello,
+  SPAWNED_SOURCES,
+  systemTool,
+  winProcessSnapshot,
+} from "@oa/bus-ipc";
 import {
   CodexDirectCallIdSchema,
   CodexExecCallIdSchema,
@@ -1440,6 +1445,20 @@ const exitedOne = (e: unknown): boolean => {
 export function psRows(pids: number[]): Map<number, Proc> | undefined {
   const out = new Map<number, Proc>();
   if (!pids.length) return out;
+  if (process.platform === "win32") {
+    const snap = winProcessSnapshot();
+    if (!snap) return undefined;
+    for (const pid of pids) {
+      const info = snap.get(pid);
+      if (!info || !info.creationDate) continue;
+      out.set(pid, {
+        ppid: info.ppid,
+        start: info.creationDate,
+        comm: info.executablePath ?? info.name,
+      });
+    }
+    return out;
+  }
   let text: string;
   try {
     text = execFileSync(

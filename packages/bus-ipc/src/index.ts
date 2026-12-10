@@ -73,8 +73,33 @@ export { habitsOff } from "./habits-off.ts";
 export { FrameTooLarge, LineDecoder } from "./lines.ts";
 export {
   type HelloResult,
+  isNamedPipePath,
   type ServedDaemon,
+  type ServeIo,
   serveDaemon,
   type Unframed,
 } from "./server.ts";
 export { systemTool } from "./sysbin.ts";
+export {
+  isValidPid,
+  parseWinDate,
+  parseWinNetTcpJson,
+  parseWinProcessJson,
+  parseWinProcessListJson,
+  splitWindowsCommandLine,
+  WIN_PROC_TIMEOUT_MS,
+  type WinExecAsyncDeps,
+  type WinExecDeps,
+  type WinProcessInfo,
+  type WinTcpPair,
+  winAncestorChain,
+  winBasename,
+  windowsPowerShellPath,
+  winEstablishedTcp,
+  winProcessArgs,
+  winProcessArgsAsync,
+  winProcessInfo,
+  winProcessInfoAsync,
+  winProcessListAsync,
+  winProcessSnapshot,
+} from "./win-process.ts";

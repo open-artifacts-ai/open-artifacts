@@ -265,6 +265,69 @@ jobs:
         if: ${{ steps.changed.outputs.run == 'true' }}
         working-directory: packages/bus-daemon
         run: pnpm exec vitest run test/update-*.test.ts
+  # #2792, #4260: native Windows CI for OA Bus. Runs bus unit tests, builds the
+  # bus bundle, and runs a real native-Windows named-pipe daemon start/ping/stop
+  # smoke test on windows-latest.
+  windows-bus:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        name: Does this PR touch the bus or Windows CI?
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ]; then
+            run=false
+            if [ -z "${BASE_SHA:-}" ] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)" \
+              || grep -qE '^(packages/bus-|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/windows-bus-smoke\.ts$)' <<< "$files"; then
+              run=true
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = false ]; then
+            echo "no bus change: Windows bus checks are not needed on this PR"
+          fi
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        if: ${{ steps.changed.outputs.run == 'true' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: pnpm install --frozen-lockfile
+      - name: Build shared and bus packages
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --filter @oa/shared build
+          pnpm --filter "./packages/bus-*" build
+      - name: Run bus package unit tests on Windows
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --filter @oa/bus-protocol test
+          pnpm --filter @oa/bus-ipc test
+          pnpm --filter @oa/bus-adapter-mcp-json test
+          pnpm --filter @oa/bus-adapter-claude-code exec vitest run test/socket-path.win32.2792.test.ts
+          pnpm --filter @oa/bus-daemon exec vitest run test/own-file.win32.4260.test.ts test/windows-process.2792.test.ts
+          pnpm --filter @open-artifacts/bus exec vitest run test/which.4260.test.ts test/logs-win32.4260.test.ts test/windows-service.2792.test.ts test/windows-process.2792.test.ts
+      - name: Native Windows named-pipe daemon smoke test
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: node --experimental-strip-types --no-warnings scripts/ci/windows-bus-smoke.ts
   # #2994: a bundle alias that is missing only shows when the packed tarball
   # runs outside the workspace (v0.239.1 shipped one). This packs the bus on
   # PRs that touch the bus and runs the tarball from an empty folder, where no

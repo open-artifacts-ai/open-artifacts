@@ -14,6 +14,7 @@ import { createInterface } from "node:readline";
 import {
   InjectError,
   inject,
+  isNamedPipePath,
   MAX_SOCKET_PATH,
 } from "@oa/bus-adapter-claude-code";
 import { formatAgeStamp } from "@oa/bus-ipc";
@@ -66,6 +67,7 @@ type Sink = {
  * write: otherwise they could swap it and read every injected message.
  */
 export function unsafeClaudeSocket(path: string): string | null {
+  if (isNamedPipePath(path) || process.platform === "win32") return null;
   const uid = process.getuid?.();
   let sock: ReturnType<typeof lstatSync>;
   try {
@@ -598,18 +600,26 @@ export class ClaudeTransport {
     revived?: ReturnEntry,
     fromId?: string,
   ) {
-    const path = join(
-      this.opts.socketsDir,
-      `${notice ? randomUUID().slice(0, 8) : returnName(key, this.#pathsInUse())}.sock`,
-    );
-    if (this.opts.prepareDir) {
-      const unsafe = this.opts.prepareDir(this.opts.socketsDir);
-      if (unsafe) throw new UnsafeDir(unsafe);
-    } else {
-      mkdirSync(this.opts.socketsDir, { recursive: true, mode: 0o700 });
-      chmodSync(this.opts.socketsDir, 0o700);
+    const baseName = notice
+      ? randomUUID().slice(0, 8)
+      : returnName(key, this.#pathsInUse());
+    const usePipe = process.platform === "win32";
+    const path = usePipe
+      ? `\\\\.\\pipe\\oa-bus-ret-${createHash("sha256")
+          .update(`${this.opts.socketsDir}\0${baseName}`)
+          .digest("hex")
+          .slice(0, 24)}`
+      : join(this.opts.socketsDir, `${baseName}.sock`);
+    if (!usePipe) {
+      if (this.opts.prepareDir) {
+        const unsafe = this.opts.prepareDir(this.opts.socketsDir);
+        if (unsafe) throw new UnsafeDir(unsafe);
+      } else {
+        mkdirSync(this.opts.socketsDir, { recursive: true, mode: 0o700 });
+        chmodSync(this.opts.socketsDir, 0o700);
+      }
+      rmSync(path, { force: true });
     }
-    rmSync(path, { force: true });
     this.#paths.set(key, path);
     const conns = new Set<Socket>();
     const sink: Sink = {
@@ -636,9 +646,13 @@ export class ClaudeTransport {
     };
     await new Promise<void>((resolve, reject) => {
       sink.server.once("error", reject);
-      sink.server.listen(path, () => resolve());
+      if (usePipe) {
+        sink.server.listen({ path, exclusive: true }, () => resolve());
+      } else {
+        sink.server.listen(path, () => resolve());
+      }
     });
-    chmodSync(path, 0o600);
+    if (!usePipe) chmodSync(path, 0o600);
     return sink;
   }
 
@@ -767,5 +781,5 @@ export class ClaudeTransport {
 async function shut(sink: Sink): Promise<void> {
   for (const c of sink.conns) c.destroy();
   await new Promise<void>((r) => sink.server.close(() => r()));
-  rmSync(sink.path, { force: true });
+  if (!isNamedPipePath(sink.path)) rmSync(sink.path, { force: true });
 }

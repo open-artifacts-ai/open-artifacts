@@ -35,6 +35,7 @@ import {
   servicePath,
   systemService,
   type Unit,
+  WINDOWS_TASK,
 } from "../src/steps/service.ts";
 import { SENTINEL_HOME, serviceWrites } from "./sentinel.ts";
 
@@ -1067,6 +1068,7 @@ describe("systemService: one label per home (round 2)", () => {
     expect(serviceNames("/Users/leo/.oa-bus", u)).toEqual({
       label: LAUNCHD_LABEL,
       unit: SYSTEMD_UNIT,
+      task: WINDOWS_TASK,
     });
     const a = serviceNames("/Users/leo/bus-a", u);
     expect(a).toEqual(serviceNames("/Users/leo/bus-a/", u));
@@ -1286,6 +1288,7 @@ describe("round 3: homes", () => {
     expect(serviceNames(join(realpathSync(link), ".oa-bus"), link)).toEqual({
       label: LAUNCHD_LABEL,
       unit: SYSTEMD_UNIT,
+      task: WINDOWS_TASK,
     });
     expect(isDefaultHome(join(realHome, ".oa-bus"), link)).toBe(true);
   });
