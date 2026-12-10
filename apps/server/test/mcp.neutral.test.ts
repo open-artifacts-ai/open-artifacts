@@ -50,6 +50,7 @@ describe("MCP surface is vendor-neutral", () => {
   it("tool defs, instructions and runtime doc", () => {
     for (const t of TOOL_DEFS) {
       expect(t.name).not.toMatch(VENDOR);
+      expect(t.annotations.title).not.toMatch(VENDOR);
       expect(t.description).not.toMatch(VENDOR);
     }
     for (const plan of ["free", "paid"] as const) {

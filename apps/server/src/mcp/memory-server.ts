@@ -219,11 +219,15 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   server.registerTool(
     "load_memory",
     {
+      title: "Load Memory",
       description:
         "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory when `project` is passed.",
       inputSchema: LoadMemoryInputSchema,
       annotations: {
+        title: "Load Memory",
+        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
         readOnlyHint: true,
+        destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,
       },
@@ -244,14 +248,16 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   server.registerTool(
     "save_memory",
     {
+      title: "Save Memory",
       description:
         "Save or update a private markdown memory item in global or project scope. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (global only) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
       inputSchema: SaveMemoryInputSchema,
       annotations: {
+        title: "Save Memory",
         readOnlyHint: false,
         destructiveHint: false,
         idempotentHint: false,
-        openWorldHint: false,
+        openWorldHint: true,
       },
     },
     (input) =>
@@ -292,10 +298,12 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   server.registerTool(
     "forget_memory",
     {
+      title: "Forget Memory",
       description:
         "Move a memory item to Trash (restorable for 30 days). Requires `expectedVersion` to prevent deleting an item updated elsewhere.",
       inputSchema: ForgetMemoryInputSchema,
       annotations: {
+        title: "Forget Memory",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
@@ -334,11 +342,14 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   server.registerTool(
     "memory_search",
     {
+      title: "Search Memory",
       description:
         "Search your owner's private sealed Memory folder (global and project memory notes) using FTS5. Strictly private to Memory; never reaches shared pages or team workspaces. Returns ranked snippets and exact pointers to pass to `memory_read`.",
       inputSchema: MemorySearchInputSchema,
       annotations: {
+        title: "Search Memory",
         readOnlyHint: true,
+        destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,
       },
@@ -359,11 +370,15 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   server.registerTool(
     "memory_read",
     {
+      title: "Read Memory",
       description:
         "Read verbatim content of a private memory item from your owner's sealed Memory folder (global or project scope). Strictly private to Memory; never reaches shared pages or team workspaces.",
       inputSchema: MemoryReadInputSchema,
       annotations: {
+        title: "Read Memory",
+        // #4216: usage counters are read-path telemetry; keep readOnlyHint true so MCP clients auto-allow reads without nagging.
         readOnlyHint: true,
+        destructiveHint: false,
         idempotentHint: true,
         openWorldHint: false,
       },
