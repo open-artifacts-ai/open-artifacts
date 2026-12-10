@@ -588,7 +588,7 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     expect(styles.trap?.color).toBe("#f3f4f6");
     // Light slide background (#f6f3ec) automatically gets contrasting dark ink!
     expect(styles.oklch?.background).toBe("#f6f3ec");
-    expect(styles.oklch?.color).toBe("#111418");
+    expect(styles.oklch?.color).toBe("#111827");
 
     // data-bg attribute + unsafe url(...) rejection + clean fallback when none declared
     const dataBgAndUnsafeHtml = `<!doctype html><html><body><div class="deck">
@@ -601,7 +601,7 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
       dataBgAndUnsafeHtml,
     );
     expect(styles2.cover?.background).toBe("#f5efe6");
-    expect(styles2.cover?.color).toBe("#111418");
+    expect(styles2.cover?.color).toBe("#111827");
     expect(styles2.trap).toBeUndefined();
     expect(styles2.oklch).toBeUndefined();
 
@@ -627,7 +627,142 @@ describe("slideDeckHtml pure mutations (#4232 slice 1)", () => {
     expect(minis[0]?.style.color).toBe("rgb(246, 243, 236)");
     expect(minis[1]?.style.background).toContain("linear-gradient");
     expect(minis[2]?.style.background).toContain("rgb(246, 243, 236)");
-    expect(minis[2]?.style.color).toBe("rgb(17, 20, 24)");
+    expect(minis[2]?.style.color).toBe("rgb(17, 24, 39)");
+    unmount();
+  });
+
+  it("selects WCAG >= 4.5:1 dark ink (#111827) for linear-gradient(white, snow) and #999, supports standard CSS named colors, and falls back when contrast < 4.5:1", () => {
+    const wcagLum = (r: number, g: number, b: number) => {
+      const lin = (c: number) => {
+        const s = c / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    };
+    const wcagContrast = (l1: number, l2: number) =>
+      (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+
+    const contrastSlides: SlidesManifest["slides"] = [
+      { id: "grad-light", title: "Light Gradient", text: "", alt: [] },
+      { id: "mid-gray", title: "Medium Gray", text: "", alt: [] },
+      { id: "named-dark", title: "Named Dark", text: "", alt: [] },
+      { id: "named-light", title: "Named Light", text: "", alt: [] },
+      { id: "split-grad", title: "Dark To Light", text: "", alt: [] },
+      { id: "unparseable", title: "Unknown Stop", text: "", alt: [] },
+    ];
+    const html = `<!doctype html><html><body><div class="deck">
+      <section class="slide" data-slide-id="grad-light" style="background: linear-gradient(white, snow)"><h1>Light</h1></section>
+      <section class="slide" data-slide-id="mid-gray" style="background: #999"><h1>Gray</h1></section>
+      <section class="slide" data-slide-id="named-dark" style="background: rebeccapurple"><h1>Purple</h1></section>
+      <section class="slide" data-slide-id="named-light" style="background: papayawhip"><h1>Light Named</h1></section>
+      <section class="slide" data-slide-id="split-grad" style="background: linear-gradient(135deg, #000000 0%, #ffffff 100%)"><h1>Split</h1></section>
+      <section class="slide" data-slide-id="unparseable" style="background: linear-gradient(notacolor, #ffffff)"><h1>Bad</h1></section>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(contrastSlides, html);
+
+    // linear-gradient(white, snow) -> dark ink #111827 (> 16:1 WCAG contrast)
+    expect(styles["grad-light"]?.background).toBe(
+      "linear-gradient(white, snow)",
+    );
+    expect(styles["grad-light"]?.color).toBe("#111827");
+    const darkInkLum = wcagLum(17, 24, 39);
+    expect(wcagContrast(wcagLum(255, 250, 250), darkInkLum)).toBeGreaterThan(
+      16,
+    );
+
+    // #999 (L ~= 0.318) -> dark ink #111827 (~6.23:1 >= 4.5:1) instead of light ink (~2.59:1)
+    expect(styles["mid-gray"]?.background).toBe("#999");
+    expect(styles["mid-gray"]?.color).toBe("#111827");
+    expect(
+      wcagContrast(wcagLum(153, 153, 153), darkInkLum),
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // Standard CSS named colors: rebeccapurple (dark) -> light ink, papayawhip (light) -> dark ink
+    expect(styles["named-dark"]?.background).toBe("rebeccapurple");
+    expect(styles["named-dark"]?.color).toBe("#f3f4f6");
+    expect(styles["named-light"]?.background).toBe("papayawhip");
+    expect(styles["named-light"]?.color).toBe("#111827");
+
+    // Gradient spanning dark+light stops (no single ink achieves >= 4.5:1) -> clean fallback
+    expect(styles["split-grad"]).toBeUndefined();
+    // Unparseable stop color -> clean fallback
+    expect(styles.unparseable).toBeUndefined();
+  });
+
+  it("strictly rejects multi-layer backgrounds, url()/image-set()/extra tokens, and oversized or deeply-nested CSS var() chains cleanly to default fallback", () => {
+    const slides: SlidesManifest["slides"] = [
+      { id: "multi-url", title: "Multi URL", text: "", alt: [] },
+      { id: "multi-grad", title: "Multi Grad", text: "", alt: [] },
+      { id: "trailing-tok", title: "Trailing Token", text: "", alt: [] },
+      { id: "image-set", title: "Image Set", text: "", alt: [] },
+      { id: "oversized", title: "Oversized", text: "", alt: [] },
+      { id: "deep-var", title: "Deep Var", text: "", alt: [] },
+      { id: "bomb-var", title: "Bomb Var", text: "", alt: [] },
+      { id: "valid-var", title: "Valid Var", text: "", alt: [] },
+    ];
+    const oversizedBg = `linear-gradient(${"#111111, ".repeat(60)}#222222)`;
+    expect(oversizedBg.length).toBeGreaterThan(400);
+
+    const html = `<!doctype html><html><head><style>
+      :root {
+        --d1: var(--d2); --d2: var(--d3); --d3: var(--d4); --d4: var(--d5);
+        --d5: var(--d6); --d6: var(--d7); --d7: var(--d8); --d8: var(--d9);
+        --d9: var(--d10); --d10: #0f172a;
+        --b1: var(--b2) var(--b2);
+        --b2: var(--b3) var(--b3);
+        --b3: var(--b4) var(--b4);
+        --b4: var(--b5) var(--b5);
+        --b5: #111111;
+        --ok-outer: var(--ok-inner);
+        --ok-inner: radial-gradient(circle at top left, #0f172a 0%, #1e293b 100%);
+      }
+    </style></head><body><div class="deck">
+      <section class="slide" data-slide-id="multi-url" style="background: linear-gradient(#111, #222), url(https://evil.test/x)"><h1>1</h1></section>
+      <section class="slide" data-slide-id="multi-grad" style="background: linear-gradient(#111, #222), linear-gradient(#333, #444)"><h1>2</h1></section>
+      <section class="slide" data-slide-id="trailing-tok" style="background: linear-gradient(#111, #222) no-repeat"><h1>3</h1></section>
+      <section class="slide" data-slide-id="image-set" style="background: image-set('evil.png' 1x)"><h1>4</h1></section>
+      <section class="slide" data-slide-id="oversized" style="background: ${oversizedBg}"><h1>5</h1></section>
+      <section class="slide" data-slide-id="deep-var" style="background: var(--d1)"><h1>6</h1></section>
+      <section class="slide" data-slide-id="bomb-var" style="background: var(--b1)"><h1>7</h1></section>
+      <section class="slide" data-slide-id="valid-var" style="background: var(--ok-outer)"><h1>8</h1></section>
+    </div></body></html>`;
+
+    const styles = extractSlideMiniStyles(slides, html);
+    expect(styles["multi-url"]).toBeUndefined();
+    expect(styles["multi-grad"]).toBeUndefined();
+    expect(styles["trailing-tok"]).toBeUndefined();
+    expect(styles["image-set"]).toBeUndefined();
+    expect(styles.oversized).toBeUndefined();
+    expect(styles["deep-var"]).toBeUndefined();
+    expect(styles["bomb-var"]).toBeUndefined();
+    expect(styles["valid-var"]?.background).toBe(
+      "radial-gradient(circle at top left, #0f172a 0%, #1e293b 100%)",
+    );
+    expect(styles["valid-var"]?.color).toBe("#f3f4f6");
+
+    // Filmstrip renders empty inline background for all rejected slides (default dark CSS fallback)
+    const { container, unmount } = render(
+      <SlidesFilmstrip
+        slides={slides}
+        deckHtml={html}
+        currentIndex={0}
+        canMutate={true}
+        onSelect={() => {}}
+        onAdd={() => {}}
+        onDuplicate={() => {}}
+        onReorder={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    const minis = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".oa-slides-film-mini"),
+    );
+    expect(minis).toHaveLength(8);
+    for (let idx = 0; idx < 7; idx += 1) {
+      expect(minis[idx]?.style.background).toBe("");
+    }
+    expect(minis[7]?.style.background).toContain("radial-gradient");
     unmount();
   });
 });
@@ -1178,13 +1313,17 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
       ),
     );
 
-    // 3b. Shell only broadcasts `{ type: "version", version: 2 }` when Presenter reports an older version,
+    // 3b. Shell only broadcasts `{ type: "version", version: 2, contentRev }` when Presenter reports an older version or rev,
     // NEVER on repeated `{ type: "ready", version: 2 }` heartbeats!
     received.length = 0;
     act(() => {
       presenter.send({ type: "ready", version: 1 });
     });
-    expect(received).toContainEqual({ type: "version", version: 2 });
+    expect(received).toContainEqual({
+      type: "version",
+      version: 2,
+      contentRev: 0,
+    });
 
     received.length = 0;
     act(() => {
@@ -1649,6 +1788,237 @@ describe("Slides manual editing UI (#4232 slice 1)", () => {
     ).toBe(contentUrlV2Before);
     expect(frameLoad(curPreview)?.nonce).toBe(curNonceBefore);
     expect(frameLoad(nextPreview)?.nonce).toBe(nextNonceBefore);
+
+    audience.close();
+    presenterMount.unmount();
+  });
+
+  it("refreshes Presenter Console once on a second coalesced reorder saving at the same version 2 (contentRev), then triggers 0 extra fetches on repeated heartbeats", async () => {
+    class FakeChannel {
+      static all: FakeChannel[] = [];
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      closed = false;
+      constructor(readonly name: string) {
+        FakeChannel.all.push(this);
+      }
+      postMessage(data: unknown) {
+        for (const peer of FakeChannel.all) {
+          if (!peer.closed && peer !== this && peer.name === this.name) {
+            peer.onmessage?.({ data } as MessageEvent);
+          }
+        }
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    vi.stubGlobal("BroadcastChannel", FakeChannel);
+
+    // Two distinct coalesced slide orders that both live at version 2!
+    const [slide0, slide1, slide2] = SAMPLE_MANIFEST.slides;
+    if (!slide0 || !slide1 || !slide2) {
+      throw new Error("Missing sample slides");
+    }
+    const v2Reorder1Manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [slide1, slide0, slide2],
+    };
+    const v2Reorder2Manifest: SlidesManifest = {
+      schemaVersion: 1,
+      assets: [],
+      slides: [slide2, slide1, slide0],
+    };
+
+    const manifestsByVersion: Record<number, SlidesManifest> = {
+      1: SAMPLE_MANIFEST,
+      2: v2Reorder1Manifest,
+    };
+    const notesByVersion: Record<number, PresenterNotes> = {
+      1: { cover: "V1 initial note" },
+      2: {
+        trap: "V2 reorder #1 note",
+        oklch: "V2 reorder #2 coalesced note",
+      },
+    };
+    const mock = setupSlidesMock({
+      access: "owner",
+      currentVersion: 1,
+      manifestsByVersion,
+      notesByVersion,
+    });
+
+    const token = "f".repeat(24);
+    let audienceLiveVer = 1;
+    let audienceLiveRev = 0;
+    const readyHeartbeats: Array<{
+      version: number | undefined;
+      contentRev: number | undefined;
+    }> = [];
+    const versionBroadcasts: Array<{
+      version: number;
+      contentRev: number | undefined;
+    }> = [];
+
+    const audience = connectSlidesPresenterChannel(
+      SLIDE_DECK_ID,
+      1,
+      token,
+      "audience",
+      (sig) => {
+        if (sig.type === "ready") {
+          readyHeartbeats.push({
+            version: sig.version,
+            contentRev: sig.contentRev,
+          });
+          const knownVer = sig.version ?? 1;
+          const knownRev = sig.contentRev ?? 0;
+          if (audienceLiveVer !== knownVer || audienceLiveRev !== knownRev) {
+            versionBroadcasts.push({
+              version: audienceLiveVer,
+              contentRev: audienceLiveRev,
+            });
+            audience.send({
+              type: "version",
+              version: audienceLiveVer,
+              contentRev: audienceLiveRev,
+            });
+          }
+          audience.send({
+            type: "state",
+            state: { index: 0, count: 3, step: 0, steps: 0 },
+            blank: null,
+            version: audienceLiveVer,
+            contentRev: audienceLiveRev,
+          });
+        }
+      },
+    );
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const presenterQc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const presenterMount = render(
+      <QueryClientProvider client={presenterQc}>
+        <PresenterConsole id={SLIDE_DECK_ID} version={1} session={token} />
+      </QueryClientProvider>,
+    );
+    const scoped = within(presenterMount.container);
+    expect(await scoped.findByText("V1 initial note")).toBeVisible();
+
+    // Save #1 (reorder #1): v1 -> v2, contentRev = 1
+    audienceLiveVer = 2;
+    audienceLiveRev = 1;
+    act(() => {
+      audience.send({ type: "version", version: 2, contentRev: 1 });
+      audience.send({
+        type: "state",
+        state: { index: 0, count: 3, step: 0, steps: 0 },
+        blank: null,
+        version: 2,
+        contentRev: 1,
+      });
+    });
+
+    expect(await scoped.findByText("V2 reorder #1 note")).toBeVisible();
+    expect(
+      await scoped.findByText("The Invisible Architecture of Color."),
+    ).toBeVisible();
+    const curPreview = (await scoped.findByTitle(
+      "Current slide preview",
+    )) as HTMLIFrameElement;
+    const nextPreview = (await scoped.findByTitle(
+      "Next slide preview",
+    )) as HTMLIFrameElement;
+    await waitFor(() => {
+      expect(curPreview.src).toContain("/v2/__view?rev=1");
+      expect(nextPreview.src).toContain("/v2/__view?rev=1");
+    });
+
+    const { frameLoad } = await import("../src/viewer/frame");
+    const curNonceAfterSave1 = frameLoad(curPreview)?.nonce;
+    const nextNonceAfterSave1 = frameLoad(nextPreview)?.nonce;
+    const manifestV2AfterSave1 = mock.requestedVersions.manifest.filter(
+      (v) => v === 2,
+    ).length;
+    const notesV2AfterSave1 = mock.requestedVersions.notes.filter(
+      (v) => v === 2,
+    ).length;
+
+    // Save #2 (coalesced reorder #2): stays at version === 2, increments contentRev -> 2!
+    manifestsByVersion[2] = v2Reorder2Manifest;
+    audienceLiveRev = 2;
+    act(() => {
+      audience.send({ type: "version", version: 2, contentRev: 2 });
+      audience.send({
+        type: "state",
+        state: { index: 0, count: 3, step: 0, steps: 0 },
+        blank: null,
+        version: 2,
+        contentRev: 2,
+      });
+    });
+
+    // Presenter MUST refresh manifest, notes, and preview iframes ONCE for the coalesced save!
+    expect(
+      await scoped.findByText("V2 reorder #2 coalesced note"),
+    ).toBeVisible();
+    expect(await scoped.findByText("HSL Trap")).toBeVisible();
+    await waitFor(() => {
+      expect(curPreview.src).toContain("/v2/__view?rev=2");
+      expect(nextPreview.src).toContain("/v2/__view?rev=2");
+    });
+    expect(mock.requestedVersions.manifest.filter((v) => v === 2).length).toBe(
+      manifestV2AfterSave1 + 1,
+    );
+    expect(mock.requestedVersions.notes.filter((v) => v === 2).length).toBe(
+      notesV2AfterSave1 + 1,
+    );
+    const curNonceAfterSave2 = frameLoad(curPreview)?.nonce;
+    const nextNonceAfterSave2 = frameLoad(nextPreview)?.nonce;
+    expect(curNonceAfterSave2).toBeTruthy();
+    expect(nextNonceAfterSave2).toBeTruthy();
+    expect(curNonceAfterSave2).not.toBe(curNonceAfterSave1);
+    expect(nextNonceAfterSave2).not.toBe(nextNonceAfterSave1);
+
+    // Record counters after coalesced save #2 settled
+    const manifestV2AfterSave2 = mock.requestedVersions.manifest.filter(
+      (v) => v === 2,
+    ).length;
+    const notesV2AfterSave2 = mock.requestedVersions.notes.filter(
+      (v) => v === 2,
+    ).length;
+    const contentUrlV2AfterSave2 = mock.requestedVersions.contentUrl.filter(
+      (v) => v === 2,
+    ).length;
+    const heartbeatsBefore = readyHeartbeats.length;
+    const versionBroadcastsBefore = versionBroadcasts.length;
+
+    // Advance 5 seconds of repeated Presenter ready heartbeats at the SAME (version=2, contentRev=2)
+    // + inject duplicate same-rev version messages -> strictly 0 extra fetches or iframe reloads!
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+      audience.send({ type: "version", version: 2, contentRev: 2 });
+      audience.send({ type: "version", version: 2, contentRev: 2 });
+    });
+
+    const settledHeartbeats = readyHeartbeats
+      .slice(heartbeatsBefore)
+      .filter((h) => h.version === 2 && h.contentRev === 2);
+    expect(settledHeartbeats.length).toBeGreaterThanOrEqual(4);
+    expect(versionBroadcasts.length).toBe(versionBroadcastsBefore);
+    expect(mock.requestedVersions.manifest.filter((v) => v === 2).length).toBe(
+      manifestV2AfterSave2,
+    );
+    expect(mock.requestedVersions.notes.filter((v) => v === 2).length).toBe(
+      notesV2AfterSave2,
+    );
+    expect(
+      mock.requestedVersions.contentUrl.filter((v) => v === 2).length,
+    ).toBe(contentUrlV2AfterSave2);
+    expect(frameLoad(curPreview)?.nonce).toBe(curNonceAfterSave2);
+    expect(frameLoad(nextPreview)?.nonce).toBe(nextNonceAfterSave2);
 
     audience.close();
     presenterMount.unmount();

@@ -393,10 +393,10 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
       bg: "rgb(15, 38, 54)",
       color: "rgb(244, 239, 230)",
     });
-    // Light slide (#f6f3ec) automatically gets dark contrasting ink (#111418)!
+    // Light slide (#f6f3ec) automatically gets dark contrasting ink (#111827)!
     expect(lightVisuals.miniStyles[2]).toMatchObject({
       bg: "rgb(246, 243, 236)",
-      color: "rgb(17, 20, 24)",
+      color: "rgb(17, 24, 39)",
     });
     expect(lightVisuals.hasSnippet).toBe(false);
     expect(lightVisuals.askBg).toBe(lightVisuals.expectedSoft);

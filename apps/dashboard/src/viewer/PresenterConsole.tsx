@@ -139,12 +139,23 @@ function PresenterContent({
   const [activeVersion, setActiveVersion] = useState(version);
   const activeVersionRef = useRef(activeVersion);
   activeVersionRef.current = activeVersion;
+  const activeContentRevRef = useRef(0);
   const [versionSyncRev, setVersionSyncRev] = useState(0);
   const info = useVersionInfo(artifact.id, version);
   const format =
     version === artifact.currentVersion ? artifact.format : info.data?.format;
   const content = useContentUrl(artifact.id, activeVersion);
-  const url = safeContentUrl(content.url);
+  const baseUrl = safeContentUrl(content.url);
+  const url = (() => {
+    if (!baseUrl || versionSyncRev === 0) return baseUrl;
+    try {
+      const next = new URL(baseUrl);
+      next.searchParams.set("rev", String(versionSyncRev));
+      return next.toString();
+    } catch {
+      return baseUrl;
+    }
+  })();
   const [deck, setDeck] = useState<SlidesManifest | null>(null);
   const [deckFailed, setDeckFailed] = useState(false);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -222,16 +233,33 @@ function PresenterContent({
           setBlank(message.blank);
           setConnected(true);
           const nextVersion = message.version;
-          if (
+          const nextContentRev = message.contentRev;
+          const versionChanged =
             nextVersion !== undefined &&
-            nextVersion !== activeVersionRef.current
-          ) {
-            activeVersionRef.current = nextVersion;
-            setActiveVersion(nextVersion);
+            nextVersion !== activeVersionRef.current;
+          const revChanged =
+            nextContentRev !== undefined &&
+            nextContentRev !== activeContentRevRef.current;
+          if (versionChanged || revChanged) {
+            if (nextVersion !== undefined) {
+              activeVersionRef.current = nextVersion;
+              setActiveVersion(nextVersion);
+            }
+            if (nextContentRev !== undefined) {
+              activeContentRevRef.current = nextContentRev;
+            }
+            setVersionSyncRev((rev) => rev + 1);
           }
         } else if (message.type === "version") {
-          if (message.version === activeVersionRef.current) return;
+          const versionChanged = message.version !== activeVersionRef.current;
+          const revChanged =
+            message.contentRev !== undefined &&
+            message.contentRev !== activeContentRevRef.current;
+          if (!versionChanged && !revChanged) return;
           activeVersionRef.current = message.version;
+          if (message.contentRev !== undefined) {
+            activeContentRevRef.current = message.contentRev;
+          }
           setActiveVersion(message.version);
           setVersionSyncRev((rev) => rev + 1);
         } else if (message.type === "notes") {
@@ -240,9 +268,17 @@ function PresenterContent({
       },
     );
     channel.current = connection;
-    connection.send({ type: "ready", version: activeVersionRef.current });
+    connection.send({
+      type: "ready",
+      version: activeVersionRef.current,
+      contentRev: activeContentRevRef.current,
+    });
     const ping = setInterval(() => {
-      connection.send({ type: "ready", version: activeVersionRef.current });
+      connection.send({
+        type: "ready",
+        version: activeVersionRef.current,
+        contentRev: activeContentRevRef.current,
+      });
       if (Date.now() - lastAudienceState.current > 4_000) {
         setConnected(false);
         setBlank(null);

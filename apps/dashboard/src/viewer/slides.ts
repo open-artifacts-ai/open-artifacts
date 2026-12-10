@@ -27,14 +27,15 @@ export type SlideTarget = { index: number; step?: number };
 export type SlideBlank = "black" | "white" | null;
 
 export type SlidesPresenterSignal =
-  | { type: "ready"; version?: number }
+  | { type: "ready"; version?: number; contentRev?: number }
   | {
       type: "state";
       state: SlideState;
       blank: SlideBlank;
       version?: number;
+      contentRev?: number;
     }
-  | { type: "version"; version: number }
+  | { type: "version"; version: number; contentRev?: number }
   | {
       type: "command";
       command: Exclude<SlideCommand, "state">;
@@ -107,39 +108,59 @@ export function postSlideFrameCommand(
   return true;
 }
 
+const validPosInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 1;
+
+const validNonNegInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+
 const validSignal = (signal: unknown): signal is SlidesPresenterSignal => {
   if (!signal || typeof signal !== "object") return false;
   const s = signal as Record<string, unknown>;
   switch (s.type) {
     case "ready": {
-      const hasVersion = "version" in s;
+      if (
+        Object.keys(s).some(
+          (k) => k !== "type" && k !== "version" && k !== "contentRev",
+        )
+      )
+        return false;
       return (
-        Object.keys(s).length === (hasVersion ? 2 : 1) &&
-        (!hasVersion ||
-          (typeof s.version === "number" &&
-            Number.isSafeInteger(s.version) &&
-            s.version >= 1))
+        (!("version" in s) || validPosInt(s.version)) &&
+        (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
     }
     case "state": {
-      const hasVersion = "version" in s;
+      if (
+        Object.keys(s).some(
+          (k) =>
+            k !== "type" &&
+            k !== "state" &&
+            k !== "blank" &&
+            k !== "version" &&
+            k !== "contentRev",
+        )
+      )
+        return false;
       return (
-        Object.keys(s).length === (hasVersion ? 4 : 3) &&
         validState(s.state) &&
         (s.blank === null || s.blank === "black" || s.blank === "white") &&
-        (!hasVersion ||
-          (typeof s.version === "number" &&
-            Number.isSafeInteger(s.version) &&
-            s.version >= 1))
+        (!("version" in s) || validPosInt(s.version)) &&
+        (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
     }
-    case "version":
+    case "version": {
+      if (
+        Object.keys(s).some(
+          (k) => k !== "type" && k !== "version" && k !== "contentRev",
+        )
+      )
+        return false;
       return (
-        Object.keys(s).length === 2 &&
-        typeof s.version === "number" &&
-        Number.isSafeInteger(s.version) &&
-        s.version >= 1
+        validPosInt(s.version) &&
+        (!("contentRev" in s) || validNonNegInt(s.contentRev))
       );
+    }
     case "command":
       return (
         Object.keys(s).length === (s.command === "goto" ? 3 : 2) &&

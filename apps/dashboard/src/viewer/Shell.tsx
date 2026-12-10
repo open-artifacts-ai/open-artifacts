@@ -664,12 +664,16 @@ function Viewer({
     presenterVersion ?? Math.max(version, inlineSessionVer ?? version);
   const effectiveSessionVerRef = useRef(effectiveSessionVer);
   effectiveSessionVerRef.current = effectiveSessionVer;
+  const presenterContentRevRef = useRef(0);
   const lastPresenterBroadcastVerRef = useRef(presenterChannelVersion);
+  const lastPresenterBroadcastRevRef = useRef(0);
 
   useEffect(() => {
     if (!slides || !presentingSlides || !presenterToken) return;
     let presenterSilence: ReturnType<typeof setTimeout> | undefined;
+    presenterContentRevRef.current = 0;
     lastPresenterBroadcastVerRef.current = presenterChannelVersion;
+    lastPresenterBroadcastRevRef.current = 0;
     const channel = connectSlidesPresenterChannel(
       artifact.id,
       presenterChannelVersion,
@@ -684,14 +688,27 @@ function Viewer({
             setSlideBlank(null);
           }, 3_000);
           const liveVer = effectiveSessionVerRef.current;
+          const liveRev = presenterContentRevRef.current;
           const presenterKnownVer = message.version ?? presenterChannelVersion;
-          if (liveVer !== presenterKnownVer) {
+          const presenterKnownRev = message.contentRev ?? 0;
+          if (liveVer !== presenterKnownVer || liveRev !== presenterKnownRev) {
             lastPresenterBroadcastVerRef.current = liveVer;
-            channel.send({ type: "version", version: liveVer });
+            lastPresenterBroadcastRevRef.current = liveRev;
+            channel.send({
+              type: "version",
+              version: liveVer,
+              contentRev: liveRev,
+            });
           }
           const { state, blank } = latestPresenterState.current;
           if (state)
-            channel.send({ type: "state", state, blank, version: liveVer });
+            channel.send({
+              type: "state",
+              state,
+              blank,
+              version: liveVer,
+              contentRev: liveRev,
+            });
           if (latestSlideNotesRef.current) {
             channel.send({ type: "notes", notes: latestSlideNotesRef.current });
           }
@@ -723,10 +740,14 @@ function Viewer({
       presenterChannel.current &&
       effectiveSessionVer !== lastPresenterBroadcastVerRef.current
     ) {
+      presenterContentRevRef.current += 1;
+      const nextRev = presenterContentRevRef.current;
       lastPresenterBroadcastVerRef.current = effectiveSessionVer;
+      lastPresenterBroadcastRevRef.current = nextRev;
       presenterChannel.current.send({
         type: "version",
         version: effectiveSessionVer,
+        contentRev: nextRev,
       });
     }
   }, [effectiveSessionVer]);
@@ -738,6 +759,7 @@ function Viewer({
         state: slideReport.state,
         blank: slideBlank,
         version: effectiveSessionVerRef.current,
+        contentRev: presenterContentRevRef.current,
       });
   }, [slideReport, slideBlank]);
 
@@ -987,10 +1009,14 @@ function Viewer({
         (meta.bundleChanged ||
           res.version !== lastPresenterBroadcastVerRef.current)
       ) {
+        presenterContentRevRef.current += 1;
+        const nextRev = presenterContentRevRef.current;
         lastPresenterBroadcastVerRef.current = res.version;
+        lastPresenterBroadcastRevRef.current = nextRev;
         presenterChannel.current.send({
           type: "version",
           version: res.version,
+          contentRev: nextRev,
         });
       }
       void slidesQc.invalidateQueries({ queryKey: qk.artifact(artifact.id) });
