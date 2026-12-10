@@ -72,6 +72,10 @@ export const busInstallPowerShellBlock = (
     `  node (Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js") ${command}`,
     "  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
     "}",
+    // Terminating blank line: PowerShell `-File -` / `-Command -` and interactive
+    // paste stay in `>>` continuation mode after `}` until an empty line arrives;
+    // without it, EOF silently exits 0 without executing the script block.
+    "",
     "```",
   ].join("\n");
 };

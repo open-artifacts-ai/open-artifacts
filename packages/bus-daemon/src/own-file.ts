@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -6,8 +7,9 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  unlinkSync,
 } from "node:fs";
-import { userInfo } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 
 export type OwnFile =
@@ -18,48 +20,226 @@ export type OwnFile =
 export type WinAclResult = { ok: true } | { ok: false; why: string };
 export type WinAclChecker = (targetPath: string) => WinAclResult;
 
-/** Broad Windows principals that must never hold write/modify/full-control on access-control files. */
-const UNTRUSTED_WIN_TRUSTEES = new Set([
-  "everyone",
-  "s-1-1-0",
-  "builtin\\users",
-  "s-1-5-32-545",
-  "nt authority\\authenticated users",
-  "authenticated users",
-  "s-1-5-11",
+/** Strict Windows SID syntax (`S-1-...`). */
+const WIN_SID_RE = /^S-1-\d+(?:-\d+)+$/i;
+
+/**
+ * Language-independent Windows trustees allowed to hold write/modify/full
+ * permissions on access-control files:
+ * - `SY` / `S-1-5-18`: Local System
+ * - `BA` / `S-1-5-32-544`: Built-in Administrators
+ * - `OW` / `S-1-3-4`: Owner Rights
+ * Plus the current process user's exact SID (from `whoami /user /fo csv /nh`).
+ *
+ * Never denylist English principal names (on localized Windows, Everyone is
+ * `Todos` / `Jeder`, Users is `Usuarios` / `Benutzer`, etc.): any trustee
+ * outside this explicit SID/SDDL allowlist fails closed.
+ */
+const WIN_ALLOWED_WELL_KNOWN_SIDS = new Set([
+  "S-1-5-18",
+  "S-1-5-32-544",
+  "S-1-3-4",
 ]);
+
+const WIN_ALLOWED_SDDL_TRUSTEES = new Set([
+  "SY",
+  "S-1-5-18",
+  "BA",
+  "S-1-5-32-544",
+  "OW",
+  "S-1-3-4",
+]);
+
+/**
+ * Windows ACCESS_MASK bits that are strictly read/execute/sync only:
+ * GENERIC_READ (0x80000000), GENERIC_EXECUTE (0x20000000),
+ * SYNCHRONIZE (0x00100000), READ_CONTROL (0x00020000),
+ * FILE_READ_ATTRIBUTES (0x00000080), FILE_EXECUTE (0x00000020),
+ * FILE_READ_EA (0x00000008), FILE_READ_DATA (0x00000001).
+ * Any bit outside this mask (Write, Append, WriteEA, DeleteChild, WriteAttrs,
+ * Delete, WriteDAC, WriteOwner, GenericWrite, GenericAll, MaxAllowed, etc.)
+ * is treated as unsafe.
+ */
+const WIN_READ_ONLY_ACCESS_MASK = 0xa01200a9;
+
+/** SDDL 2-character right tokens that are strictly read/execute only. */
+const SDDL_READ_ONLY_RIGHTS = new Set(["FR", "FX", "GR", "GX", "RC"]);
+
+/** Explicit SDDL deny ACE types (do not grant write access). */
+const SDDL_DENY_ACE_TYPES = new Set(["D", "OD", "XD"]);
 
 /** Inheritance-only flags in `icacls.exe` output (not access rights). */
 const ICACLS_INHERIT_FLAGS = new Set(["I", "OI", "CI", "IO", "NP"]);
 
-/** `icacls.exe` access rights that allow modifying, replacing, or altering ACLs/ownership. */
-const WIN_WRITE_RIGHTS = new Set([
-  "F",
-  "M",
-  "W",
-  "D",
-  "WD",
-  "AD",
-  "WEA",
-  "WA",
-  "DC",
-  "DE",
-  "WDAC",
-  "WO",
-  "GW",
-  "GA",
+/** `icacls.exe` right tokens that are strictly read/execute/no-access only. */
+const ICACLS_READ_ONLY_RIGHTS = new Set([
+  "R",
+  "RX",
+  "GR",
+  "GE",
+  "RD",
+  "REA",
+  "X",
+  "RA",
+  "RC",
+  "S",
+  "N",
 ]);
 
+function normalizeSid(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().replace(/^\*/, "").toUpperCase();
+  return WIN_SID_RE.test(trimmed) ? trimmed : undefined;
+}
+
 /**
- * Parses `icacls.exe <targetPath>` output and fails closed if any ACE grants
- * Write/Modify/FullControl (or delete/ACL/owner modification) to Everyone
- * (S-1-1-0), BUILTIN\Users (S-1-5-32-545), or Authenticated Users (S-1-5-11),
- * or if no valid ACE lines can be parsed.
+ * Extracts the current user's SID from `whoami.exe /user /fo csv /nh` output
+ * (e.g. `"DESKTOP-DEV\\alice","S-1-5-21-..."`). Language-independent on every
+ * Windows locale.
+ */
+export function parseWhoamiUserSid(output: string): string | undefined {
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const m = /,\s*"?(S-1-\d+(?:-\d+)+)"?\s*$/i.exec(line);
+    if (m?.[1]) return normalizeSid(m[1]);
+  }
+  return undefined;
+}
+
+function isSddlReadOnlyRights(rawRights: string): boolean {
+  const rights = rawRights.trim().toUpperCase();
+  if (!rights) return false;
+  if (/^0X[0-9A-F]+$/.test(rights)) {
+    const mask = Number.parseInt(rights, 16);
+    if (!Number.isFinite(mask) || mask < 0 || mask > 0xffffffff) return false;
+    return (mask & ~WIN_READ_ONLY_ACCESS_MASK) >>> 0 === 0;
+  }
+  if (rights.length % 2 !== 0) return false;
+  for (let i = 0; i < rights.length; i += 2) {
+    if (!SDDL_READ_ONLY_RIGHTS.has(rights.slice(i, i + 2))) return false;
+  }
+  return true;
+}
+
+/**
+ * Parses a Windows SDDL security descriptor (either raw SDDL or `icacls /save`
+ * output) using a strict language-independent trustee allowlist: only SYSTEM
+ * (`SY` / `S-1-5-18`), Built-in Administrators (`BA` / `S-1-5-32-544`), Owner
+ * Rights (`OW` / `S-1-3-4`), and `currentUserSid` may hold any non-read-only
+ * allow ACE. Every other trustee (including `WD`/Everyone, `BU`/Users,
+ * `AU`/Authenticated Users, localized names, or other user SIDs) fails closed.
+ */
+export function parseWinSddlAcl(
+  output: string,
+  currentUserSid: string,
+): WinAclResult {
+  const userSid = normalizeSid(currentUserSid);
+  if (!userSid) return { ok: false, why: "cannot verify Windows ACL" };
+
+  const allowed = new Set(WIN_ALLOWED_SDDL_TRUSTEES);
+  allowed.add(userSid);
+
+  // Locate the DACL line (handles both `icacls /save` 2-line format and raw SDDL).
+  let daclBody: string | undefined;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || /^[A-Z]:[\\/]/i.test(line)) continue;
+    const dMatch = /^(?:O:[^\s]+?)?(?:G:[^\s]+?)?D:([^\r\n]*)$/.exec(line);
+    if (!dMatch) continue;
+    let body = dMatch[1] ?? "";
+    // Strip any trailing SACL (`S:...`) section.
+    const saclIdx = body.search(/(?:^|\))S:/);
+    if (saclIdx >= 0) {
+      body = body.slice(0, body[saclIdx] === ")" ? saclIdx + 1 : saclIdx);
+    }
+    daclBody = body.trim();
+    break;
+  }
+
+  if (!daclBody) return { ok: false, why: "cannot verify Windows ACL" };
+  if (/NO_ACCESS_CONTROL/i.test(daclBody)) {
+    return { ok: false, why: "has an unrestricted Windows DACL" };
+  }
+
+  const firstParen = daclBody.indexOf("(");
+  if (firstParen < 0) return { ok: false, why: "cannot verify Windows ACL" };
+  const daclFlags = daclBody.slice(0, firstParen).trim();
+  if (daclFlags && !/^[A-Z]+$/i.test(daclFlags)) {
+    return { ok: false, why: "cannot verify Windows ACL" };
+  }
+
+  const acesText = daclBody.slice(firstParen).trim();
+  // Walk top-level `(...)` ACEs, supporting nested parentheses in conditional ACEs.
+  let idx = 0;
+  let parsedAces = 0;
+  while (idx < acesText.length) {
+    while (idx < acesText.length && /\s/.test(acesText[idx] as string)) idx++;
+    if (idx >= acesText.length) break;
+    if (acesText[idx] !== "(") {
+      return { ok: false, why: "cannot verify Windows ACL" };
+    }
+    let depth = 0;
+    const start = idx + 1;
+    let end = -1;
+    for (let j = idx; j < acesText.length; j++) {
+      const ch = acesText[j];
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end < 0) return { ok: false, why: "cannot verify Windows ACL" };
+    const ace = acesText.slice(start, end);
+    idx = end + 1;
+
+    const parts = ace.split(";");
+    if (parts.length < 6) {
+      return { ok: false, why: "cannot verify Windows ACL" };
+    }
+    parsedAces++;
+
+    const aceType = (parts[0] as string).trim().toUpperCase();
+    if (SDDL_DENY_ACE_TYPES.has(aceType)) continue;
+
+    const rights = (parts[2] as string).trim();
+    if (isSddlReadOnlyRights(rights)) continue;
+
+    const rawTrustee = (parts[5] as string).trim();
+    const normalizedTrustee = rawTrustee.toUpperCase();
+    if (!normalizedTrustee || !allowed.has(normalizedTrustee)) {
+      return {
+        ok: false,
+        why: `is writable by ${rawTrustee || "unknown principal"}`,
+      };
+    }
+  }
+
+  if (parsedAces === 0) return { ok: false, why: "cannot verify Windows ACL" };
+  return { ok: true };
+}
+
+/**
+ * Parses `icacls.exe <targetPath>` output using a strict language-independent
+ * SID allowlist: ONLY `S-1-5-18` (SYSTEM), `S-1-5-32-544` (Administrators),
+ * `S-1-3-4` (Owner Rights), and `currentUserSid` (when provided) may hold any
+ * non-read-only allow ACE. Localized principal names (such as `Todos`,
+ * `Usuarios`, `Everyone`, `BUILTIN\Users`) or unknown principals holding write
+ * rights always fail closed.
  */
 export function parseIcaclsOutput(
   output: string,
   targetPath: string,
+  currentUserSid?: string,
 ): WinAclResult {
+  const allowed = new Set(WIN_ALLOWED_WELL_KNOWN_SIDS);
+  const userSid = normalizeSid(currentUserSid);
+  if (userSid) allowed.add(userSid);
+
   let parsedAces = 0;
   const targetLower = targetPath.toLowerCase();
   for (const rawLine of output.split(/\r?\n/)) {
@@ -79,8 +259,7 @@ export function parseIcaclsOutput(
     if (!m) continue;
     parsedAces++;
     const rawTrustee = (m[1] as string).trim();
-    const normalizedTrustee = rawTrustee.replace(/^\*/, "").toLowerCase();
-    if (!UNTRUSTED_WIN_TRUSTEES.has(normalizedTrustee)) continue;
+    const normalizedTrustee = rawTrustee.replace(/^\*/, "").toUpperCase();
 
     const groups = [...(m[2] as string).matchAll(/\(([^)]+)\)/g)].map((g) =>
       (g[1] as string).trim(),
@@ -88,45 +267,107 @@ export function parseIcaclsOutput(
     // An explicit DENY ACE does not grant write access.
     if (groups.some((g) => g.toUpperCase() === "DENY")) continue;
 
+    let grantsWrite = false;
     for (const group of groups) {
       for (const token of group.split(",")) {
         const right = token.trim().toUpperCase();
         if (!right || ICACLS_INHERIT_FLAGS.has(right)) continue;
-        if (WIN_WRITE_RIGHTS.has(right)) {
-          return { ok: false, why: `is writable by ${rawTrustee}` };
+        if (!ICACLS_READ_ONLY_RIGHTS.has(right)) {
+          grantsWrite = true;
+          break;
         }
       }
+      if (grantsWrite) break;
+    }
+    if (!grantsWrite) continue;
+
+    if (!allowed.has(normalizedTrustee)) {
+      return { ok: false, why: `is writable by ${rawTrustee}` };
     }
   }
   if (parsedAces === 0) return { ok: false, why: "cannot verify Windows ACL" };
   return { ok: true };
 }
 
-function defaultRunIcacls(targetPath: string): string {
+function winSystemExe(name: string): string {
   const sysRoot = process.env.SystemRoot ?? process.env.WINDIR;
-  const icacls = sysRoot
-    ? join(sysRoot, "System32", "icacls.exe")
-    : "icacls.exe";
-  return execFileSync(icacls, [targetPath], {
-    encoding: "utf8",
-    windowsHide: true,
-    timeout: 5_000,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  return sysRoot ? join(sysRoot, "System32", name) : name;
 }
 
-/** Builds a fail-closed Windows ACL verifier backed by `icacls.exe` (injectable for tests). */
+let cachedCurrentUserSid: string | undefined;
+
+function defaultGetCurrentUserSid(): string | undefined {
+  if (cachedCurrentUserSid) return cachedCurrentUserSid;
+  const out = execFileSync(
+    winSystemExe("whoami.exe"),
+    ["/user", "/fo", "csv", "/nh"],
+    {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const sid = parseWhoamiUserSid(out);
+  if (sid) cachedCurrentUserSid = sid;
+  return sid;
+}
+
+function decodeIcaclsSaveBuffer(buf: Buffer): string {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString("utf16le");
+  }
+  if (buf.includes(0)) {
+    return buf.toString("utf16le");
+  }
+  return buf.toString("utf8");
+}
+
+function defaultRunIcaclsSave(targetPath: string): string {
+  const tmpAcl = join(
+    tmpdir(),
+    `oa-acl-${process.pid}-${randomBytes(12).toString("hex")}.acl`,
+  );
+  try {
+    execFileSync(winSystemExe("icacls.exe"), [targetPath, "/save", tmpAcl], {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return decodeIcaclsSaveBuffer(readFileSync(tmpAcl));
+  } finally {
+    try {
+      unlinkSync(tmpAcl);
+    } catch {}
+  }
+}
+
+/**
+ * Builds a fail-closed, locale-independent Windows ACL verifier backed by
+ * `icacls.exe /save` (SDDL) and `whoami.exe /user /fo csv /nh` (current user
+ * SID), both injectable for deterministic tests.
+ */
 export function createWinAclChecker(
-  runIcacls: (targetPath: string) => string = defaultRunIcacls,
+  runAcl: (targetPath: string) => string = defaultRunIcaclsSave,
+  getCurrentUserSid: () => string | undefined = defaultGetCurrentUserSid,
 ): WinAclChecker {
   return (targetPath: string): WinAclResult => {
+    let userSid: string | undefined;
     let output: string;
     try {
-      output = runIcacls(targetPath);
+      userSid = getCurrentUserSid();
+      if (!normalizeSid(userSid)) {
+        return { ok: false, why: "cannot verify Windows ACL" };
+      }
+      output = runAcl(targetPath);
     } catch {
       return { ok: false, why: "cannot verify Windows ACL" };
     }
-    return parseIcaclsOutput(output, targetPath);
+    if (/(?:^|\r?\n)\s*(?:O:|G:|D:(?![\\/]))/m.test(output)) {
+      return parseWinSddlAcl(output, userSid as string);
+    }
+    return parseIcaclsOutput(output, targetPath, userSid);
   };
 }
 
@@ -239,6 +480,46 @@ export function readOwnFile(
     if (!st.isFile()) return { state: "unsafe", why: "is not a regular file" };
     if (st.ino === 0 || st.dev !== lsBefore.dev || st.ino !== lsBefore.ino)
       return { state: "unsafe", why: "changed while it was being read" };
+    if (!isWin && uid !== undefined && st.uid !== uid)
+      return { state: "unsafe", why: "belongs to another user" };
+    if (opts.maxBytes !== undefined && st.size > opts.maxBytes)
+      return { state: "unsafe", why: "is too large" };
+    if (isWin) {
+      const parent = dirname(file);
+      const dirBefore = lstatSync(parent);
+      if (
+        dirBefore.isSymbolicLink() ||
+        !dirBefore.isDirectory() ||
+        dirBefore.ino === 0
+      )
+        return { state: "unsafe", why: "parent folder cannot be verified" };
+      const checkAcl = opts.checkWinAcl ?? defaultWinAclChecker;
+      const fileAcl = checkAcl(file);
+      if (!fileAcl.ok) return { state: "unsafe", why: fileAcl.why };
+      const dirAcl = checkAcl(parent);
+      if (!dirAcl.ok)
+        return { state: "unsafe", why: `parent folder ${dirAcl.why}` };
+      // Re-verify fd and parent directory identity AFTER ACL checks so the
+      // checked ACLs and the bytes read from `fd` are bound to the same inode.
+      const lsAfter = lstatSync(file);
+      const stAfter = fstatSync(fd);
+      const dirAfter = lstatSync(parent);
+      if (
+        lsAfter.isSymbolicLink() ||
+        !lsAfter.isFile() ||
+        lsAfter.dev !== st.dev ||
+        lsAfter.ino !== st.ino ||
+        !stAfter.isFile() ||
+        stAfter.dev !== st.dev ||
+        stAfter.ino !== st.ino ||
+        dirAfter.isSymbolicLink() ||
+        !dirAfter.isDirectory() ||
+        dirAfter.dev !== dirBefore.dev ||
+        dirAfter.ino !== dirBefore.ino
+      )
+        return { state: "unsafe", why: "changed while it was being read" };
+      return { state: "ok", text: readFileSync(fd, "utf8") };
+    }
     const lsAfter = lstatSync(file);
     if (
       lsAfter.isSymbolicLink() ||
@@ -247,19 +528,6 @@ export function readOwnFile(
       lsAfter.ino !== st.ino
     )
       return { state: "unsafe", why: "changed while it was being read" };
-    if (!isWin && uid !== undefined && st.uid !== uid)
-      return { state: "unsafe", why: "belongs to another user" };
-    if (opts.maxBytes !== undefined && st.size > opts.maxBytes)
-      return { state: "unsafe", why: "is too large" };
-    if (isWin) {
-      const checkAcl = opts.checkWinAcl ?? defaultWinAclChecker;
-      const fileAcl = checkAcl(file);
-      if (!fileAcl.ok) return { state: "unsafe", why: fileAcl.why };
-      const dirAcl = checkAcl(dirname(file));
-      if (!dirAcl.ok)
-        return { state: "unsafe", why: `parent folder ${dirAcl.why}` };
-      return { state: "ok", text: readFileSync(fd, "utf8") };
-    }
     if (opts.allowGroupWrite) {
       if (st.mode & 0o002)
         return { state: "unsafe", why: "is writable by everyone" };

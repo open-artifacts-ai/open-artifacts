@@ -30,10 +30,19 @@ export function busCmd(o: BusCmdOpts): string {
 }
 
 /**
+ * Quotes a path for a Windows PowerShell double-quoted argument without
+ * doubling backslashes (`\` is literal in PowerShell; `` ` `` escapes `` ` ``,
+ * `"` and `$`).
+ */
+const quoteWinPowerShell = (p: string): string =>
+  `"${p.replace(/[`"$]/g, "`$&")}"`;
+
+/**
  * Without an `oa-bus` shim on PATH, an installed bus is run by its own files,
  * never by npx (#2543): `<home>/bin/node <home>/bin/dist/index.js` (or
- * `node.exe` on Windows), absolute. undefined when no bus is installed under
- * `home` (a first run).
+ * `& "<home>\bin\node.exe" "<home>\bin\dist\index.js"` on Windows/PowerShell
+ * so a quoted executable path is valid PowerShell syntax), absolute. undefined
+ * when no bus is installed under `home` (a first run).
  */
 export function installedForm(
   home: string,
@@ -46,6 +55,9 @@ export function installedForm(
   const node = nodeCandidates.find((p) => existsSync(p));
   const entry = join(home, "bin", "dist", "index.js");
   if (!node || !existsSync(entry)) return undefined;
+  if (isWin) {
+    return `& ${quoteWinPowerShell(node)} ${quoteWinPowerShell(entry)}`;
+  }
   const q = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
   return `${q(node)} ${q(entry)}`;
 }

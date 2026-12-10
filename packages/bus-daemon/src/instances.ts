@@ -23,6 +23,7 @@ import {
   home,
   markerHolds,
   readConfig,
+  readMachineFileText,
   StartError,
 } from "./config.ts";
 
@@ -154,10 +155,10 @@ export function canonicalAddress(address: string): string | undefined {
   }
 }
 
-/** The address in machine.json, read raw: only to compare, never to connect. */
+/** The address in machine.json, read via checked descriptor: never follows a symlink. */
 function mainAddress(h: string): string | undefined {
   try {
-    const r = JSON.parse(readFileSync(join(h, "machine.json"), "utf8")) as {
+    const r = JSON.parse(readMachineFileText(h)) as {
       hub?: unknown;
     };
     return typeof r.hub === "string" ? r.hub : undefined;

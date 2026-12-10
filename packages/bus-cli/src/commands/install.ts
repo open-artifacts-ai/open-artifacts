@@ -9,7 +9,7 @@ import {
 import { codexBinFile } from "@oa/bus-daemon";
 import { BUS_CMD, type StatusReply } from "@oa/bus-ipc";
 import { verifiedInstallHint } from "@oa/bus-protocol";
-import { installedForm, useBusCmd } from "../bus-cmd.ts";
+import { copyFor, installedForm, useBusCmd } from "../bus-cmd.ts";
 import {
   askDaemon,
   type Ctx,
@@ -458,7 +458,16 @@ async function daemonStep(
   const { st, gone } = await waitForDaemon(ctx);
   if (!st) {
     if (gone) {
-      sayErr(ctx, c.daemonTimeout(DAEMON_WAIT_MS / 1000));
+      const installed = installedForm(ctx.home, ctx.platform);
+      const isWin = ctx.platform.startsWith("win32");
+      const doctorCopy = isWin && installed ? copyFor(ctx, installed) : c;
+      sayErr(
+        ctx,
+        doctorCopy.daemonTimeout(
+          DAEMON_WAIT_MS / 1000,
+          isWin && !installed ? (machineOrigin(ctx) ?? "") : undefined,
+        ),
+      );
       return false;
     }
     // Alive but silent: a busy machine. Not a failure.

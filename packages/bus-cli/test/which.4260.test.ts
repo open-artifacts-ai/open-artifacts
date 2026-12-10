@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveExecInvocation } from "../src/deps.ts";
+import { makeExec, resolveExecInvocation } from "../src/deps.ts";
 import { readMachine } from "../src/machine.ts";
 import {
   DEFAULT_PATHEXT,
@@ -236,6 +236,49 @@ describe("cross-platform PATH resolver (#4260)", () => {
           () => resolveExecInvocation("opencode", [badArg], env, "win32"),
           badArg,
         ).toThrow(/unsafe characters/i);
+      }
+    });
+
+    it("fails closed on invalid relative paths with separators or unresolved commands instead of falling back to raw input", async () => {
+      const bin = mkTmp();
+      writeFileSync(join(bin, "evil.cmd"), "@echo off\r\necho pwned\r\n");
+      writeFileSync(join(bin, "evil.exe"), "bin");
+      const env = { PATH: bin, ComSpec: "C:\\Windows\\System32\\cmd.exe" };
+
+      for (const badCmd of [
+        "../evil.cmd",
+        "./evil.exe",
+        "..\\evil.cmd",
+        "sub\\evil.cmd",
+        "sub/evil.exe",
+        "C:evil.exe",
+        ".",
+        "..",
+        "",
+      ]) {
+        expect(
+          () => resolveExecInvocation(badCmd, [], env, "win32"),
+          `win32:${badCmd}`,
+        ).toThrow(/invalid or relative command path/i);
+        const execWin = makeExec(500, { env, platform: "win32" });
+        const res = await execWin(badCmd, []);
+        expect(res.code, `win32 exec:${badCmd}`).toBe(1);
+        expect(res.stderr, `win32 exec:${badCmd}`).toMatch(
+          /invalid or relative command path/i,
+        );
+      }
+
+      // Unresolved bare command on Windows also fails closed (never falls back to CWD lookup)
+      expect(() =>
+        resolveExecInvocation("nonexistent-tool", [], env, "win32"),
+      ).toThrow(/command not found on PATH/i);
+
+      // POSIX also rejects relative paths with separators instead of executing them
+      for (const badPosix of ["./evil", "../evil", "sub/evil", ".", ".."]) {
+        expect(
+          () => resolveExecInvocation(badPosix, [], env, "linux"),
+          `linux:${badPosix}`,
+        ).toThrow(/invalid or relative command path/i);
       }
     });
   });

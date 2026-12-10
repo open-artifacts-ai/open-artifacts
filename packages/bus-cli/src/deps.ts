@@ -99,11 +99,29 @@ export type ExecInvocation = {
   windowsVerbatimArguments?: boolean;
 };
 
+function isInvalidRelativeCmd(cmd: string, isWin: boolean): boolean {
+  const trimmed = cmd.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") return true;
+  if (isWin) {
+    if (/[\\/]/.test(trimmed) || trimmed.includes(":")) {
+      return !(
+        /^[A-Za-z]:[\\/]/.test(trimmed) ||
+        trimmed.startsWith("\\\\") ||
+        trimmed.startsWith("/")
+      );
+    }
+    return false;
+  }
+  return trimmed.includes("/") && !trimmed.startsWith("/");
+}
+
 /**
  * Resolves `cmd` and `args` into a safe `execFile` invocation.
- * On Windows, resolves `cmd` via `findOnPath` (PATHEXT-aware) and invokes
- * `.cmd`/`.bat` shims via `ComSpec /d /s /c` with strict argument validation so
- * npm-installed shims (like `opencode.cmd`) work safely without shell injection.
+ * Rejects relative paths containing separators or traversal (`./`, `../`,
+ * `sub/tool`, `C:tool`, `.`, `..`) instead of falling back to executing raw
+ * input. On Windows, resolves `cmd` strictly via `findOnPath` (PATHEXT-aware,
+ * never falling back to raw `cmd` / CWD lookup) and invokes `.cmd`/`.bat`
+ * shims via `ComSpec /d /s /c` with strict argument validation.
  */
 export function resolveExecInvocation(
   cmd: string,
@@ -112,9 +130,20 @@ export function resolveExecInvocation(
   platform: string = process.platform,
 ): ExecInvocation {
   if (SYSTEM_TOOLS.has(cmd)) return { file: systemTool(cmd), args };
-  if (!platform.startsWith("win32")) return { file: cmd, args };
+  const isWin = platform.startsWith("win32");
+  if (isInvalidRelativeCmd(cmd, isWin)) {
+    throw new Error(
+      `refusing to execute invalid or relative command path: ${cmd}`,
+    );
+  }
+  if (!isWin) return { file: cmd, args };
 
-  const resolved = findOnPath(cmd, { platform, env }) ?? cmd;
+  const resolved = findOnPath(cmd, { platform, env });
+  if (!resolved) {
+    throw Object.assign(new Error(`command not found on PATH: ${cmd}`), {
+      code: "ENOENT",
+    });
+  }
   if (!isWinBatchFile(resolved)) return { file: resolved, args };
 
   for (const part of [resolved, ...args]) {

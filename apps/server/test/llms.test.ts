@@ -671,7 +671,7 @@ describe("the bus install step (#2543)", () => {
     expect(psMatch?.[1]).toBeTruthy();
     const ps = psMatch?.[1] ?? "";
     expect(ps.trimStart().startsWith("& {\n")).toBe(true);
-    expect(ps.trimEnd().endsWith("\n}")).toBe(true);
+    expect(ps.endsWith("\n}\n\n")).toBe(true);
     expect(ps).toContain('$ErrorActionPreference = "Stop"');
     expect(ps).toContain(
       `npm.cmd install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@${PIN.version}"`,

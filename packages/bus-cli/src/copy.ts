@@ -463,9 +463,13 @@ export function copy(
       fail(`The instance reports a problem: ${displayKind(problem)}`),
       next("Ask the instance's admin to check it."),
     ],
-    daemonTimeout: (seconds: number) => [
+    daemonTimeout: (seconds: number, retryOrigin?: string) => [
       fail(`The daemon did not start within ${seconds} seconds.`),
-      next(`Run ${bus} doctor to see why.`),
+      next(
+        retryOrigin !== undefined
+          ? `Re-run ${verifiedInstallHint(retryOrigin || undefined)} to retry or inspect the install.`
+          : `Run ${bus} doctor to see why.`,
+      ),
     ],
     // The process is up but has not answered yet (a busy machine, #2358).
     daemonStarting: () => [

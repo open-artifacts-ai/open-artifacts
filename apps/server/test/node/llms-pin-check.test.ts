@@ -1,8 +1,8 @@
 // #2543: the check llms.txt gives an agent reads npm's lockfile and prints OK
 // only for exactly our package at the pinned version and integrity.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
@@ -196,6 +196,7 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
     PIN,
   );
   const psLines = psBlock.split("\n");
+  const psRawBody = /```powershell\n([\s\S]*?)```/.exec(psBlock)?.[1] ?? "";
   const psBodyLines = psLines.filter((l) => !l.startsWith("```"));
   const psBody = psBodyLines.join("\n");
   const psScript = /^\s*'(.*)' \| node$/m.exec(psBlock)?.[1] ?? "";
@@ -211,14 +212,16 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
     });
   }
 
-  it("wraps the entire sequence in one invoked script block with npm.cmd and final exit-code propagation", () => {
+  it("wraps the entire sequence in one invoked script block with npm.cmd, terminating blank line, and final exit-code propagation", () => {
     expect(psBlock.startsWith("```powershell\n")).toBe(true);
-    expect(psBlock.endsWith("\n```")).toBe(true);
-    // One invoked script block so interactive paste and `powershell -File -` abort on any failure.
+    expect(psBlock.endsWith("\n}\n\n```")).toBe(true);
+    expect(psRawBody.endsWith("\n}\n\n")).toBe(true);
+    // One invoked script block + terminating blank line so interactive paste and `powershell -File -` execute and abort on any failure.
     expect(psBodyLines[0]).toBe("& {");
-    expect(psBodyLines.at(-1)).toBe("}");
+    expect(psBodyLines.at(-2)).toBe("}");
+    expect(psBodyLines.at(-1)).toBe("");
     // Every inner statement is inside the single script block (indented).
-    for (const line of psBodyLines.slice(1, -1)) {
+    for (const line of psBodyLines.slice(1, -2)) {
       expect(line.startsWith("  "), line).toBe(true);
     }
     expect(psBody).toContain('$ErrorActionPreference = "Stop"');
@@ -293,7 +296,16 @@ describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
 
   const psExe = (() => {
     const candidates =
-      process.platform === "win32" ? ["pwsh", "powershell"] : ["pwsh"];
+      process.platform === "win32"
+        ? ["pwsh", "powershell"]
+        : [
+            "pwsh",
+            "/usr/bin/pwsh",
+            "/usr/local/bin/pwsh",
+            "/opt/microsoft/powershell/7/pwsh",
+            join(homedir(), ".dotnet", "tools", "pwsh"),
+            "/snap/bin/pwsh",
+          ];
     for (const candidate of candidates) {
       const check = spawnSync(
         candidate,
@@ -378,30 +390,41 @@ exit 0
         return bin;
       }
 
+      /** Strips interactive prompt/continuation echo lines that `pwsh -File -` prints. */
+      const stripPsPromptEcho = (stdout: string) =>
+        stdout
+          .split(/\r?\n/)
+          .filter((l) => !/^PS [^>]*>/.test(l) && !/^>>/.test(l))
+          .join("\n");
+
       const pathDelim = process.platform === "win32" ? ";" : ":";
       const runPs = (
         mode: "file" | "stdin",
         bin: string,
         env: Record<string, string> = {},
       ) => {
+        const scratchTmp = mkdtempSync(join(tmpdir(), "oa-ps-tmp-"));
         const fullEnv = {
           ...process.env,
           ...env,
+          ...(process.platform !== "win32" ? { TMPDIR: scratchTmp } : {}),
+          POWERSHELL_UPDATECHECK: "Off",
+          POWERSHELL_TELEMETRY_OPTOUT: "1",
           PATH: `${bin}${pathDelim}${process.env.PATH ?? ""}`,
         };
         if (mode === "file") {
-          const dir = mkdtempSync(join(tmpdir(), "oa-ps-script-"));
-          const scriptPath = join(dir, "install.ps1");
-          writeFileSync(scriptPath, `${psBody}\n`);
+          const scriptPath = join(scratchTmp, "install.ps1");
+          writeFileSync(scriptPath, psRawBody);
           return spawnSync(
             psExe as string,
             ["-NoProfile", "-File", scriptPath],
             { encoding: "utf8", env: fullEnv },
           );
         }
+        // Pipe the exact emitted fenced block verbatim (no extra test-harness newlines).
         return spawnSync(psExe as string, ["-NoProfile", "-File", "-"], {
           encoding: "utf8",
-          input: `${psBody}\n`,
+          input: psRawBody,
           env: fullEnv,
         });
       };
@@ -409,42 +432,48 @@ exit 0
       for (const mode of ["file", "stdin"] as const) {
         it(`${mode}: passing pin reaches installer and exits 0`, () => {
           const r = runPs(mode, fakeWinNpm(PIN.integrity));
-          expect(r.stdout).toContain(
+          const out = stripPsPromptEcho(r.stdout);
+          expect(out).toMatch(/^OK$/m);
+          expect(out).toContain(
             "INSTALLER RAN install --instance https://artifacts.example.com",
           );
           expect(r.status).toBe(0);
-        });
+        }, 20_000);
 
         it(`${mode}: wrong pin aborts the whole block before reaching installer`, () => {
           const r = runPs(mode, fakeWinNpm(`sha512-${"C".repeat(86)}==`));
-          expect(r.stdout).toContain("MISMATCH");
-          expect(r.stdout).not.toContain("INSTALLER RAN");
-          if (mode === "file") expect(r.status).not.toBe(0);
-        });
+          const out = stripPsPromptEcho(r.stdout);
+          expect(out).toMatch(/^MISMATCH$/m);
+          expect(out).not.toContain("INSTALLER RAN");
+          expect(r.status).not.toBe(0);
+        }, 20_000);
 
         it(`${mode}: failing npm install aborts before pin check and installer`, () => {
           const r = runPs(mode, fakeWinNpm(PIN.integrity), {
             FAKE_INSTALL_FAIL: "1",
           });
-          expect(r.stdout).not.toContain("OK");
-          expect(r.stdout).not.toContain("INSTALLER RAN");
-          if (mode === "file") expect(r.status).not.toBe(0);
-        });
+          const out = stripPsPromptEcho(r.stdout);
+          expect(out).not.toMatch(/^OK$/m);
+          expect(out).not.toContain("INSTALLER RAN");
+          expect(r.status).not.toBe(0);
+        }, 20_000);
 
         it(`${mode}: failing audit aborts before installer`, () => {
           const r = runPs(mode, fakeWinNpm(PIN.integrity), {
             FAKE_AUDIT_FAIL: "1",
           });
-          expect(r.stdout).toContain("OK");
-          expect(r.stdout).not.toContain("INSTALLER RAN");
-          if (mode === "file") expect(r.status).not.toBe(0);
-        });
+          const out = stripPsPromptEcho(r.stdout);
+          expect(out).toMatch(/^OK$/m);
+          expect(out).not.toContain("INSTALLER RAN");
+          expect(r.status).not.toBe(0);
+        }, 20_000);
 
         it(`${mode}: propagates non-zero final CLI exit code (e.g. 3 from skill --check)`, () => {
           const r = runPs(mode, fakeWinNpm(PIN.integrity, { cliExit: 3 }));
-          expect(r.stdout).toContain("INSTALLER RAN");
+          const out = stripPsPromptEcho(r.stdout);
+          expect(out).toContain("INSTALLER RAN");
           expect(r.status).toBe(3);
-        });
+        }, 20_000);
       }
     },
   );

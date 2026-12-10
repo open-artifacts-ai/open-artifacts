@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { describe, expect, it } from "vitest";
@@ -67,15 +68,68 @@ describe("busCmd (#1998)", () => {
     expect(busCmd({ ...w, platform: "win32 x64" })).toBe(BUS_CMD);
   });
 
-  it("installedForm finds node.exe on Windows", () => {
+  it("installedForm finds node.exe on Windows and emits valid PowerShell call syntax", () => {
     const w = world();
     mkdirSync(join(w.busHome, "bin", "dist"), { recursive: true });
     writeFileSync(join(w.busHome, "bin", "node.exe"), "bin");
     writeFileSync(join(w.busHome, "bin", "dist", "index.js"), "cli");
-    expect(installedForm(w.busHome, "win32 x64")).toBe(
-      `${join(w.busHome, "bin", "node.exe")} ${join(w.busHome, "bin", "dist", "index.js")}`,
+    const form = installedForm(w.busHome, "win32 x64");
+    expect(form).toBe(
+      `& "${join(w.busHome, "bin", "node.exe")}" "${join(w.busHome, "bin", "dist", "index.js")}"`,
     );
-    expect(busCmd({ ...w, platform: "win32 x64" })).toContain("node.exe");
+    expect(busCmd({ ...w, platform: "win32 x64" })).toBe(form);
+
+    // Spaces and PowerShell special characters (`$`, `` ` ``) stay valid and backslashes are never doubled
+    const spacedHome = join(tmp(), "Alice Smith $dev", ".oa-bus");
+    mkdirSync(join(spacedHome, "bin", "dist"), { recursive: true });
+    writeFileSync(join(spacedHome, "bin", "node.exe"), "bin");
+    writeFileSync(join(spacedHome, "bin", "dist", "index.js"), "cli");
+    const spacedForm = installedForm(spacedHome, "win32 x64") as string;
+    expect(spacedForm.startsWith('& "')).toBe(true);
+    expect(spacedForm).toContain("Alice Smith `$dev");
+    expect(spacedForm).not.toContain("\\\\");
+
+    // When pwsh/powershell is available, verify PowerShell's AST parser accepts the emitted command with 0 syntax errors
+    const psExe = (() => {
+      const candidates =
+        process.platform === "win32"
+          ? ["pwsh", "powershell"]
+          : [
+              "pwsh",
+              "/usr/bin/pwsh",
+              "/usr/local/bin/pwsh",
+              "/opt/microsoft/powershell/7/pwsh",
+              join(homedir(), ".dotnet", "tools", "pwsh"),
+              "/snap/bin/pwsh",
+            ];
+      for (const c of candidates) {
+        const r = spawnSync(c, ["-NoProfile", "-Command", "1"], {
+          encoding: "utf8",
+        });
+        if (r.status === 0) return c;
+      }
+      return undefined;
+    })();
+    if (psExe) {
+      const samples = [
+        `${form} doctor`,
+        `${spacedForm} status`,
+        `${spacedForm} install --instance https://artifacts.example.com`,
+        '& "C:\\Users\\Alice Smith\\.oa-bus\\bin\\node.exe" "C:\\Users\\Alice Smith\\.oa-bus\\bin\\dist\\index.js" doctor',
+      ];
+      for (const sample of samples) {
+        const r = spawnSync(
+          psExe,
+          [
+            "-NoProfile",
+            "-Command",
+            "$src = [Console]::In.ReadToEnd(); $t = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($src, [ref]$t, [ref]$e); if ($e.Count -gt 0) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 }",
+          ],
+          { encoding: "utf8", input: sample },
+        );
+        expect(r.status, `${sample}\n${r.stderr}`).toBe(0);
+      }
+    }
   });
 
   it("is npx when the oa-bus is a symlink out of the bus home", () => {

@@ -2,21 +2,26 @@ import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { agyAnnotationTitle, agyRenamedNames } from "../src/agy-names.ts";
 import { codexThreadNames } from "../src/codex-names.ts";
-import { readConfig, StartError } from "../src/config.ts";
+import { readConfig, StartError, savedToken } from "../src/config.ts";
 import { readGlobalDirs } from "../src/global.ts";
+import { addProblem, listInstances } from "../src/instances.ts";
 import { readApprovals } from "../src/namespaces.ts";
 import {
   createWinAclChecker,
   parseIcaclsOutput,
+  parseWhoamiUserSid,
+  parseWinSddlAcl,
   readOwnFile,
 } from "../src/own-file.ts";
 
@@ -27,12 +32,14 @@ const mkTmp = () => {
   return d;
 };
 
-const safeIcacls = (target: string) =>
+const CURRENT_USER_SID = "S-1-5-21-3623811015-3361044348-30300820-1001";
+const OTHER_USER_SID = "S-1-5-21-3623811015-3361044348-30300820-1002";
+const getCurrentSid = () => CURRENT_USER_SID;
+
+const safeSddl = (target: string) =>
   [
-    `${target} NT AUTHORITY\\SYSTEM:(I)(F)`,
-    "                BUILTIN\\Administrators:(I)(F)",
-    "                DESKTOP-DEV\\alice:(I)(F)",
-    "Successfully processed 1 files; Failed processing 0 files",
+    basename(target),
+    `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;${CURRENT_USER_SID})`,
   ].join("\r\n");
 
 afterEach(() => {
@@ -40,7 +47,7 @@ afterEach(() => {
 });
 
 describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
-  it("POSIX rejects 0o666 files while win32 accepts owner-only ACLs", () => {
+  it("POSIX rejects 0o666 files while win32 accepts owner/SYSTEM/Administrators SDDL ACLs", () => {
     const dir = mkTmp();
     const file = join(dir, "config.json");
     writeFileSync(file, '{"ok":true}');
@@ -50,7 +57,7 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
       readOwnFile(file, process.getuid?.(), { platform: "linux" }),
     ).toEqual({ state: "unsafe", why: "is writable by others" });
 
-    const safeChecker = createWinAclChecker((p) => safeIcacls(p));
+    const safeChecker = createWinAclChecker((p) => safeSddl(p), getCurrentSid);
     expect(
       readOwnFile(file, process.getuid?.(), {
         platform: "win32",
@@ -59,27 +66,96 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     ).toEqual({ state: "ok", text: '{"ok":true}' });
   });
 
-  it("win32 fails closed when file grants Write/Modify/FullControl to Everyone, BUILTIN\\Users, or Authenticated Users", () => {
+  it("win32 SDDL allowlist fails closed on WD/BU/AU/other-user write grants and unrestricted DACLs", () => {
     const dir = mkTmp();
     const file = join(dir, "global.json");
     writeFileSync(file, '{"dirs":["/safe"]}');
 
+    const badSddls = [
+      // Everyone (WD) with Full/Write/GenericWrite/GenericAll/Modify hex mask
+      `D:AI(A;ID;FA;;;SY)(A;ID;FA;;;${CURRENT_USER_SID})(A;;FA;;;WD)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;FW;;;WD)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;GW;;;WD)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;GA;;;WD)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;0x1301bf;;;WD)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;0x1201bf;;;S-1-1-0)`,
+      // Built-in Users (BU) / Authenticated Users (AU) / another user SID
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;ID;0x1301bf;;;BU)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;ID;FW;;;AU)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;SD;;;BU)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;WD;;;BU)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;WO;;;BU)`,
+      `D:AI(A;ID;FA;;;${CURRENT_USER_SID})(A;;FA;;;${OTHER_USER_SID})`,
+    ];
+
+    for (const sddl of badSddls) {
+      const checker = createWinAclChecker(
+        (p) => (p === file ? `${basename(p)}\r\n${sddl}` : safeSddl(p)),
+        getCurrentSid,
+      );
+      const res = readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: checker,
+      });
+      expect(res.state, sddl).toBe("unsafe");
+      if (res.state === "unsafe") {
+        expect(res.why, sddl).toContain("writable by");
+      }
+    }
+
+    // Unrestricted / missing / unparseable DACLs fail closed
+    expect(parseWinSddlAcl("D:NO_ACCESS_CONTROL", CURRENT_USER_SID).ok).toBe(
+      false,
+    );
+    expect(parseWinSddlAcl("D:AI", CURRENT_USER_SID)).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
+    expect(parseWinSddlAcl("", CURRENT_USER_SID)).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
+    expect(parseWinSddlAcl(safeSddl(file), "not-a-sid")).toEqual({
+      ok: false,
+      why: "cannot verify Windows ACL",
+    });
+  });
+
+  it("win32 icacls strict SID allowlist fails closed on localized Everyone/Users (Todos, Usuarios) and raw SIDs", () => {
+    const dir = mkTmp();
+    const file = join(dir, "global.json");
+    writeFileSync(file, '{"dirs":["/safe"]}');
+
+    // Clean SID-only icacls output with SYSTEM + Administrators + current user SID passes
+    const cleanSidIcacls = `${file} *S-1-5-18:(I)(F)\r\n  *S-1-5-32-544:(I)(F)\r\n  *${CURRENT_USER_SID}:(I)(F)\r\nSuccessfully processed 1 files; Failed processing 0 files`;
+    expect(parseIcaclsOutput(cleanSidIcacls, file, CURRENT_USER_SID)).toEqual({
+      ok: true,
+    });
+
     const badAces = [
+      "Todos:(M)",
+      "Todos:(F)",
+      "BUILTIN\\Usuarios:(I)(M)",
+      "Jeder:(F)",
+      "Tout le monde:(W)",
       "Everyone:(F)",
       "Everyone:(I)(M)",
-      "S-1-1-0:(W)",
+      "S-1-1-0:(M)",
+      "*S-1-1-0:(W)",
       "BUILTIN\\Users:(I)(M)",
-      "BUILTIN\\Users:(I)(F)",
       "S-1-5-32-545:(WD,AD)",
       "NT AUTHORITY\\Authenticated Users:(W)",
       "*S-1-5-11:(M)",
+      `*${OTHER_USER_SID}:(W)`,
     ];
 
     for (const ace of badAces) {
-      const checker = createWinAclChecker((p) =>
-        p === file
-          ? `${p} DESKTOP-DEV\\alice:(F)\r\n  ${ace}\r\nSuccessfully processed 1 files; Failed processing 0 files`
-          : safeIcacls(p),
+      const checker = createWinAclChecker(
+        (p) =>
+          p === file
+            ? `${p} *${CURRENT_USER_SID}:(F)\r\n  ${ace}\r\nSuccessfully processed 1 files; Failed processing 0 files`
+            : safeSddl(p),
+        getCurrentSid,
       );
       const res = readOwnFile(file, undefined, {
         platform: "win32",
@@ -92,15 +168,17 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     }
   });
 
-  it("win32 fails closed when parent directory is writable by Everyone/Users even if file ACL is owner-only", () => {
+  it("win32 fails closed when parent directory is writable by non-allowlisted principals even if file ACL is safe", () => {
     const dir = mkTmp();
     const file = join(dir, "namespaces.json");
     writeFileSync(file, '{"approved":[]}');
 
-    const checker = createWinAclChecker((p) =>
-      p === dir
-        ? `${p} DESKTOP-DEV\\alice:(OI)(CI)(F)\r\n  BUILTIN\\Users:(OI)(CI)(M)\r\nSuccessfully processed 1 files; Failed processing 0 files`
-        : safeIcacls(p),
+    const checker = createWinAclChecker(
+      (p) =>
+        p === dir
+          ? `${basename(p)}\r\nD:AI(A;OICI;FA;;;${CURRENT_USER_SID})(A;OICI;0x1301bf;;;BU)`
+          : safeSddl(p),
+      getCurrentSid,
     );
     const res = readOwnFile(file, undefined, {
       platform: "win32",
@@ -108,20 +186,79 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     });
     expect(res).toEqual({
       state: "unsafe",
-      why: "parent folder is writable by BUILTIN\\Users",
+      why: "parent folder is writable by BU",
     });
   });
 
-  it("win32 allows read-only Users ACE and explicit DENY ACEs, and fails closed on ACL tool errors or unparseable output", () => {
-    const p = "C:\\Users\\alice\\.oa-bus\\global.json";
+  it("win32 fails closed when file inode is swapped or replaced by a symlink between ACL check and read", () => {
+    const dir = mkTmp();
+    const file = join(dir, "global.json");
+    writeFileSync(file, '{"dirs":["/old"]}');
+
+    // Swap file with a brand-new inode during the ACL check
+    const swapInodeChecker = (targetPath: string) => {
+      if (targetPath === file) {
+        const replacement = join(dir, "replacement.json");
+        writeFileSync(replacement, '{"dirs":["/new"]}');
+        renameSync(replacement, file);
+      }
+      return { ok: true as const };
+    };
     expect(
-      parseIcaclsOutput(
-        `${p} DESKTOP-DEV\\alice:(F)\r\n  BUILTIN\\Users:(I)(RX)\r\n  Everyone:(DENY)(W)\r\n`,
-        p,
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: swapInodeChecker,
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: "changed while it was being read",
+    });
+
+    // Replace file with a symlink during the ACL check
+    const decoy = join(dir, "decoy.json");
+    writeFileSync(decoy, '{"dirs":["/evil"]}');
+    const swapSymlinkChecker = (targetPath: string) => {
+      if (targetPath === file) {
+        unlinkSync(file);
+        symlinkSync(decoy, file);
+      }
+      return { ok: true as const };
+    };
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: swapSymlinkChecker,
+      }),
+    ).toEqual({
+      state: "unsafe",
+      why: "changed while it was being read",
+    });
+  });
+
+  it("win32 allows read-only non-owner ACEs, OW/SY/BA full ACEs, and explicit DENY ACEs; fails closed on tool errors", () => {
+    const p = "C:\\Users\\alice\\.oa-bus\\global.json";
+    // SDDL with SY, BA, OW, currentUserSid write + BU read-only (0x1200a9 / FRFX) + WD explicit DENY + trailing SACL
+    expect(
+      parseWinSddlAcl(
+        `O:${CURRENT_USER_SID}G:S-1-5-21-1-2-3-513D:AI(D;;FA;;;WD)(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;;FA;;;OW)(A;ID;FA;;;${CURRENT_USER_SID})(A;ID;0x1200a9;;;BU)(A;;FRFX;;;AU)S:AI(AU;SAFA;FA;;;WD)`,
+        CURRENT_USER_SID,
       ),
     ).toEqual({ ok: true });
 
-    expect(parseIcaclsOutput("", p)).toEqual({
+    expect(
+      parseWhoamiUserSid(`"DESKTOP-ES\\alicia","${CURRENT_USER_SID}"\r\n`),
+    ).toBe(CURRENT_USER_SID);
+    expect(parseWhoamiUserSid("garbage")).toBeUndefined();
+
+    expect(
+      parseIcaclsOutput(
+        `${p} *${CURRENT_USER_SID}:(F)\r\n  Todos:(I)(RX)\r\n  Todos:(DENY)(W)\r\n`,
+        p,
+        CURRENT_USER_SID,
+      ),
+    ).toEqual({ ok: true });
+
+    expect(parseIcaclsOutput("", p, CURRENT_USER_SID)).toEqual({
       ok: false,
       why: "cannot verify Windows ACL",
     });
@@ -132,7 +269,7 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
 
     const failingChecker = createWinAclChecker(() => {
       throw new Error("icacls exited 5");
-    });
+    }, getCurrentSid);
     expect(
       readOwnFile(file, undefined, {
         platform: "win32",
@@ -140,7 +277,18 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
       }),
     ).toEqual({ state: "unsafe", why: "cannot verify Windows ACL" });
 
-    // On Linux without icacls.exe, default win32 ACL verification also fails closed.
+    const missingSidChecker = createWinAclChecker(
+      (target) => safeSddl(target),
+      () => undefined,
+    );
+    expect(
+      readOwnFile(file, undefined, {
+        platform: "win32",
+        checkWinAcl: missingSidChecker,
+      }),
+    ).toEqual({ state: "unsafe", why: "cannot verify Windows ACL" });
+
+    // On Linux without icacls.exe / whoami.exe, default win32 ACL verification also fails closed.
     if (process.platform !== "win32") {
       expect(readOwnFile(file, undefined, { platform: "win32" })).toEqual({
         state: "unsafe",
@@ -159,9 +307,10 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
       JSON.stringify({ approved: [{ dir, namespace: "team" }] }),
     );
 
-    const safe = createWinAclChecker((p) => safeIcacls(p));
+    const safe = createWinAclChecker((p) => safeSddl(p), getCurrentSid);
     const unsafe = createWinAclChecker(
-      (p) => `${p} Everyone:(F)\r\nSuccessfully processed 1 files`,
+      (p) => `${basename(p)}\r\nD:AI(A;;FA;;;WD)`,
+      getCurrentSid,
     );
 
     expect(
@@ -169,14 +318,14 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     ).toEqual({ dirs: [dir] });
     expect(
       readGlobalDirs(gFile, { platform: "win32", checkWinAcl: unsafe }),
-    ).toEqual({ dirs: [], error: "is writable by Everyone" });
+    ).toEqual({ dirs: [], error: "is writable by WD" });
 
     expect(
       readApprovals(nFile, { platform: "win32", checkWinAcl: safe }),
     ).toEqual({ entries: [{ dir, namespace: "team" }] });
     expect(
       readApprovals(nFile, { platform: "win32", checkWinAcl: unsafe }),
-    ).toEqual({ entries: [], error: "is writable by Everyone" });
+    ).toEqual({ entries: [], error: "is writable by WD" });
   });
 
   it("win32 still rejects symlinks, directories, missing files, and oversized files", () => {
@@ -185,7 +334,7 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     writeFileSync(real, "0123456789");
     chmodSync(real, 0o666);
 
-    const safe = createWinAclChecker((p) => safeIcacls(p));
+    const safe = createWinAclChecker((p) => safeSddl(p), getCurrentSid);
 
     const link = join(dir, "link.json");
     symlinkSync(real, link);
@@ -221,16 +370,17 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     ).toEqual({ state: "unsafe", why: "is too large" });
   });
 
-  it("readConfig rejects symlinked machine.json", () => {
+  it("readConfig, savedToken, and mainAddress (listInstances/addProblem) all reject symlinked machine.json", () => {
     const targetDir = mkTmp();
     const target = join(targetDir, "real-machine.json");
+    const token = `oa_machine_${"a".repeat(32)}`;
     writeFileSync(
       target,
       JSON.stringify({
         hub: "wss://bus.example.com",
         machine_id: "m1",
         label: "dev",
-        machine_token: `oa_machine_${"a".repeat(32)}`,
+        machine_token: token,
       }),
       { mode: 0o600 },
     );
@@ -238,6 +388,31 @@ describe("readOwnFile win32 ACL & symlink hardening (#4260)", () => {
     symlinkSync(target, join(home, "machine.json"));
     expect(() => readConfig(home)).toThrow(StartError);
     expect(() => readConfig(home)).toThrow(/regular file, not a link/);
+    expect(savedToken(home)).toBeUndefined();
+    expect(listInstances(home)).toEqual([
+      { name: "main", hub: "", main: true },
+    ]);
+    expect(addProblem("work", "https://bus.example.com", home)).toBeUndefined();
+
+    // Regular file works for both savedToken and listInstances
+    const realHome = mkTmp();
+    writeFileSync(
+      join(realHome, "machine.json"),
+      JSON.stringify({
+        hub: "wss://bus.example.com",
+        machine_id: "m1",
+        label: "dev",
+        machine_token: token,
+      }),
+      { mode: 0o600 },
+    );
+    expect(savedToken(realHome)).toBe(token);
+    expect(listInstances(realHome)).toEqual([
+      { name: "main", hub: "wss://bus.example.com", main: true },
+    ]);
+    expect(addProblem("work", "https://bus.example.com", realHome)).toMatch(
+      /already this machine's main instance/,
+    );
   });
 
   it("codexThreadNames and agyRenamedNames guard POSIX mode bits on win32 while rejecting symlinks", () => {

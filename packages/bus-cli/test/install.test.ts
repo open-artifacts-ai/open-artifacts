@@ -591,6 +591,46 @@ describe("install: transcript states 2 to 6", () => {
     }
   });
 
+  it("Windows daemon timeout never tells fresh users to run bare oa-bus doctor (#4260)", async () => {
+    // Fresh Windows install (no installed node.exe + dist/index.js): points to /llms.txt
+    const fresh = fakeCtx({
+      platform: "win32 x64",
+      fetch: hub([approved]),
+      ...allHarnesses({
+        status: vi.fn(async () => {
+          throw new Error("ECONNREFUSED");
+        }),
+      }),
+    });
+    expect(await run(fresh)).toBe(1);
+    const freshErr = fresh.err().join("\n");
+    expect(freshErr).toContain("The daemon did not start within");
+    expect(freshErr).toContain("/llms.txt");
+    expect(freshErr).not.toContain("oa-bus doctor");
+    expect(freshErr).not.toContain("npx");
+
+    // Windows install where node.exe + dist/index.js exist: prints valid PowerShell `& "..." "..." doctor`
+    const installed = fakeCtx({
+      platform: "win32 x64",
+      fetch: hub([approved]),
+      ...allHarnesses({
+        status: vi.fn(async () => {
+          throw new Error("ECONNREFUSED");
+        }),
+      }),
+    });
+    mkdirSync(join(installed.home, "bin", "dist"), { recursive: true });
+    writeFileSync(join(installed.home, "bin", "node.exe"), "bin");
+    writeFileSync(join(installed.home, "bin", "dist", "index.js"), "cli");
+    expect(await run(installed)).toBe(1);
+    const installedErr = installed.err().join("\n");
+    expect(installedErr).toContain("The daemon did not start within");
+    expect(installedErr).toContain('& "');
+    expect(installedErr).toContain("node.exe");
+    expect(installedErr).toContain("doctor to see why.");
+    expect(installedErr).not.toContain("Run oa-bus doctor");
+  });
+
   it("5: already registered", async () => {
     const ctx = fakeCtx(allHarnesses());
     mkdirSync(ctx.home, { recursive: true });

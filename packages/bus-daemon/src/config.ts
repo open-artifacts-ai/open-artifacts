@@ -195,22 +195,18 @@ export function markerHolds(file: string, token: string): boolean {
   return true;
 }
 
-/** machine.json's token as saved now, or undefined when there is none to read. */
-export function savedToken(h = home()): string | undefined {
-  try {
-    const r = JSON.parse(readFileSync(join(h, "machine.json"), "utf8")) as {
-      machine_token?: unknown;
-    };
-    return typeof r.machine_token === "string" ? r.machine_token : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export function readConfig(h: string = home()): Config {
+/**
+ * Reads `machine.json` via a checked descriptor that never follows symlinks or
+ * blocks on FIFOs and binds `fstatSync(fd)` `(dev, ino)` to pre- and post-open
+ * `lstatSync` checks (works on both POSIX and Windows).
+ */
+export function readMachineFileText(
+  h: string = home(),
+  opts: { checkMode?: boolean } = {},
+): string {
   const file = join(h, "machine.json");
   const isWin = process.platform === "win32";
-  let text: string;
+  const checkMode = Boolean(opts.checkMode) && !isWin;
   let fd: number | undefined;
   try {
     const lsBefore = lstatSync(file);
@@ -220,7 +216,7 @@ export function readConfig(h: string = home()): Config {
         `${file} must be a regular file, not a link`,
       );
     }
-    if (!isWin && lsBefore.mode & 0o077) {
+    if (checkMode && lsBefore.mode & 0o077) {
       throw new StartError(
         "CREDENTIALS_OPEN",
         `${file} is readable by other users: run \`chmod 600 ${file}\``,
@@ -244,7 +240,7 @@ export function readConfig(h: string = home()): Config {
         `${file} changed while it was being read`,
       );
     }
-    if (!isWin && st.mode & 0o077) {
+    if (checkMode && st.mode & 0o077) {
       throw new StartError(
         "CREDENTIALS_OPEN",
         `${file} is readable by other users: run \`chmod 600 ${file}\``,
@@ -262,7 +258,7 @@ export function readConfig(h: string = home()): Config {
         `${file} changed while it was being read`,
       );
     }
-    text = readFileSync(fd, "utf8");
+    return readFileSync(fd, "utf8");
   } catch (e) {
     if (e instanceof StartError) throw e;
     const code = (e as NodeJS.ErrnoException).code;
@@ -282,6 +278,22 @@ export function readConfig(h: string = home()): Config {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/** machine.json's token as saved now, or undefined when there is none to read. */
+export function savedToken(h = home()): string | undefined {
+  try {
+    const r = JSON.parse(readMachineFileText(h, { checkMode: true })) as {
+      machine_token?: unknown;
+    };
+    return typeof r.machine_token === "string" ? r.machine_token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function readConfig(h: string = home()): Config {
+  const text = readMachineFileText(h, { checkMode: true });
   let raw: unknown;
   try {
     raw = JSON.parse(text);
