@@ -555,6 +555,20 @@ for (const vp of [
           name: /Approve production deploy for v0\.42\.1/,
         }),
       ).toBeVisible();
+      // Flat v3 layout checks: zero nested second rail, zero always-on shortcuts bar, no duplicate Decisions tab, contextual Save filter hidden when query empty.
+      await expect(page.locator(".oa-ib-rail")).toHaveCount(0);
+      await expect(page.locator(".oa-ib-frame")).toHaveCount(0);
+      await expect(page.locator(".oa-ib-shortcuts-hint")).toHaveCount(0);
+      await expect(page.locator("[data-inbox-save-query]")).toHaveCount(0);
+      const inboxTabs = page
+        .getByRole("tablist", { name: "Inbox views" })
+        .getByRole("tab");
+      await expect(inboxTabs).toHaveCount(2);
+      await expect(
+        page
+          .getByRole("tablist", { name: "Inbox views" })
+          .getByRole("tab", { name: /Decisions/i }),
+      ).toHaveCount(0);
       // Live-vs-away fold is collapsed by default.
       const awayToggle = page.locator("[data-inbox-away-toggle]");
       await expect(awayToggle).toHaveAttribute("aria-expanded", "false");
@@ -587,6 +601,16 @@ for (const vp of [
       }
       await saveShot(page, `02-default-live-away-${vp.label}-${theme}`);
 
+      // Quiet ? button toggles Keyboard Shortcuts popover cleanly.
+      const helpBtn = page.locator("[data-inbox-shortcuts-trigger]");
+      await helpBtn.click();
+      const shortcutsPop = page.locator("[data-inbox-shortcuts-popover]");
+      await expect(shortcutsPop).toBeVisible();
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `02b-shortcuts-popover-${vp.label}-${theme}`);
+      await page.keyboard.press("Escape");
+      await expect(shortcutsPop).toBeHidden();
+
       // Open autocomplete popover.
       await searchInput.click();
       const listbox = page.getByRole("listbox", {
@@ -611,27 +635,44 @@ for (const vp of [
       ).toBeVisible();
       await saveShot(page, `04-away-expanded-${vp.label}-${theme}`);
 
-      // Toggle Group: Page.
+      // Toggle Group: Page -> multi-item groups collapse by default, singletons render flat, and Q4 away drawer stays active.
       await page.locator('[data-inbox-group="page"]').click();
       await expect(page).toHaveURL(/group=page/);
+      await expect(page.locator("[data-inbox-away-toggle]")).toBeVisible();
       const oauthGroup = page.getByRole("region", {
         name: "OAuth store move (#1008)",
       });
       await expect(oauthGroup).toBeVisible();
+      await expect(oauthGroup).toHaveAttribute("data-collapsed", "true");
       await expect(
         oauthGroup.getByRole("link", { name: "Open page" }),
       ).toBeVisible();
+      await expect(
+        oauthGroup.getByRole("button", { name: /Done all/i }),
+      ).toBeVisible();
+      await expect(
+        oauthGroup.getByRole("button", { name: /Snooze all/i }),
+      ).toBeVisible();
+      // Singleton live pages render as ordinary flat rows with no group header.
+      await expect(
+        page.locator('[data-inbox-page-group="live:a_rel"]'),
+      ).toHaveCount(0);
       await checkNoOverflow(page, vp.width);
       await saveShot(page, `05-group-by-page-${vp.label}-${theme}`);
 
-      // Apply built-in preset ("Blocking now").
-      const presetBtn =
-        vp.width <= 900
-          ? page.locator('[data-inbox-mob-preset="blocking-now"]')
-          : page.locator('[data-inbox-preset="blocking-now"]');
+      // Apply built-in preset ("Blocking now") -> inline chips render INSIDE the funnel bar & contextual Save filter button appears.
+      const presetBtn = page.locator('[data-inbox-preset="blocking-now"]');
       await presetBtn.click();
       await expect(presetBtn).toHaveAttribute("aria-pressed", "true");
       await expect(page).toHaveURL(/type%3Aask/);
+      await expect(
+        page.locator('.oa-ib-filter-bar [data-inbox-token="type:ask"]'),
+      ).toBeVisible();
+      await expect(
+        page.locator('.oa-ib-filter-bar [data-inbox-token="agent:live"]'),
+      ).toBeVisible();
+      await expect(searchInput).toHaveValue("");
+      await expect(page.locator("[data-inbox-save-query]")).toBeVisible();
       await saveShot(page, `06-preset-blocking-${vp.label}-${theme}`);
     });
   }

@@ -10,9 +10,30 @@ import { installHarness, mount } from "./harness";
 installHarness();
 
 const DASHBOARD_ROOT = join(__dirname, "..");
+const REPO_ROOT = join(DASHBOARD_ROOT, "../..");
 const INDEX_HTML = readFileSync(join(DASHBOARD_ROOT, "index.html"), "utf8");
 const STYLES_CSS = readFileSync(join(DASHBOARD_ROOT, "src/styles.css"), "utf8");
 const MAIN_TSX = readFileSync(join(DASHBOARD_ROOT, "src/main.tsx"), "utf8");
+
+/** Extract all `@media (pointer: coarse), (hover: none), (max-width: 767px)` blocks from a stylesheet. */
+function extractMobileZoomBlocks(css: string): string[] {
+  const uncommented = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const mediaHeader =
+    /@media\s*\(pointer:\s*coarse\)\s*,\s*\(hover:\s*none\)\s*,\s*\(max-width:\s*767px\)\s*\{/g;
+  const blocks: string[] = [];
+  for (const match of uncommented.matchAll(mediaHeader)) {
+    let depth = 1;
+    let i = match.index + match[0].length;
+    const start = i;
+    while (i < uncommented.length && depth > 0) {
+      if (uncommented[i] === "{") depth++;
+      else if (uncommented[i] === "}") depth--;
+      i++;
+    }
+    blocks.push(uncommented.slice(start, i - 1).trim());
+  }
+  return blocks;
+}
 
 /** Extract the global mobile font-size guard block from apps/dashboard/src/styles.css. */
 function parseMobileZoomRule(css: string) {
@@ -123,7 +144,7 @@ describe("mobile text-field zoom guard (#3438, #3448)", () => {
     const rule = parseMobileZoomRule(STYLES_CSS);
     // Unlayered CSS beats Tailwind @layer utilities without !important.
     expect(rule.layerDepth).toBe(0);
-    // Wrapped in :where() (0 specificity) so larger unlayered fields (.oa-doc-title) keep their size.
+    // Wrapped in :where() (0 specificity) so larger unlayered fields keep their size.
     expect(rule.selector).toMatch(/^:where\([\s\S]+\)$/);
     expect(rule.declarations).toMatch(/font-size:\s*max\(16px,\s*1rem\)/);
     expect(rule.declarations).not.toContain("!important");
@@ -252,4 +273,77 @@ describe("mobile text-field zoom guard (#3438, #3448)", () => {
       }
     },
   );
+
+  it.each([
+    {
+      file: "apps/dashboard/src/viewer/comments/chat/chat.css",
+      selectors: [".oa-chat .inp input", ".oa-chat .inp textarea"],
+      declaration: /font-size:\s*max\(16px,\s*1rem\)/,
+    },
+    {
+      file: "apps/dashboard/src/viewer/comments/passAsk.css",
+      selectors: [".pass-reason"],
+      declaration: /font-size:\s*max\(16px,\s*1rem\)/,
+    },
+    {
+      file: "apps/dashboard/src/viewer/viewer.css",
+      selectors: [
+        ".oa-sug-reply-in",
+        ".oa-ask-input",
+        ".oa-chip-date-input",
+        ".oa-src-cm-host",
+      ],
+      declaration:
+        /font-size:\s*max\(16px,\s*1rem\)[\s\S]*--oa-src-editor-font-size:\s*max\(16px,\s*1rem\)/,
+    },
+    {
+      file: "apps/dashboard/src/inbox/searchable-inbox.css",
+      selectors: [
+        ".oa-ib-search-input",
+        ".oa-ib-save-input",
+        ".oa-ib-save-input.mono",
+        ".oa-ib-saved-field",
+        ".oa-ib-saved-field.mono",
+      ],
+      declaration: /font-size:\s*max\(16px,\s*1rem\)/,
+    },
+    {
+      file: "apps/dashboard/src/library/searchFilters.css",
+      selectors: [".sf-inp", ".sf-dates input"],
+      declaration: /font-size:\s*max\(16px,\s*1rem\)/,
+    },
+    {
+      file: "apps/dashboard/src/library/libraryHeaderV2.css",
+      selectors: [".libv2-agent-search"],
+      declaration: /font-size:\s*max\(16px,\s*1rem\)/,
+    },
+    {
+      file: "packages/ui/src/components/Field.module.css",
+      selectors: ["input.control", "textarea.control", "select.control"],
+      declaration: /font-size:\s*max\(16px,\s*1rem\)/,
+    },
+  ])(
+    "overrides unlayered <16px text-field rules in $file under mobile/touch @media",
+    ({ file, selectors, declaration }) => {
+      const css = readFileSync(join(REPO_ROOT, file), "utf8");
+      const blocks = extractMobileZoomBlocks(css);
+      expect(
+        blocks.length,
+        `${file} must define @media (pointer: coarse), (hover: none), (max-width: 767px)`,
+      ).toBeGreaterThan(0);
+      const joined = blocks.join("\n");
+      for (const sel of selectors) {
+        expect(joined, `${file} mobile block must cover ${sel}`).toContain(sel);
+      }
+      expect(joined).toMatch(declaration);
+    },
+  );
+
+  it("wires CodeMirror source editor font-size through --oa-src-editor-font-size with 12.5px desktop default", () => {
+    const cm = readFileSync(
+      join(DASHBOARD_ROOT, "src/viewer/source/CodeMirrorEditor.tsx"),
+      "utf8",
+    );
+    expect(cm).toContain('fontSize: "var(--oa-src-editor-font-size, 12.5px)"');
+  });
 });
