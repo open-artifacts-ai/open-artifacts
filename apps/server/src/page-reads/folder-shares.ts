@@ -88,7 +88,7 @@ const sealedRefusal = () =>
 const outsideOffError = () =>
   new ApiError(
     "outside_sharing_off",
-    "Sharing with people outside is off. An owner can turn it on in Settings, Sharing.",
+    "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
   );
 
 const IS_USER = "select 1 as x from users where email = ? limit 1";

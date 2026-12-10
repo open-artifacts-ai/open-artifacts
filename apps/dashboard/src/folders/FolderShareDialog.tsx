@@ -18,6 +18,7 @@ import {
 } from "@oa/ui/shadcn";
 import { Lock } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
+import { outsideSharingOff } from "../api/errorCopy";
 import {
   isAccessChangePreview,
   useDeleteFolderShare,
@@ -26,9 +27,11 @@ import {
   usePutFolderShare,
 } from "../api/folders";
 import { useFlag } from "../api/useFlag";
+import { useMe } from "../auth/useMe";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
+import { AppLink } from "../library/AppLink";
 import { parseEmail } from "../viewer/panels/Share";
 import { shareRoles } from "../viewer/panels/shareRoles";
 import { AccessPreviewBox, folderPreviewError } from "./accessSummary";
@@ -59,7 +62,11 @@ export function FolderShareDialog({
   const [error, setError] = useState<{
     stale: boolean;
     message: string;
+    /** Where to fix it, when the viewer can (outside sharing off, #4272). */
+    link?: { label: string; to: string } | null;
   } | null>(null);
+  const meState = useMe();
+  const me = meState.status === "authed" ? meState.me : null;
 
   const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
@@ -92,6 +99,11 @@ export function FolderShareDialog({
       setEmail("");
       toast({ title: `Shared with ${res.email}.`, tone: "success" });
     } catch (err) {
+      const off = outsideSharingOff(err, me);
+      if (off) {
+        setError({ stale: false, message: off.text, link: off.link });
+        return;
+      }
       const info = folderPreviewError(err);
       setError({ stale: info.stale, message: info.message });
     }
@@ -410,6 +422,31 @@ export function FolderShareDialog({
             className="m-0 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
           >
             {error.message}
+            {error.link && (
+              <>
+                {" "}
+                <AppLink
+                  href={error.link.to}
+                  className="underline"
+                  onClick={(e) => {
+                    // A plain click navigates in place, so close the dialog:
+                    // opened from the Library or sidebar tree it would stay
+                    // up over Settings. A new-tab click leaves it open.
+                    if (
+                      !e.defaultPrevented &&
+                      e.button === 0 &&
+                      !e.metaKey &&
+                      !e.ctrlKey &&
+                      !e.shiftKey &&
+                      !e.altKey
+                    )
+                      onClose();
+                  }}
+                >
+                  {error.link.label}
+                </AppLink>
+              </>
+            )}
           </p>
         )}
       </div>
