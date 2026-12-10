@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.406.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.405.1...v0.406.0) (2026-12-10)
+
+
+### Features
+
+* add collaborative Design artifacts behind Quonfig design.enabled ([#4221](https://github.com/open-artifacts-ai/open-artifacts/issues/4221)) ([e95ba12](https://github.com/open-artifacts-ai/open-artifacts/commit/e95ba1247fc4107ed9c83dafd4baa98b096d06de))
+
 ## [0.405.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.405.0...v0.405.1) (2026-12-10)
 
 
