@@ -253,7 +253,7 @@ export async function putShare(
   )
     throw new ApiError(
       "outside_sharing_off",
-      "Sharing with people outside is off. An owner can turn it on in Settings, Sharing.",
+      "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
     );
   const now = Date.now();
   // One atomic statement: a new email is inserted only while under the cap;
