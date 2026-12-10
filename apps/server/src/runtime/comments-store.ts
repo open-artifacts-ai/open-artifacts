@@ -4,6 +4,7 @@ import {
   COMMENT_BODY_MAX,
   COMMENT_REACTION_EMOJIS,
   type CommentReactionEmoji,
+  type MemoryProposalMeta,
   newId,
 } from "@oa/shared";
 import {
@@ -35,7 +36,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text
+  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -158,6 +159,8 @@ export type StoredAsk = {
   shape?: "signoff";
   /** #3798: sign-off only; what a Ready does not do. Set once at post time, never changed. */
   signoffAction?: string;
+  /** #3846/#1218: server-authored always-on global memory rule proposal metadata. */
+  memoryProposal?: MemoryProposalMeta;
   question: string;
   options: AskOption[];
   recommended?: { optionId: string; why: string };
@@ -520,6 +523,7 @@ type AskRow = {
   replaces: string | null;
   withdrawn: string | null;
   signoff_action: string | null;
+  memory_proposal: string | null;
   status: string;
 };
 export function signoffState(ask: StoredAsk): "waiting" | "ready" | "split" {
@@ -597,6 +601,9 @@ const askOf = (r: AskRow): StoredAsk => ({
   ...(r.shape === "signoff" && r.signoff_action
     ? { signoffAction: r.signoff_action }
     : {}),
+  ...(r.memory_proposal
+    ? { memoryProposal: JSON.parse(r.memory_proposal) as MemoryProposalMeta }
+    : {}),
   question: r.question,
   options: JSON.parse(r.options) as AskOption[],
   ...(r.recommended
@@ -637,7 +644,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status
+    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -945,8 +952,8 @@ export function insertExtras(
   }
   if (x.ask)
     sql.exec(
-      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       x.ask.question,
@@ -959,6 +966,7 @@ export function insertExtras(
       x.ask.replaces ?? null,
       x.ask.shape ?? null,
       x.ask.shape === "signoff" ? (x.ask.signoffAction ?? null) : null,
+      x.ask.memoryProposal ? JSON.stringify(x.ask.memoryProposal) : null,
     );
   const put = (kind: "mention" | "asker" | "asked", p: StoredAgent) =>
     sql.exec(
@@ -1966,7 +1974,7 @@ export function askRow(
     .exec<
       AskRow & { status: string; author: string; edited_at: string | null }
     >(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status, c.author, c.edited_at
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, t.status, c.author, c.edited_at
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,

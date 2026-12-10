@@ -586,7 +586,7 @@ describe("the memory connection (#1217): metadata", () => {
 
 const MEMORY_PATH_SLASH = `${MEMORY_MCP_PATH}/`;
 
-describe("the memory connection (#1217/#1218): OAuth consent follows memory.enabled", () => {
+describe("the memory connection (#1217/#1218, #3846): OAuth consent gating", () => {
   const fresh = async (email: string) => {
     const m = await login(email);
     return { m, clientId: await register("Memory Asker") };
@@ -606,6 +606,23 @@ describe("the memory connection (#1217/#1218): OAuth consent follows memory.enab
     expect(loc.searchParams.get("error")).toBe("invalid_target");
     expect(loc.searchParams.get("state")).toBe("st4te");
     expect(page.csrf).toBe("");
+  });
+
+  it("when memory.enabled=true, a memory authorization request renders the #3846 memory consent screen", async () => {
+    const { m, clientId } = await fresh(`mem-consent-${tag}@x.com`);
+    const url = authorizeUrl(clientId, (await pkce()).challenge).replace(
+      encodeURIComponent(MCP_URL),
+      encodeURIComponent(MEMORY_URL),
+    );
+    expect(url).toContain(encodeURIComponent(MEMORY_URL));
+    const page = await consentPage(url, m.cookie, memEnv());
+    expect(page.r.status).toBe(200);
+    expect(page.body).toContain(
+      "Memory Asker wants to read and change your shared memory",
+    );
+    expect(page.body).toContain("/memory/mcp");
+    expect(page.body).toContain("What it reaches");
+    expect(page.csrf).not.toBe("");
   });
 
   it("Codex v3 Finding 10: when memory.enabled is ON, /memory/mcp OAuth consent & token exchange succeed cleanly and mint a /memory/mcp-scoped token", async () => {

@@ -15,6 +15,7 @@ import {
   OAuthClientPatchSchema,
   R,
   RedirectKindSchema,
+  resourceEndpointPath,
   stripNameControls,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -61,8 +62,16 @@ import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf, reportLink } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
+import {
+  formatMemoryReaches,
+  memoryConsentSummary,
+} from "../services/memory.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
-import { CONSENT_TEMPLATE } from "./consent-template.js";
+import { consentClientIcon } from "./client-marks.js";
+import {
+  CONSENT_TEMPLATE,
+  MEMORY_CONSENT_TEMPLATE,
+} from "./consent-template.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
 import { oauthTokenIdOf } from "./memory-auth.js";
 import { createMemoryServer, loadPerUserAlwaysOn } from "./memory-server.js";
@@ -98,7 +107,7 @@ import {
   mcpUnauthorized,
   mintMcpCaller,
 } from "./server.js";
-import { escapeHtml, fillTemplate } from "./template.js";
+import { fillTemplate } from "./template.js";
 
 export { OAUTH, oauthApi } from "./oauth-api.js";
 
@@ -655,28 +664,6 @@ function authorizeError(e: unknown): Response {
   throw e;
 }
 
-const MEMORY_CONSENT_BLOCK = `<h1>Connect {{client_name}} to {{instance_name}} memory?</h1>
-    <p>If you approve, {{client_name}} can read and write your shared memory here:</p>
-    <ul>
-      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Read your shared memory</b><small>Load your global and project memory and search memory, decisions, threads, and pages you can already read.</small></div></li>
-      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Save and forget memory items</b><small>Create, update, and remove your personal memory notes, and propose always-on rules for your approval.</small></div></li>
-      <li><svg viewBox="0 0 16 16"><path d="m3.5 8.5 3 3 6-7"/></svg><div><b>Scoped to shared memory</b><small>Only accesses the memory endpoint and cannot modify your other workspace pages or live data.</small></div></li>
-    </ul>`;
-
-/** Consent HTML for `/memory/mcp` grants (#1218), sharing Design's shell & CSS. */
-const MEMORY_CONSENT_TEMPLATE = (() => {
-  const next = CONSENT_TEMPLATE.replace(
-    /<h1>[\s\S]*?<\/ul>/,
-    MEMORY_CONSENT_BLOCK,
-  );
-  if (next === CONSENT_TEMPLATE) {
-    throw new Error(
-      "CONSENT_TEMPLATE layout changed; update MEMORY_CONSENT_BLOCK",
-    );
-  }
-  return next;
-})();
-
 /** An authorization request for the memory endpoint, which cannot be granted yet. */
 const memoryNotOpen = (
   env: Env,
@@ -714,28 +701,48 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     const request = await oauth.parseAuthRequest(
       asIssuerRequest(c.req.raw, c.env),
     );
-    // Refuse /memory/mcp authorization whenever memory.enabled is OFF; allow
-    // consent cleanly when memory.enabled is ON (#1218).
-    const isMemoryResource =
+    const isMemoryTarget =
       request.resource === mcpResource(c.env, MEMORY_MCP_PATH);
-    if (!memoryOn && isMemoryResource) throw memoryNotOpen(c.env, request);
+    if (isMemoryTarget && !memoryOn) throw memoryNotOpen(c.env, request);
     const details = await oauth.describeConsent(request);
     const consent = await oauth.beginConsent(request);
+    const clientName = clientNameOf(details.clientName, details.clientId);
+    const csrfToken = await consentCsrf(c.env, user.id, consent.handle);
+    if (isMemoryTarget) {
+      const reaches = formatMemoryReaches(
+        await memoryConsentSummary(c.env, user.id),
+      );
+      const page = fillTemplate(
+        MEMORY_CONSENT_TEMPLATE,
+        {
+          client_name: clientName,
+          redirect_host: details.redirectHost,
+          user_email: user.email,
+          instance_host: c.env.APP_HOST,
+          form_action: OAUTH.authorize,
+          csrf_token: csrfToken,
+          request_id: consent.handle,
+          switch_url: login,
+          ...reaches,
+        },
+        {
+          client_icon: consentClientIcon(clientName),
+        },
+      );
+      return html(page, 200, consent.headers);
+    }
     const settings = await getSettings(c.env);
-    const page = fillTemplate(
-      isMemoryResource ? MEMORY_CONSENT_TEMPLATE : CONSENT_TEMPLATE,
-      {
-        client_name: clientNameOf(details.clientName, details.clientId),
-        redirect_host: details.redirectHost,
-        user_email: user.email,
-        instance_name: settings.name,
-        instance_host: c.env.APP_HOST,
-        form_action: OAUTH.authorize,
-        csrf_token: await consentCsrf(c.env, user.id, consent.handle),
-        request_id: consent.handle,
-        switch_url: login,
-      },
-    );
+    const page = fillTemplate(CONSENT_TEMPLATE, {
+      client_name: clientName,
+      redirect_host: details.redirectHost,
+      user_email: user.email,
+      instance_name: settings.name,
+      instance_host: c.env.APP_HOST,
+      form_action: OAUTH.authorize,
+      csrf_token: csrfToken,
+      request_id: consent.handle,
+      switch_url: login,
+    });
     return html(page, 200, consent.headers);
   } catch (e) {
     return authorizeError(e);
@@ -782,8 +789,8 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
     }
     const approved = await oauth.approveConsent(raw, handle);
     if (
-      !memoryOn &&
-      approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH)
+      approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH) &&
+      !memoryOn
     )
       throw memoryNotOpen(c.env, approved.request);
     const client = await oauth.lookupClient(approved.request.clientId);
@@ -870,7 +877,11 @@ const notFound = () => new ApiError("not_found", "Not found");
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** One grant as a card: its approval facts (KV metadata) and usage row. */
-function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
+function toClient(
+  g: GrantSummary,
+  u: GrantUsage | undefined,
+  includeResource = false,
+): OAuthClient {
   const m = (g.metadata ?? {}) as GrantMetadata;
   const kind = RedirectKindSchema.safeParse(m.redirectKind);
   const from = ApprovedFromSchema.safeParse(m.approvedFrom);
@@ -890,6 +901,7 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
       : {}),
     ...(from.success ? { versionsPublished: u?.versionsPublished ?? 0 } : {}),
     ...(u?.githubReads === 1 ? { githubReads: true } : {}),
+    ...(includeResource ? { resource: resourceEndpointPath(g.resource) } : {}),
   };
 }
 
@@ -903,6 +915,7 @@ async function listClients(
   env: Env,
   user: Member,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  includeResource = false,
 ): Promise<OAuthClient[]> {
   const { items, complete } = await listAllUserGrants(env, user.id);
   const ids = items.map((g) => g.id);
@@ -913,8 +926,11 @@ async function listClients(
         logError("grant_usage_prune_failed", e),
       ),
     );
-  return items
-    .map((g) => toClient(g, usage.get(g.id)))
+  const visible = includeResource
+    ? items
+    : items.filter((g) => resourceEndpointPath(g.resource) !== MEMORY_MCP_PATH);
+  return visible
+    .map((g) => toClient(g, usage.get(g.id), includeResource))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -934,31 +950,45 @@ export async function ownGrantClient(
 
 async function ownGrant(
   c: Context<AppEnv>,
-): Promise<{ user: Member; grant: OAuthClient }> {
+  includeResource = false,
+): Promise<{ user: Member; grant: OAuthClient; isMemory: boolean }> {
   const user = requireUser(c);
   const grantId = c.req.param("grantId") ?? "";
   if (!GRANT_ID.test(grantId)) throw notFound();
   const g = await lookupUserGrant(c.env, user.id, grantId);
   if (!g) throw notFound();
   const usage = await grantUsage(c.env, user.id, [g.id]);
-  return { user, grant: toClient(g, usage.get(g.id)) };
+  return {
+    user,
+    grant: toClient(g, usage.get(g.id), includeResource),
+    isMemory: resourceEndpointPath(g.resource) === MEMORY_MCP_PATH,
+  };
 }
 
 export function mountOAuth(app: AppType): void {
   app.get(OAUTH.authorize, showConsent);
   app.post(OAUTH.authorize, decideConsent);
 
-  app.get(R.oauthClients, async (c) =>
-    c.json(await listClients(c.env, requireUser(c), c.executionCtx)),
-  );
+  app.get(R.oauthClients, async (c) => {
+    const user = requireUser(c);
+    const memoryOn = await isMemoryEnabled(c.env, execCtx(c), user);
+    return c.json(await listClients(c.env, user, execCtx(c), memoryOn));
+  });
 
   // Not for a capped caller (404): DELETE stays open so they can revoke.
   app.patch(`${R.oauthClients}/:grantId`, async (c) => {
     const u = requireUser(c);
     if (!canConnect(u)) throw notFound();
-    const { user, grant } = await ownGrant(c);
+    const memoryOn = await isMemoryEnabled(c.env, execCtx(c), u);
+    const { user, grant, isMemory } = await ownGrant(c, memoryOn);
     const patch = await jsonBody(c, OAuthClientPatchSchema);
     if (patch.githubReads !== undefined) {
+      if (isMemory) {
+        throw new ApiError(
+          "bad_request",
+          "GitHub repo reads are not available on memory connections",
+        );
+      }
       if (c.var.tokenId || !interactiveSession(c)) {
         throw new ApiError(
           "forbidden",

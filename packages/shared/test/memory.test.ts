@@ -3,12 +3,16 @@ import {
   checkMemoryCaps,
   ERROR_CODES,
   ForgetMemoryInputSchema,
+  isMemoryResource,
   LoadMemoryInputSchema,
+  MCP_PATH,
   MEMORY_LIMITS,
+  MEMORY_MCP_PATH,
   MemoryReadInputSchema,
   newId,
   normalizeProjectKey,
   ProjectKeySchema,
+  resourceEndpointPath,
   SaveMemoryInputSchema,
   STATUS_FOR,
 } from "../src/index.js";
@@ -207,6 +211,7 @@ describe("checkMemoryCaps", () => {
       itemBytes: 4096,
       projectBytes: 25600,
       globalBytes: 25600,
+      scopeItems: 100,
       titleMax: 80,
       summaryMax: 200,
     });
@@ -340,5 +345,27 @@ describe("MemoryReadInputSchema pointer alignment", () => {
     ]) {
       expect(MemoryReadInputSchema.safeParse(bad).success).toBe(false);
     }
+  });
+});
+
+describe("OAuth memory resource helpers (#3846)", () => {
+  it("distinguishes /memory/mcp from /mcp across paths, full URLs, arrays, and legacy grants", () => {
+    expect(isMemoryResource(undefined)).toBe(false);
+    expect(isMemoryResource(MCP_PATH)).toBe(false);
+    expect(isMemoryResource("https://artifacts.leourbina.com/mcp")).toBe(false);
+    expect(isMemoryResource(MEMORY_MCP_PATH)).toBe(true);
+    expect(isMemoryResource("https://artifacts.leourbina.com/memory/mcp")).toBe(
+      true,
+    );
+    expect(
+      isMemoryResource(["https://artifacts.leourbina.com/memory/mcp/"]),
+    ).toBe(true);
+    expect(resourceEndpointPath(undefined)).toBe(MCP_PATH);
+    expect(resourceEndpointPath("https://artifacts.leourbina.com/mcp")).toBe(
+      MCP_PATH,
+    );
+    expect(
+      resourceEndpointPath("https://artifacts.leourbina.com/memory/mcp"),
+    ).toBe(MEMORY_MCP_PATH);
   });
 });

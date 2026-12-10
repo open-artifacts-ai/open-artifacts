@@ -1,5 +1,6 @@
 import {
   checkMemoryCaps,
+  type FolderMemoryMeta,
   type ForgetMemoryInput,
   ForgetMemoryInputSchema,
   type ForgetMemoryOutput,
@@ -12,6 +13,8 @@ import {
   type Member,
   type MemoryCapItem,
   type MemoryCloseMatch,
+  type MemoryItemMeta,
+  type MemoryScopeStats,
   type MemorySource,
   MemorySourcesSchema,
   newId,
@@ -1409,6 +1412,254 @@ export async function saveMemory(
   opts?: { writeGuard?: MemoryWriteGuard },
 ): Promise<SaveMemoryOutput> {
   return (await saveMemoryCore(env, user, rawInput, agent, ctx, opts)).output;
+}
+
+export type MemoryConsentSummary = {
+  globalItems: number;
+  alwaysOnCount: number;
+  alwaysOnChars: number;
+  projectCount: number;
+  projectNames: string[];
+  projectItems: number;
+};
+
+const pluralCount = (n: number, one: string, many: string) =>
+  n === 1 ? `1 ${one}` : `${n.toLocaleString("en-US")} ${many}`;
+
+/** Formats live "What it reaches" summary values for MEMORY_CONSENT_TEMPLATE (#3846). */
+export function formatMemoryReaches(summary: MemoryConsentSummary): {
+  reaches_state: "empty" | "populated";
+  global_label: string;
+  global_summary: string;
+  projects_label: string;
+  projects_summary: string;
+  reaches_guard: string;
+} {
+  if (summary.globalItems === 0 && summary.projectCount === 0) {
+    return {
+      reaches_state: "empty",
+      global_label: "No memories saved yet",
+      global_summary: "0 items · 0 projects",
+      projects_label: "",
+      projects_summary: "",
+      reaches_guard:
+        "New memories stay private under My Artifacts > Memory. Does not reach shared artifacts or folders.",
+    };
+  }
+  const shown = summary.projectNames.slice(0, 3);
+  const extra = summary.projectNames.length - shown.length;
+  const projectList =
+    shown.length === 0
+      ? "No project folders yet"
+      : extra > 0
+        ? `${shown.join(", ")} +${extra} more`
+        : shown.join(", ");
+  return {
+    reaches_state: "populated",
+    global_label: "Global memory",
+    global_summary: `${pluralCount(summary.globalItems, "item", "items")} · ${summary.alwaysOnCount.toLocaleString("en-US")} always-on (${summary.alwaysOnChars.toLocaleString("en-US")} / ${MEMORY_LIMITS.alwaysOnChars.toLocaleString("en-US")} chars)`,
+    projects_label: `Project folders (${summary.projectCount.toLocaleString("en-US")})`,
+    projects_summary: `${projectList} · ${pluralCount(summary.projectItems, "item", "items")}`,
+    reaches_guard: "Does not reach your shared artifacts, folders, or spaces.",
+  };
+}
+
+/**
+ * #3846/#1218: Live "What it reaches" counts for the /memory/mcp OAuth consent
+ * page and always-on proposal cards. Scoped strictly to the signed-in member's
+ * own personal sealed Memory folders, reading live confirmed always-on counts
+ * and char usage from `memory_meta`.
+ */
+export async function memoryConsentSummary(
+  env: Env,
+  userId: string,
+): Promise<MemoryConsentSummary> {
+  const root = await sealedRoot(env, userId);
+  if (!root) {
+    return {
+      globalItems: 0,
+      alwaysOnCount: 0,
+      alwaysOnChars: 0,
+      projectCount: 0,
+      projectNames: [],
+      projectItems: 0,
+    };
+  }
+  const now = Date.now();
+  // page-read-ok: own-rows counts of the caller's own global and project sealed memory folders for the consent screen; reads no page words
+  const [globalRow, projectRows] = await env.DB.batch([
+    env.DB.prepare(
+      `select count(*) as n,
+              coalesce(sum(case when ${EFFECTIVE_ALWAYS_ON_SQL} and (mm.expires_at is null or mm.expires_at > ?3) then 1 else 0 end), 0) as alwaysOnCount,
+              coalesce(sum(case when ${EFFECTIVE_ALWAYS_ON_SQL} and (mm.expires_at is null or mm.expires_at > ?3) then coalesce(mm.always_on_chars, 0) else 0 end), 0) as alwaysOnCharsRaw
+         from artifacts a
+         left join memory_meta mm on mm.artifact_id = a.id
+        where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null`,
+    ).bind(root.id, userId, now),
+    env.DB.prepare(
+      `select f.name as name,
+              (select count(*) from artifacts a
+                where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null) as itemCount
+         from folders f
+        where f.space_id = ?1 and f.parent_id = ?2 and f.kind = 'sealed' and f.deleted_at is null
+        order by f.name collate nocase`,
+    ).bind(userId, root.id),
+  ]);
+  const g = globalRow?.results?.[0] as
+    | { n?: number; alwaysOnCount?: number; alwaysOnCharsRaw?: number }
+    | undefined;
+  const globalItems = g?.n ?? 0;
+  const alwaysOnCount = g?.alwaysOnCount ?? 0;
+  const alwaysOnChars =
+    alwaysOnCount > 0 ? (g?.alwaysOnCharsRaw ?? 0) + (alwaysOnCount - 1) : 0;
+  const projects = (projectRows?.results ?? []) as {
+    name: string;
+    itemCount: number;
+  }[];
+  return {
+    globalItems,
+    alwaysOnCount,
+    alwaysOnChars,
+    projectCount: projects.length,
+    projectNames: projects.map((p) => p.name),
+    projectItems: projects.reduce((sum, p) => sum + (p.itemCount ?? 0), 0),
+  };
+}
+
+/**
+ * #3846/#1218: Capacity, always-on, and project-key metadata for a sealed
+ * Memory folder view in the dashboard (live always-on char meter, item/byte
+ * counts, per-item always-on/chars state, and per-subfolder stats).
+ */
+export async function memoryFolderMeta(
+  env: Env,
+  userId: string,
+  folder: { id: string; parentId: string | null },
+): Promise<FolderMemoryMeta> {
+  const scope = folder.parentId === null ? "global" : "project";
+  const bytesLimit =
+    scope === "global" ? MEMORY_LIMITS.globalBytes : MEMORY_LIMITS.projectBytes;
+
+  if (scope === "project") {
+    // page-read-ok: own-rows byte and item counts for the caller's own sealed project memory folder; reads no page words
+    const stats = await env.DB.prepare(
+      `select count(*) as itemCount,
+              coalesce(sum(${ITEM_BYTES_SQL}), 0) as bytes
+         from artifacts a
+         join versions v on v.artifact_id = a.id and v.version = a.current_version
+        where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null`,
+    )
+      .bind(folder.id, userId)
+      .first<{ itemCount: number; bytes: number }>();
+    // page-read-ok: not-page-data the caller's own project key for this sealed subfolder; reads no page words
+    const proj = await env.DB.prepare(
+      `select key from memory_projects where user_id = ?1 and folder_id = ?2`,
+    )
+      .bind(userId, folder.id)
+      .first<{ key: string }>();
+    return {
+      scope,
+      alwaysOnCount: 0,
+      alwaysOnChars: 0,
+      alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
+      itemCount: stats?.itemCount ?? 0,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+      bytes: stats?.bytes ?? 0,
+      bytesLimit,
+      ...(proj?.key ? { projectKey: proj.key } : {}),
+    };
+  }
+
+  const now = Date.now();
+  // page-read-ok: own-rows byte, always-on, and char metadata for the caller's own sealed Memory root; reads no page words
+  const { results: itemRows } = await env.DB.prepare(
+    `select a.id as id,
+            ${ITEM_BYTES_SQL} as bytes,
+            case when ${EFFECTIVE_ALWAYS_ON_SQL} and (mm.expires_at is null or mm.expires_at > ?3) then 1 else 0 end as alwaysOn,
+            mm.always_on_chars as alwaysOnChars
+       from artifacts a
+       join versions v on v.artifact_id = a.id and v.version = a.current_version
+       left join memory_meta mm on mm.artifact_id = a.id
+      where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null`,
+  )
+    .bind(folder.id, userId, now)
+    .all<{
+      id: string;
+      bytes: number;
+      alwaysOn: number;
+      alwaysOnChars: number | null;
+    }>();
+
+  const itemCount = itemRows.length;
+  let bytes = 0;
+  let alwaysOnCount = 0;
+  let alwaysOnCharsRaw = 0;
+  const items: Record<string, MemoryItemMeta> = {};
+  for (const row of itemRows) {
+    const rowBytes = row.bytes ?? 0;
+    bytes += rowBytes;
+    const isAlwaysOn = row.alwaysOn === 1;
+    if (isAlwaysOn) {
+      alwaysOnCount += 1;
+      alwaysOnCharsRaw += row.alwaysOnChars ?? 0;
+    }
+    items[row.id] = {
+      alwaysOn: isAlwaysOn,
+      ...(isAlwaysOn && row.alwaysOnChars !== null
+        ? { chars: row.alwaysOnChars }
+        : {}),
+      bytes: rowBytes,
+    };
+  }
+  const alwaysOnChars =
+    alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0;
+
+  // page-read-ok: own-rows per-project subfolder counts and keys under the caller's own Memory root; reads no page words
+  const { results: subRows } = await env.DB.prepare(
+    `select f.id as folderId,
+            mp.key as projectKey,
+            (select count(*) from artifacts a
+              where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null) as itemCount,
+            coalesce((select sum(${ITEM_BYTES_SQL})
+                        from artifacts a
+                        join versions v on v.artifact_id = a.id and v.version = a.current_version
+                       where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null), 0) as bytes
+       from folders f
+       left join memory_projects mp on mp.folder_id = f.id and mp.user_id = ?1
+      where f.space_id = ?1 and f.parent_id = ?2 and f.kind = 'sealed' and f.deleted_at is null
+      order by f.name collate nocase`,
+  )
+    .bind(userId, folder.id)
+    .all<{
+      folderId: string;
+      projectKey: string | null;
+      itemCount: number;
+      bytes: number;
+    }>();
+
+  const subfolders: Record<string, MemoryScopeStats> = {};
+  for (const row of subRows) {
+    subfolders[row.folderId] = {
+      itemCount: row.itemCount ?? 0,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+      bytes: row.bytes ?? 0,
+      bytesLimit: MEMORY_LIMITS.projectBytes,
+      ...(row.projectKey ? { projectKey: row.projectKey } : {}),
+    };
+  }
+
+  return {
+    scope,
+    alwaysOnCount,
+    alwaysOnChars,
+    alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
+    itemCount,
+    itemLimit: MEMORY_LIMITS.scopeItems,
+    bytes,
+    bytesLimit,
+    subfolders,
+    items,
+  };
 }
 
 // --------------------------------------------------------------- forget

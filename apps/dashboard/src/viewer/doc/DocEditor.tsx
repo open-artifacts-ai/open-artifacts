@@ -41,7 +41,6 @@ import {
   type SuggestionItem,
   undoSuggestionResolution,
 } from "./suggestions";
-import { TitleField } from "./TitleField";
 import { Toolbar } from "./Toolbar";
 import {
   AUTH_POLL_MS,
@@ -189,11 +188,11 @@ export interface DocEditorProps {
   onVersion?: (e: VersionEvent) => void;
   /** The artifact's current version from the room's hello (#2490). */
   onCurrentVersion?: (version: number) => void;
-  /** Saves a new title as the artifact's title (the rename path). */
-  onRename?: (title: string) => void;
+  /** Imperative handle to focus the doc body (e.g. after Enter in TitleBar on a fresh doc). */
+  focusBodyRef?: React.MutableRefObject<(() => void) | null>;
   /** Buttons beside the "doc is full" message (New doc, Version history). */
   fullActions?: React.ReactNode;
-  /** Made by New doc a moment ago: open with the title selected. */
+  /** Made by New doc a moment ago: TitleBar owns initial title focus. */
   fresh?: boolean;
   /**
    * "Comment" on a selection (#1100): the selection, quoted, for the
@@ -221,7 +220,7 @@ export function DocEditor(props: DocEditorProps) {
     () => (room && onVersion ? room.onVersion(onVersion) : undefined),
     [room, onVersion],
   );
-  const { onCurrentVersion, onDocRole } = props;
+  const { onCurrentVersion, onDocRole, focusBodyRef, artifactId } = props;
   const { version, role, ended } = snap;
   useEffect(() => {
     if (version !== null) onCurrentVersion?.(version);
@@ -229,6 +228,46 @@ export function DocEditor(props: DocEditorProps) {
   useEffect(() => {
     onDocRole?.(role);
   }, [onDocRole, role]);
+  useEffect(() => () => onDocRole?.(null), [onDocRole]);
+  const pendingFocusBodyRef = useRef(false);
+  const focusNowRef = useRef<(() => boolean) | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset pending focus when switching artifacts.
+  useEffect(() => {
+    pendingFocusBodyRef.current = false;
+  }, [artifactId]);
+  // Expose body focus to the shell (e.g. Enter in TitleBar after creating a new doc).
+  // If called before the room grants editing, queue the request until editable.
+  useEffect(() => {
+    if (!focusBodyRef) return;
+    focusBodyRef.current = () => {
+      if (focusNowRef.current?.()) {
+        pendingFocusBodyRef.current = false;
+      } else {
+        pendingFocusBodyRef.current = true;
+      }
+    };
+    return () => {
+      focusBodyRef.current = null;
+    };
+  }, [focusBodyRef]);
+  // Cancel a queued body focus if the user moves focus to any other
+  // interactive control before the room grants editing.
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      if (!pendingFocusBodyRef.current) return;
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        !target.classList.contains("ProseMirror")
+      ) {
+        pendingFocusBodyRef.current = false;
+      }
+    };
+    document.addEventListener("focus", onFocus, true);
+    return () => document.removeEventListener("focus", onFocus, true);
+  }, []);
   const suggestingEnabled = props.suggestingEnabled === true;
   const canSuggest = suggestingEnabled && props.canComment === true;
   const canWrite =
@@ -287,12 +326,22 @@ export function DocEditor(props: DocEditorProps) {
     };
   }, [room, ended]);
   if (!room) return <div className="oa-doc" aria-busy="true" />;
-  return <Loaded {...props} room={room} snap={snap} />;
+  return (
+    <Loaded
+      {...props}
+      room={room}
+      snap={snap}
+      pendingFocusBodyRef={pendingFocusBodyRef}
+      focusNowRef={focusNowRef}
+    />
+  );
 }
 
 function Loaded({
   room,
   snap,
+  pendingFocusBodyRef,
+  focusNowRef,
   artifactId,
   title,
   canEdit,
@@ -309,7 +358,6 @@ function Loaded({
   onSuggestionsChange,
   onSuggestionClick,
   suggestionActionsRef,
-  onRename,
   fullActions,
   fresh = false,
   onCommentSelection,
@@ -317,6 +365,8 @@ function Loaded({
 }: DocEditorProps & {
   room: NonNullable<ReturnType<typeof useDocRoom>["room"]>;
   snap: DocSnapshot;
+  pendingFocusBodyRef: React.MutableRefObject<boolean>;
+  focusNowRef: React.MutableRefObject<(() => boolean) | null>;
 }) {
   const { error, status } = snap;
   const name = viewer?.name?.trim() || "Guest";
@@ -515,9 +565,41 @@ function Loaded({
     dom.addEventListener("click", onClick);
     return () => dom.removeEventListener("click", onClick);
   }, [editor, suggestingEnabled, onSuggestionClick]);
-  // Once the server has said what the doc holds: a new doc puts the cursor in
-  // the title (selected), any other doc in the body.
-  const titleInput = useRef<HTMLInputElement>(null);
+  // Connect the imperative body focus handle when the editor can accept focus.
+  useEffect(() => {
+    focusNowRef.current =
+      editor && editable
+        ? () => {
+            editor.commands.focus("start");
+            return true;
+          }
+        : null;
+    return () => {
+      focusNowRef.current = null;
+    };
+  }, [editor, editable, focusNowRef]);
+  // Drop any queued body focus request if the room resolves to read-only or ends.
+  useEffect(() => {
+    if (snap.role === "read" || snap.ended !== null) {
+      pendingFocusBodyRef.current = false;
+    }
+  }, [snap.role, snap.ended, pendingFocusBodyRef]);
+  // Apply a queued body focus request (e.g. Enter on a fresh title before the
+  // room granted editing) as soon as the editor becomes editable.
+  useEffect(() => {
+    if (!pendingFocusBodyRef.current || !editor || !editable) return;
+    pendingFocusBodyRef.current = false;
+    const active = document.activeElement;
+    if (
+      active instanceof Element &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      active !== editor.view.dom
+    ) {
+      return;
+    }
+    editor.commands.focus("start");
+  }, [editor, editable, pendingFocusBodyRef]);
   // The New doc toast is only a nudge: the first key in the body ends it.
   useEffect(() => {
     const dom = editor?.view.dom;
@@ -560,17 +642,21 @@ function Loaded({
   useEffect(() => {
     if (placed.current || !editor || !editable || status !== "saved") return;
     placed.current = true;
-    // Already typing in the title or body: the cursor stays where the person put it.
-    const input = titleInput.current;
-    if (input && (document.activeElement === input || input.value !== title))
+    // A new doc starts with the TitleBar rename input focused; do not steal it.
+    if (fresh) {
+      clearFresh(artifactId);
+      return;
+    }
+    // Already typing in another input (e.g. TitleBar rename) or the body: keep focus there.
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLInputElement ||
+      active instanceof HTMLTextAreaElement
+    )
       return;
     if (editor.isFocused) return;
-    if (fresh) {
-      titleInput.current?.focus();
-      titleInput.current?.select();
-      clearFresh(artifactId);
-    } else editor.commands.focus("start");
-  }, [editor, editable, status, fresh, artifactId, title]);
+    editor.commands.focus("start");
+  }, [editor, editable, status, fresh, artifactId]);
   const roomCanComment =
     canComment &&
     snap.ended === null &&
@@ -677,6 +763,11 @@ function Loaded({
       )}
       <div className="oa-doc-scroll">
         <div ref={page} className="oa-doc-page">
+          {title.trim() && (
+            <div className="oa-doc-print-title" aria-hidden="true">
+              {title}
+            </div>
+          )}
           {onCommentSelection && (
             <SelectionComment
               page={page}
@@ -699,16 +790,6 @@ function Loaded({
               }}
             />
           )}
-          <TitleField
-            title={title}
-            editable={directEditing}
-            onSave={(t) => onRename?.(t)}
-            onEnter={() => {
-              dismissToast(NEW_DOC_TOAST);
-              editor?.commands.focus("start");
-            }}
-            inputRef={titleInput}
-          />
           <SmartChipContext.Provider value={smartChipCtx}>
             <EditorContent editor={editor} />
           </SmartChipContext.Provider>

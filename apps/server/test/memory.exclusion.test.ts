@@ -34,6 +34,10 @@ const FOLDERS_ON = {
   ...(env as object),
   FLAG_OVERRIDES: "folders.enabled=true",
 } as Env;
+const FOLDERS_AND_MEMORY_ON = {
+  ...(env as object),
+  FLAG_OVERRIDES: "folders.enabled=true,memory.enabled=true",
+} as Env;
 const tag = newId().slice(0, 6).toLowerCase().replace(/\d/g, "z");
 const word = `memexcl${tag}`;
 const AGENT = `memagent${tag}`;
@@ -269,7 +273,23 @@ describe("folders exclusion (REST + MCP)", () => {
     expect(ids(patFolders)).not.toContain(projFolderId);
     expect(ids(patFolders)).toContain(normalFolderId);
 
-    const browserRes = await api(app, R.folders, cookie, {}, FOLDERS_ON);
+    // Browser session with memory.enabled=false also sees zero sealed folders (#3846).
+    const browserOffRes = await api(app, R.folders, cookie, {}, FOLDERS_ON);
+    expect(browserOffRes.status).toBe(200);
+    const browserOffFolders = (await browserOffRes.json()) as {
+      items: { id: string }[];
+    };
+    expect(ids(browserOffFolders)).not.toContain(rootFolderId);
+    expect(ids(browserOffFolders)).toContain(normalFolderId);
+
+    // Browser session with memory.enabled=true sees the sealed Memory root.
+    const browserRes = await api(
+      app,
+      R.folders,
+      cookie,
+      {},
+      FOLDERS_AND_MEMORY_ON,
+    );
     expect(browserRes.status).toBe(200);
     const browserFolders = (await browserRes.json()) as {
       items: { id: string }[];
@@ -292,13 +312,13 @@ describe("folders exclusion (REST + MCP)", () => {
       }
     }
 
-    // Browser session still opens sealed folders, lists children, and searches inside them.
+    // Browser session with memory.enabled=true opens sealed folders and lists children.
     const rootDetail = await api(
       app,
       R.folder(rootFolderId),
       cookie,
       {},
-      FOLDERS_ON,
+      FOLDERS_AND_MEMORY_ON,
     );
     expect(rootDetail.status).toBe(200);
     const rootKids = await api(
@@ -306,7 +326,7 @@ describe("folders exclusion (REST + MCP)", () => {
       R.folderChildren(rootFolderId),
       cookie,
       {},
-      FOLDERS_ON,
+      FOLDERS_AND_MEMORY_ON,
     );
     expect(rootKids.status).toBe(200);
     const rootKidsBody = (await rootKids.json()) as {

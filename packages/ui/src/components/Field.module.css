@@ -162,3 +162,15 @@
   /* surface vs surface-2 is ~1.1:1, so the selected item gets a 3:1 edge. */
   box-shadow: inset 0 0 0 1px var(--oa-border-strong);
 }
+
+/* Keep shared text fields >= 16px on touch / phone viewports so iOS Safari
+   does not auto-zoom on focus (beats unlayered .control font shorthand). */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  input.control,
+  textarea.control,
+  select.control {
+    height: auto;
+    min-height: 36px;
+    font-size: max(16px, 1rem);
+  }
+}

@@ -1,6 +1,7 @@
 import {
   ASK_QUESTION_MAX,
   COMMENT_BODY_MAX,
+  MEMORY_LIMITS,
   type Member,
   type MemoryAlwaysOnProposalRef,
   type MemorySource,
@@ -21,6 +22,7 @@ import {
   confirmMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
   type MemoryAlwaysOnProposalRow,
+  memoryConsentSummary,
   type RequestCaller,
   recordMemoryAlwaysOnProposal,
   rejectMemoryAlwaysOnProposal,
@@ -123,6 +125,10 @@ export async function attachAlwaysOnConfirmCard(args: {
     caller: args.caller,
   };
 
+  const currentSummary = await memoryConsentSummary(env, user.id);
+  const ruleText = body.trim() ? `${title}: ${body.trim()}` : title;
+  const ruleChars = `- ${title}: ${body}`.length;
+
   let card: { threadId: string; commentId: string } | undefined;
   try {
     const thread = await addThread(
@@ -149,7 +155,17 @@ export async function attachAlwaysOnConfirmCard(args: {
           to: [{ key: user.id }],
         },
       },
-      { moderator: true, after: { version } },
+      {
+        moderator: true,
+        after: { version },
+        memoryProposal: {
+          kind: "always_on_memory",
+          ruleText,
+          ruleChars,
+          currentAlwaysOnChars: currentSummary.alwaysOnChars,
+          maxAlwaysOnChars: MEMORY_LIMITS.alwaysOnChars,
+        },
+      },
     );
     const first = thread.comments[0];
     if (!first?.ask) {

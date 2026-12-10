@@ -1,7 +1,7 @@
 import { type SuggestionItem, suggestionKey } from "@oa/doc-schema";
 import type { CommentThread } from "@oa/shared";
 import { Bot } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   isSending,
   useCreateThread,
@@ -11,6 +11,7 @@ import {
 import type { DocSuggestionsContextValue } from "../doc/DocSuggestionsContext";
 import { versionDate } from "../versionDate";
 import { initials } from "./AuthorFace";
+import { scrollWithin } from "./keepScroll";
 import type { CommentsApi } from "./useComments";
 
 export type RailFilter = "all" | "suggestions" | "comments";
@@ -122,9 +123,40 @@ export function SuggestionCard({
     suggestion.authorId === docSuggestions.viewerId;
   const canAcceptReject = docSuggestions.canEdit;
   const canWithdraw = !canAcceptReject && docSuggestions.canComment && isOwn;
+  const el = useRef<HTMLLIElement>(null);
   const cardKey = suggestionKey(suggestion.suggestionId, suggestion.authorId);
+  const hasActiveThread =
+    Boolean(api.active) && pairedThreads.some((t) => t.id === api.active);
+  const revealedHere =
+    Boolean(api.revealed?.id) &&
+    pairedThreads.some((t) => t.id === api.revealed?.id);
+  const revealTick = api.revealed?.tick ?? 0;
+  const initialRevealTick = useRef(revealTick);
+  const lastHandledRevealTick = useRef(0);
   const active =
-    !resolvedOutcome && docSuggestions.activeSuggestionKey === cardKey;
+    (!resolvedOutcome && docSuggestions.activeSuggestionKey === cardKey) ||
+    hasActiveThread;
+  useEffect(() => {
+    if (!hasActiveThread || !revealedHere || revealTick <= 0) return;
+    if (revealTick <= lastHandledRevealTick.current) return;
+    if (api.revealDone && revealTick <= api.revealDone.current) {
+      lastHandledRevealTick.current = revealTick;
+      return;
+    }
+    lastHandledRevealTick.current = revealTick;
+    if (api.revealDone) api.revealDone.current = revealTick;
+    if (el.current) {
+      const inPinSheet = Boolean(
+        el.current.closest('[data-sheet-height="pin"]'),
+      );
+      scrollWithin(
+        el.current,
+        "nearest",
+        !inPinSheet && revealTick > initialRevealTick.current,
+      );
+    }
+    el.current?.focus({ preventScroll: true });
+  }, [hasActiveThread, revealedHere, revealTick, api.revealDone]);
   const authorLabel = suggestion.authorName || "Someone";
   const timeLabel = suggestion.createdAt
     ? versionDate(suggestion.createdAt)
@@ -283,7 +315,10 @@ export function SuggestionCard({
 
   return (
     <li
+      ref={el}
+      tabIndex={-1}
       className={`oa-sug-card ${active ? "is-active" : ""} ${resolvedOutcome ? "is-resolved" : ""}`}
+      data-active={active ? "" : undefined}
       data-suggestion-card={suggestion.suggestionId}
       data-suggestion-author={suggestion.authorId}
       data-suggestion-kind={suggestion.kind}

@@ -2,10 +2,27 @@ import { hasSearchCriteria } from "@oa/shared";
 import { Input } from "@oa/ui/shadcn";
 import { useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useFolder } from "../api/folders";
+import { useFlag } from "../api/useFlag";
+import { folderIdFromPath } from "../folders/FolderTree";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
 
 export const SEARCH_DEBOUNCE_MS = 250;
 const PHONE = "(max-width: 639px)";
+
+type SearchScope =
+  | { kind: "folder"; id: string; name: string; key: string }
+  | { kind: "space"; id: string; name: string; key: string };
+
+/** Safely decode a URL folder segment, falling back to the raw segment. */
+function decodeSegment(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
 
 /** Whether `query` matches, following changes. */
 const useMedia = (query: string) => {
@@ -23,39 +40,121 @@ const useMedia = (query: string) => {
 export function SearchBox() {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const searchStr = useRouterState({ select: (s) => s.location.searchStr });
   const onSearch = pathname === "/search";
-  const address = useSearch({ strict: false });
+  const address = useSearch({ strict: false }) as Record<string, unknown>;
   const filters = onSearch
-    ? { ...address, q: undefined, space: undefined }
+    ? { ...address, q: undefined, space: undefined, folderId: undefined }
     : {};
-  const urlQ = useRouterState({
-    select: (s) =>
-      s.location.pathname === "/search"
-        ? (new URLSearchParams(s.location.searchStr).get("q") ?? "")
-        : "",
+  const locationParams = new URLSearchParams(searchStr);
+  const urlQ = onSearch ? (locationParams.get("q") ?? "") : "";
+  const foldersEnabled = useFlag("folders.enabled");
+  const pathFolderId = foldersEnabled
+    ? decodeSegment(folderIdFromPath(pathname))
+    : undefined;
+  const searchFolderId =
+    foldersEnabled && onSearch
+      ? locationParams.get("folderId") || undefined
+      : undefined;
+  const activeFolderId = pathFolderId ?? searchFolderId;
+  const folderQ = useFolder(activeFolderId, {
+    enabled: foldersEnabled && Boolean(activeFolderId),
   });
-  // Inside a space the search is scoped to it (Design, 2026-10-22): a chip
-  // "in <space>" at the field's start; removing it, or Backspace on an empty
-  // field, searches everywhere. Results pages keep the chip.
+
+  // Inside a folder (#4223) or space (Design, 2026-10-22), search is scoped to
+  // it: a removable "in <name>" chip at the field's start; removing it, or
+  // Backspace on an empty field, searches everywhere. Results pages keep the
+  // chip. Folder scope supersedes space scope since a folder lives in a space.
   const { space } = useCurrentSpace();
-  const [unscoped, setUnscoped] = useState<string | null>(null);
-  const scope = space && unscoped !== space.id ? space : null;
-  const scopeName = scope
-    ? scope.kind === "personal"
-      ? "Personal"
-      : scope.name
+  const folderScope: SearchScope | null =
+    foldersEnabled && activeFolderId
+      ? {
+          kind: "folder",
+          id: activeFolderId,
+          name: folderQ.data?.name ?? "Folder",
+          key: `folder:${activeFolderId}`,
+        }
+      : null;
+  const spaceScope: SearchScope | null = space
+    ? {
+        kind: "space",
+        id: space.id,
+        name: space.kind === "personal" ? "Personal" : space.name,
+        key: `space:${space.id}`,
+      }
     : null;
+  const scopeSource = activeFolderId
+    ? `folder:${activeFolderId}`
+    : space
+      ? `space:${space.id}`
+      : null;
+  const [unscoped, setUnscoped] = useState<string | null>(null);
+  const [prevScopeSource, setPrevScopeSource] = useState<string | null>(
+    scopeSource,
+  );
+  if (scopeSource !== prevScopeSource) {
+    setPrevScopeSource(scopeSource);
+    if (unscoped !== null) setUnscoped(null);
+  }
+  const rawScope = folderScope ?? spaceScope;
+  const scope = rawScope && unscoped !== rawScope.key ? rawScope : null;
+  const scopeName = scope?.name ?? null;
+  const [value, setValue] = useState(urlQ);
+  const canRestoreFolderScope = Boolean(
+    !onSearch &&
+      !value &&
+      pathFolderId &&
+      folderScope &&
+      unscoped === folderScope.key &&
+      !scope,
+  );
+
   // Below 640px the chip drops "in" and the placeholder is just "Search".
   const phone = useMedia(PHONE);
   const chip = useRef<HTMLSpanElement>(null);
+  const restoreBtn = useRef<HTMLButtonElement>(null);
   const [inset, setInset] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the chip's text changes
+  const [rightInset, setRightInset] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the chip's text or viewport changes
   useLayoutEffect(() => {
-    setInset(chip.current ? chip.current.offsetWidth + 10 : 0);
+    const el = chip.current;
+    const measure = () => setInset(el ? el.offsetWidth + 10 : 0);
+    measure();
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [scopeName, phone]);
-  const [value, setValue] = useState(urlQ);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when restore button toggles
+  useLayoutEffect(() => {
+    const el = restoreBtn.current;
+    const measure = () => setRightInset(el ? el.offsetWidth + 10 : 0);
+    measure();
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [canRestoreFolderScope, phone]);
+
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const input = useRef<HTMLInputElement>(null);
+  const folderReturnSearch = useRef<{
+    folderId: string;
+    search: Record<string, unknown>;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (pathFolderId) {
+      folderReturnSearch.current = {
+        folderId: pathFolderId,
+        search: Object.fromEntries(new URLSearchParams(searchStr)),
+      };
+    } else if (
+      !onSearch ||
+      folderReturnSearch.current?.folderId !== searchFolderId
+    ) {
+      folderReturnSearch.current = null;
+    }
+  }, [pathFolderId, onSearch, searchFolderId, searchStr]);
   // Don't clobber what's being typed when the URL syncs back.
   useEffect(() => {
     if (document.activeElement !== input.current) setValue(urlQ);
@@ -72,34 +171,71 @@ export function SearchBox() {
       }),
       replace: onSearch,
     } as never);
-  // Clearing an unfiltered keyword search returns to the Library (#1640).
-  const leave = (space?: string) =>
+  // Clearing an unfiltered keyword search returns to the Folder (#4223) or Library (#1640).
+  const leave = (target?: SearchScope | null) => {
+    if (target?.kind === "folder") {
+      const savedSearch =
+        folderReturnSearch.current?.folderId === target.id
+          ? folderReturnSearch.current.search
+          : {};
+      void navigate({
+        to: "/f/$folderId",
+        params: { folderId: target.id },
+        search: savedSearch,
+        replace: true,
+      } as never);
+      return;
+    }
     void navigate({
       to: "/",
-      search: space ? { space } : {},
+      search: target?.kind === "space" ? { space: target.id } : {},
       replace: true,
     } as never);
-  const withScope = (q: string) => (scope ? { q, space: scope.id } : { q });
+  };
+  const withScope = (q: string) =>
+    scope?.kind === "folder"
+      ? { q, folderId: scope.id }
+      : scope?.kind === "space"
+        ? { q, space: scope.id, folderId: undefined }
+        : { q };
   const unscope = () => {
     if (!scope) return;
-    setUnscoped(scope.id);
+    setUnscoped(scope.key);
     clearTimeout(timer.current);
     if (onSearch) {
-      if (value.trim() || hasSearchCriteria(filters))
-        go({ q: value, space: undefined });
-      else leave();
+      const patch =
+        scope.kind === "folder"
+          ? { q: value, folderId: undefined }
+          : { q: value, space: undefined };
+      const fallbackScope = scope.kind === "folder" ? spaceScope : null;
+      if (value.trim() || hasSearchCriteria(filters)) go(patch);
+      else leave(fallbackScope);
     }
     input.current?.focus();
   };
+  const restoreFolderScope = () => {
+    setUnscoped(null);
+    input.current?.focus();
+  };
+  const inputStyle =
+    (scopeName && inset) || (canRestoreFolderScope && rightInset)
+      ? {
+          ...(scopeName && inset ? { paddingLeft: inset } : {}),
+          ...(canRestoreFolderScope && rightInset
+            ? { paddingRight: rightInset }
+            : {}),
+        }
+      : undefined;
   return (
     <div className="relative flex h-[30px] min-w-0 flex-1 items-center">
       {scopeName && (
         <span
           ref={chip}
           data-scope-chip=""
-          className="absolute left-[4px] z-10 inline-flex h-[22px] max-w-[45%] items-center gap-[2px] rounded-sm bg-[var(--oa-surface-2)] pr-[2px] pl-[6px] text-[length:var(--oa-text-xs)] text-muted-foreground"
+          data-scope-kind={scope?.kind}
+          className="absolute left-[4px] z-10 inline-flex h-[22px] max-w-[45%] items-center gap-[2px] rounded-sm border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] pr-[2px] pl-[6px] text-[length:var(--oa-text-xs)] text-muted-foreground"
         >
-          <span className="truncate">
+          <span className="truncate" title={scopeName}>
             {phone ? scopeName : `in ${scopeName}`}
           </span>
           <button
@@ -134,7 +270,7 @@ export function SearchBox() {
               : `Search ${scopeName}`
             : "Search titles and content"
         }
-        style={scopeName && inset ? { paddingLeft: inset } : undefined}
+        style={inputStyle}
         className="h-[30px] min-w-0 flex-1 text-[length:var(--oa-text-sm)] md:text-[length:var(--oa-text-sm)]"
         value={value}
         onKeyDown={(e) => {
@@ -153,7 +289,7 @@ export function SearchBox() {
           clearTimeout(timer.current);
           if (!q.trim()) {
             if (onSearch && hasSearchCriteria(filters)) go(withScope(""));
-            else if (onSearch) leave(scope?.id);
+            else if (onSearch) leave(scope);
             return;
           }
           timer.current = setTimeout(
@@ -162,6 +298,17 @@ export function SearchBox() {
           );
         }}
       />
+      {canRestoreFolderScope && (
+        <button
+          ref={restoreBtn}
+          type="button"
+          data-folder-restore-scope=""
+          className="absolute right-[4px] z-10 inline-flex h-[22px] flex-none items-center rounded-sm px-[6px] text-[11px] font-medium whitespace-nowrap text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          onClick={restoreFolderScope}
+        >
+          Scope to folder
+        </button>
+      )}
     </div>
   );
 }

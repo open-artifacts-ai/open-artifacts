@@ -25,6 +25,7 @@ import {
   type KeyRef,
   MENTIONS_MAX,
   type Member,
+  type MemoryProposalMeta,
   type MentionDelivery,
   type PageAgent,
   type PassAskBody,
@@ -1656,6 +1657,7 @@ const maskHeld = (v: Comment): Comment => {
             shape: undefined,
             signoffState: undefined,
             signoffAction: undefined,
+            memoryProposal: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
@@ -1749,6 +1751,9 @@ const commentOfRaw = (
               : {}),
             to: c.ask.to.map((p) => partyView(p, viewer, users, c.createdAt)),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.memoryProposal
+              ? { memoryProposal: c.ask.memoryProposal }
+              : {}),
             ...(c.ask.replaces ? { replaces: c.ask.replaces } : {}),
             ...(c.ask.replacedBy ? { replacedBy: c.ask.replacedBy } : {}),
             ...(c.ask.withdrawn
@@ -2427,6 +2432,8 @@ export type ExtrasOpts = {
   caller?: Caller;
   /** #3882: reply mirrors an own-words decision already indexed on the ask. */
   ownWordsMirror?: boolean;
+  /** #3846/#1218: server-authored metadata for an always-on global memory proposal card. */
+  memoryProposal?: MemoryProposalMeta;
 };
 
 type Resolved = {
@@ -2936,6 +2943,7 @@ async function resolveExtras(
     ask = {
       ...(askIn.shape ? { shape: askIn.shape } : {}),
       ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
+      ...(opts.memoryProposal ? { memoryProposal: opts.memoryProposal } : {}),
       question: askIn.question,
       options: askIn.options.sort(
         (a, b) => Number(!!b.picture) - Number(!!a.picture),

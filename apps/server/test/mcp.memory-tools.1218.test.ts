@@ -4385,9 +4385,14 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
     memAuthUrl.searchParams.set("resource", MEMORY_URL);
     const memPage = await consentPage(memAuthUrl.toString(), u.cookie, e);
     expect(memPage.r.status).toBe(200);
-    expect(memPage.body).toContain("Read your shared memory");
-    expect(memPage.body).toContain("Save and forget memory items");
-    expect(memPage.body).toContain("Scoped to shared memory");
+    expect(memPage.body).toContain(
+      "Memory Agent wants to read and change your shared memory",
+    );
+    expect(memPage.body).toContain("Read your global and project memory");
+    expect(memPage.body).toContain("Save and forget memories");
+    expect(memPage.body).toContain("Propose always-on rules");
+    expect(memPage.body).toContain("/memory/mcp");
+    expect(memPage.body).toContain("What it reaches");
     expect(memPage.body).not.toContain("Publish and read artifacts as you");
     expect(memPage.body).not.toContain("Manage live data");
     expect(memPage.body).not.toContain("Delete and share as you");

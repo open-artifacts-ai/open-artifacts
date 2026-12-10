@@ -2,7 +2,9 @@ import type { SuggestionItem } from "@oa/doc-schema";
 import {
   type ArtifactSummary,
   type Capabilities,
+  type CommentThread,
   DOCS_SUGGESTING_FLAG,
+  INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
   isExpiredMessage,
   type Me,
@@ -12,7 +14,7 @@ import {
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import {
   lazy,
@@ -26,19 +28,16 @@ import {
   useState,
 } from "react";
 import { ApiClientError } from "../api/client";
+import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
 import { firstName } from "../api/myOnboarding";
-import {
-  qk,
-  useArtifact,
-  usePatchArtifact,
-  useVersionInfo,
-} from "../api/queries";
+import { qk, useArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
+import { useMarkArtifactUpdatesRead } from "../foryou/api";
 import { useCpuSignals } from "../layout/cpu";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
@@ -53,6 +52,7 @@ import {
 import { Crumbs } from "./Crumbs";
 import { AskSlots } from "./comments/AskSlots";
 import { createAskSlotStore } from "./comments/askSlotStore";
+import { isSendingAnswer } from "./comments/askState";
 import { asksForMe, nextAskFor } from "./comments/asks";
 import {
   CommentsBody,
@@ -90,7 +90,7 @@ import {
   mockDocNoComment,
   mockDocReadOnly,
 } from "./doc/docMock";
-import { isFresh } from "./doc/fresh";
+import { isFresh, NEW_DOC_TOAST } from "./doc/fresh";
 import { type DocMode, suggestionKey } from "./doc/suggestions";
 import {
   type DocSnapshot,
@@ -132,12 +132,54 @@ import { useInlineEdit } from "./useInlineEdit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
-import { toast } from "../layout/toast";
+import { dismissToast, toast } from "../layout/toast";
 import { FullDocNewDoc } from "../library/NewDoc";
 import { fullPath, presenterPath } from "./paths";
 
 /** Strictly lazy-loaded CodeMirror 6 Edit Source chunk (#4143 Slice 4). */
 const LazyEditSourcePane = lazy(() => import("./source/EditSourcePane"));
+
+function threadSeenThroughMs(t: CommentThread): number {
+  if (isSending(t.id)) return 0;
+  let max = Date.parse(t.createdAt);
+  if (Number.isNaN(max)) max = 0;
+  for (const c of t.comments) {
+    if (isSending(c.id)) continue;
+    const created = Date.parse(c.createdAt);
+    if (!Number.isNaN(created) && created > max) max = created;
+    const answer = c.ask?.answer;
+    const answered =
+      answer?.at && !isSendingAnswer(answer)
+        ? Date.parse(answer.at)
+        : Number.NaN;
+    if (!Number.isNaN(answered) && answered > max) max = answered;
+  }
+  return max;
+}
+
+function maxThreadsSeenThroughMs(threads: readonly CommentThread[]): number {
+  let max = 0;
+  for (const t of threads) {
+    const ms = threadSeenThroughMs(t);
+    if (ms > max) max = ms;
+  }
+  return max;
+}
+
+function serverCommentCount(t: CommentThread): number {
+  let n = 0;
+  for (const c of t.comments) {
+    if (!isSending(c.id)) n += 1;
+  }
+  return n;
+}
+
+function displayedThreadsSig(threads: readonly CommentThread[]): string {
+  return threads
+    .filter((t) => !isSending(t.id))
+    .map((t) => `${t.id}:${serverCommentCount(t)}:${threadSeenThroughMs(t)}`)
+    .join(",");
+}
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -615,7 +657,10 @@ function Viewer({
   const surface = useSurface(chromeless);
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
-  const openSurface = useRef(() => {});
+  const [dialogOpener, setDialogOpener] = useState<HTMLElement | null>(null);
+  const openSurface = useRef<(returnFocusTo?: HTMLElement | null) => void>(
+    () => {},
+  );
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
   const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
@@ -743,7 +788,7 @@ function Viewer({
     pinFormat: pinFmt === "image" || pinFmt === "pdf" ? pinFmt : null,
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
-    openSurface: () => openSurface.current(),
+    openSurface: (returnFocusTo) => openSurface.current(returnFocusTo),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
@@ -807,10 +852,13 @@ function Viewer({
       : panelOpen
         ? commentsTab && tab === "comments"
         : surface === "column" && columnShown;
-  openSurface.current = () => {
-    if (surface === "dialog") setDialogOpen(true);
-    else if (surface === "panel" || panelOpen) setPanel(true, "comments");
-    else setColOpen(true);
+  openSurface.current = (returnFocusTo) => {
+    if (surface === "dialog") {
+      setDialogOpener(returnFocusTo ?? null);
+      setDialogOpen(true);
+    } else if (surface === "panel" || panelOpen) {
+      if (!panelOpen || tab !== "comments") setPanel(true, "comments");
+    } else setColOpen(true);
   };
   // Closing the list drops an unsent, empty draft with its selection; a typed
   // one stays (hidden), as before.
@@ -1196,7 +1244,20 @@ function Viewer({
       return sid !== null && uniqueActiveSuggestionIds.has(sid);
     }).length;
   }, [isDoc, suggestingOn, cmt.threads, uniqueActiveSuggestionIds]);
-  const renameDoc = usePatchArtifact(artifact.id);
+  const docTitleReadOnly =
+    isDoc &&
+    shown &&
+    (!docCanEdit ||
+      docRoomRole === "read" ||
+      docRoomRole === "suggest" ||
+      docStatus === "view");
+  const [freshDoc, setFreshDoc] = useState(
+    () => isDoc && shown && isFresh(artifact.id),
+  );
+  useEffect(() => {
+    if (freshDoc && docTitleReadOnly) setFreshDoc(false);
+  }, [freshDoc, docTitleReadOnly]);
+  const docFocusRef = useRef<(() => void) | null>(null);
   // The room broadcasts saved and restored versions: refresh the version
   // list and say so in the title bar for a few seconds (no polling).
   const qc = useQueryClient();
@@ -1545,9 +1606,11 @@ function Viewer({
   // opens the comments at that thread (showing resolved ones if it is), then
   // drops the parameter/hash so a reload or Back doesn't jump again. Only the
   // shown layer acts; a failed list waits for its Retry.
+  const routerHash = useLocation({ select: (l) => l.hash });
   const hashThread = (() => {
-    if (typeof window === "undefined") return undefined;
-    const m = /^#thread-(.+)$/.exec(window.location.hash);
+    const raw =
+      routerHash || (typeof window !== "undefined" ? window.location.hash : "");
+    const m = /^#?thread-(.+)$/.exec(raw);
     if (!m?.[1]) return undefined;
     try {
       return decodeURIComponent(m[1]);
@@ -1558,20 +1621,57 @@ function Viewer({
   const wantThread =
     typeof search.thread === "string" && search.thread
       ? search.thread
-      : hashThread;
+      : typeof search.thread === "number"
+        ? String(search.thread)
+        : hashThread;
   const threadDone = useRef<string | null>(null);
+  const pendingThreadLink = useRef<string | null>(null);
+  const markedThreadsSig = useRef<string | null>(null);
+  const inFlightThreadsSig = useRef<string | null>(null);
+  const failedThreadsSig = useRef<string | null>(null);
+  const markReqId = useRef(0);
+  const openSeq = useRef(0);
+  const [markRetryTick, setMarkRetryTick] = useState(0);
+  const [displayedThreads, setDisplayedThreads] = useState<
+    readonly CommentThread[]
+  >([]);
+  const serverDisplayedThreads = useMemo(
+    () => displayedThreads.filter((t) => !isSending(t.id)),
+    [displayedThreads],
+  );
+  const handleDisplayedThreads = useCallback(
+    (next: readonly CommentThread[]) => {
+      setDisplayedThreads((prev) =>
+        displayedThreadsSig(prev) === displayedThreadsSig(next) ? prev : next,
+      );
+    },
+    [],
+  );
+  const meState = useMe();
+  const meInbox = meState.status === "authed" ? meState.me.inbox : undefined;
+  const { mutateAsync: markThreadsReadAsync } = useMarkArtifactUpdatesRead();
   useEffect(() => {
-    if (!wantThread || !shown || threadDone.current === wantThread) return;
+    if (!wantThread) {
+      threadDone.current = null;
+      return;
+    }
+    if (!shown || threadDone.current === wantThread) return;
     if (cmt.loading || cmt.error) return;
-    threadDone.current = wantThread;
     const t = cmt.threads.find((x) => x.id === wantThread);
+    // Do not give up on a target thread omitted by stale cache while a refresh
+    // is still in flight; wait until it appears or the fetch settles.
+    if (!t && cmt.fetching) return;
+    threadDone.current = wantThread;
     if (t?.status === "resolved") cmt.setShowResolved(true);
     // The panel keeps its open tab in the URL: set it in the same navigation
     // that drops the parameter, so neither write undoes the other.
     const viaPanel =
       !!t && surface !== "dialog" && (surface === "panel" || panelOpen);
     if (t && !viaPanel) openSurface.current();
-    if (t) cmt.reveal(t.id);
+    if (t) {
+      pendingThreadLink.current = t.id;
+      cmt.reveal(t.id);
+    }
     if (
       typeof window !== "undefined" &&
       window.location.hash.startsWith("#thread-")
@@ -1585,10 +1685,120 @@ function Viewer({
     void navigate({
       to: ".",
       replace: true,
+      ...(routerHash.startsWith("thread-") ? { hash: "" } : {}),
       search: (({ thread: _, ...p }: Record<string, unknown>) =>
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
-  }, [wantThread, shown, cmt, navigate, surface, panelOpen]);
+  }, [wantThread, shown, cmt, navigate, surface, panelOpen, routerHash]);
+  const listActive = listShown && serverDisplayedThreads.length > 0;
+  const listActiveRef = useRef(listActive);
+  listActiveRef.current = listActive;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  // Tag each rail-open session with an incrementing openSeq and reset the
+  // failure guard when the rail closes/reopens or empties so a delayed failure
+  // from an older openSeq never blocks retry in the reopened session.
+  useEffect(() => {
+    void listActive;
+    openSeq.current += 1;
+    failedThreadsSig.current = null;
+  }, [listActive]);
+  // Viewing actually displayed comment threads marks matching unread inbox
+  // updates read (up to the rendered server timestamp watermark) so the bell
+  // badge, popover, and full Inbox stay in sync.
+  useEffect(() => {
+    if (markRetryTick < 0) return;
+    if (
+      !authed ||
+      !shown ||
+      !meInbox ||
+      !listShown ||
+      cmt.loading ||
+      cmt.error ||
+      serverDisplayedThreads.length === 0
+    ) {
+      return;
+    }
+    if (meInbox.unreadUpdates === 0 && !pendingThreadLink.current) return;
+    const sig = `${artifact.id}|${displayedThreadsSig(serverDisplayedThreads)}`;
+    if (
+      markedThreadsSig.current === sig ||
+      inFlightThreadsSig.current === sig ||
+      failedThreadsSig.current === sig
+    ) {
+      return;
+    }
+    const priorityId =
+      cmt.active ?? pendingThreadLink.current ?? wantThread ?? null;
+    const orderedThreads =
+      priorityId && serverDisplayedThreads.some((t) => t.id === priorityId)
+        ? [
+            ...serverDisplayedThreads.filter((t) => t.id === priorityId),
+            ...serverDisplayedThreads.filter((t) => t.id !== priorityId),
+          ]
+        : serverDisplayedThreads;
+    const reqId = ++markReqId.current;
+    const reqOpenSeq = openSeq.current;
+    inFlightThreadsSig.current = sig;
+    const linkedThread = pendingThreadLink.current;
+    void (async () => {
+      try {
+        for (
+          let i = 0;
+          i < orderedThreads.length;
+          i += INBOX_READ_MAX_THREADS
+        ) {
+          const chunk = orderedThreads.slice(i, i + INBOX_READ_MAX_THREADS);
+          const seenThroughMs = maxThreadsSeenThroughMs(chunk);
+          await markThreadsReadAsync({
+            artifactId: artifact.id,
+            threadIds: chunk.map((t) => t.id),
+            ...(seenThroughMs > 0
+              ? { seenThrough: new Date(seenThroughMs).toISOString() }
+              : {}),
+          });
+        }
+        if (markReqId.current === reqId) {
+          markedThreadsSig.current = sig;
+          inFlightThreadsSig.current = null;
+          failedThreadsSig.current = null;
+          if (linkedThread && pendingThreadLink.current === linkedThread) {
+            pendingThreadLink.current = null;
+          }
+        }
+      } catch {
+        if (markReqId.current === reqId) {
+          inFlightThreadsSig.current = null;
+          if (markedThreadsSig.current === sig) {
+            markedThreadsSig.current = null;
+          }
+          if (openSeq.current === reqOpenSeq) {
+            failedThreadsSig.current = sig;
+          } else if (mountedRef.current && listActiveRef.current) {
+            setMarkRetryTick((n) => n + 1);
+          }
+        }
+      }
+    })();
+  }, [
+    authed,
+    shown,
+    meInbox,
+    listShown,
+    cmt.loading,
+    cmt.error,
+    cmt.active,
+    serverDisplayedThreads,
+    wantThread,
+    artifact.id,
+    markThreadsReadAsync,
+    markRetryTick,
+  ]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
   if (content.notFound && !isDoc) return <NotFound />;
@@ -1631,7 +1841,10 @@ function Viewer({
         : {
             open: totalCommentsOpen,
             expanded: dialogOpen,
-            onClick: () => setDialogOpen((o) => !o),
+            onClick: () => {
+              setDialogOpener(null);
+              setDialogOpen((o) => !o);
+            },
           }
     : undefined;
   // #1732: while text is selected the button is the same action as the bar.
@@ -1805,7 +2018,16 @@ function Viewer({
                 }
                 comments={commentsButton}
                 asks={asksButton}
-                titleInDoc={isDoc && !!shown}
+                titleReadOnly={docTitleReadOnly}
+                freshTitle={freshDoc}
+                onFreshTitleEnter={
+                  isDoc && shown
+                    ? () => {
+                        dismissToast(NEW_DOC_TOAST);
+                        docFocusRef.current?.();
+                      }
+                    : undefined
+                }
                 onRequestSignatures={
                   esigningOn && authed && can.edit && !readOnly
                     ? () => setRequestSignOpen(true)
@@ -1993,22 +2215,8 @@ function Viewer({
                       </Button>
                     </>
                   }
-                  fresh={isFresh(artifact.id)}
-                  onRename={(title) =>
-                    renameDoc.mutate(
-                      { title },
-                      {
-                        onError: (e) =>
-                          toast({
-                            title:
-                              e instanceof ApiClientError
-                                ? e.message
-                                : "Couldn't rename",
-                            tone: "danger",
-                          }),
-                      },
-                    )
-                  }
+                  fresh={freshDoc}
+                  focusBodyRef={docFocusRef}
                 />
               </div>
             )}
@@ -2151,7 +2359,12 @@ function Viewer({
             {effectiveCommentsOn &&
               surface === "column" &&
               columnShown &&
-              !panelOpen && <CommentsColumn textFormat={textFormat} />}
+              !panelOpen && (
+                <CommentsColumn
+                  textFormat={textFormat}
+                  onDisplayedThreads={handleDisplayedThreads}
+                />
+              )}
             {panelOpen && (authed || commentsTab) && !chromeless && (
               <SidePanel
                 artifact={artifact}
@@ -2161,7 +2374,10 @@ function Viewer({
                   commentsTab ||
                   (isDoc && suggestingOn && docSuggestions.length > 0) ? (
                     <CompactComments value={surface === "panel"}>
-                      <CommentsBody textFormat={textFormat} />
+                      <CommentsBody
+                        textFormat={textFormat}
+                        onDisplayedThreads={handleDisplayedThreads}
+                      />
                     </CompactComments>
                   ) : undefined
                 }
@@ -2190,7 +2406,12 @@ function Viewer({
               textFormat={textFormat}
               pinCard={pinCard}
               pinReplies={pinReplies}
-              onClose={() => setDialogOpen(false)}
+              returnFocusTo={dialogOpener}
+              onClose={() => {
+                setDialogOpener(null);
+                setDialogOpen(false);
+              }}
+              onDisplayedThreads={handleDisplayedThreads}
             />
           )}
         </div>
