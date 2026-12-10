@@ -18,6 +18,7 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import {
+  assignArtifactSlug,
   makeFolder,
   restoreFolder,
   trashFolder,
@@ -437,31 +438,98 @@ describe("#4296: explicit PATCH { slug } with 308 redirects", () => {
       expect(r.status, bad).toBe(400);
     }
 
+    // The slug goes in the same batch as every other field, so the unique
+    // index refusing it (no pre-check to race) applies nothing at all.
+    const before = await env.DB.prepare(
+      "select updated_at as at from artifacts where id = ?",
+    )
+      .bind(b.id)
+      .first<{ at: number }>();
     const taken = await api(
       app,
       R.artifact(b.id),
       alice.cookie,
       {
         method: "PATCH",
-        body: { slug: held, title: `Should Not Apply ${tag}` },
+        body: {
+          slug: held,
+          title: `Should Not Apply ${tag}`,
+          description: "Should not apply either",
+          visibility: "private",
+        },
       },
       ON,
     );
     expect(taken.status).toBe(409);
-    expect((await errOf(taken)).code).toBe("conflict");
+    const takenErr = await errOf(taken);
+    expect(takenErr.code).toBe("conflict");
+    expect(takenErr.details).toMatchObject({ reason: "slug_taken" });
     const bRow = await env.DB.prepare(
-      "select title, slug from artifacts where id = ?",
+      "select title, description, visibility, slug, updated_at as at from artifacts where id = ?",
     )
       .bind(b.id)
-      .first<{ title: string; slug: string }>();
+      .first<{
+        title: string;
+        description: string | null;
+        visibility: string;
+        slug: string;
+        at: number;
+      }>();
     expect(bRow?.title).toBe(`Slug Wanter ${tag}`);
+    expect(bRow?.description).toBeNull();
+    expect(bRow?.visibility).toBe("public");
     expect(bRow?.slug).toBe(slugify(`Slug Wanter ${tag}`));
+    expect(bRow?.at).toBe(before?.at);
+    const leftovers = await env.DB.prepare(
+      `select (select count(*) from artifact_slug_redirects where artifact_id = ?1) as redirects,
+              (select count(*) from audit_events where action = 'artifact.visibility' and target_id = ?1) as audits`,
+    )
+      .bind(b.id)
+      .first<{ redirects: number; audits: number }>();
+    expect(leftovers).toEqual({ redirects: 0, audits: 0 });
 
     const off = await patchSlug(a.id, `off-${tag}`, alice.cookie, OFF);
     expect(off.status).toBe(400);
     expect((await errOf(off)).details).toMatchObject({
       reason: "slug_urls_off",
     });
+  });
+
+  it("a slug-only PATCH bumps updated_at", async () => {
+    const doc = await createArtifact(alice, `Bump Slug ${tag}`, "public");
+    await env.DB.prepare("update artifacts set updated_at = 1 where id = ?")
+      .bind(doc.id)
+      .run();
+    expect(
+      (await patchSlug(doc.id, `bumped-${tag}`, alice.cookie)).status,
+    ).toBe(200);
+    const row = await env.DB.prepare(
+      "select slug, updated_at as at from artifacts where id = ?",
+    )
+      .bind(doc.id)
+      .first<{ slug: string; at: number }>();
+    expect(row?.slug).toBe(`bumped-${tag}`);
+    expect(row?.at).toBeGreaterThan(1);
+  });
+
+  it("a first slug from a title change never overwrites a slug set meanwhile", async () => {
+    const doc = await createArtifact(alice, `First Race ${tag}`, "public", OFF);
+    // A concurrent PATCH { slug } landed after this rename read slug = null.
+    await env.DB.prepare("update artifacts set slug = ? where id = ?")
+      .bind(`explicit-${tag}`, doc.id)
+      .run();
+    const got = await assignArtifactSlug(
+      env as Env,
+      alice.userId,
+      doc.id,
+      `Renamed Race ${tag}`,
+      { onlyIfUnset: true },
+    );
+    expect(got).toBeNull();
+    const row = await env.DB.prepare("select slug from artifacts where id = ?")
+      .bind(doc.id)
+      .first<{ slug: string }>();
+    expect(row?.slug).toBe(`explicit-${tag}`);
   });
 
   it("lets editors change the slug but not viewers, and another owner's slug never collides", async () => {

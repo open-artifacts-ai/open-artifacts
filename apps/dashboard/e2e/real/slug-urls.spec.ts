@@ -52,6 +52,14 @@ const publishPage = (
 const heading = (page: Page, name: string) =>
   artifactFrame(page).getByRole("heading", { level: 1, name });
 
+/** The viewer owns its chrome: #oa-main.oa-bare, with no Library sidebar. */
+const expectBareViewer = async (page: Page) => {
+  await expect(page.locator("#oa-main.oa-bare")).toHaveCount(1);
+  await expect(page.getByRole("navigation", { name: "Primary" })).toHaveCount(
+    0,
+  );
+};
+
 test("a readable link opened directly renders the artifact, not Not found", {
   tag: "@smoke",
 }, async ({ page, member }) => {
@@ -65,8 +73,37 @@ test("a readable link opened directly renders the artifact, not Not found", {
   expect(res?.status()).toBe(200);
   await expect(heading(page, "Readable link")).toBeVisible();
   await expect(page.getByText("Page not found")).toHaveCount(0);
+  await expectBareViewer(page);
   expect(new URL(page.url()).pathname).toBe(slugUrl);
   expect(new URL(page.url()).searchParams.get("v")).toBe("1");
+});
+
+test("a signed-out visitor opens a public readable link in the bare viewer, with no sign-in bounce", async ({
+  page,
+  member,
+  browser,
+}) => {
+  await setHandle(page);
+  const { id } = await publishPage(member.pat, "Public link", "public");
+  const slugUrl = await slugUrlOf(page, id);
+
+  const anon = await browser.newContext();
+  try {
+    const p = await anon.newPage();
+    const logins: string[] = [];
+    p.on("request", (r) => {
+      if (r.url().includes(AUTH.login)) logins.push(r.url());
+    });
+    const res = await p.goto(`${slugUrl}?thread=t1`);
+    expect(res?.status()).toBe(200);
+    await expect(heading(p, "Public link")).toBeVisible();
+    await expect(p.getByText("Page not found")).toHaveCount(0);
+    await expectBareViewer(p);
+    expect(new URL(p.url()).pathname).toBe(slugUrl);
+    expect(logins).toEqual([]);
+  } finally {
+    await anon.close();
+  }
 });
 
 test("an SPA navigation to another readable link resolves it, never the first load's meta", async ({

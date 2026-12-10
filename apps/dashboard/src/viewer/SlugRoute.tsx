@@ -5,14 +5,19 @@ import {
   ResolveSlugResultSchema,
 } from "@oa/shared";
 import { useQuery } from "@tanstack/react-query";
-import { useLocation, useNavigate, useParams } from "@tanstack/react-router";
+import {
+  useLocation,
+  useNavigate,
+  useParams,
+  useRouter,
+} from "@tanstack/react-router";
 import { useEffect } from "react";
 import { ApiClientError, api } from "../api/client";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
 import { NotFound } from "../pages/NotFound";
-import { Shell } from "./Shell";
+import { ErrorPanel, Shell } from "./Shell";
 
 const safeDecode = (p: string) => {
   try {
@@ -45,6 +50,15 @@ export function bootSlugTarget(): { path: string; id: string } | null {
 // At module load: before the router's first navigation can move the URL.
 bootSlugTarget();
 
+/**
+ * Once the app has left the path the meta was served for, forget it: coming
+ * back later by an SPA navigation asks the server again, so a slug moved to
+ * another page meanwhile never opens the old one.
+ */
+function forgetBootOnLeaving(left: string, now: string): void {
+  if (boot && samePath(boot.path, left) && !samePath(left, now)) boot = null;
+}
+
 /** Test seam: forget the boot meta (unit tests that change the document). */
 export function resetBootSlugTarget(): void {
   boot = undefined;
@@ -65,10 +79,13 @@ const versionOf = (v: unknown): number | undefined => {
  * stay on the URL for the viewer to read.
  */
 export function SlugRoute() {
-  const { handle, slug } = useParams({ strict: false }) as {
-    handle: string;
-    slug: string;
+  const params = useParams({ strict: false }) as {
+    handle?: string;
+    slug?: string;
   };
+  // Mid-transition the params can be briefly missing.
+  const handle = params.handle ?? "";
+  const slug = params.slug ?? "";
   const loc = useLocation();
   const v = versionOf((loc.search as Record<string, unknown>).v);
   // From the params, not loc.pathname: mid-navigation the two can disagree
@@ -76,6 +93,13 @@ export function SlugRoute() {
   const path = `/@${handle}/${slug}`;
   const fromBoot = bootSlugTarget();
   const bootId = fromBoot && samePath(fromBoot.path, path) ? fromBoot.id : null;
+  // On leaving this path (an unmount, or another slug), the URL has already
+  // moved; a remount at the same path (StrictMode) keeps the meta.
+  const router = useRouter();
+  useEffect(
+    () => () => forgetBootOnLeaving(path, router.latestLocation.pathname),
+    [router, path],
+  );
   const wellFormed =
     PersonHandleSchema.safeParse(handle).success &&
     isValidSlug(slug.toLowerCase());
@@ -104,7 +128,8 @@ export function SlugRoute() {
       });
   }, [moveTo, navigate, loc.searchStr, loc.hash]);
   // Every refusal is the server's one 404; anything else (offline, 5xx) is
-  // retried by the query and shows as loading meanwhile.
+  // retried by the query, shows as loading meanwhile, then as the viewer's
+  // own load error with Retry.
   const refused =
     !wellFormed ||
     (q.error instanceof ApiClientError && q.error.status === 404);
@@ -122,5 +147,7 @@ export function SlugRoute() {
     if (signedOut && !isEmbed()) return null;
     return <NotFound />;
   }
+  if (q.isError && !q.isFetching)
+    return <ErrorPanel onRetry={() => void q.refetch()} />;
   return <div className="oa-viewer" aria-busy="true" />;
 }

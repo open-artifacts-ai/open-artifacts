@@ -346,6 +346,5 @@ export {
   publicOgForPage,
   type ResolvedSlugTarget,
   resolveSlugTarget,
-  type SetSlugOutcome,
   setArtifactSlug,
 } from "./slugs.js";

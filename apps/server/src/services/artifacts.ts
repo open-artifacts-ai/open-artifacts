@@ -1901,10 +1901,15 @@ export async function patch(
     // Kept in step for one release (#681): a rollback reads it.
     set("allow_anonymous_writes = ?", dataWriters === "viewers" ? 1 : 0);
   }
-  // #4296: refuse before any other field changes, so a taken or flag-off
-  // slug never leaves the rest of the PATCH half applied.
-  if (p.slug !== undefined)
-    await refuseSlug(env, user, a.ownerId, id, p.slug, ctx);
+  // #4296: the slug goes in the same update as every other field, so a
+  // taken slug (the unique index) fails the whole batch and nothing applies.
+  if (p.slug !== undefined) {
+    await refuseSlugUrlsOff(env, user, ctx);
+    set("slug = ?", p.slug);
+  }
+  const slugStmts =
+    p.slug !== undefined ? setArtifactSlug(env, a.ownerId, id, p.slug) : null;
+  const updateAt = slugStmts ? 1 : 0; // the update's index in the batch
   if (sets.length) {
     const patchNow = Date.now();
     set("updated_at = ?", patchNow);
@@ -1923,7 +1928,12 @@ export async function patch(
       ...(cas ? [a.visibility, a.spaceId] : []),
       ...(ownerOnly ? [user.id] : []),
     );
-    const batch = [upd];
+    // The slug's redirect row is read from the row before the update moves it.
+    const batch = [
+      ...(slugStmts ? [slugStmts.before] : []),
+      upd,
+      ...(slugStmts?.after ?? []),
+    ];
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
     if (p.title !== undefined || p.description !== undefined)
@@ -1936,9 +1946,14 @@ export async function patch(
       );
     let res: D1Result | undefined;
     try {
-      res = batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+      res =
+        batch.length > 1
+          ? (await env.DB.batch(batch))[updateAt]
+          : await upd.run();
     } catch (e) {
       if (isScopeCap(e)) throw scopeFullRefusal("this change");
+      if (p.slug !== undefined && isSlugUniqueConflict(e))
+        throw slugTaken(p.slug);
       throw e;
     }
     if (ownerOnly && !res?.meta.changes) throw changed();
@@ -1955,11 +1970,6 @@ export async function patch(
     if (p.slug === undefined && p.title !== undefined && p.title !== a.title)
       await ensureSlugOnRename(env, user, a.ownerId, id, a.slug, p.title, ctx);
     invalidateAskSlotsCache(id);
-  }
-  if (p.slug !== undefined) {
-    const out = await setArtifactSlug(env, a.ownerId, id, p.slug);
-    if (!out.ok && out.reason === "taken") throw slugTaken(p.slug);
-    if (!out.ok) throw notFound();
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
   if (typeof p.chatAgent === "string")
@@ -1987,32 +1997,18 @@ const slugTaken = (slug: string) =>
     { path: "slug", reason: "slug_taken" },
   );
 
-/** #4296: PATCH { slug } runs only with artifacts.slug_urls on, and never onto another live page's slug. */
-async function refuseSlug(
+/** #4296: PATCH { slug } runs only with artifacts.slug_urls on. */
+async function refuseSlugUrlsOff(
   env: Env,
   user: Member,
-  ownerId: string,
-  id: string,
-  slug: string,
   ctx?: Ctx,
 ): Promise<void> {
   if (!(await isSlugUrlsEnabled(env, user, ctx)))
     throw new ApiError(
       "bad_request",
       "Readable links are off on this install.",
-      {
-        path: "slug",
-        reason: "slug_urls_off",
-      },
+      { path: "slug", reason: "slug_urls_off" },
     );
-  const taken = await env.DB.prepare(
-    `select 1 from artifacts
-     where owner_id = ? and slug = ? and deleted_at is null and id <> ?
-     limit 1`,
-  )
-    .bind(ownerId, slug, id)
-    .first();
-  if (taken) throw slugTaken(slug);
 }
 
 /** True when publish input names an artifact and carries no content or files (#681 D). */

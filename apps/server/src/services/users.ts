@@ -19,7 +19,7 @@ import { users } from "../db/schema.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { handleChangeStmts } from "../page-reads/slugs.js";
+import { handleChangeStmts } from "../page-reads/index.js";
 import { publicName, readsAsAgent } from "./agent-display.js";
 import { inviteAcceptAuditDrizzle, signInAuditByEmail } from "./audit.js";
 import { outsiderLoginOff } from "./outside.js";

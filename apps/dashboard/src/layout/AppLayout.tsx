@@ -139,10 +139,20 @@ const I = {
 
 /** Routes that render without the app shell (edge pages, viewer owns its chrome). */
 const bareRoute = (p: string) => publicRoute(p) || p === "/no-access";
-/** Routes an anonymous visitor may see. */
+/**
+ * #4296: the artifact viewer at its readable link, `/@<handle>/<slug>`.
+ * The router may hand the `@` over encoded.
+ */
+const SLUG_VIEWER = /^\/(?:@|%40)[^/]+\/[^/]+\/?$/i;
+/** The artifact viewer, which owns its chrome: `/a/<id>…` or `/@<handle>/<slug>`. */
+const viewerRoute = (raw: string) => {
+  const p = raw.toLowerCase(); // the router matches case-insensitively
+  return p.startsWith("/a/") || SLUG_VIEWER.test(p);
+};
+/** Routes an anonymous visitor may see (a viewer route decides for itself). */
 const publicRoute = (raw: string) => {
   const p = raw.toLowerCase(); // the router matches case-insensitively
-  return p === "/sign-in" || p === "/no-access" || p.startsWith("/a/");
+  return p === "/sign-in" || p === "/no-access" || viewerRoute(p);
 };
 
 /** The app's one Toaster sits beside every layout below. */
@@ -224,10 +234,7 @@ function Layout() {
       // The artifact view owns its height: a flex column of the viewport, so a
       // banner above the viewer takes its own height out of the viewer's
       // instead of pushing the bottom of the frame below the fold.
-      <main
-        id="oa-main"
-        className={path.toLowerCase().startsWith("/a/") ? "oa-bare" : undefined}
-      >
+      <main id="oa-main" className={viewerRoute(path) ? "oa-bare" : undefined}>
         <QuotaBanner />
         {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
         {/* Not on /full: its fixed toolbar would cover the dismiss button. */}

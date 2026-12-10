@@ -275,7 +275,7 @@ export const ANNOUNCE_HEAL_MS = 10_000;
  */
 export const MINT_RETRY_MS = 3_000;
 
-function ErrorPanel({ onRetry }: { onRetry?: () => void }) {
+export function ErrorPanel({ onRetry }: { onRetry?: () => void }) {
   return (
     <div className="oa-edge" role="alert">
       <section className="oa-panel">

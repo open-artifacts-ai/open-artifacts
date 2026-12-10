@@ -62,7 +62,9 @@ export async function ensureSlugOnRename(
 ): Promise<void> {
   if (currentSlug) return;
   if (!(await isSlugUrlsEnabled(env, user, ctx))) return;
-  await assignArtifactSlug(env, ownerId, artifactId, title);
+  await assignArtifactSlug(env, ownerId, artifactId, title, {
+    onlyIfUnset: true,
+  });
 }
 
 export {
@@ -78,6 +80,5 @@ export {
   publicOgForPage,
   type ResolvedSlugTarget,
   resolveSlugTarget,
-  type SetSlugOutcome,
   setArtifactSlug,
 } from "../page-reads/index.js";

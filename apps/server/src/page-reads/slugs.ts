@@ -146,7 +146,12 @@ export async function assignArtifactSlug(
   ownerId: string,
   artifactId: string,
   title: string,
-  opts?: { recordRedirect?: boolean; recordRedirectFrom?: string | null },
+  opts?: {
+    recordRedirect?: boolean;
+    recordRedirectFrom?: string | null;
+    /** #4296: only a page that still has no slug (a first slug never overwrites a concurrent explicit one). */
+    onlyIfUnset?: boolean;
+  },
 ): Promise<string | null> {
   const base = slugify(title);
   const recordRedirect =
@@ -176,7 +181,9 @@ export async function assignArtifactSlug(
     stmts.push(
       env.DB.prepare(
         `update artifacts set slug = ?1
-         where id = ?2 and owner_id = ?3 and deleted_at is null`,
+         where id = ?2 and owner_id = ?3 and deleted_at is null${
+           opts?.onlyIfUnset ? " and slug is null" : ""
+         }`,
       ).bind(candidate, artifactId, ownerId),
       clearSlugRedirectIfLiveStmt(env, ownerId, candidate, artifactId),
     );
@@ -306,66 +313,50 @@ export async function resolveSlugTarget(
   };
 }
 
-/** Why an explicit slug change was refused (#4296). */
-export type SetSlugOutcome =
-  | { ok: true; slug: string; changed: boolean }
-  | { ok: false; reason: "taken" | "gone" };
-
 /**
- * #4296: set `artifactId`'s slug to an explicit, already-validated `slug`.
+ * #4296: statements that move `artifactId` to an explicit, already-validated
+ * `slug` inside the caller's own batch, around the caller's
+ * `update artifacts set slug = ?` (PATCH puts the slug in the same update as
+ * every other field, so a refused slug never leaves the rest half applied).
  *
- * In one batch: records `(owner_id, old_slug) -> artifact_id` from the
- * current DB state (not a stale pre-read), updates `artifacts.slug`, and
- * deletes any stale redirect for the newly claimed slug (so an A -> B -> A
- * change never loops). Refuses a slug another live artifact of the same owner
- * holds; a slug that only lives on as another artifact's redirect is claimed,
- * and that redirect row goes.
+ * `before` records `(owner_id, old_slug) -> artifact_id` from the current DB
+ * state (not a stale pre-read). `after` deletes any stale redirect for the
+ * newly claimed slug (so an A -> B -> A change never loops) and any redirect
+ * left naming the page's own live slug (when the caller's update matched no
+ * row). A slug another live page of the owner holds fails the whole batch on
+ * the unique index (`isSlugUniqueConflict`); a slug that only lives on as
+ * another page's redirect is claimed, and that redirect row goes.
  */
-export async function setArtifactSlug(
+export function setArtifactSlug(
   env: Env,
   ownerId: string,
   artifactId: string,
   slug: string,
-): Promise<SetSlugOutcome> {
-  const row = await env.DB.prepare(
-    "select slug from artifacts where id = ? and owner_id = ? and deleted_at is null",
-  )
-    .bind(artifactId, ownerId)
-    .first<{ slug: string | null }>();
-  if (!row) return { ok: false, reason: "gone" };
-  if (row.slug === slug) return { ok: true, slug, changed: false };
-  const taken = await env.DB.prepare(
-    `select 1 from artifacts
-     where owner_id = ? and slug = ? and deleted_at is null and id <> ?
-     limit 1`,
-  )
-    .bind(ownerId, slug, artifactId)
-    .first();
-  if (taken) return { ok: false, reason: "taken" };
-  try {
-    const results = await env.DB.batch([
-      env.DB.prepare(
-        `insert into artifact_slug_redirects (owner_id, old_slug, artifact_id, created_at)
-         select owner_id, slug, id, ?1
-         from artifacts
-         where id = ?2 and owner_id = ?3 and deleted_at is null
-           and slug is not null and slug <> ?4
-         on conflict(owner_id, old_slug) do update set
-           artifact_id = excluded.artifact_id,
-           created_at = excluded.created_at`,
-      ).bind(Date.now(), artifactId, ownerId, slug),
-      env.DB.prepare(
-        `update artifacts set slug = ?1
-         where id = ?2 and owner_id = ?3 and deleted_at is null`,
-      ).bind(slug, artifactId, ownerId),
+  now = Date.now(),
+): { before: D1PreparedStatement; after: D1PreparedStatement[] } {
+  return {
+    before: env.DB.prepare(
+      `insert into artifact_slug_redirects (owner_id, old_slug, artifact_id, created_at)
+       select owner_id, slug, id, ?1
+       from artifacts
+       where id = ?2 and owner_id = ?3 and deleted_at is null
+         and slug is not null and slug <> ?4
+       on conflict(owner_id, old_slug) do update set
+         artifact_id = excluded.artifact_id,
+         created_at = excluded.created_at`,
+    ).bind(now, artifactId, ownerId, slug),
+    after: [
       clearSlugRedirectIfLiveStmt(env, ownerId, slug, artifactId),
-    ]);
-    if (!results[1]?.meta.changes) return { ok: false, reason: "gone" };
-  } catch (err) {
-    if (isSlugUniqueConflict(err)) return { ok: false, reason: "taken" };
-    throw err;
-  }
-  return { ok: true, slug, changed: true };
+      env.DB.prepare(
+        `delete from artifact_slug_redirects
+         where owner_id = ?1 and artifact_id = ?2
+           and old_slug = (
+             select slug from artifacts
+             where id = ?2 and owner_id = ?1 and deleted_at is null
+           )`,
+      ).bind(ownerId, artifactId),
+    ],
+  };
 }
 
 /**
