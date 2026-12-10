@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as Y from "yjs";
-import { deleteLocalFileSafe, writeLocalFileAtomic } from "./atomic-write.ts";
+import {
+  deleteLocalFileSafe,
+  LocalConcurrentEditError,
+  writeLocalFileAtomic,
+} from "./atomic-write.ts";
 import { decideSyncAction, writeConflictCopySafe } from "./conflict-policy.ts";
 import {
   assertContainedLocalFile,
@@ -24,9 +28,17 @@ export interface RemoteArtifactEntry {
   readonly artifactId: string;
   readonly relPath: string;
   readonly format: SyncFileKind;
+  readonly remoteFormat?: string;
   readonly version: number;
-  readonly contentHash: string;
+  /** Real SHA-256 hex if known from listing, or `null` when summary omits digest (`ArtifactSummarySchema`). */
+  readonly contentHash: string | null;
   readonly deleted?: boolean;
+}
+
+export interface RemoteVersionMeta {
+  readonly version: number;
+  readonly entry: string;
+  readonly contentHash: string | null;
 }
 
 export interface RemoteArtifactContent {
@@ -49,6 +61,12 @@ export interface RemoteSyncClient {
     remoteFolderId: string | null;
     signal?: AbortSignal;
   }): Promise<readonly RemoteArtifactEntry[]>;
+  fetchRemoteVersionMeta?(opts: {
+    instanceOrigin: string;
+    artifactId: string;
+    version?: number;
+    signal?: AbortSignal;
+  }): Promise<RemoteVersionMeta>;
   fetchRemoteContent(opts: {
     instanceOrigin: string;
     artifactId: string;
@@ -61,6 +79,7 @@ export interface RemoteSyncClient {
     artifactId: string | null;
     relPath: string;
     format: SyncFileKind;
+    remoteFormat?: string;
     bytes: Uint8Array;
     yjsUpdate?: Uint8Array | null;
     expectedVersion: number | null;
@@ -101,11 +120,28 @@ const OFFLINE_NODE_CODES = new Set([
   "EAI_AGAIN",
   "ENETUNREACH",
   "EHOSTUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
 ]);
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (!signal?.aborted) return;
+  const err = new Error("Sync pass aborted");
+  err.name = "AbortError";
+  throw err;
+}
+
+/**
+ * Classifies genuine offline/network transport failures without misclassifying
+ * AbortError, HTTP redirect rejections, or programming TypeErrors.
+ */
 export function isOfflineSyncError(err: unknown): boolean {
   if (err instanceof OfflineSyncError) return true;
-  if (err instanceof TypeError) return true;
+  if (isAbortError(err)) return false;
   if (err && typeof err === "object") {
     const code = (err as { code?: unknown }).code;
     if (typeof code === "string" && OFFLINE_NODE_CODES.has(code)) return true;
@@ -116,6 +152,12 @@ export function isOfflineSyncError(err: unknown): boolean {
         return true;
       }
     }
+  }
+  if (err instanceof TypeError) {
+    return (
+      !/redirect/i.test(err.message) &&
+      /fetch failed|failed to fetch|network/i.test(err.message)
+    );
   }
   return false;
 }
@@ -139,6 +181,7 @@ export interface FolderSyncPassResult {
   readonly deletedLocal: number;
   readonly archivedRemote: number;
   readonly skippedFiles: readonly SkippedFile[];
+  readonly needsRescan?: boolean;
   readonly errorMessage?: string;
 }
 
@@ -230,15 +273,13 @@ function buildRemoteYjsState(
 
 /**
  * Executes a single two-way reconciliation pass for one synced folder.
- * Honors Q5 (`yjs_plus_versions_no_diff_ui`):
- * - Concurrent `.md` Doc edits converge automatically via Yjs CRDT (`mergeYjsUpdates`).
- * - Non-Yjs sequential edits publish into artifact Version history; simultaneous offline
- *   collisions preserve local bytes in a quiet UTC sibling conflict copy.
- * - Offline / missing-root / edit-delete races never silently delete user files.
+ * Honors Q5 (`yjs_plus_versions_no_diff_ui`) and protects against TOCTOU overwrites,
+ * skipped/truncated/unmounted-root bulk archiving, and web rename churn.
  */
 export async function syncFolderOnce(
   opts: SyncFolderOnceOptions,
 ): Promise<FolderSyncPassResult> {
+  throwIfAborted(opts.signal);
   const now = opts.now ?? Date.now;
   const folder = opts.store.getFolder(opts.instanceOrigin, opts.folderId);
   if (!folder) {
@@ -296,14 +337,43 @@ export async function syncFolderOnce(
     folder.folderId,
   );
   const storedByPath = new Map<string, SyncedFileRecord>();
+  const storedByArtifactId = new Map<string, SyncedFileRecord>();
   for (const rec of storedFiles) {
     storedByPath.set(rec.relPath, rec);
+    if (rec.artifactId) {
+      storedByArtifactId.set(rec.artifactId, rec);
+    }
+  }
+
+  // Unmounted external volume / wiped mountpoint safety guard: never bulk-archive
+  // all remote artifacts when every previously synced file vanished simultaneously.
+  if (
+    scan.files.length === 0 &&
+    scan.skipped.length === 0 &&
+    storedFiles.length >= 2
+  ) {
+    return {
+      folderId: folder.folderId,
+      status: "error",
+      syncedCount: storedFiles.filter((f) => f.syncState === "synced").length,
+      pendingCount: storedFiles.filter((f) => f.syncState !== "synced").length,
+      uploaded: 0,
+      pulled: 0,
+      merged: 0,
+      conflictCopies: 0,
+      deletedLocal: 0,
+      archivedRemote: 0,
+      skippedFiles: [],
+      errorMessage:
+        "Synced folder appears empty (possible unmounted volume); skipping bulk remote archive",
+    };
   }
 
   const localByPath = new Map<string, ScannedFile>();
   for (const file of scan.files) {
     localByPath.set(file.relPath, file);
   }
+  const skippedSet = new Set<string>(scan.skipped.map((s) => s.relPath));
 
   let remoteEntries: readonly RemoteArtifactEntry[];
   try {
@@ -313,6 +383,7 @@ export async function syncFolderOnce(
       signal: opts.signal,
     });
   } catch (err) {
+    if (isAbortError(err)) throw err;
     if (isOfflineSyncError(err)) {
       let pendingCount = 0;
       const ts = now();
@@ -353,14 +424,40 @@ export async function syncFolderOnce(
         errorMessage: err instanceof Error ? err.message : "Offline",
       };
     }
-    throw err;
+    return {
+      folderId: folder.folderId,
+      status: "error",
+      syncedCount: storedFiles.filter((f) => f.syncState === "synced").length,
+      pendingCount: storedFiles.filter((f) => f.syncState !== "synced").length,
+      uploaded: 0,
+      pulled: 0,
+      merged: 0,
+      conflictCopies: 0,
+      deletedLocal: 0,
+      archivedRemote: 0,
+      skippedFiles: scan.skipped,
+      errorMessage: err instanceof Error ? err.message : String(err),
+    };
   }
+
+  throwIfAborted(opts.signal);
 
   const remoteByPath = new Map<string, RemoteArtifactEntry>();
   for (const entry of remoteEntries) {
-    if (!entry.deleted) {
-      remoteByPath.set(entry.relPath, entry);
-    }
+    if (entry.deleted) continue;
+    // Bind by artifactId when a previously tracked local file still exists under its
+    // local path so a web title rename does not delete & recreate the local file.
+    const existingById = storedByArtifactId.get(entry.artifactId);
+    const effectivePath =
+      existingById &&
+      existingById.relPath !== entry.relPath &&
+      localByPath.has(existingById.relPath)
+        ? existingById.relPath
+        : entry.relPath;
+    remoteByPath.set(effectivePath, {
+      ...entry,
+      relPath: effectivePath,
+    });
   }
 
   const allPaths = new Set<string>([
@@ -377,8 +474,11 @@ export async function syncFolderOnce(
   let deletedLocal = 0;
   let archivedRemote = 0;
   let sawOffline = false;
-  let sawError = false;
-  let firstErrorMessage: string | undefined;
+  let sawError = scan.truncated;
+  let needsRescan = false;
+  let firstErrorMessage: string | undefined = scan.truncated
+    ? "Local folder scan truncated; skipped remote archiving"
+    : undefined;
 
   const readContainedBytes = (relPath: string): Uint8Array => {
     const info = assertContainedLocalFile(folder.rootPath, relPath, {
@@ -391,13 +491,18 @@ export async function syncFolderOnce(
   const pullIntoLocal = async (
     relPath: string,
     remoteEntry: RemoteArtifactEntry,
+    expectedPreWriteSha256: string | null,
+    prefetched?: RemoteArtifactContent,
   ): Promise<void> => {
-    const content = await opts.remote.fetchRemoteContent({
-      instanceOrigin: opts.instanceOrigin,
-      artifactId: remoteEntry.artifactId,
-      version: remoteEntry.version,
-      signal: opts.signal,
-    });
+    const content =
+      prefetched ??
+      (await opts.remote.fetchRemoteContent({
+        instanceOrigin: opts.instanceOrigin,
+        artifactId: remoteEntry.artifactId,
+        version: remoteEntry.version,
+        signal: opts.signal,
+      }));
+    throwIfAborted(opts.signal);
     const written = writeLocalFileAtomic(
       folder.rootPath,
       relPath,
@@ -405,6 +510,7 @@ export async function syncFolderOnce(
       {
         platform: opts.platform,
         maxFileBytes: opts.maxFileBytes,
+        expectedPreWriteSha256,
       },
     );
     let nextYjsState: Uint8Array | null = null;
@@ -431,15 +537,20 @@ export async function syncFolderOnce(
   const runYjsMerge = async (
     relPath: string,
     localBytes: Uint8Array,
+    localSha: string,
     remoteEntry: RemoteArtifactEntry,
     stored: SyncedFileRecord | undefined,
+    prefetched?: RemoteArtifactContent,
   ): Promise<void> => {
-    const remoteContent = await opts.remote.fetchRemoteContent({
-      instanceOrigin: opts.instanceOrigin,
-      artifactId: remoteEntry.artifactId,
-      version: remoteEntry.version,
-      signal: opts.signal,
-    });
+    const remoteContent =
+      prefetched ??
+      (await opts.remote.fetchRemoteContent({
+        instanceOrigin: opts.instanceOrigin,
+        artifactId: remoteEntry.artifactId,
+        version: remoteEntry.version,
+        signal: opts.signal,
+      }));
+    throwIfAborted(opts.signal);
     const baseState = stored?.yjsState ?? null;
     const localUtf8 = Buffer.from(localBytes).toString("utf8");
     const localBuilt = buildYjsStateFromMarkdown(baseState, localUtf8);
@@ -453,7 +564,7 @@ export async function syncFolderOnce(
         format: "doc",
         baseVersion: stored?.baseVersion ?? null,
         baseHash: stored?.baseHash ?? null,
-        localHash: sha256Hex(localBytes),
+        localHash: localSha,
         localMtimeMs: localByPath.get(relPath)?.mtimeMs ?? null,
         yjsState: baseState,
         syncState: "error",
@@ -477,6 +588,7 @@ export async function syncFolderOnce(
       {
         platform: opts.platform,
         maxFileBytes: opts.maxFileBytes,
+        expectedPreWriteSha256: localSha,
       },
     );
 
@@ -486,6 +598,7 @@ export async function syncFolderOnce(
       artifactId: remoteContent.artifactId,
       relPath,
       format: "doc",
+      remoteFormat: remoteEntry.remoteFormat,
       bytes: mergedBytes,
       yjsUpdate: converged.state,
       expectedVersion: remoteContent.version,
@@ -512,8 +625,32 @@ export async function syncFolderOnce(
   const runQuietSiblingCopy = async (
     relPath: string,
     localBytes: Uint8Array,
+    localSha: string,
     remoteEntry: RemoteArtifactEntry,
+    prefetched?: RemoteArtifactContent,
   ): Promise<void> => {
+    const remoteContent =
+      prefetched ??
+      (await opts.remote.fetchRemoteContent({
+        instanceOrigin: opts.instanceOrigin,
+        artifactId: remoteEntry.artifactId,
+        version: remoteEntry.version,
+        signal: opts.signal,
+      }));
+    throwIfAborted(opts.signal);
+
+    // Check TOCTOU BEFORE writing sibling copy & replacing canonical path.
+    const written = writeLocalFileAtomic(
+      folder.rootPath,
+      relPath,
+      remoteContent.bytes,
+      {
+        platform: opts.platform,
+        maxFileBytes: opts.maxFileBytes,
+        expectedPreWriteSha256: localSha,
+      },
+    );
+
     writeConflictCopySafe(
       folder.rootPath,
       relPath,
@@ -525,21 +662,6 @@ export async function syncFolderOnce(
     );
     conflictCopies += 1;
 
-    const remoteContent = await opts.remote.fetchRemoteContent({
-      instanceOrigin: opts.instanceOrigin,
-      artifactId: remoteEntry.artifactId,
-      version: remoteEntry.version,
-      signal: opts.signal,
-    });
-    const written = writeLocalFileAtomic(
-      folder.rootPath,
-      relPath,
-      remoteContent.bytes,
-      {
-        platform: opts.platform,
-        maxFileBytes: opts.maxFileBytes,
-      },
-    );
     opts.store.upsertFile(opts.instanceOrigin, {
       folderId: folder.folderId,
       relPath,
@@ -605,6 +727,7 @@ export async function syncFolderOnce(
           : (stored?.artifactId ?? remoteEntry?.artifactId ?? null),
         relPath,
         format: local.kind,
+        remoteFormat: forceNewArtifact ? undefined : remoteEntry?.remoteFormat,
         bytes: localBytes,
         yjsUpdate,
         expectedVersion: forceNewArtifact
@@ -630,10 +753,26 @@ export async function syncFolderOnce(
       uploaded += 1;
     } catch (err) {
       if (err instanceof VersionConflictError && remoteEntry) {
+        const latestVersion = err.currentVersion ?? remoteEntry.version;
+        const freshEntry: RemoteArtifactEntry = {
+          ...remoteEntry,
+          version: latestVersion,
+        };
         if (local.kind === "doc") {
-          await runYjsMerge(relPath, localBytes, remoteEntry, stored);
+          await runYjsMerge(
+            relPath,
+            localBytes,
+            actualHash,
+            freshEntry,
+            stored,
+          );
         } else {
-          await runQuietSiblingCopy(relPath, localBytes, remoteEntry);
+          await runQuietSiblingCopy(
+            relPath,
+            localBytes,
+            actualHash,
+            freshEntry,
+          );
         }
         return;
       }
@@ -642,29 +781,77 @@ export async function syncFolderOnce(
   };
 
   for (const relPath of sortedPaths) {
+    throwIfAborted(opts.signal);
+
+    // Never delete or archive a file that was skipped locally (symlink, oversized, unreadable, etc.).
+    if (skippedSet.has(relPath)) {
+      continue;
+    }
+
     const local = localByPath.get(relPath);
     const remoteEntry = remoteByPath.get(relPath);
     const stored = storedByPath.get(relPath);
     const kind: SyncFileKind =
       local?.kind ?? remoteEntry?.format ?? stored?.format ?? "text";
 
-    const decision = decideSyncAction({
-      kind,
-      baseHash: stored?.baseHash ?? null,
-      localHash: local?.sha256 ?? null,
-      remoteHash: remoteEntry?.contentHash ?? null,
-      baseVersion: stored?.baseVersion ?? null,
-      remoteVersion: remoteEntry?.version ?? null,
-    });
-
     try {
+      // Resolve effective remote hash when `ArtifactSummarySchema` omitted `contentHash`.
+      let effectiveRemoteHash: string | null = remoteEntry?.contentHash ?? null;
+      let prefetchedRemote: RemoteArtifactContent | undefined;
+
+      if (remoteEntry && effectiveRemoteHash === null) {
+        if (
+          stored?.artifactId === remoteEntry.artifactId &&
+          stored.baseVersion === remoteEntry.version &&
+          stored.baseHash !== null
+        ) {
+          // Remote version has not changed since our last sync: zero extra HTTP requests!
+          effectiveRemoteHash = stored.baseHash;
+        } else if (opts.remote.fetchRemoteVersionMeta) {
+          const meta = await opts.remote.fetchRemoteVersionMeta({
+            instanceOrigin: opts.instanceOrigin,
+            artifactId: remoteEntry.artifactId,
+            version: remoteEntry.version,
+            signal: opts.signal,
+          });
+          if (meta.contentHash) {
+            effectiveRemoteHash = meta.contentHash;
+          } else {
+            prefetchedRemote = await opts.remote.fetchRemoteContent({
+              instanceOrigin: opts.instanceOrigin,
+              artifactId: remoteEntry.artifactId,
+              version: remoteEntry.version,
+              signal: opts.signal,
+            });
+            effectiveRemoteHash = prefetchedRemote.contentHash;
+          }
+        } else {
+          prefetchedRemote = await opts.remote.fetchRemoteContent({
+            instanceOrigin: opts.instanceOrigin,
+            artifactId: remoteEntry.artifactId,
+            version: remoteEntry.version,
+            signal: opts.signal,
+          });
+          effectiveRemoteHash = prefetchedRemote.contentHash;
+        }
+      }
+
+      const decision = decideSyncAction({
+        kind,
+        baseHash: stored?.baseHash ?? null,
+        localHash: local?.sha256 ?? null,
+        remoteHash: effectiveRemoteHash,
+        baseVersion: stored?.baseVersion ?? null,
+        remoteVersion: remoteEntry?.version ?? null,
+      });
+
       switch (decision) {
         case "noop": {
-          if (local && remoteEntry) {
+          if (local && remoteEntry && effectiveRemoteHash !== null) {
             if (
               stored?.syncState !== "synced" ||
               stored.localHash !== local.sha256 ||
-              stored.baseHash !== remoteEntry.contentHash ||
+              stored.baseHash !== effectiveRemoteHash ||
               stored.baseVersion !== remoteEntry.version
             ) {
               opts.store.upsertFile(opts.instanceOrigin, {
@@ -673,7 +860,7 @@ export async function syncFolderOnce(
                 artifactId: remoteEntry.artifactId,
                 format: kind,
                 baseVersion: remoteEntry.version,
-                baseHash: remoteEntry.contentHash,
+                baseHash: effectiveRemoteHash,
                 localHash: local.sha256,
                 localMtimeMs: local.mtimeMs,
                 yjsState: stored?.yjsState ?? null,
@@ -691,28 +878,53 @@ export async function syncFolderOnce(
           }
           break;
         }
-        case "pull-new":
+        case "pull-new": {
+          if (remoteEntry) {
+            await pullIntoLocal(relPath, remoteEntry, null, prefetchedRemote);
+          }
+          break;
+        }
         case "pull-remote": {
           if (remoteEntry) {
-            await pullIntoLocal(relPath, remoteEntry);
+            await pullIntoLocal(
+              relPath,
+              remoteEntry,
+              local?.sha256 ?? null,
+              prefetchedRemote,
+            );
           }
           break;
         }
         case "yjs-merge": {
           if (local && remoteEntry) {
             const localBytes = readContainedBytes(relPath);
-            await runYjsMerge(relPath, localBytes, remoteEntry, stored);
+            await runYjsMerge(
+              relPath,
+              localBytes,
+              sha256Hex(localBytes),
+              remoteEntry,
+              stored,
+              prefetchedRemote,
+            );
           }
           break;
         }
         case "quiet-sibling-copy": {
           if (local && remoteEntry) {
             const localBytes = readContainedBytes(relPath);
-            await runQuietSiblingCopy(relPath, localBytes, remoteEntry);
+            await runQuietSiblingCopy(
+              relPath,
+              localBytes,
+              sha256Hex(localBytes),
+              remoteEntry,
+              prefetchedRemote,
+            );
           }
           break;
         }
         case "local-deleted": {
+          // Never archive remote files when local scan was truncated.
+          if (scan.truncated) break;
           if (stored?.artifactId && opts.remote.archiveRemoteFile) {
             await opts.remote.archiveRemoteFile({
               instanceOrigin: opts.instanceOrigin,
@@ -745,23 +957,42 @@ export async function syncFolderOnce(
               relPath,
             );
           } else if (local) {
-            // File was modified on disk between scan and delete: preserve local edit!
             await uploadLocal(relPath, local, undefined, stored, true);
           }
           break;
         }
         case "edit-delete-conflict": {
-          // Never silently delete: preserve whichever side was edited.
           if (local) {
             await uploadLocal(relPath, local, undefined, stored, true);
           } else if (remoteEntry) {
-            await pullIntoLocal(relPath, remoteEntry);
+            await pullIntoLocal(relPath, remoteEntry, null, prefetchedRemote);
           }
           break;
         }
       }
     } catch (err) {
-      if (isOfflineSyncError(err)) {
+      if (isAbortError(err)) throw err;
+      if (err instanceof LocalConcurrentEditError) {
+        // User edited the file while our network request was in flight: preserve their edit
+        // and immediately request a fresh reconciliation pass.
+        needsRescan = true;
+        if (local) {
+          opts.store.upsertFile(opts.instanceOrigin, {
+            folderId: folder.folderId,
+            relPath,
+            artifactId: stored?.artifactId ?? remoteEntry?.artifactId ?? null,
+            format: kind,
+            baseVersion: stored?.baseVersion ?? null,
+            baseHash: stored?.baseHash ?? null,
+            localHash: local.sha256,
+            localMtimeMs: local.mtimeMs,
+            yjsState: stored?.yjsState ?? null,
+            syncState: "pending",
+            lastError: null,
+            updatedAt: now(),
+          });
+        }
+      } else if (isOfflineSyncError(err)) {
         sawOffline = true;
         firstErrorMessage ??= err instanceof Error ? err.message : "Offline";
         if (local) {
@@ -833,6 +1064,7 @@ export async function syncFolderOnce(
     deletedLocal,
     archivedRemote,
     skippedFiles: scan.skipped,
+    needsRescan: needsRescan || undefined,
     errorMessage: firstErrorMessage,
   };
 }
@@ -873,6 +1105,8 @@ interface ManagedFolderState {
   watcher: FolderWatchHandle | null;
   retryTimer: unknown;
   retryAttempt: number;
+  generation: number;
+  abortController: AbortController | null;
   inFlight: Promise<FolderSyncSnapshot> | null;
   rerunRequested: boolean;
   snapshot: FolderSyncSnapshot;
@@ -880,7 +1114,7 @@ interface ManagedFolderState {
 
 /**
  * Live folder sync engine coordinating `watchWithFallback`, per-folder serialized
- * reconciliation passes, pause/resume controls, and exponential backoff retry.
+ * and abortable reconciliation passes, pause/resume controls, and exponential backoff retry.
  */
 export function createFolderSyncEngine(
   opts: FolderSyncEngineOptions,
@@ -894,7 +1128,17 @@ export function createFolderSyncEngine(
     ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
   const managed = new Map<string, ManagedFolderState>();
+  // Tracks the latest active promise per folderId across stopFolder -> startFolder cycles
+  // so two sync passes can NEVER overlap for the same folder.
+  const activeRunByFolder = new Map<string, Promise<unknown>>();
   let stopped = false;
+
+  const isLive = (
+    folderId: string,
+    state: ManagedFolderState,
+    runGen: number,
+  ): boolean =>
+    !stopped && managed.get(folderId) === state && state.generation === runGen;
 
   const emitSnapshot = (state: ManagedFolderState): FolderSyncSnapshot => {
     opts.onSnapshot?.(state.snapshot);
@@ -915,6 +1159,8 @@ export function createFolderSyncEngine(
       watcher: null,
       retryTimer: undefined,
       retryAttempt: 0,
+      generation: 0,
+      abortController: null,
       inFlight: null,
       rerunRequested: false,
       snapshot: {
@@ -931,8 +1177,12 @@ export function createFolderSyncEngine(
     return created;
   };
 
-  const scheduleRetry = (folderId: string, state: ManagedFolderState): void => {
-    if (stopped) return;
+  const scheduleRetry = (
+    folderId: string,
+    state: ManagedFolderState,
+    runGen: number,
+  ): void => {
+    if (!isLive(folderId, state, runGen)) return;
     clearRetry(state);
     const delay = Math.min(
       maxRetryMs,
@@ -941,7 +1191,7 @@ export function createFolderSyncEngine(
     state.retryAttempt += 1;
     state.retryTimer = scheduleTimer(() => {
       state.retryTimer = undefined;
-      if (stopped || !managed.has(folderId)) return;
+      if (!isLive(folderId, state, runGen)) return;
       void runSerializedSync(folderId);
     }, delay);
   };
@@ -957,60 +1207,114 @@ export function createFolderSyncEngine(
       return state.inFlight;
     }
 
+    const runGen = state.generation;
+    const controller = new AbortController();
+    state.abortController = controller;
+
     const execute = async (): Promise<FolderSyncSnapshot> => {
-      clearRetry(state);
-      const folderRec = opts.store.getFolder(opts.instanceOrigin, folderId);
-      if (folderRec && !folderRec.paused) {
+      try {
+        // Wait for any previous aborted pass on this folderId to finish settling before starting.
+        const prior = activeRunByFolder.get(folderId);
+        if (prior) {
+          await prior.catch(() => undefined);
+        }
+        if (!isLive(folderId, state, runGen) || controller.signal.aborted) {
+          return state.snapshot;
+        }
+
+        clearRetry(state);
+        const folderRec = opts.store.getFolder(opts.instanceOrigin, folderId);
+        if (folderRec && !folderRec.paused) {
+          state.snapshot = {
+            ...state.snapshot,
+            status: "syncing",
+          };
+          emitSnapshot(state);
+        }
+
+        const result = await syncFolderOnce({
+          store: opts.store,
+          remote: opts.remote,
+          instanceOrigin: opts.instanceOrigin,
+          folderId,
+          signal: controller.signal,
+          now,
+          platform: opts.platform,
+          maxFileBytes: opts.maxFileBytes,
+        });
+
+        if (!isLive(folderId, state, runGen) || controller.signal.aborted) {
+          return state.snapshot;
+        }
+
+        const lastSyncedAt =
+          result.status === "synced" ? now() : state.snapshot.lastSyncedAt;
+
         state.snapshot = {
-          ...state.snapshot,
-          status: "syncing",
+          folderId,
+          status: result.status,
+          syncedCount: result.syncedCount,
+          pendingCount: result.pendingCount,
+          skippedFiles: result.skippedFiles,
+          lastSyncedAt,
+          errorMessage: result.errorMessage,
+          watcherMode: state.watcher?.mode ?? null,
         };
         emitSnapshot(state);
+
+        if (result.needsRescan) {
+          state.rerunRequested = true;
+        }
+
+        if (result.status === "synced" || result.status === "paused") {
+          state.retryAttempt = 0;
+          clearRetry(state);
+        } else if (result.status === "offline" || result.status === "error") {
+          scheduleRetry(folderId, state, runGen);
+        }
+
+        return state.snapshot;
+      } catch (err) {
+        if (
+          isAbortError(err) ||
+          !isLive(folderId, state, runGen) ||
+          controller.signal.aborted
+        ) {
+          return state.snapshot;
+        }
+        const status: FolderSyncStatus = isOfflineSyncError(err)
+          ? "offline"
+          : "error";
+        state.snapshot = {
+          ...state.snapshot,
+          status,
+          errorMessage: err instanceof Error ? err.message : String(err),
+          watcherMode: state.watcher?.mode ?? null,
+        };
+        emitSnapshot(state);
+        scheduleRetry(folderId, state, runGen);
+        return state.snapshot;
       }
-
-      const result = await syncFolderOnce({
-        store: opts.store,
-        remote: opts.remote,
-        instanceOrigin: opts.instanceOrigin,
-        folderId,
-        now,
-        platform: opts.platform,
-        maxFileBytes: opts.maxFileBytes,
-      });
-
-      const lastSyncedAt =
-        result.status === "synced" ? now() : state.snapshot.lastSyncedAt;
-
-      state.snapshot = {
-        folderId,
-        status: result.status,
-        syncedCount: result.syncedCount,
-        pendingCount: result.pendingCount,
-        skippedFiles: result.skippedFiles,
-        lastSyncedAt,
-        errorMessage: result.errorMessage,
-        watcherMode: state.watcher?.mode ?? null,
-      };
-      emitSnapshot(state);
-
-      if (result.status === "synced" || result.status === "paused") {
-        state.retryAttempt = 0;
-        clearRetry(state);
-      } else if (result.status === "offline" || result.status === "error") {
-        scheduleRetry(folderId, state);
-      }
-
-      return state.snapshot;
     };
 
     const promise = execute().finally(() => {
-      state.inFlight = null;
-      if (state.rerunRequested && !stopped && managed.has(folderId)) {
+      if (state.abortController === controller) {
+        state.abortController = null;
+      }
+      if (state.inFlight === promise) {
+        state.inFlight = null;
+      }
+      if (activeRunByFolder.get(folderId) === promise) {
+        activeRunByFolder.delete(folderId);
+      }
+      if (state.rerunRequested && isLive(folderId, state, runGen)) {
         state.rerunRequested = false;
         void runSerializedSync(folderId);
       }
     });
+
     state.inFlight = promise;
+    activeRunByFolder.set(folderId, promise);
     return promise;
   };
 
@@ -1022,6 +1326,7 @@ export function createFolderSyncEngine(
     const folderRec = opts.store.getFolder(opts.instanceOrigin, folderId);
     if (!folderRec || folderRec.paused) return;
 
+    const watchGen = state.generation;
     try {
       state.watcher = watchWithFallback({
         rootPath: folderRec.rootPath,
@@ -1034,21 +1339,23 @@ export function createFolderSyncEngine(
         scheduleInterval: opts.scheduleInterval,
         clearIntervalFn: opts.clearIntervalFn,
         onBatch: () => {
-          if (stopped) return;
+          if (!isLive(folderId, state, watchGen)) return;
           void runSerializedSync(folderId);
         },
         onModeChange: (mode) => {
+          if (!isLive(folderId, state, watchGen)) return;
           state.snapshot = { ...state.snapshot, watcherMode: mode };
           emitSnapshot(state);
         },
         onRootUnavailable: (err) => {
+          if (!isLive(folderId, state, watchGen)) return;
           state.snapshot = {
             ...state.snapshot,
             status: "error",
             errorMessage: err.message,
           };
           emitSnapshot(state);
-          scheduleRetry(folderId, state);
+          scheduleRetry(folderId, state, watchGen);
         },
       });
       state.snapshot = {
@@ -1079,6 +1386,9 @@ export function createFolderSyncEngine(
     stopFolder(folderId: string): void {
       const state = managed.get(folderId);
       if (!state) return;
+      state.generation += 1;
+      state.abortController?.abort("stopped");
+      state.abortController = null;
       clearRetry(state);
       state.watcher?.close();
       state.watcher = null;
@@ -1096,6 +1406,9 @@ export function createFolderSyncEngine(
     pauseFolder(folderId: string): FolderSyncSnapshot {
       opts.store.setFolderPaused(opts.instanceOrigin, folderId, true);
       const state = ensureState(folderId);
+      state.generation += 1;
+      state.abortController?.abort("paused");
+      state.abortController = null;
       clearRetry(state);
       state.watcher?.close();
       state.watcher = null;
@@ -1125,6 +1438,9 @@ export function createFolderSyncEngine(
       if (stopped) return;
       stopped = true;
       for (const state of managed.values()) {
+        state.generation += 1;
+        state.abortController?.abort("stopped");
+        state.abortController = null;
         clearRetry(state);
         state.watcher?.close();
         state.watcher = null;

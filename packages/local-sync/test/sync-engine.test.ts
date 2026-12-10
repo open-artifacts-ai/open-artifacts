@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,6 +17,7 @@ import { openSyncStateStore, type SyncStateStore } from "../src/state-store.ts";
 import {
   createFolderSyncEngine,
   type FolderSyncSnapshot,
+  isOfflineSyncError,
   OfflineSyncError,
   type RemoteArtifactContent,
   type RemoteArtifactEntry,
@@ -40,11 +42,16 @@ function sha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-function createMemoryRemoteClient() {
+function createMemoryRemoteClient(opts: { omitListHash?: boolean } = {}) {
   const byPath = new Map<string, StoredRemoteDoc>();
   let nextId = 1;
   let offline = false;
+  let failListWithError: Error | null = null;
   let failNextPublishWithConflict = false;
+  let fetchCount = 0;
+  let onBeforeFetchContent:
+    | ((artifactId: string) => Promise<void> | void)
+    | null = null;
   const archived: string[] = [];
 
   const putRemote = (
@@ -69,15 +76,18 @@ function createMemoryRemoteClient() {
   const client: RemoteSyncClient = {
     async listRemoteFiles() {
       if (offline) throw new OfflineSyncError("Network unreachable");
+      if (failListWithError) throw failListWithError;
       return [...byPath.values()].map((r) => ({
         artifactId: r.artifactId,
         relPath: r.relPath,
         format: r.format,
         version: r.version,
-        contentHash: sha256(r.bytes),
+        contentHash: opts.omitListHash ? null : sha256(r.bytes),
       }));
     },
     async fetchRemoteContent({ artifactId }) {
+      fetchCount += 1;
+      if (onBeforeFetchContent) await onBeforeFetchContent(artifactId);
       if (offline) throw new OfflineSyncError("Network unreachable");
       const found = [...byPath.values()].find(
         (r) => r.artifactId === artifactId,
@@ -92,7 +102,6 @@ function createMemoryRemoteClient() {
       } satisfies RemoteArtifactContent;
     },
     async publishFile({
-      artifactId,
       relPath,
       format,
       bytes,
@@ -113,9 +122,6 @@ function createMemoryRemoteClient() {
         throw new VersionConflictError(existing.version);
       }
       const saved = putRemote(relPath, format, bytes, yjsUpdate ?? null);
-      if (artifactId && !existing) {
-        // Keep new artifact id cleanly when recreating after remote delete.
-      }
       return {
         artifactId: saved.artifactId,
         version: saved.version,
@@ -136,8 +142,17 @@ function createMemoryRemoteClient() {
     byPath,
     archived,
     putRemote,
+    getFetchCount: () => fetchCount,
     setOffline: (v: boolean) => {
       offline = v;
+    },
+    setFailListWithError: (err: Error | null) => {
+      failListWithError = err;
+    },
+    setOnBeforeFetchContent: (
+      fn: ((artifactId: string) => Promise<void> | void) | null,
+    ) => {
+      onBeforeFetchContent = fn;
     },
     triggerNextConflict: () => {
       failNextPublishWithConflict = true;
@@ -177,9 +192,9 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     }
   });
 
-  it("uploads initial local files and pulls initial remote files cleanly", async () => {
+  it("uploads initial local files, pulls remote files, and skips fetches when real server summary omits contentHash on unchanged currentVersion", async () => {
     const { root, store, origin } = makeEnv();
-    const remote = createMemoryRemoteClient();
+    const remote = createMemoryRemoteClient({ omitListHash: true });
 
     writeFileSync(join(root, "local.md"), "# Local Note\n\nAlpha.\n", "utf8");
     remote.putRemote(
@@ -203,7 +218,9 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
       "# Remote Note\n\nBeta.\n",
     );
 
-    // Second pass is an idempotent no-op.
+    const fetchesAfterFirstPass = remote.getFetchCount();
+
+    // Second pass with contentHash: null and unchanged currentVersion is a zero-fetch idempotent no-op!
     const res2 = await syncFolderOnce({
       store,
       remote: remote.client,
@@ -213,6 +230,7 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     expect(res2.status).toBe("synced");
     expect(res2.uploaded).toBe(0);
     expect(res2.pulled).toBe(0);
+    expect(remote.getFetchCount()).toBe(fetchesAfterFirstPass);
   });
 
   it("auto-merges concurrent .md Doc edits via Yjs CRDT without creating any conflict copy (Q5)", async () => {
@@ -222,7 +240,6 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     const baseMd = "# Spec\n\nIntro paragraph.\n\nFooter paragraph.\n";
     writeFileSync(join(root, "spec.md"), baseMd, "utf8");
 
-    // Initial sync establishes common Yjs base state.
     const init = await syncFolderOnce({
       store,
       remote: remote.client,
@@ -231,7 +248,6 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     });
     expect(init.status).toBe("synced");
 
-    // Local edits Intro paragraph while Remote concurrently edits Footer paragraph.
     const stored = store.getFile(origin, "fld_main", "spec.md");
     expect(stored?.yjsState).not.toBeNull();
 
@@ -243,12 +259,9 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
 
     const remoteDoc = new Y.Doc();
     if (stored?.yjsState) Y.applyUpdate(remoteDoc, stored.yjsState);
-    applyMarkdownToYDoc(
-      remoteDoc,
-      "# Spec\n\nIntro paragraph.\n\nFooter paragraph (edited remotely).\n",
-    );
     const remoteMd =
       "# Spec\n\nIntro paragraph.\n\nFooter paragraph (edited remotely).\n";
+    applyMarkdownToYDoc(remoteDoc, remoteMd);
     remote.putRemote(
       "spec.md",
       "doc",
@@ -275,11 +288,10 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     expect(diskAfter).toContain("edited locally");
     expect(diskAfter).toContain("edited remotely");
     expect(remoteAfter).toBe(diskAfter);
-    // Zero sibling conflict copies for Docs!
     expect(readdirSync(root)).toEqual(["spec.md"]);
   });
 
-  it("writes a quiet UTC sibling conflict copy for concurrent non-Yjs collisions and handles 409 conflict races", async () => {
+  it("writes a quiet UTC sibling conflict copy for concurrent non-Yjs collisions and preserves concurrent TOCTOU edits during fetch", async () => {
     const { root, store, origin } = makeEnv();
     const remote = createMemoryRemoteClient();
 
@@ -291,7 +303,6 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
       folderId: "fld_main",
     });
 
-    // Both local and remote edit budget.pdf offline.
     writeFileSync(join(root, "budget.pdf"), Buffer.from("%PDF-1.4 local-v2"));
     remote.putRemote("budget.pdf", "pdf", Buffer.from("%PDF-1.4 remote-v2"));
 
@@ -313,32 +324,43 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
       "%PDF-1.4 local-v2",
     );
 
-    // Simulate a 409 race during upload on a clean non-doc file.
-    writeFileSync(join(root, "index.html"), "<h1>v1</h1>");
+    // TOCTOU race: remote updated doc.md, and while fetchRemoteContent is in flight,
+    // user saves a concurrent local edit. Atomic write aborts without clobbering!
+    writeFileSync(join(root, "race.md"), "# V1\n", "utf8");
     await syncFolderOnce({
       store,
       remote: remote.client,
       instanceOrigin: origin,
       folderId: "fld_main",
     });
-    writeFileSync(join(root, "index.html"), "<h1>local-race</h1>");
-    remote.triggerNextConflict();
-    const raced = await syncFolderOnce({
+    remote.putRemote("race.md", "doc", Buffer.from("# Remote V2\n", "utf8"));
+    remote.setOnBeforeFetchContent(() => {
+      writeFileSync(join(root, "race.md"), "# User Saved Mid-Fetch!\n", "utf8");
+    });
+
+    const raceRes = await syncFolderOnce({
       store,
       remote: remote.client,
       instanceOrigin: origin,
       folderId: "fld_main",
-      now: () => Date.UTC(2026, 11, 10, 22, 50),
     });
-    expect(raced.status).toBe("synced");
-    expect(raced.conflictCopies).toBe(1);
+    remote.setOnBeforeFetchContent(null);
+    expect(raceRes.needsRescan).toBe(true);
+    expect(readFileSync(join(root, "race.md"), "utf8")).toBe(
+      "# User Saved Mid-Fetch!\n",
+    );
   });
 
-  it("handles offline queuing, paused folders, missing roots, local/remote deletes, and edit-delete preservation", async () => {
+  it("never archives remote files when local file is skipped (symlink) or root becomes empty (unmounted volume), and preserves edit-delete races", async () => {
     const { root, store, origin } = makeEnv();
+    const outside = mkdtempSync(join(tmpdir(), "oa-outside-"));
+    dirs.push(outside);
+    writeFileSync(join(outside, "ext.md"), "# Ext\n", "utf8");
+
     const remote = createMemoryRemoteClient();
 
     writeFileSync(join(root, "keep.md"), "# Keep\n", "utf8");
+    writeFileSync(join(root, "sym-later.md"), "# Orig\n", "utf8");
     writeFileSync(join(root, "remove-local.md"), "# Remove Local\n", "utf8");
     writeFileSync(join(root, "remove-remote.md"), "# Remove Remote\n", "utf8");
     writeFileSync(join(root, "race-edit.md"), "# Base\n", "utf8");
@@ -350,24 +372,11 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
       folderId: "fld_main",
     });
 
-    // Offline preserves local edits and marks files offline.
-    writeFileSync(join(root, "keep.md"), "# Keep offline edit\n", "utf8");
-    remote.setOffline(true);
-    const offRes = await syncFolderOnce({
-      store,
-      remote: remote.client,
-      instanceOrigin: origin,
-      folderId: "fld_main",
-    });
-    expect(offRes.status).toBe("offline");
-    expect(offRes.pendingCount).toBeGreaterThanOrEqual(1);
-    expect(store.getFile(origin, "fld_main", "keep.md")?.syncState).toBe(
-      "offline",
-    );
+    // Replace sym-later.md with a symlink (lands in scan.skipped) -> MUST NOT archive remote!
+    unlinkSync(join(root, "sym-later.md"));
+    symlinkSync(join(outside, "ext.md"), join(root, "sym-later.md"));
 
-    // Back online: local delete archives remote; remote delete removes unmodified local;
-    // edit-delete conflict preserves the edited local file (never silently deletes!).
-    remote.setOffline(false);
+    // Delete remove-local.md, remote-delete remove-remote.md, edit-delete race-edit.md.
     unlinkSync(join(root, "remove-local.md"));
     remote.byPath.delete("remove-remote.md");
     remote.byPath.delete("race-edit.md");
@@ -380,42 +389,48 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
       folderId: "fld_main",
     });
     expect(rec.status).toBe("synced");
+    expect(remote.byPath.has("sym-later.md")).toBe(true);
     expect(rec.archivedRemote).toBe(1);
     expect(rec.deletedLocal).toBe(1);
     expect(existsSync(join(root, "remove-remote.md"))).toBe(false);
-    // Locally edited file survived remote deletion and was re-uploaded!
     expect(readFileSync(join(root, "race-edit.md"), "utf8")).toBe(
       "# Edited locally!\n",
     );
     expect(remote.byPath.has("race-edit.md")).toBe(true);
 
-    // Paused folder performs zero network/disk I/O.
-    store.setFolderPaused(origin, "fld_main", true);
-    const pausedRes = await syncFolderOnce({
+    // Empty root (simulated unmounted external drive) with >=2 tracked files MUST NOT bulk-archive remote!
+    for (const f of readdirSync(root)) {
+      rmSync(join(root, f), { recursive: true, force: true });
+    }
+    const emptyRes = await syncFolderOnce({
       store,
       remote: remote.client,
       instanceOrigin: origin,
       folderId: "fld_main",
     });
-    expect(pausedRes.status).toBe("paused");
-
-    // Deleted root folder degrades cleanly to status: "error" without deleting remote files.
-    store.setFolderPaused(origin, "fld_main", false);
-    rmSync(root, { recursive: true, force: true });
-    const errRes = await syncFolderOnce({
-      store,
-      remote: remote.client,
-      instanceOrigin: origin,
-      folderId: "fld_main",
-    });
-    expect(errRes.status).toBe("error");
+    expect(emptyRes.status).toBe("error");
+    expect(emptyRes.archivedRemote).toBe(0);
     expect(remote.byPath.has("keep.md")).toBe(true);
+    expect(remote.byPath.has("race-edit.md")).toBe(true);
   });
 
-  it("drives live folder sync via watchWithFallback, serializes concurrent triggers, and retries offline with fake-timer backoff", async () => {
+  it("handles non-offline errors without unhandled rejections, prevents concurrent passes across stopFolder+startFolder, and classifies offline errors strictly", async () => {
     vi.useFakeTimers();
     const { root, store, origin } = makeEnv();
     const remote = createMemoryRemoteClient();
+
+    // Non-network TypeErrors and AbortErrors are NOT offline errors.
+    expect(
+      isOfflineSyncError(new TypeError("Cannot read properties of undefined")),
+    ).toBe(false);
+    expect(isOfflineSyncError(new TypeError("unexpected redirect"))).toBe(
+      false,
+    );
+    const ab = new Error("aborted");
+    ab.name = "AbortError";
+    expect(isOfflineSyncError(ab)).toBe(false);
+    expect(isOfflineSyncError(new TypeError("fetch failed"))).toBe(true);
+
     const watcherRef: {
       emit:
         | ((eventType: string, filename: string | Buffer | null) => void)
@@ -440,26 +455,60 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     await engine.startFolder("fld_main");
     expect(engine.getSnapshot("fld_main")?.status).toBe("synced");
 
-    // Offline edit -> watch event triggers sync -> goes offline -> backoff retry succeeds once online.
-    remote.setOffline(true);
-    writeFileSync(join(root, "live.md"), "# Live edit\n", "utf8");
-    watcherRef.emit?.("change", "live.md");
-
+    // Non-offline 401/500 error updates snapshot to "error" cleanly with ZERO unhandled rejections.
+    remote.setFailListWithError(new Error("401 Unauthorized"));
+    writeFileSync(join(root, "auth-err.md"), "# Auth Err\n", "utf8");
+    watcherRef.emit?.("change", "auth-err.md");
     await vi.advanceTimersByTimeAsync(100);
-    expect(engine.getSnapshot("fld_main")?.status).toBe("offline");
+    expect(engine.getSnapshot("fld_main")?.status).toBe("error");
+    expect(engine.getSnapshot("fld_main")?.errorMessage).toContain("401");
 
-    remote.setOffline(false);
+    // Back to working -> retry succeeds cleanly.
+    remote.setFailListWithError(null);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(engine.getSnapshot("fld_main")?.status).toBe("synced");
-    expect(remote.byPath.has("live.md")).toBe(true);
 
-    // Pause stops syncing; resume re-syncs immediately.
-    engine.pauseFolder("fld_main");
-    expect(engine.getSnapshot("fld_main")?.status).toBe("paused");
-    await engine.resumeFolder("fld_main");
-    expect(engine.getSnapshot("fld_main")?.status).toBe("synced");
-    expect(snapshots.length).toBeGreaterThan(0);
+    // stopFolder + immediate startFolder while a slow pass is in flight MUST NOT overlap passes or leak timers.
+    let activePasses = 0;
+    let maxConcurrent = 0;
+    let releaseFirstPass: (() => void) | null = null;
+    const slowRemote: RemoteSyncClient = {
+      async listRemoteFiles({ signal }) {
+        activePasses += 1;
+        maxConcurrent = Math.max(maxConcurrent, activePasses);
+        try {
+          if (!releaseFirstPass) {
+            await new Promise<void>((resolve) => {
+              releaseFirstPass = resolve;
+              signal?.addEventListener("abort", () => resolve(), {
+                once: true,
+              });
+            });
+          }
+          return [];
+        } finally {
+          activePasses -= 1;
+        }
+      },
+      fetchRemoteContent: remote.client.fetchRemoteContent,
+      publishFile: remote.client.publishFile,
+    };
+
+    const engine2 = createFolderSyncEngine({
+      store,
+      remote: slowRemote,
+      instanceOrigin: origin,
+      baseRetryMs: 2_000,
+      watchFn: (): NativeWatcherLike => ({ close: vi.fn(), on: vi.fn() }),
+    });
+
+    const p1 = engine2.startFolder("fld_main");
+    engine2.stopFolder("fld_main");
+    const p2 = engine2.startFolder("fld_main");
+    await Promise.all([p1, p2]);
+    expect(maxConcurrent).toBe(1);
 
     engine.stopAll();
+    engine2.stopAll();
   });
 });

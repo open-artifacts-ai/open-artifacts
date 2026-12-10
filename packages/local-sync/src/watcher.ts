@@ -1,10 +1,13 @@
-import { lstatSync, realpathSync, watch } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, watch } from "node:fs";
+import { join } from "node:path";
 import { ATOMIC_TEMP_PREFIX } from "./atomic-write.ts";
+import { isStrictlyInside } from "./path-utils.ts";
 import {
   classifyLocalPath,
+  DEFAULT_MAX_SCAN_DEPTH,
+  DEFAULT_MAX_SCAN_ENTRIES,
   LocalSafetyError,
   parseSafeRelativeSegments,
-  scanSyncedFolder,
 } from "./safety.ts";
 
 export type WatcherMode = "native" | "polling";
@@ -74,21 +77,69 @@ function isAtomicTempPath(relPath: string): boolean {
   return base.startsWith(ATOMIC_TEMP_PREFIX);
 }
 
-function takeSnapshotFingerprints(
-  rootPath: string,
+/**
+ * Fast stat-only recursive fingerprint walker for polling mode (`size:mtimeMs` without
+ * reading or hashing every file on every 3-second tick).
+ */
+function takeFastStatFingerprints(
+  rootReal: string,
   platform?: NodeJS.Platform,
 ): Map<string, string> {
-  const res = scanSyncedFolder(rootPath, { platform });
-  const map = new Map<string, string>();
-  for (const file of res.files) {
-    map.set(file.relPath, `${file.sizeBytes}:${file.mtimeMs}:${file.sha256}`);
+  const rootStat = lstatSync(rootReal);
+  if (!rootStat.isDirectory()) {
+    throw new LocalSafetyError(
+      "non_regular_file",
+      `Synced folder root is unavailable: ${rootReal}`,
+    );
   }
+  const map = new Map<string, string>();
+  let visited = 0;
+
+  const walk = (dirPath: string, prefix: string, depth: number): void => {
+    if (depth > DEFAULT_MAX_SCAN_DEPTH || visited >= DEFAULT_MAX_SCAN_ENTRIES) {
+      return;
+    }
+    const entries = readdirSync(dirPath, { withFileTypes: true });
+    for (const entry of entries) {
+      if (visited >= DEFAULT_MAX_SCAN_ENTRIES) return;
+      visited += 1;
+      const name = entry.name;
+      if (name.startsWith(ATOMIC_TEMP_PREFIX)) continue;
+      const relPath = prefix ? `${prefix}/${name}` : name;
+      const fullPath = join(dirPath, name);
+      let st: ReturnType<typeof lstatSync>;
+      try {
+        st = lstatSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) {
+        if (name.startsWith(".") || name === "node_modules") continue;
+        let realChild: string;
+        try {
+          realChild = realpathSync.native(fullPath);
+        } catch {
+          continue;
+        }
+        if (!isStrictlyInside(rootReal, realChild)) continue;
+        walk(realChild, relPath, depth + 1);
+        continue;
+      }
+      if (!st.isFile()) continue;
+      const classified = classifyLocalPath(relPath, { platform });
+      if (!classified.allowed) continue;
+      map.set(relPath, `${st.size}:${st.mtimeMs}:${st.ino}`);
+    }
+  };
+
+  walk(rootReal, "", 0);
   return map;
 }
 
 /**
  * Watches a synced local folder recursively with native `fs.watch` and seamless
- * automatic fallback to deterministic polling on `EMFILE`/`ENOSPC`/`ENOTSUP`/`EPERM`.
+ * automatic fallback to stat-only polling on `EMFILE`/`ENOSPC`/`ENOTSUP`/`EPERM`.
  */
 export function watchWithFallback(opts: WatchFolderOptions): FolderWatchHandle {
   const debounceMs = opts.debounceMs ?? DEFAULT_WATCH_DEBOUNCE_MS;
@@ -207,12 +258,13 @@ export function watchWithFallback(opts: WatchFolderOptions): FolderWatchHandle {
     opts.onModeChange?.("polling", reason);
 
     try {
-      lastPollSnapshot = takeSnapshotFingerprints(rootReal, opts.platform);
+      lastPollSnapshot = takeFastStatFingerprints(rootReal, opts.platform);
     } catch (err) {
+      // Do NOT bail out: keep polling interval alive so volume remounts recover automatically.
+      lastPollSnapshot = new Map();
       opts.onRootUnavailable?.(
         err instanceof Error ? err : new Error(String(err)),
       );
-      return;
     }
 
     if (pollHandle !== undefined) {
@@ -222,7 +274,7 @@ export function watchWithFallback(opts: WatchFolderOptions): FolderWatchHandle {
       if (closed) return;
       let next: Map<string, string>;
       try {
-        next = takeSnapshotFingerprints(rootReal, opts.platform);
+        next = takeFastStatFingerprints(rootReal, opts.platform);
       } catch (err) {
         opts.onRootUnavailable?.(
           err instanceof Error ? err : new Error(String(err)),

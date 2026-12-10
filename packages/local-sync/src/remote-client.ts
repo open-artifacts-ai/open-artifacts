@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { LIMITS, R } from "@oa/shared";
-import { DEFAULT_ATOMIC_MAX_FILE_BYTES } from "./atomic-write.ts";
 import {
   classifyLocalPath,
   LocalSafetyError,
@@ -8,25 +7,35 @@ import {
   type SyncFileKind,
 } from "./safety.ts";
 import {
+  isOfflineSyncError,
   OfflineSyncError,
   type RemoteArtifactContent,
   type RemoteArtifactEntry,
   type RemotePublishResult,
   type RemoteSyncClient,
+  type RemoteVersionMeta,
   VersionConflictError,
 } from "./sync-engine.ts";
 
 export interface HttpRemoteSyncClientOptions {
   readonly getToken: () => string | null | Promise<string | null>;
   readonly allowDevHttp?: boolean;
+  /** Defaults to `LIMITS.fileBytes` (25 MB, matching server upload cap). */
   readonly maxFileBytes?: number;
+  /** Per-request timeout in ms (defaults to 30_000 ms). */
+  readonly requestTimeoutMs?: number;
   readonly fetchFn?: typeof fetch;
   readonly platform?: NodeJS.Platform;
+  readonly scheduleTimer?: (fn: () => void, ms: number) => unknown;
+  readonly clearTimer?: (handle: unknown) => void;
 }
 
+export const DEFAULT_REMOTE_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_LIST_PAGES = 20;
+const MAX_VERSION_PAGES = 20;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const TRANSIENT_STATUSES = new Set([408, 429, 502, 503, 504]);
+const FATAL_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function normalizeOrigin(raw: string, allowDevHttp: boolean): string {
   let url: URL;
@@ -80,10 +89,12 @@ function sha256Hex(bytes: Uint8Array): string {
 
 function mapFormatToRemote(
   kind: SyncFileKind,
-): "doc" | "html" | "pdf" | "image" | "code" | "markdown" {
+): "markdown" | "html" | "pdf" | "image" | "code" {
   switch (kind) {
     case "doc":
-      return "doc";
+      // REST publish uses `markdown` (compatible with Free & Paid servers; live DocRoom
+      // Yjs WebSocket sync lands in Slice D2b while local Yjs CRDT merge still runs in sync-engine).
+      return "markdown";
     case "html":
       return "html";
     case "pdf":
@@ -91,7 +102,6 @@ function mapFormatToRemote(
     case "image":
       return "image";
     case "docx":
-      return "code";
     case "text":
       return "code";
   }
@@ -113,6 +123,14 @@ function mapRemoteFormatToKind(
 
 function isBinaryKind(kind: SyncFileKind): boolean {
   return kind === "pdf" || kind === "docx" || kind === "image";
+}
+
+function tryDecodeStrictUtf8(bytes: Uint8Array): string | null {
+  try {
+    return FATAL_UTF8_DECODER.decode(bytes);
+  } catch {
+    return null;
+  }
 }
 
 function contentTypeForKind(kind: SyncFileKind, relPath: string): string {
@@ -173,16 +191,37 @@ async function readResponseBytesBounded(
   return new Uint8Array(ab);
 }
 
+function makeAbortError(reason?: unknown): Error {
+  if (reason instanceof Error && reason.name === "AbortError") return reason;
+  const err = new Error(
+    typeof reason === "string" && reason ? reason : "The operation was aborted",
+  );
+  err.name = "AbortError";
+  return err;
+}
+
+function isRedirectFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return /redirect/i.test(err.message);
+}
+
 /**
- * Production HTTPS REST adapter implementing `RemoteSyncClient` against an Open Artifacts
- * server's `/api/v1/artifacts`, `/api/v1/artifacts/:id/versions`, and `/api/v1/uploads` routes.
+ * Production HTTPS REST adapter implementing `RemoteSyncClient` against the real
+ * Open Artifacts server schemas (`ArtifactSummarySchema`, `VersionInfoSchema`,
+ * `UploadCreatedSchema`, `R.artifacts`, `R.versions`, `R.versionFile`, `R.uploads`).
  */
 export function createHttpRemoteSyncClient(
   opts: HttpRemoteSyncClientOptions,
 ): RemoteSyncClient {
   const allowDevHttp = opts.allowDevHttp ?? false;
-  const maxFileBytes = opts.maxFileBytes ?? DEFAULT_ATOMIC_MAX_FILE_BYTES;
+  const maxFileBytes = opts.maxFileBytes ?? LIMITS.fileBytes;
+  const requestTimeoutMs =
+    opts.requestTimeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS;
   const doFetch = opts.fetchFn ?? fetch;
+  const scheduleTimer = opts.scheduleTimer ?? setTimeout;
+  const clearTimer =
+    opts.clearTimer ??
+    ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
   async function requireAuthHeaders(
     extra: Record<string, string> = {},
@@ -202,17 +241,53 @@ export function createHttpRemoteSyncClient(
     url: string,
     init: RequestInit,
   ): Promise<Response> {
+    const callerSignal = init.signal;
+    if (callerSignal?.aborted) {
+      throw makeAbortError(callerSignal.reason);
+    }
+
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timeoutHandle = scheduleTimer(() => {
+      timedOut = true;
+      timeoutController.abort("timeout");
+    }, requestTimeoutMs);
+
+    const combinedSignal = callerSignal
+      ? AbortSignal.any([callerSignal, timeoutController.signal])
+      : timeoutController.signal;
+
     let res: Response;
     try {
       res = await doFetch(url, {
         ...init,
+        signal: combinedSignal,
         redirect: "error",
       });
     } catch (err) {
-      throw new OfflineSyncError(
-        err instanceof Error ? err.message : "Network request failed",
-      );
+      if (callerSignal?.aborted) {
+        throw makeAbortError(callerSignal.reason);
+      }
+      if (timedOut) {
+        throw new OfflineSyncError("Remote request timed out", 408);
+      }
+      if (isRedirectFetchError(err)) {
+        throw new Error(
+          err instanceof Error
+            ? `Refused unexpected HTTP redirect: ${err.message}`
+            : "Refused unexpected HTTP redirect",
+        );
+      }
+      if (isOfflineSyncError(err)) {
+        throw new OfflineSyncError(
+          err instanceof Error ? err.message : "Network request failed",
+        );
+      }
+      throw err instanceof Error ? err : new Error(String(err));
+    } finally {
+      clearTimer(timeoutHandle);
     }
+
     if (TRANSIENT_STATUSES.has(res.status)) {
       throw new OfflineSyncError(
         `Server temporarily unavailable (${res.status})`,
@@ -220,6 +295,74 @@ export function createHttpRemoteSyncClient(
       );
     }
     return res;
+  }
+
+  async function resolveVersionInfo(optsIn: {
+    origin: string;
+    artifactId: string;
+    version?: number;
+    signal?: AbortSignal;
+  }): Promise<RemoteVersionMeta> {
+    const headers = await requireAuthHeaders();
+    let before: number | undefined;
+
+    for (let page = 0; page < MAX_VERSION_PAGES; page += 1) {
+      const url = new URL(R.versions(optsIn.artifactId, before), optsIn.origin)
+        .href;
+      const res = await fetchChecked(url, {
+        method: "GET",
+        headers,
+        signal: optsIn.signal,
+      });
+      if (!res.ok) {
+        throw new Error(
+          `Failed to load remote artifact versions (${res.status})`,
+        );
+      }
+      const list = (await res.json()) as Array<Record<string, unknown>>;
+      if (!Array.isArray(list) || list.length === 0) {
+        break;
+      }
+
+      const match =
+        optsIn.version !== undefined
+          ? list.find((v) => v.version === optsIn.version)
+          : list[0];
+
+      if (match) {
+        const resolvedVersion =
+          typeof match.version === "number" ? match.version : 1;
+        const entry =
+          typeof match.entry === "string" && match.entry.trim()
+            ? match.entry.trim()
+            : null;
+        if (!entry) {
+          throw new Error(
+            `Remote artifact ${optsIn.artifactId} v${resolvedVersion} omitted entry path`,
+          );
+        }
+        const contentHash =
+          typeof match.contentHash === "string" && match.contentHash.length > 0
+            ? match.contentHash
+            : null;
+        return {
+          version: resolvedVersion,
+          entry,
+          contentHash,
+        };
+      }
+
+      if (optsIn.version === undefined) break;
+      const last = list[list.length - 1];
+      const oldestVersion =
+        typeof last?.version === "number" ? last.version : 0;
+      if (oldestVersion <= 1 || oldestVersion <= optsIn.version) break;
+      before = oldestVersion;
+    }
+
+    throw new Error(
+      `Remote artifact ${optsIn.artifactId} version ${optsIn.version ?? "latest"} not found`,
+    );
   }
 
   return {
@@ -232,11 +375,17 @@ export function createHttpRemoteSyncClient(
       const headers = await requireAuthHeaders();
       const out: RemoteArtifactEntry[] = [];
       let cursor: string | null = null;
+      let completed = false;
 
       for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
         const url = new URL(R.artifacts, origin);
         url.searchParams.set("limit", "100");
-        if (remoteFolderId) url.searchParams.set("folderId", remoteFolderId);
+        if (remoteFolderId) {
+          url.searchParams.set("folderId", remoteFolderId);
+        } else {
+          // Never pull other members' shared/team artifacts into an unbound personal sync root.
+          url.searchParams.set("scope", "mine");
+        }
         if (cursor) url.searchParams.set("cursor", cursor);
 
         const res = await fetchChecked(url.href, {
@@ -254,40 +403,49 @@ export function createHttpRemoteSyncClient(
         const items = Array.isArray(body.items) ? body.items : [];
         for (const item of items) {
           const id = typeof item.id === "string" ? item.id : null;
-          const relPath = safeRemoteRelPath(
-            item.relPath ?? item.title,
-            opts.platform,
-          );
+          const relPath = safeRemoteRelPath(item.title, opts.platform);
           if (!id || !relPath) continue;
           const kind = mapRemoteFormatToKind(item.format, relPath);
           if (!kind) continue;
           const version =
-            typeof item.latestVersion === "number"
-              ? item.latestVersion
-              : typeof item.version === "number"
-                ? item.version
-                : 1;
-          const contentHash =
-            typeof item.contentHash === "string" && item.contentHash.length > 0
-              ? item.contentHash
-              : `v:${version}`;
+            typeof item.currentVersion === "number" ? item.currentVersion : 1;
+          const remoteFormat =
+            typeof item.format === "string" ? item.format : undefined;
           out.push({
             artifactId: id,
             relPath,
             format: kind,
+            remoteFormat,
             version,
-            contentHash,
+            contentHash: null,
             deleted: item.deletedAt != null ? true : undefined,
           });
         }
 
         if (!body.nextCursor || typeof body.nextCursor !== "string") {
+          completed = true;
           break;
         }
         cursor = body.nextCursor;
       }
 
+      if (!completed) {
+        throw new Error(
+          `Remote artifact listing truncated after ${MAX_LIST_PAGES} pages; aborting sync to prevent local deletion`,
+        );
+      }
+
       return out;
+    },
+
+    async fetchRemoteVersionMeta({
+      instanceOrigin,
+      artifactId,
+      version,
+      signal,
+    }): Promise<RemoteVersionMeta> {
+      const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
+      return resolveVersionInfo({ origin, artifactId, version, signal });
     },
 
     async fetchRemoteContent({
@@ -297,36 +455,16 @@ export function createHttpRemoteSyncClient(
       signal,
     }): Promise<RemoteArtifactContent> {
       const origin = normalizeOrigin(instanceOrigin, allowDevHttp);
-      const headers = await requireAuthHeaders();
-
-      const summaryRes = await fetchChecked(
-        new URL(R.artifact(artifactId), origin).href,
-        {
-          method: "GET",
-          headers,
-          signal,
-        },
-      );
-      if (!summaryRes.ok) {
-        throw new Error(
-          `Failed to load remote artifact metadata (${summaryRes.status})`,
-        );
-      }
-      const summary = (await summaryRes.json()) as Record<string, unknown>;
-      const resolvedVersion =
-        version ??
-        (typeof summary.latestVersion === "number"
-          ? summary.latestVersion
-          : typeof summary.version === "number"
-            ? summary.version
-            : 1);
-      const entry =
-        typeof summary.entry === "string" && summary.entry.trim()
-          ? summary.entry.trim()
-          : "index.md";
+      const info = await resolveVersionInfo({
+        origin,
+        artifactId,
+        version,
+        signal,
+      });
 
       const fileRes = await fetchChecked(
-        new URL(R.versionFile(artifactId, resolvedVersion, entry), origin).href,
+        new URL(R.versionFile(artifactId, info.version, info.entry), origin)
+          .href,
         {
           method: "GET",
           headers: await requireAuthHeaders({ Accept: "*/*" }),
@@ -341,7 +479,7 @@ export function createHttpRemoteSyncClient(
       const bytes = await readResponseBytesBounded(fileRes, maxFileBytes);
       return {
         artifactId,
-        version: resolvedVersion,
+        version: info.version,
         contentHash: sha256Hex(bytes),
         bytes,
       };
@@ -353,6 +491,7 @@ export function createHttpRemoteSyncClient(
       artifactId,
       relPath,
       format,
+      remoteFormat: existingRemoteFormat,
       bytes,
       expectedVersion,
       signal,
@@ -365,15 +504,27 @@ export function createHttpRemoteSyncClient(
         );
       }
 
+      const isUpdate = artifactId !== null;
+      if (isUpdate && existingRemoteFormat === "doc") {
+        throw new Error(
+          "Live collaborative DocRoom artifacts require WebSocket Yjs sync (Slice D2b); REST version publish refused",
+        );
+      }
+
       const headers = await requireAuthHeaders({
         "Content-Type": "application/json",
       });
       const remoteFormat = mapFormatToRemote(format);
+      const strictUtf8 = isBinaryKind(format)
+        ? null
+        : tryDecodeStrictUtf8(bytes);
       const useUpload =
-        isBinaryKind(format) || bytes.byteLength > LIMITS.inlineBytes;
+        isBinaryKind(format) ||
+        strictUtf8 === null ||
+        bytes.byteLength > LIMITS.inlineBytes;
 
       let payload: Record<string, unknown>;
-      let targetArtifactId = artifactId;
+      let reservedArtifactId: string | null = null;
 
       if (useUpload) {
         const entryName =
@@ -383,7 +534,7 @@ export function createHttpRemoteSyncClient(
           headers,
           signal,
           body: JSON.stringify({
-            ...(targetArtifactId ? { artifactId: targetArtifactId } : {}),
+            ...(isUpdate ? { artifactId } : {}),
             path: entryName,
             contentType: contentTypeForKind(format, relPath),
             size: bytes.byteLength,
@@ -412,34 +563,32 @@ export function createHttpRemoteSyncClient(
         if (!putRes.ok) {
           throw new Error(`Failed to PUT remote upload (${putRes.status})`);
         }
-        if (!targetArtifactId && upload.artifactId) {
-          targetArtifactId = upload.artifactId;
+        if (!isUpdate && upload.artifactId) {
+          reservedArtifactId = upload.artifactId;
         }
         payload = {
+          ...(reservedArtifactId ? { id: reservedArtifactId } : {}),
           title: relPath,
           format: remoteFormat,
           entry: entryName,
           files: { [entryName]: { uploadId: upload.uploadId } },
-          ...(remoteFolderId ? { folderId: remoteFolderId } : {}),
-          ...(targetArtifactId && expectedVersion !== null
-            ? { expectedVersion }
-            : {}),
+          // `folderId` is ONLY valid when creating a new artifact; updates get 400 use_move.
+          ...(!isUpdate && remoteFolderId ? { folderId: remoteFolderId } : {}),
+          ...(isUpdate && expectedVersion !== null ? { expectedVersion } : {}),
         };
       } else {
         payload = {
           title: relPath,
           format: remoteFormat,
-          content: Buffer.from(bytes).toString("utf8"),
-          ...(remoteFolderId ? { folderId: remoteFolderId } : {}),
-          ...(targetArtifactId && expectedVersion !== null
-            ? { expectedVersion }
-            : {}),
+          content: strictUtf8,
+          ...(!isUpdate && remoteFolderId ? { folderId: remoteFolderId } : {}),
+          ...(isUpdate && expectedVersion !== null ? { expectedVersion } : {}),
         };
       }
 
-      const publishPath = targetArtifactId
-        ? R.versions(targetArtifactId)
-        : R.artifacts;
+      // Creating with a reserved upload ID MUST hit POST R.artifacts with `id`;
+      // ONLY existing artifacts hit POST R.versions(artifactId).
+      const publishPath = isUpdate ? R.versions(artifactId) : R.artifacts;
       const pubRes = await fetchChecked(new URL(publishPath, origin).href, {
         method: "POST",
         headers,
@@ -468,7 +617,7 @@ export function createHttpRemoteSyncClient(
         id?: string;
         version?: number;
       };
-      const finalId = published.id ?? targetArtifactId;
+      const finalId = published.id ?? artifactId ?? reservedArtifactId;
       if (!finalId) {
         throw new Error("Remote publish response omitted artifact id");
       }

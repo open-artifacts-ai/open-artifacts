@@ -3,6 +3,7 @@ export {
   DEFAULT_ATOMIC_MAX_FILE_BYTES,
   type DeleteLocalFileSafeResult,
   deleteLocalFileSafe,
+  LocalConcurrentEditError,
   type WriteLocalFileAtomicOptions,
   type WriteLocalFileAtomicResult,
   writeLocalFileAtomic,
@@ -16,6 +17,7 @@ export {
 } from "./conflict-policy.ts";
 export {
   createHttpRemoteSyncClient,
+  DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
   type HttpRemoteSyncClientOptions,
 } from "./remote-client.ts";
 export {
@@ -58,6 +60,7 @@ export {
   type RemoteArtifactEntry,
   type RemotePublishResult,
   type RemoteSyncClient,
+  type RemoteVersionMeta,
   type SyncFolderOnceOptions,
   syncFolderOnce,
   VersionConflictError,

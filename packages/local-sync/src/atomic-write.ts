@@ -27,10 +27,32 @@ import {
 
 export const DEFAULT_ATOMIC_MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const ATOMIC_TEMP_PREFIX = ".oa-tmp-";
+const DEFAULT_NEW_FILE_MODE = 0o644;
+const WINDOWS_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+const MAX_RENAME_ATTEMPTS = 3;
+
+export class LocalConcurrentEditError extends Error {
+  constructor(
+    readonly relPath: string,
+    message = `Local file changed concurrently before atomic write: ${relPath}`,
+  ) {
+    super(message);
+    this.name = "LocalConcurrentEditError";
+  }
+}
 
 export interface WriteLocalFileAtomicOptions {
   readonly maxFileBytes?: number;
   readonly platform?: NodeJS.Platform;
+  /**
+   * Optional optimistic-concurrency guard checked right before `rename`:
+   * - `null`: target must not exist on disk yet (`pull-new`).
+   * - `string`: target must exist as a regular non-symlink file with exact SHA-256 hex.
+   * - `undefined`: unconditional atomic write.
+   */
+  readonly expectedPreWriteSha256?: string | null;
+  readonly renameFn?: (oldPath: string, newPath: string) => void;
+  readonly fsyncDirFn?: (dirPath: string) => void;
 }
 
 export interface WriteLocalFileAtomicResult {
@@ -67,12 +89,56 @@ function writeAll(fd: number, buf: Uint8Array): void {
   }
 }
 
+function defaultFsyncDir(dirPath: string): void {
+  if (process.platform === "win32") return;
+  let dirFd: number | null = null;
+  try {
+    dirFd = openSync(dirPath, fsConstants.O_RDONLY);
+    fsyncSync(dirFd);
+  } catch {
+    // Best-effort directory durability fsync (some filesystems return EINVAL/EPERM).
+  } finally {
+    if (dirFd !== null) {
+      try {
+        closeSync(dirFd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+function renameWithRetry(
+  renameFn: (oldPath: string, newPath: string) => void,
+  oldPath: string,
+  newPath: string,
+): void {
+  for (let attempt = 1; attempt <= MAX_RENAME_ATTEMPTS; attempt += 1) {
+    try {
+      renameFn(oldPath, newPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (
+        attempt < MAX_RENAME_ATTEMPTS &&
+        typeof code === "string" &&
+        WINDOWS_RETRY_CODES.has(code)
+      ) {
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 /**
  * Atomically writes `bytes` to `relPath` strictly inside `rootPath`:
  * - Rejects traversal, denylisted files, Windows reserved names, oversized payloads,
  *   symlink parent directories, and symlink targets.
- * - Writes to a same-directory `.oa-tmp-<hex>` file (`O_CREAT | O_EXCL | O_NOFOLLOW`, `0o600`),
- *   fsyncs, and atomically renames into place.
+ * - Preserves existing file mode on POSIX (defaults to `0o644` for new files).
+ * - Optionally verifies `expectedPreWriteSha256` immediately before rename (throwing
+ *   `LocalConcurrentEditError` if the local file changed while a download was in flight).
+ * - Retries transient Windows `EPERM`/`EACCES`/`EBUSY` rename errors and fsyncs parent dir.
  */
 export function writeLocalFileAtomic(
   rootPath: string,
@@ -122,7 +188,6 @@ export function writeLocalFileAtomic(
   }
   const rootReal = realpathSync.native(rootPath);
 
-  // Walk and safely ensure every parent directory component is contained and not a symlink.
   let currentDir = rootReal;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const seg = segments[i] as string;
@@ -171,31 +236,36 @@ export function writeLocalFileAtomic(
       );
     }
   }
+  const preservedMode = existingTarget
+    ? existingTarget.mode & 0o777
+    : DEFAULT_NEW_FILE_MODE;
 
   const tmpName = `${ATOMIC_TEMP_PREFIX}${randomBytes(8).toString("hex")}`;
   const tmpPath = join(currentDir, tmpName);
   const noFollow = fsConstants.O_NOFOLLOW ?? 0;
   const flags =
     fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | noFollow;
+  const doRename = opts.renameFn ?? renameSync;
+  const doFsyncDir = opts.fsyncDirFn ?? defaultFsyncDir;
 
   let fd: number | null = null;
   let renamed = false;
   try {
     fd = openSync(tmpPath, flags, 0o600);
+    writeAll(fd, bytes);
     if (process.platform !== "win32") {
       try {
-        fchmodSync(fd, 0o600);
+        fchmodSync(fd, preservedMode);
       } catch {
-        // Best-effort permission hardening.
+        // Best-effort permission preservation.
       }
     }
-    writeAll(fd, bytes);
     fsyncSync(fd);
     const st = fstatSync(fd);
     closeSync(fd);
     fd = null;
 
-    // Re-check target immediately before rename to minimize TOCTOU window.
+    // Re-check target immediately before rename to block symlink swaps and TOCTOU clobbers.
     const preRenameTarget = lstatOrNull(targetPath);
     if (preRenameTarget?.isSymbolicLink()) {
       throw new LocalSafetyError(
@@ -203,9 +273,31 @@ export function writeLocalFileAtomic(
         `Target became a symlink before rename: ${relPath}`,
       );
     }
+    if (opts.expectedPreWriteSha256 === null) {
+      if (preRenameTarget !== null) {
+        throw new LocalConcurrentEditError(
+          relPath,
+          `Target file appeared locally before atomic write: ${relPath}`,
+        );
+      }
+    } else if (typeof opts.expectedPreWriteSha256 === "string") {
+      if (!preRenameTarget?.isFile()) {
+        throw new LocalConcurrentEditError(
+          relPath,
+          `Target file vanished or changed type before atomic write: ${relPath}`,
+        );
+      }
+      const diskSha = createHash("sha256")
+        .update(readFileSync(targetPath))
+        .digest("hex");
+      if (diskSha !== opts.expectedPreWriteSha256) {
+        throw new LocalConcurrentEditError(relPath);
+      }
+    }
 
-    renameSync(tmpPath, targetPath);
+    renameWithRetry(doRename, tmpPath, targetPath);
     renamed = true;
+    doFsyncDir(currentDir);
 
     const finalStat = lstatSync(targetPath);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -256,7 +348,6 @@ export function deleteLocalFileSafe(
     return { deleted: false, reason: "missing" };
   }
 
-  // Always enforce containment & symlink safety before reading or unlinking.
   const info = assertContainedLocalFile(rootPath, relPath, {
     platform: opts.platform,
   });

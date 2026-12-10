@@ -1,18 +1,22 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   deleteLocalFileSafe,
+  LocalConcurrentEditError,
   writeLocalFileAtomic,
 } from "../src/atomic-write.ts";
 import { LocalSafetyError } from "../src/safety.ts";
@@ -33,27 +37,83 @@ describe("atomic local file write & safe deletion", () => {
     }
   });
 
-  it("writes nested files atomically, returns exact SHA-256, and leaves no temp files behind", () => {
+  it("writes nested files atomically, preserves file modes, fsyncs parent dir, and leaves no temp files", () => {
     const root = makeRoot();
+    const fsyncDirFn = vi.fn();
     const bytes = Buffer.from("# Roadmap\n\nShip D2.\n", "utf8");
     const expectedHash = createHash("sha256").update(bytes).digest("hex");
 
-    const res = writeLocalFileAtomic(root, "notes/q4/roadmap.md", bytes);
+    const res = writeLocalFileAtomic(root, "notes/q4/roadmap.md", bytes, {
+      fsyncDirFn,
+    });
     expect(res.sha256).toBe(expectedHash);
     expect(res.sizeBytes).toBe(bytes.byteLength);
     expect(readFileSync(res.absPath, "utf8")).toBe("# Roadmap\n\nShip D2.\n");
+    expect(fsyncDirFn).toHaveBeenCalledTimes(1);
 
     const entries = readdirSync(join(root, "notes", "q4"));
     expect(entries).toEqual(["roadmap.md"]);
 
-    // Overwrite atomically with updated content.
+    if (process.platform !== "win32") {
+      expect(statSync(res.absPath).mode & 0o777).toBe(0o644);
+      chmodSync(res.absPath, 0o755);
+    }
+
+    // Overwrite atomically preserving existing mode.
     const nextBytes = Buffer.from("# Roadmap\n\nShipped!\n", "utf8");
-    const res2 = writeLocalFileAtomic(root, "notes/q4/roadmap.md", nextBytes);
+    const res2 = writeLocalFileAtomic(root, "notes/q4/roadmap.md", nextBytes, {
+      expectedPreWriteSha256: expectedHash,
+    });
     expect(res2.sha256).toBe(
       createHash("sha256").update(nextBytes).digest("hex"),
     );
     expect(readFileSync(res2.absPath, "utf8")).toBe("# Roadmap\n\nShipped!\n");
     expect(readdirSync(join(root, "notes", "q4"))).toEqual(["roadmap.md"]);
+    if (process.platform !== "win32") {
+      expect(statSync(res2.absPath).mode & 0o777).toBe(0o755);
+    }
+  });
+
+  it("aborts atomic write on TOCTOU concurrent local edits without leaving temp files and retries Windows EBUSY rename", () => {
+    const root = makeRoot();
+    const v1 = Buffer.from("v1", "utf8");
+    const v1Hash = createHash("sha256").update(v1).digest("hex");
+    writeLocalFileAtomic(root, "doc.md", v1, { expectedPreWriteSha256: null });
+
+    // Refuses pull-new when target already exists.
+    expect(() =>
+      writeLocalFileAtomic(root, "doc.md", Buffer.from("remote", "utf8"), {
+        expectedPreWriteSha256: null,
+      }),
+    ).toThrow(LocalConcurrentEditError);
+    expect(readdirSync(root)).toEqual(["doc.md"]);
+
+    // Refuses overwrite when local bytes changed since scan.
+    writeFileSync(join(root, "doc.md"), "user concurrent edit", "utf8");
+    expect(() =>
+      writeLocalFileAtomic(root, "doc.md", Buffer.from("remote v2", "utf8"), {
+        expectedPreWriteSha256: v1Hash,
+      }),
+    ).toThrow(LocalConcurrentEditError);
+    expect(readFileSync(join(root, "doc.md"), "utf8")).toBe(
+      "user concurrent edit",
+    );
+    expect(readdirSync(root)).toEqual(["doc.md"]);
+
+    // Retries transient Windows EBUSY/EPERM rename errors cleanly.
+    let attempts = 0;
+    const flakyRename = vi.fn((oldPath: string, newPath: string) => {
+      attempts += 1;
+      if (attempts < 3) {
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      renameSync(oldPath, newPath);
+    });
+    writeLocalFileAtomic(root, "win.md", Buffer.from("ok", "utf8"), {
+      renameFn: flakyRename,
+    });
+    expect(flakyRename).toHaveBeenCalledTimes(3);
+    expect(readFileSync(join(root, "win.md"), "utf8")).toBe("ok");
   });
 
   it("rejects traversal, denylisted files, Windows reserved names, oversized payloads, and symlink escapes", () => {
@@ -81,13 +141,11 @@ describe("atomic local file write & safe deletion", () => {
       }),
     ).toThrow(LocalSafetyError);
 
-    // Symlink parent directory escape
     symlinkSync(outside, join(root, "linked-dir"));
     expect(() =>
       writeLocalFileAtomic(root, "linked-dir/pwn.md", Buffer.from("x")),
     ).toThrow(LocalSafetyError);
 
-    // Symlink target file overwrite
     mkdirSync(join(root, "sub"));
     symlinkSync(join(outside, "secret.md"), join(root, "sub", "target.md"));
     expect(() =>
@@ -108,7 +166,6 @@ describe("atomic local file write & safe deletion", () => {
       Buffer.from("v1 content", "utf8"),
     );
 
-    // Refuses when on-disk hash changed since expectedSha256.
     writeFileSync(written.absPath, "v2 unsynced local edit", "utf8");
     expect(deleteLocalFileSafe(root, "doc.md", written.sha256)).toEqual({
       deleted: false,
@@ -118,7 +175,6 @@ describe("atomic local file write & safe deletion", () => {
       "v2 unsynced local edit",
     );
 
-    // Succeeds when expectedSha256 matches current disk bytes.
     const v2Hash = createHash("sha256")
       .update("v2 unsynced local edit")
       .digest("hex");
@@ -126,13 +182,11 @@ describe("atomic local file write & safe deletion", () => {
       deleted: true,
     });
 
-    // Missing file returns clean missing result.
     expect(deleteLocalFileSafe(root, "doc.md", v2Hash)).toEqual({
       deleted: false,
       reason: "missing",
     });
 
-    // Symlink target is rejected (never deletes outside file).
     symlinkSync(outsideFile, join(root, "link.md"));
     expect(() => deleteLocalFileSafe(root, "link.md")).toThrow(
       LocalSafetyError,

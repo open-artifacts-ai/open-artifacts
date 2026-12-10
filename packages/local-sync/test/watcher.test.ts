@@ -140,10 +140,58 @@ describe("watchWithFallback cross-platform folder watcher", () => {
     expect(batches).toHaveLength(2);
     expect(batches[1]?.changedPaths).toEqual(["initial.md", "sub/new.md"]);
 
-    // Removing the root directory triggers onRootUnavailable without throwing.
+    // Removing the root directory triggers onRootUnavailable without killing polling;
+    // recreating the root recovers automatically on the next poll tick!
     rmSync(root, { recursive: true, force: true });
     vi.advanceTimersByTime(1_000);
     expect(rootUnavailable).toHaveBeenCalledTimes(1);
+
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "recovered.md"), "# Back online\n", "utf8");
+    vi.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(100);
+    expect(batches).toHaveLength(3);
+    expect(batches[2]?.changedPaths).toContain("recovered.md");
+
+    handle.close();
+  });
+
+  it("keeps polling alive when initial fallback snapshot hits a temporarily missing root", () => {
+    vi.useFakeTimers();
+    const root = makeRoot();
+    const batches: WatchBatchEvent[] = [];
+    const rootUnavailable = vi.fn();
+    const errRef: { cb: ((err: NodeJS.ErrnoException) => void) | null } = {
+      cb: null,
+    };
+
+    const handle = watchWithFallback({
+      rootPath: root,
+      debounceMs: 50,
+      pollIntervalMs: 1_000,
+      onBatch: (b) => batches.push(b),
+      onRootUnavailable: rootUnavailable,
+      watchFn: (): NativeWatcherLike => ({
+        close: vi.fn(),
+        on: (_ev, cb) => {
+          errRef.cb = cb;
+        },
+      }),
+    });
+
+    // Root vanishes right before native watcher falls back to polling.
+    rmSync(root, { recursive: true, force: true });
+    errRef.cb?.(Object.assign(new Error("emfile"), { code: "EMFILE" }));
+    expect(handle.mode).toBe("polling");
+    expect(rootUnavailable).toHaveBeenCalledTimes(1);
+
+    // Root returns -> polling interval is still running and detects new file.
+    mkdirSync(root, { recursive: true });
+    writeFileSync(join(root, "remounted.md"), "# Remounted\n", "utf8");
+    vi.advanceTimersByTime(1_000);
+    vi.advanceTimersByTime(50);
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.changedPaths).toEqual(["remounted.md"]);
 
     handle.close();
   });
