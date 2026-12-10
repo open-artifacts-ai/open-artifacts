@@ -92,11 +92,12 @@ const between = {
   get: () => window.matchMedia?.(BETWEEN).matches ?? false,
 };
 /**
- * #4250: matches viewer.css `@media (max-width: 767px)` so inline title rename
- * collapses secondary pills and uses full-row width consistently from 390px
- * through 767px (including 600px, 601px, and 680px) with zero boundary gap.
+ * #4250: matches Tailwind v4 `max-[768px]` (`@media (width < 768px)`) so inline
+ * title rename collapses secondary pills and uses full-row width on the exact
+ * same predicate (including fractional zoom widths such as 767.2px) with zero
+ * boundary gap against `min-[768px]` (`@media (width >= 768px)`).
  */
-export const COMPACT_EDIT_QUERY = "(max-width: 767px)";
+export const COMPACT_EDIT_QUERY = "(width < 768px)";
 const compactEditStore = {
   subscribe: (cb: () => void) => {
     const m = window.matchMedia?.(COMPACT_EDIT_QUERY);
@@ -498,7 +499,7 @@ export function TitleBar({
   useEffect(() => {
     if (!canEdit) setEditingTitle(false);
   }, [canEdit]);
-  // #4250: at <= 767px (matching viewer.css @media (max-width: 767px)),
+  // #4250: at width < 768px (matching Tailwind v4 `max-[768px]`),
   // temporarily hide secondary inline pills in the title row while editing so
   // the rename input gets comfortable full-row width with zero boundary gap.
   const hideCompactPills = (phone || compactEdit) && titleEditing;
@@ -754,7 +755,14 @@ export function TitleBar({
     <div
       ref={bar}
       data-bar-stage={inBetween ? stage : undefined}
-      className={`oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2${titleEditing ? "" : " [@media(width>600px)_and_(width<960px)]:flex-nowrap"}`}
+      className={[
+        "oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2",
+        titleEditing
+          ? ""
+          : "[@media(width>600px)_and_(width<960px)]:flex-nowrap",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       <div
         ref={left}

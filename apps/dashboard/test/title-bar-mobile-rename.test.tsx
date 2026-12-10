@@ -1,6 +1,6 @@
 // #4250: TitleBar inline title rename drops truncate on <h1>, sizes <Input>
 // responsively with a 180px floor, collapses secondary inline pills cleanly
-// across <= 767px (matching viewer.css @media (max-width: 767px)), and keeps
+// across width < 768px (matching Tailwind v4 max-[768px]), and keeps
 // editing state in sync under React StrictMode for newly created docs.
 import { DEFAULT_RUNTIME_FLAGS, R, viewerPath } from "@oa/shared";
 import { createHandlers, fixtures } from "@oa/shared/mocks";
@@ -39,7 +39,7 @@ function mockViewportWidth(width: number) {
   window.matchMedia = vi.fn().mockImplementation((query: string) => {
     let matches = false;
     if (query === PHONE_QUERY) matches = width <= 600;
-    else if (query === COMPACT_EDIT_QUERY) matches = width <= 767;
+    else if (query === "(width < 768px)") matches = width < 768;
     else if (query === BETWEEN) matches = width > 600 && width < 960;
     else if (query === WIDE_QUERY) matches = width >= 960;
     else if (query === PICTURE_ONLY) matches = width < 960;
@@ -200,8 +200,12 @@ describe("TitleBar mobile inline title rename (#4250)", () => {
     );
   });
 
-  for (const width of [600, 601, 680, 767] as const) {
-    it(`collapses secondary pills and allows wrapping cleanly while editing at ${width}px (<= 767px breakpoint)`, async () => {
+  it("matches Tailwind v4 max-[768px] with the exact (width < 768px) media query", () => {
+    expect(COMPACT_EDIT_QUERY).toBe("(width < 768px)");
+  });
+
+  for (const width of [600, 601, 680, 767, 767.2] as const) {
+    it(`collapses secondary pills and allows wrapping cleanly while editing at ${width}px (< 768px breakpoint)`, async () => {
       mockViewportWidth(width);
       const { artifact } = serveEditableArtifactWithPills();
 

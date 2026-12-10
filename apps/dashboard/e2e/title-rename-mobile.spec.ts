@@ -1,6 +1,6 @@
 // #4250: TitleBar inline title rename input must never be clipped on mobile or
 // narrow viewports (390px, 599px, 600px, 601px, 680px, 768px, 1280px, with and
-// without a folder pill), must collapse secondary inline pills at <= 767px and
+// without a folder pill), must collapse secondary inline pills at < 768px and
 // restore them on blur/Enter/Escape, must stay >= 16px on mobile/narrow widths,
 // and must produce 0px clipping and 0px horizontal overflow.
 import { devices, expect, type Page, test } from "@playwright/test";
@@ -80,6 +80,12 @@ for (const colorScheme of ["light", "dark"] as const) {
         const bar = page.locator(".oa-vt").first();
         const renameBtn = bar.getByTitle("Rename");
         await expect(renameBtn).toBeVisible();
+        // Resting 390px TitleBar must apply max-[600px]:py-2 (8px vertical padding, not 10px).
+        const restingPad = await bar.evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { top: cs.paddingTop, bottom: cs.paddingBottom };
+        });
+        expect(restingPad).toEqual({ top: "8px", bottom: "8px" });
         await expect(bar.locator("[data-chip-opens-sheet]")).toBeVisible();
         await expect(bar.locator("[data-publisher]")).toBeVisible();
         if (withFolder) {
@@ -188,7 +194,7 @@ test.describe("compact boundary viewports (599px, 600px, 601px, 680px with folde
       await expect(input).toBeVisible();
       await expect(input).toBeFocused();
 
-      // Secondary inline pills collapse consistently across <= 767px.
+      // Secondary inline pills collapse consistently across < 768px.
       await expect(bar.locator("[data-viewer-folder-pill]")).toHaveCount(0);
       await expect(bar.locator("[data-publisher]")).toHaveCount(0);
 
