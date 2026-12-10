@@ -33,6 +33,7 @@ import { z } from "zod";
  * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
  * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
+ * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
@@ -53,6 +54,8 @@ export const LIBRARY_DND_CONTEXT_MENU_FLAG =
 export const MEMORY_FLAG = "memory.enabled" as const;
 /** Runtime flag key for manual editing on Slide artifacts (#4232, requires `slides.enabled`). */
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
+/** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
+export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -74,6 +77,7 @@ export const RUNTIME_FLAGS = [
   LIBRARY_HEADER_V2_FLAG,
   LIBRARY_DND_CONTEXT_MENU_FLAG,
   MEMORY_FLAG,
+  ANALYTICS_MCP_TRACKING_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -105,6 +109,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LIBRARY_HEADER_V2_FLAG]: false,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
   [MEMORY_FLAG]: false,
+  [ANALYTICS_MCP_TRACKING_FLAG]: false,
 };
 
 /**
@@ -132,6 +137,7 @@ export const RuntimeFlagsSchema = z.object({
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
+  [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */

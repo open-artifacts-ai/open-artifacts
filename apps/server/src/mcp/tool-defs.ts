@@ -1127,3 +1127,12 @@ export const toolConfig = <N extends ToolName>(
 
 export const DESIGN_APPLY_RESULT =
   "Updated Design. Image uploads are checked for structure, not pixel decoding. Preview uploaded images to confirm they display.";
+
+/** Static tool registry for `/memory/mcp` (#1218, #4251). */
+export const MEMORY_TOOL_NAMES = [
+  "load_memory",
+  "save_memory",
+  "forget_memory",
+  "memory_search",
+  "memory_read",
+] as const;

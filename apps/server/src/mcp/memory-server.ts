@@ -2,15 +2,18 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   ForgetMemoryInputSchema,
   LoadMemoryInputSchema,
+  MEMORY_MCP_PATH,
   type Member,
   MemoryReadInputSchema,
   MemorySearchInputSchema,
   QUOTA_MESSAGE,
+  type RuntimeFlags,
   SaveMemoryInputSchema,
   type TokenScope,
 } from "@oa/shared";
 import { withAccessCache } from "../auth/authz.js";
 import type { Env } from "../env.js";
+import { offlineFlags } from "../flags/index.js";
 import { ApiError, isD1QuotaError, isStorageFailure } from "../http/errors.js";
 import { logError } from "../log.js";
 import type { RequestCaller } from "../page-reads/index.js";
@@ -25,6 +28,7 @@ import {
   saveMemory,
 } from "../services/memory.js";
 import { VERSION } from "../version.gen.js";
+import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
 import {
   type MemoryCredential,
   memoryCredentialGuardSql,
@@ -37,15 +41,10 @@ import {
 } from "./memory-instructions.js";
 import { isMemoryEnabled } from "./oauth-api.js";
 import { MEMORY_READONLY_TOOLS, notLinkedWriteRefusal, ok } from "./server.js";
+import { MEMORY_TOOL_NAMES } from "./tool-defs.js";
 import { MEMORY_WRITE_TOOLS } from "./write-tools.js";
 
-export const MEMORY_TOOL_NAMES = [
-  "load_memory",
-  "save_memory",
-  "forget_memory",
-  "memory_search",
-  "memory_read",
-] as const;
+export { MEMORY_TOOL_NAMES };
 
 export type MemoryMcpContext = {
   env: Env;
@@ -56,8 +55,14 @@ export type MemoryMcpContext = {
   exec?: Pick<ExecutionContext, "waitUntil">;
   clientVersion?: boolean;
   tokenScope?: TokenScope;
+  /** Validated harness kind from X-OA-Agent-Link-Kind (if present on linked proxy calls). */
+  linkKind?: string;
+  /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
+  flags?: RuntimeFlags;
   /** Per-request always-on rules loaded strictly for this user; never cached across users. */
   alwaysOn?: readonly AlwaysOnItem[];
+  /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
+  analyticsState?: McpTrackingState;
 };
 
 /**
@@ -411,6 +416,19 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       if (!MEMORY_READONLY_TOOLS.has(name)) tool.disable();
     }
   }
+
+  instrumentMcpServer(server, {
+    env: ctx.env,
+    flags: ctx.flags ?? offlineFlags(ctx.env),
+    endpoint: MEMORY_MCP_PATH,
+    user: ctx.user,
+    agent: ctx.agent,
+    credential: ctx.credential,
+    linkKind: ctx.linkKind,
+    clientVersion: ctx.clientVersion,
+    exec: ctx.exec,
+    state: ctx.analyticsState,
+  });
 
   return server;
 }

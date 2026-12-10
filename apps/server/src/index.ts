@@ -1,7 +1,10 @@
+import { LINK_KIND_HEADER } from "@oa/bus-protocol";
 import {
   MCP_PATH,
+  MEMORY_FLAG,
   MEMORY_MCP_PATH,
   normalizeHost as normHost,
+  type RuntimeFlags,
 } from "@oa/shared";
 import { app } from "./app.js";
 import { canConnect } from "./auth/agents.js";
@@ -15,9 +18,13 @@ import { contentApp } from "./content/app.js";
 import { scheduled } from "./cron.js";
 import { withReadBudget, withRetries } from "./db/retry.js";
 import type { Env } from "./env.js";
-import { runtimeFlags } from "./flags/index.js";
+import { cachedRuntimeFlags, runtimeFlags } from "./flags/index.js";
 import { ApiError, errorJson } from "./http/errors.js";
 import { appHostOpts, withSecurityHeaders } from "./http/middleware.js";
+import {
+  type McpTrackingState,
+  trackPreDispatchMcpRejection,
+} from "./mcp/analytics.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
 import {
   createMemoryServer,
@@ -35,6 +42,7 @@ import {
   refuseReadOnlyMcpCall,
 } from "./mcp/server.js";
 import { type AgentAttr, lateVersion } from "./services/agent-usage.js";
+import { analyticsOn, mcpTrackingOn } from "./services/analytics.js";
 import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
 import { installDelivery } from "./services/bus-delivery.js";
 import { emailEventsConsumer } from "./services/email-events.js";
@@ -140,19 +148,54 @@ async function mcpWithPatUnguarded(
     return mcpUnauthorized(env, "Only members can connect agents", endpoint);
   // #1217/#3947: re-check memory.enabled for the authenticated user (allowStale: false)
   // before initializing or exposing L0 instructions on /memory/mcp.
-  if (
-    endpoint === MEMORY_MCP_PATH &&
-    !(await isMemoryEnabled(env, ctx, user))
-  ) {
-    return errorJson(404, "not_found", "Not found");
+  let flags: RuntimeFlags | undefined;
+  if (endpoint === MEMORY_MCP_PATH) {
+    flags = await runtimeFlags(env, user, ctx, { allowStale: false });
+    if (flags[MEMORY_FLAG] !== true) {
+      return errorJson(404, "not_found", "Not found");
+    }
   }
+  const startedAt = Date.now();
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
+  const patCred = {
+    kind: "pat" as const,
+    tokenId: pat.tokenId,
+    scope: pat.scope,
+  };
   // #3997: refuse any non-allowlisted tools/call on a read-only PAT with HTTP
   // 403 insufficient_scope (enforced unconditionally, even when the flag is off).
   if (pat.scope === "read") {
     const refused = await refuseReadOnlyMcpCall(capped, endpoint);
-    if (refused) return refused;
+    if (refused) {
+      // Never await flag fetches or analytics before returning 403, and never
+      // hit Quonfig over HTTP on a cold cache when MCP tracking is disabled.
+      if (analyticsOn(env) && (!flags || mcpTrackingOn(env, flags))) {
+        const refusedFlags = flags;
+        const refusedReq = capped.clone();
+        const refusedStatus = refused.status;
+        ctx.waitUntil(
+          (async () => {
+            const effectiveFlags =
+              refusedFlags ?? (await cachedRuntimeFlags(env, user));
+            const pending: Promise<unknown>[] = [];
+            await trackPreDispatchMcpRejection(refusedReq, refusedStatus, {
+              env,
+              flags: effectiveFlags,
+              endpoint,
+              user,
+              agent: null,
+              credential: patCred,
+              linkKind: refusedReq.headers.get(LINK_KIND_HEADER) ?? undefined,
+              exec: { waitUntil: (p) => void pending.push(p) },
+              startedAt,
+            });
+            await Promise.allSettled(pending);
+          })().catch(() => {}),
+        );
+      }
+      return refused;
+    }
   }
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
   const verdict = await reportLink(env, user.id, `token:${pat.tokenId}`, link);
@@ -170,11 +213,6 @@ async function mcpWithPatUnguarded(
     ...(verdict === "must" || forgedOrInvalidProof ? { mustLink: true } : {}),
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
-  const patCred = {
-    kind: "pat" as const,
-    tokenId: pat.tokenId,
-    scope: pat.scope,
-  };
   let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
   if (endpoint === MEMORY_MCP_PATH) {
     try {
@@ -186,12 +224,11 @@ async function mcpWithPatUnguarded(
       throw e;
     }
   }
-  const flags =
-    endpoint === MEMORY_MCP_PATH
-      ? undefined
-      : await runtimeFlags(env, user, ctx, { allowStale: false });
+  flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
+  const analyticsState: McpTrackingState = { handled: false };
+  const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
   // Audit rows from these tools name the PAT (by id, never its text).
-  return withCred({ kind: "pat", id: pat.tokenId }, () =>
+  const res = await withCred({ kind: "pat", id: pat.tokenId }, () =>
     mcpHandler(
       env,
       () =>
@@ -204,7 +241,10 @@ async function mcpWithPatUnguarded(
               credential: patCred,
               exec: ctx,
               tokenScope: pat.scope,
+              linkKind: link.linkKind,
+              flags,
               alwaysOn,
+              analyticsState,
             })
           : createServer({
               env,
@@ -214,7 +254,9 @@ async function mcpWithPatUnguarded(
               credential: patCred,
               exec: ctx,
               tokenScope: pat.scope,
+              linkKind: link.linkKind,
               flags,
+              analyticsState,
             }),
       endpoint,
     ).fetch(link.req, {
@@ -227,6 +269,21 @@ async function mcpWithPatUnguarded(
       },
     }),
   );
+  if (analyticsReq && (res.status === 400 || res.status === 403)) {
+    await trackPreDispatchMcpRejection(analyticsReq, res.status, {
+      env,
+      flags,
+      endpoint,
+      user,
+      agent,
+      credential: patCred,
+      linkKind: link.linkKind,
+      exec: ctx,
+      startedAt,
+      state: analyticsState,
+    });
+  }
+  return res;
 }
 
 /**
@@ -260,6 +317,7 @@ async function mcpWithMachineUnguarded(
   if (!canConnect(user))
     return mcpUnauthorized(env, "Only members can connect agents");
   if (!(await touchMachine(env, machine, ctx))) return mcpUnauthorized(env);
+  const startedAt = Date.now();
   const capped = await capMcpBody(req, env);
   if (capped instanceof Response) return capped;
   const link = await linkOrUnlinked(env, user.id, capped, ctx);
@@ -291,7 +349,9 @@ async function mcpWithMachineUnguarded(
   };
   const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
   const machineCred = { kind: "machine" as const, machineId: machine.id };
-  return withCred({ kind: "machine", id: machine.id }, () =>
+  const analyticsState: McpTrackingState = { handled: false };
+  const analyticsReq = mcpTrackingOn(env, flags) ? link.req.clone() : undefined;
+  const res = await withCred({ kind: "machine", id: machine.id }, () =>
     mcpHandler(env, () =>
       createServer({
         env,
@@ -300,12 +360,29 @@ async function mcpWithMachineUnguarded(
         agent,
         credential: machineCred,
         exec: ctx,
+        linkKind: link.linkKind,
         flags,
+        analyticsState,
       }),
     ).fetch(link.req, {
       authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),
   );
+  if (analyticsReq && (res.status === 400 || res.status === 403)) {
+    await trackPreDispatchMcpRejection(analyticsReq, res.status, {
+      env,
+      flags,
+      endpoint: MCP_PATH,
+      user,
+      agent,
+      credential: machineCred,
+      linkKind: link.linkKind,
+      exec: ctx,
+      startedAt,
+      state: analyticsState,
+    });
+  }
+  return res;
 }
 
 // Every entry point reads D1 and KV through withRetries (db/retry.ts): one
