@@ -1,0 +1,463 @@
+import type { ConnectorId } from "@oa/desktop-core";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
+import type { TrayMenuState } from "../main/tray-menu.ts";
+import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
+import { OnboardingConnectView } from "./components/OnboardingConnectView.tsx";
+import { QuickOpenModal } from "./components/QuickOpenModal.tsx";
+import { QuitGuardDialog } from "./components/QuitGuardDialog.tsx";
+import { SignInView } from "./components/SignInView.tsx";
+import { SyncedFolderPanel } from "./components/SyncedFolderPanel.tsx";
+import { Titlebar } from "./components/Titlebar.tsx";
+import { TrayPopover } from "./components/TrayPopover.tsx";
+import { UpdatePopover } from "./components/UpdatePopover.tsx";
+import { useDismissablePopover } from "./hooks/useDialogFocusTrap.ts";
+import type {
+  ConnectorItemState,
+  DesktopOs,
+  DesktopTheme,
+  QuickOpenItem,
+  SignInMode,
+  SyncedFolderState,
+  UpdateBannerState,
+} from "./types.ts";
+
+export type DesktopChromeScreen =
+  | "signin"
+  | "onboarding"
+  | "workspace"
+  | "connectors"
+  | "folder"
+  | "tray";
+
+export interface DesktopShellProps {
+  os: DesktopOs;
+  theme: DesktopTheme;
+  screen: DesktopChromeScreen;
+  signInMode?: SignInMode;
+  signInServerError?: string | null;
+  signInCustomUrl?: string;
+  workspaceHost?: string;
+  mcpUrl?: string;
+  selectedFolderPath?: string | null;
+  offline?: boolean;
+  liveAgentCount?: number;
+  tabSnapshot: TabBarSnapshot;
+  overflowOpenDefault?: boolean;
+  updateState?: UpdateBannerState;
+  updatePopoverOpenDefault?: boolean;
+  quickOpenDefault?: boolean;
+  quickOpenItems?: readonly QuickOpenItem[];
+  quitGuardDirtyTabs?: readonly DesktopTabSummary[];
+  connectors?: readonly ConnectorItemState[];
+  activeFolder?: SyncedFolderState;
+  unlinkConfirmOpenDefault?: boolean;
+  trayState?: TrayMenuState;
+  trayDecisionPreview?: string;
+  onStartCloudSignIn?: () => void;
+  onCancelSignIn?: () => void;
+  onSubmitCustomOrigin?: (origin: string) => void;
+  onClearSignInError?: () => void;
+  onConnectConnector?: (id: ConnectorId) => void;
+  onRedetectConnectors?: () => void;
+  onUpdateAllConnectors?: () => void;
+  onRestartApp?: (id: ConnectorId) => void;
+  onOpenDocs?: (id: ConnectorId | "gemini") => void;
+  onPickFolder?: () => void;
+  onImportFiles?: () => void;
+  onUseCustomServer?: () => void;
+  onRevealFolder?: (folderId: string) => void;
+  onNewDocInFolder?: (folderId: string) => void;
+  onResumeFolder?: (folderId: string) => void;
+  onRetryFolder?: (folderId: string) => void;
+  onConfirmUnlink?: (folderId: string) => void;
+  onActivateTab?: (tabId: string) => void;
+  onCloseTab?: (tabId: string) => void;
+  onSelectQuickOpen?: (id: string) => void;
+  onRestartToUpdate?: () => void;
+  onCancelQuitGuard?: () => void;
+  onQuitAnyway?: () => void;
+  onWaitAndSave?: () => void;
+  onTrayAction?: (itemId: string) => void;
+  onWindowMinimize?: () => void;
+  onWindowMaximize?: () => void;
+  onWindowClose?: () => void;
+}
+
+/**
+ * Top-level privileged Chrome renderer shell (`oa-app://chrome`) orchestrating
+ * Sign-In, 1-Click Connect Onboarding, Multi-Tab Titlebar + Overflow + Auto-Update,
+ * Agents & Connections, Synced Folder Edge States, Spotlight Quick Open, Quit Guard,
+ * and Tray Popover strictly per DoR v6 (`nfjrqptjXWYuWGpH`) + Companion DoR v2 (`8JEC9LSv77PPVd8a`).
+ */
+export function DesktopShell({
+  os,
+  theme,
+  screen,
+  signInMode = "default",
+  signInServerError = null,
+  signInCustomUrl = "",
+  workspaceHost = "open-artifacts.app",
+  mcpUrl = "https://open-artifacts.app/mcp",
+  selectedFolderPath = null,
+  offline = false,
+  liveAgentCount = 0,
+  tabSnapshot,
+  overflowOpenDefault = false,
+  updateState = { status: "idle" },
+  updatePopoverOpenDefault = false,
+  quickOpenDefault = false,
+  quickOpenItems = [],
+  quitGuardDirtyTabs,
+  connectors = [],
+  activeFolder,
+  unlinkConfirmOpenDefault = false,
+  trayState,
+  trayDecisionPreview,
+  onStartCloudSignIn,
+  onCancelSignIn,
+  onSubmitCustomOrigin,
+  onClearSignInError,
+  onConnectConnector,
+  onRedetectConnectors,
+  onUpdateAllConnectors,
+  onRestartApp,
+  onOpenDocs,
+  onPickFolder,
+  onImportFiles,
+  onUseCustomServer,
+  onRevealFolder,
+  onNewDocInFolder,
+  onResumeFolder,
+  onRetryFolder,
+  onConfirmUnlink,
+  onActivateTab,
+  onCloseTab,
+  onSelectQuickOpen,
+  onRestartToUpdate,
+  onCancelQuitGuard,
+  onQuitAnyway,
+  onWaitAndSave,
+  onTrayAction,
+  onWindowMinimize,
+  onWindowMaximize,
+  onWindowClose,
+}: DesktopShellProps) {
+  const [localSignInMode, setLocalSignInMode] =
+    useState<SignInMode>(signInMode);
+  const [updatePopoverOpen, setUpdatePopoverOpen] = useState(
+    updatePopoverOpenDefault,
+  );
+  const [quickOpen, setQuickOpen] = useState(quickOpenDefault);
+  const [showQuitGuard, setShowQuitGuard] = useState(
+    Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
+  );
+  const updatePopoverRef = useRef<HTMLDivElement | null>(null);
+  const updateTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const closeUpdatePopover = useCallback(() => setUpdatePopoverOpen(false), []);
+
+  useDismissablePopover(
+    updatePopoverOpen && updateState.status !== "idle",
+    updatePopoverRef,
+    closeUpdatePopover,
+    updateTriggerRef,
+  );
+
+  useEffect(() => {
+    setLocalSignInMode(signInMode);
+  }, [signInMode]);
+
+  useEffect(() => {
+    setShowQuitGuard(
+      Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
+    );
+  }, [quitGuardDirtyTabs]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.setAttribute("data-os", os);
+  }, [theme, os]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        if (showQuitGuard) return;
+        e.preventDefault();
+        setQuickOpen((prev) => !prev);
+      } else if (e.key === "Escape") {
+        setQuickOpen(false);
+        setUpdatePopoverOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showQuitGuard]);
+
+  if (screen === "signin") {
+    return (
+      <main
+        style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 16,
+        }}
+        data-os={os}
+        data-theme={theme}
+      >
+        <SignInView
+          os={os}
+          theme={theme}
+          mode={localSignInMode}
+          initialCustomUrl={signInCustomUrl}
+          serverError={signInServerError}
+          onModeChange={setLocalSignInMode}
+          onClearError={onClearSignInError}
+          onStartCloudSignIn={() => {
+            setLocalSignInMode("waiting");
+            onStartCloudSignIn?.();
+          }}
+          onReopenBrowser={() => onStartCloudSignIn?.()}
+          onCancelSignIn={() => {
+            setLocalSignInMode("default");
+            onCancelSignIn?.();
+          }}
+          onSubmitCustomOrigin={(origin) => onSubmitCustomOrigin?.(origin)}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
+      </main>
+    );
+  }
+
+  if (screen === "onboarding") {
+    return (
+      <main
+        style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 16,
+        }}
+        data-os={os}
+        data-theme={theme}
+      >
+        <OnboardingConnectView
+          os={os}
+          theme={theme}
+          workspaceHost={workspaceHost}
+          mcpUrl={mcpUrl}
+          selectedFolderPath={selectedFolderPath}
+          connectors={connectors}
+          onConnect={(id) => onConnectConnector?.(id)}
+          onPickFolder={() => onPickFolder?.()}
+          onImportFiles={onImportFiles}
+          onUseCustomServer={onUseCustomServer}
+          onOpenWorkspace={() => onActivateTab?.(tabSnapshot.homeTab.id)}
+          onCopyMcpUrl={(url) => {
+            void navigator.clipboard?.writeText(url);
+          }}
+          onRedetect={() => onRedetectConnectors?.()}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
+      </main>
+    );
+  }
+
+  if (screen === "tray" && trayState) {
+    return (
+      <main
+        style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 16,
+        }}
+        data-os={os}
+        data-theme={theme}
+      >
+        <TrayPopover
+          os={os}
+          trayState={trayState}
+          decisionPreview={trayDecisionPreview}
+          onAction={(itemId) => onTrayAction?.(itemId)}
+        />
+      </main>
+    );
+  }
+
+  return (
+    <div className="oa-win" data-os={os} data-theme={theme}>
+      <Titlebar
+        os={os}
+        snapshot={tabSnapshot}
+        suppressActiveTab={screen !== "workspace"}
+        offline={offline}
+        liveAgentCount={liveAgentCount}
+        updateState={updateState}
+        overflowOpenDefault={overflowOpenDefault}
+        updateTriggerRef={updateTriggerRef}
+        onActivateTab={(tabId) => onActivateTab?.(tabId)}
+        onCloseTab={(tabId) => onCloseTab?.(tabId)}
+        onToggleUpdatePopover={() => setUpdatePopoverOpen((prev) => !prev)}
+        onWindowMinimize={onWindowMinimize}
+        onWindowMaximize={onWindowMaximize}
+        onWindowClose={onWindowClose}
+      />
+
+      {updatePopoverOpen && updateState.status !== "idle" && (
+        <UpdatePopover
+          popoverRef={updatePopoverRef}
+          updateState={updateState}
+          onLater={closeUpdatePopover}
+          onRestartToUpdate={() => onRestartToUpdate?.()}
+        />
+      )}
+
+      <main
+        style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          justifyContent: "center",
+          background: "var(--oa-bg)",
+        }}
+      >
+        {screen === "connectors" && (
+          <ConnectorsPanel
+            theme={theme}
+            connectors={connectors}
+            onConnect={(id) => onConnectConnector?.(id)}
+            onRedetect={() => onRedetectConnectors?.()}
+            onRetryAllFailed={
+              onConnectConnector
+                ? () => {
+                    for (const c of connectors) {
+                      if (c.status === "failed" && c.id !== "gemini") {
+                        onConnectConnector(c.id);
+                      }
+                    }
+                  }
+                : undefined
+            }
+            onUpdateAll={
+              onUpdateAllConnectors ??
+              (onConnectConnector
+                ? () => {
+                    for (const c of connectors) {
+                      if (
+                        c.status === "update_available" &&
+                        c.id !== "gemini"
+                      ) {
+                        onConnectConnector(c.id);
+                      }
+                    }
+                  }
+                : undefined)
+            }
+            onRestartApp={onRestartApp}
+            onCopyManualSnippet={(_id, snippet) => {
+              void navigator.clipboard?.writeText(snippet);
+            }}
+            onAddProjectFolder={onPickFolder}
+            onCopyMcpConfig={() => {
+              void navigator.clipboard?.writeText(mcpUrl);
+            }}
+            onOpenDocs={onOpenDocs}
+          />
+        )}
+
+        {screen === "folder" &&
+          (activeFolder ? (
+            <SyncedFolderPanel
+              os={os}
+              folder={activeFolder}
+              unlinkConfirmOpenDefault={unlinkConfirmOpenDefault}
+              onReveal={onRevealFolder}
+              onNewDoc={onNewDocInFolder}
+              onResume={onResumeFolder}
+              onRetryNow={onRetryFolder}
+              onConfirmUnlink={onConfirmUnlink}
+            />
+          ) : (
+            <section className="oa-panel-body" aria-label="Synced Folders">
+              <div className="oa-empty-drop">
+                <h1 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+                  No synced folder linked yet
+                </h1>
+                <div
+                  style={{
+                    fontSize: 13,
+                    color: "var(--oa-text-2)",
+                    maxWidth: 400,
+                  }}
+                >
+                  Choose a local folder to keep Markdown Docs and binary
+                  artifacts synced with Open Artifacts.
+                </div>
+                <button
+                  type="button"
+                  className="oa-btn accent"
+                  disabled={!onPickFolder}
+                  onClick={onPickFolder}
+                >
+                  Sync a local folder...
+                </button>
+              </div>
+            </section>
+          ))}
+
+        {screen === "workspace" && (
+          <>
+            <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
+            <div
+              data-oa-webview-slot="true"
+              style={{
+                flex: 1,
+                width: "100%",
+                minHeight: 540,
+                margin: 0,
+                borderRadius: 0,
+                border: 0,
+                background: "var(--oa-surface)",
+              }}
+            />
+          </>
+        )}
+      </main>
+
+      <QuickOpenModal
+        os={os}
+        open={quickOpen}
+        items={quickOpenItems}
+        onSelect={(id) => {
+          setQuickOpen(false);
+          if (onSelectQuickOpen) {
+            onSelectQuickOpen(id);
+          } else {
+            onActivateTab?.(id);
+          }
+        }}
+        onClose={() => setQuickOpen(false)}
+      />
+
+      {showQuitGuard && quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0 && (
+        <QuitGuardDialog
+          dirtyTabs={quitGuardDirtyTabs}
+          onCancel={() => {
+            setShowQuitGuard(false);
+            onCancelQuitGuard?.();
+          }}
+          onQuitAnyway={() => onQuitAnyway?.()}
+          onWaitAndSave={() => onWaitAndSave?.()}
+        />
+      )}
+    </div>
+  );
+}

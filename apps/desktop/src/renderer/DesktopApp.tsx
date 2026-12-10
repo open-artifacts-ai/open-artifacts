@@ -1,0 +1,560 @@
+import type { ConnectorId } from "@oa/desktop-core";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
+import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
+import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
+import type {
+  ConnectorItemState,
+  ConnectorUiStatus,
+  DesktopOs,
+  DesktopTheme,
+  QuickOpenItem,
+  SignInMode,
+  SkippedFileEntry,
+  SyncedFolderState,
+  UpdateBannerState,
+} from "./types.ts";
+
+const DEFAULT_ORIGIN = "https://open-artifacts.app";
+
+const EMPTY_TAB_SNAPSHOT: TabBarSnapshot = {
+  homeTab: {
+    id: "tab_home",
+    url: `${DEFAULT_ORIGIN}/`,
+    title: "Home",
+    zone: "server",
+    pinned: true,
+    dirty: false,
+  },
+  visibleTabs: [],
+  overflowTabs: [],
+  activeTabId: "tab_home",
+  dirtyTabIds: [],
+};
+
+const VALID_CONNECTOR_STATUSES = new Set<ConnectorUiStatus>([
+  "connected",
+  "not_installed",
+  "update_available",
+  "restart_needed",
+  "failed",
+  "remote_only",
+]);
+
+const VALID_FOLDER_STATUSES = new Set<SyncedFolderState["status"]>([
+  "synced",
+  "syncing",
+  "paused",
+  "error",
+]);
+
+function detectOs(): DesktopOs {
+  if (typeof navigator !== "undefined" && /Win/i.test(navigator.platform)) {
+    return "win";
+  }
+  return "mac";
+}
+
+function detectTheme(): DesktopTheme {
+  if (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches
+  ) {
+    return "dark";
+  }
+  return "light";
+}
+
+function parseHttpsOriginOrUndefined(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:" || !parsed.hostname) return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseAuthStatus(raw: unknown): {
+  signedIn: boolean;
+  instanceOrigin?: string;
+} {
+  if (!raw || typeof raw !== "object") {
+    return { signedIn: false };
+  }
+  const obj = raw as Record<string, unknown>;
+  return {
+    signedIn: obj.signedIn === true,
+    instanceOrigin: parseHttpsOriginOrUndefined(obj.instanceOrigin),
+  };
+}
+
+function parseTabSummary(raw: unknown): DesktopTabSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.id !== "string" ||
+    typeof obj.url !== "string" ||
+    typeof obj.title !== "string"
+  ) {
+    return null;
+  }
+  return {
+    id: obj.id,
+    url: obj.url,
+    title: obj.title,
+    zone: obj.zone === "local-page" ? "local-page" : "server",
+    pinned: obj.pinned === true,
+    dirty: obj.dirty === true,
+  };
+}
+
+function parseTabBarSnapshot(raw: unknown): TabBarSnapshot | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const homeTab = parseTabSummary(obj.homeTab);
+  if (!homeTab || typeof obj.activeTabId !== "string") return null;
+  const visibleTabs = Array.isArray(obj.visibleTabs)
+    ? obj.visibleTabs
+        .map(parseTabSummary)
+        .filter((t): t is DesktopTabSummary => t !== null)
+    : [];
+  const overflowTabs = Array.isArray(obj.overflowTabs)
+    ? obj.overflowTabs
+        .map(parseTabSummary)
+        .filter((t): t is DesktopTabSummary => t !== null)
+    : [];
+  const dirtyTabIds = Array.isArray(obj.dirtyTabIds)
+    ? obj.dirtyTabIds.filter((id): id is string => typeof id === "string")
+    : [];
+  return {
+    homeTab,
+    visibleTabs,
+    overflowTabs,
+    activeTabId: obj.activeTabId,
+    dirtyTabIds,
+  };
+}
+
+function parseConnectors(raw: unknown): ConnectorItemState[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ConnectorItemState[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== "string" || typeof obj.displayName !== "string") {
+      continue;
+    }
+    const status: ConnectorUiStatus =
+      typeof obj.status === "string" &&
+      VALID_CONNECTOR_STATUSES.has(obj.status as ConnectorUiStatus)
+        ? (obj.status as ConnectorUiStatus)
+        : "not_installed";
+    out.push({
+      id: obj.id as ConnectorItemState["id"],
+      displayName: obj.displayName,
+      subtitle: typeof obj.subtitle === "string" ? obj.subtitle : undefined,
+      configPath: typeof obj.configPath === "string" ? obj.configPath : null,
+      detected: obj.detected === true,
+      status,
+      note: typeof obj.note === "string" ? obj.note : undefined,
+      manualSnippet:
+        typeof obj.manualSnippet === "string" ? obj.manualSnippet : undefined,
+    });
+  }
+  return out;
+}
+
+function parseSkippedFiles(raw: unknown): SkippedFileEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SkippedFileEntry[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.path === "string" && typeof obj.reason === "string") {
+      out.push({ path: obj.path, reason: obj.reason });
+    }
+  }
+  return out;
+}
+
+function parseFolders(raw: unknown): SyncedFolderState[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SyncedFolderState[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (
+      typeof obj.id !== "string" ||
+      typeof obj.name !== "string" ||
+      typeof obj.localPath !== "string"
+    ) {
+      continue;
+    }
+    const status: SyncedFolderState["status"] =
+      typeof obj.status === "string" &&
+      VALID_FOLDER_STATUSES.has(obj.status as SyncedFolderState["status"])
+        ? (obj.status as SyncedFolderState["status"])
+        : "synced";
+    const syncedCount =
+      typeof obj.syncedCount === "number" && Number.isFinite(obj.syncedCount)
+        ? Math.max(0, Math.floor(obj.syncedCount))
+        : 0;
+    let serverUnreachable: SyncedFolderState["serverUnreachable"];
+    if (obj.serverUnreachable && typeof obj.serverUnreachable === "object") {
+      const su = obj.serverUnreachable as Record<string, unknown>;
+      if (
+        typeof su.retryInSeconds === "number" &&
+        Number.isFinite(su.retryInSeconds) &&
+        typeof su.queuedEdits === "number" &&
+        Number.isFinite(su.queuedEdits)
+      ) {
+        serverUnreachable = {
+          retryInSeconds: Math.max(0, Math.floor(su.retryInSeconds)),
+          queuedEdits: Math.max(0, Math.floor(su.queuedEdits)),
+        };
+      }
+    }
+    out.push({
+      id: obj.id,
+      name: obj.name,
+      localPath: obj.localPath,
+      syncedCount,
+      status,
+      skippedFiles: parseSkippedFiles(obj.skippedFiles),
+      serverUnreachable,
+    });
+  }
+  return out;
+}
+
+function parseUpdateState(raw: unknown): UpdateBannerState {
+  if (!raw || typeof raw !== "object") return { status: "idle" };
+  const obj = raw as Record<string, unknown>;
+  if (obj.status === "downloading" && typeof obj.version === "string") {
+    const percent =
+      typeof obj.percent === "number" && Number.isFinite(obj.percent)
+        ? Math.max(0, Math.min(100, obj.percent))
+        : 0;
+    return { status: "downloading", version: obj.version, percent };
+  }
+  if (obj.status === "ready" && typeof obj.version === "string") {
+    const releaseNotes = Array.isArray(obj.releaseNotes)
+      ? obj.releaseNotes.filter((n): n is string => typeof n === "string")
+      : [];
+    return { status: "ready", version: obj.version, releaseNotes };
+  }
+  return { status: "idle" };
+}
+
+function parseAppStatus(raw: unknown): {
+  offline?: boolean;
+  liveAgentCount?: number;
+  update?: UpdateBannerState;
+} {
+  if (!raw || typeof raw !== "object") return {};
+  const obj = raw as Record<string, unknown>;
+  return {
+    offline: typeof obj.offline === "boolean" ? obj.offline : undefined,
+    liveAgentCount:
+      typeof obj.liveAgentCount === "number" &&
+      Number.isFinite(obj.liveAgentCount)
+        ? Math.max(0, Math.floor(obj.liveAgentCount))
+        : undefined,
+    update: obj.update !== undefined ? parseUpdateState(obj.update) : undefined,
+  };
+}
+
+export interface DesktopAppProps {
+  bridge?: ChromeDesktopApi;
+}
+
+/**
+ * Production top-level Chrome application that detects OS & theme, starts cleanly on
+ * Sign-In when unauthenticated, and hydrates real state from the sandboxed
+ * `window.oaDesktop` preload bridge when running inside Electron.
+ */
+export function DesktopApp({ bridge }: DesktopAppProps) {
+  const [os] = useState<DesktopOs>(detectOs);
+  const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
+  const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
+  const [signInMode, setSignInMode] = useState<SignInMode>("default");
+  const [workspaceOrigin, setWorkspaceOrigin] = useState(DEFAULT_ORIGIN);
+  const [signInError, setSignInError] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [liveAgentCount, setLiveAgentCount] = useState(0);
+  const [tabSnapshot, setTabSnapshot] =
+    useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
+  const [connectors, setConnectors] = useState<ConnectorItemState[]>([]);
+  const [folders, setFolders] = useState<SyncedFolderState[]>([]);
+  const [updateState, setUpdateState] = useState<UpdateBannerState>({
+    status: "idle",
+  });
+
+  useEffect(() => {
+    const mq = window.matchMedia?.("(prefers-color-scheme: dark)");
+    if (!mq || typeof mq.addEventListener !== "function") return;
+    const onChange = (e: MediaQueryListEvent) => {
+      setTheme(e.matches ? "dark" : "light");
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const refreshState = useCallback(
+    async (targetAfterSignIn: DesktopChromeScreen = "workspace") => {
+      if (!bridge) return;
+      try {
+        const auth = parseAuthStatus(await bridge.auth.status());
+
+        if (auth.instanceOrigin) {
+          setWorkspaceOrigin(auth.instanceOrigin);
+        }
+
+        if (!auth.signedIn) {
+          setScreen("signin");
+          return;
+        }
+
+        const [tabsRaw, connectorsRaw, foldersRaw, appRaw] = await Promise.all([
+          bridge.tabs.list().catch(() => null),
+          bridge.connectors.detect().catch(() => null),
+          bridge.folders.list().catch(() => null),
+          bridge.app.status().catch(() => null),
+        ]);
+
+        const parsedTabs = parseTabBarSnapshot(tabsRaw);
+        if (parsedTabs) {
+          setTabSnapshot(parsedTabs);
+        }
+        setConnectors(parseConnectors(connectorsRaw));
+        setFolders(parseFolders(foldersRaw));
+
+        const appStatus = parseAppStatus(appRaw);
+        if (appStatus.offline !== undefined) setOffline(appStatus.offline);
+        if (appStatus.liveAgentCount !== undefined) {
+          setLiveAgentCount(appStatus.liveAgentCount);
+        }
+        if (appStatus.update !== undefined) {
+          setUpdateState(appStatus.update);
+        }
+
+        setScreen((prev) => (prev === "signin" ? targetAfterSignIn : prev));
+      } catch {
+        setScreen("signin");
+      }
+    },
+    [bridge],
+  );
+
+  useEffect(() => {
+    void refreshState();
+  }, [refreshState]);
+
+  const workspaceHost = (() => {
+    try {
+      return new URL(workspaceOrigin).host;
+    } catch {
+      return "open-artifacts.app";
+    }
+  })();
+
+  const handleStartSignIn = (origin: string, fallbackMode: SignInMode) => {
+    setSignInError(null);
+    setSignInMode("waiting");
+    if (!bridge) return;
+    void bridge.auth
+      .startSignIn(origin)
+      .then(() => {
+        setWorkspaceOrigin(origin);
+        return refreshState("onboarding");
+      })
+      .catch(() => {
+        setSignInMode(fallbackMode);
+        setSignInError(
+          fallbackMode === "default"
+            ? "Could not complete sign-in in your browser. Please try again."
+            : "Could not reach an Open Artifacts server at that URL. Check the address or VPN connection and try again.",
+        );
+      });
+  };
+
+  const handlePickFolder = useCallback(() => {
+    if (!bridge) return;
+    void bridge.folders
+      .pickAndAdd()
+      .then(() => refreshState())
+      .catch(() => undefined);
+  }, [bridge, refreshState]);
+
+  const handleActivateTab = useCallback(
+    (tabId: string) => {
+      setScreen("workspace");
+      if (!bridge) return;
+      void bridge.tabs
+        .activate(tabId)
+        .then(() => refreshState())
+        .catch(() => undefined);
+    },
+    [bridge, refreshState],
+  );
+
+  const quickOpenItems = useMemo<QuickOpenItem[]>(() => {
+    const allTabs = [
+      tabSnapshot.homeTab,
+      ...tabSnapshot.visibleTabs,
+      ...tabSnapshot.overflowTabs,
+    ];
+    const tabItems: QuickOpenItem[] = allTabs.map((tab) => ({
+      id: `tab:${tab.id}`,
+      title: tab.title,
+      subtitle: tab.pinned ? "Home" : "Open tab",
+      kind: "tab",
+      badge: tab.id === tabSnapshot.activeTabId ? "Active" : undefined,
+    }));
+    const navItems: QuickOpenItem[] = [
+      {
+        id: "nav:workspace",
+        title: "Workspace",
+        subtitle: "Open tabs",
+        kind: "action",
+        badge: "View",
+      },
+      {
+        id: "nav:onboarding",
+        title: "1-Click Connect Setup",
+        subtitle: "Connect AI apps & folders",
+        kind: "action",
+        badge: "View",
+      },
+      {
+        id: "nav:connectors",
+        title: "Agents & Connections",
+        subtitle: "1-click MCP setup",
+        kind: "action",
+        badge: "View",
+      },
+      {
+        id: "nav:folder",
+        title: "Synced Folders",
+        subtitle: folders[0]?.localPath ?? "Local folder sync",
+        kind: "folder",
+        badge: folders.length > 0 ? "Synced" : undefined,
+      },
+      {
+        id: "cmd:pick-folder",
+        title: "Sync a local folder...",
+        subtitle: "Choose a folder on disk",
+        kind: "action",
+        badge: "Folder",
+      },
+    ];
+    return [...tabItems, ...navItems];
+  }, [tabSnapshot, folders]);
+
+  const handleSelectQuickOpen = useCallback(
+    (id: string) => {
+      if (id === "nav:workspace") {
+        setScreen("workspace");
+        return;
+      }
+      if (id === "nav:onboarding") {
+        setScreen("onboarding");
+        return;
+      }
+      if (id === "nav:connectors") {
+        setScreen("connectors");
+        return;
+      }
+      if (id === "nav:folder") {
+        setScreen("folder");
+        return;
+      }
+      if (id === "cmd:pick-folder") {
+        handlePickFolder();
+        return;
+      }
+      if (id.startsWith("tab:")) {
+        handleActivateTab(id.slice(4));
+        return;
+      }
+      handleActivateTab(id);
+    },
+    [handleActivateTab, handlePickFolder],
+  );
+
+  return (
+    <DesktopShell
+      os={os}
+      theme={theme}
+      screen={screen}
+      signInMode={signInMode}
+      signInServerError={signInError}
+      workspaceHost={workspaceHost}
+      mcpUrl={`${workspaceOrigin.replace(/\/$/, "")}/mcp`}
+      selectedFolderPath={folders[0]?.localPath ?? null}
+      offline={offline}
+      liveAgentCount={liveAgentCount}
+      tabSnapshot={tabSnapshot}
+      updateState={updateState}
+      quickOpenItems={quickOpenItems}
+      connectors={connectors}
+      activeFolder={folders[0]}
+      onStartCloudSignIn={() => handleStartSignIn(DEFAULT_ORIGIN, "default")}
+      onCancelSignIn={() => {
+        setSignInError(null);
+        setSignInMode("default");
+      }}
+      onClearSignInError={() => setSignInError(null)}
+      onSubmitCustomOrigin={(origin) => handleStartSignIn(origin, "custom")}
+      onUseCustomServer={() => {
+        setSignInError(null);
+        setSignInMode("custom");
+        setScreen("signin");
+      }}
+      onConnectConnector={(id: ConnectorId) => {
+        if (!bridge) return;
+        void bridge.connectors
+          .connect(id)
+          .then(() => refreshState())
+          .catch(() => undefined);
+      }}
+      onRedetectConnectors={() => {
+        if (!bridge) return;
+        void bridge.connectors
+          .detect()
+          .then((res) => setConnectors(parseConnectors(res)))
+          .catch(() => undefined);
+      }}
+      onUpdateAllConnectors={() => {
+        if (!bridge) return;
+        void bridge.connectors
+          .updateAll()
+          .then(() => refreshState())
+          .catch(() => undefined);
+      }}
+      onPickFolder={handlePickFolder}
+      onConfirmUnlink={(folderId) => {
+        if (!bridge) return;
+        void bridge.folders
+          .remove(folderId)
+          .then(() => refreshState())
+          .catch(() => undefined);
+      }}
+      onActivateTab={handleActivateTab}
+      onCloseTab={(tabId) => {
+        if (!bridge) return;
+        void bridge.tabs
+          .close(tabId)
+          .then(() => refreshState())
+          .catch(() => undefined);
+      }}
+      onSelectQuickOpen={handleSelectQuickOpen}
+      onRestartToUpdate={() => {
+        if (!bridge) return;
+        void bridge.app.restartToUpdate().catch(() => undefined);
+      }}
+    />
+  );
+}
