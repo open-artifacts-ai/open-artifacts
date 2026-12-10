@@ -61,7 +61,7 @@ describe("folder map wired into the daemon (#2793 S6)", () => {
       type: "error",
       code: "hub_unavailable",
       message:
-        "This folder is not connected to a bus instance. Run npx @open-artifacts/bus use in this folder.",
+        "This folder is not connected to a bus instance. Run oa-bus use in this folder.",
     });
     expect(h.daemon.agents.byRef("u1")?.instance).toBeUndefined();
   });

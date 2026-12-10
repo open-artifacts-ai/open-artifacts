@@ -284,7 +284,7 @@ describe("install, doctor and uninstall commands (agy S1b)", () => {
     expect(ctx.all()).toEqual(
       expect.arrayContaining([
         "[[danger]]×[[/danger]]  Antigravity is not wired",
-        "   Run npx @open-artifacts/bus to wire it.",
+        "   Run oa-bus to wire it.",
       ]),
     );
     const bad = make();
@@ -293,7 +293,7 @@ describe("install, doctor and uninstall commands (agy S1b)", () => {
     expect(bad.all()).toEqual(
       expect.arrayContaining([
         "[[danger]]×[[/danger]]  Antigravity is not wired: ~/.gemini/config/mcp_config.json isn't valid JSON",
-        "   Fix that file, then run npx @open-artifacts/bus again.",
+        "   Fix that file, then run oa-bus again.",
       ]),
     );
   });

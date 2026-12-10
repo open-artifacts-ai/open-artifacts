@@ -220,7 +220,7 @@ describe("install: transcript state 1, first run", () => {
     expect(ctx.out()).toEqual(
       expect.arrayContaining([
         "[[warning]]![[/warning]]  No Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw found",
-        "   Install one, then run npx @open-artifacts/bus again.",
+        "   Install one, then run oa-bus again.",
       ]),
     );
   });
@@ -255,7 +255,7 @@ describe("install: transcript state 1, first run", () => {
       "Start Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw",
       "in this folder. It joins.",
       "",
-      "[[muted]]Check this machine anytime with npx @open-artifacts/bus status.[[/muted]]",
+      "[[muted]]Check this machine anytime with oa-bus status.[[/muted]]",
     ]);
   });
 
@@ -303,7 +303,7 @@ describe("install: Codex (C26e)", () => {
       expect.arrayContaining([
         "[[success]]✓[[/success]]  Configured Codex",
         "[[warning]]![[/warning]]  No codex binary found, so the bus can't wake an idle Codex thread.",
-        "   Install the Codex CLI, then run npx @open-artifacts/bus again.",
+        "   Install the Codex CLI, then run oa-bus again.",
       ]),
     );
     const text = readFileSync(config, "utf8");
@@ -336,7 +336,7 @@ describe("install: Codex (C26e)", () => {
     expect(ctx.out()).toEqual(
       expect.arrayContaining([
         "[[warning]]![[/warning]]  Skipped Codex: ~/codex/config.toml is not valid TOML",
-        "   Fix it, then run npx @open-artifacts/bus again.",
+        "   Fix it, then run oa-bus again.",
       ]),
     );
     expect(readFileSync(config, "utf8")).toBe("[[[\n");
@@ -388,7 +388,7 @@ describe("install: daemon confirmation", () => {
     expect(ctx.clock.t - start).toBeLessThan(68_000);
     expect(ctx.err()).toEqual([
       "[[danger]]×[[/danger]]  The daemon did not start within 60 seconds.",
-      "   Run npx @open-artifacts/bus doctor to see why.",
+      "   Run oa-bus doctor to see why.",
     ]);
     // The harness lines (the output style's too) come before the daemon step.
     expect(ctx.out().some((l) => /OpenCode service/.test(l))).toBe(true);
@@ -491,7 +491,7 @@ describe("#2099: install where nothing was started", () => {
     expect(await run(ctx, {})).toBe(0);
     const out = ctx.out().join("\n");
     expect(out).toContain("XDG_CONFIG_HOME is outside your account's home");
-    expect(out).toContain("npx @open-artifacts/bus daemon");
+    expect(out).toContain("oa-bus daemon");
   });
 });
 
@@ -509,7 +509,7 @@ describe("install --no-service (C25)", () => {
     expect(ctx.service.ensure).not.toHaveBeenCalled();
     expect(ctx.service.remove).not.toHaveBeenCalled();
     expect(ctx.out().join("\n")).toContain("Configured");
-    expect(ctx.out().join("\n")).toContain("npx @open-artifacts/bus daemon");
+    expect(ctx.out().join("\n")).toContain("oa-bus daemon");
     expect(ctx.err()).toEqual([]);
   });
 
@@ -521,10 +521,8 @@ describe("install --no-service (C25)", () => {
     expect(out).toContain(
       "Daemon running without a service, so it won't restart after a reboot.",
     );
-    expect(out).toContain(
-      "After a reboot, start it again with npx @open-artifacts/bus daemon.",
-    );
-    expect(out).not.toContain("Run npx @open-artifacts/bus install");
+    expect(out).toContain("After a reboot, start it again with oa-bus daemon.");
+    expect(out).not.toContain("Run oa-bus install");
   });
 });
 
@@ -712,7 +710,7 @@ describe("install: an approved machine", () => {
     );
   });
 
-  it("`npx @open-artifacts/bus login` always runs the device flow", async () => {
+  it("`oa-bus login` always runs the device flow", async () => {
     const ctx = fakeCtx({ fetch: hub([approved]), ...allHarnesses() });
     approveFor(ctx);
     expect(await main(["login", "--instance", HUB], () => ctx)).toBe(0);
@@ -801,7 +799,7 @@ describe("install: no service yet", () => {
     expect(ctx.out()).toEqual(
       expect.arrayContaining([
         "[[warning]]![[/warning]]  Daemon running, but no service will restart it after a reboot.",
-        "   Run npx @open-artifacts/bus install.",
+        "   Run oa-bus install.",
       ]),
     );
     expect(ctx.out().join("\n")).not.toMatch(/✓.*Daemon running/);
@@ -889,7 +887,7 @@ describe("install: steps and install.json", () => {
     expect(await run(ctx, { check: true })).toBe(1);
     expect(ctx.err().slice(0, 2)).toEqual([
       "[[danger]]×[[/danger]]  Machine not approved",
-      "   Run npx @open-artifacts/bus to approve it.",
+      "   Run oa-bus to approve it.",
     ]);
     expect(existsSync(ctx.home)).toBe(false);
     expect(ctx.exec).not.toHaveBeenCalled();

@@ -30,6 +30,7 @@ import { type Deps, realDeps } from "./deps.ts";
 import type { TabLaunchSpec, TerminalTarget } from "./launcher.ts";
 import { cliSource, systemService } from "./steps/service.ts";
 import { detectStyle, type Env, type Stream, type Style } from "./term.ts";
+import { which as whichOnPath } from "./which.ts";
 
 /** What doctor reports about an installed service that still runs. */
 export type ServiceProblem =
@@ -155,15 +156,6 @@ export const VERSION: string =
         ) as { version: string }
       ).version;
 
-const which = (cmd: string) => {
-  try {
-    execFileSync("which", [cmd], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 /**
  * A process's command line: `ps`, else /proc (slim containers lack ps). It
  * decides whether stopDaemon signals a pid, so ps comes from the system dirs.
@@ -244,7 +236,7 @@ export function realCtx(noColor: boolean): Ctx {
     userHome: homedir(),
     // Absolute: the plist and unit must never carry a relative path.
     home: busHome(env),
-    which,
+    which: (cmd) => whichOnPath(cmd, { env }),
     service: noService,
     status: daemonStatus,
     version: VERSION,

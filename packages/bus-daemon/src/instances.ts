@@ -46,17 +46,17 @@ export const instanceChecks = {
 const posix = () => process.platform !== "win32";
 
 /**
- * instances/ must be a real directory (never a link), ours, mode 0700.
+ * instances/ must be a real directory (never a link), ours, mode 0700 (POSIX).
  * Throws a StartError; a missing folder throws ENOENT for the caller.
  */
 function checkDir(dir: string, fixMode = false): void {
-  if (!posix()) return;
   const st = instanceChecks.lstat(dir);
   if (st.isSymbolicLink() || !st.isDirectory())
     throw new StartError(
       "CREDENTIALS_UNREADABLE",
       `${dir} must be a real folder, not a link: remove it and run \`${BUS_CMD} add\` again`,
     );
+  if (!posix()) return;
   const uid = instanceChecks.uid();
   if (uid !== undefined && st.uid !== uid)
     throw new StartError("CREDENTIALS_UNREADABLE", `${dir} must belong to you`);
@@ -69,7 +69,6 @@ function checkDir(dir: string, fixMode = false): void {
 
 /** The text of one instance file, after the folder and file checks. Never follows a link. */
 function readInstanceFile(file: string): string {
-  if (!posix()) return readFileSync(file, "utf8");
   checkDir(dirname(file));
   const st = instanceChecks.lstat(file);
   if (st.isSymbolicLink() || !st.isFile())
@@ -77,6 +76,7 @@ function readInstanceFile(file: string): string {
       "CREDENTIALS_UNREADABLE",
       `${file} must be a regular file, not a link`,
     );
+  if (!posix()) return readFileSync(file, "utf8");
   const uid = instanceChecks.uid();
   if (uid !== undefined && st.uid !== uid)
     throw new StartError(

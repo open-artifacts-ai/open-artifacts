@@ -112,13 +112,13 @@ describe("printed commands (#1998)", () => {
     );
   });
 
-  it("main: uninstall prints npx even when our shim is there beforehand", async () => {
+  it("main: uninstall keeps BUS_CMD and never prints npx", async () => {
     const w = world();
     install(w);
     const u = ctxFor(w);
     await main(["uninstall"], () => u);
     expect(u.busCmd).toBe(BUS_CMD);
-    expect(u.all().join("\n")).not.toContain("Run oa-bus");
+    expect(u.all().join("\n")).not.toContain("npx");
   });
 
   it("main: without our shim the same commands print npx", async () => {

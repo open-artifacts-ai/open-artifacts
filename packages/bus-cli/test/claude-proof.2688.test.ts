@@ -431,13 +431,13 @@ describe("doctor, Claude entries (#2688)", () => {
     const out = await lines(s);
     expect(out).toEqual([
       "Claude Code: the open-artifacts entry (user scope) has no session helper, so what it posts can't be tied to this session.",
-      "  Fix: run npx @open-artifacts/bus install",
+      "  Fix: run oa-bus install",
       "Claude Code: the mine entry (local scope, project /work/a) has a headersHelper that is not oa-bus's, so oa-bus left it alone.",
       expect.stringMatching(
         /^ {2}Fix: remove that headersHelper from the entry in .*\.claude\.json, then run .* install$/,
       ),
       "Claude Code: automatic linking is off for this bus.",
-      "  Fix: run npx @open-artifacts/bus install once to turn it on",
+      "  Fix: run oa-bus install once to turn it on",
     ]);
   });
 
@@ -448,7 +448,7 @@ describe("doctor, Claude entries (#2688)", () => {
     expect(out).toEqual([
       "Claude Code: the open-artifacts entry (user scope) shows as this session on pages.",
       "Claude Code: the $(evil) x entry (project scope, .mcp.json in this folder) is not set up by the bus; it links only if it has our helper and the folder is trusted.",
-      "  Re-add it at user scope with Claude Code, then run npx @open-artifacts/bus install.",
+      "  Re-add it at user scope with Claude Code, then run oa-bus install.",
     ]);
     expect(out.join("\n")).not.toContain("claude mcp");
   });
@@ -539,9 +539,9 @@ describe("doctor, Claude entries (#2688)", () => {
     const before = await lines(s);
     expect(before).toEqual([
       "Claude Code: the open-artifacts entry (user scope) has the helper, but was set up by another bus or an older install.",
-      "  Fix: run npx @open-artifacts/bus install to adopt it",
+      "  Fix: run oa-bus install to adopt it",
       "Claude Code: automatic linking is off for this bus.",
-      "  Fix: run npx @open-artifacts/bus install once to turn it on",
+      "  Fix: run oa-bus install once to turn it on",
     ]);
     await installAdapters(s.deps);
     expect((await lines(s))[0]).toContain("shows as this session");

@@ -5,7 +5,11 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { busInstallBlock } from "../../src/mcp/bus-install.ts";
+import {
+  busInstallBlock,
+  busInstallBlocks,
+  busInstallPowerShellBlock,
+} from "../../src/mcp/bus-install.ts";
 
 const PIN = { version: "1.2.3", integrity: `sha512-${"B".repeat(86)}==` };
 const OURS = "node_modules/@open-artifacts/bus";
@@ -183,5 +187,91 @@ exit 0
     expect(r.stdout).toContain("OK");
     expect(r.stdout).not.toContain("INSTALLER RAN");
     expect(r.status).not.toBe(0);
+  });
+});
+
+describe("the Windows PowerShell 5.1+ install block (#4260)", () => {
+  const psBlock = busInstallPowerShellBlock(
+    "https://artifacts.example.com",
+    PIN,
+  );
+  const psLines = psBlock.split("\n");
+  const psBody = psLines.filter((l) => !l.startsWith("```")).join("\n");
+  const psScript = /^'(.*)' \| node$/m.exec(psBlock)?.[1] ?? "";
+
+  function runStdin(lockText: string | null) {
+    const dir = mkdtempSync(join(tmpdir(), "oa-pin-ps-"));
+    if (lockText !== null)
+      writeFileSync(join(dir, "package-lock.json"), lockText);
+    return spawnSync(process.execPath, [], {
+      cwd: dir,
+      input: psScript,
+      encoding: "utf8",
+    });
+  }
+
+  it("is PowerShell 5.1+ compatible (no mktemp, no &&, no single-quoted node -e, quotes @package, checks $LASTEXITCODE)", () => {
+    expect(psBlock.startsWith("```powershell\n")).toBe(true);
+    expect(psBlock.endsWith("\n```")).toBe(true);
+    expect(psBody).toContain('$ErrorActionPreference = "Stop"');
+    expect(psBody).toContain("New-Item -ItemType Directory");
+    expect(psBody).toContain(
+      'npm install --ignore-scripts --registry https://registry.npmjs.org "@open-artifacts/bus@1.2.3"',
+    );
+    expect(psBody).not.toContain("mktemp");
+    expect(psBody).not.toContain("node -e '");
+    // No bash-style && chaining between commands (&& inside the JS string is fine)
+    for (const line of psLines) {
+      if (line.endsWith("| node")) continue;
+      expect(line, line).not.toContain("&&");
+    }
+    // Every native command before the installer is guarded by a $LASTEXITCODE check
+    expect(psBody.match(/\$LASTEXITCODE -ne 0/g)).toHaveLength(3);
+    expect(psBlock).not.toMatch(/npx|\.bin\/oa-bus|npm pack/);
+    expect(psBlock).not.toContain("\u2014");
+
+    const at = (needle: string) => {
+      const idx = psLines.findIndex((l) => l.includes(needle));
+      expect(idx, needle).toBeGreaterThan(-1);
+      return idx;
+    };
+    const order = [
+      "New-Item -ItemType Directory",
+      "npm install --ignore-scripts",
+      "| node",
+      "npm audit signatures",
+      'Join-Path $tmp "node_modules\\@open-artifacts\\bus\\dist\\index.js"',
+    ].map(at);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it("piped lockfile check script prints OK on match and MISMATCH on tamper", () => {
+    expect(psScript).not.toBe("");
+    const ok = runStdin(
+      lock({
+        "": { dependencies: { "@open-artifacts/bus": "1.2.3" } },
+        [OURS]: { version: "1.2.3", integrity: PIN.integrity },
+      }),
+    );
+    expect(ok.stdout.trim()).toBe("OK");
+    expect(ok.status).toBe(0);
+
+    const bad = runStdin(
+      lock({
+        "": {},
+        [OURS]: { version: "1.2.3", integrity: `sha512-${"C".repeat(86)}==` },
+      }),
+    );
+    expect(bad.stdout.trim()).toBe("MISMATCH");
+    expect(bad.status).toBe(1);
+  });
+
+  it("busInstallBlocks renders both macOS/Linux sh and Windows PowerShell 5.1+ blocks", () => {
+    const both = busInstallBlocks("https://artifacts.example.com", PIN);
+    expect(both).toContain("macOS and Linux (bash / sh):");
+    expect(both).toContain("```sh\n");
+    expect(both).toContain("Windows (PowerShell 5.1+):");
+    expect(both).toContain("```powershell\n");
+    expect(both).not.toContain("npx");
   });
 });

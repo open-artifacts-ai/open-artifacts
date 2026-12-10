@@ -36,7 +36,8 @@ export function isFallbackName(name: string, kind: string): boolean {
 export const INSTANCE_SENDER_NAME = "open-artifacts";
 
 /**
- * How every hint tells a user to run the CLI. The one place to change when
- * the package is published under another name or invoked another way (#1301).
+ * How every hint tells a user to run the CLI. Never `npx @open-artifacts/bus`:
+ * llms.txt forbids unverified `npx` downloads (#2543, #4260). The one place to
+ * change when the CLI command changes (#1301).
  */
-export const BUS_CMD = "npx @open-artifacts/bus";
+export const BUS_CMD = "oa-bus";

@@ -217,7 +217,7 @@ export function readConfig(h: string = home()): Config {
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;
     if (code === "ENOENT") throw notLoggedIn();
-    // Owned by another user (a `sudo npx @open-artifacts/bus`): no restart fixes it.
+    // Owned by another user (a `sudo oa-bus`): no restart fixes it.
     if (code === "EACCES" || code === "EPERM")
       throw new StartError(
         "CREDENTIALS_UNREADABLE",
@@ -239,7 +239,7 @@ export function readConfig(h: string = home()): Config {
   // A token with no hub of its own never goes to whatever OA_BUS_INSTANCE names.
   if (typeof r.hub !== "string" || !r.hub || r.machine_token === undefined)
     throw notLoggedIn();
-  // The hub refused this token; `npx @open-artifacts/bus install` approves it again and clears the marker.
+  // The hub refused this token; `oa-bus install` approves it again and clears the marker.
   if (revokedFor(String(r.machine_token), h))
     throw new StartError(
       "REVOKED",

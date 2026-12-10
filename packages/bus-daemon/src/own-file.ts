@@ -2,6 +2,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   readFileSync,
 } from "node:fs";
@@ -81,10 +82,19 @@ export function readOwnFile(
     group?: GroupCheck;
     /** A larger file is refused unread. */
     maxBytes?: number;
+    /** Override `process.platform` (for deterministic win32 tests). */
+    platform?: string;
   } = {},
 ): OwnFile {
+  const isWin = (opts.platform ?? process.platform).startsWith("win32");
   let fd: number;
   try {
+    if (isWin) {
+      const ls = lstatSync(file);
+      if (ls.isSymbolicLink()) return { state: "unsafe", why: "is a symlink" };
+      if (!ls.isFile())
+        return { state: "unsafe", why: "is not a regular file" };
+    }
     fd = openSync(
       file,
       constants.O_RDONLY |
@@ -102,10 +112,11 @@ export function readOwnFile(
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) return { state: "unsafe", why: "is not a regular file" };
-    if (uid !== undefined && st.uid !== uid)
+    if (!isWin && uid !== undefined && st.uid !== uid)
       return { state: "unsafe", why: "belongs to another user" };
     if (opts.maxBytes !== undefined && st.size > opts.maxBytes)
       return { state: "unsafe", why: "is too large" };
+    if (isWin) return { state: "ok", text: readFileSync(fd, "utf8") };
     if (opts.allowGroupWrite) {
       if (st.mode & 0o002)
         return { state: "unsafe", why: "is writable by everyone" };

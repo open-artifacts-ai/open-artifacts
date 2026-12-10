@@ -72,10 +72,11 @@ export function createEventLog(
   const now = opts.now ?? (() => new Date());
   let chain: Promise<void> = Promise.resolve();
   let size: number | undefined;
+  const isWin = process.platform === "win32";
   /**
    * The logs folder, checked on every call: a real folder (never a link) owned
-   * by this user, opened by descriptor and made owner-only through it. Returns
-   * its identity so the caller can tell a swap during the write.
+   * by this user, opened by descriptor and made owner-only through it (on POSIX).
+   * Returns its identity so the caller can tell a swap during the write.
    */
   const checkDir = async (
     dir: string,
@@ -84,6 +85,12 @@ export function createEventLog(
     if (ls && ls.isSymbolicLink()) throw new Error("folder is a symlink");
     if (ls && !ls.isDirectory()) throw new Error("not a folder");
     if (!ls) await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (isWin) {
+      const after = await lstat(dir);
+      if (after.isSymbolicLink()) throw new Error("folder is a symlink");
+      if (!after.isDirectory()) throw new Error("not a folder");
+      return { dev: after.dev, ino: after.ino };
+    }
     const dh = await open(
       dir,
       constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
@@ -110,18 +117,23 @@ export function createEventLog(
     if (st.isSymbolicLink() || st.dev !== id.dev || st.ino !== id.ino)
       throw new Error("folder changed");
   };
-  /** Open without following a link, check it is a regular file, fchmod through the descriptor. */
+  /** Open without following a link, check it is a regular file, fchmod through the descriptor (POSIX). */
   const openChecked = async (f: string, flags: number) => {
+    if (isWin) {
+      const ls = await lstat(f).catch(() => undefined);
+      if (ls?.isSymbolicLink()) throw new Error("not a regular file");
+    }
     const fh = await open(
       f,
-      flags | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+      flags | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
       0o600,
     );
     try {
       // A symlink, a FIFO or a device is never used.
-      if (!(await fh.stat()).isFile()) throw new Error("not a regular file");
+      const st = await fh.stat();
+      if (!st.isFile()) throw new Error("not a regular file");
       // Only when wrong: fchmod bumps ctime on every call.
-      if (((await fh.stat()).mode & 0o777) !== 0o600) await fh.chmod(0o600);
+      if (!isWin && (st.mode & 0o777) !== 0o600) await fh.chmod(0o600);
       return fh;
     } catch (e) {
       await fh.close();
