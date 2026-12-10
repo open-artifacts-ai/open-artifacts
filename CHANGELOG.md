@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.411.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.4...v0.411.5) (2026-12-10)
+
+
+### Bug Fixes
+
+* **viewer:** truncate long titles with ellipsis + tooltip on desktop TitleBar ([#4271](https://github.com/open-artifacts-ai/open-artifacts/issues/4271)) ([8503955](https://github.com/open-artifacts-ai/open-artifacts/commit/8503955a54f9d528cad848f38b43e2069dd70b21))
+
 ## [0.411.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.3...v0.411.4) (2026-12-10)
 
 
