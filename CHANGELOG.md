@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.402.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.401.0...v0.402.0) (2026-12-10)
+
+
+### Features
+
+* **inbox:** flat single-column layout behind inbox.search_v2 ([#4212](https://github.com/open-artifacts-ai/open-artifacts/issues/4212)) ([60cfc9e](https://github.com/open-artifacts-ai/open-artifacts/commit/60cfc9e4af3b05d9c53995c85a0a153fc7bf53c9))
+
 ## [0.401.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.1...v0.401.0) (2026-12-10)
 
 
