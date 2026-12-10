@@ -190,14 +190,27 @@ try {
   );
 
   // 4. Verify CLI `oa-bus status` connects over the named pipe.
-  const statusOut = execFileSync(process.execPath, [cliEntry, "status"], {
-    env: { ...process.env, OA_BUS_HOME: busHome },
-    encoding: "utf8",
-    timeout: 15_000,
-    windowsHide: true,
-  });
+  // The local mock hub intentionally returns 503, so `oa-bus status` exits 1 ("down")
+  // after fetching live daemon status (including our label `win-ci-smoke`) over the pipe.
+  let statusOut = "";
+  try {
+    statusOut = execFileSync(process.execPath, [cliEntry, "status"], {
+      env: { ...process.env, OA_BUS_HOME: busHome },
+      encoding: "utf8",
+      timeout: 15_000,
+      windowsHide: true,
+    });
+  } catch (e) {
+    const err = e as { stdout?: string; stderr?: string };
+    statusOut = `${err.stdout ?? ""}\n${err.stderr ?? ""}`;
+  }
+  if (!statusOut.includes("win-ci-smoke")) {
+    fail(
+      `oa-bus status did not reach the live daemon over the named pipe:\n${statusOut}`,
+    );
+  }
   console.log(
-    `OK: oa-bus status succeeded (${statusOut.trim().split(/\r?\n/)[0] ?? ""})`,
+    `OK: oa-bus status reached daemon over named pipe (${statusOut.trim().split(/\r?\n/)[0] ?? ""})`,
   );
 
   // 5. Verify native Windows process inspection & same-user SID ownership.
