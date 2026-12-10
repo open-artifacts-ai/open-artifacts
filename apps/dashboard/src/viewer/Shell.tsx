@@ -28,12 +28,7 @@ import {
 import { ApiClientError } from "../api/client";
 import { useEsigningFlag } from "../api/esigning";
 import { firstName } from "../api/myOnboarding";
-import {
-  qk,
-  useArtifact,
-  usePatchArtifact,
-  useVersionInfo,
-} from "../api/queries";
+import { qk, useArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
@@ -90,7 +85,7 @@ import {
   mockDocNoComment,
   mockDocReadOnly,
 } from "./doc/docMock";
-import { isFresh } from "./doc/fresh";
+import { isFresh, NEW_DOC_TOAST } from "./doc/fresh";
 import { type DocMode, suggestionKey } from "./doc/suggestions";
 import {
   type DocSnapshot,
@@ -132,7 +127,7 @@ import { useInlineEdit } from "./useInlineEdit";
 import { type FrameState, type Gone, useLiveVersions } from "./useLiveVersions";
 import { useTheme } from "./useTheme";
 import "./viewer.css";
-import { toast } from "../layout/toast";
+import { dismissToast, toast } from "../layout/toast";
 import { FullDocNewDoc } from "../library/NewDoc";
 import { fullPath, presenterPath } from "./paths";
 
@@ -1202,7 +1197,20 @@ function Viewer({
       return sid !== null && uniqueActiveSuggestionIds.has(sid);
     }).length;
   }, [isDoc, suggestingOn, cmt.threads, uniqueActiveSuggestionIds]);
-  const renameDoc = usePatchArtifact(artifact.id);
+  const docTitleReadOnly =
+    isDoc &&
+    shown &&
+    (!docCanEdit ||
+      docRoomRole === "read" ||
+      docRoomRole === "suggest" ||
+      docStatus === "view");
+  const [freshDoc, setFreshDoc] = useState(
+    () => isDoc && shown && isFresh(artifact.id),
+  );
+  useEffect(() => {
+    if (freshDoc && docTitleReadOnly) setFreshDoc(false);
+  }, [freshDoc, docTitleReadOnly]);
+  const docFocusRef = useRef<(() => void) | null>(null);
   // The room broadcasts saved and restored versions: refresh the version
   // list and say so in the title bar for a few seconds (no polling).
   const qc = useQueryClient();
@@ -1826,7 +1834,16 @@ function Viewer({
                 }
                 comments={commentsButton}
                 asks={asksButton}
-                titleInDoc={isDoc && !!shown}
+                titleReadOnly={docTitleReadOnly}
+                freshTitle={freshDoc}
+                onFreshTitleEnter={
+                  isDoc && shown
+                    ? () => {
+                        dismissToast(NEW_DOC_TOAST);
+                        docFocusRef.current?.();
+                      }
+                    : undefined
+                }
                 onRequestSignatures={
                   esigningOn && authed && can.edit && !readOnly
                     ? () => setRequestSignOpen(true)
@@ -2014,22 +2031,8 @@ function Viewer({
                       </Button>
                     </>
                   }
-                  fresh={isFresh(artifact.id)}
-                  onRename={(title) =>
-                    renameDoc.mutate(
-                      { title },
-                      {
-                        onError: (e) =>
-                          toast({
-                            title:
-                              e instanceof ApiClientError
-                                ? e.message
-                                : "Couldn't rename",
-                            tone: "danger",
-                          }),
-                      },
-                    )
-                  }
+                  fresh={freshDoc}
+                  focusBodyRef={docFocusRef}
                 />
               </div>
             )}
