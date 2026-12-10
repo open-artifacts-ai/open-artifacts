@@ -108,8 +108,10 @@ const toolDefs = (spaces: boolean) =>
 export const DOC_TOOL_OPEN = "<!--doc-tool-->\n";
 export const DOC_TOOL_CLOSE = "\n<!--/doc-tool-->";
 /**
- * Folder-gated tools (#1499) are written into /skill/tools.md between these
- * markers, and stripped at serve time unless `folders.enabled` is on.
+ * Folder tools (#1499) remain registered in MCP `tools/list` when
+ * `folders.enabled` is off (returning a clean disabled error on call), so
+ * `/skill/tools.md` keeps every heading 1:1 with `tools/list` and appends a
+ * disabled note while `folders.enabled` is off to prevent client refetch loops.
  */
 export const FOLDER_GATED_TOOLS: readonly string[] = [
   "create_folder",
@@ -121,8 +123,8 @@ export const FOLDER_GATED_TOOLS: readonly string[] = [
   "move_folder",
   "suggest_folder",
 ];
-export const FOLDER_TOOL_OPEN = "<!--folder-tool-->\n";
-export const FOLDER_TOOL_CLOSE = "\n<!--/folder-tool-->";
+export const FOLDER_DISABLED_NOTE =
+  "Requires Folders enabled on this instance (currently disabled).";
 /** The tool count: `@@tools:<with doc tools>:<without>@@`, resolved at serve time. */
 export const TOOL_COUNT_RE = /@@tools:(\d+):(\d+)@@/;
 
@@ -244,22 +246,17 @@ function gatedToolCopy(
       );
       break;
   }
+  if (FOLDER_GATED_TOOLS.includes(name)) {
+    d = `${d}<!--if:!folders--> ${FOLDER_DISABLED_NOTE}<!--/if:!folders-->`;
+  }
   return { desc: d, paramLine: p };
 }
 
 const tools = (spaces: boolean): string =>
   toolDefs(spaces)
     .map((t) => {
-      const open = DOC_GATED_TOOLS.includes(t.name)
-        ? DOC_TOOL_OPEN
-        : FOLDER_GATED_TOOLS.includes(t.name)
-          ? FOLDER_TOOL_OPEN
-          : "";
-      const close = DOC_GATED_TOOLS.includes(t.name)
-        ? DOC_TOOL_CLOSE
-        : FOLDER_GATED_TOOLS.includes(t.name)
-          ? FOLDER_TOOL_CLOSE
-          : "";
+      const open = DOC_GATED_TOOLS.includes(t.name) ? DOC_TOOL_OPEN : "";
+      const close = DOC_GATED_TOOLS.includes(t.name) ? DOC_TOOL_CLOSE : "";
       const { desc, paramLine } = gatedToolCopy(
         t.name,
         descriptionFor(t.name, spaces).replace(/^Open Artifacts: /, ""),

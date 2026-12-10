@@ -46,8 +46,6 @@ import { hostSlug, skillName, skillOrigin } from "./skill-common.js";
 import {
   DOC_TOOL_CLOSE,
   DOC_TOOL_OPEN,
-  FOLDER_TOOL_CLOSE,
-  FOLDER_TOOL_OPEN,
   SKILL_PARTS,
   type SkillPart,
   TOOL_COUNT_RE,
@@ -145,24 +143,19 @@ export const applyDocTools = (md: string, docs: boolean): string => {
     : withMarks.slice(0, a) + withMarks.slice(b + DOC_TOOL_CLOSE.length);
 };
 
-const FOLDER_TOOL_BLOCK_RE =
-  /(?:\n\n)?<!--folder-tool-->\n[\s\S]*?\n<!--\/folder-tool-->/g;
 const FLAG_IF_RE =
   /<!--if:(!?)(slides|folders|docSuggest)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
- * Applies doc, folder, and inline runtime-flag gates to a pre-rendered skill
- * template BEFORE install tokens are substituted (so an install value
- * containing marker text is never cut).
+ * Applies doc and inline runtime-flag gates to a pre-rendered skill template
+ * BEFORE install tokens are substituted (so an install value containing marker
+ * text is never cut).
  */
 export const applyFeatureGates = (
   md: string,
   features: FormatFeatures,
 ): string => {
-  let out = applyDocTools(md, Boolean(features.docs));
-  out = features.folders
-    ? out.replaceAll(FOLDER_TOOL_OPEN, "").replaceAll(FOLDER_TOOL_CLOSE, "")
-    : out.replace(FOLDER_TOOL_BLOCK_RE, "");
+  const out = applyDocTools(md, Boolean(features.docs));
   return out.replace(
     FLAG_IF_RE,
     (

@@ -65,6 +65,7 @@ import {
   skillOrigin,
 } from "../src/mcp/skill-common.js";
 import {
+  FOLDER_DISABLED_NOTE,
   FOLDER_GATED_TOOLS,
   renderSkillPartTemplate,
   renderSkillTemplate,
@@ -272,29 +273,40 @@ describe("skill.md drift", () => {
     ["spaces off", ""],
     ["spaces on", "spaces"],
   ])(
-    "%s: tool headings equal tools/list when runtime flags are on; every input property is in its section",
+    "%s: tool headings equal tools/list with folders.enabled=false and folders.enabled=true; every input property is in its section",
     async (_, FEATURES) => {
       const u = await login(`skill-${newId().slice(0, 6).toLowerCase()}@x.com`);
-      // The skill documents the tools this install's tools/list offers:
-      // list_spaces only with the spaces feature; folder/slides/suggest docs
-      // are gated on their runtime flags so disabled features are never advertised.
-      const over = {
+      const pat = (await createPat(env, u.userId, "s")).token;
+      // The skill documents the exact tool set tools/list offers in both
+      // folders.enabled=false and folders.enabled=true so clients never hit a
+      // tools/list vs /skill/tools.md refetch loop.
+      const offEnv = E({ FEATURES, FLAG_OVERRIDES: "" });
+      const cOff = await connect(pat, { env: offEnv });
+      const { tools: offTools } = await cOff.listTools();
+      await cOff.close();
+      const offSections = toolSections(await skillPart("tools", offEnv));
+      expect([...offSections.keys()].sort()).toEqual(
+        offTools.map((t) => t.name).sort(),
+      );
+
+      const onEnv = E({
         FEATURES,
         FLAG_OVERRIDES:
           "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
-      };
-      const c = await connect((await createPat(env, u.userId, "s")).token, {
-        env: E(over),
       });
-      const { tools } = await c.listTools();
-      await c.close();
-      const sections = toolSections(await skillPart("tools", E(over)));
-      expect([...sections.keys()].sort()).toEqual(
-        tools.map((t) => t.name).sort(),
+      const cOn = await connect(pat, { env: onEnv });
+      const { tools: onTools } = await cOn.listTools();
+      await cOn.close();
+      const onSections = toolSections(await skillPart("tools", onEnv));
+      expect([...onSections.keys()].sort()).toEqual(
+        onTools.map((t) => t.name).sort(),
       );
-      for (const t of tools) {
+      expect(offTools.map((t) => t.name).sort()).toEqual(
+        onTools.map((t) => t.name).sort(),
+      );
+      for (const t of onTools) {
         const line =
-          (sections.get(t.name) ?? "")
+          (onSections.get(t.name) ?? "")
             .split("\n")
             .find((l) => l.startsWith("Parameters (? = optional): ")) ?? "";
         const listed = [...line.matchAll(/`(\w+)\??`/g)].map((m) => m[1]);
@@ -302,16 +314,6 @@ describe("skill.md drift", () => {
           Object.keys(t.inputSchema.properties ?? {}).sort(),
         );
       }
-      // With runtime flags off, folder tools are omitted from /skill/tools.md.
-      const offSections = toolSections(
-        await skillPart("tools", E({ FEATURES, FLAG_OVERRIDES: "" })),
-      );
-      expect([...offSections.keys()].sort()).toEqual(
-        tools
-          .map((t) => t.name)
-          .filter((n) => !FOLDER_GATED_TOOLS.includes(n))
-          .sort(),
-      );
     },
   );
 
@@ -1115,11 +1117,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
 
   it("the sections equal tools/list on a Free install with the switch open", async () => {
     await open(async () => {
-      const over = {
-        PLAN: "free",
-        HOSTED: "",
-        FLAG_OVERRIDES: "folders.enabled",
-      };
+      const over = { PLAN: "free", HOSTED: "" };
       const u = await login(
         `skill-doc-${newId().slice(0, 6).toLowerCase()}@x.com`,
       );
@@ -1597,14 +1595,16 @@ describe("flag-aware format selection & collaboration habits", () => {
     const offMap = toolSections(toolsOff);
 
     // No raw gating markers leak.
-    expect(toolsOff).not.toContain("<!--folder-tool-->");
-    expect(toolsOff).not.toContain("<!--/folder-tool-->");
     expect(toolsOff).not.toContain("<!--if:");
     expect(toolsOff).not.toContain("<!--/if:");
 
-    // All 8 folder tools and folder params are omitted when folders.enabled is OFF.
+    // All 8 folder tools stay listed 1:1 with tools/list when folders.enabled is
+    // OFF, carrying a clear disabled note; folder params on non-folder tools stay omitted.
     for (const name of FOLDER_GATED_TOOLS) {
-      expect(offMap.has(name), `off omits ${name}`).toBe(false);
+      expect(offMap.has(name), `off keeps ${name}`).toBe(true);
+      expect(offMap.get(name), `off notes disabled on ${name}`).toContain(
+        FOLDER_DISABLED_NOTE,
+      );
     }
     expect(offMap.get("publish_artifact")).not.toContain("folderId");
     expect(offMap.get("publish_artifact")).not.toContain("folderPath");
@@ -1623,7 +1623,7 @@ describe("flag-aware format selection & collaboration habits", () => {
       "Otherwise the entry decides",
     );
 
-    // slides.enabled ON: adds Slides docs/params without exposing folder tools or edit_doc.
+    // slides.enabled ON: adds Slides docs/params without enabling folders or edit_doc.
     const slidesEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
@@ -1636,15 +1636,20 @@ describe("flag-aware format selection & collaboration habits", () => {
     expect(slidesMap.get("publish_artifact")).toContain('"slides"');
     expect(slidesMap.get("list_artifacts")).toContain('"slides"');
     expect(slidesMap.get("search_artifacts")).toContain('"slides"');
+    expect(slidesMap.get("suggest_folder")).toContain('"slides"');
     for (const name of FOLDER_GATED_TOOLS) {
-      expect(slidesMap.has(name), `slides-only omits ${name}`).toBe(false);
+      expect(slidesMap.has(name), `slides-only keeps ${name}`).toBe(true);
+      expect(
+        slidesMap.get(name),
+        `slides-only notes disabled on ${name}`,
+      ).toContain(FOLDER_DISABLED_NOTE);
     }
     expect(slidesMap.has("edit_doc")).toBe(false);
     expect(skillPartEtag("tools", slidesEnv)).not.toBe(
       skillPartEtag("tools", offEnv),
     );
 
-    // folders.enabled ON: adds all 8 folder tools + folder params without exposing Slides.
+    // folders.enabled ON: drops disabled note on all 8 folder tools + adds folder params without exposing Slides.
     const foldersEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
@@ -1654,6 +1659,10 @@ describe("flag-aware format selection & collaboration habits", () => {
     const foldersMap = toolSections(toolsFolders);
     for (const name of FOLDER_GATED_TOOLS) {
       expect(foldersMap.has(name), `folders-on includes ${name}`).toBe(true);
+      expect(
+        foldersMap.get(name),
+        `folders-on omits disabled note on ${name}`,
+      ).not.toContain(FOLDER_DISABLED_NOTE);
     }
     expect(foldersMap.get("publish_artifact")).toContain("`folderId?`");
     expect(foldersMap.get("publish_artifact")).toContain("`autoFile?`");
@@ -1697,9 +1706,9 @@ describe("flag-aware format selection & collaboration habits", () => {
       skillPartEtag("tools", docsOnlyEnv),
     );
 
-    // Install values containing folder/flag markers are never stripped.
+    // Install values containing inline flag markers are never stripped.
     const hostWithMarkers =
-      "h.example.com\n\n<!--folder-tool-->\nkeep\n<!--/folder-tool-->\n<!--if:slides-->keep2<!--/if:slides-->";
+      "h.example.com\n\n<!--if:!folders-->keep<!--/if:!folders-->\n<!--if:slides-->keep2<!--/if:slides-->";
     const safeMd = await renderSkillPart("tools", {
       APP_HOST: hostWithMarkers,
       ENVIRONMENT: "production",
