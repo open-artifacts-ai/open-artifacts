@@ -1,6 +1,7 @@
 import { createAuthHandoff } from "@oa/desktop-core";
 import { describe, expect, it } from "vitest";
 import {
+  exchangeDesktopAuthCode,
   handleDeepLinkCallback,
   startLoopbackOAuthSession,
 } from "../src/main/oauth-loopback.ts";
@@ -118,5 +119,81 @@ describe("system-browser OAuth loopback server & deep-link callback", () => {
     } finally {
       await timeoutSession.cancel();
     }
+  });
+
+  it("exchanges PKCE code + codeVerifier for a real session token with redirect:error and rejects raw code/HTTP/failures", async () => {
+    let capturedUrl = "";
+    let capturedInit: RequestInit | undefined;
+    const mockFetch = async (
+      input: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      capturedUrl = String(input);
+      capturedInit = init;
+      return new Response(
+        JSON.stringify({ session_token: "oa_sess_real_exchanged_token" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+
+    const result = await exchangeDesktopAuthCode({
+      instanceOrigin: "https://artifacts.leourbina.com",
+      code: "single_use_auth_code",
+      codeVerifier: "v".repeat(48),
+      redirectUri: "http://127.0.0.1:41234/auth/callback",
+      fetchFn: mockFetch as typeof fetch,
+    });
+
+    expect(capturedUrl).toBe(
+      "https://artifacts.leourbina.com/auth/desktop/token",
+    );
+    expect(capturedInit?.method).toBe("POST");
+    expect(capturedInit?.redirect).toBe("error");
+    const params = new URLSearchParams(String(capturedInit?.body ?? ""));
+    expect(params.get("grant_type")).toBe("authorization_code");
+    expect(params.get("code")).toBe("single_use_auth_code");
+    expect(params.get("code_verifier")).toBe("v".repeat(48));
+    expect(params.get("redirect_uri")).toBe(
+      "http://127.0.0.1:41234/auth/callback",
+    );
+    expect(result).toEqual({
+      sessionToken: "oa_sess_real_exchanged_token",
+      instanceOrigin: "https://artifacts.leourbina.com",
+    });
+    expect(result.sessionToken).not.toBe("single_use_auth_code");
+
+    // Rejects insecure HTTP origin in prod.
+    await expect(
+      exchangeDesktopAuthCode({
+        instanceOrigin: "http://artifacts.leourbina.com",
+        code: "abc",
+        codeVerifier: "v".repeat(48),
+        redirectUri: "http://127.0.0.1:41234/auth/callback",
+        fetchFn: mockFetch as typeof fetch,
+      }),
+    ).rejects.toThrow();
+
+    // Rejects non-200 or missing token fail-closed.
+    await expect(
+      exchangeDesktopAuthCode({
+        instanceOrigin: "https://artifacts.leourbina.com",
+        code: "abc",
+        codeVerifier: "v".repeat(48),
+        redirectUri: "http://127.0.0.1:41234/auth/callback",
+        fetchFn: (async () =>
+          new Response("unauthorized", { status: 401 })) as typeof fetch,
+      }),
+    ).rejects.toThrow(/401/);
+
+    await expect(
+      exchangeDesktopAuthCode({
+        instanceOrigin: "https://artifacts.leourbina.com",
+        code: "abc",
+        codeVerifier: "v".repeat(48),
+        redirectUri: "http://127.0.0.1:41234/auth/callback",
+        fetchFn: (async () =>
+          new Response(JSON.stringify({}), { status: 200 })) as typeof fetch,
+      }),
+    ).rejects.toThrow(/token/i);
   });
 });

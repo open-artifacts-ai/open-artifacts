@@ -193,4 +193,99 @@ describe("desktop IPC contract", () => {
       ),
     ).toThrow(IpcValidationError);
   });
+
+  it("validates Slice 2b-2 host window, folder sync, connector docs, quit decision, and view visibility channels fail-closed", () => {
+    for (const emptyCh of [
+      "window:minimize",
+      "window:maximize",
+      "window:close",
+    ] as const) {
+      expect(validateIpcRequest(emptyCh, {}, { sender: VALID_SENDER })).toEqual(
+        {},
+      );
+      expect(() =>
+        validateIpcRequest(emptyCh, { extra: true }, { sender: VALID_SENDER }),
+      ).toThrow(IpcValidationError);
+    }
+
+    for (const folderCh of [
+      "folders:reveal",
+      "folders:pause",
+      "folders:resume",
+      "folders:retry",
+    ] as const) {
+      expect(
+        validateIpcRequest(
+          folderCh,
+          { folderId: "fld_Q4Board" },
+          { sender: VALID_SENDER },
+        ),
+      ).toEqual({ folderId: "fld_Q4Board" });
+      expect(() =>
+        validateIpcRequest(
+          folderCh,
+          { folderId: "../etc/passwd" },
+          { sender: VALID_SENDER },
+        ),
+      ).toThrow(IpcValidationError);
+    }
+
+    expect(
+      validateIpcRequest(
+        "connectors:open-docs",
+        { connectorId: "claude-desktop" },
+        { sender: VALID_SENDER },
+      ),
+    ).toEqual({ connectorId: "claude-desktop" });
+    expect(
+      validateIpcRequest(
+        "connectors:open-docs",
+        { connectorId: "gemini" },
+        { sender: VALID_SENDER },
+      ),
+    ).toEqual({ connectorId: "gemini" });
+    expect(() =>
+      validateIpcRequest(
+        "connectors:open-docs",
+        { connectorId: "https://evil.example.com" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
+
+    for (const decision of [
+      "cancel",
+      "quit-anyway",
+      "wait-and-save",
+    ] as const) {
+      expect(
+        validateIpcRequest(
+          "app:quit-decision",
+          { decision },
+          { sender: VALID_SENDER },
+        ),
+      ).toEqual({ decision });
+    }
+    expect(() =>
+      validateIpcRequest(
+        "app:quit-decision",
+        { decision: "force-rm" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
+
+    expect(
+      validateIpcRequest(
+        "app:set-view-visible",
+        { visible: false },
+        { sender: VALID_SENDER },
+      ),
+    ).toEqual({ visible: false });
+    expect(() =>
+      validateIpcRequest(
+        "app:set-view-visible",
+        { visible: "yes" },
+        { sender: VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
+  });
 });

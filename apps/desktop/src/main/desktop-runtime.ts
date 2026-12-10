@@ -1,0 +1,711 @@
+import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import { basename } from "node:path";
+import {
+  CONNECTOR_DOCS_URLS,
+  type ConnectorDocsId,
+  type ConnectorId,
+  type HardenedWebPreferences,
+  normalizeInstanceOrigin,
+} from "@oa/desktop-core";
+import {
+  openSyncStateStore,
+  type SkipReason,
+  type SyncStateStore,
+  scanSyncedFolder,
+} from "@oa/local-sync";
+import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
+import type { BusSupervisor } from "./bus-supervisor.ts";
+import type {
+  ConnectConnectorResult,
+  DetectedConnector,
+} from "./connector-executor.ts";
+import {
+  type EncryptedTokenStore,
+  type IpcMainAdapter,
+  type OpenDialogAdapter,
+  registerDesktopIpc,
+  type SafeStorageAdapter,
+} from "./ipc-router.ts";
+import {
+  createTabManager,
+  type DesktopTabSummary,
+  type QuitGuardDecision,
+  type TabManager,
+  type WebContentsViewAdapter,
+} from "./tab-manager.ts";
+import {
+  buildTrayMenuModel,
+  type TrayMenuItem,
+  type TraySyncStatus,
+} from "./tray-menu.ts";
+
+export const TITLEBAR_HEIGHT_PX = 40;
+
+export interface ContentBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface HostWebContentsViewAdapter extends WebContentsViewAdapter {
+  setBounds(bounds: ContentBounds): void;
+  setVisible(visible: boolean): void;
+}
+
+export interface DesktopWindowHost {
+  minimize(): void;
+  maximize(): void;
+  close(): void;
+  focus(): void;
+  getContentBounds(): { width: number; height: number };
+  sendToChrome(
+    channel: "app:quit-guard" | "app:state-changed",
+    payload: unknown,
+  ): void;
+}
+
+export interface DesktopShellHost {
+  openExternal(url: string): void;
+  showItemInFolder(fullPath: string): void;
+}
+
+export interface DesktopAppHost {
+  quitNow(): void;
+  restartToUpdate(): Promise<unknown>;
+  checkUpdates?: () => Promise<unknown>;
+}
+
+export interface DesktopTrayHost {
+  updateMenu(items: readonly TrayMenuItem[]): void;
+}
+
+export interface InstanceConfigStore {
+  getInstanceOrigin(): string | null;
+  setInstanceOrigin(origin: string): void;
+}
+
+export interface DesktopFolderSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly localPath: string;
+  readonly syncedCount: number;
+  readonly status: "synced" | "syncing" | "paused" | "error";
+  readonly errorMessage?: string;
+  readonly skippedFiles: ReadonlyArray<{
+    readonly path: string;
+    readonly reason: string;
+  }>;
+}
+
+export interface DesktopRuntimeOptions {
+  homeUrl: string;
+  allowedInstanceOrigins: readonly string[];
+  allowDevHttp?: boolean;
+  localPreviewOrigin?: string;
+  syncDbPath: string;
+  platform?: NodeJS.Platform;
+  ipcMain: IpcMainAdapter;
+  expectedSender?: unknown;
+  windowHost: DesktopWindowHost;
+  createView: (prefs: HardenedWebPreferences) => HostWebContentsViewAdapter;
+  dialog: OpenDialogAdapter;
+  safeStorage: SafeStorageAdapter;
+  tokenStore: EncryptedTokenStore;
+  tokenKey?: string;
+  instanceConfigStore?: InstanceConfigStore;
+  shell: DesktopShellHost;
+  appHost: DesktopAppHost;
+  trayHost?: DesktopTrayHost;
+  busSupervisor?: BusSupervisor;
+  signInRunner: (
+    instanceOrigin: string,
+  ) => Promise<{ sessionToken: string; instanceOrigin: string }>;
+  detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
+  connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
+  flushDirtyTabs?: (dirtyTabs: readonly DesktopTabSummary[]) => Promise<void>;
+}
+
+export interface DesktopRuntime {
+  readonly tabManager: TabManager;
+  readonly syncStore: SyncStateStore;
+  start(): void;
+  stop(): void;
+  handleWindowResize(): void;
+  handleCloseAttempt(): Promise<QuitGuardDecision>;
+  handleTrayAction(itemId: string): Promise<void>;
+  refreshTrayMenu(): void;
+}
+
+const DEFAULT_TOKEN_KEY = "session_token";
+
+function skipReasonLabel(reason: SkipReason): string {
+  switch (reason) {
+    case "sensitive_file":
+      return "Sensitive file (denylisted)";
+    case "oversized":
+      return "Exceeds local sync size cap";
+    case "symlink":
+    case "symlink_escape":
+      return "Symlink skipped for safety";
+    case "hardlink":
+      return "Hardlink skipped for safety";
+    case "hidden_dir":
+      return "Hidden directory skipped";
+    case "os_junk":
+      return "OS metadata file skipped";
+    case "lockfile":
+      return "Lockfile skipped";
+    case "unsupported_ext":
+      return "Unsupported file type";
+    default:
+      return `Skipped (${reason})`;
+  }
+}
+
+function canonicalOrRaw(pathValue: string): string {
+  try {
+    return realpathSync.native(pathValue);
+  } catch {
+    return pathValue;
+  }
+}
+
+/**
+ * Computes the flush `WebContentsView` content bounds positioned directly beneath
+ * the native 40px Desktop titlebar.
+ */
+export function computeContentViewBounds(windowSize: {
+  width: number;
+  height: number;
+}): ContentBounds {
+  return {
+    x: 0,
+    y: TITLEBAR_HEIGHT_PX,
+    width: Math.max(0, Math.floor(windowSize.width)),
+    height: Math.max(0, Math.floor(windowSize.height - TITLEBAR_HEIGHT_PX)),
+  };
+}
+
+/**
+ * Orchestrates the Electron main-process runtime: strict multi-tab `WebContentsView`
+ * bounds/visibility + partition isolation, signed IPC dispatch with optional `expectedSender`,
+ * `safeStorage` auth token storage + persistent custom instance origin, `@oa/local-sync`
+ * SQLite folder state & resilient safety scans, connector actions, bundled `oa-bus`
+ * supervision, tray menu actions, idempotent shutdown, and the 3-second unsaved Quit Guard.
+ */
+export function createDesktopRuntime(
+  opts: DesktopRuntimeOptions,
+): DesktopRuntime {
+  const tokenKey = opts.tokenKey ?? DEFAULT_TOKEN_KEY;
+  const platform = opts.platform ?? process.platform;
+  const syncStore = openSyncStateStore(opts.syncDbPath);
+  const viewsByTabId = new Map<string, HostWebContentsViewAdapter>();
+  const folderScanCache = new Map<
+    string,
+    {
+      syncedCount: number;
+      skippedFiles: Array<{ path: string; reason: string }>;
+      error?: string;
+    }
+  >();
+
+  let currentInstanceOrigin = normalizeInstanceOrigin(opts.homeUrl, {
+    allowDevHttp: opts.allowDevHttp,
+  });
+
+  const persistedOrigin = opts.instanceConfigStore?.getInstanceOrigin();
+  if (persistedOrigin) {
+    try {
+      currentInstanceOrigin = normalizeInstanceOrigin(persistedOrigin, {
+        allowDevHttp: opts.allowDevHttp,
+      });
+    } catch {
+      // Ignore corrupt persisted origin fail-closed.
+    }
+  }
+
+  const getAllowedInstanceOrigins = (): readonly string[] => {
+    const set = new Set<string>(opts.allowedInstanceOrigins);
+    set.add(currentInstanceOrigin);
+    return [...set];
+  };
+
+  let viewVisible = true;
+  const offline = false;
+  const pendingDecisions = 0;
+  let pendingView: HostWebContentsViewAdapter | null = null;
+  let stopped = false;
+  let quitting = false;
+
+  const stopOnce = (): void => {
+    if (stopped) return;
+    stopped = true;
+    opts.busSupervisor?.stop();
+    syncStore.close();
+  };
+
+  const shutdownAndQuit = (): void => {
+    if (quitting) return;
+    quitting = true;
+    stopOnce();
+    opts.appHost.quitNow();
+  };
+
+  const syncBoundsAndVisibility = (): void => {
+    const activeId = tabManager.getTabBarSnapshot().activeTabId;
+    const bounds = computeContentViewBounds(opts.windowHost.getContentBounds());
+    for (const [id, view] of viewsByTabId.entries()) {
+      view.setBounds(bounds);
+      view.setVisible(viewVisible && id === activeId);
+    }
+  };
+
+  const tabManager = createTabManager({
+    homeUrl: opts.homeUrl,
+    allowedInstanceOrigins: getAllowedInstanceOrigins,
+    allowDevHttp: opts.allowDevHttp,
+    localPreviewOrigin: opts.localPreviewOrigin,
+    openExternal: (url) => opts.shell.openExternal(url),
+    createView: (prefs) => {
+      const view = opts.createView(prefs);
+      pendingView = view;
+      return view;
+    },
+  });
+
+  if (pendingView) {
+    const homeId = tabManager.getTabBarSnapshot().homeTab.id;
+    viewsByTabId.set(homeId, pendingView);
+    pendingView = null;
+  }
+
+  const origOpenTab = tabManager.openTab.bind(tabManager);
+  const origOpenLocalPreview = tabManager.openLocalPreview.bind(tabManager);
+  const origActivateTab = tabManager.activateTab.bind(tabManager);
+  const origCloseTab = tabManager.closeTab.bind(tabManager);
+
+  const wrappedTabManager: TabManager = {
+    ...tabManager,
+    openTab(url: string, title?: string) {
+      const summary = origOpenTab(url, title);
+      if (pendingView) {
+        viewsByTabId.set(summary.id, pendingView);
+        pendingView = null;
+      }
+      syncBoundsAndVisibility();
+      return summary;
+    },
+    openLocalPreview(url: string, title?: string) {
+      const summary = origOpenLocalPreview(url, title);
+      if (pendingView) {
+        viewsByTabId.set(summary.id, pendingView);
+        pendingView = null;
+      }
+      syncBoundsAndVisibility();
+      return summary;
+    },
+    activateTab(tabId: string) {
+      const ok = origActivateTab(tabId);
+      if (ok) syncBoundsAndVisibility();
+      return ok;
+    },
+    closeTab(tabId: string) {
+      const ok = origCloseTab(tabId);
+      if (ok) {
+        viewsByTabId.delete(tabId);
+        syncBoundsAndVisibility();
+      }
+      return ok;
+    },
+  };
+
+  const scanAndCacheFolderSafe = (
+    folderId: string,
+    rootPath: string,
+  ): {
+    syncedCount: number;
+    skippedFiles: Array<{ path: string; reason: string }>;
+    error?: string;
+  } => {
+    try {
+      const scan = scanSyncedFolder(rootPath);
+      const entry = {
+        syncedCount: scan.files.length,
+        skippedFiles: scan.skipped.map((s) => ({
+          path: s.relPath,
+          reason: skipReasonLabel(s.reason),
+        })),
+      };
+      folderScanCache.set(folderId, entry);
+      return entry;
+    } catch (err) {
+      const entry = {
+        syncedCount: 0,
+        skippedFiles: [],
+        error:
+          err instanceof Error
+            ? err.message
+            : "Synced folder is unavailable on disk",
+      };
+      folderScanCache.set(folderId, entry);
+      return entry;
+    }
+  };
+
+  const resolveFolderStatus = (
+    folderId: string,
+    paused: boolean,
+    cached: { syncedCount: number; error?: string },
+  ): DesktopFolderSummary["status"] => {
+    if (cached.error) return "error";
+    if (paused) return "paused";
+    if (cached.syncedCount === 0) return "synced";
+    const tracked = syncStore.listFiles(currentInstanceOrigin, folderId);
+    if (
+      tracked.length >= cached.syncedCount &&
+      tracked.every((f) => f.syncState === "synced")
+    ) {
+      return "synced";
+    }
+    return "syncing";
+  };
+
+  const listFolderSummaries = (): DesktopFolderSummary[] => {
+    if (stopped) return [];
+    const records = syncStore.listFolders(currentInstanceOrigin);
+    return records.map((rec) => {
+      const cached =
+        folderScanCache.get(rec.folderId) ??
+        scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
+      return {
+        id: rec.folderId,
+        name: rec.displayName,
+        localPath: rec.rootPath,
+        syncedCount: cached.syncedCount,
+        status: resolveFolderStatus(rec.folderId, rec.paused, cached),
+        errorMessage: cached.error,
+        skippedFiles: cached.skippedFiles,
+      };
+    });
+  };
+
+  const refreshTrayMenu = (): void => {
+    if (!opts.trayHost || stopped) return;
+    const folders = listFolderSummaries();
+    const allPaused =
+      folders.length > 0 && folders.every((f) => f.status === "paused");
+    const anySyncing = folders.some((f) => f.status === "syncing");
+    const syncStatus: TraySyncStatus = offline
+      ? "offline"
+      : allPaused
+        ? "paused"
+        : anySyncing
+          ? "syncing"
+          : "synced";
+    const items = buildTrayMenuModel({
+      syncStatus,
+      pendingDecisions,
+      paused: allPaused,
+      folders: folders.map((f) => ({
+        folderId: f.id,
+        displayName: f.localPath,
+        fileCount: f.syncedCount,
+        paused: f.status === "paused",
+      })),
+      platform,
+    });
+    opts.trayHost.updateMenu(items);
+  };
+
+  const notifyStateChanged = (): void => {
+    refreshTrayMenu();
+    opts.windowHost.sendToChrome("app:state-changed", {});
+  };
+
+  const handleCloseAttempt = async (): Promise<QuitGuardDecision> => {
+    if (quitting) return { action: "proceed" };
+    const decision = await wrappedTabManager.requestQuit({
+      flushDirty: opts.flushDirtyTabs,
+    });
+    if (decision.action === "proceed") {
+      shutdownAndQuit();
+      return decision;
+    }
+    viewVisible = false;
+    syncBoundsAndVisibility();
+    opts.windowHost.sendToChrome("app:quit-guard", {
+      dirtyTabs: decision.dirtyTabs,
+    });
+    return decision;
+  };
+
+  registerDesktopIpc({
+    ipcMain: opts.ipcMain,
+    expectedSender: opts.expectedSender,
+    allowedInstanceOrigins: getAllowedInstanceOrigins,
+    allowDevHttp: opts.allowDevHttp,
+    dialog: opts.dialog,
+    safeStorage: opts.safeStorage,
+    tokenStore: opts.tokenStore,
+    tokenKey,
+    tabs: {
+      list: () => wrappedTabManager.getTabBarSnapshot(),
+      open: (url) => {
+        const opened = wrappedTabManager.openTab(url);
+        notifyStateChanged();
+        return opened;
+      },
+      close: (tabId) => {
+        const closed = wrappedTabManager.closeTab(tabId);
+        notifyStateChanged();
+        return closed;
+      },
+      activate: (tabId) => {
+        const ok = wrappedTabManager.activateTab(tabId);
+        notifyStateChanged();
+        return ok;
+      },
+    },
+    auth: {
+      startSignIn: async (origin) => {
+        const result = await opts.signInRunner(origin);
+        if (!opts.safeStorage.isEncryptionAvailable()) {
+          throw new Error("OS keychain encryption is unavailable");
+        }
+        const encrypted = opts.safeStorage.encryptString(result.sessionToken);
+        opts.tokenStore.set(tokenKey, encrypted);
+        currentInstanceOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
+          allowDevHttp: opts.allowDevHttp,
+        });
+        opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
+        notifyStateChanged();
+        return { ok: true, instanceOrigin: currentInstanceOrigin };
+      },
+      getInstanceOrigin: () => currentInstanceOrigin,
+    },
+    connectors: {
+      detect: () => opts.detectConnectorsFn(),
+      connect: async (id) => {
+        const res = await opts.connectConnectorFn(id);
+        notifyStateChanged();
+        return res;
+      },
+      updateAll: async () => {
+        const detected = await opts.detectConnectorsFn();
+        let updated = 0;
+        for (const item of detected) {
+          if (item.detected && item.status === "update_available") {
+            const res = await opts.connectConnectorFn(item.id);
+            if (res.ok) updated += 1;
+          }
+        }
+        notifyStateChanged();
+        return { updated };
+      },
+      openDocs: (connectorId: ConnectorDocsId) => {
+        const docsUrl = CONNECTOR_DOCS_URLS[connectorId];
+        opts.shell.openExternal(docsUrl);
+        return { ok: true };
+      },
+    },
+    folders: {
+      addPickedFolder: async (pickedPath) => {
+        const canonicalPicked = canonicalOrRaw(pickedPath);
+        const existing = syncStore.listFolders(currentInstanceOrigin);
+        if (
+          existing.some(
+            (rec) => canonicalOrRaw(rec.rootPath) === canonicalPicked,
+          )
+        ) {
+          return {
+            duplicate: true,
+            error: "This folder is already synced with Open Artifacts.",
+          };
+        }
+
+        const folderId = `fld_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        const displayName = basename(pickedPath) || "Synced Folder";
+        syncStore.addFolder({
+          folderId,
+          instanceOrigin: currentInstanceOrigin,
+          rootPath: pickedPath,
+          displayName,
+        });
+
+        let scan: ReturnType<typeof scanSyncedFolder>;
+        try {
+          scan = scanSyncedFolder(pickedPath);
+        } catch (err) {
+          syncStore.removeFolder(currentInstanceOrigin, folderId);
+          throw new Error(
+            err instanceof Error
+              ? `Could not inspect folder: ${err.message}`
+              : "Could not inspect selected folder",
+          );
+        }
+
+        const cached = {
+          syncedCount: scan.files.length,
+          skippedFiles: scan.skipped.map((s) => ({
+            path: s.relPath,
+            reason: skipReasonLabel(s.reason),
+          })),
+        };
+        folderScanCache.set(folderId, cached);
+        notifyStateChanged();
+        return {
+          id: folderId,
+          name: displayName,
+          localPath: pickedPath,
+          syncedCount: cached.syncedCount,
+          status: resolveFolderStatus(folderId, false, cached),
+          skippedFiles: cached.skippedFiles,
+        } satisfies DesktopFolderSummary;
+      },
+      list: () => listFolderSummaries(),
+      remove: (folderId) => {
+        syncStore.removeFolder(currentInstanceOrigin, folderId);
+        folderScanCache.delete(folderId);
+        notifyStateChanged();
+        return { ok: true };
+      },
+      reveal: (folderId) => {
+        const rec = syncStore.getFolder(currentInstanceOrigin, folderId);
+        if (!rec) return { ok: false };
+        opts.shell.showItemInFolder(rec.rootPath);
+        return { ok: true };
+      },
+      pause: (folderId) => {
+        syncStore.setFolderPaused(currentInstanceOrigin, folderId, true);
+        notifyStateChanged();
+        return { ok: true };
+      },
+      resume: (folderId) => {
+        syncStore.setFolderPaused(currentInstanceOrigin, folderId, false);
+        notifyStateChanged();
+        return { ok: true };
+      },
+      retry: (folderId) => {
+        const rec = syncStore.getFolder(currentInstanceOrigin, folderId);
+        if (!rec) return { ok: false };
+        scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
+        notifyStateChanged();
+        return { ok: true };
+      },
+    },
+    app: {
+      status: () => ({
+        offline,
+        liveAgentCount: 0,
+        busStatus: opts.busSupervisor?.getStatus() ?? null,
+      }),
+      checkUpdates: async () =>
+        opts.appHost.checkUpdates
+          ? opts.appHost.checkUpdates()
+          : { status: "idle" },
+      restartToUpdate: async () => {
+        const decision = await wrappedTabManager.requestQuit({
+          flushDirty: opts.flushDirtyTabs,
+        });
+        if (decision.action === "prompt") {
+          viewVisible = false;
+          syncBoundsAndVisibility();
+          opts.windowHost.sendToChrome("app:quit-guard", {
+            dirtyTabs: decision.dirtyTabs,
+            reason: "update",
+          });
+          return {
+            ok: false,
+            blockedByDirtyTabs: true,
+            dirtyTabs: decision.dirtyTabs,
+          };
+        }
+        quitting = true;
+        stopOnce();
+        return opts.appHost.restartToUpdate();
+      },
+      submitQuitDecision: async (decision: QuitDecisionAction) => {
+        if (decision === "cancel") {
+          viewVisible = true;
+          syncBoundsAndVisibility();
+          return { ok: true };
+        }
+        if (decision === "quit-anyway") {
+          shutdownAndQuit();
+          return { ok: true };
+        }
+        const retryDecision = await wrappedTabManager.requestQuit({
+          flushDirty: opts.flushDirtyTabs,
+        });
+        if (retryDecision.action === "proceed") {
+          shutdownAndQuit();
+        }
+        return retryDecision;
+      },
+      setViewVisible: (visible: boolean) => {
+        viewVisible = visible;
+        syncBoundsAndVisibility();
+        return { ok: true };
+      },
+    },
+    window: {
+      minimize: () => {
+        opts.windowHost.minimize();
+        return { ok: true };
+      },
+      maximize: () => {
+        opts.windowHost.maximize();
+        return { ok: true };
+      },
+      close: () => {
+        opts.windowHost.close();
+        return { ok: true };
+      },
+    },
+  });
+
+  const handleTrayAction = async (itemId: string): Promise<void> => {
+    if (itemId === "open-workspace" || itemId === "needs-decision") {
+      opts.windowHost.focus();
+      return;
+    }
+    if (itemId === "toggle-pause") {
+      if (stopped) return;
+      const records = syncStore.listFolders(currentInstanceOrigin);
+      const allPaused = records.length > 0 && records.every((r) => r.paused);
+      for (const rec of records) {
+        syncStore.setFolderPaused(
+          currentInstanceOrigin,
+          rec.folderId,
+          !allPaused,
+        );
+      }
+      notifyStateChanged();
+      return;
+    }
+    if (itemId === "quit") {
+      await handleCloseAttempt();
+    }
+  };
+
+  return {
+    tabManager: wrappedTabManager,
+    syncStore,
+    start() {
+      opts.busSupervisor?.start();
+      syncBoundsAndVisibility();
+      refreshTrayMenu();
+    },
+    stop() {
+      stopOnce();
+    },
+    handleWindowResize() {
+      syncBoundsAndVisibility();
+    },
+    handleCloseAttempt,
+    handleTrayAction,
+    refreshTrayMenu,
+  };
+}

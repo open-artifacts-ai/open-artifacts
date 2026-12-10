@@ -30,6 +30,24 @@ export const CONNECTOR_IDS = [
 
 export type ConnectorId = (typeof CONNECTOR_IDS)[number];
 
+export type ConnectorDocsId = ConnectorId | "gemini";
+
+export const CONNECTOR_DOCS_URLS: Readonly<Record<ConnectorDocsId, string>> =
+  Object.freeze({
+    "claude-desktop":
+      "https://open-artifacts.com/docs/connectors/claude-desktop",
+    vscode: "https://open-artifacts.com/docs/connectors/vscode",
+    cursor: "https://open-artifacts.com/docs/connectors/cursor",
+    "claude-code": "https://open-artifacts.com/docs/connectors/claude-code",
+    codex: "https://open-artifacts.com/docs/connectors/codex",
+    antigravity: "https://open-artifacts.com/docs/connectors/antigravity",
+    chatgpt: "https://open-artifacts.com/docs/connectors/chatgpt",
+    pi: "https://open-artifacts.com/docs/connectors/pi",
+    opencode: "https://open-artifacts.com/docs/connectors/opencode",
+    hermes: "https://open-artifacts.com/docs/connectors/hermes",
+    gemini: "https://open-artifacts.com/docs/connectors/gemini",
+  });
+
 export type ConnectorCategory =
   | "desktop-app"
   | "editor"

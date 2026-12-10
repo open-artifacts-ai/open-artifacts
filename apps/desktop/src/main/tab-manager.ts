@@ -63,7 +63,7 @@ export type QuitGuardDecision =
 
 export interface TabManagerOptions {
   homeUrl: string;
-  allowedInstanceOrigins: readonly string[];
+  allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
   maxVisibleTabs?: number;
@@ -144,10 +144,24 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     opts.openExternal(url);
   };
 
-  const normalizedAllowed = opts.allowedInstanceOrigins.map((o) =>
-    normalizeInstanceOrigin(o, { allowDevHttp }),
-  );
-  const allowedSet = new Set(normalizedAllowed);
+  const getNormalizedAllowed = (): string[] => {
+    const raw =
+      typeof opts.allowedInstanceOrigins === "function"
+        ? opts.allowedInstanceOrigins()
+        : opts.allowedInstanceOrigins;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const origin of raw) {
+      const normalized = normalizeInstanceOrigin(origin, { allowDevHttp });
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        out.push(normalized);
+      }
+    }
+    return out;
+  };
+  // Validate initial origins eagerly at construction time.
+  getNormalizedAllowed();
 
   const wireGuards = (
     view: WebContentsViewAdapter,
@@ -162,7 +176,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const decision = decideNavigation({
         sourceZone: zone,
         targetUrl,
-        allowedInstanceOrigins: normalizedAllowed,
+        allowedInstanceOrigins: getNormalizedAllowed(),
         allowDevHttp,
         localPreviewOrigin: opts.localPreviewOrigin,
         isMainFrame,
@@ -205,6 +219,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
 
   const assertAllowedServerUrl = (rawUrl: string): string => {
     const origin = normalizeInstanceOrigin(rawUrl, { allowDevHttp });
+    const allowedSet = new Set(getNormalizedAllowed());
     if (!allowedSet.has(origin)) {
       throw new Error(`Disallowed tab URL origin: ${origin}`);
     }
@@ -261,7 +276,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const decision = decideNavigation({
         sourceZone: "local-page",
         targetUrl: rawUrl,
-        allowedInstanceOrigins: normalizedAllowed,
+        allowedInstanceOrigins: getNormalizedAllowed(),
         allowDevHttp,
         localPreviewOrigin: opts.localPreviewOrigin,
         isMainFrame: true,

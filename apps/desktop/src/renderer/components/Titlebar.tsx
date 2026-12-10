@@ -17,6 +17,7 @@ export interface TitlebarProps {
   onActivateTab: (tabId: string) => void;
   onCloseTab: (tabId: string) => void;
   onToggleUpdatePopover?: () => void;
+  onOverflowOpenChange?: (open: boolean) => void;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
@@ -39,6 +40,7 @@ export function Titlebar({
   onActivateTab,
   onCloseTab,
   onToggleUpdatePopover,
+  onOverflowOpenChange,
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
@@ -46,7 +48,17 @@ export function Titlebar({
   const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
   const overflowPopoverRef = useRef<HTMLDivElement | null>(null);
   const overflowTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const closeOverflow = useCallback(() => setOverflowOpen(false), []);
+  const setOverflowState = useCallback(
+    (next: boolean) => {
+      setOverflowOpen(next);
+      onOverflowOpenChange?.(next);
+    },
+    [onOverflowOpenChange],
+  );
+  const closeOverflow = useCallback(
+    () => setOverflowState(false),
+    [setOverflowState],
+  );
 
   const totalArtifactTabs =
     snapshot.visibleTabs.length + snapshot.overflowTabs.length;
@@ -125,7 +137,7 @@ export function Titlebar({
               className={`oa-tab-more${snapshot.overflowTabs.length === 0 ? " oa-more-compact-only" : ""}`}
               aria-expanded={overflowOpen}
               aria-haspopup="dialog"
-              onClick={() => setOverflowOpen((prev) => !prev)}
+              onClick={() => setOverflowState(!overflowOpen)}
             >
               {snapshot.overflowTabs.length > 0 && (
                 <span className="oa-more-desktop">

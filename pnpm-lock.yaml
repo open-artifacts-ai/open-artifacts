@@ -248,6 +248,9 @@ importers:
       '@oa/desktop-core':
         specifier: workspace:*
         version: link:../../packages/desktop-core
+      '@oa/local-sync':
+        specifier: workspace:*
+        version: link:../../packages/local-sync
       '@oa/ui':
         specifier: workspace:*
         version: link:../../packages/ui

@@ -82,6 +82,7 @@ export interface DesktopShellProps {
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
+  onViewVisibleChange?: (visible: boolean) => void;
 }
 
 /**
@@ -142,12 +143,14 @@ export function DesktopShell({
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
+  onViewVisibleChange,
 }: DesktopShellProps) {
   const [localSignInMode, setLocalSignInMode] =
     useState<SignInMode>(signInMode);
   const [updatePopoverOpen, setUpdatePopoverOpen] = useState(
     updatePopoverOpenDefault,
   );
+  const [overflowOpen, setOverflowOpen] = useState(overflowOpenDefault);
   const [quickOpen, setQuickOpen] = useState(quickOpenDefault);
   const [showQuitGuard, setShowQuitGuard] = useState(
     Boolean(quitGuardDirtyTabs && quitGuardDirtyTabs.length > 0),
@@ -155,6 +158,17 @@ export function DesktopShell({
   const updatePopoverRef = useRef<HTMLDivElement | null>(null);
   const updateTriggerRef = useRef<HTMLButtonElement | null>(null);
   const closeUpdatePopover = useCallback(() => setUpdatePopoverOpen(false), []);
+
+  const webviewVisible =
+    screen === "workspace" &&
+    !quickOpen &&
+    !updatePopoverOpen &&
+    !overflowOpen &&
+    !showQuitGuard;
+
+  useEffect(() => {
+    onViewVisibleChange?.(webviewVisible);
+  }, [webviewVisible, onViewVisibleChange]);
 
   useDismissablePopover(
     updatePopoverOpen && updateState.status !== "idle",
@@ -306,6 +320,7 @@ export function DesktopShell({
         onActivateTab={(tabId) => onActivateTab?.(tabId)}
         onCloseTab={(tabId) => onCloseTab?.(tabId)}
         onToggleUpdatePopover={() => setUpdatePopoverOpen((prev) => !prev)}
+        onOverflowOpenChange={setOverflowOpen}
         onWindowMinimize={onWindowMinimize}
         onWindowMaximize={onWindowMaximize}
         onWindowClose={onWindowClose}
