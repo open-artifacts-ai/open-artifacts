@@ -34,6 +34,7 @@ export {
 } from "./ipc-contract.ts";
 export {
   APP_SCHEME,
+  CHROME_ORIGIN_HOST,
   DEEP_LINK_SCHEME,
   type DesktopZone,
   decideNavigation,
@@ -45,6 +46,7 @@ export {
   normalizeInstanceOrigin,
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
+  type WindowOpenDisposition,
   type WindowOpenInput,
   webPreferencesForZone,
 } from "./origins.ts";

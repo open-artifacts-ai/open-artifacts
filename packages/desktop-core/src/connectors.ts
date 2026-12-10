@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
-  copyFileSync,
+  fchmodSync,
   constants as fsConstants,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readFileSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -165,7 +166,22 @@ const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const SAFE_SERVER_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const SECRET_KEY_RE =
-  /^(?:(?:proxy[-_])?authorization|x[-_]?api[-_]?key|api[-_]?key|cookie|credential(?:s)?|(?:.*[-_])?(?:access|auth|api|refresh|session|pat|bearer|oa)[-_]?token|token|.*secret.*|.*password.*)$/i;
+  /^(?:(?:proxy[-_])?authorization|cookie|credential(?:s)?|.*(?:^|[-_])(?:token|key|secret|password|passwd|pwd)(?:s)?)$/i;
+const NON_SECRET_KEY_ALLOWLIST = new Set([
+  "max_tokens",
+  "maxtokens",
+  "max-tokens",
+  "prompt_tokens",
+  "completion_tokens",
+  "context_tokens",
+  "keyboard",
+  "keybind",
+  "keybindings",
+  "sort_key",
+  "primary_key",
+  "foreign_key",
+  "public_key",
+]);
 const BEARER_OR_BASIC_RE = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/i;
 const OA_PAT_RE = /\boa_pat_[A-Za-z0-9_-]{8,}\b/;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/;
@@ -282,7 +298,16 @@ function inspectSecretValue(value: unknown, seen: Set<unknown>): void {
   }
 
   for (const [k, v] of Object.entries(value)) {
-    if (SECRET_KEY_RE.test(k) && typeof v === "string" && v.trim().length > 0) {
+    const normalizedKey = k
+      .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+      .toLowerCase();
+    if (
+      !NON_SECRET_KEY_ALLOWLIST.has(k.toLowerCase()) &&
+      !NON_SECRET_KEY_ALLOWLIST.has(normalizedKey) &&
+      (SECRET_KEY_RE.test(k) || SECRET_KEY_RE.test(normalizedKey)) &&
+      typeof v === "string" &&
+      v.trim().length > 0
+    ) {
       throw new PlaintextSecretError(
         `Refusing to write secret key "${k}" into connector config`,
       );
@@ -306,7 +331,81 @@ export interface MergeJsonMcpOptions {
 }
 
 /**
- * Merges a single MCP server entry into an existing JSON config string without clobbering
+ * Strips JSONC line comments (`//`), block comments (`/* ... *\/`), and trailing commas
+ * outside double-quoted strings while preserving strings (including `https://...`).
+ */
+function stripJsonc(raw: string): string {
+  let noComments = "";
+  let inString = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      noComments += ch;
+      if (ch === "\\" && i + 1 < raw.length) {
+        noComments += raw[i + 1];
+        i++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      noComments += ch;
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i++;
+      if (i < raw.length) noComments += "\n";
+      continue;
+    }
+    if (ch === "/" && raw[i + 1] === "*") {
+      const end = raw.indexOf("*/", i + 2);
+      if (end === -1) {
+        throw new CorruptConfigError(
+          "Existing connector config has an unterminated block comment",
+        );
+      }
+      i = end + 1;
+      continue;
+    }
+    noComments += ch;
+  }
+
+  let cleaned = "";
+  inString = false;
+  for (let i = 0; i < noComments.length; i++) {
+    const ch = noComments[i];
+    if (inString) {
+      cleaned += ch;
+      if (ch === "\\" && i + 1 < noComments.length) {
+        cleaned += noComments[i + 1];
+        i++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j] ?? "")) j++;
+      if (noComments[j] === "}" || noComments[j] === "]") {
+        continue;
+      }
+    }
+    cleaned += ch;
+  }
+  return cleaned;
+}
+
+/**
+ * Merges a single MCP server entry into an existing JSON or JSONC config string without clobbering
  * unrelated keys or sibling servers. Rejects corrupt JSON, unsafe server names, and plaintext secrets.
  */
 export function mergeJsonMcpConfig(
@@ -327,8 +426,9 @@ export function mergeJsonMcpConfig(
   } else {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(existingRaw);
-    } catch {
+      parsed = JSON.parse(stripJsonc(existingRaw));
+    } catch (err) {
+      if (err instanceof CorruptConfigError) throw err;
       throw new CorruptConfigError(
         "Existing connector config is not valid JSON",
       );
@@ -385,8 +485,8 @@ function lstatOrNull(path: string) {
 
 /**
  * Atomically writes a connector configuration file, creating a single one-time `.oa-backup`
- * preserving the user's original pre-OA config (via `COPYFILE_EXCL`), fsyncing the temp file
- * created with `O_CREAT | O_EXCL` (`wx`), and refusing symlinks or directories.
+ * preserving the user's original pre-OA config via `O_NOFOLLOW` + `O_CREAT | O_EXCL` + `fchmodSync`,
+ * fsyncing both backup and temp fds before atomic rename, and refusing symlinks or directories.
  */
 export function writeConnectorConfigAtomic(
   targetPath: string,
@@ -395,6 +495,7 @@ export function writeConnectorConfigAtomic(
 ): void {
   const platform = opts.platform ?? process.platform;
   const backupSuffix = opts.backupSuffix ?? ".oa-backup";
+  const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
   const targetStat = lstatOrNull(targetPath);
   if (targetStat?.isSymbolicLink()) {
     throw new SymlinkRefusedError(
@@ -415,18 +516,61 @@ export function writeConnectorConfigAtomic(
 
   if (targetStat?.isFile()) {
     const backupPath = `${targetPath}${backupSuffix}`;
-    const backupStat = lstatOrNull(backupPath);
-    if (backupStat?.isSymbolicLink()) {
+    const existingBackupStat = lstatOrNull(backupPath);
+    if (existingBackupStat?.isSymbolicLink()) {
       throw new SymlinkRefusedError(
         `Refusing to use backup symlink: ${backupPath}`,
       );
     }
-    if (!backupStat) {
+    if (!existingBackupStat) {
+      let srcFd: number | undefined;
+      let originalBytes: Buffer;
       try {
-        copyFileSync(targetPath, backupPath, fsConstants.COPYFILE_EXCL);
-        if (platform !== "win32") chmodSync(backupPath, 0o600);
+        srcFd = openSync(targetPath, fsConstants.O_RDONLY | oNoFollow);
+        const fdStat = fstatSync(srcFd);
+        if (!fdStat.isFile()) {
+          throw new Error(
+            `Refusing to back up non-regular connector config: ${targetPath}`,
+          );
+        }
+        originalBytes = readFileSync(srcFd);
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        if ((err as NodeJS.ErrnoException).code === "ELOOP") {
+          throw new SymlinkRefusedError(
+            `Refusing to read connector config through symlink: ${targetPath}`,
+          );
+        }
+        throw err;
+      } finally {
+        if (srcFd !== undefined) closeSync(srcFd);
+      }
+
+      let backupFd: number | undefined;
+      try {
+        backupFd = openSync(
+          backupPath,
+          fsConstants.O_WRONLY |
+            fsConstants.O_CREAT |
+            fsConstants.O_EXCL |
+            oNoFollow,
+          platform !== "win32" ? 0o600 : 0o666,
+        );
+        writeSync(backupFd, originalBytes);
+        fsyncSync(backupFd);
+        if (platform !== "win32") fchmodSync(backupFd, 0o600);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (
+          code === "ELOOP" ||
+          (code === "EEXIST" && lstatOrNull(backupPath)?.isSymbolicLink())
+        ) {
+          throw new SymlinkRefusedError(
+            `Refusing to use backup symlink: ${backupPath}`,
+          );
+        }
+        if (code !== "EEXIST") throw err;
+      } finally {
+        if (backupFd !== undefined) closeSync(backupFd);
       }
     }
   }
@@ -436,15 +580,23 @@ export function writeConnectorConfigAtomic(
   try {
     fd = openSync(
       tmpPath,
-      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_EXCL |
+        oNoFollow,
       platform !== "win32" ? 0o600 : 0o666,
     );
     writeSync(fd, nextRaw, undefined, "utf8");
     fsyncSync(fd);
+    if (platform !== "win32") fchmodSync(fd, 0o600);
     closeSync(fd);
     fd = undefined;
+    if (lstatOrNull(targetPath)?.isSymbolicLink()) {
+      throw new SymlinkRefusedError(
+        `Refusing to write connector config through symlink: ${targetPath}`,
+      );
+    }
     renameSync(tmpPath, targetPath);
-    if (platform !== "win32") chmodSync(targetPath, 0o600);
   } catch (err) {
     if (fd !== undefined) {
       try {

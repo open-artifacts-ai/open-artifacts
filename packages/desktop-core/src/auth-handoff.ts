@@ -17,8 +17,18 @@ const SAFE_ERROR_RE = /^[a-z_]{1,64}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in callback URLs
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 
-/** Internal single-use registry so callers cannot reset consumed state externally. */
-const consumedHandoffs = new WeakSet<AuthHandoff>();
+/** Value-based single-use state registry (bounded FIFO) so clones and bad-code callbacks cannot replay. */
+const MAX_CONSUMED_STATES = 10_000;
+const consumedStates = new Set<string>();
+
+function markStateConsumed(state: string): void {
+  if (consumedStates.has(state)) return;
+  if (consumedStates.size >= MAX_CONSUMED_STATES) {
+    const oldest = consumedStates.values().next().value;
+    if (oldest !== undefined) consumedStates.delete(oldest);
+  }
+  consumedStates.add(state);
+}
 
 export interface CreateAuthHandoffOptions {
   instanceOrigin: string;
@@ -172,7 +182,7 @@ export function completeAuthCallback(
   callbackUrl: string,
   now: () => number = Date.now,
 ): AuthCallbackResult {
-  if (consumedHandoffs.has(handoff)) {
+  if (consumedStates.has(handoff.state)) {
     return { ok: false, reason: "replayed" };
   }
   if (now() > handoff.expiresAt) {
@@ -204,9 +214,11 @@ export function completeAuthCallback(
     return { ok: false, reason: "state_mismatch" };
   }
 
+  // Burn state immediately on match before inspecting error or code.
+  markStateConsumed(handoff.state);
+
   const rawErr = parsed.searchParams.get("error");
   if (rawErr !== null) {
-    consumedHandoffs.add(handoff);
     const error = SAFE_ERROR_RE.test(rawErr) ? rawErr : "unknown_error";
     return { ok: false, reason: "denied", error };
   }
@@ -216,6 +228,5 @@ export function completeAuthCallback(
     return { ok: false, reason: "invalid_code" };
   }
 
-  consumedHandoffs.add(handoff);
   return { ok: true, code, codeVerifier: handoff.codeVerifier };
 }

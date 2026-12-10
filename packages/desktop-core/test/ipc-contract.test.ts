@@ -6,6 +6,11 @@ import {
   validateIpcRequest,
 } from "../src/ipc-contract.ts";
 
+const VALID_SENDER = {
+  url: "app://desktop/index.html",
+  isMainFrame: true,
+} as const;
+
 describe("desktop IPC contract", () => {
   it("allows only explicitly enumerated verb channels", () => {
     expect(DESKTOP_IPC_CHANNELS).toContain("folders:pick-and-add");
@@ -16,22 +21,64 @@ describe("desktop IPC contract", () => {
     expect(isAllowedIpcChannel("daemon:token")).toBe(false);
   });
 
+  it("requires pinned app://desktop main-frame sender on every IPC request", () => {
+    expect(
+      validateIpcRequest("app:status", {}, { sender: VALID_SENDER }),
+    ).toEqual({});
+
+    // Missing sender fails closed.
+    expect(() =>
+      validateIpcRequest(
+        "app:status",
+        {},
+        {} as unknown as { sender: typeof VALID_SENDER },
+      ),
+    ).toThrow(IpcValidationError);
+
+    // Unpinned app: host, port, non-app scheme, and subframe all fail closed.
+    for (const badSender of [
+      { url: "app://evil/index.html", isMainFrame: true },
+      { url: "app://desktop:8080/index.html", isMainFrame: true },
+      { url: "app://user@desktop/index.html", isMainFrame: true },
+      { url: "https://artifacts.leourbina.com/", isMainFrame: true },
+      { url: "app://desktop/index.html", isMainFrame: false },
+    ]) {
+      expect(() =>
+        validateIpcRequest("app:status", {}, { sender: badSender }),
+      ).toThrow(IpcValidationError);
+    }
+  });
+
   it("rejects unknown channels with IpcValidationError", () => {
     expect(() =>
-      validateIpcRequest("fs:read", { path: "/etc/passwd" }),
+      validateIpcRequest(
+        "fs:read",
+        { path: "/etc/passwd" },
+        { sender: VALID_SENDER },
+      ),
     ).toThrow(IpcValidationError);
   });
 
   it("rejects any filesystem path input on folders:pick-and-add", () => {
-    expect(validateIpcRequest("folders:pick-and-add", {})).toEqual({});
+    expect(
+      validateIpcRequest("folders:pick-and-add", {}, { sender: VALID_SENDER }),
+    ).toEqual({});
     expect(() =>
-      validateIpcRequest("folders:pick-and-add", { path: "/Users/leo/secret" }),
+      validateIpcRequest(
+        "folders:pick-and-add",
+        { path: "/Users/leo/secret" },
+        { sender: VALID_SENDER },
+      ),
     ).toThrow(IpcValidationError);
   });
 
   it("validates opaque folderId on folders:remove and blocks path traversal", () => {
     expect(
-      validateIpcRequest("folders:remove", { folderId: "fld_Q4Board-01" }),
+      validateIpcRequest(
+        "folders:remove",
+        { folderId: "fld_Q4Board-01" },
+        { sender: VALID_SENDER },
+      ),
     ).toEqual({ folderId: "fld_Q4Board-01" });
 
     for (const badId of [
@@ -42,35 +89,48 @@ describe("desktop IPC contract", () => {
       "a".repeat(65),
     ]) {
       expect(() =>
-        validateIpcRequest("folders:remove", { folderId: badId }),
+        validateIpcRequest(
+          "folders:remove",
+          { folderId: badId },
+          { sender: VALID_SENDER },
+        ),
       ).toThrow(IpcValidationError);
     }
   });
 
   it("accepts only known ConnectorIds on connectors:connect", () => {
     expect(
-      validateIpcRequest("connectors:connect", { connectorId: "vscode" }),
+      validateIpcRequest(
+        "connectors:connect",
+        { connectorId: "vscode" },
+        { sender: VALID_SENDER },
+      ),
     ).toEqual({ connectorId: "vscode" });
     expect(
-      validateIpcRequest("connectors:connect", {
-        connectorId: "claude-desktop",
-      }),
+      validateIpcRequest(
+        "connectors:connect",
+        { connectorId: "claude-desktop" },
+        { sender: VALID_SENDER },
+      ),
     ).toEqual({ connectorId: "claude-desktop" });
 
     expect(() =>
-      validateIpcRequest("connectors:connect", {
-        connectorId: "/etc/hosts",
-      }),
+      validateIpcRequest(
+        "connectors:connect",
+        { connectorId: "/etc/hosts" },
+        { sender: VALID_SENDER },
+      ),
     ).toThrow(IpcValidationError);
     expect(() =>
-      validateIpcRequest("connectors:connect", {
-        connectorId: "vscode",
-        configPath: "/tmp/evil.json",
-      }),
+      validateIpcRequest(
+        "connectors:connect",
+        { connectorId: "vscode", configPath: "/tmp/evil.json" },
+        { sender: VALID_SENDER },
+      ),
     ).toThrow(IpcValidationError);
   });
 
-  it("restricts tabs:open to allowedInstanceOrigins and enforces chrome sender frame checks", () => {
+  it("restricts tabs:open to allowedInstanceOrigins and validates auth:start-sign-in", () => {
     const allowed = ["https://artifacts.leourbina.com"];
     expect(
       validateIpcRequest(
@@ -78,7 +138,7 @@ describe("desktop IPC contract", () => {
         {
           url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
         },
-        { allowedInstanceOrigins: allowed },
+        { sender: VALID_SENDER, allowedInstanceOrigins: allowed },
       ),
     ).toEqual({
       url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
@@ -89,15 +149,17 @@ describe("desktop IPC contract", () => {
       validateIpcRequest(
         "tabs:open",
         { url: "https://evil.example.com/phish" },
-        { allowedInstanceOrigins: allowed },
+        { sender: VALID_SENDER, allowedInstanceOrigins: allowed },
       ),
     ).toThrow(IpcValidationError);
 
     // Fails closed if allowedInstanceOrigins is omitted for tabs:open.
     expect(() =>
-      validateIpcRequest("tabs:open", {
-        url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
-      }),
+      validateIpcRequest(
+        "tabs:open",
+        { url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq" },
+        { sender: VALID_SENDER },
+      ),
     ).toThrow(IpcValidationError);
 
     for (const badUrl of [
@@ -110,53 +172,25 @@ describe("desktop IPC contract", () => {
         validateIpcRequest(
           "tabs:open",
           { url: badUrl },
-          { allowedInstanceOrigins: allowed },
+          { sender: VALID_SENDER, allowedInstanceOrigins: allowed },
         ),
       ).toThrow(IpcValidationError);
     }
-
-    // Sender frame verification rejects non-app: or subframe senders.
-    expect(
-      validateIpcRequest(
-        "app:status",
-        {},
-        { sender: { url: "app://desktop/index.html", isMainFrame: true } },
-      ),
-    ).toEqual({});
-
-    expect(() =>
-      validateIpcRequest(
-        "app:status",
-        {},
-        {
-          sender: {
-            url: "https://artifacts.leourbina.com/",
-            isMainFrame: true,
-          },
-        },
-      ),
-    ).toThrow(IpcValidationError);
-
-    expect(() =>
-      validateIpcRequest(
-        "app:status",
-        {},
-        { sender: { url: "app://desktop/index.html", isMainFrame: false } },
-      ),
-    ).toThrow(IpcValidationError);
 
     expect(
       validateIpcRequest(
         "auth:start-sign-in",
         { instanceOrigin: "http://localhost:8787/login" },
-        { allowDevHttp: true },
+        { sender: VALID_SENDER, allowDevHttp: true },
       ),
     ).toEqual({ instanceOrigin: "http://localhost:8787" });
 
     expect(() =>
-      validateIpcRequest("auth:start-sign-in", {
-        instanceOrigin: "http://localhost:8787",
-      }),
+      validateIpcRequest(
+        "auth:start-sign-in",
+        { instanceOrigin: "http://localhost:8787" },
+        { sender: VALID_SENDER },
+      ),
     ).toThrow(IpcValidationError);
   });
 });

@@ -111,13 +111,14 @@ describe("model- and harness-independent Connector Registry", () => {
     ).toThrow();
   });
 
-  it("rejects plaintext tokens, PATs, Bearer/Basic headers, cookies, JWTs, and URL credentials without false-positiving max_tokens", () => {
+  it("rejects common secret env/header keys, PATs, Bearer/Basic headers, cookies, JWTs, and URL creds without false-positiving max_tokens", () => {
     expect(() =>
       assertNoPlaintextSecrets({
         command: "/Applications/OpenArtifacts/OpenArtifacts",
         args: ["mcp", "claude"],
         env: { ELECTRON_RUN_AS_NODE: "1" },
         max_tokens: 4096,
+        maxTokens: "4096",
       }),
     ).not.toThrow();
 
@@ -126,6 +127,12 @@ describe("model- and harness-independent Connector Registry", () => {
       { headers: { "Proxy-Authorization": "Basic dXNlcjpwYXNz" } },
       { headers: { Cookie: "session=abc123" } },
       { env: { OA_API_TOKEN: "anything" } },
+      { env: { GITHUB_TOKEN: "ghp_1234567890" } },
+      { env: { ANTHROPIC_API_KEY: "sk-ant-123" } },
+      { env: { OPENAI_API_KEY: "sk-openai-123" } },
+      { env: { NPM_TOKEN: "npm_12345" } },
+      { env: { SLACK_BOT_TOKEN: "xoxb-12345" } },
+      { env: { private_key: "-----BEGIN PRIVATE KEY-----" } },
       { env: { X_API_KEY: "key-123" } },
       { args: ["--token", "oa_pat_AbCdEf1234567890"] },
       { url: "https://user:pass@artifacts.leourbina.com/mcp" },
@@ -142,7 +149,7 @@ describe("model- and harness-independent Connector Registry", () => {
     }
   });
 
-  it("merges JSON MCP configs preserving unrelated keys, sibling servers, and idempotency", () => {
+  it("merges JSON and JSONC (VS Code comments & trailing commas) MCP configs preserving siblings and idempotency", () => {
     const existing = JSON.stringify(
       {
         theme: "dark",
@@ -182,8 +189,18 @@ describe("model- and harness-independent Connector Registry", () => {
     });
     expect(second.changed).toBe(false);
 
-    // VS Code uses "servers" root key cleanly on empty/null config.
-    const vscode = mergeJsonMcpConfig(null, {
+    // VS Code JSONC with line comments, block comments, trailing commas, and https:// inside strings.
+    const vscodeJsonc = `{
+      // User's existing VS Code MCP config
+      "servers": {
+        /* Keep this server intact */
+        "docs": {
+          "type": "http",
+          "url": "https://docs.example.com/mcp",
+        },
+      },
+    }`;
+    const vscode = mergeJsonMcpConfig(vscodeJsonc, {
       rootKey: "servers",
       serverName: "open-artifacts",
       entry: { type: "http", url: "https://artifacts.leourbina.com/mcp" },
@@ -191,6 +208,10 @@ describe("model- and harness-independent Connector Registry", () => {
     expect(vscode.changed).toBe(true);
     expect(JSON.parse(vscode.nextRaw)).toEqual({
       servers: {
+        docs: {
+          type: "http",
+          url: "https://docs.example.com/mcp",
+        },
         "open-artifacts": {
           type: "http",
           url: "https://artifacts.leourbina.com/mcp",
@@ -232,7 +253,7 @@ describe("model- and harness-independent Connector Registry", () => {
     }
   });
 
-  it("writes atomically, preserves the original backup across repeated updates, and refuses symlinks and directories", () => {
+  it("writes atomically, preserves the original backup, and refuses target/backup symlinks and directories", () => {
     const dir = makeTempDir();
     const target = join(dir, "nested", "claude_desktop_config.json");
 
@@ -249,6 +270,9 @@ describe("model- and harness-independent Connector Registry", () => {
     expect(readFileSync(`${target}.oa-backup`, "utf8")).toBe(
       '{"mcpServers":{}}\n',
     );
+    if (process.platform !== "win32") {
+      expect(statSync(`${target}.oa-backup`).mode & 0o777).toBe(0o600);
+    }
 
     // Third write must NOT overwrite the original pre-OA .oa-backup!
     writeConnectorConfigAtomic(target, '{"mcpServers":{"a":{},"b":{}}}\n');
@@ -258,6 +282,17 @@ describe("model- and harness-independent Connector Registry", () => {
     expect(readFileSync(`${target}.oa-backup`, "utf8")).toBe(
       '{"mcpServers":{}}\n',
     );
+
+    // Planted symlink at backup path must be refused without touching symlink target.
+    const cfgWithBackupLink = join(dir, "cfg-backup-link.json");
+    const victimFile = join(dir, "victim.txt");
+    writeFileSync(cfgWithBackupLink, '{"orig":true}\n');
+    writeFileSync(victimFile, "do-not-touch");
+    symlinkSync(victimFile, `${cfgWithBackupLink}.oa-backup`);
+    expect(() =>
+      writeConnectorConfigAtomic(cfgWithBackupLink, '{"next":true}\n'),
+    ).toThrow(SymlinkRefusedError);
+    expect(readFileSync(victimFile, "utf8")).toBe("do-not-touch");
 
     // Directory target must be refused.
     const dirTarget = join(dir, "config-dir");

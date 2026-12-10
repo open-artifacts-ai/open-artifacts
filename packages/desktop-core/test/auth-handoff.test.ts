@@ -6,7 +6,7 @@ import {
 } from "../src/auth-handoff.ts";
 
 describe("system-browser OAuth/PKCE handoff", () => {
-  it("generates valid S256 PKCE handoff and completes once on matching custom-scheme callback", () => {
+  it("generates valid S256 PKCE handoff and blocks replays even across cloned handoff objects", () => {
     let now = 1_700_000_000_000;
     const handoff = createAuthHandoff({
       instanceOrigin: "https://artifacts.leourbina.com",
@@ -42,12 +42,23 @@ describe("system-browser OAuth/PKCE handoff", () => {
     });
 
     // Replay of the same callback must be rejected.
-    const replay = completeAuthCallback(
-      handoff,
-      `open-artifacts://auth/callback?code=auth_code_12345&state=${handoff.state}`,
-      () => now,
-    );
-    expect(replay).toEqual({ ok: false, reason: "replayed" });
+    expect(
+      completeAuthCallback(
+        handoff,
+        `open-artifacts://auth/callback?code=auth_code_12345&state=${handoff.state}`,
+        () => now,
+      ),
+    ).toEqual({ ok: false, reason: "replayed" });
+
+    // Shallow clone `{ ...handoff }` must ALSO be rejected (value-based state tracking).
+    const cloned = { ...handoff };
+    expect(
+      completeAuthCallback(
+        cloned,
+        `open-artifacts://auth/callback?code=auth_code_12345&state=${cloned.state}`,
+        () => now,
+      ),
+    ).toEqual({ ok: false, reason: "replayed" });
   });
 
   it("supports ephemeral loopback redirect URIs and rejects unsafe redirect URIs", () => {
@@ -92,7 +103,7 @@ describe("system-browser OAuth/PKCE handoff", () => {
     ).toThrow();
   });
 
-  it("rejects expired handoffs, mismatched state, wrong callback URI, denial errors, and unsafe codes", () => {
+  it("rejects expired handoffs, mismatched state, wrong callback URI, denial errors, and burns state on bad code", () => {
     const start = 5_000_000;
     const expired = createAuthHandoff({
       instanceOrigin: "https://artifacts.leourbina.com",
@@ -161,31 +172,18 @@ describe("system-browser OAuth/PKCE handoff", () => {
       ),
     ).toEqual({ ok: false, reason: "denied", error: "unknown_error" });
 
-    // Handoff consumed state is internal (cannot be reset via property mutation).
+    // Handoff object is frozen.
     const replayGuard = createAuthHandoff({
       instanceOrigin: "https://artifacts.leourbina.com",
       redirectUri: "open-artifacts://auth/callback",
       now: () => start,
     });
-    expect(
-      completeAuthCallback(
-        replayGuard,
-        `open-artifacts://auth/callback?code=once_only&state=${replayGuard.state}`,
-        () => start + 1_000,
-      ),
-    ).toMatchObject({ ok: true, code: "once_only" });
     expect(Object.isFrozen(replayGuard)).toBe(true);
     expect(() => {
       (replayGuard as unknown as Record<string, unknown>).consumed = false;
     }).toThrow(TypeError);
-    expect(
-      completeAuthCallback(
-        replayGuard,
-        `open-artifacts://auth/callback?code=once_only&state=${replayGuard.state}`,
-        () => start + 1_000,
-      ),
-    ).toEqual({ ok: false, reason: "replayed" });
 
+    // Matching state with bad code burns state immediately so subsequent callback fails as replayed.
     const badCode = createAuthHandoff({
       instanceOrigin: "https://artifacts.leourbina.com",
       redirectUri: "open-artifacts://auth/callback",
@@ -198,5 +196,12 @@ describe("system-browser OAuth/PKCE handoff", () => {
         () => start + 1_000,
       ),
     ).toEqual({ ok: false, reason: "invalid_code" });
+    expect(
+      completeAuthCallback(
+        badCode,
+        `open-artifacts://auth/callback?code=valid_code_later&state=${badCode.state}`,
+        () => start + 2_000,
+      ),
+    ).toEqual({ ok: false, reason: "replayed" });
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   APP_SCHEME,
+  CHROME_ORIGIN_HOST,
   DEEP_LINK_SCHEME,
   decideNavigation,
   decideWindowOpen,
@@ -11,11 +12,12 @@ import {
 } from "../src/origins.ts";
 
 describe("origins & partition security policy", () => {
-  it("exports distinct persistent partitions and app schemes", () => {
+  it("exports distinct persistent partitions, pinned chrome host, and app schemes", () => {
     expect(PARTITION_SERVERS).toBe("persist:oa-servers");
     expect(PARTITION_LOCAL_PAGES).toBe("persist:oa-local-pages");
     expect(PARTITION_SERVERS).not.toBe(PARTITION_LOCAL_PAGES);
     expect(APP_SCHEME).toBe("app:");
+    expect(CHROME_ORIGIN_HOST).toBe("desktop");
     expect(DEEP_LINK_SCHEME).toBe("open-artifacts:");
   });
 
@@ -95,14 +97,13 @@ describe("origins & partition security policy", () => {
               sourceZone: zone,
               targetUrl,
               allowedInstanceOrigins: allowed,
-              userGesture: true,
             }).action,
           ).toBe("block");
         }
       }
     });
 
-    it("allows app: routes in chrome and opens external HTTPS in OS browser", () => {
+    it("allows pinned app://desktop routes in chrome and opens external HTTPS in OS browser", () => {
       expect(
         decideNavigation({
           sourceZone: "chrome",
@@ -110,6 +111,14 @@ describe("origins & partition security policy", () => {
           allowedInstanceOrigins: allowed,
         }).action,
       ).toBe("allow");
+
+      expect(
+        decideNavigation({
+          sourceZone: "chrome",
+          targetUrl: "app://evil/index.html",
+          allowedInstanceOrigins: allowed,
+        }).action,
+      ).toBe("block");
 
       expect(
         decideNavigation({
@@ -123,7 +132,7 @@ describe("origins & partition security policy", () => {
       });
     });
 
-    it("allows same-origin instance navigation in server zone, blocks silent off-instance redirects, and rejects lookalike hosts", () => {
+    it("allows same-origin instance navigation in server zone, blocks off-instance redirects and subframes, and opens main-frame external links", () => {
       expect(
         decideNavigation({
           sourceZone: "server",
@@ -132,31 +141,32 @@ describe("origins & partition security policy", () => {
         }).action,
       ).toBe("allow");
 
-      // Off-instance navigation in server zone requires explicit user gesture.
+      // Main-frame non-redirect link to external host opens in OS default browser.
       expect(
         decideNavigation({
           sourceZone: "server",
           targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
           allowedInstanceOrigins: allowed,
-        }).action,
-      ).toBe("block");
-
-      expect(
-        decideNavigation({
-          sourceZone: "server",
-          targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
-          allowedInstanceOrigins: allowed,
-          userGesture: true,
+          isMainFrame: true,
         }).action,
       ).toBe("open-external");
 
-      // Server 302 redirect off an allowed origin must be blocked even with userGesture.
+      // Subframe navigation to off-instance host is blocked (prevents hidden iframe OS browser pop).
+      expect(
+        decideNavigation({
+          sourceZone: "server",
+          targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
+          allowedInstanceOrigins: allowed,
+          isMainFrame: false,
+        }).action,
+      ).toBe("block");
+
+      // Server 302 redirect off an allowed origin is always blocked.
       expect(
         decideNavigation({
           sourceZone: "server",
           targetUrl: "https://evil.example.com/phish",
           allowedInstanceOrigins: allowed,
-          userGesture: true,
           isRedirect: true,
         }).action,
       ).toBe("block");
@@ -170,7 +180,7 @@ describe("origins & partition security policy", () => {
       ).toBe("block");
     });
 
-    it("prevents local-page from navigating to any instance origin, null-origin bypasses, non-loopback preview origins, or redirecting without user gesture", () => {
+    it("restricts local-page navigation strictly to loopback localPreviewOrigin (blocks null-origin, instance origins, and external navs)", () => {
       const localOrigin = "http://127.0.0.1:49152";
       expect(
         decideNavigation({
@@ -188,7 +198,6 @@ describe("origins & partition security policy", () => {
           targetUrl: "open-artifacts://auth/callback?code=stolen",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: "app://desktop",
-          userGesture: true,
         }).action,
       ).toBe("block");
 
@@ -198,7 +207,6 @@ describe("origins & partition security policy", () => {
           targetUrl: "ms-settings:network",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: "app://desktop",
-          userGesture: true,
         }).action,
       ).toBe("block");
 
@@ -219,67 +227,61 @@ describe("origins & partition security policy", () => {
           targetUrl: "https://artifacts.leourbina.com/settings",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: "https://artifacts.leourbina.com",
-          userGesture: true,
         }).action,
       ).toBe("block");
 
-      // Block silent script-initiated redirects to external HTTPS.
-      expect(
-        decideNavigation({
-          sourceZone: "local-page",
-          targetUrl: "https://example.com/phish",
-          allowedInstanceOrigins: allowed,
-          localPreviewOrigin: localOrigin,
-          userGesture: false,
-        }).action,
-      ).toBe("block");
-
-      // Allow external HTTPS only on explicit user gesture.
+      // Untrusted local pages cannot navigate top-level away to external HTTPS (must use setWindowOpenHandler).
       expect(
         decideNavigation({
           sourceZone: "local-page",
           targetUrl: "https://example.com/docs",
           allowedInstanceOrigins: allowed,
           localPreviewOrigin: localOrigin,
-          userGesture: true,
         }).action,
-      ).toBe("open-external");
+      ).toBe("block");
     });
   });
 
   describe("decideWindowOpen", () => {
-    it("never spawns an Electron popup window and fails closed unless userGesture is explicitly true", () => {
-      expect(
-        decideWindowOpen({
-          targetUrl: "https://example.com/report",
-          userGesture: true,
-        }).action,
-      ).toBe("open-external");
+    it("enforces real Electron HandlerDetails disposition allowlist and never spawns Electron popups", () => {
+      for (const allowedDisp of [
+        "foreground-tab",
+        "background-tab",
+        "new-window",
+      ] as const) {
+        expect(
+          decideWindowOpen({
+            targetUrl: "https://example.com/report",
+            disposition: allowedDisp,
+          }).action,
+        ).toBe("open-external");
+      }
 
-      expect(
-        decideWindowOpen({
-          targetUrl: "https://example.com/popup",
-        }).action,
-      ).toBe("block");
-
-      expect(
-        decideWindowOpen({
-          targetUrl: "https://example.com/popup",
-          userGesture: false,
-        }).action,
-      ).toBe("block");
+      for (const blockedDisp of [
+        "default",
+        "save-to-disk",
+        "other",
+        undefined,
+      ] as const) {
+        expect(
+          decideWindowOpen({
+            targetUrl: "https://example.com/popup",
+            disposition: blockedDisp,
+          }).action,
+        ).toBe("block");
+      }
 
       expect(
         decideWindowOpen({
           targetUrl: "file:///etc/passwd",
-          userGesture: true,
+          disposition: "foreground-tab",
         }).action,
       ).toBe("block");
     });
   });
 
   describe("webPreferencesForZone", () => {
-    it("requires a valid absolute CJS/JS preload path for chrome and enforces hardened flags", () => {
+    it("requires a valid local absolute CJS/JS preload path for chrome and rejects UNC/network shares", () => {
       expect(() => webPreferencesForZone("chrome")).toThrow();
       expect(() =>
         webPreferencesForZone("chrome", { preloadPath: "relative/preload.js" }),
@@ -289,6 +291,17 @@ describe("origins & partition security policy", () => {
       ).toThrow();
       expect(() =>
         webPreferencesForZone("chrome", { preloadPath: "/app/preload.mjs" }),
+      ).toThrow();
+      // Reject UNC / network-share preload paths on both Windows and POSIX.
+      expect(() =>
+        webPreferencesForZone("chrome", {
+          preloadPath: "\\\\attacker\\share\\preload.cjs",
+        }),
+      ).toThrow();
+      expect(() =>
+        webPreferencesForZone("chrome", {
+          preloadPath: "//attacker/share/preload.js",
+        }),
       ).toThrow();
 
       const macPrefs = webPreferencesForZone("chrome", {

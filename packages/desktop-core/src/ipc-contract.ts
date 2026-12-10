@@ -1,6 +1,10 @@
 import { z } from "zod";
 import { CONNECTOR_IDS } from "./connectors.ts";
-import { APP_SCHEME, normalizeInstanceOrigin } from "./origins.ts";
+import {
+  APP_SCHEME,
+  CHROME_ORIGIN_HOST,
+  normalizeInstanceOrigin,
+} from "./origins.ts";
 
 export const DESKTOP_IPC_CHANNELS = [
   "tabs:list",
@@ -62,12 +66,18 @@ export interface ValidateIpcOptions {
   allowDevHttp?: boolean;
   /** Required when validating `tabs:open`; enforces target URL stays on a configured instance origin. */
   allowedInstanceOrigins?: readonly string[];
-  /** When provided, verifies the sender is the privileged `app:` main frame. */
-  sender?: IpcSenderFrame;
+  /** Required: verifies the sender is the privileged `app://desktop` main frame. */
+  sender: IpcSenderFrame;
 }
 
-function assertChromeSender(channel: string, sender: IpcSenderFrame): void {
-  if (!sender.isMainFrame) {
+function assertChromeSender(
+  channel: string,
+  sender: IpcSenderFrame | undefined,
+): void {
+  if (!sender || typeof sender !== "object") {
+    throw new IpcValidationError(channel, "IPC sender frame is required");
+  }
+  if (sender.isMainFrame !== true) {
     throw new IpcValidationError(
       channel,
       "IPC sender must be the chrome main frame",
@@ -79,10 +89,16 @@ function assertChromeSender(channel: string, sender: IpcSenderFrame): void {
   } catch {
     throw new IpcValidationError(channel, "Invalid IPC sender URL");
   }
-  if (parsed.protocol !== APP_SCHEME) {
+  if (
+    parsed.protocol !== APP_SCHEME ||
+    parsed.hostname.toLowerCase() !== CHROME_ORIGIN_HOST ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
     throw new IpcValidationError(
       channel,
-      `IPC sender must use ${APP_SCHEME} scheme`,
+      `IPC sender must be pinned to ${APP_SCHEME}//${CHROME_ORIGIN_HOST}`,
     );
   }
 }
@@ -159,19 +175,17 @@ function authStartPayloadSchema(allowDevHttp: boolean) {
 
 /**
  * Validates an incoming Chrome -> Main IPC request against the strict channel allowlist,
- * optional sender frame check, and payload schema. Throws `IpcValidationError` on violation.
+ * pinned `app://desktop` main-frame sender check, and payload schema. Throws `IpcValidationError` on violation.
  */
 export function validateIpcRequest(
   channel: string,
   payload: unknown,
-  opts: ValidateIpcOptions = {},
+  opts: ValidateIpcOptions,
 ): unknown {
   if (!isAllowedIpcChannel(channel)) {
     throw new IpcValidationError(channel, `Disallowed IPC channel: ${channel}`);
   }
-  if (opts.sender !== undefined) {
-    assertChromeSender(channel, opts.sender);
-  }
+  assertChromeSender(channel, opts?.sender);
   const allowDevHttp = opts.allowDevHttp === true;
   const schema = schemaForChannel(
     channel,

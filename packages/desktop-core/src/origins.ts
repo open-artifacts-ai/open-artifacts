@@ -1,9 +1,18 @@
 export const PARTITION_SERVERS = "persist:oa-servers" as const;
 export const PARTITION_LOCAL_PAGES = "persist:oa-local-pages" as const;
 export const APP_SCHEME = "app:" as const;
+export const CHROME_ORIGIN_HOST = "desktop" as const;
 export const DEEP_LINK_SCHEME = "open-artifacts:" as const;
 
 export type DesktopZone = "chrome" | "server" | "local-page";
+
+export type WindowOpenDisposition =
+  | "default"
+  | "foreground-tab"
+  | "background-tab"
+  | "new-window"
+  | "save-to-disk"
+  | "other";
 
 export type NavigationDecision =
   | { action: "allow"; reason: string; url: string }
@@ -20,7 +29,8 @@ export interface NavigationInput {
   allowedInstanceOrigins: readonly string[];
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
-  userGesture?: boolean;
+  /** False when the navigation originates from a subframe (`will-frame-navigate` / `!isMainFrame`). */
+  isMainFrame?: boolean;
   /** True when the navigation is an HTTP/client redirect (`will-redirect`). */
   isRedirect?: boolean;
 }
@@ -28,8 +38,8 @@ export interface NavigationInput {
 export interface WindowOpenInput {
   targetUrl: string;
   allowDevHttp?: boolean;
-  /** Must be explicitly `true` to open an external link in the OS browser. */
-  userGesture?: boolean;
+  /** Electron `HandlerDetails.disposition`; only explicit new-tab/window dispositions may open externally. */
+  disposition?: WindowOpenDisposition;
 }
 
 export interface HardenedWebPreferences {
@@ -61,9 +71,15 @@ const BLOCKED_SCHEMES = new Set([
 ]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in URLs and paths
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const WINDOWS_ABS_RE = /^(?:[A-Za-z]:[/\\]|\\\\[^\\/]+\\[^\\/]+)/;
+const POSIX_LOCAL_ABS_RE = /^\/(?!\/)/;
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[/\\]/;
 // Sandboxed Electron renderers cannot load ESM (.mjs) preload scripts.
 const PRELOAD_EXT_RE = /\.(?:js|cjs)$/i;
+const ALLOWED_WINDOW_OPEN_DISPOSITIONS = new Set<WindowOpenDisposition>([
+  "foreground-tab",
+  "background-tab",
+  "new-window",
+]);
 
 function parseSafeUrl(raw: string): URL | null {
   if (!raw || CONTROL_CHAR_RE.test(raw)) return null;
@@ -144,10 +160,21 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
 
   if (input.sourceZone === "chrome") {
     if (protocol === APP_SCHEME) {
-      return { action: "allow", reason: "chrome_app_route", url: url.href };
+      if (
+        url.hostname.toLowerCase() === CHROME_ORIGIN_HOST &&
+        !url.port &&
+        !url.username &&
+        !url.password
+      ) {
+        return { action: "allow", reason: "chrome_app_route", url: url.href };
+      }
+      return { action: "block", reason: "chrome_unpinned_app_host" };
     }
     if (isRedirect) {
       return { action: "block", reason: "redirect_off_allowed_origin" };
+    }
+    if (input.isMainFrame === false) {
+      return { action: "block", reason: "chrome_subframe_external_blocked" };
     }
     if (isAllowedHttpUrl(url, allowDevHttp)) {
       return {
@@ -171,14 +198,14 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
       if (isRedirect) {
         return { action: "block", reason: "redirect_off_allowed_origin" };
       }
-      if (input.userGesture === true) {
-        return {
-          action: "open-external",
-          reason: "server_external_link",
-          url: url.href,
-        };
+      if (input.isMainFrame === false) {
+        return { action: "block", reason: "server_subframe_external_blocked" };
       }
-      return { action: "block", reason: "server_missing_user_gesture" };
+      return {
+        action: "open-external",
+        reason: "server_external_link",
+        url: url.href,
+      };
     }
     return { action: "block", reason: "server_disallowed_scheme" };
   }
@@ -199,31 +226,21 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
       return { action: "allow", reason: "local_preview_origin", url: url.href };
     }
   }
-  if (isRedirect) {
-    return { action: "block", reason: "redirect_off_allowed_origin" };
-  }
-  if (isAllowedHttpUrl(url, allowDevHttp)) {
-    if (input.userGesture === true) {
-      return {
-        action: "open-external",
-        reason: "local_page_user_external_link",
-        url: url.href,
-      };
-    }
-    return { action: "block", reason: "local_page_missing_user_gesture" };
-  }
-  return { action: "block", reason: "local_page_disallowed_scheme" };
+  return { action: "block", reason: "local_page_navigation_blocked" };
 }
 
 /**
  * Decides `setWindowOpenHandler`: never spawns Electron popups; fails closed unless
- * `userGesture` is explicitly `true` and the target is a safe HTTP(S) URL.
+ * `disposition` is an explicit new-tab/window disposition and the target is a safe HTTP(S) URL.
  */
 export function decideWindowOpen(
   input: WindowOpenInput,
 ): Exclude<NavigationDecision, { action: "allow" }> {
-  if (input.userGesture !== true) {
-    return { action: "block", reason: "window_open_missing_user_gesture" };
+  if (
+    !input.disposition ||
+    !ALLOWED_WINDOW_OPEN_DISPOSITIONS.has(input.disposition)
+  ) {
+    return { action: "block", reason: "window_open_disallowed_disposition" };
   }
   const url = parseSafeUrl(input.targetUrl.trim());
   if (!url) return { action: "block", reason: "invalid_url" };
@@ -248,9 +265,13 @@ function assertValidPreloadPath(preloadPath: string): string {
   if (!preloadPath || CONTROL_CHAR_RE.test(preloadPath)) {
     throw new Error("Invalid preloadPath");
   }
-  const isAbs = preloadPath.startsWith("/") || WINDOWS_ABS_RE.test(preloadPath);
-  if (!isAbs) {
-    throw new Error("Chrome preloadPath must be absolute");
+  const isLocalAbs =
+    POSIX_LOCAL_ABS_RE.test(preloadPath) ||
+    WINDOWS_DRIVE_ABS_RE.test(preloadPath);
+  if (!isLocalAbs) {
+    throw new Error(
+      "Chrome preloadPath must be a local absolute path (UNC/network shares are disallowed)",
+    );
   }
   const segments = preloadPath.split(/[/\\]+/);
   if (segments.includes("..")) {
