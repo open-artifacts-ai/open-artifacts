@@ -180,6 +180,7 @@ async function authorizeFolderShare(
   user: Member,
   folderId: string,
   action: "share" | "unshare",
+  opts?: { excludeMemory?: boolean },
 ): Promise<{ who: Caller; access: FolderAccess; folder: FolderRow }> {
   const base = callerOf(user);
   const who = sharingCaller(base, action);
@@ -187,6 +188,7 @@ async function authorizeFolderShare(
   if (!access) throw notFound();
   if (!access.personal && !spacesOn(env)) throw notFound();
   if (access.folder.deletedAt !== null) throw notFound();
+  if (opts?.excludeMemory && isSealedKind(access.folder.kind)) throw notFound();
 
   const cap = capOfCaller(who);
   if (access.personal) {
@@ -230,8 +232,9 @@ export async function listFolderShares(
   env: Env,
   user: Member,
   folderId: string,
+  opts?: { excludeMemory?: boolean },
 ): Promise<Share[]> {
-  await authorizeFolderShare(env, user, folderId, "share");
+  await authorizeFolderShare(env, user, folderId, "share", opts);
   // page-read-ok: after authorizeFolderShare; lists the folder's direct email share rows
   const rows = await pageDb(env)
     .select({
@@ -303,14 +306,16 @@ export async function listFolderInheritedShares(
   user: Member,
   folderId: string,
   cursor?: string,
+  opts?: { excludeMemory?: boolean },
 ): Promise<InheritedShares> {
-  const after = cursor === undefined ? null : decodeInhCursor(cursor);
   const { who, access, folder } = await authorizeFolderShare(
     env,
     user,
     folderId,
     "share",
+    opts,
   );
+  const after = cursor === undefined ? null : decodeInhCursor(cursor);
   const right = shareRightFrag(env, who, user.id, folder.spaceId);
   const r = roleRankQuery(env, who, folder.spaceId);
   const rank: Frag = { sql: r.sql, params: r.params };
@@ -376,6 +381,7 @@ export async function listFolderInheritedShares(
   )?.[0];
   if (!authRow || authRow.deletedAt !== null || !authRow.canSee)
     throw notFound();
+  if (opts?.excludeMemory && isSealedKind(authRow.kind)) throw notFound();
   if (!authRow.hasRight) throw access.personal ? ownerOnly() : spaceForbidden();
   if (isSealedKind(authRow.kind)) throw sealedRefusal();
 

@@ -11,6 +11,10 @@ import { artifactAsks, artifacts, inboxItems } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import {
+  type RequestCaller,
+  readInboxUnreadUpdatesPage,
+} from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { receiverCanOpen } from "./agent-requests.js";
@@ -507,7 +511,14 @@ export async function inboxOf(
         logWarn("inbox_mentions_failed", e);
         return [] as ItemRow[];
       }),
-      updatesPage(env, caller, cursor, opts),
+      opts?.unreadOnly
+        ? readInboxUnreadUpdatesPage(
+            env,
+            caller as Extract<RequestCaller, { kind: "user" }>,
+            cursor,
+            opts,
+          )
+        : updatesPage(env, caller, cursor, opts),
       unreadUpdateCount(env, caller, opts),
       // "While you were away": the quiet-hours summary, on the first page only.
       cursor

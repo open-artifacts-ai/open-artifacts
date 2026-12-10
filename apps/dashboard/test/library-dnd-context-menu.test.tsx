@@ -61,7 +61,12 @@ function makeDataTransfer() {
 }
 
 function enableFlags(
-  opts: { dnd?: boolean; folders?: boolean; hosted?: boolean } = {},
+  opts: {
+    dnd?: boolean;
+    folders?: boolean;
+    hosted?: boolean;
+    memory?: boolean;
+  } = {},
 ) {
   const handlers = createHandlers({
     hosted: Boolean(opts.hosted),
@@ -69,6 +74,7 @@ function enableFlags(
       ...DEFAULT_RUNTIME_FLAGS,
       "folders.enabled": opts.folders ?? true,
       "library.dnd_context_menu": opts.dnd ?? true,
+      ...(opts.memory !== undefined ? { "memory.enabled": opts.memory } : {}),
     },
   });
   server.use(...handlers);
@@ -2183,7 +2189,7 @@ describe("Library DnD & Context Menu (#4194)", () => {
   describe("Sealed subfolder chip indicator", () => {
     it("shows Read-only drop tag on sealed subfolder chip", async () => {
       setViewport(1280, 900);
-      enableFlags({ dnd: true, folders: true });
+      enableFlags({ dnd: true, folders: true, memory: true });
 
       const sealedFolder: Folder = {
         id: "FldSealed0000099",

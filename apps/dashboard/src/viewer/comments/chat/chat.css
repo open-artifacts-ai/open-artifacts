@@ -294,3 +294,12 @@
   color: var(--oa-chat-card);
   border-color: var(--oa-chat-acc);
 }
+
+/* Keep focusable chat composer fields >= 16px on touch / phone viewports so iOS
+   Safari does not auto-zoom on focus (beats `.oa-chat .inp textarea { font: inherit }`). */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-chat .inp input,
+  .oa-chat .inp textarea {
+    font-size: max(16px, 1rem);
+  }
+}

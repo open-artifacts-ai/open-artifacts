@@ -61,7 +61,18 @@ describe("the bell", () => {
     expect(
       countsOf({
         needsYou: [item({ id: "a" })],
-        updates: [upd("u", false), upd("v", true)],
+        updates: [
+          upd("u", false),
+          upd("v", true),
+          item({
+            id: "away:2026-11-13T22:00:00.000Z",
+            level: "update",
+            kind: "away",
+            artifact: null,
+            actor: null,
+            readAt: null,
+          }),
+        ],
       }),
     ).toEqual({ needsYou: 1, unreadUpdates: 1 });
   });

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.402.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.1...v0.402.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **mobile:** prevent iOS Safari auto-zoom on unlayered text fields ([#4219](https://github.com/open-artifacts-ai/open-artifacts/issues/4219)) ([1de3fb9](https://github.com/open-artifacts-ai/open-artifacts/commit/1de3fb90f8362862f94b8d4ad681a7afcd0a91ac))
+
 ## [0.402.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.402.0...v0.402.1) (2026-12-10)
 
 

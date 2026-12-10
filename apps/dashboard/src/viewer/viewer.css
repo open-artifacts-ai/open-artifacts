@@ -2889,7 +2889,6 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   }
   .oa-chip-date-input {
     height: 36px;
-    font-size: 13px;
   }
 }
 
@@ -3323,6 +3322,30 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   flex: 1;
   min-height: 0;
   height: 100%;
+}
+
+/* Keep unlayered viewer inputs and the CodeMirror source editor >= 16px on
+   touch / phone viewports so iOS Safari does not auto-zoom on focus. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-sug-reply-in,
+  .oa-ask-input,
+  .oa-chip-date-input {
+    height: auto;
+    min-height: 36px;
+    font-size: max(16px, 1rem);
+  }
+  .oa-sug-reply-in {
+    padding: 6px 8px;
+  }
+  .oa-ask-input {
+    padding: 6px 10px;
+  }
+  .oa-chip-date-input {
+    padding: 6px 8px;
+  }
+  .oa-src-cm-host {
+    --oa-src-editor-font-size: max(16px, 1rem);
+  }
 }
 .oa-src-prev-pane {
   min-width: 0;

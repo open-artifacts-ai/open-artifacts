@@ -1,4 +1,5 @@
 import {
+  isMemoryResource,
   R,
   type TokenCreated,
   TokenCreatedSchema,
@@ -17,7 +18,7 @@ import {
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   qk,
@@ -247,17 +248,48 @@ const CardLine = ({ children }: { children: string }) => (
 function OAuthClients() {
   const state = useMe();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
+  const memoryEnabled = useFlag("memory.enabled");
   const q = useOAuthClients();
   const revoke = useRevokeOAuthClient();
   const confirmLast = useConfirmLastRevoke();
   // Capped (guest, restricted): renaming answers 404, so no label controls.
   const revokeOnly = useRevokeOnly();
   const bus = useBusAgents(!revokeOnly);
+  const [scopeFilter, setScopeFilter] = useState<"all" | "main" | "memory">(
+    "all",
+  );
   const [target, setTarget] = useState<{
     grantId: string;
     clientName: string;
+    resource?: string;
   } | null>(null);
+  useEffect(() => {
+    if (!memoryEnabled || !target) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setTarget(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [memoryEnabled, target]);
   if (revokeOnly && !q.isError && !q.data?.length) return null;
+  const rawGrants = q.data ?? [];
+  const allGrants = memoryEnabled
+    ? rawGrants
+    : rawGrants.filter((g) => !isMemoryResource(g.resource));
+  const mainCount = allGrants.filter(
+    (g) => !isMemoryResource(g.resource),
+  ).length;
+  const memoryCount = allGrants.length - mainCount;
+  const shownGrants =
+    !memoryEnabled || scopeFilter === "all"
+      ? allGrants
+      : allGrants.filter((g) =>
+          scopeFilter === "memory"
+            ? isMemoryResource(g.resource)
+            : !isMemoryResource(g.resource),
+        );
   const liveByProduct = (product: string) =>
     (bus.data?.agents ?? [])
       .filter((a) => a.state === "live" && a.product === product)
@@ -273,9 +305,37 @@ function OAuthClients() {
       subtitle={
         revokeOnly
           ? AGENTS_LINE
-          : "Apps you approved can publish as you. One app can run many agents."
+          : memoryEnabled
+            ? "Apps you approved can act as you. Main and memory sign-ins are separate grants."
+            : "Apps you approved can publish as you. One app can run many agents."
       }
     >
+      {memoryEnabled && allGrants.length > 0 && (
+        <fieldset
+          className="oa-mem-seg m-0 w-fit"
+          aria-label="Filter connections by endpoint"
+          data-conn-filter-group=""
+        >
+          {(
+            [
+              ["all", `All (${allGrants.length})`],
+              ["main", `Main (${mainCount})`],
+              ["memory", `Memory (${memoryCount})`],
+            ] as const
+          ).map(([val, lbl]) => (
+            <button
+              key={val}
+              type="button"
+              className={scopeFilter === val ? "active" : undefined}
+              aria-pressed={scopeFilter === val}
+              data-conn-filter={val}
+              onClick={() => setScopeFilter(val)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </fieldset>
+      )}
       {q.isError ? (
         <p role="alert" className={errorText}>
           Couldn't load connected apps.
@@ -290,8 +350,49 @@ function OAuthClients() {
         </div>
       ) : (
         <>
+          {memoryEnabled && target && (
+            <div
+              className="oa-mem-confirm-banner"
+              role="alert"
+              data-conn-revoke-banner=""
+            >
+              <div>
+                <b>
+                  Revoke {target.clientName} (
+                  {isMemoryResource(target.resource) ? "Memory" : "Main"})?
+                </b>
+                <small>
+                  {isMemoryResource(target.resource)
+                    ? `${target.clientName} will stop reading or saving your memory. Your Main workspace connection stays active.`
+                    : `${target.clientName} will lose workspace access. Any Memory connection stays separate.`}
+                </small>
+              </div>
+              <div className="oa-mem-confirm-actions">
+                <button
+                  type="button"
+                  className="oa-mem-btn"
+                  disabled={revoke.isPending}
+                  onClick={() => setTarget(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="oa-mem-btn oa-mem-btn-danger"
+                  disabled={revoke.isPending}
+                  onClick={() => {
+                    const grantId = target.grantId;
+                    setTarget(null);
+                    confirmLast(revoke.mutateAsync(grantId));
+                  }}
+                >
+                  Revoke
+                </button>
+              </div>
+            </div>
+          )}
           <ul className="grid p-0">
-            {q.data?.map((c) => {
+            {shownGrants.map((c) => {
               const product = grantProduct(c.clientName);
               return (
                 <AgentRow
@@ -309,6 +410,13 @@ function OAuthClients() {
               );
             })}
           </ul>
+          {memoryEnabled && (
+            <p className={`m-0 ${muted}`} data-memory-revoke-note="">
+              Revoking a <strong>Memory</strong> grant stops that app from
+              reading or saving memory without disconnecting its{" "}
+              <strong>Main</strong> workspace grant.
+            </p>
+          )}
           {!revokeOnly && (
             <p className={`m-0 ${muted}`}>
               Talk to any of them with @ on any page.{" "}
@@ -322,7 +430,7 @@ function OAuthClients() {
           )}
         </>
       )}
-      {target && (
+      {target && !memoryEnabled && (
         <Confirm
           title={`Revoke "${target.clientName}"?`}
           action="Revoke"

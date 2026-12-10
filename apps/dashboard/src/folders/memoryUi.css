@@ -1,0 +1,600 @@
+/* #3846 Shared Memory UI styles — ported from DoR K1HXhLzgqsb4pV48 (Studio tokens). */
+
+:root {
+  --oa-mem-danger-bg: #be2f1c;
+  --oa-mem-danger-hover-bg: #a32515;
+  --oa-mem-danger-fg: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --oa-mem-danger-bg: #b91c1c;
+    --oa-mem-danger-hover-bg: #991b1b;
+    --oa-mem-danger-fg: #ffffff;
+  }
+}
+
+:root[data-theme="dark"] {
+  --oa-mem-danger-bg: #b91c1c;
+  --oa-mem-danger-hover-bg: #991b1b;
+  --oa-mem-danger-fg: #ffffff;
+}
+
+.oa-mem-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  line-height: 1.5;
+  flex-shrink: 0;
+}
+
+.oa-mem-badge svg {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.oa-mem-badge-memory {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+}
+
+.oa-mem-badge-main {
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-divider);
+}
+
+.oa-mem-badge-sealed {
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-divider);
+}
+
+.oa-mem-badge-rec {
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-divider);
+  font-family: var(--oa-font-mono);
+  font-size: 11px;
+}
+
+.oa-mem-badge-decided {
+  background: var(--oa-success-soft);
+  color: var(--oa-success-fg);
+  font-family: var(--oa-font-mono);
+  font-size: 11px;
+}
+
+/* Segmented filter control (Settings > Connections All / Main / Memory) */
+.oa-mem-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  background: var(--oa-sunken);
+  border: 1px solid var(--oa-divider);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.oa-mem-seg button {
+  border: 0;
+  background: transparent;
+  color: var(--oa-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.oa-mem-seg button:hover {
+  color: var(--oa-text);
+}
+
+.oa-mem-seg button.active {
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+/* Sealed Memory folder card & controls */
+.oa-mem-folder-card {
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 10px;
+  padding: 16px 18px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  position: relative;
+}
+
+.oa-mem-folder-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.oa-mem-folder-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.oa-mem-folder-title-wrap h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--oa-text);
+}
+
+.oa-mem-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.oa-mem-btn:hover:not(:disabled) {
+  border-color: var(--oa-border-strong);
+  background: var(--oa-surface-2);
+}
+
+.oa-mem-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.oa-mem-btn-danger {
+  border-color: var(--oa-mem-danger-bg);
+  background: var(--oa-mem-danger-bg);
+  color: var(--oa-mem-danger-fg);
+}
+
+.oa-mem-btn-danger:hover:not(:disabled) {
+  border-color: var(--oa-mem-danger-hover-bg);
+  background: var(--oa-mem-danger-hover-bg);
+  color: var(--oa-mem-danger-fg);
+}
+
+/* Inline revoke confirmation banner inside Connected apps (DoR K1HXhLzgqsb4pV48) */
+.oa-mem-confirm-banner {
+  border-radius: 8px;
+  border: 1px solid var(--oa-danger);
+  background: var(--oa-danger-soft);
+  padding: 10px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  font-size: 12.5px;
+}
+
+.oa-mem-confirm-banner b {
+  color: var(--oa-danger);
+  display: block;
+}
+
+.oa-mem-confirm-banner small {
+  color: var(--oa-text-2);
+  display: block;
+}
+
+.oa-mem-confirm-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+.oa-mem-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--oa-accent-fg);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Locked Share popover (Dec 5 pick) */
+.oa-mem-share-lock-pop {
+  border-radius: 8px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  box-shadow: var(--oa-shadow-2);
+  padding: 12px 14px;
+  display: grid;
+  gap: 6px;
+}
+
+.oa-mem-share-lock-pop.oa-mem-share-lock-flat {
+  box-shadow: none;
+}
+
+.oa-mem-share-lock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oa-mem-share-lock-head b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--oa-text);
+}
+
+.oa-mem-share-lock-pop p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+}
+
+/* Always-on & project scope capacity meter */
+.oa-mem-meter-box {
+  border-radius: 8px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  padding: 10px 12px;
+  display: grid;
+  gap: 6px;
+}
+
+.oa-mem-meter-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 12.5px;
+}
+
+.oa-mem-meter-top b {
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.oa-mem-meter-nums {
+  font-family: var(--oa-font-mono);
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+
+.oa-mem-meter-nums.danger {
+  color: var(--oa-danger);
+}
+
+.oa-mem-meter-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--oa-divider);
+  overflow: hidden;
+}
+
+.oa-mem-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--oa-accent);
+  transition: width 180ms ease;
+}
+
+.oa-mem-meter-fill.warn {
+  background: var(--oa-warning);
+}
+
+.oa-mem-meter-fill.danger {
+  background: var(--oa-danger);
+}
+
+.oa-mem-meter-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+}
+
+/* Scope cap warning strip */
+.oa-mem-warn-strip {
+  border-radius: 8px;
+  border: 1px solid var(--oa-warning);
+  background: var(--oa-warning-soft);
+  color: var(--oa-text);
+  padding: 9px 11px;
+  font-size: 12.5px;
+  display: grid;
+  gap: 2px;
+}
+
+.oa-mem-warn-strip b {
+  color: var(--oa-warning);
+}
+
+/* First-run empty state */
+.oa-mem-empty-box {
+  border-radius: 8px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  padding: 18px 14px;
+  text-align: center;
+  display: grid;
+  gap: 4px;
+}
+
+.oa-mem-empty-box b {
+  font-size: 13.5px;
+  color: var(--oa-text);
+}
+
+.oa-mem-empty-box p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+}
+
+/* Projects & memory item lists */
+.oa-mem-sub-label {
+  font-family: var(--oa-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--oa-text-muted);
+  margin: 2px 0 -6px;
+}
+
+.oa-mem-item-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--oa-divider);
+}
+
+.oa-mem-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--oa-divider);
+  min-width: 0;
+}
+
+.oa-mem-item-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  text-decoration: none;
+  color: inherit;
+  border-radius: 6px;
+  padding: 9px 6px;
+}
+
+.oa-mem-item-link:hover {
+  background: var(--oa-surface-2);
+  text-decoration: none;
+}
+
+.oa-mem-item-row.oa-mem-item-row-link {
+  padding: 0;
+}
+
+.oa-mem-item-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.oa-mem-item-left svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--oa-text-muted);
+  margin-top: 2px;
+}
+
+.oa-mem-item-text {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.oa-mem-item-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.oa-mem-item-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--oa-text);
+  overflow-wrap: anywhere;
+}
+
+.oa-mem-item-sub {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.oa-mem-item-right {
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+/* Tap-confirm always-on Ask card (1-click, NO Decide button, NO green outline on unselected rec) */
+.oa-mem-ask-card {
+  border-radius: 10px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.oa-mem-ask-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+}
+
+.oa-mem-ask-meta strong {
+  color: var(--oa-text);
+  font-weight: 600;
+}
+
+.oa-mem-ask-tile {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: #ffffff;
+}
+
+.oa-mem-ask-q {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--oa-text);
+  line-height: 1.35;
+}
+
+.oa-mem-rule-quote {
+  border-radius: 6px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-sunken);
+  padding: 9px 11px;
+  display: grid;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--oa-text);
+}
+
+.oa-mem-rule-quote small {
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+}
+
+.oa-mem-ask-opts {
+  display: grid;
+  gap: 6px;
+}
+
+.oa-mem-ask-opt {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  padding: 9px 11px;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.oa-mem-ask-opt:hover:not(:disabled) {
+  border-color: var(--oa-border-strong);
+  background: var(--oa-surface-2);
+}
+
+.oa-mem-ask-opt:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.oa-mem-ask-opt.picked {
+  border-color: var(--oa-success-fg);
+  background: var(--oa-success-soft);
+  box-shadow: inset 0 0 0 1px var(--oa-success-fg);
+}
+
+.oa-mem-ask-opt-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.oa-mem-ask-opt small {
+  font-size: 12px;
+  color: var(--oa-text-2);
+  font-weight: 400;
+}
+
+.oa-mem-ask-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  padding-top: 4px;
+  border-top: 1px solid var(--oa-divider);
+}
+
+@media (max-width: 480px) {
+  .oa-mem-folder-card {
+    padding: 14px 12px;
+  }
+  .oa-mem-btn {
+    min-height: 34px;
+  }
+  .oa-mem-item-row,
+  .oa-mem-item-link {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+}

@@ -461,6 +461,535 @@ describe("inbox updates: reads", () => {
         .status,
     ).toBe(401);
   });
+
+  it("guest comment update clears from ?unread=1 after marking read by id while staying in full history", async () => {
+    const pageOwner = await mk("u-g-owner");
+    const a = await publish(
+      E,
+      pageOwner.member,
+      {
+        title: "Public doc",
+        format: "html",
+        content: "<p>hi</p>",
+        visibility: "public",
+      } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const t = await addThread(
+      E,
+      art(a.id),
+      { kind: "guest", short: "g-anon-1", rate: "ip:1.2.3.4", name: "Guest" },
+      { userId: null, short: "g-anon-1", guest: true },
+      { anchor: { kind: "note" }, body: "Guest feedback on hero" },
+      { after },
+    );
+
+    const unreadBefore = await inbox(pageOwner, "?unread=1");
+    const guestItem = unreadBefore.updates.find(
+      (i) => i.artifact?.id === a.id && i.kind === "comment",
+    );
+    expect(guestItem).toBeDefined();
+    expect(guestItem?.actor?.kind).toBe("guest");
+    expect(guestItem?.text).toBe("Guest commented: Guest feedback on hero");
+    expect(guestItem?.href).toBe(
+      `/a/${a.id}?thread=${encodeURIComponent(t.id)}`,
+    );
+    expect(guestItem?.readAt).toBeNull();
+    expect(unreadBefore.counts.unreadUpdates).toBe(1);
+
+    const markRes = await api(app, R.meInboxRead, pageOwner.cookie, {
+      method: "POST",
+      body: { ids: [guestItem?.id] },
+    });
+    expect(markRes.status).toBe(200);
+    expect(await markRes.json()).toEqual({ read: 1 });
+
+    // Bell popover (?unread=1) no longer returns the read guest comment.
+    const unreadAfter = await inbox(pageOwner, "?unread=1");
+    expect(
+      unreadAfter.updates.find((i) => i.id === guestItem?.id),
+    ).toBeUndefined();
+    expect(unreadAfter.counts.unreadUpdates).toBe(0);
+
+    // /me badge count matches 0.
+    const meAfter = (await (
+      await api(app, R.me, pageOwner.cookie)
+    ).json()) as Me;
+    expect(meAfter.inbox?.unreadUpdates).toBe(0);
+
+    // Full Inbox history (without ?unread=1) retains the read item with readAt set.
+    const fullAfter = await inbox(pageOwner);
+    expect(
+      fullAfter.updates.find((i) => i.id === guestItem?.id)?.readAt,
+    ).not.toBeNull();
+  });
+
+  it("viewing a thread marks guest comment updates read for that artifact/thread without touching other threads or needs_you mentions", async () => {
+    const pageOwner = await mk("u-v-owner");
+    const teammate = await mk("u-v-mate");
+    const makePublic = async (title: string) => {
+      const a = await publish(
+        E,
+        pageOwner.member,
+        {
+          title,
+          format: "html",
+          content: "<p>x</p>",
+          visibility: "public",
+        } as never,
+        null,
+        undefined,
+        "create",
+      );
+      await api(app, R.shares(a.id), pageOwner.cookie, {
+        method: "PUT",
+        body: { email: teammate.email, role: "viewer" },
+      });
+      await E.DB.prepare("delete from inbox_items where artifact_id = ?")
+        .bind(a.id)
+        .run();
+      return a.id;
+    };
+
+    const artA = await makePublic("Page A");
+    const artB = await makePublic("Page B");
+    const t1 = await addThread(
+      E,
+      art(artA),
+      { kind: "guest", short: "g-v1", rate: "ip:1.2.3.5", name: "Guest" },
+      { userId: null, short: "g-v1", guest: true },
+      { anchor: { kind: "note" }, body: "First guest comment" },
+      { after },
+    );
+    const t2 = await addThread(
+      E,
+      art(artA),
+      { kind: "guest", short: "g-v2", rate: "ip:1.2.3.6", name: "Guest" },
+      { userId: null, short: "g-v2", guest: true },
+      { anchor: { kind: "note" }, body: "Second guest comment" },
+      { after },
+    );
+    const t3 = await addThread(
+      E,
+      art(artB),
+      { kind: "guest", short: "g-v3", rate: "ip:1.2.3.7", name: "Guest" },
+      { userId: null, short: "g-v3", guest: true },
+      { anchor: { kind: "note" }, body: "Other page guest comment" },
+      { after },
+    );
+    // Also add a personal @mention (needs_you) on t1 to prove viewing updates doesn't clear needs_you.
+    await writeInboxItems(E, [
+      {
+        userId: pageOwner.userId,
+        kind: "mention",
+        key: `person:c-keep-${t1.id}`,
+        artifactId: artA,
+        threadId: t1.id,
+        commentId: `c-keep-${t1.id}`,
+        actor: { kind: "user", ref: teammate.userId, name: "Mate" },
+        excerpt: "please review",
+        at: Date.now(),
+      },
+    ]);
+
+    expect((await inbox(pageOwner, "?unread=1")).counts).toEqual({
+      needsYou: 1,
+      unreadUpdates: 3,
+    });
+
+    // Another user cannot mark pageOwner's updates read.
+    const foreign = await api(app, R.meInboxRead, teammate.cookie, {
+      method: "POST",
+      body: { artifactId: artA, threadId: t1.id },
+    });
+    expect(foreign.status).toBe(200);
+    expect(await foreign.json()).toEqual({ read: 0 });
+    expect((await inbox(pageOwner, "?unread=1")).counts.unreadUpdates).toBe(3);
+
+    // Viewing thread t1 marks only t1's update read; t2, t3, and the needs_you mention stay.
+    const r1 = await api(app, R.meInboxRead, pageOwner.cookie, {
+      method: "POST",
+      body: { artifactId: artA, threadId: t1.id },
+    });
+    expect(r1.status).toBe(200);
+    expect(await r1.json()).toEqual({ read: 1 });
+
+    const after1 = await inbox(pageOwner, "?unread=1");
+    expect(after1.counts).toEqual({ needsYou: 1, unreadUpdates: 2 });
+    expect(after1.updates.map((u) => u.text)).not.toContain(
+      "Guest commented: First guest comment",
+    );
+    expect(after1.updates.map((u) => u.text)).toContain(
+      "Guest commented: Second guest comment",
+    );
+    expect(after1.updates.map((u) => u.text)).toContain(
+      "Guest commented: Other page guest comment",
+    );
+
+    // Viewing visible threads [t1, t2] on artA marks only the remaining unread t2.
+    const r2 = await api(app, R.meInboxRead, pageOwner.cookie, {
+      method: "POST",
+      body: { artifactId: artA, threadIds: [t1.id, t2.id] },
+    });
+    expect(r2.status).toBe(200);
+    expect(await r2.json()).toEqual({ read: 1 });
+
+    const after2 = await inbox(pageOwner, "?unread=1");
+    expect(after2.counts).toEqual({ needsYou: 1, unreadUpdates: 1 });
+    expect(after2.updates.map((u) => u.text)).toEqual([
+      "Guest commented: Other page guest comment",
+    ]);
+    const me2 = (await (await api(app, R.me, pageOwner.cookie)).json()) as Me;
+    expect(me2.inbox).toEqual({ needsYou: 1, unreadUpdates: 1 });
+
+    // PAT cannot call artifact/thread mark-read either (interactive browser only).
+    const pat = (await createPat(E, pageOwner.userId, "inbox-art")).token;
+    const viaPat = await api(app, R.meInboxRead, pat, {
+      method: "POST",
+      body: { artifactId: artB, threadId: t3.id },
+    });
+    expect(viaPat.status).toBe(404);
+  });
+
+  it("denies artifact mark-read (404) and leaves retained rows untouched when caller access is revoked", async () => {
+    const reader = await mk("u-revoked-reader");
+    const privId = await mkArtifact([reader]);
+    const t = await thread(privId, reader, "original");
+    await reply(privId, t.id, owner, "owner reply");
+
+    // Reader currently has 1 unread reply row on privId.
+    const before = await E.DB.prepare(
+      "select id, read_at from inbox_items where artifact_id = ? and user_id = ? and level = 'update'",
+    )
+      .bind(privId, reader.userId)
+      .all<{ id: string; read_at: number | null }>();
+    expect(before.results).toHaveLength(1);
+    expect(before.results[0]?.read_at).toBeNull();
+
+    // Revoke reader's share on privId.
+    const revoke = await api(app, R.share(privId, reader.email), owner.cookie, {
+      method: "DELETE",
+    });
+    expect(revoke.status).toBe(204);
+
+    // Reader cannot probe or mutate retained inbox_items for the revoked artifact.
+    const byThread = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId, threadId: t.id },
+    });
+    expect(byThread.status).toBe(404);
+
+    const byArtifact = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId },
+    });
+    expect(byArtifact.status).toBe(404);
+
+    // Retained row remains untouched (read_at is still NULL).
+    const afterRevoke = await E.DB.prepare(
+      "select id, read_at from inbox_items where artifact_id = ? and user_id = ? and level = 'update'",
+    )
+      .bind(privId, reader.userId)
+      .all<{ id: string; read_at: number | null }>();
+    expect(afterRevoke.results).toHaveLength(1);
+    expect(afterRevoke.results[0]?.read_at).toBeNull();
+  });
+
+  it("seenThrough watermark preserves brand-new replies arriving after the rendered snapshot", async () => {
+    const watcher = await mk("u-watermark");
+    const id = await mkArtifact([watcher]);
+    const t = await thread(id, watcher, "initial note");
+    const baseMs = Date.parse(t.createdAt);
+    const seenAtMs = baseMs + 1_000;
+    const newerAtMs = baseMs + 5_000;
+
+    await writeInboxItems(E, [
+      {
+        userId: watcher.userId,
+        kind: "reply",
+        key: `reply:seen-${t.id}`,
+        artifactId: id,
+        threadId: t.id,
+        commentId: `c-seen-${t.id}`,
+        actor: { kind: "user", ref: other.userId, name: "Other" },
+        excerpt: "already rendered reply",
+        at: seenAtMs,
+      },
+      {
+        userId: watcher.userId,
+        kind: "reply",
+        key: `reply:newer-${t.id}`,
+        artifactId: id,
+        threadId: t.id,
+        commentId: `c-newer-${t.id}`,
+        actor: { kind: "user", ref: other.userId, name: "Other" },
+        excerpt: "brand-new unseen reply",
+        at: newerAtMs,
+      },
+    ]);
+
+    expect((await inbox(watcher, "?unread=1")).counts.unreadUpdates).toBe(2);
+
+    // Mark read through seenAtMs: only the older reply clears; the newer reply stays unread.
+    const r1 = await api(app, R.meInboxRead, watcher.cookie, {
+      method: "POST",
+      body: {
+        artifactId: id,
+        threadIds: [t.id],
+        seenThrough: new Date(seenAtMs).toISOString(),
+      },
+    });
+    expect(r1.status).toBe(200);
+    expect(await r1.json()).toEqual({ read: 1 });
+
+    const mid = await inbox(watcher, "?unread=1");
+    expect(mid.counts.unreadUpdates).toBe(1);
+    expect(mid.updates.map((u) => u.excerpt)).toEqual([
+      "brand-new unseen reply",
+    ]);
+
+    // Marking through newerAtMs clears the remaining reply.
+    const r2 = await api(app, R.meInboxRead, watcher.cookie, {
+      method: "POST",
+      body: {
+        artifactId: id,
+        threadIds: [t.id],
+        seenThrough: new Date(newerAtMs).toISOString(),
+      },
+    });
+    expect(r2.status).toBe(200);
+    expect(await r2.json()).toEqual({ read: 1 });
+    expect((await inbox(watcher, "?unread=1")).counts.unreadUpdates).toBe(0);
+  });
+
+  it("accepts up to 500 threadIds (matching COMMENTS_MAX_THREADS) and marks threads beyond 200 read", async () => {
+    const reader = await mk("u-500-threads");
+    const id = await mkArtifact([reader]);
+    const threadIds = Array.from({ length: 500 }, (_, i) => `th-bulk-${i + 1}`);
+    const targetThread = threadIds[499] as string;
+    const at = Date.now();
+
+    await writeInboxItems(E, [
+      {
+        userId: reader.userId,
+        kind: "comment",
+        key: `comment:${targetThread}`,
+        artifactId: id,
+        threadId: targetThread,
+        commentId: `c-${targetThread}`,
+        actor: { kind: "guest", ref: "g-500", name: "Guest" },
+        excerpt: "thread 500 comment",
+        at,
+      },
+    ]);
+
+    // 501 threadIds exceeds INBOX_READ_MAX_THREADS and is rejected with 400.
+    const tooMany = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: id, threadIds: [...threadIds, "th-bulk-501"] },
+    });
+    expect(tooMany.status).toBe(400);
+
+    // 500 distinct threadIds + a 501st distinct threadId is also rejected with 400.
+    const combinedTooMany = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: id, threadId: "th-bulk-501", threadIds },
+    });
+    expect(combinedTooMany.status).toBe(400);
+
+    // 500 threadIds + duplicate threadId (500 distinct combined) succeeds and marks the 500th thread read.
+    const ok = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: {
+        artifactId: id,
+        threadId: targetThread,
+        threadIds,
+        seenThrough: new Date(at).toISOString(),
+      },
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ read: 1 });
+    expect((await inbox(reader, "?unread=1")).counts.unreadUpdates).toBe(0);
+  });
+
+  it("enforces ACL atomically on every UPDATE chunk so revocation mid-batch never marks or counts subsequent chunks", async () => {
+    const reader = await mk("u-midbatch-revoke");
+    const privId = await mkArtifact([reader]);
+    const threadIds = Array.from({ length: 65 }, (_, i) => `th-chunk-${i + 1}`);
+    const at = Date.now();
+
+    await writeInboxItems(
+      E,
+      threadIds.map((tid) => ({
+        userId: reader.userId,
+        kind: "comment" as const,
+        key: `comment:${tid}`,
+        artifactId: privId,
+        threadId: tid,
+        commentId: `c-${tid}`,
+        actor: { kind: "user" as const, ref: owner.userId, name: "Owner" },
+        excerpt: `note on ${tid}`,
+        at,
+      })),
+    );
+
+    // Intercept D1 prepared statements so right after the first 50-thread UPDATE
+    // chunk completes (and before the second chunk executes), reader's share is revoked.
+    const origPrepare = E.DB.prepare.bind(E.DB);
+    let updateChunksRun = 0;
+    const prepareSpy = vi
+      .spyOn(E.DB, "prepare")
+      .mockImplementation((query: string) => {
+        const st = origPrepare(query);
+        if (/^\s*update\s+"?inbox_items"?/i.test(query)) {
+          const origBind = st.bind.bind(st);
+          st.bind = (...values: unknown[]) => {
+            const bound = origBind(...values);
+            const wrap = <M extends "run" | "all" | "raw">(method: M) => {
+              const orig = bound[method].bind(bound) as (
+                ...a: unknown[]
+              ) => Promise<unknown>;
+              bound[method] = (async (...args: unknown[]) => {
+                const res = await orig(...args);
+                updateChunksRun += 1;
+                if (updateChunksRun === 1) {
+                  await origPrepare(
+                    "delete from shares where artifact_id = ? and email = ?",
+                  )
+                    .bind(privId, reader.email)
+                    .run();
+                }
+                return res;
+              }) as never;
+            };
+            wrap("run");
+            wrap("all");
+            wrap("raw");
+            return bound;
+          };
+        }
+        return st;
+      });
+
+    try {
+      const res = await api(app, R.meInboxRead, reader.cookie, {
+        method: "POST",
+        body: { artifactId: privId, threadIds },
+      });
+      expect(res.status).toBe(200);
+      // Only the first 50-thread chunk executed while access was valid; chunk 2
+      // saw the revoked share atomically inside its UPDATE WHERE EXISTS guard.
+      expect(await res.json()).toEqual({ read: 50 });
+      expect(updateChunksRun).toBe(2);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+
+    const unreadAfter = await E.DB.prepare(
+      "select thread_id from inbox_items where artifact_id = ? and user_id = ? and read_at is null order by thread_id",
+    )
+      .bind(privId, reader.userId)
+      .all<{ thread_id: string }>();
+    expect(unreadAfter.results.map((r) => r.thread_id)).toEqual(
+      threadIds.slice(50).sort(),
+    );
+  });
+
+  it("?unread=1 pages strictly over unread updates even when newer updates are already read", async () => {
+    const reader = await mk("u-unread-page");
+    const id = await mkArtifact([reader]);
+    const base = Date.now();
+    await writeInboxItems(
+      E,
+      Array.from({ length: 35 }, (_, i) => ({
+        userId: reader.userId,
+        kind: "comment" as const,
+        key: `up:${i}`,
+        artifactId: id,
+        actor: { kind: "guest" as const, ref: `g-${i}`, name: "Guest" },
+        excerpt: `note-${i}`,
+        at: base + i,
+      })),
+    );
+    // Mark the newest 30 updates as read; oldest 5 remain unread.
+    const allPage1 = await inbox(reader);
+    expect(allPage1.updates).toHaveLength(30);
+    const markRes = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { ids: allPage1.updates.map((u) => u.id) },
+    });
+    expect(await markRes.json()).toEqual({ read: 30 });
+
+    // ?unread=1 returns the 5 older unread items on page 1 with no stale cursor.
+    const unreadPage = await inbox(reader, "?unread=1");
+    expect(unreadPage.counts.unreadUpdates).toBe(5);
+    expect(unreadPage.updates).toHaveLength(5);
+    expect(unreadPage.cursor).toBeNull();
+    expect(unreadPage.updates.every((u) => u.readAt === null)).toBe(true);
+    expect(unreadPage.updates[0]?.text).toBe("Guest commented: note-4");
+    expect(unreadPage.updates[4]?.text).toBe("Guest commented: note-0");
+  });
+
+  it("#4201: downgraded viewer on a private page cannot see comment updates in ?unread=1 or mark comment threads read", async () => {
+    const reader = await mk("u-viewer-downgraded");
+    const privId = await mkArtifact([reader]);
+    const t = await thread(privId, reader, "before downgrade");
+    await reply(privId, t.id, owner, "secret owner reply");
+    await writeInboxItems(E, [
+      {
+        userId: reader.userId,
+        kind: "share",
+        key: `share:${privId}:downgrade-test`,
+        artifactId: privId,
+        actor: { kind: "user", ref: owner.userId, name: "Owner" },
+        excerpt: "doc",
+        at: Date.now(),
+      },
+    ]);
+
+    // Downgrade reader from commenter to viewer on the private page.
+    const downgrade = await api(app, R.shares(privId), owner.cookie, {
+      method: "PUT",
+      body: { email: reader.email, role: "viewer" },
+    });
+    expect(downgrade.status).toBe(200);
+
+    // ?unread=1 hides comment/reply updates and only returns share updates.
+    const unread = await inbox(reader, "?unread=1");
+    expect(
+      unread.updates
+        .filter((u) => u.artifact?.id === privId)
+        .map((u) => u.kind),
+    ).toEqual(["share"]);
+    expect(unread.counts.unreadUpdates).toBe(1);
+
+    // Thread-scoped mark-read is denied (404) for a private-page viewer.
+    const byThread = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId, threadId: t.id },
+    });
+    expect(byThread.status).toBe(404);
+
+    // Artifact-scoped mark-read marks only the readable share update, leaving the retained reply untouched.
+    const byArtifact = await api(app, R.meInboxRead, reader.cookie, {
+      method: "POST",
+      body: { artifactId: privId },
+    });
+    expect(byArtifact.status).toBe(200);
+    expect(await byArtifact.json()).toEqual({ read: 1 });
+
+    const rowsAfter = await E.DB.prepare(
+      "select kind, read_at from inbox_items where artifact_id = ? and user_id = ? and level = 'update' order by kind",
+    )
+      .bind(privId, reader.userId)
+      .all<{ kind: string; read_at: number | null }>();
+    const replyRow = rowsAfter.results.find((r) => r.kind === "reply");
+    const shareRow = rowsAfter.results.find((r) => r.kind === "share");
+    expect(replyRow?.read_at).toBeNull();
+    expect(shareRow?.read_at).not.toBeNull();
+  });
 });
 
 describe("inbox items follow their comment, and the read routes are for a person", () => {
