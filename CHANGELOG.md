@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.401.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.1...v0.401.0) (2026-12-10)
+
+
+### Features
+
+* **onboarding:** visual onboarding instructions across all 6 surfaces (v3) ([#4215](https://github.com/open-artifacts-ai/open-artifacts/issues/4215)) ([d2f127a](https://github.com/open-artifacts-ai/open-artifacts/commit/d2f127ad0c95657595f9fdf570d46ab4d383af3f))
+
 ## [0.400.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.0...v0.400.1) (2026-12-10)
 
 
