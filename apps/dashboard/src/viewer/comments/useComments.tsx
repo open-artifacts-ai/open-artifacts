@@ -121,6 +121,8 @@ export type CommentsApi = {
   /** Open threads in the list shown here, and so the toolbar count (differs from `open` on a pinned older version). */
   listedOpen: number;
   loading: boolean;
+  /** True while the threads query is fetching (including stale-cache refreshes). */
+  fetching?: boolean;
   error: unknown;
   refetch: () => void;
   /** Threads shown here: all of them, or the ones made on a pinned older version. */
@@ -135,6 +137,11 @@ export type CommentsApi = {
   select: (id: string | null, frame?: boolean) => void;
   /** Select, frame and bring the card into view and focus, even when it is already active. */
   reveal: (id: string) => void;
+  /** Open the comments surface and reveal a thread (expanding resolved threads if needed). */
+  openThread?: (
+    id: string,
+    opts?: { returnFocusTo?: HTMLElement | null },
+  ) => void;
   /** The last reveal: its card scrolls and takes focus when `tick` changes. */
   revealed: { id: string | null; tick: number };
   /** The last `revealed.tick` a card focused for: a remounted card must not focus again. */
@@ -311,7 +318,7 @@ export function useCommentsController({
   notesOnly?: boolean;
   getBridge: () => Bridge | null;
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
-  openSurface: () => void;
+  openSurface: (returnFocusTo?: HTMLElement | null) => void;
   locateElement?: (id: string) => void;
 }): CommentsApi {
   const id = artifact.id;
@@ -513,6 +520,8 @@ export function useCommentsController({
     return () => clearTimeout(t);
   }, [all, heldQuote]);
 
+  const allRef = useRef<readonly CommentThread[]>(all ?? []);
+  allRef.current = all ?? [];
   const ids = useRef(new Set<string>());
   ids.current = new Set((all ?? []).map((t) => t.id));
   const gates = useRef({
@@ -559,15 +568,38 @@ export function useCommentsController({
   const [revealed, setRevealed] = useState<{ id: string | null; tick: number }>(
     { id: null, tick: 0 },
   );
+  const revealSeq = useRef(0);
   const revealDone = useRef(0);
+  const resolvedRevealDone = useRef(0);
   const reveal = useCallback(
     (tid: string) => {
+      const target = allRef.current.find((t) => t.id === tid);
+      if (target?.status === "resolved") setShowResolved(true);
+      setOpenDecision(null);
       setView("comments");
       select(tid, true);
-      setRevealed((r) => ({ id: tid, tick: r.tick + 1 }));
+      const tick = ++revealSeq.current;
+      if (target) resolvedRevealDone.current = tick;
+      setRevealed({ id: tid, tick });
     },
     [select, setView],
   );
+  const openThread = useCallback(
+    (tid: string, opts?: { returnFocusTo?: HTMLElement | null }) => {
+      reveal(tid);
+      surface.current(opts?.returnFocusTo);
+    },
+    [reveal],
+  );
+  // If a thread was revealed before the thread list finished loading, expand
+  // resolved threads once that thread arrives (at most once per reveal tick).
+  useEffect(() => {
+    if (!revealed.id || revealed.tick <= resolvedRevealDone.current) return;
+    const target = all?.find((t) => t.id === revealed.id);
+    if (!target) return;
+    resolvedRevealDone.current = revealed.tick;
+    if (target.status === "resolved") setShowResolved(true);
+  }, [all, revealed.id, revealed.tick]);
   const onSelect = useCallback(
     (anchor: SelectionAnchor, version?: number) => {
       // A pre-filled draft the reader must submit; page code can send this any time.
@@ -709,9 +741,14 @@ export function useCommentsController({
   const onOpen = useCallback(
     (tid: string) => {
       if (!gates.current.open() || !ids.current.has(tid)) return;
+      const target = allRef.current.find((t) => t.id === tid);
+      if (target?.status === "resolved") setShowResolved(true);
+      setOpenDecision(null);
       setView("comments");
       setActive(tid);
-      setRevealed((r) => ({ id: tid, tick: r.tick + 1 }));
+      const tick = ++revealSeq.current;
+      if (target) resolvedRevealDone.current = tick;
+      setRevealed({ id: tid, tick });
       surface.current();
     },
     [setActive, setView],
@@ -752,6 +789,7 @@ export function useCommentsController({
         ? threads.filter((t) => t.status === "open").length
         : (q.data?.open ?? 0),
       loading: q.isPending && enabled,
+      fetching: q.isFetching && enabled,
       error: q.error,
       refetch: () => void refetch(),
       threads,
@@ -762,6 +800,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openThread,
       revealed,
       revealDone,
       draft,
@@ -844,6 +883,7 @@ export function useCommentsController({
       older,
       q.data?.open,
       q.isPending,
+      q.isFetching,
       q.error,
       refetch,
       threads,
@@ -854,6 +894,7 @@ export function useCommentsController({
       active,
       select,
       reveal,
+      openThread,
       revealed,
       draft,
       pinAt,

@@ -13,7 +13,7 @@ import {
 } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { MessageSquare } from "lucide-react";
 import {
   type Dispatch,
@@ -686,7 +686,10 @@ function Viewer({
   const surface = useSurface(chromeless);
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
-  const openSurface = useRef(() => {});
+  const [dialogOpener, setDialogOpener] = useState<HTMLElement | null>(null);
+  const openSurface = useRef<(returnFocusTo?: HTMLElement | null) => void>(
+    () => {},
+  );
   const getBridge = useCallback(() => bridge.current, []);
   const esigningOn = useEsigningFlag();
   const suggestingOn = useFlag(DOCS_SUGGESTING_FLAG);
@@ -815,7 +818,7 @@ function Viewer({
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
     locateElement,
-    openSurface: () => openSurface.current(),
+    openSurface: (returnFocusTo) => openSurface.current(returnFocusTo),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",
     viewerName: viewer?.name ?? viewer?.email ?? null,
@@ -888,10 +891,13 @@ function Viewer({
       : panelOpen
         ? commentsTab && tab === "comments"
         : surface === "column" && columnShown;
-  openSurface.current = () => {
-    if (surface === "dialog") setDialogOpen(true);
-    else if (surface === "panel" || panelOpen) setPanel(true, "comments");
-    else setColOpen(true);
+  openSurface.current = (returnFocusTo) => {
+    if (surface === "dialog") {
+      setDialogOpener(returnFocusTo ?? null);
+      setDialogOpen(true);
+    } else if (surface === "panel" || panelOpen) {
+      if (!panelOpen || tab !== "comments") setPanel(true, "comments");
+    } else setColOpen(true);
   };
   // Closing the list drops an unsent, empty draft with its selection; a typed
   // one stays (hidden), as before.
@@ -1655,9 +1661,11 @@ function Viewer({
   // opens the comments at that thread (showing resolved ones if it is), then
   // drops the parameter/hash so a reload or Back doesn't jump again. Only the
   // shown layer acts; a failed list waits for its Retry.
+  const routerHash = useLocation({ select: (l) => l.hash });
   const hashThread = (() => {
-    if (typeof window === "undefined") return undefined;
-    const m = /^#thread-(.+)$/.exec(window.location.hash);
+    const raw =
+      routerHash || (typeof window !== "undefined" ? window.location.hash : "");
+    const m = /^#?thread-(.+)$/.exec(raw);
     if (!m?.[1]) return undefined;
     try {
       return decodeURIComponent(m[1]);
@@ -1668,13 +1676,22 @@ function Viewer({
   const wantThread =
     typeof search.thread === "string" && search.thread
       ? search.thread
-      : hashThread;
+      : typeof search.thread === "number"
+        ? String(search.thread)
+        : hashThread;
   const threadDone = useRef<string | null>(null);
   useEffect(() => {
-    if (!wantThread || !shown || threadDone.current === wantThread) return;
+    if (!wantThread) {
+      threadDone.current = null;
+      return;
+    }
+    if (!shown || threadDone.current === wantThread) return;
     if (cmt.loading || cmt.error) return;
-    threadDone.current = wantThread;
     const t = cmt.threads.find((x) => x.id === wantThread);
+    // Do not give up on a target thread omitted by stale cache while a refresh
+    // is still in flight; wait until it appears or the fetch settles.
+    if (!t && cmt.fetching) return;
+    threadDone.current = wantThread;
     if (t?.status === "resolved") cmt.setShowResolved(true);
     // The panel keeps its open tab in the URL: set it in the same navigation
     // that drops the parameter, so neither write undoes the other.
@@ -1695,10 +1712,11 @@ function Viewer({
     void navigate({
       to: ".",
       replace: true,
+      ...(routerHash.startsWith("thread-") ? { hash: "" } : {}),
       search: (({ thread: _, ...p }: Record<string, unknown>) =>
         viaPanel ? { ...p, panel: "open", tab: "comments" } : p) as never,
     });
-  }, [wantThread, shown, cmt, navigate, surface, panelOpen]);
+  }, [wantThread, shown, cmt, navigate, surface, panelOpen, routerHash]);
   if ((content.notFound || signedOut) && isEmbed())
     return <NotPublic id={artifact.id} />;
   if (content.notFound && !isDoc) return <NotFound />;
@@ -1741,7 +1759,10 @@ function Viewer({
         : {
             open: totalCommentsOpen,
             expanded: dialogOpen,
-            onClick: () => setDialogOpen((o) => !o),
+            onClick: () => {
+              setDialogOpener(null);
+              setDialogOpen((o) => !o);
+            },
           }
     : undefined;
   // #1732: while text is selected the button is the same action as the bar.
@@ -2377,7 +2398,11 @@ function Viewer({
               textFormat={textFormat}
               pinCard={pinCard}
               pinReplies={pinReplies}
-              onClose={() => setDialogOpen(false)}
+              returnFocusTo={dialogOpener}
+              onClose={() => {
+                setDialogOpener(null);
+                setDialogOpen(false);
+              }}
             />
           )}
         </div>

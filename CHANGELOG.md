@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.401.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.1...v0.401.0) (2026-12-10)
+
+
+### Features
+
+* **onboarding:** visual onboarding instructions across all 6 surfaces (v3) ([#4215](https://github.com/open-artifacts-ai/open-artifacts/issues/4215)) ([d2f127a](https://github.com/open-artifacts-ai/open-artifacts/commit/d2f127ad0c95657595f9fdf570d46ab4d383af3f))
+
+## [0.400.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.400.0...v0.400.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **dashboard:** expand resolved threads and reliably jump on View context and ?thread= ([#4213](https://github.com/open-artifacts-ai/open-artifacts/issues/4213)) ([afe6c12](https://github.com/open-artifacts-ai/open-artifacts/commit/afe6c1270a3abb36ca5ed404ec81f20a13ab088c))
+
+## [0.400.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.399.0...v0.400.0) (2026-12-10)
+
+
+### Features
+
+* **mcp:** the memory connection, POST /memory/mcp with its own sign-in resource ([#1217](https://github.com/open-artifacts-ai/open-artifacts/issues/1217)) ([#3843](https://github.com/open-artifacts-ai/open-artifacts/issues/3843)) ([a0eb42a](https://github.com/open-artifacts-ai/open-artifacts/commit/a0eb42a1ccb0ac214e33aaef529bef4a1e301f99))
+
+## [0.399.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.1...v0.399.0) (2026-12-09)
+
+
+### Features
+
+* **setup:** preserve OAUTH_STORE across oa:setup --upgrade ([#1008](https://github.com/open-artifacts-ai/open-artifacts/issues/1008)) ([#4209](https://github.com/open-artifacts-ai/open-artifacts/issues/4209)) ([7586e50](https://github.com/open-artifacts-ai/open-artifacts/commit/7586e5036be72f01bcaf671b7919bf2df132f65f))
+
 ## [0.398.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.398.0...v0.398.1) (2026-12-09)
 
 

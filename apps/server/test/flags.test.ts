@@ -129,6 +129,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.inline_edit": false,
       "library.header_v2": false,
       "library.dnd_context_menu": false,
+      "memory.enabled": false,
     });
   });
 });
@@ -654,6 +655,7 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.inline_edit": false,
       "library.header_v2": false,
       "library.dnd_context_menu": false,
+      "memory.enabled": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

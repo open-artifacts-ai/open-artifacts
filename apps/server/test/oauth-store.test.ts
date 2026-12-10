@@ -7,7 +7,7 @@ import {
   NIGHTLY_OTHER_QUERIES,
   scheduled,
 } from "../src/cron.js";
-import { revokeAllGrants } from "../src/mcp/oauth-api.js";
+import { oauthApi, revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
   BACKFILLED_KEY,
   COPY_GEN_KEY,
@@ -40,6 +40,7 @@ import {
   callWorker,
   E,
   MCP_URL,
+  MEMORY_URL,
   nextIp,
   pkce,
   REDIRECT,
@@ -171,9 +172,53 @@ async function connectAgent(e: unknown, who = email("agent")) {
   return { member, clientId, ...((await t.json()) as Tokens) };
 }
 
-const mcp = (e: unknown, token: string) =>
+/**
+ * A grant for /memory/mcp in `e`: register, complete the authorization through
+ * the provider's helpers (the consent screen refuses a memory request until
+ * its design exists), exchange the code.
+ */
+async function connectMemoryAgent(e: unknown, who = email("memory")) {
+  const member = await login(who);
+  const clientId = await register(e, "Memory Agent");
+  const { verifier, challenge } = await pkce();
+  const { redirectTo } = await oauthApi(e as never, true).completeAuthorization(
+    {
+      request: {
+        responseType: "code",
+        clientId,
+        redirectUri: REDIRECT,
+        scope: [],
+        state: "st4te",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        resource: MEMORY_URL,
+      },
+      userId: member.userId,
+      metadata: { clientName: "Memory Agent" },
+      scope: [],
+      props: {
+        userId: member.userId,
+        clientName: "Memory Agent",
+        issuedAt: Date.now(),
+      },
+    },
+  );
+  const code = new URL(redirectTo).searchParams.get("code") ?? "";
+  const t = await form(e, {
+    grant_type: "authorization_code",
+    code,
+    redirect_uri: REDIRECT,
+    client_id: clientId,
+    code_verifier: verifier,
+    resource: MEMORY_URL,
+  });
+  expect(t.status).toBe(200);
+  return { member, clientId, ...((await t.json()) as Tokens) };
+}
+
+const mcp = (e: unknown, token: string, url = MCP_URL) =>
   callWorker(
-    new Request(MCP_URL, {
+    new Request(url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
@@ -423,6 +468,57 @@ describe("contract: the provider's flows in kv, dual and d1", () => {
       listedThree: ["Agent 0", "Agent 1", "Agent 2"],
       afterRevokeAll: 0,
       mcpAfterRevokeAll: [401, 401, 401],
+    });
+    expect(results.dual).toEqual(results.kv);
+    expect(results.d1).toEqual(results.kv);
+  });
+
+  it("a memory grant: exchange, 200 at /memory/mcp, 401 at /mcp, refresh, revoke: identical", async () => {
+    const results: Record<string, unknown> = {};
+    for (const mode of MODES) {
+      await markBackfilled(); // kv cleared it; d1 needs it
+      const e = inMode(mode, { FLAG_OVERRIDES: "memory.enabled=1" });
+      const a = await connectMemoryAgent(e);
+      const steps: Record<string, unknown> = {};
+      steps.memory = (await mcp(e, a.access_token, MEMORY_URL)).status;
+      steps.main = (await mcp(e, a.access_token)).status;
+      const r1 = await refresh(e, a.clientId, a.refresh_token);
+      steps.refresh = r1.status;
+      const t1 = (await r1.json()) as Tokens;
+      steps.memoryAfterRefresh = (
+        await mcp(e, t1.access_token, MEMORY_URL)
+      ).status;
+      steps.mainAfterRefresh = (await mcp(e, t1.access_token)).status;
+      const listed = await grants(e, a.member.cookie);
+      steps.listed = listed.map((g) => g.clientName);
+      steps.revoke = (
+        await appCall(
+          e,
+          R.oauthClient(listed[0]?.grantId ?? ""),
+          a.member.cookie,
+          "DELETE",
+        )
+      ).status;
+      steps.memoryAfterRevoke = (
+        await mcp(e, t1.access_token, MEMORY_URL)
+      ).status;
+      const rr = await refresh(e, a.clientId, t1.refresh_token);
+      steps.refreshAfterRevoke = [
+        rr.status,
+        ((await rr.json()) as { error: string }).error,
+      ];
+      results[mode] = steps;
+    }
+    expect(results.kv).toEqual({
+      memory: 200,
+      main: 401,
+      refresh: 200,
+      memoryAfterRefresh: 200,
+      mainAfterRefresh: 401,
+      listed: ["Memory Agent"],
+      revoke: 204,
+      memoryAfterRevoke: 401,
+      refreshAfterRevoke: [400, "invalid_grant"],
     });
     expect(results.dual).toEqual(results.kv);
     expect(results.d1).toEqual(results.kv);
@@ -1018,6 +1114,23 @@ describe("D1 queries per invocation", () => {
     // every mode.
     expect(counts).toEqual({ kv: [0, 1], dual: [1, 2], d1: [1, 2] });
   });
+
+  it("one /memory/mcp request: the same oauth_kv queries per mode", async () => {
+    const counts: Record<string, [number, number]> = {};
+    for (const mode of MODES) {
+      await markBackfilled(); // kv cleared it; d1 needs it
+      const a = await connectMemoryAgent(
+        inMode(mode, { FLAG_OVERRIDES: "memory.enabled=1" }),
+      );
+      const c = countingDb(env.DB);
+      const e = inMode(mode, { DB: c.db, FLAG_OVERRIDES: "memory.enabled=1" });
+      expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
+      c.sqls.length = 0;
+      expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
+      counts[mode] = [c.oauthKv().length, c.sqls.length];
+    }
+    expect(counts).toEqual({ kv: [0, 1], dual: [1, 2], d1: [1, 2] });
+  });
 });
 
 // ------------------------------------------------------------ d1 without KV
@@ -1049,6 +1162,20 @@ describe("d1 with no OAUTH_KV binding", () => {
       backfilled: true,
       kvWritesOffSince: expect.any(Number),
     });
+  });
+
+  it("a memory grant works with OAUTH_KV deleted from env", async () => {
+    const e = noKv({ FLAG_OVERRIDES: "memory.enabled=1" });
+    await markBackfilled();
+    const a = await connectMemoryAgent(e);
+    expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
+    expect((await mcp(e, a.access_token)).status).toBe(401);
+    const r = await refresh(e, a.clientId, a.refresh_token);
+    expect(r.status).toBe(200);
+    const t = (await r.json()) as Tokens;
+    expect((await mcp(e, t.access_token, MEMORY_URL)).status).toBe(200);
+    await revokeAllGrants(e as never, a.member.userId);
+    expect((await mcp(e, t.access_token, MEMORY_URL)).status).toBe(401);
   });
 
   it("kv or dual with no binding fails clearly (503), never silently", async () => {
@@ -1873,6 +2000,31 @@ function failingStoreDb(err: Error) {
 }
 
 describe("a storage error on the token endpoint (#2155)", () => {
+  it("a storage failure in the token check at /mcp and /memory/mcp: the same 503 with Retry-After", async () => {
+    const failure = new Error("D1_ERROR: Network connection lost.");
+    for (const url of [MCP_URL, MEMORY_URL]) {
+      const { s, db } = failingStoreDb(failure);
+      const e = inMode("d1", {
+        DB: db,
+        ...(url === MEMORY_URL ? { FLAG_OVERRIDES: "memory.enabled=1" } : {}),
+      });
+      await markBackfilled();
+      const a =
+        url === MCP_URL ? await connectAgent(e) : await connectMemoryAgent(e);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      s.armed = true;
+      const r = await mcp(e, a.access_token, url);
+      s.armed = false;
+      warn.mockRestore();
+      expect(r.status, url).toBe(503);
+      expect(r.headers.get("retry-after")).toBe("2");
+      expect(((await r.json()) as { error: string }).error).toBe(
+        "temporarily_unavailable",
+      );
+      expect((await mcp(e, a.access_token, url)).status).toBe(200);
+    }
+  });
+
   it("D1 network lost: 503 temporarily_unavailable with Retry-After, no secrets logged", async () => {
     const { s, db } = failingStoreDb(
       new Error("D1_ERROR: Network connection lost."),

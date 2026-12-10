@@ -31,6 +31,7 @@ import { z } from "zod";
  * artifacts with session-coalesced versioning (#4143).
  * `library.header_v2`: Simplified 1-row Library toolbar, single Filter popover, unified Agent picker, and compact Upload dropzone (#4163).
  * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
+ * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
@@ -47,6 +48,8 @@ export const LIBRARY_HEADER_V2_FLAG = "library.header_v2" as const;
 /** Runtime flag key for Library drag-and-drop and right-click context menu (#4194). */
 export const LIBRARY_DND_CONTEXT_MENU_FLAG =
   "library.dnd_context_menu" as const;
+/** Runtime flag key for Shared Memory (/memory/mcp, #1217). */
+export const MEMORY_FLAG = "memory.enabled" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -66,6 +69,7 @@ export const RUNTIME_FLAGS = [
   INLINE_EDIT_FLAG,
   LIBRARY_HEADER_V2_FLAG,
   LIBRARY_DND_CONTEXT_MENU_FLAG,
+  MEMORY_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -95,6 +99,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [INLINE_EDIT_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: false,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
+  [MEMORY_FLAG]: false,
 };
 
 /**
@@ -120,6 +125,7 @@ export const RuntimeFlagsSchema = z.object({
   [INLINE_EDIT_FLAG]: z.boolean().default(false),
   [LIBRARY_HEADER_V2_FLAG]: z.boolean().default(false),
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
+  [MEMORY_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
