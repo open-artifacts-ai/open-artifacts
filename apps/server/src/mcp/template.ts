@@ -22,17 +22,21 @@ export const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ESC[c] ?? c);
 
 /**
- * Fills every `{{name}}` with the HTML-escaped value. Throws on a placeholder
- * without a value, so a template change can't ship an unfilled page.
+ * Fills every `{{name}}` with the HTML-escaped value from `values`, or with an
+ * unescaped trusted server-generated fragment from `raw` (never user data).
+ * Throws on a placeholder without a value, so a template change can't ship an
+ * unfilled page.
  */
 export function fillTemplate(
   template: string,
   values: Record<string, string>,
+  raw?: Record<string, string>,
 ): string {
   return template.replace(/\{\{([a-z_]+)\}\}/g, (_, k: string) => {
     const v = values[k];
-    if (v === undefined)
-      throw new Error(`template placeholder {{${k}}} has no value`);
-    return escapeHtml(v);
+    if (v !== undefined) return escapeHtml(v);
+    const r = raw?.[k];
+    if (r !== undefined) return r;
+    throw new Error(`template placeholder {{${k}}} has no value`);
   });
 }

@@ -278,17 +278,19 @@ function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
         ));
   // Fail closed on /f/:folderId until folder permissions resolve so a quick
   // selection can never fall back to root creation outside the open folder.
+  // Never offer CreateArtifactMenu inside a sealed Memory folder (`kind === "sealed"`).
   const targetFolder = inActiveFolder ? activeFolder : undefined;
+  const isSealedFolder = targetFolder?.kind === "sealed";
   const canCreateArtifacts =
     baseCanCreate &&
     (inActiveFolder
-      ? Boolean(targetFolder?.can?.createPage)
+      ? !isSealedFolder && Boolean(targetFolder?.can?.createPage)
       : activeSpaceWritable);
   const canCreateFolder =
     foldersEnabled &&
     baseCanCreate &&
     (inActiveFolder
-      ? Boolean(targetFolder?.can?.createFolder)
+      ? !isSealedFolder && Boolean(targetFolder?.can?.createFolder)
       : activeSpaceWritable);
   const canCreate = headerV2 && (canCreateArtifacts || canCreateFolder);
   const isPersonalFolder =

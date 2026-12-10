@@ -1,3 +1,4 @@
+import type { CommentThread } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { MessageSquare, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -100,14 +101,23 @@ export function SelectionBar() {
 }
 
 /** The margin column: cards in document order beside the frame. */
-export function CommentsColumn({ textFormat }: { textFormat: boolean }) {
+export function CommentsColumn({
+  textFormat,
+  onDisplayedThreads,
+}: {
+  textFormat: boolean;
+  onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
+}) {
   return (
     <aside
       aria-label="Comments"
       data-oa-keep-selection=""
       className="relative flex w-[340px] min-[960px]:w-[var(--oa-comments-w)] flex-none flex-col overflow-y-auto border-0 border-l border-l-[var(--oa-border)] bg-[var(--oa-bg)]"
     >
-      <CommentsBody textFormat={textFormat} />
+      <CommentsBody
+        textFormat={textFormat}
+        onDisplayedThreads={onDisplayedThreads}
+      />
     </aside>
   );
 }
@@ -118,6 +128,7 @@ export function CommentsDialog({
   onClose,
   pinCard = null,
   pinReplies = false,
+  onDisplayedThreads,
   returnFocusTo = null,
 }: {
   textFormat: boolean;
@@ -126,6 +137,7 @@ export function CommentsDialog({
   pinCard?: string | null;
   /** The open pin has replies: the short sheet takes the half height (#1783). */
   pinReplies?: boolean;
+  onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
   /** Explicit return-focus target when opened from a closing popup (e.g. a LiveAskSurface reference chip). */
   returnFocusTo?: HTMLElement | null;
 }) {
@@ -263,6 +275,7 @@ export function CommentsDialog({
               textFormat={textFormat}
               grow={!floating}
               short={floating}
+              onDisplayedThreads={onDisplayedThreads}
             />
             {/* #1711: in the short pin sheet the active card's action row
                 floats here, at the bottom of the sheet, for a long thread

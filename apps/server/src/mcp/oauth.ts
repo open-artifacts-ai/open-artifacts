@@ -15,6 +15,7 @@ import {
   OAuthClientPatchSchema,
   R,
   RedirectKindSchema,
+  resourceEndpointPath,
   stripNameControls,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -29,6 +30,7 @@ import { withCred } from "../auth/cred.js";
 import { orgCan } from "../auth/policy.js";
 import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { jsonBody, readCappedRequest } from "../http/body.js";
 import { ApiError, errorJson } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -61,8 +63,16 @@ import { noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf, reportLink } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
+import {
+  formatMemoryReaches,
+  memoryConsentSummary,
+} from "../services/memory.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
-import { CONSENT_TEMPLATE } from "./consent-template.js";
+import { consentClientIcon } from "./client-marks.js";
+import {
+  CONSENT_TEMPLATE,
+  MEMORY_CONSENT_TEMPLATE,
+} from "./consent-template.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
 import { createMemoryServer } from "./memory-server.js";
 import {
@@ -96,7 +106,7 @@ import {
   mcpResource,
   mcpUnauthorized,
 } from "./server.js";
-import { escapeHtml, fillTemplate } from "./template.js";
+import { fillTemplate } from "./template.js";
 
 export { OAUTH, oauthApi } from "./oauth-api.js";
 
@@ -196,6 +206,10 @@ async function apiFetch(
       ...(verdict === "must" ? { mustLink: true } : {}),
       ...(verdict === "unknown" ? { linkUnknown: true } : {}),
     };
+    const flags =
+      endpoint === MEMORY_MCP_PATH
+        ? undefined
+        : await runtimeFlags(env, user, ctx, { allowStale: false });
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
@@ -212,6 +226,7 @@ async function apiFetch(
                   agent,
                   exec: ctx,
                   clientVersion: true,
+                  flags,
                 });
           return server;
         },
@@ -644,20 +659,45 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     const request = await oauth.parseAuthRequest(
       asIssuerRequest(c.req.raw, c.env),
     );
-    // The memory consent screen is not designed yet: refuse before consent.
-    if (request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
-      throw memoryNotOpen(c.env, request);
+    const isMemoryTarget =
+      request.resource === mcpResource(c.env, MEMORY_MCP_PATH);
+    if (isMemoryTarget && !memoryOn) throw memoryNotOpen(c.env, request);
     const details = await oauth.describeConsent(request);
     const consent = await oauth.beginConsent(request);
+    const clientName = clientNameOf(details.clientName, details.clientId);
+    const csrfToken = await consentCsrf(c.env, user.id, consent.handle);
+    if (isMemoryTarget) {
+      const reaches = formatMemoryReaches(
+        await memoryConsentSummary(c.env, user.id),
+      );
+      const page = fillTemplate(
+        MEMORY_CONSENT_TEMPLATE,
+        {
+          client_name: clientName,
+          redirect_host: details.redirectHost,
+          user_email: user.email,
+          instance_host: c.env.APP_HOST,
+          form_action: OAUTH.authorize,
+          csrf_token: csrfToken,
+          request_id: consent.handle,
+          switch_url: login,
+          ...reaches,
+        },
+        {
+          client_icon: consentClientIcon(clientName),
+        },
+      );
+      return html(page, 200, consent.headers);
+    }
     const settings = await getSettings(c.env);
     const page = fillTemplate(CONSENT_TEMPLATE, {
-      client_name: clientNameOf(details.clientName, details.clientId),
+      client_name: clientName,
       redirect_host: details.redirectHost,
       user_email: user.email,
       instance_name: settings.name,
       instance_host: c.env.APP_HOST,
       form_action: OAUTH.authorize,
-      csrf_token: await consentCsrf(c.env, user.id, consent.handle),
+      csrf_token: csrfToken,
       request_id: consent.handle,
       switch_url: login,
     });
@@ -706,7 +746,10 @@ async function decideConsent(c: Context<AppEnv>): Promise<Response> {
       return new Response(null, { status: 302, headers: denied.headers });
     }
     const approved = await oauth.approveConsent(raw, handle);
-    if (approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH))
+    if (
+      approved.request.resource === mcpResource(c.env, MEMORY_MCP_PATH) &&
+      !memoryOn
+    )
       throw memoryNotOpen(c.env, approved.request);
     const client = await oauth.lookupClient(approved.request.clientId);
     const props: GrantProps = {
@@ -792,7 +835,11 @@ const notFound = () => new ApiError("not_found", "Not found");
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** One grant as a card: its approval facts (KV metadata) and usage row. */
-function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
+function toClient(
+  g: GrantSummary,
+  u: GrantUsage | undefined,
+  includeResource = false,
+): OAuthClient {
   const m = (g.metadata ?? {}) as GrantMetadata;
   const kind = RedirectKindSchema.safeParse(m.redirectKind);
   const from = ApprovedFromSchema.safeParse(m.approvedFrom);
@@ -812,6 +859,7 @@ function toClient(g: GrantSummary, u: GrantUsage | undefined): OAuthClient {
       : {}),
     ...(from.success ? { versionsPublished: u?.versionsPublished ?? 0 } : {}),
     ...(u?.githubReads === 1 ? { githubReads: true } : {}),
+    ...(includeResource ? { resource: resourceEndpointPath(g.resource) } : {}),
   };
 }
 
@@ -825,6 +873,7 @@ async function listClients(
   env: Env,
   user: Member,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  includeResource = false,
 ): Promise<OAuthClient[]> {
   const { items, complete } = await listAllUserGrants(env, user.id);
   const ids = items.map((g) => g.id);
@@ -835,8 +884,11 @@ async function listClients(
         logError("grant_usage_prune_failed", e),
       ),
     );
-  return items
-    .map((g) => toClient(g, usage.get(g.id)))
+  const visible = includeResource
+    ? items
+    : items.filter((g) => resourceEndpointPath(g.resource) !== MEMORY_MCP_PATH);
+  return visible
+    .map((g) => toClient(g, usage.get(g.id), includeResource))
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -856,31 +908,45 @@ export async function ownGrantClient(
 
 async function ownGrant(
   c: Context<AppEnv>,
-): Promise<{ user: Member; grant: OAuthClient }> {
+  includeResource = false,
+): Promise<{ user: Member; grant: OAuthClient; isMemory: boolean }> {
   const user = requireUser(c);
   const grantId = c.req.param("grantId") ?? "";
   if (!GRANT_ID.test(grantId)) throw notFound();
   const g = await lookupUserGrant(c.env, user.id, grantId);
   if (!g) throw notFound();
   const usage = await grantUsage(c.env, user.id, [g.id]);
-  return { user, grant: toClient(g, usage.get(g.id)) };
+  return {
+    user,
+    grant: toClient(g, usage.get(g.id), includeResource),
+    isMemory: resourceEndpointPath(g.resource) === MEMORY_MCP_PATH,
+  };
 }
 
 export function mountOAuth(app: AppType): void {
   app.get(OAUTH.authorize, showConsent);
   app.post(OAUTH.authorize, decideConsent);
 
-  app.get(R.oauthClients, async (c) =>
-    c.json(await listClients(c.env, requireUser(c), c.executionCtx)),
-  );
+  app.get(R.oauthClients, async (c) => {
+    const user = requireUser(c);
+    const memoryOn = await isMemoryEnabled(c.env, execCtx(c), user);
+    return c.json(await listClients(c.env, user, execCtx(c), memoryOn));
+  });
 
   // Not for a capped caller (404): DELETE stays open so they can revoke.
   app.patch(`${R.oauthClients}/:grantId`, async (c) => {
     const u = requireUser(c);
     if (!canConnect(u)) throw notFound();
-    const { user, grant } = await ownGrant(c);
+    const memoryOn = await isMemoryEnabled(c.env, execCtx(c), u);
+    const { user, grant, isMemory } = await ownGrant(c, memoryOn);
     const patch = await jsonBody(c, OAuthClientPatchSchema);
     if (patch.githubReads !== undefined) {
+      if (isMemory) {
+        throw new ApiError(
+          "bad_request",
+          "GitHub repo reads are not available on memory connections",
+        );
+      }
       if (c.var.tokenId || !interactiveSession(c)) {
         throw new ApiError(
           "forbidden",

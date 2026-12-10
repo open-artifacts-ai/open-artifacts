@@ -662,6 +662,63 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       ).toBeNull();
     });
 
+    it("never offers Sidebar [+] CreateArtifactMenu inside a sealed Memory folder", async () => {
+      setupMe({
+        "library.header_v2": true,
+        "folders.enabled": true,
+        "memory.enabled": true,
+      });
+      server.use(
+        http.get(`*${R.folder("FldMemSealed0001")}`, () =>
+          HttpResponse.json({
+            id: "FldMemSealed0001",
+            name: "Memory",
+            parentId: null,
+            spaceId: fixtures.me.user.id,
+            kind: "sealed",
+            depth: 0,
+            ownerId: fixtures.me.user.id,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+            deletedAt: null,
+            access: "owner",
+            breadcrumb: [
+              {
+                id: "FldMemSealed0001",
+                name: "Memory",
+                parentId: null,
+              },
+            ],
+            // Even if server capabilities ever reported truthy flags on a sealed folder,
+            // AppLayout must fail closed on activeFolder.kind === "sealed".
+            can: {
+              rename: false,
+              move: false,
+              share: false,
+              trash: false,
+              createFolder: true,
+              createPage: true,
+            },
+          }),
+        ),
+        http.get(`*${R.folderChildren("FldMemSealed0001")}`, () =>
+          HttpResponse.json({ folders: [], items: [], nextCursor: null }),
+        ),
+      );
+
+      mount("/f/FldMemSealed0001");
+      await screen.findByRole("heading", { level: 1, name: "Memory" });
+      expect(
+        screen.queryByRole("button", { name: "Create new artifact" }),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-create-artifact-trigger="sidebar"]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-create-artifact-trigger="header"]'),
+      ).toBeNull();
+    });
+
     it("hides Sidebar [+] immediately when an active folder query refreshes into a 404 error (no stale cached data)", async () => {
       let revoked = false;
       setupMe({

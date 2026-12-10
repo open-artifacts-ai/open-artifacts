@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Folder as FolderIcon,
   FolderOpen,
+  Lock,
 } from "lucide-react";
 import {
   type DragEvent,
@@ -88,6 +89,7 @@ function FolderBranch({
 }) {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
+  const memoryEnabled = useFlag("memory.enabled");
   const dnd = useFolderDnd();
   const ctx = useLibraryContextMenu();
   const hosted = useHosted();
@@ -122,8 +124,13 @@ function FolderBranch({
     }
   }, [dnd.dragging, clearSpring]);
 
-  const kidsQ = useFolderChildren(folder.id, { enabled: expanded });
-  const subfolders = kidsQ.data?.pages.flatMap((p) => p.folders) ?? [];
+  const kidsQ = useFolderChildren(folder.id, {
+    enabled: expanded && (memoryEnabled || folder.kind !== "sealed"),
+  });
+  const subfolders = (kidsQ.data?.pages.flatMap((p) => p.folders) ?? []).filter(
+    (f) => memoryEnabled || f.kind !== "sealed",
+  );
+  if (!memoryEnabled && folder.kind === "sealed") return null;
 
   const href = `/f/${encodeURIComponent(folder.id)}`;
   const go = (e: MouseEvent) => {
@@ -350,6 +357,13 @@ function FolderBranch({
               <FolderIcon className="size-4 flex-none" aria-hidden="true" />
             )}
             <span className="truncate">{folder.name}</span>
+            {memoryEnabled && folder.kind === "sealed" && (
+              <Lock
+                className="ml-auto size-3 flex-none text-muted-foreground"
+                aria-label="Private memory folder"
+                data-memory-rail-lock=""
+              />
+            )}
           </a>
         </SidebarMenuButton>
       ) : (
@@ -370,6 +384,13 @@ function FolderBranch({
               <FolderIcon className="size-3.5 flex-none" aria-hidden="true" />
             )}
             <span className="truncate">{folder.name}</span>
+            {memoryEnabled && folder.kind === "sealed" && (
+              <Lock
+                className="ml-auto size-3 flex-none text-muted-foreground"
+                aria-label="Private memory folder"
+                data-memory-rail-lock=""
+              />
+            )}
           </a>
         </SidebarMenuSubButton>
       )}
@@ -449,9 +470,12 @@ export function FolderTree({
   nested?: boolean;
 }) {
   const enabled = useFlag("folders.enabled");
+  const memoryEnabled = useFlag("memory.enabled");
   const topQ = useTopFolders(spaceId, { enabled });
   if (!enabled) return null;
-  const folders = topQ.data?.pages.flatMap((p) => p.items) ?? [];
+  const folders = (topQ.data?.pages.flatMap((p) => p.items) ?? []).filter(
+    (f) => memoryEnabled || f.kind !== "sealed",
+  );
   if (folders.length === 0) return null;
 
   if (nested) {

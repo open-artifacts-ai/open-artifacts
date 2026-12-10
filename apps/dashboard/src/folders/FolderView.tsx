@@ -60,6 +60,7 @@ import { FolderMergeDialog } from "./FolderMergeDialog";
 import { FolderMoveDialog } from "./FolderMoveDialog";
 import { FolderNameDialog } from "./FolderNameDialog";
 import { FolderShareDialog } from "./FolderShareDialog";
+import { MemoryFolderView } from "./MemoryFolderView";
 
 function BreadcrumbDropLink({
   href,
@@ -155,6 +156,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const { spaces, personalSpaceId, soloPaused } = hosted;
   const foldersEnabled = useFlag("folders.enabled");
   const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
+  const memoryEnabled = useFlag("memory.enabled");
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as { view?: LibraryView };
@@ -172,8 +174,12 @@ export function FolderView({ folderId }: { folderId: string }) {
   const filePickerRef = useRef<HTMLInputElement>(null);
 
   const folderQ = useFolder(folderId);
+  const folder = folderQ.data;
+  const hiddenSealedFolder = Boolean(
+    folder && folder.kind === "sealed" && !memoryEnabled,
+  );
   const childrenQ = useFolderChildren(folderId, {
-    enabled: folderQ.isSuccess,
+    enabled: folderQ.isSuccess && !hiddenSealedFolder,
   });
   const trashFolder = useTrashFolder();
   const restoreFolder = useRestoreFolder();
@@ -188,8 +194,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     if (selecting) setSelecting(false);
   }
 
-  const folder = folderQ.data;
-  useDocumentTitle(folder?.name ?? "Folder");
+  useDocumentTitle(hiddenSealedFolder ? "Folder" : (folder?.name ?? "Folder"));
 
   const meId = me.status === "authed" ? me.me.user.id : undefined;
   const docs = me.status === "authed" ? me.me.instance.docs : undefined;
@@ -341,9 +346,10 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
   }
 
-  if (folderQ.isError || !folder) {
+  if (folderQ.isError || !folder || hiddenSealedFolder) {
     const notFound =
-      folderQ.error instanceof ApiClientError && folderQ.error.status === 404;
+      hiddenSealedFolder ||
+      (folderQ.error instanceof ApiClientError && folderQ.error.status === 404);
     return (
       <section className={PAGE}>
         {notFound ? (
@@ -377,6 +383,7 @@ export function FolderView({ folderId }: { folderId: string }) {
     const out: Folder[] = [];
     for (const p of childrenQ.data?.pages ?? []) {
       for (const f of p.folders) {
+        if (!memoryEnabled && f.kind === "sealed") continue;
         if (seen.has(f.id)) continue;
         seen.add(f.id);
         out.push(f);
@@ -402,6 +409,29 @@ export function FolderView({ folderId }: { folderId: string }) {
     (a) => artifactPermissions(a, hosted).delete,
   );
   const effectiveSelecting = selecting && hasManageablePages;
+
+  if (memoryEnabled && folder.kind === "sealed") {
+    return (
+      <MemoryFolderView
+        folder={folder}
+        spaceLabel={spaceLabel}
+        spaceRootHref={spaceRootHref}
+        subfolders={subfolders}
+        pages={pages}
+        childrenPending={childrenQ.isPending}
+        childrenError={childrenQ.isError}
+        childrenErrorObj={childrenQ.error}
+        onRetryChildren={() =>
+          void (childrenQ.isFetchNextPageError
+            ? childrenQ.fetchNextPage()
+            : childrenQ.refetch())
+        }
+        hasNextPage={Boolean(childrenQ.hasNextPage)}
+        isFetchingNextPage={childrenQ.isFetchingNextPage}
+        onLoadMore={() => void childrenQ.fetchNextPage()}
+      />
+    );
+  }
 
   return (
     <section className={PAGE} data-folder-view={folder.id}>

@@ -116,7 +116,7 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const [open, setOpen] = useState(false);
-  const list = useInbox(open && !!me?.inbox);
+  const list = useInbox(open && !!me?.inbox, { unreadOnly: true });
   // Focus and every minute while visible (#2512); Me.inbox also follows every list fetch and change here.
   useInboxCounts(!!me?.inbox);
   const phone = useMedia(PHONE);
@@ -501,8 +501,9 @@ function ForYouPanel({
       />
     );
   const { needsYou, later } = data;
-  // A read "While you were away" has done its job: the updates are listed.
-  const updates = data.updates.filter((x) => x.kind !== "away" || !x.readAt);
+  // The bell popover's Updates section lists unread updates only: once marked
+  // read (or viewed on the page), rows clear here (full history lives on /inbox).
+  const updates = data.updates.filter((x) => !x.readAt);
   const anyUnread = updates.some(unread);
   const firstBack = later[0]?.later;
   const header = (
@@ -841,7 +842,13 @@ function Row({
         </div>
       ) : (
         <div className={`min-w-0 ${x.level === "update" ? "pr-7" : ""}`}>
-          <b className="block leading-[1.35] font-semibold">
+          <div
+            className={`block leading-[1.35] ${
+              needs || isUnread
+                ? "font-semibold"
+                : "font-normal text-[var(--oa-text-2)]"
+            }`}
+          >
             {isAsk && !put ? (
               <button
                 type="button"
@@ -863,7 +870,7 @@ function Row({
             ) : (
               title
             )}
-          </b>
+          </div>
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
             {contextLine(x)}
             {away && isUnread && (
