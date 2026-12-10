@@ -65,6 +65,8 @@ import {
 import { closeAll, daemonHarness, stopAll } from "./helpers.ts";
 
 const cleanup: (() => Promise<void> | void)[] = [];
+const VALID_TEST_SIG = Buffer.alloc(32, 0x5a).toString("base64url");
+const TEST_SERVER_INFO = { name: "t3code-test", version: "0.1.0" };
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -637,7 +639,11 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
                 JSON.stringify({
                   jsonrpc: "2.0",
                   id: req.id,
-                  result: { protocolVersion: "2025-06-18", capabilities: {} },
+                  result: {
+                    protocolVersion: "2025-06-18",
+                    capabilities: {},
+                    serverInfo: TEST_SERVER_INFO,
+                  },
                 }),
             };
           }
@@ -937,7 +943,11 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
                 JSON.stringify({
                   jsonrpc: "2.0",
                   id: parsed.id,
-                  result: { protocolVersion: "2025-06-18", capabilities: {} },
+                  result: {
+                    protocolVersion: "2025-06-18",
+                    capabilities: {},
+                    serverInfo: TEST_SERVER_INFO,
+                  },
                 }),
             };
           }
@@ -1047,7 +1057,11 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
               JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
-                result: { protocolVersion: "2025-06-18", capabilities: {} },
+                result: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: {},
+                  serverInfo: TEST_SERVER_INFO,
+                },
               }),
           };
         }
@@ -1221,7 +1235,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -1530,7 +1548,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -1850,7 +1872,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -1992,7 +2018,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
   it("performs MCP initialize + Mcp-Session-Id handshake and passes allProjects: true on listT3CodeThreads", async () => {
     const token = `${Buffer.from(
       JSON.stringify({ v: 1, kind: "session", sid: "s1", sub: "mcp-client" }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     expect(t3codeTokenSubject(token)).toBe("mcp-client");
     expect(t3codeTokenSubject("opaque_tok")).toBeNull();
 
@@ -2017,7 +2043,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -2137,7 +2167,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-03-26", capabilities: {} },
+            result: {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -2257,7 +2291,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -2390,7 +2428,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -2494,7 +2536,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
             JSON.stringify({
               jsonrpc: "2.0",
               id: body.id,
-              result: { protocolVersion: "2025-06-18", capabilities: {} },
+              result: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                serverInfo: TEST_SERVER_INFO,
+              },
             }),
           );
         };
@@ -2593,7 +2639,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         sid: "s-cli",
         sub: "mcp-client",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     const fullOAuthToken = `${Buffer.from(
       JSON.stringify({
         v: 1,
@@ -2602,7 +2648,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         sub: "mcp-client",
         rtc: "full-access",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
 
     expect(inspectT3CodeTokenCeiling(cliToken, "cli")).toEqual({
       state: "limited",
@@ -2629,7 +2675,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -2778,7 +2828,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: body.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -2858,7 +2912,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
               JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
-                result: { protocolVersion: "2025-06-18", capabilities: {} },
+                result: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: {},
+                  serverInfo: TEST_SERVER_INFO,
+                },
               }),
           };
         }
@@ -2925,7 +2983,11 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
               JSON.stringify({
                 jsonrpc: "2.0",
                 id: parsed.id,
-                result: { protocolVersion: "2025-06-18", capabilities: {} },
+                result: {
+                  protocolVersion: "2025-06-18",
+                  capabilities: {},
+                  serverInfo: TEST_SERVER_INFO,
+                },
               }),
           };
         }
@@ -2977,7 +3039,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
         sid: "s-pad",
         sub: " mcp-client ",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     expect(t3codeTokenSubject(paddedSubTok)).toBe(" mcp-client ");
     expect(t3codeTokenSubject(paddedSubTok)).not.toBe("mcp-client");
     expect(inspectT3CodeTokenEnvelope(paddedSubTok)).toEqual({
@@ -2986,21 +3048,41 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       runtimeModeCeiling: null,
     });
 
-    // 2. Opaque token vs malformed 2-segment / dotted tokens
+    // 2. Opaque token vs malformed 2-segment / dotted tokens (including 1-char/short/invalid-padding sigs and incomplete payloads)
     expect(inspectT3CodeTokenEnvelope("t3_opaque_tok_123")).toEqual({
       kind: "opaque",
     });
+    const validPayload = Buffer.from(
+      JSON.stringify({ v: 1, kind: "session", sid: "s1", sub: "mcp-client" }),
+    ).toString("base64url");
     for (const bad of [
       "bad.token",
       "foo.",
       ".bar",
       "a.b.c",
-      `${Buffer.from("not-json").toString("base64url")}.sig`,
-      `${Buffer.from(JSON.stringify({ kind: "session" })).toString("base64url")}.sig`,
-      `${Buffer.from(JSON.stringify({ kind: "other", sub: "mcp-client" })).toString("base64url")}.sig`,
+      `${validPayload}.x`, // 1-char signature (len % 4 === 1)
+      `${validPayload}.sig`, // tiny signature (< 16 bytes)
+      `${validPayload}.${"A".repeat(20)}`, // 15 bytes (< 16 bytes)
+      `${validPayload}.${"A".repeat(21)}`, // invalid base64url length (21 % 4 === 1)
+      `${validPayload}.${"a".repeat(22)}`, // non-canonical trailing base64url bits
+      `${Buffer.from("not-json").toString("base64url")}.${VALID_TEST_SIG}`,
+      `${Buffer.from(JSON.stringify({ kind: "session" })).toString("base64url")}.${VALID_TEST_SIG}`,
+      `${Buffer.from(JSON.stringify({ kind: "session", sub: "mcp-client" })).toString("base64url")}.${VALID_TEST_SIG}`, // missing v & sid
+      `${Buffer.from(JSON.stringify({ v: 1, kind: "session", sub: "mcp-client" })).toString("base64url")}.${VALID_TEST_SIG}`, // missing sid
+      `${Buffer.from(JSON.stringify({ v: 1, kind: "other", sid: "s1", sub: "mcp-client" })).toString("base64url")}.${VALID_TEST_SIG}`,
+      `${Buffer.from(JSON.stringify({ v: 1, kind: "session", sid: "s1", sub: "mcp-client", rtc: 123 })).toString("base64url")}.${VALID_TEST_SIG}`,
     ]) {
       expect(inspectT3CodeTokenEnvelope(bad)).toEqual({ kind: "malformed" });
     }
+    // 16-byte canonical base64url signature is the minimum valid length.
+    const minValidSig = Buffer.alloc(16, 0x2b).toString("base64url");
+    expect(
+      inspectT3CodeTokenEnvelope(`${validPayload}.${minValidSig}`),
+    ).toEqual({
+      kind: "session",
+      sub: "mcp-client",
+      runtimeModeCeiling: null,
+    });
 
     // 3. inspectT3CodeToken accepts opaque stored token and rejects malformed 2-segment stored envelope
     writeT3CodeToken(busHome, {
@@ -3020,7 +3102,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       t3codeTokenPath(busHome),
       JSON.stringify({
         v: 1,
-        token: `${Buffer.from(JSON.stringify({ kind: "session" })).toString("base64url")}.sig`,
+        token: `${validPayload}.x`,
         t3_home: homeA,
         issued_at: new Date().toISOString(),
         source: "cli",
@@ -3028,5 +3110,413 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       { mode: 0o600 },
     );
     expect(inspectT3CodeToken(busHome).state).toBe("invalid");
+  });
+
+  it("evicts replacement Mcp-Session-Id on retry 404, returns http_error (not not_found/closed), and handles notifications/initialized 404 cleanly", async () => {
+    const t3Home = makeTmp("oa-t3-retry404-");
+    const busHome = makeTmp("oa-t3-retry404-bus-");
+    const token = "t3_tok_retry_404";
+    let initCount = 0;
+    let mode:
+      | "healthy"
+      | "always_404_calls"
+      | "notif_404_once"
+      | "notif_404_always" = "healthy";
+    let notif404Count = 0;
+    let activeSession = "";
+    const seenMethods: string[] = [];
+    const seenToolSessionIds: Array<string | undefined> = [];
+
+    const srv = await startMockT3Server((req, body, res) => {
+      seenMethods.push(String(body.method));
+      if (body.method === "initialize") {
+        initCount++;
+        activeSession = `sess-r404-${initCount}`;
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": activeSession,
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        if (mode === "notif_404_always") {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (mode === "notif_404_once" && notif404Count === 0) {
+          notif404Count++;
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      seenToolSessionIds.push(
+        typeof req.headers["mcp-session-id"] === "string"
+          ? req.headers["mcp-session-id"]
+          : undefined,
+      );
+      if (mode === "always_404_calls") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { structuredContent: { accepted: true, threads: [] } },
+        }),
+      );
+    });
+
+    writeT3CodeToken(busHome, {
+      token,
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
+    });
+    writeRuntime(t3Home, {
+      version: 1,
+      pid: 7404,
+      port: srv.port,
+      origin: srv.origin,
+      startedAt: "2026-12-08T21:00:00Z",
+    });
+
+    // 1. Prime cached session sess-r404-1
+    const primed = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(primed.ok).toBe(true);
+    expect(initCount).toBe(1);
+
+    // 2. Both original tool call and its retry receive HTTP 404 with cached Mcp-Session-Id:
+    //    must return http_error (NOT not_found), evict sess-r404-2, and NEVER close agent in transport!
+    mode = "always_404_calls";
+    seenMethods.length = 0;
+    seenToolSessionIds.length = 0;
+    const failedDirect = await callT3CodeMcpTool({
+      origin: srv.origin,
+      port: srv.port,
+      token,
+      name: "t3_thread_send",
+      arguments: { threadId: "thr-1", message: "hi", mode: "auto" },
+    });
+    expect(failedDirect.ok).toBe(false);
+    if (!failedDirect.ok) {
+      expect(failedDirect.kind).toBe("http_error");
+      expect(failedDirect.kind).not.toBe("not_found");
+      expect(failedDirect.status).toBe(404);
+    }
+    expect(seenToolSessionIds).toEqual(["sess-r404-1", "sess-r404-2"]);
+    expect(initCount).toBe(2);
+
+    // Verify delivery transport holds mail (queued) instead of closing the agent on persistent session 404.
+    const deliver = createT3CodeTransport({
+      t3codeHome: t3Home,
+      busHome,
+      isRunning: (p) => p === 7404,
+      isListeningOnPort: (p, pt) => p === 7404 && pt === srv.port,
+      procStart: () => "Tue Dec  8 21:00:00 2026",
+      procUid: () => process.getuid?.() ?? 1000,
+    });
+    seenMethods.length = 0;
+    const deliverRes = await deliver(
+      makeAgent("t3code:thr-1"),
+      makeMail({ msg_id: "m-retry-404" }),
+    );
+    expect(deliverRes).toEqual({ ok: false, reason: "queued" });
+    // Because sess-r404-2 was evicted on retry 404, deliver() had to re-initialize fresh (sess-r404-3) first!
+    expect(seenMethods[0]).toBe("initialize");
+
+    // 3. Recovery: server becomes healthy; because broken session was evicted, next call initializes cleanly.
+    mode = "healthy";
+    seenMethods.length = 0;
+    const recovered = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(recovered.ok).toBe(true);
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+
+    // 4. notifications/initialized gets 404 once -> cleanly re-initializes once and succeeds.
+    const notifToken = "t3_tok_notif_404";
+    mode = "notif_404_once";
+    notif404Count = 0;
+    seenMethods.length = 0;
+    const notifRecovered = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token: notifToken,
+    });
+    expect(notifRecovered.ok).toBe(true);
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized", // 404
+      "initialize", // clean one-shot re-init
+      "notifications/initialized", // 202
+      "tools/call",
+    ]);
+
+    // 5. notifications/initialized gets 404 repeatedly -> returns http_error without caching.
+    const notifFailToken = "t3_tok_notif_404_always";
+    mode = "notif_404_always";
+    seenMethods.length = 0;
+    const notifFailed = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token: notifFailToken,
+    });
+    expect(notifFailed.ok).toBe(false);
+    if (!notifFailed.ok) {
+      expect(notifFailed.kind).toBe("http_error");
+      expect(notifFailed.status).toBe(404);
+    }
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "initialize",
+      "notifications/initialized",
+    ]);
+    // Confirm nothing was cached by switching healthy and verifying fresh initialize runs.
+    mode = "healthy";
+    seenMethods.length = 0;
+    const afterNotifFail = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token: notifFailToken,
+    });
+    expect(afterNotifFail.ok).toBe(true);
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+  });
+
+  it("rejects unknown initialize protocolVersion, missing capabilities, or missing serverInfo without caching", async () => {
+    const token = "t3_tok_init_strict";
+    let initResult: Record<string, unknown> = {
+      protocolVersion: "2099-01-01",
+      capabilities: {},
+      serverInfo: TEST_SERVER_INFO,
+    };
+    const methods: string[] = [];
+
+    const srv = await startMockT3Server((_req, body, res) => {
+      methods.push(String(body.method));
+      if (body.method === "initialize") {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "mcp-session-id": "sess-strict-check",
+        });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: initResult,
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { structuredContent: { threads: [] } },
+        }),
+      );
+    });
+
+    const invalidCases: Array<Record<string, unknown>> = [
+      // Unknown protocolVersion outside allowlist
+      {
+        protocolVersion: "2099-01-01",
+        capabilities: {},
+        serverInfo: TEST_SERVER_INFO,
+      },
+      // Missing capabilities
+      { protocolVersion: "2025-06-18", serverInfo: TEST_SERVER_INFO },
+      // Non-object capabilities
+      {
+        protocolVersion: "2025-06-18",
+        capabilities: [],
+        serverInfo: TEST_SERVER_INFO,
+      },
+      // Missing serverInfo
+      { protocolVersion: "2025-06-18", capabilities: {} },
+      // serverInfo missing string name
+      {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        serverInfo: { version: "1.0.0" },
+      },
+      // serverInfo with blank name
+      {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        serverInfo: { name: "   " },
+      },
+    ];
+
+    for (const badResult of invalidCases) {
+      methods.length = 0;
+      initResult = badResult;
+      const r = await listT3CodeThreads({
+        runtime: { origin: srv.origin, port: srv.port },
+        token,
+      });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.kind).toBe("bad_response");
+      expect(methods).toEqual(["initialize"]);
+    }
+
+    // Valid allowlisted protocolVersion + capabilities + serverInfo succeeds and was not poisoned.
+    methods.length = 0;
+    initResult = {
+      protocolVersion: "2025-11-25",
+      capabilities: {},
+      serverInfo: { name: "t3code" },
+    };
+    const okRes = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(methods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+  });
+
+  it("evicts cached stateless session and reinitializes once when server switches to requiring Mcp-Session-Id (HTTP 400)", async () => {
+    const token = "t3_tok_stateless_to_stateful";
+    let stateful = false;
+    let activeSession: string | null = null;
+    const seenMethods: string[] = [];
+
+    const srv = await startMockT3Server((req, body, res) => {
+      seenMethods.push(String(body.method));
+      if (body.method === "initialize") {
+        if (stateful) {
+          activeSession = "sess-upgraded-stateful";
+          res.writeHead(200, {
+            "content-type": "application/json",
+            "mcp-session-id": activeSession,
+          });
+        } else {
+          res.writeHead(200, { "content-type": "application/json" });
+        }
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
+          }),
+        );
+        return;
+      }
+      if (stateful && req.headers["mcp-session-id"] !== activeSession) {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: body.id ?? 1,
+            error: {
+              code: -32600,
+              message:
+                "Mcp-Session-Id header is required; send initialize to start a session",
+            },
+          }),
+        );
+        return;
+      }
+      if (body.method === "notifications/initialized") {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            structuredContent: {
+              threads: [{ threadId: "thr-upgraded", title: "Upgraded" }],
+            },
+          },
+        }),
+      );
+    });
+
+    // 1. Initial call caches stateless session (sessionId === undefined)
+    const rStateless = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rStateless.ok).toBe(true);
+    expect(seenMethods).toEqual([
+      "initialize",
+      "notifications/initialized",
+      "tools/call",
+    ]);
+
+    // 2. Server switches to requiring Mcp-Session-Id -> cached stateless session gets HTTP 400,
+    //    evicts the exact stateless entry, reinitializes once, and succeeds!
+    stateful = true;
+    seenMethods.length = 0;
+    const rUpgraded = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rUpgraded).toEqual({
+      ok: true,
+      threads: [{ threadId: "thr-upgraded", title: "Upgraded" }],
+    });
+    expect(seenMethods).toEqual([
+      "tools/call", // 400 on cached stateless entry
+      "initialize", // re-init gets Mcp-Session-Id
+      "notifications/initialized",
+      "tools/call", // retried with Mcp-Session-Id -> 200
+    ]);
+
+    // 3. Subsequent call reuses the newly cached stateful session without reinitializing.
+    seenMethods.length = 0;
+    const rCachedStateful = await listT3CodeThreads({
+      runtime: { origin: srv.origin, port: srv.port },
+      token,
+    });
+    expect(rCachedStateful.ok).toBe(true);
+    expect(seenMethods).toEqual(["tools/call"]);
   });
 });

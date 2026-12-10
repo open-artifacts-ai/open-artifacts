@@ -46,6 +46,8 @@ import type { Style } from "../src/term.ts";
 import { deviceCode, fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
 const plain: Style = { color: "none", dark: false, utf8: false };
+const VALID_TEST_SIG = Buffer.alloc(32, 0x5a).toString("base64url");
+const TEST_SERVER_INFO = { name: "t3code-test", version: "0.1.0" };
 
 const cleanup: (() => Promise<void> | void)[] = [];
 
@@ -426,7 +428,11 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: parsed.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -485,7 +491,11 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: parsed.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -583,7 +593,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         sid: "s-bad-sub",
         sub: "cli-issued-session",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     writeT3CodeToken(busHome, {
       token: wrongSubToken,
       origin: srv.origin,
@@ -636,7 +646,11 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
           JSON.stringify({
             jsonrpc: "2.0",
             id: parsed.id,
-            result: { protocolVersion: "2025-06-18", capabilities: {} },
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: TEST_SERVER_INFO,
+            },
           }),
         );
         return;
@@ -917,7 +931,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         sid: "s-old",
         sub: "cli-issued-session",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     const goodSubTok = `${Buffer.from(
       JSON.stringify({
         v: 1,
@@ -925,7 +939,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         sid: "s-good",
         sub: "mcp-client",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
 
     // 1. Offline: existing token with sub=cli-issued-session is re-issued to mcp-client
     writeT3CodeToken(busHome, {
@@ -972,7 +986,11 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
             JSON.stringify({
               jsonrpc: "2.0",
               id: parsed.id,
-              result: { protocolVersion: "2025-06-18", capabilities: {} },
+              result: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                serverInfo: TEST_SERVER_INFO,
+              },
             }),
           );
           return;
@@ -1038,7 +1056,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         sid: "s-cli",
         sub: "mcp-client",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     const oauthFullTok = `${Buffer.from(
       JSON.stringify({
         v: 1,
@@ -1047,7 +1065,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         sub: "mcp-client",
         rtc: "full-access",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
 
     let registeredRedirect = "";
     const srv = await startMockServer((req, body, res) => {
@@ -1099,7 +1117,11 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
             JSON.stringify({
               jsonrpc: "2.0",
               id: parsed.id,
-              result: { protocolVersion: "2025-06-18", capabilities: {} },
+              result: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                serverInfo: TEST_SERVER_INFO,
+              },
             }),
           );
           return;
@@ -1187,10 +1209,10 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
 
     const tokA = `${Buffer.from(
       JSON.stringify({ v: 1, kind: "session", sid: "s-a", sub: "mcp-client" }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     const tokB = `${Buffer.from(
       JSON.stringify({ v: 1, kind: "session", sid: "s-b", sub: "mcp-client" }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
     const paddedSubTok = `${Buffer.from(
       JSON.stringify({
         v: 1,
@@ -1198,7 +1220,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         sid: "s-pad",
         sub: " mcp-client ",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
 
     // 1. Offline re-install after switching T3CODE_HOME from homeA to homeB MUST NOT reuse token bound to homeA
     writeT3CodeToken(busHome, { token: tokA, t3Home: homeA, source: "cli" });
@@ -1303,7 +1325,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
 
       const hostileTok = `${Buffer.from(
         JSON.stringify({ v: 1, kind: "session", sid: "s-hostile", sub }),
-      ).toString("base64url")}.sig`;
+      ).toString("base64url")}.${VALID_TEST_SIG}`;
 
       // Offline install must reject without printing raw subject
       const res = await installT3Code({
@@ -1387,7 +1409,7 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
         sid: "s-bad",
         sub: "cli-issued-session",
       }),
-    ).toString("base64url")}.sig`;
+    ).toString("base64url")}.${VALID_TEST_SIG}`;
 
     const makeHeadlessCtx = () => {
       const ctx = fakeCtx({
@@ -1456,5 +1478,303 @@ describe("T3 Code CLI install, doctor, uninstall & start", () => {
     expect(
       existsSync(join(ctxJson.userHome, ".pi/agent/extensions/oa-bus.ts")),
     ).toBe(true);
+  });
+
+  it("headless install() exits non-zero with JSON ok:false when stored token is rejected (401) and t3 CLI is missing", async () => {
+    const t3Srv = await startMockServer((_req, _body, res) => {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "revoked_token" }));
+    });
+
+    const makeStored401NoCliCtx = () => {
+      const ctx = fakeCtx({
+        // Pi is present, t3 CLI is NOT on PATH (T3 is detected via T3CODE_HOME dir).
+        which: (c: string) => c === "pi",
+        exec: vi.fn(async () => ({
+          code: 127,
+          stdout: "",
+          stderr: "not found",
+        })),
+        fetch: vi.fn(
+          async (url: string | URL | Request, init?: RequestInit) => {
+            const s = String(url);
+            if (s.startsWith(t3Srv.origin)) {
+              return fetch(url, init);
+            }
+            if (s.endsWith("/bus/device")) {
+              return deviceCode();
+            }
+            if (s.includes("/skill.md")) {
+              return new Response(
+                "---\nname: open-artifacts-oa-test\n---\n\n# skill\n",
+                { status: 200, headers: { "content-type": "text/markdown" } },
+              );
+            }
+            return Response.json({ status: "approved", machine_token: TOKEN });
+          },
+        ) as unknown as typeof fetch,
+        service: {
+          kind: "launchd" as const,
+          ensure: vi.fn(async () => ({})),
+          remove: vi.fn(async () => ({})),
+          cli: () => ["oa-bus"],
+        },
+        status: vi.fn(async () => status()),
+      });
+      const t3Home = join(ctx.userHome, ".t3");
+      writeRuntime(t3Home, t3Srv.port);
+      writeT3CodeToken(ctx.home, {
+        token: "t3_stored_revoked_tok",
+        origin: t3Srv.origin,
+        t3Home,
+        source: "oauth",
+      });
+      ctx.env = { ...ctx.env, T3CODE_HOME: t3Home };
+      return ctx;
+    };
+
+    const ctxPlain = makeStored401NoCliCtx();
+    const codePlain = await install({ label: LABEL, hub: HUB }, ctxPlain);
+    expect(codePlain).toBe(1);
+    expect(ctxPlain.err().join("\n")).toContain("T3 Code setup failed");
+    expect(ctxPlain.err().join("\n")).toContain("rejected");
+    expect(
+      existsSync(join(ctxPlain.userHome, ".pi/agent/extensions/oa-bus.ts")),
+    ).toBe(true);
+
+    const ctxJson = makeStored401NoCliCtx();
+    const codeJson = await install(
+      { label: LABEL, hub: HUB, json: true },
+      ctxJson,
+    );
+    expect(codeJson).toBe(1);
+    const jsonLine = ctxJson.out().at(-1) ?? "";
+    const parsedJson = JSON.parse(jsonLine) as {
+      ok: boolean;
+      t3code_error?: string;
+    };
+    expect(parsedJson.ok).toBe(false);
+    expect(parsedJson.t3code_error).toContain("rejected");
+    expect(
+      existsSync(join(ctxJson.userHome, ".pi/agent/extensions/oa-bus.ts")),
+    ).toBe(true);
+  });
+
+  it("start.ts fetch adapter preserves Response.body stream and cancels oversized responses cleanly", async () => {
+    const home = makeTmp("oa-t3-start-stream-");
+    const busHome = join(home, ".oa-bus");
+    const t3Home = join(home, ".t3");
+    const projDir = join(home, "proj");
+    mkdirSync(projDir, { recursive: true });
+    const secret = "t3_start_stream_tok";
+
+    // Bind a real loopback server solely so inspectT3CodeRuntime's listening-port check passes.
+    const srv = await startMockServer((_req, _body, res) => {
+      res.writeHead(200);
+      res.end();
+    });
+    writeRuntime(t3Home, srv.port);
+    writeT3CodeToken(busHome, {
+      token: secret,
+      origin: srv.origin,
+      t3Home,
+      source: "cli",
+    });
+
+    let streamCancelled = false;
+    let unboundedTextCalled = false;
+    let chunksEnqueued = 0;
+    const activeRoles = new Set<string>();
+
+    const streamingFetch = vi.fn(
+      async (_url: string | URL | Request, init?: RequestInit) => {
+        const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+          id?: unknown;
+          method?: string;
+        };
+        if (parsed.method === "initialize") {
+          return new Response(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: parsed.id,
+              result: {
+                protocolVersion: "2025-06-18",
+                capabilities: {},
+                serverInfo: TEST_SERVER_INFO,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (parsed.method === "notifications/initialized") {
+          return new Response(null, { status: 202 });
+        }
+        // Return an oversized streaming body (> MAX_MCP_RESPONSE_BYTES = 4 MiB) without content-length
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            chunksEnqueued++;
+            controller.enqueue(new Uint8Array(1024 * 1024));
+          },
+          cancel() {
+            streamCancelled = true;
+          },
+        });
+        const resp = new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+        Object.defineProperty(resp, "text", {
+          value: async () => {
+            unboundedTextCalled = true;
+            throw new Error(
+              "start.ts must preserve body stream and never buffer via res.text()",
+            );
+          },
+        });
+        return resp;
+      },
+    ) as unknown as typeof fetch;
+
+    const ctx = {
+      stdout: { write: () => {}, isTTY: false },
+      stderr: { write: () => {}, isTTY: false },
+      env: { T3CODE_HOME: t3Home },
+      cwd: projDir,
+      userHome: home,
+      home: busHome,
+      which: () => false,
+      service: {
+        ensure: async () => ({}),
+        remove: async () => ({}),
+        cli: () => ["oa-bus"],
+      },
+      registerLaunch: async (req: Record<string, unknown>) => {
+        activeRoles.add(String(req.roleName ?? "").toLowerCase());
+        return { ok: true };
+      },
+      cancelLaunch: async (req: Record<string, unknown>) => {
+        const removed = activeRoles.delete(
+          String(req.roleName ?? "").toLowerCase(),
+        );
+        return { removed };
+      },
+      fetch: streamingFetch,
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+      openBrowser: async () => false,
+      sleep: async () => {},
+      now: () => Date.now(),
+      platform: process.platform,
+      nodeVersion: process.version,
+      version: "0.0.0",
+      style: plain,
+      busCmd: "oa-bus",
+      copy: copy(plain, "oa-bus"),
+    } as unknown as Ctx;
+
+    const outcome = await executeStart(
+      {
+        name: "StreamCheck",
+        app: "t3code",
+        dir: projDir,
+        message: "Hello",
+      },
+      ctx,
+    );
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.error).toContain("size limit");
+    }
+    expect(streamCancelled).toBe(true);
+    expect(unboundedTextCalled).toBe(false);
+    expect(chunksEnqueued).toBeLessThanOrEqual(6);
+    expect(activeRoles.has("streamcheck")).toBe(false);
+  });
+
+  it("offline doctor fails consistently with offline install when stored token is missing t3_home binding", async () => {
+    const home = makeTmp("oa-t3-doc-nohome-");
+    const busHome = join(home, ".oa-bus");
+    const t3Home = join(home, ".t3");
+    mkdirSync(t3Home, { recursive: true });
+
+    // Origin-only stored record (missing t3_home) with no running T3 server
+    writeT3CodeToken(busHome, {
+      token: "t3_origin_only_tok",
+      origin: "http://127.0.0.1:3773",
+      source: "cli",
+    });
+
+    const report = await inspectT3Code({
+      home,
+      busHome,
+      env: { T3CODE_HOME: t3Home },
+      which: (c) => c === "t3",
+    });
+    expect(report.runtime.state).toBe("none");
+    expect(report.mcpAuth).toMatchObject({
+      state: "unauthorized",
+      cause: "binding",
+    });
+
+    const out: string[] = [];
+    const ctx = {
+      stdout: { write: (s: string) => out.push(s), isTTY: false },
+      stderr: { write: (s: string) => out.push(s), isTTY: false },
+      env: { T3CODE_HOME: t3Home },
+      cwd: home,
+      userHome: home,
+      home: busHome,
+      which: (c: string) => c === "t3",
+      service: {
+        ensure: async () => ({}),
+        remove: async () => ({}),
+        cli: () => ["oa-bus"],
+        argv: () => ["oa-bus"],
+      },
+      status: async () => {
+        throw Object.assign(new Error("down"), { code: "ENOENT" });
+      },
+      exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+      fetch,
+      openBrowser: async () => false,
+      sleep: async () => {},
+      now: () => Date.now(),
+      platform: process.platform,
+      nodeVersion: process.version,
+      version: "0.0.0",
+      style: plain,
+      busCmd: "oa-bus",
+      copy: copy(plain, "oa-bus"),
+    } as unknown as Ctx;
+
+    const code = await doctor(ctx);
+    const joined = out.join("");
+    expect(code).toBe(1);
+    expect(joined).toContain("not bound to T3CODE_HOME");
+    expect(joined).not.toContain("T3 Code wired");
+  });
+
+  it("matches help text and CLI parser for --t3code-oauth (install only, not add)", () => {
+    const helpLines = copy(plain, "oa-bus").help();
+    const flagsStart = helpLines.indexOf("Flags");
+    expect(flagsStart).toBeGreaterThan(-1);
+    const flagLines = helpLines.slice(flagsStart);
+    const oauthLines = flagLines
+      .map((line, idx) => ({ line, idx }))
+      .filter(({ line }) => line.includes("--t3code-oauth"));
+    expect(oauthLines).toHaveLength(1);
+    const installIdx = flagLines.findIndex((l) => l.startsWith("  install "));
+    const addIdx = flagLines.findIndex((l) => l.startsWith("  add "));
+    expect(installIdx).toBeGreaterThan(-1);
+    expect(addIdx).toBeGreaterThan(installIdx);
+    expect(oauthLines[0]!.idx).toBeGreaterThan(installIdx);
+    expect(oauthLines[0]!.idx).toBeLessThan(addIdx);
+
+    const parsedInstall = parse(["install", "--t3code-oauth"]);
+    expect(parsedInstall.cmd === "install" && parsedInstall.t3codeOauth).toBe(
+      true,
+    );
+    expect(() =>
+      parse(["add", "https://oa.example.com", "--t3code-oauth"]),
+    ).toThrow(/--t3code-oauth does not apply to oa-bus add/);
   });
 });

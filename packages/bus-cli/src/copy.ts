@@ -642,7 +642,6 @@ export function copy(
       "  login        --instance <url>, --no-open",
       "  add          --name <name>      the local name for the instance (default: from its address)",
       "               --no-open          do not open a browser for approval",
-      "               --t3code-oauth     authorize T3 Code via interactive OAuth (for full-access threads)",
       "  use          --none             turn down the instance this repo suggests",
       "  status       --agents           all agents, full status text",
       "               --messages         today's late deliveries",

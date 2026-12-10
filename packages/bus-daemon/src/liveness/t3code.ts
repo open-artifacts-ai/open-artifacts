@@ -1083,6 +1083,18 @@ export function verifyT3CodeTokenHome(
 }
 
 const BASE64URL_SEGMENT = /^[A-Za-z0-9_-]+$/;
+const MIN_T3_TOKEN_SIG_BYTES = 16;
+
+function decodeValidBase64Url(seg: string): Buffer | null {
+  if (!seg || seg.length % 4 === 1 || !BASE64URL_SEGMENT.test(seg)) {
+    return null;
+  }
+  const buf = Buffer.from(seg, "base64url");
+  if (buf.toString("base64url") !== seg) {
+    return null;
+  }
+  return buf;
+}
 
 /**
  * Classifies a T3 Code bearer token as:
@@ -1098,37 +1110,46 @@ export function inspectT3CodeTokenEnvelope(token: string): T3CodeTokenEnvelope {
   const parts = token.split(".");
   if (parts.length !== 2) return { kind: "malformed" };
   const [payloadSeg, sigSeg] = parts;
-  if (
-    !payloadSeg ||
-    !sigSeg ||
-    !BASE64URL_SEGMENT.test(payloadSeg) ||
-    !BASE64URL_SEGMENT.test(sigSeg)
-  ) {
+  if (!payloadSeg || !sigSeg) return { kind: "malformed" };
+  const payloadBuf = decodeValidBase64Url(payloadSeg);
+  const sigBuf = decodeValidBase64Url(sigSeg);
+  if (!payloadBuf || !sigBuf || sigBuf.length < MIN_T3_TOKEN_SIG_BYTES) {
     return { kind: "malformed" };
   }
   try {
-    const decoded = JSON.parse(
-      Buffer.from(payloadSeg, "base64url").toString("utf8"),
-    ) as unknown;
+    const decoded = JSON.parse(payloadBuf.toString("utf8")) as unknown;
     if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
       return { kind: "malformed" };
     }
     const obj = decoded as Record<string, unknown>;
     if (
+      typeof obj.v !== "number" ||
+      !Number.isSafeInteger(obj.v) ||
+      obj.v < 1 ||
       obj.kind !== "session" ||
+      typeof obj.sid !== "string" ||
+      obj.sid.trim().length === 0 ||
       typeof obj.sub !== "string" ||
       obj.sub.length === 0
     ) {
       return { kind: "malformed" };
     }
+    for (const key of [
+      "rtc",
+      "runtimeModeCeiling",
+      "runtime_mode_ceiling",
+    ] as const) {
+      const val = obj[key];
+      if (val !== undefined && (typeof val !== "string" || val.length === 0)) {
+        return { kind: "malformed" };
+      }
+    }
     const rawRtc =
-      typeof obj.rtc === "string" && obj.rtc.length > 0
+      typeof obj.rtc === "string"
         ? obj.rtc
-        : typeof obj.runtimeModeCeiling === "string" &&
-            obj.runtimeModeCeiling.length > 0
+        : typeof obj.runtimeModeCeiling === "string"
           ? obj.runtimeModeCeiling
-          : typeof obj.runtime_mode_ceiling === "string" &&
-              obj.runtime_mode_ceiling.length > 0
+          : typeof obj.runtime_mode_ceiling === "string"
             ? obj.runtime_mode_ceiling
             : null;
     return {
@@ -1442,7 +1463,12 @@ type McpSessionStore = {
 
 const MAX_MCP_SESSIONS = 64;
 const MCP_PROTOCOL_VERSION = "2025-06-18";
-const SAFE_PROTOCOL_VERSION = /^[0-9A-Za-z._-]{1,64}$/;
+const SUPPORTED_MCP_PROTOCOL_VERSIONS = new Set([
+  "2024-11-05",
+  "2025-03-26",
+  "2025-06-18",
+  "2025-11-25",
+]);
 const mcpStores = new WeakMap<T3CodeFetch, McpSessionStore>();
 
 const getMcpStore = (httpFetch: T3CodeFetch): McpSessionStore => {
@@ -1630,125 +1656,75 @@ async function initT3CodeMcpSession(opts: {
   signal: AbortSignal;
   maxResponseBytes: number;
 }): Promise<InitSessionOutcome> {
-  const initId = allocateMcpRpcId();
-  const initPost = await postT3CodeMcp({
-    httpFetch: opts.httpFetch,
-    fetchOrigin: opts.fetchOrigin,
-    token: opts.token,
-    payload: {
-      jsonrpc: "2.0",
-      id: initId,
-      method: "initialize",
-      params: {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {},
-        clientInfo: { name: "oa-bus", version: "0.1.0" },
+  for (let initAttempt = 0; initAttempt < 2; initAttempt++) {
+    const initId = allocateMcpRpcId();
+    const initPost = await postT3CodeMcp({
+      httpFetch: opts.httpFetch,
+      fetchOrigin: opts.fetchOrigin,
+      token: opts.token,
+      payload: {
+        jsonrpc: "2.0",
+        id: initId,
+        method: "initialize",
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: "oa-bus", version: "0.1.0" },
+        },
       },
-    },
-    signal: opts.signal,
-  });
-  if (!initPost.ok) return initPost;
-  const initRes = initPost.res;
-  if (!initRes.ok) {
-    await discardResponseBody(initRes);
-    return {
-      ok: false,
-      result: {
+      signal: opts.signal,
+    });
+    if (!initPost.ok) return initPost;
+    const initRes = initPost.res;
+    if (!initRes.ok) {
+      await discardResponseBody(initRes);
+      return {
         ok: false,
-        kind: "http_error",
-        status: initRes.status,
-        message:
-          initRes.status === 404
-            ? "T3 Code MCP endpoint not found (HTTP 404)"
-            : `T3 Code MCP initialize returned HTTP ${initRes.status}`,
-      },
-    };
-  }
+        result: {
+          ok: false,
+          kind: "http_error",
+          status: initRes.status,
+          message:
+            initRes.status === 404
+              ? "T3 Code MCP endpoint not found (HTTP 404)"
+              : `T3 Code MCP initialize returned HTTP ${initRes.status}`,
+        },
+      };
+    }
 
-  const initBody = await readResponseTextBounded(
-    initRes,
-    opts.maxResponseBytes,
-  );
-  if (!initBody.ok) {
-    return {
-      ok: false,
-      result: {
+    const initBody = await readResponseTextBounded(
+      initRes,
+      opts.maxResponseBytes,
+    );
+    if (!initBody.ok) {
+      return {
         ok: false,
-        kind: "bad_response",
-        status: initRes.status,
-        message: "T3 Code MCP initialize response exceeded size limit",
-      },
-    };
-  }
-  const initIsSse = (initRes.headers.get("content-type") ?? "").includes(
-    "text/event-stream",
-  );
-  let initMsg: JsonRpcMsg | undefined;
-  try {
-    initMsg = parseMcpRpcResponse(initBody.text, initIsSse, initId);
-  } catch {
-    return {
-      ok: false,
-      result: {
+        result: {
+          ok: false,
+          kind: "bad_response",
+          status: initRes.status,
+          message: "T3 Code MCP initialize response exceeded size limit",
+        },
+      };
+    }
+    const initIsSse = (initRes.headers.get("content-type") ?? "").includes(
+      "text/event-stream",
+    );
+    let initMsg: JsonRpcMsg | undefined;
+    try {
+      initMsg = parseMcpRpcResponse(initBody.text, initIsSse, initId);
+    } catch {
+      return {
         ok: false,
-        kind: "bad_response",
-        status: initRes.status,
-        message: "T3 Code MCP initialize response was not valid JSON-RPC",
-      },
-    };
-  }
-  if (!initMsg) {
-    return {
-      ok: false,
-      result: {
-        ok: false,
-        kind: "bad_response",
-        status: initRes.status,
-        message:
-          "T3 Code MCP initialize response did not contain a matching JSON-RPC result",
-      },
-    };
-  }
-  if (initMsg.error !== undefined) {
-    return {
-      ok: false,
-      result: classifyMcpJsonRpcError(initMsg.error, initRes.status),
-    };
-  }
-  if (
-    !initMsg.result ||
-    typeof initMsg.result !== "object" ||
-    Array.isArray(initMsg.result)
-  ) {
-    return {
-      ok: false,
-      result: {
-        ok: false,
-        kind: "bad_response",
-        status: initRes.status,
-        message: "T3 Code MCP initialize result was not an object",
-      },
-    };
-  }
-  const rawProto = (initMsg.result as Record<string, unknown>).protocolVersion;
-  if (typeof rawProto !== "string" || !SAFE_PROTOCOL_VERSION.test(rawProto)) {
-    return {
-      ok: false,
-      result: {
-        ok: false,
-        kind: "bad_response",
-        status: initRes.status,
-        message:
-          "T3 Code MCP initialize result omitted a valid protocolVersion",
-      },
-    };
-  }
-
-  const rawSid = initRes.headers.get("mcp-session-id");
-  let sid: string | undefined;
-  if (rawSid !== null) {
-    const trimmedSid = rawSid.trim();
-    if (!trimmedSid || !isSafeTokenString(trimmedSid)) {
+        result: {
+          ok: false,
+          kind: "bad_response",
+          status: initRes.status,
+          message: "T3 Code MCP initialize response was not valid JSON-RPC",
+        },
+      };
+    }
+    if (!initMsg) {
       return {
         ok: false,
         result: {
@@ -1756,60 +1732,168 @@ async function initT3CodeMcpSession(opts: {
           kind: "bad_response",
           status: initRes.status,
           message:
-            "T3 Code MCP initialize response had an invalid Mcp-Session-Id",
+            "T3 Code MCP initialize response did not contain a matching JSON-RPC result",
         },
       };
     }
-    sid = trimmedSid;
-  }
-
-  const notifPost = await postT3CodeMcp({
-    httpFetch: opts.httpFetch,
-    fetchOrigin: opts.fetchOrigin,
-    token: opts.token,
-    ...(sid ? { sessionId: sid } : {}),
-    protocolVersion: rawProto,
-    payload: {
-      jsonrpc: "2.0",
-      method: "notifications/initialized",
-    },
-    signal: opts.signal,
-  });
-  if (!notifPost.ok) return notifPost;
-  if (!notifPost.res.ok) {
-    await discardResponseBody(notifPost.res);
-    return {
-      ok: false,
-      result: {
+    if (initMsg.error !== undefined) {
+      return {
         ok: false,
-        kind: "http_error",
-        status: notifPost.res.status,
-        message: `T3 Code MCP notifications/initialized returned HTTP ${notifPost.res.status}`,
-      },
-    };
-  }
-  const notifBody = await readResponseTextBounded(
-    notifPost.res,
-    opts.maxResponseBytes,
-  );
-  if (!notifBody.ok) {
-    return {
-      ok: false,
-      result: {
+        result: classifyMcpJsonRpcError(initMsg.error, initRes.status),
+      };
+    }
+    if (
+      !initMsg.result ||
+      typeof initMsg.result !== "object" ||
+      Array.isArray(initMsg.result)
+    ) {
+      return {
         ok: false,
-        kind: "bad_response",
-        status: notifPost.res.status,
-        message:
-          "T3 Code MCP notifications/initialized response exceeded size limit",
-      },
-    };
-  }
+        result: {
+          ok: false,
+          kind: "bad_response",
+          status: initRes.status,
+          message: "T3 Code MCP initialize result was not an object",
+        },
+      };
+    }
+    const initResult = initMsg.result as Record<string, unknown>;
+    const rawProto = initResult.protocolVersion;
+    if (
+      typeof rawProto !== "string" ||
+      !SUPPORTED_MCP_PROTOCOL_VERSIONS.has(rawProto)
+    ) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          kind: "bad_response",
+          status: initRes.status,
+          message:
+            "T3 Code MCP initialize result returned an unsupported protocolVersion",
+        },
+      };
+    }
+    const rawCapabilities = initResult.capabilities;
+    if (
+      !rawCapabilities ||
+      typeof rawCapabilities !== "object" ||
+      Array.isArray(rawCapabilities)
+    ) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          kind: "bad_response",
+          status: initRes.status,
+          message:
+            "T3 Code MCP initialize result omitted a valid capabilities object",
+        },
+      };
+    }
+    const rawServerInfo = initResult.serverInfo;
+    if (
+      !rawServerInfo ||
+      typeof rawServerInfo !== "object" ||
+      Array.isArray(rawServerInfo) ||
+      typeof (rawServerInfo as Record<string, unknown>).name !== "string" ||
+      ((rawServerInfo as Record<string, unknown>).name as string).trim() === ""
+    ) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          kind: "bad_response",
+          status: initRes.status,
+          message:
+            "T3 Code MCP initialize result omitted a valid serverInfo.name",
+        },
+      };
+    }
 
-  return {
-    ok: true,
-    session: {
+    const rawSid = initRes.headers.get("mcp-session-id");
+    let sid: string | undefined;
+    if (rawSid !== null) {
+      const trimmedSid = rawSid.trim();
+      if (!trimmedSid || !isSafeTokenString(trimmedSid)) {
+        return {
+          ok: false,
+          result: {
+            ok: false,
+            kind: "bad_response",
+            status: initRes.status,
+            message:
+              "T3 Code MCP initialize response had an invalid Mcp-Session-Id",
+          },
+        };
+      }
+      sid = trimmedSid;
+    }
+
+    const notifPost = await postT3CodeMcp({
+      httpFetch: opts.httpFetch,
+      fetchOrigin: opts.fetchOrigin,
+      token: opts.token,
       ...(sid ? { sessionId: sid } : {}),
       protocolVersion: rawProto,
+      payload: {
+        jsonrpc: "2.0",
+        method: "notifications/initialized",
+      },
+      signal: opts.signal,
+    });
+    if (!notifPost.ok) return notifPost;
+    if (!notifPost.res.ok) {
+      await discardResponseBody(notifPost.res);
+      if (
+        sid !== undefined &&
+        notifPost.res.status === 404 &&
+        initAttempt === 0
+      ) {
+        continue;
+      }
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          kind: "http_error",
+          status: notifPost.res.status,
+          message: `T3 Code MCP notifications/initialized returned HTTP ${notifPost.res.status}`,
+        },
+      };
+    }
+    const notifBody = await readResponseTextBounded(
+      notifPost.res,
+      opts.maxResponseBytes,
+    );
+    if (!notifBody.ok) {
+      return {
+        ok: false,
+        result: {
+          ok: false,
+          kind: "bad_response",
+          status: notifPost.res.status,
+          message:
+            "T3 Code MCP notifications/initialized response exceeded size limit",
+        },
+      };
+    }
+
+    return {
+      ok: true,
+      session: {
+        ...(sid ? { sessionId: sid } : {}),
+        protocolVersion: rawProto,
+      },
+    };
+  }
+  return {
+    ok: false,
+    result: {
+      ok: false,
+      kind: "http_error",
+      status: 404,
+      message: "T3 Code MCP notifications/initialized returned HTTP 404",
     },
   };
 }
@@ -2022,12 +2106,13 @@ export async function callT3CodeMcpTool(opts: {
     let { res, callId } = attempt;
 
     let shouldRefresh = false;
+    let refreshed = false;
     if (session.sessionId !== undefined && res.status === 404) {
       // MCP 2025-06-18: ANY HTTP 404 on a request sent with Mcp-Session-Id
       // indicates session expiry regardless of response body text.
       await discardResponseBody(res);
       shouldRefresh = true;
-    } else if (session.sessionId !== undefined && res.status === 400) {
+    } else if (res.status === 400) {
       const errBody = await readResponseTextBounded(
         res,
         Math.min(maxResponseBytes, 64 * 1024),
@@ -2040,15 +2125,20 @@ export async function callT3CodeMcpTool(opts: {
       }
     }
 
-    if (shouldRefresh && session.sessionId !== undefined) {
-      const failedSessionId = session.sessionId;
+    if (shouldRefresh) {
+      const failedSession = session;
       const current = store.sessions.get(sessionKey);
+      const sameCachedEntry =
+        current !== undefined &&
+        (current === failedSession ||
+          (failedSession.sessionId !== undefined &&
+            current.sessionId === failedSession.sessionId));
       let nextSession: CachedMcpSession;
-      if (current && current.sessionId !== failedSessionId) {
+      if (current && !sameCachedEntry) {
         // Another concurrent caller already established a healthy replacement session.
         nextSession = current;
       } else {
-        if (current && current.sessionId === failedSessionId) {
+        if (sameCachedEntry) {
           store.sessions.delete(sessionKey);
         }
         const reinit = await raceWithSignal(
@@ -2067,6 +2157,7 @@ export async function callT3CodeMcpTool(opts: {
         nextSession = reinit.session;
       }
 
+      refreshed = true;
       session = nextSession;
       attempt = await sendToolCall(session);
       if (!attempt.ok) return attempt.result;
@@ -2076,6 +2167,24 @@ export async function callT3CodeMcpTool(opts: {
 
     if (res.status === 404) {
       await discardResponseBody(res);
+      if (session.sessionId !== undefined || refreshed) {
+        const current = store.sessions.get(sessionKey);
+        if (
+          current !== undefined &&
+          (current === session ||
+            (session.sessionId !== undefined &&
+              current.sessionId === session.sessionId))
+        ) {
+          store.sessions.delete(sessionKey);
+        }
+        return {
+          ok: false,
+          kind: "http_error",
+          status: res.status,
+          message:
+            "T3 Code MCP session expired or not found after retry (HTTP 404)",
+        };
+      }
       return {
         ok: false,
         kind: "not_found",

@@ -137,7 +137,7 @@ export function formatT3CodeCeilingWarning(
   return `T3 Code token has a restricted runtimeModeCeiling below 'full-access': t3_thread_send delivery to higher-privilege threads may fail with runtime_mode_escalation_denied. Run '${busCmd} install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) to grant a higher ceiling.`;
 }
 
-const toT3Fetch = (fn?: typeof fetch): T3CodeFetch | undefined =>
+export const toT3Fetch = (fn?: typeof fetch): T3CodeFetch | undefined =>
   fn
     ? async (url, init) => {
         const res = await fn(url, init);
@@ -559,6 +559,7 @@ export async function installT3Code(
   const existing = inspectT3CodeToken(busDir);
   const t3Fetch = toT3Fetch(deps.fetch);
 
+  let existingRejected = false;
   if (existing.state === "ok" && !deps.preferOAuth) {
     const existingEnv = inspectT3CodeTokenEnvelope(existing.record.token);
     const wrongSubject =
@@ -617,6 +618,7 @@ export async function installT3Code(
               notes: ceilingWarn ? [ceilingWarn] : [],
             };
           }
+          existingRejected = true;
         }
       }
     }
@@ -828,8 +830,11 @@ export async function installT3Code(
       return {
         ok: false,
         changed: false,
+        ...(existingRejected ? { authFailed: true } : {}),
         notes: [
-          `${cliFailedNote ? `${cliFailedNote} ` : ""}Could not issue a T3 Code session token: interactive browser OAuth is unavailable and the \`t3\` CLI did not issue a token. Install or update the \`t3\` CLI so \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\` succeeds, or re-run \`oa-bus install --t3code-oauth\` in an interactive session.`,
+          existingRejected
+            ? `The running T3 Code server at ${runtime.runtime.origin} rejected the stored bearer token (HTTP 401/403), and it could not be replaced because interactive browser OAuth is unavailable and the \`t3\` CLI did not issue a token. Install or update the \`t3\` CLI so \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\` succeeds, or re-run \`oa-bus install --t3code-oauth\` in an interactive session.`
+            : `${cliFailedNote ? `${cliFailedNote} ` : ""}Could not issue a T3 Code session token: interactive browser OAuth is unavailable and the \`t3\` CLI did not issue a token. Install or update the \`t3\` CLI so \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\` succeeds, or re-run \`oa-bus install --t3code-oauth\` in an interactive session.`,
         ],
       };
     }
@@ -849,8 +854,11 @@ export async function installT3Code(
   return {
     ok: false,
     changed: false,
+    ...(existingRejected ? { authFailed: true } : {}),
     notes: [
-      `${cliFailedNote ? `${cliFailedNote} ` : ""}Could not issue a T3 Code session token. Make sure T3 Code is running (or install/update the \`t3\` CLI for \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\`) and re-run \`oa-bus install\`.`,
+      existingRejected
+        ? `The running T3 Code server at ${runtime.state === "ok" ? runtime.runtime.origin : "T3 Code"} rejected the stored bearer token (HTTP 401/403), and a replacement token could not be issued. Make sure T3 Code is running (or install/update the \`t3\` CLI for \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\`) and re-run \`oa-bus install\`.`
+        : `${cliFailedNote ? `${cliFailedNote} ` : ""}Could not issue a T3 Code session token. Make sure T3 Code is running (or install/update the \`t3\` CLI for \`t3 auth session issue --subject mcp-client --label oa-bus --token-only\`) and re-run \`oa-bus install\`.`,
     ],
   };
 }
@@ -935,7 +943,10 @@ export async function inspectT3Code(deps: {
     );
     const tokenEnv = inspectT3CodeTokenEnvelope(token.record.token);
     const homeCheck = verifyT3CodeTokenHome(token.record, t3Home);
-    if (token.record.t3_home !== undefined && !homeCheck.ok) {
+    if (
+      !homeCheck.ok &&
+      (token.record.t3_home !== undefined || runtime.state !== "ok")
+    ) {
       mcpAuth = {
         state: "unauthorized",
         message: homeCheck.reason,
