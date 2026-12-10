@@ -2,7 +2,7 @@ import { type ArtifactSummary, FLAG_SLUG_URLS, slugPath } from "@oa/shared";
 import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { type FlagUser, flagUserOf, runtimeFlags } from "../flags/index.js";
-import { ownerHandleOf } from "../page-reads/index.js";
+import { assignArtifactSlug, ownerHandleOf } from "../page-reads/index.js";
 
 /**
  * #3997 Slice 2: optional slugged URLs (`/@<handle>/<slug>`) run only when the
@@ -43,10 +43,33 @@ export async function withSlugMetadata<T extends ArtifactSummary>(
   };
 }
 
+/**
+ * #4296: the one slug rule for a title change, shared by PATCH
+ * (`services/artifacts.ts` patch) and publish (`page-reads/version-writes.ts`).
+ * A slug, once assigned, stays put when the title changes, so shared links
+ * never break; only an explicit PATCH { slug } moves it (recording a 308
+ * redirect). A page with no slug yet (made while the flag was off) gets its
+ * first one from the new title, when the flag is on.
+ */
+export async function ensureSlugOnRename(
+  env: Env,
+  user: Caller | FlagUser,
+  ownerId: string,
+  artifactId: string,
+  currentSlug: string | null,
+  title: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<void> {
+  if (currentSlug) return;
+  if (!(await isSlugUrlsEnabled(env, user, ctx))) return;
+  await assignArtifactSlug(env, ownerId, artifactId, title);
+}
+
 export {
   assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
   deleteTransferredSlugRedirectsStmt,
+  handleChangeStmts,
   isSlugUniqueConflict,
   MAX_SLUG_ATTEMPTS,
   ownerHandleOf,
@@ -55,4 +78,6 @@ export {
   publicOgForPage,
   type ResolvedSlugTarget,
   resolveSlugTarget,
+  type SetSlugOutcome,
+  setArtifactSlug,
 } from "../page-reads/index.js";

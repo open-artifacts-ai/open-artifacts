@@ -50,7 +50,11 @@ import {
   STATUS_FOR,
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
-import { INBOX_SEARCH_V2_FLAG, type RuntimeFlags } from "../flags.js";
+import {
+  FLAG_SLUG_URLS,
+  INBOX_SEARCH_V2_FLAG,
+  type RuntimeFlags,
+} from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
 import { formatAuditCsvHeader } from "../hosted/audit-format.js";
 import type { SignInMethod } from "../hosted/auth.js";
@@ -125,6 +129,7 @@ import {
   SLIDES_MANIFEST_PATH,
   SlidesManifestSchema,
 } from "../slides.js";
+import { slugify } from "../slug.js";
 import {
   bytesHead,
   checkEntry,
@@ -1317,6 +1322,30 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     http.get(`*${R.meHandle}`, () =>
       HttpResponse.json({ available: true, suggestion: null }),
     ),
+    // #4296: readable links, as the server answers them: only with
+    // artifacts.slug_urls on and view access; every refusal is one 404. Any
+    // handle names the mock's artifacts; the slug is the title's.
+    http.get("*/api/v1/resolve-slug/:handle/:slug", ({ params, request }) => {
+      if (!me.flags[FLAG_SLUG_URLS]) return notFound();
+      const handle = String(params.handle).toLowerCase();
+      const slug = String(params.slug).toLowerCase();
+      const a = artifacts.find(
+        (x) =>
+          x.deletedAt === null &&
+          !h?.hidden(x.id) &&
+          (x.slug ?? slugify(x.title)) === slug,
+      );
+      if (!a || (a.visibility !== "public" && isAnon(request)))
+        return notFound();
+      return HttpResponse.json({
+        id: a.id,
+        handle,
+        slug,
+        canonicalPath: viewerPath(a.id),
+        slugPath: `/@${handle}/${slug}`,
+        redirect: false,
+      });
+    }),
     // #4145 Slice 2/3B: Saved inbox filters CRUD + bulk triage (gated behind inbox.search_v2).
     http.get(`*${R.inboxFilters}`, () => {
       if (!inboxSearchV2On()) return notFound();

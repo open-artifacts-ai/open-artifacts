@@ -173,6 +173,9 @@ export function devConfig(): Record<string, unknown> {
       // Explicit config/environment overrides below can still turn them off.
       "design.enabled=true",
       "slides.enabled=true",
+      // #4296: readable links (/@<handle>/<slug>) for slug-urls.spec.ts. Off
+      // is proved by the server tests and the mocked e2e/slug-urls-4296 spec.
+      "artifacts.slug_urls=true",
       typeof cfg.vars?.FLAG_OVERRIDES === "string"
         ? cfg.vars.FLAG_OVERRIDES
         : "",

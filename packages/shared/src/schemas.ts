@@ -26,6 +26,7 @@ import {
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
 import { PresenterNotesSchema } from "./slides.js";
+import { isValidSlug, SLUG_MAX_LENGTH } from "./slug.js";
 import { STREAM_MAX_CAPABILITY_NAMES, StreamNameSchema } from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
@@ -1193,9 +1194,33 @@ export const ArtifactPatchSchema = z
     chat: z.boolean(),
     /** Owner's roster agent id, role:<role id>, or null for the original publisher. */
     chatAgent: z.string().min(1).max(256).nullable(),
+    /**
+     * #4296: the readable link's slug (`/@<handle>/<slug>`), owners and
+     * editors, with artifacts.slug_urls on. The old slug 308-redirects.
+     */
+    slug: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .max(SLUG_MAX_LENGTH)
+      .refine(isValidSlug, {
+        message:
+          "Use lowercase letters, numbers and single hyphens (up to 64 characters).",
+      }),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;
+
+/** #3997, #4296: GET R.resolveSlug(handle, slug). `redirect` is true when the asked-for handle or slug is an old one. */
+export const ResolveSlugResultSchema = z.object({
+  id: z.string(),
+  handle: z.string(),
+  slug: z.string(),
+  canonicalPath: z.string(),
+  slugPath: z.string(),
+  redirect: z.boolean(),
+});
+export type ResolveSlugResult = z.infer<typeof ResolveSlugResultSchema>;
 
 /** #3461: POST R.copyArtifact(id) input (Google Docs "Make a copy"). */
 export const CopyArtifactInputSchema = z.strictObject({

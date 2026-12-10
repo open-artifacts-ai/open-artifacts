@@ -132,12 +132,13 @@ import { refuseMemoryCaps } from "./memory-shape.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
 import { isSlidesEnabled } from "./slides.js";
 import {
-  assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
+  ensureSlugOnRename,
   isSlugUniqueConflict,
   isSlugUrlsEnabled,
   MAX_SLUG_ATTEMPTS,
   pickRestoreSlug,
+  setArtifactSlug,
   withSlugMetadata,
 } from "./slugs.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
@@ -1900,6 +1901,10 @@ export async function patch(
     // Kept in step for one release (#681): a rollback reads it.
     set("allow_anonymous_writes = ?", dataWriters === "viewers" ? 1 : 0);
   }
+  // #4296: refuse before any other field changes, so a taken or flag-off
+  // slug never leaves the rest of the PATCH half applied.
+  if (p.slug !== undefined)
+    await refuseSlug(env, user, a.ownerId, id, p.slug, ctx);
   if (sets.length) {
     const patchNow = Date.now();
     set("updated_at = ?", patchNow);
@@ -1945,16 +1950,16 @@ export async function patch(
         .first();
       if (live) throw changed();
     }
-    if (
-      p.title !== undefined &&
-      p.title !== a.title &&
-      (a.slug || (await isSlugUrlsEnabled(env, user, ctx)))
-    ) {
-      await assignArtifactSlug(env, a.ownerId, id, p.title, {
-        recordRedirectFrom: a.slug,
-      });
-    }
+    // #4296: an explicit slug wins; otherwise a title change only gives a
+    // page its first slug (the same rule publish follows).
+    if (p.slug === undefined && p.title !== undefined && p.title !== a.title)
+      await ensureSlugOnRename(env, user, a.ownerId, id, a.slug, p.title, ctx);
     invalidateAskSlotsCache(id);
+  }
+  if (p.slug !== undefined) {
+    const out = await setArtifactSlug(env, a.ownerId, id, p.slug);
+    if (!out.ok && out.reason === "taken") throw slugTaken(p.slug);
+    if (!out.ok) throw notFound();
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
   if (typeof p.chatAgent === "string")
@@ -1973,6 +1978,41 @@ export async function patch(
   const out = await getSummary(env, asUser(user), id);
   const warning = dataWritersWarning(out);
   return warning ? { ...out, warning } : out;
+}
+
+const slugTaken = (slug: string) =>
+  new ApiError(
+    "conflict",
+    `You already have a page at /${slug}. Choose another link.`,
+    { path: "slug", reason: "slug_taken" },
+  );
+
+/** #4296: PATCH { slug } runs only with artifacts.slug_urls on, and never onto another live page's slug. */
+async function refuseSlug(
+  env: Env,
+  user: Member,
+  ownerId: string,
+  id: string,
+  slug: string,
+  ctx?: Ctx,
+): Promise<void> {
+  if (!(await isSlugUrlsEnabled(env, user, ctx)))
+    throw new ApiError(
+      "bad_request",
+      "Readable links are off on this install.",
+      {
+        path: "slug",
+        reason: "slug_urls_off",
+      },
+    );
+  const taken = await env.DB.prepare(
+    `select 1 from artifacts
+     where owner_id = ? and slug = ? and deleted_at is null and id <> ?
+     limit 1`,
+  )
+    .bind(ownerId, slug, id)
+    .first();
+  if (taken) throw slugTaken(slug);
 }
 
 /** True when publish input names an artifact and carries no content or files (#681 D). */

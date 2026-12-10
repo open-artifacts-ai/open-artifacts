@@ -2132,6 +2132,19 @@ export const artifactSlugRedirects = sqliteTable(
   ],
 );
 
+/** #4296: a user's previous @handles, so /@<old>/<slug> links 308 to the current one. */
+export const userHandleRedirects = sqliteTable(
+  "user_handle_redirects",
+  {
+    oldHandle: text("old_handle").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("user_handle_redirects_user_idx").on(t.userId)],
+);
+
 /** #4005: legal e-signing requests bound immutably to (artifact_id, version, content_hash). */
 export const signatureRequests = sqliteTable(
   "signature_requests",

@@ -61,6 +61,7 @@ import { Trash } from "./trash/Trash";
 import { Diff } from "./viewer/Diff";
 import { PresenterConsole } from "./viewer/PresenterConsole";
 import { Shell } from "./viewer/Shell";
+import { SlugRoute } from "./viewer/SlugRoute";
 
 // Placeholders; later tasks replace each with the real page.
 function Placeholder({ title }: { title: string }) {
@@ -594,6 +595,9 @@ const routeTree = root.addChildren([
   route("/a/$id/full", FullRoute),
   route("/a/$id/v/$v/presenter", PresenterRoute),
   route("/a/$id/diff/$from/$to", DiffRoute),
+  // #3997, #4296: readable links. The `@` prefix keeps it off every other
+  // two-segment path; the server has already gated it on artifacts.slug_urls.
+  route("/@{$handle}/$slug", SlugRoute),
   folder,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),

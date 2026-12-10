@@ -1,4 +1,4 @@
-import { slugPath, viewerPath } from "@oa/shared";
+import { type ResolveSlugResult, slugPath, viewerPath } from "@oa/shared";
 import type { Context } from "hono";
 import { authorize, caller } from "../auth/authz.js";
 import {
@@ -13,10 +13,11 @@ import {
   isSlugUrlsEnabled,
   type PublicPageOg,
   publicOgForPage,
+  type ResolvedSlugTarget,
   resolveSlugTarget,
 } from "../services/slugs.js";
 import type { AppType } from "./index.js";
-import { instanceMeta } from "./shell.js";
+import { instanceMeta, withInstanceMeta } from "./shell.js";
 
 const SITE = "Open Artifacts";
 const notFound = () => new ApiError("not_found", "Not found");
@@ -83,6 +84,55 @@ async function serveSlugShell(
 }
 
 /**
+ * The slug's target, only when artifacts.slug_urls is on for the caller AND
+ * the caller may view it; null otherwise. `authorize(..., "view")` runs
+ * before the caller learns whether the slug is current or a redirect.
+ */
+async function authorizedTarget(
+  c: Context<AppEnv>,
+  handle: string,
+  slug: string,
+): Promise<ResolvedSlugTarget | null> {
+  const who = caller(c);
+  if (!(await isSlugUrlsEnabled(c.env, who, execCtx(c)))) return null;
+  const target = await resolveSlugTarget(c.env, handle, slug);
+  if (!target) return null;
+  try {
+    await authorize(c.env, who, target.artifactId, "view");
+  } catch (e) {
+    if (isStorageFailure(e) || isD1QuotaError(e)) throw e;
+    return null;
+  }
+  return target;
+}
+
+/** A top-level browser navigation (not fetch, not an agent asking for JSON). */
+function wantsDocument(c: Context<AppEnv>): boolean {
+  const dest = c.req.header("Sec-Fetch-Dest");
+  if (dest) return dest === "document";
+  return (c.req.header("Accept") ?? "").includes("text/html");
+}
+
+/** The SPA shell with no artifact id, as a 404: the dashboard renders Not found. */
+async function notFoundShell(c: Context<AppEnv>): Promise<Response> {
+  if (!c.env.ASSETS) throw notFound();
+  const index = await c.env.ASSETS.fetch(new Request(new URL("/", c.req.url)));
+  if (!index.ok) {
+    await index.body?.cancel();
+    throw notFound();
+  }
+  const shell = await withInstanceMeta(c.env, index);
+  return new Response(shell.body, {
+    status: 404,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      Vary: "Sec-Fetch-Dest",
+    },
+  });
+}
+
+/**
  * #3997 Slice 2: optional human-readable slugged URLs (`/@<handle>/<slug>`) and
  * API resolver (`/api/v1/resolve-slug/:handle/:slug`), gated behind the Quonfig
  * runtime flag.
@@ -95,18 +145,17 @@ async function serveSlugShell(
  */
 export function mountSlugs(app: AppType): void {
   app.get("/:atHandle{@[^/]+}/:slug", async (c) => {
-    const who = caller(c);
-    if (!(await isSlugUrlsEnabled(c.env, who, execCtx(c)))) throw notFound();
-    const target = await resolveSlugTarget(
-      c.env,
+    const target = await authorizedTarget(
+      c,
       (c.req.param("atHandle") ?? "").replace(/^@/, ""),
       c.req.param("slug") ?? "",
     );
-    if (!target) throw notFound();
-    try {
-      await authorize(c.env, who, target.artifactId, "view");
-    } catch (e) {
-      if (isStorageFailure(e) || isD1QuotaError(e)) throw e;
+    if (!target) {
+      // #4296: a browser gets the dashboard's own Not found page (the SPA
+      // shell, with no artifact id), still as a 404. Every refusal (flag off,
+      // no such handle or slug, trashed, not allowed) takes this one path, so
+      // the bytes never tell them apart.
+      if (wantsDocument(c)) return notFoundShell(c);
       throw notFound();
     }
     if (target.kind === "redirect") {
@@ -125,22 +174,14 @@ export function mountSlugs(app: AppType): void {
   });
 
   app.get("/api/v1/resolve-slug/:handle/:slug", async (c) => {
-    const who = caller(c);
-    if (!(await isSlugUrlsEnabled(c.env, who, execCtx(c)))) throw notFound();
-    const target = await resolveSlugTarget(
-      c.env,
+    const target = await authorizedTarget(
+      c,
       c.req.param("handle") ?? "",
       c.req.param("slug") ?? "",
     );
     if (!target) throw notFound();
-    try {
-      await authorize(c.env, who, target.artifactId, "view");
-    } catch (e) {
-      if (isStorageFailure(e) || isD1QuotaError(e)) throw e;
-      throw notFound();
-    }
     c.header("Cache-Control", "no-store");
-    return c.json({
+    return c.json<ResolveSlugResult>({
       id: target.artifactId,
       handle: target.ownerHandle,
       slug: target.currentSlug,
