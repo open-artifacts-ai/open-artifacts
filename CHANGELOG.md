@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.416.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.415.0...v0.416.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** Desktop Chrome UI ported from locked DoR v6 & Edge-States Companion DoR v2 ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4294](https://github.com/open-artifacts-ai/open-artifacts/issues/4294)) ([be671cc](https://github.com/open-artifacts-ai/open-artifacts/commit/be671cccf838c7f1b49537d25c26c2f94bb00f94))
+
 ## [0.415.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.414.0...v0.415.0) (2026-12-10)
 
 
