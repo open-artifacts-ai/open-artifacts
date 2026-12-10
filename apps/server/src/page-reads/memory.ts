@@ -178,13 +178,15 @@ export async function recheckLiveMemoryAccess(
   env: Env,
   userId: string,
   credential?: MemoryCredential,
+  extraGuard?: MemoryWriteGuard,
 ): Promise<void> {
   if (credential) {
     await verifyMemoryReadCredential(env, userId, credential);
   }
   const credGuard = credential
     ? memoryReadCredentialGuardSql(env, userId, credential)
-    : undefined;
+    : extraGuard;
+  if (credGuard?.beforeCommit) await credGuard.beforeCommit();
   const guard = liveMemoryMemberGuard(env, userId, credGuard);
   const ok = await env.DB.prepare(`select 1 as ok where (${guard.sql})`)
     .bind(...guard.params)
@@ -813,13 +815,29 @@ export async function loadMemory(
 const memFull = (r: {
   totalBytes: number;
   limit: number;
+  totalItems?: number;
+  itemLimit?: number;
   largest: MemoryCapItem[];
 }) =>
-  new ApiError(
-    "memory_full",
-    `This memory is full (${r.totalBytes} of ${r.limit} bytes with this item). Merge into or forget one of the largest items, then save again.`,
-    { totalBytes: r.totalBytes, limit: r.limit, largest: r.largest },
-  );
+  r.totalItems !== undefined &&
+  r.itemLimit !== undefined &&
+  r.totalItems > r.itemLimit
+    ? new ApiError(
+        "memory_full",
+        `This memory is full (${r.totalItems} of ${r.itemLimit} items with this item). Merge into or forget an existing item, then save again.`,
+        {
+          totalBytes: r.totalBytes,
+          limit: r.limit,
+          totalItems: r.totalItems,
+          itemLimit: r.itemLimit,
+          largest: r.largest,
+        },
+      )
+    : new ApiError(
+        "memory_full",
+        `This memory is full (${r.totalBytes} of ${r.limit} bytes with this item). Merge into or forget one of the largest items, then save again.`,
+        { totalBytes: r.totalBytes, limit: r.limit, largest: r.largest },
+      );
 
 const capItems = (items: ScopeItem[]): MemoryCapItem[] =>
   items.map((i) => ({ id: i.id, title: i.title, bytes: i.bytes }));
@@ -1107,7 +1125,7 @@ export async function saveMemoryCore(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard },
+  opts?: { writeGuard?: MemoryWriteGuard; credential?: MemoryCredential },
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
   const { project, id, title, summary, body, alwaysOn, sources, ttl } = input;
@@ -1253,6 +1271,15 @@ export async function saveMemoryCore(
         (i) => i.id === id,
       );
       if (!cur) throw e;
+      const curBody = await readBody(env, cur.manifest);
+      // Re-verify live credential/grant & member eligibility AFTER reading R2
+      // content and BEFORE returning the current private body in version_conflict.
+      await recheckLiveMemoryAccess(
+        env,
+        user.id,
+        opts?.credential,
+        opts?.writeGuard,
+      );
       throw new ApiError(
         "version_conflict",
         "Changed since you read it. Merge your change into this text and save again with expectedVersion = currentVersion.",
@@ -1260,7 +1287,7 @@ export async function saveMemoryCore(
           currentVersion: cur.version,
           title: cur.title,
           summary: cur.summary,
-          body: await readBody(env, cur.manifest),
+          body: curBody,
         },
       );
     }
@@ -1409,7 +1436,7 @@ export async function saveMemory(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard },
+  opts?: { writeGuard?: MemoryWriteGuard; credential?: MemoryCredential },
 ): Promise<SaveMemoryOutput> {
   return (await saveMemoryCore(env, user, rawInput, agent, ctx, opts)).output;
 }

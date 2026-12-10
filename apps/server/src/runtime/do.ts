@@ -2812,6 +2812,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
 
   /** A new thread with its root comment. `rate`: "u:{id}" or "ip:{key}"; `counted`: commentsTake already took it. */
   async commentsAdd(a: {
+    threadId?: string;
+    commentId?: string;
     actor: StoredActor;
     rate: string;
     counted?: boolean;

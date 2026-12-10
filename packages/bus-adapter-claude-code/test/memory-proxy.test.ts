@@ -552,7 +552,7 @@ describe("oa-bus /memory/mcp proxy support (#1218)", () => {
 
     // 1. With ONLY machine.json & instances/peer.json present, resolveMemoryProxyOrigin
     //    MUST NOT fall back to enrolled machine-token files.
-    expect(() => resolveMemoryProxyOrigin(home)).toThrow(
+    expect(() => resolveMemoryProxyOrigin(home, undefined, {})).toThrow(
       /No Open Artifacts instance origin found/i,
     );
 
@@ -598,6 +598,128 @@ describe("oa-bus /memory/mcp proxy support (#1218)", () => {
       chmodSync(instancesDir, 0o700);
       chmodSync(peerFile, 0o600);
       chmodSync(machineFile, 0o600);
+    }
+  });
+
+  it("Codex v5 Finding 3: tokenFile rejects JSON and enrolled machine-credential files (only accepts raw non-machine tokens)", () => {
+    const home = makeHome();
+    const origin = "https://mem-v5-f3.example.com";
+    const warnings: string[] = [];
+
+    // 1. Enrolled machine.json passed as tokenFile MUST be rejected!
+    const machineJson = join(home, "machine.json");
+    writeFileSync(
+      machineJson,
+      JSON.stringify({
+        hub: "wss://mem-v5-f3.example.com/bus",
+        machine_token: `oa_machine_${"a".repeat(32)}`,
+      }),
+      { mode: 0o600 },
+    );
+    const storeMachineJson = createMemoryTokenStore({
+      home,
+      origin,
+      tokenFile: machineJson,
+      env: {},
+      onWarn: (m) => warnings.push(m),
+    });
+    expect(storeMachineJson.get()).toBeUndefined();
+
+    // 2. Any arbitrary JSON object file (even without oa_machine_) MUST be rejected!
+    const arbitraryJson = join(home, "creds.json");
+    writeFileSync(
+      arbitraryJson,
+      JSON.stringify({ access_token: "oa_pat_inside_json" }),
+      { mode: 0o600 },
+    );
+    const storeJson = createMemoryTokenStore({
+      home,
+      origin,
+      tokenFile: arbitraryJson,
+      env: {},
+      onWarn: (m) => warnings.push(m),
+    });
+    expect(storeJson.get()).toBeUndefined();
+
+    // 3. Raw oa_machine_ token file MUST be rejected!
+    const rawMachine = join(home, "raw-machine.tok");
+    writeFileSync(rawMachine, `oa_machine_${"b".repeat(32)}\n`, {
+      mode: 0o600,
+    });
+    const storeRawMachine = createMemoryTokenStore({
+      home,
+      origin,
+      tokenFile: rawMachine,
+      env: {},
+      onWarn: (m) => warnings.push(m),
+    });
+    expect(storeRawMachine.get()).toBeUndefined();
+
+    // 4. Valid raw non-machine PAT / OAuth access token in 0600 file IS accepted!
+    const validPat = join(home, "memory-pat.tok");
+    writeFileSync(validPat, "oa_pat_valid_memory_token_123\n", { mode: 0o600 });
+    const storeValid = createMemoryTokenStore({
+      home,
+      origin,
+      tokenFile: validPat,
+      env: {},
+    });
+    expect(storeValid.get()).toBe("oa_pat_valid_memory_token_123");
+    expect(warnings.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("Codex v5 Finding 4: fresh install with only process.env OA_MEMORY_ORIGIN & OA_MEMORY_TOKEN works cleanly without --instance or opts.env", async () => {
+    const home = makeHome();
+    const origin = "https://fresh-env.example.com";
+    const token = "oa_pat_fresh_install_token_456";
+    const prevOrigin = process.env.OA_MEMORY_ORIGIN;
+    const prevToken = process.env.OA_MEMORY_TOKEN;
+    process.env.OA_MEMORY_ORIGIN = origin;
+    process.env.OA_MEMORY_TOKEN = token;
+    try {
+      expect(resolveMemoryProxyOrigin(home)).toEqual({ origin });
+
+      const seenAuth: string[] = [];
+      const seenUrls: string[] = [];
+      const mockFetch: typeof fetch = async (input, init) => {
+        const url =
+          typeof input === "string"
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url;
+        seenUrls.push(url);
+        const h = new Headers(init?.headers);
+        seenAuth.push(h.get("authorization") ?? "");
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              protocolVersion: "2025-06-18",
+              capabilities: { tools: {} },
+              serverInfo: { name: "open-artifacts-memory", version: "0.1.0" },
+              instructions: "fresh memory instructions",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      };
+
+      const proxy = await ensureMemoryMcpProxy({
+        home,
+        interactiveAuth: false,
+        fetch: mockFetch,
+      });
+      const hello = await proxy.hello();
+      expect(hello.instructions).toBe("fresh memory instructions");
+      expect(seenUrls).toEqual([`${origin}/memory/mcp`]);
+      expect(seenAuth).toEqual([`Bearer ${token}`]);
+    } finally {
+      if (prevOrigin === undefined) delete process.env.OA_MEMORY_ORIGIN;
+      else process.env.OA_MEMORY_ORIGIN = prevOrigin;
+      if (prevToken === undefined) delete process.env.OA_MEMORY_TOKEN;
+      else process.env.OA_MEMORY_TOKEN = prevToken;
     }
   });
 });

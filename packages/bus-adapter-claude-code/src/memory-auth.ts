@@ -69,10 +69,30 @@ const readFlags =
   (constants.O_NOFOLLOW ?? 0);
 
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
+const SAFE_BEARER_TOKEN = /^[A-Za-z0-9._~+/=:-]+$/;
 const isAnyMachineToken = (tok: string): boolean => {
   const trimmed = tok.trim();
   return trimmed.startsWith("oa_machine_") || isMachineToken(trimmed);
 };
+
+/**
+ * Accepts only a single raw non-machine bearer token (OAuth access token or PAT).
+ * Rejects JSON objects/arrays (e.g. enrolled `machine.json` / `instances/*.json`),
+ * multi-line/whitespace text, and any machine-token field or `oa_machine_` prefix.
+ */
+function isValidRawMemoryToken(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return false;
+  if (
+    isAnyMachineToken(trimmed) ||
+    trimmed.includes("oa_machine_") ||
+    trimmed.includes("machine_token")
+  ) {
+    return false;
+  }
+  return SAFE_BEARER_TOKEN.test(trimmed);
+}
 
 function assertSafeEndpointUrl(raw: unknown, label: string): URL {
   if (typeof raw !== "string" || !raw) {
@@ -604,7 +624,10 @@ export async function refreshMemoryOAuthToken(args: {
   return updated.access_token;
 }
 
-function readPrivateTokenFile(file: string): string | undefined {
+function readPrivateTokenFile(
+  file: string,
+  onWarn?: (msg: string) => void,
+): string | undefined {
   try {
     const fd = openSync(file, readFlags);
     try {
@@ -617,7 +640,14 @@ function readPrivateTokenFile(file: string): string | undefined {
         return undefined;
       }
       const raw = readFileSync(fd, "utf8").trim();
-      if (!raw || isAnyMachineToken(raw)) return undefined;
+      if (!isValidRawMemoryToken(raw)) {
+        if (raw) {
+          onWarn?.(
+            `Refusing ${file}: tokenFile must contain a raw memory-scoped OAuth token or PAT (not JSON or an enrolled machine credential).`,
+          );
+        }
+        return undefined;
+      }
       return raw;
     } finally {
       closeSync(fd);
@@ -895,7 +925,7 @@ export function createMemoryTokenStore(
     );
     if (cred) return cred.access_token;
     if (opts.tokenFile) {
-      const fromFile = readPrivateTokenFile(opts.tokenFile);
+      const fromFile = readPrivateTokenFile(opts.tokenFile, opts.onWarn);
       if (fromFile) return fromFile;
     }
     const envTok = envMap.OA_MEMORY_TOKEN?.trim();
@@ -922,9 +952,9 @@ export function createMemoryTokenStore(
         );
         return undefined;
       }
-      if (isAnyMachineToken(envTok)) {
+      if (!isValidRawMemoryToken(envTok)) {
         opts.onWarn?.(
-          "Refusing OA_MEMORY_TOKEN containing an oa_machine_ token; /memory/mcp requires a memory-scoped OAuth token or PAT.",
+          "Refusing OA_MEMORY_TOKEN containing a machine token or invalid credential format; /memory/mcp requires a memory-scoped OAuth token or PAT.",
         );
         return undefined;
       }

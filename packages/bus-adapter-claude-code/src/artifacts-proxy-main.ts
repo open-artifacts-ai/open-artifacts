@@ -177,7 +177,7 @@ function readConfiguredMemoryOrigin(
 export function resolveMemoryProxyOrigin(
   home: string,
   instance?: string,
-  env?: Record<string, string | undefined>,
+  env: Record<string, string | undefined> = process.env,
 ): { origin: string; instanceName?: string } {
   if (instance) {
     return { origin: memoryMcpUrl(originOf(instance)).origin };
@@ -216,17 +216,18 @@ export function createMemoryMcpProxy(opts: {
   openCodeHello?: ResolveSessionDeps["openCodeHello"];
 }): ArtifactsMcpProxy {
   const home = opts.home ?? busHome();
+  const envMap = opts.env ?? process.env;
   const { origin, instanceName } = resolveMemoryProxyOrigin(
     home,
     opts.instance,
-    opts.env,
+    envMap,
   );
   const interactiveAuth = opts.interactiveAuth ?? true;
   const tokens = createMemoryTokenStore({
     home,
     origin,
     tokenFile: opts.tokenFile,
-    env: opts.env,
+    env: envMap,
     fetch: opts.fetch,
     interactiveAuth,
   });
@@ -266,13 +267,14 @@ export async function ensureMemoryMcpProxy(
   opts: Parameters<typeof createMemoryMcpProxy>[0] = {},
 ): Promise<ArtifactsMcpProxy> {
   const home = opts.home ?? busHome();
-  const { origin } = resolveMemoryProxyOrigin(home, opts.instance, opts.env);
+  const envMap = opts.env ?? process.env;
+  const { origin } = resolveMemoryProxyOrigin(home, opts.instance, envMap);
   const interactiveAuth = opts.interactiveAuth ?? true;
   const tokens = createMemoryTokenStore({
     home,
     origin,
     tokenFile: opts.tokenFile,
-    env: opts.env,
+    env: envMap,
     fetch: opts.fetch,
     interactiveAuth,
   });
@@ -284,7 +286,7 @@ export async function ensureMemoryMcpProxy(
       );
     }
   }
-  return createMemoryMcpProxy({ ...opts, interactiveAuth });
+  return createMemoryMcpProxy({ ...opts, env: envMap, interactiveAuth });
 }
 
 /**

@@ -46,13 +46,13 @@ describe("memory instructions (#1217)", () => {
     ).toBe("- early: 1\n- late: 2");
   });
 
-  it("complete /memory/mcp instructions (preamble + L0 rules) stay strictly within the 1,500-char cap", () => {
+  it("always-on rules block uses the full 1,500-char budget while keeping the compact static preamble separate", () => {
     const maxHost = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
     expect(maxHost).toHaveLength(194);
+    expect(MEMORY_ALWAYS_ON_MAX_CHARS).toBe(1500);
+    expect(MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS).toBe(1500);
     const full = lineOf(MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS);
-    expect(renderAlwaysOn([full])).toHaveLength(
-      MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS,
-    );
+    expect(renderAlwaysOn([full])).toHaveLength(1500);
     const hosted = item(
       maxHost,
       "y".repeat(MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS - maxHost.length - 4),
@@ -60,11 +60,12 @@ describe("memory instructions (#1217)", () => {
     );
     for (const items of [[full], [hosted]]) {
       const ins = memoryInstructions({ alwaysOn: items });
+      expect(ins).toContain(renderAlwaysOn(items));
+      expect(ins.length).toBe(memoryPreamble.length + 2 + 1500);
       expect(ins.length).toBeLessThanOrEqual(MEMORY_INSTRUCTIONS_MAX_CHARS);
-      expect(ins.length).toBeLessThanOrEqual(1500);
       expect(ins.length).toBeLessThanOrEqual(INSTRUCTIONS_MAX_CHARS);
     }
-    // selectHotAlwaysOn over many large rules never exceeds 1,500 chars total.
+    // selectHotAlwaysOn over many large rules never exceeds 1,500 chars for the always-on rules block.
     const many = [
       lineOf(600, 1),
       lineOf(600, 2),
@@ -72,11 +73,15 @@ describe("memory instructions (#1217)", () => {
       lineOf(100, 4),
     ];
     const selected = selectHotAlwaysOn(many);
+    const block = renderAlwaysOn(selected);
+    expect(block.length).toBeLessThanOrEqual(1500);
     const fullSelected = memoryInstructions({ alwaysOn: selected });
-    expect(fullSelected.length).toBeLessThanOrEqual(1500);
+    expect(fullSelected.length).toBeLessThanOrEqual(
+      MEMORY_INSTRUCTIONS_MAX_CHARS,
+    );
   });
 
-  it("refuses, never truncates, past the 1,500-char cap", () => {
+  it("refuses, never truncates, past the 1,500-char always-on rules cap", () => {
     expect(() =>
       renderAlwaysOn([lineOf(MEMORY_ALWAYS_ON_MAX_CHARS + 1)]),
     ).toThrow(AlwaysOnTooLargeError);
@@ -87,15 +92,15 @@ describe("memory instructions (#1217)", () => {
     expect(() =>
       renderAlwaysOn([lineOf(750, 1), lineOf(749, 2)]),
     ).not.toThrow();
-    // Complete instructions (preamble + \n\n + block) refuse past 1,500 chars.
+    // Exact 1,500-char rules block is accepted and loaded faithfully alongside the preamble.
+    const exact = memoryInstructions({
+      alwaysOn: [lineOf(MEMORY_ALWAYS_ON_MAX_CHARS)],
+    });
+    expect(exact).toContain("x".repeat(MEMORY_ALWAYS_ON_MAX_CHARS - 5));
+    // 1,501-char rules block refuses rather than truncating.
     expect(() =>
       memoryInstructions({
         alwaysOn: [lineOf(MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS + 1)],
-      }),
-    ).toThrow(AlwaysOnTooLargeError);
-    expect(() =>
-      memoryInstructions({
-        alwaysOn: [lineOf(MEMORY_ALWAYS_ON_MAX_CHARS)],
       }),
     ).toThrow(AlwaysOnTooLargeError);
   });

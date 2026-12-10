@@ -27,6 +27,7 @@ export {
 } from "../page-reads/index.js";
 export {
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
   memoryAlwaysOnDecision,
 } from "./memory-always-on.js";
@@ -52,6 +53,7 @@ export async function saveMemory(
 ): Promise<SaveMemoryOutput> {
   const res = await saveMemoryCore(env, user, rawInput, agent, ctx, {
     writeGuard: opts?.writeGuard,
+    credential: opts?.credential,
   });
   if (!res.alwaysOnConfirmNeeded) return res.output;
   const proposal = await attachAlwaysOnConfirmCard({

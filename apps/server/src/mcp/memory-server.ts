@@ -335,7 +335,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     "memory_search",
     {
       description:
-        "Closed-loop L2 FTS5 search over your owner's memory pages plus readable immutable records (Decisions / answered asks, comment threads, and page history). Returns ranked snippets and exact pointers to pass to `memory_read`.",
+        "Search your owner's private sealed Memory folder (global and project memory notes) using FTS5. Strictly private to Memory; never reaches shared pages or team workspaces. Returns ranked snippets and exact pointers to pass to `memory_read`.",
       inputSchema: MemorySearchInputSchema,
       annotations: {
         readOnlyHint: true,
@@ -347,6 +347,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       runTool("memory_search", async () => {
         const res = await memorySearch(ctx.env, ctx.caller, input, {
           credential: ctx.credential,
+          allowWorkspace: false,
         });
         return memoryResult(
           `Found ${res.hits.length} result(s) for "${res.query}".`,
@@ -359,7 +360,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     "memory_read",
     {
       description:
-        "Read verbatim content of a memory page or referenced L2 artifact version, comment thread, or decision, strictly enforcing your owner's access controls.",
+        "Read verbatim content of a private memory item from your owner's sealed Memory folder (global or project scope). Strictly private to Memory; never reaches shared pages or team workspaces.",
       inputSchema: MemoryReadInputSchema,
       annotations: {
         readOnlyHint: true,
@@ -372,6 +373,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
         const res = await memoryRead(ctx.env, ctx.caller, input, ctx.exec, {
           agent: agentNow(),
           credential: ctx.credential,
+          allowWorkspace: false,
         });
         const summary =
           res.kind === "memory"

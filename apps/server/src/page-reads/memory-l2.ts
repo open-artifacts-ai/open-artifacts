@@ -807,7 +807,17 @@ export async function memorySearch(
   env: Env,
   caller: Caller,
   rawInput: MemorySearchInput,
-  opts?: { credential?: MemoryCredential },
+  opts?: {
+    credential?: MemoryCredential;
+    /**
+     * When `true` (main `/mcp` surface where the caller approved workspace
+     * access), permits L2 search across workspace decisions, threads, and
+     * artifact versions. Defaults to `false` (fail-closed `/memory/mcp`
+     * guarantee: private sealed Memory folder only — never shared artifacts,
+     * folders, or spaces).
+     */
+    allowWorkspace?: boolean;
+  },
 ): Promise<MemorySearchOutput> {
   const who = requireConnectableUser(caller);
   if (opts?.credential) {
@@ -816,7 +826,16 @@ export async function memorySearch(
   const input = parse<MemorySearchInput>(MemorySearchInputSchema, rawInput);
   const ftsExpr = sanitizeQuery(input.q);
   if (!ftsExpr) throw bad("q has no searchable words", "q");
-  const scopes = new Set<MemorySearchScope>(input.scopes ?? ALL_SCOPES);
+  const allowWorkspace = opts?.allowWorkspace === true;
+  if (!allowWorkspace && input.scopes?.some((s) => s !== "memory")) {
+    throw new ApiError(
+      "forbidden",
+      "This /memory/mcp connection only reaches your private Memory folder (scope: memory) and cannot search workspace artifacts, folders, spaces, threads, or decisions.",
+    );
+  }
+  const scopes = new Set<MemorySearchScope>(
+    input.scopes ?? (allowWorkspace ? ALL_SCOPES : ["memory"]),
+  );
   const limit = input.limit ?? 10;
   const now = Date.now();
 
@@ -826,7 +845,7 @@ export async function memorySearch(
       searchMemoryPages(env, who.user.id, ftsExpr, input.project, limit, now),
     );
   }
-  if (scopes.has("decisions")) {
+  if (allowWorkspace && scopes.has("decisions")) {
     tasks.push(
       searchWordsScope(
         env,
@@ -838,12 +857,12 @@ export async function memorySearch(
       ),
     );
   }
-  if (scopes.has("threads")) {
+  if (allowWorkspace && scopes.has("threads")) {
     tasks.push(
       searchWordsScope(env, who, input.q, ["typed_comment"], "thread", limit),
     );
   }
-  if (scopes.has("versions")) {
+  if (allowWorkspace && scopes.has("versions")) {
     tasks.push(searchArtifactVersions(env, who, ftsExpr, input.q, limit));
   }
 
@@ -858,6 +877,7 @@ export async function memorySearch(
     who,
     buckets.flat(),
     opts?.credential,
+    allowWorkspace,
   );
   const merged = verified
     .sort((a, b) => b.score - a.score || b.updatedMs - a.updatedMs)
@@ -872,6 +892,7 @@ async function filterLiveSearchHits(
   was: Extract<Caller, { kind: "user" }>,
   candidates: ScoredHit[],
   credential?: MemoryCredential,
+  allowWorkspace = false,
 ): Promise<ScoredHit[]> {
   if (credential) {
     await verifyMemoryReadCredential(env, was.user.id, credential);
@@ -910,6 +931,8 @@ async function filterLiveSearchHits(
     const p = item.hit.pointer;
     if (p.kind === "memory") {
       memoryIds.add(p.id);
+    } else if (!allowWorkspace) {
+      continue;
     } else if (p.kind === "artifact") {
       artifactIds.add(p.id);
     } else if (p.kind === "decision" || p.kind === "thread") {
@@ -1019,6 +1042,7 @@ async function filterLiveSearchHits(
   const filtered = candidates.filter((item) => {
     const p = item.hit.pointer;
     if (p.kind === "memory") return allowedMemoryIds.has(p.id);
+    if (!allowWorkspace) return false;
     if (p.kind === "artifact") return allowedArtifactIds.has(p.id);
     return allowedCommentKeys.has(
       `${p.artifactId}:${p.threadId}:${p.commentId ?? ""}`,
@@ -1087,12 +1111,30 @@ export async function memoryRead(
   caller: RequestCaller,
   rawInput: MemoryReadInput,
   ctx?: Pick<ExecutionContext, "waitUntil">,
-  opts?: { agent?: AgentAttr | null; credential?: MemoryCredential },
+  opts?: {
+    agent?: AgentAttr | null;
+    credential?: MemoryCredential;
+    /**
+     * When `true` (main `/mcp` surface where the caller approved workspace
+     * access), permits reading workspace artifacts, threads, and decisions.
+     * Defaults to `false` (fail-closed `/memory/mcp` guarantee: private sealed
+     * Memory folder only).
+     */
+    allowWorkspace?: boolean;
+  },
 ): Promise<MemoryReadOutput> {
   requestCallerOf(caller);
   const who = requireConnectableUser(caller);
   const input = parse<MemoryReadInput>(MemoryReadInputSchema, rawInput);
   const targetId = (input.id ?? input.artifactId) as string;
+  const allowWorkspace = opts?.allowWorkspace === true;
+
+  if (!allowWorkspace && input.kind !== "memory") {
+    throw new ApiError(
+      "forbidden",
+      "This /memory/mcp connection only reaches your private Memory folder (kind: memory) and cannot read workspace artifacts, folders, spaces, threads, or decisions.",
+    );
+  }
 
   if (input.kind === "memory") {
     // page-read-ok: own-rows caller's own personal sealed memory item only

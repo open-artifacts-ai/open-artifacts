@@ -2434,6 +2434,8 @@ export type ExtrasOpts = {
   ownWordsMirror?: boolean;
   /** #3846/#1218: server-authored metadata for an always-on global memory proposal card. */
   memoryProposal?: MemoryProposalMeta;
+  /** #1218: server-preallocated thread & root comment IDs so D1 bindings exist BEFORE the DO card becomes answerable. */
+  preallocatedIds?: { threadId: string; commentId: string };
 };
 
 type Resolved = {
@@ -3409,6 +3411,12 @@ async function addThreadInner(
   try {
     t = await call(() =>
       stub(env, a.id).commentsAdd({
+        ...(opts.preallocatedIds
+          ? {
+              threadId: opts.preallocatedIds.threadId,
+              commentId: opts.preallocatedIds.commentId,
+            }
+          : {}),
         actor: actorOf(who),
         rate: rateKeyOf(who),
         counted: true,

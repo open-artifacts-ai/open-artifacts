@@ -2185,6 +2185,8 @@ export function insertThread(
   sql: SqlStorage,
   now: string,
   t: {
+    threadId?: string;
+    commentId?: string;
     actor: StoredActor;
     anchor: Anchor;
     version: number;
@@ -2192,7 +2194,7 @@ export function insertThread(
     extras?: NewExtras;
   },
 ): StoredThread {
-  const id = newId();
+  const id = t.threadId ?? newId();
   sql.exec(
     `insert into comment_threads (id, anchor, version, status, created_at, activity_at)
      values (?, ?, ?, 'open', ?, ?)`,
@@ -2202,7 +2204,7 @@ export function insertThread(
     now,
     now,
   );
-  const c = insertComment(sql, now, id, t.actor, t.body);
+  const c = insertComment(sql, now, id, t.actor, t.body, t.commentId);
   if (t.extras) insertExtras(sql, id, c.id, t.extras);
   return getThread(sql, id) as StoredThread;
 }
@@ -2213,8 +2215,9 @@ export function insertComment(
   threadId: string,
   actor: StoredActor,
   body: string,
+  commentId?: string,
 ): StoredComment {
-  const id = newId();
+  const id = commentId ?? newId();
   const author =
     actor.typed && actor.kind === "user" && !actor.agent
       ? { ...actor, typedHere: true as const }

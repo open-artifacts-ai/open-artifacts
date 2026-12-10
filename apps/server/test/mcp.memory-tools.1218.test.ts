@@ -23,6 +23,7 @@ import {
   verifyMemoryReadCredential,
   verifyMemoryWriteCredential,
 } from "../src/mcp/memory-auth.js";
+import { MEMORY_INSTRUCTIONS_MAX_CHARS } from "../src/mcp/memory-instructions.js";
 import {
   createMemoryServer,
   loadPerUserAlwaysOn,
@@ -49,6 +50,7 @@ import { publish } from "../src/services/artifacts.js";
 import { addThread } from "../src/services/comments.js";
 import {
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
   saveMemory,
 } from "../src/services/memory.js";
@@ -804,20 +806,28 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
     ).structuredContent as unknown as SaveMemoryOutput;
     await indexVersionOrThrow(memEnv(), memSave.id, 1);
 
-    // 4. User A runs memory_search("zephyr") -> hits across memory, decisions, threads, and versions!
-    const searchA = asResult(
+    // 4. On /memory/mcp, memory_search and memory_read honor the OAuth consent
+    //    guarantee ("Does not reach your shared artifacts, folders, or spaces.")
+    //    and ONLY search/read the caller's own private sealed Memory folder!
+    const searchAMemOnly = asResult(
       await cA.callTool({
         name: "memory_search",
         arguments: { q: "zephyr", limit: 20 },
       }),
     ).structuredContent as unknown as MemorySearchOutput;
-    const kindsA = new Set(searchA.hits.map((h) => h.kind));
-    expect(kindsA.has("memory")).toBe(true);
-    expect(kindsA.has("decision")).toBe(true);
-    expect(kindsA.has("thread")).toBe(true);
-    expect(kindsA.has("version")).toBe(true);
+    expect(searchAMemOnly.hits.map((h) => h.kind)).toEqual(["memory"]);
 
-    // 5. User A reads verbatim memory page (with line slice), artifact version, and decision thread!
+    for (const badScopes of [["versions"], ["threads"], ["decisions"]]) {
+      const deniedScope = asResult(
+        await cA.callTool({
+          name: "memory_search",
+          arguments: { q: "zephyr", scopes: badScopes },
+        }),
+      );
+      expect(deniedScope.isError).toBe(true);
+      expect(deniedScope.content[0]?.text).toMatch(/^forbidden:/);
+    }
+
     const readMem = asResult(
       await cA.callTool({
         name: "memory_read",
@@ -831,18 +841,50 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       expect(readMem.sources).toHaveLength(2);
     }
 
-    const readArt = asResult(
-      await cA.callTool({
-        name: "memory_read",
-        arguments: {
-          kind: "artifact",
-          id: art.id,
-          version: 1,
-          fromLine: 2,
-          maxLines: 2,
-        },
-      }),
-    ).structuredContent as unknown as MemoryReadOutput;
+    for (const badRead of [
+      { kind: "artifact", id: art.id, version: 1 },
+      {
+        kind: "decision",
+        id: art.id,
+        threadId: askThread.id,
+        commentId: askCommentId,
+      },
+      { kind: "thread", id: art.id, threadId: askThread.id },
+    ]) {
+      const deniedRead = asResult(
+        await cA.callTool({ name: "memory_read", arguments: badRead }),
+      );
+      expect(deniedRead.isError).toBe(true);
+      expect(deniedRead.content[0]?.text).toMatch(/^forbidden:/);
+    }
+
+    // 5. On the workspace L2 surface (`allowWorkspace: true`, main /mcp),
+    //    User A searches across memory, decisions, threads, and versions and reads verbatim!
+    const searchA = await memorySearch(
+      memEnv(),
+      mintMcpCaller(userA),
+      { q: "zephyr", limit: 20 },
+      { allowWorkspace: true },
+    );
+    const kindsA = new Set(searchA.hits.map((h) => h.kind));
+    expect(kindsA.has("memory")).toBe(true);
+    expect(kindsA.has("decision")).toBe(true);
+    expect(kindsA.has("thread")).toBe(true);
+    expect(kindsA.has("version")).toBe(true);
+
+    const readArt = await memoryRead(
+      memEnv(),
+      mintMcpCaller(userA),
+      {
+        kind: "artifact",
+        id: art.id,
+        version: 1,
+        fromLine: 2,
+        maxLines: 2,
+      },
+      undefined,
+      { allowWorkspace: true },
+    );
     expect(readArt.kind).toBe("artifact");
     if (readArt.kind === "artifact") {
       expect(readArt.content).toBe(
@@ -851,17 +893,18 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
       expect(readArt.message).toBe("initial zephyr draft");
     }
 
-    const readDec = asResult(
-      await cA.callTool({
-        name: "memory_read",
-        arguments: {
-          kind: "decision",
-          id: art.id,
-          threadId: askThread.id,
-          commentId: askCommentId,
-        },
-      }),
-    ).structuredContent as unknown as MemoryReadOutput;
+    const readDec = await memoryRead(
+      memEnv(),
+      mintMcpCaller(userA),
+      {
+        kind: "decision",
+        id: art.id,
+        threadId: askThread.id,
+        commentId: askCommentId,
+      },
+      undefined,
+      { allowWorkspace: true },
+    );
     expect(readDec.kind).toBe("decision");
     if (readDec.kind === "decision") {
       expect(readDec.comments[0]?.ask?.answer?.optionId).toBe("yes_dark");
@@ -872,95 +915,106 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
 
     // 6. Strict ACL isolation: User B MUST see ZERO results and get not_found on all reads!
     const cB = await connect(patB, { url: MEMORY_URL, env: memEnv() });
-    const searchB = asResult(
-      await cB.callTool({
-        name: "memory_search",
-        arguments: { q: "zephyr", limit: 20 },
-      }),
-    ).structuredContent as unknown as MemorySearchOutput;
+    const searchB = await memorySearch(
+      memEnv(),
+      mintMcpCaller(userB),
+      { q: "zephyr", limit: 20 },
+      { allowWorkspace: true },
+    );
     expect(searchB.hits).toEqual([]);
 
     for (const args of [
-      { kind: "memory", id: memSave.id },
-      { kind: "artifact", id: art.id, version: 1 },
-      { kind: "decision", id: art.id, threadId: askThread.id },
+      { kind: "memory" as const, id: memSave.id },
+      { kind: "artifact" as const, id: art.id, version: 1 },
+      { kind: "decision" as const, id: art.id, threadId: askThread.id },
     ]) {
-      const denied = asResult(
-        await cB.callTool({ name: "memory_read", arguments: args }),
-      );
-      expect(denied.isError).toBe(true);
-      expect(denied.content[0]?.text).toMatch(/^not_found:/);
+      await expect(
+        memoryRead(memEnv(), mintMcpCaller(userB), args, undefined, {
+          allowWorkspace: true,
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
     }
 
     // 7. When User A shares the PRIVATE artifact with User B as pure Viewer:
-    //    - User B CAN search/read the artifact version itself,
-    //    - User B MUST NOT search or read decisions/threads (#4201 Viewer comment-read denial!),
-    //    - User B STILL CANNOT read User A's private memory page!
+    //    - On /memory/mcp, User B STILL sees ZERO hits (private Memory only!).
+    //    - On workspace L2 (`allowWorkspace: true`), User B CAN search/read the artifact
+    //      version itself, MUST NOT search or read decisions/threads (#4201), and
+    //      STILL CANNOT read User A's private memory page!
     await putShare(memEnv(), userA, art.id, {
       email: userB.email,
       role: "viewer",
     });
-    const searchBViewer = asResult(
+    const searchBMcp = asResult(
       await cB.callTool({
         name: "memory_search",
         arguments: { q: "zephyr", limit: 20 },
       }),
     ).structuredContent as unknown as MemorySearchOutput;
+    expect(searchBMcp.hits).toEqual([]);
+
+    const searchBViewer = await memorySearch(
+      memEnv(),
+      mintMcpCaller(userB),
+      { q: "zephyr", limit: 20 },
+      { allowWorkspace: true },
+    );
     expect(searchBViewer.hits.some((h) => h.kind === "version")).toBe(true);
     expect(searchBViewer.hits.some((h) => h.kind === "decision")).toBe(false);
     expect(searchBViewer.hits.some((h) => h.kind === "thread")).toBe(false);
     expect(searchBViewer.hits.some((h) => h.kind === "memory")).toBe(false);
 
-    const readArtB = asResult(
-      await cB.callTool({
-        name: "memory_read",
-        arguments: { kind: "artifact", id: art.id, version: 1 },
-      }),
+    const readArtB = await memoryRead(
+      memEnv(),
+      mintMcpCaller(userB),
+      { kind: "artifact", id: art.id, version: 1 },
+      undefined,
+      { allowWorkspace: true },
     );
-    expect(readArtB.isError).toBeFalsy();
+    expect(readArtB.kind).toBe("artifact");
 
     // Pure Viewer on private page is denied decision & thread reads (#4201).
     for (const deniedArgs of [
       {
-        kind: "decision",
+        kind: "decision" as const,
         artifactId: art.id,
         threadId: askThread.id,
         commentId: askCommentId,
       },
-      { kind: "thread", artifactId: art.id, threadId: askThread.id },
+      { kind: "thread" as const, artifactId: art.id, threadId: askThread.id },
     ]) {
-      const deniedComment = asResult(
-        await cB.callTool({ name: "memory_read", arguments: deniedArgs }),
-      );
-      expect(deniedComment.isError).toBe(true);
-      expect(deniedComment.content[0]?.text).toMatch(/^not_found:/);
+      await expect(
+        memoryRead(memEnv(), mintMcpCaller(userB), deniedArgs, undefined, {
+          allowWorkspace: true,
+        }),
+      ).rejects.toMatchObject({ code: "not_found" });
     }
 
-    // Upgrading User B to Commenter grants search & read access to decisions/threads,
+    // Upgrading User B to Commenter grants search & read access to decisions/threads on workspace L2,
     // while User A's private memory page stays strictly inaccessible.
     await putShare(memEnv(), userA, art.id, {
       email: userB.email,
       role: "commenter",
     });
-    const searchBCommenter = asResult(
-      await cB.callTool({
-        name: "memory_search",
-        arguments: { q: "zephyr", limit: 20 },
-      }),
-    ).structuredContent as unknown as MemorySearchOutput;
+    const searchBCommenter = await memorySearch(
+      memEnv(),
+      mintMcpCaller(userB),
+      { q: "zephyr", limit: 20 },
+      { allowWorkspace: true },
+    );
     expect(searchBCommenter.hits.some((h) => h.kind === "decision")).toBe(true);
     expect(searchBCommenter.hits.some((h) => h.kind === "thread")).toBe(true);
     expect(searchBCommenter.hits.some((h) => h.kind === "memory")).toBe(false);
 
     // Every memory_search pointer round-trips directly into memory_read with zero field renaming!
     for (const hit of searchBCommenter.hits) {
-      const rr = asResult(
-        await cB.callTool({
-          name: "memory_read",
-          arguments: hit.pointer as unknown as Record<string, unknown>,
-        }),
+      const rr = await memoryRead(
+        memEnv(),
+        mintMcpCaller(userB),
+        hit.pointer as Parameters<typeof memoryRead>[2],
+        undefined,
+        { allowWorkspace: true },
       );
-      expect(rr.isError, JSON.stringify(hit.pointer)).toBeFalsy();
+      expect(rr.kind).toBe(hit.pointer.kind);
     }
 
     const readMemB = asResult(
@@ -972,23 +1026,24 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
     expect(readMemB.isError).toBe(true);
     expect(readMemB.content[0]?.text).toMatch(/^not_found:/);
 
-    // 8. Once User A unshares: User B immediately loses access again!
+    // 8. Once User A unshares: User B immediately loses workspace L2 access again!
     await deleteShare(memEnv(), userA, art.id, userB.email);
-    const searchBRevoked = asResult(
-      await cB.callTool({
-        name: "memory_search",
-        arguments: { q: "zephyr", limit: 20 },
-      }),
-    ).structuredContent as unknown as MemorySearchOutput;
-    expect(searchBRevoked.hits).toEqual([]);
-    const readArtBRevoked = asResult(
-      await cB.callTool({
-        name: "memory_read",
-        arguments: { kind: "artifact", id: art.id },
-      }),
+    const searchBRevoked = await memorySearch(
+      memEnv(),
+      mintMcpCaller(userB),
+      { q: "zephyr", limit: 20 },
+      { allowWorkspace: true },
     );
-    expect(readArtBRevoked.isError).toBe(true);
-    expect(readArtBRevoked.content[0]?.text).toMatch(/^not_found:/);
+    expect(searchBRevoked.hits).toEqual([]);
+    await expect(
+      memoryRead(
+        memEnv(),
+        mintMcpCaller(userB),
+        { kind: "artifact", id: art.id },
+        undefined,
+        { allowWorkspace: true },
+      ),
+    ).rejects.toMatchObject({ code: "not_found" });
 
     // Main /mcp endpoint does NOT expose memory tools.
     const mainC = await connect(patA, { url: MCP_URL, env: memEnv() });
@@ -1619,7 +1674,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       a.userId,
       "ultra-secret-pat-label",
     );
-    const { token: patB } = await createPat(env, b.userId, "b-reader");
+    const { id: patBId } = await createPat(env, b.userId, "b-reader");
 
     const art = await publish(
       memEnv(),
@@ -1687,18 +1742,25 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       body: "Visible follow-up note",
     });
 
-    // Finding 6: User B's agent calls memory_read -> private PAT label & held content MUST be masked!
-    const cB = await connect(patB, { url: MEMORY_URL, env: memEnv() });
-    const readThreadB = asResult(
-      await cB.callTool({
-        name: "memory_read",
-        arguments: {
-          kind: "thread",
-          artifactId: art.id,
-          threadId: createdThread.id,
+    // Finding 6: User B's agent calls workspace memoryRead -> private PAT label & held content MUST be masked!
+    const readThreadB = await memoryRead(
+      memEnv(),
+      mintMcpCaller(userB),
+      {
+        kind: "thread",
+        artifactId: art.id,
+        threadId: createdThread.id,
+      },
+      undefined,
+      {
+        allowWorkspace: true,
+        agent: {
+          name: "user-b-pat",
+          version: null,
+          via: { kind: "token", id: patBId },
         },
-      }),
-    ).structuredContent as unknown as MemoryReadOutput;
+      },
+    );
     expect(readThreadB.kind).toBe("thread");
     if (readThreadB.kind === "thread") {
       const serialized = JSON.stringify(readThreadB);
@@ -1716,7 +1778,6 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       expect(readThreadB.comments[1]?.body).toBe("Visible follow-up note");
       expect(readThreadB.comments[1]?.author).toContain("'s agent");
     }
-    await close(cB);
 
     // Finding 7: Mid-fetch revocation during R2 FILES.get -> memoryRead MUST re-verify and return not_found!
     const baseMemEnv = memEnv() as unknown as Env;
@@ -1738,11 +1799,17 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       }),
     };
     await expect(
-      memoryRead(racingEnv, mintMcpCaller(userB), {
-        kind: "artifact",
-        artifactId: art.id,
-        version: 1,
-      }),
+      memoryRead(
+        racingEnv,
+        mintMcpCaller(userB),
+        {
+          kind: "artifact",
+          artifactId: art.id,
+          version: 1,
+        },
+        undefined,
+        { allowWorkspace: true },
+      ),
     ).rejects.toMatchObject({ code: "not_found" });
   });
 
@@ -1920,13 +1987,13 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     await env.DB.batch(batch);
 
     const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
-    // Recent version within MAX_VERSIONS_PER_ARTIFACT (20) is found!
-    const recent = asResult(
-      await c.callTool({
-        name: "memory_search",
-        arguments: { q: "recent-needle-v22-bounded", scopes: ["versions"] },
-      }),
-    ).structuredContent as unknown as MemorySearchOutput;
+    // Recent version within MAX_VERSIONS_PER_ARTIFACT (20) is found on workspace L2!
+    const recent = await memorySearch(
+      memEnv(),
+      mintMcpCaller(member),
+      { q: "recent-needle-v22-bounded", scopes: ["versions"] },
+      { allowWorkspace: true },
+    );
     expect(
       recent.hits.some(
         (h) => h.pointer.kind === "artifact" && h.pointer.version === 22,
@@ -1934,12 +2001,12 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     ).toBe(true);
 
     // Ancient version older than current_version - 20 is NOT scanned!
-    const ancient = asResult(
-      await c.callTool({
-        name: "memory_search",
-        arguments: { q: "ancient-needle-v1-unbounded", scopes: ["versions"] },
-      }),
-    ).structuredContent as unknown as MemorySearchOutput;
+    const ancient = await memorySearch(
+      memEnv(),
+      mintMcpCaller(member),
+      { q: "ancient-needle-v1-unbounded", scopes: ["versions"] },
+      { allowWorkspace: true },
+    );
     expect(ancient.hits).toEqual([]);
 
     // Verify SQLite query plan uses PRIMARY KEY index on versions (never SCAN versions).
@@ -1998,7 +2065,9 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     const cCheck = await connect(pat, { url: MEMORY_URL, env: memEnv() });
     const fullInstructions = cCheck.getInstructions() ?? "";
     expect(fullInstructions.length).toBeGreaterThan(1000);
-    expect(fullInstructions.length).toBeLessThanOrEqual(1500);
+    expect(fullInstructions.length).toBeLessThanOrEqual(
+      MEMORY_INSTRUCTIONS_MAX_CHARS,
+    );
     await close(cCheck);
   });
 
@@ -2291,16 +2360,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     const sender = await login(`m-v2-f4-sender-${tag}@x.com`);
     const receiver = await login(`m-v2-f4-recv-${tag}@x.com`);
     const senderMember = (await getUser(env, sender.userId)) as Member;
-    const { token: recvPat } = await createPat(
-      env,
-      receiver.userId,
-      "v2-f4-recv",
-    );
-    const { token: senderPat } = await createPat(
-      env,
-      sender.userId,
-      "v2-f4-sender",
-    );
+    const recvMember = (await getUser(env, receiver.userId)) as Member;
 
     const sharedDoc = await publish(
       memEnv(),
@@ -2378,50 +2438,40 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       ),
     ]);
 
-    const cRecv = await connect(recvPat, { url: MEMORY_URL, env: memEnv() });
-    const cSender = await connect(senderPat, {
-      url: MEMORY_URL,
-      env: memEnv(),
-    });
-    try {
-      // Receiver MUST NOT see either held request comment OR held ask in memory_search!
-      const rHeld = asResult(
-        await cRecv.callTool({
-          name: "memory_search",
-          arguments: { q: heldToken, scopes: ["threads", "decisions"] },
-        }),
-      ).structuredContent as unknown as MemorySearchOutput;
-      expect(rHeld.hits).toEqual([]);
+    // Receiver MUST NOT see either held request comment OR held ask in workspace memorySearch!
+    const rHeld = await memorySearch(
+      memEnv(),
+      mintMcpCaller(recvMember),
+      { q: heldToken, scopes: ["threads", "decisions"] },
+      { allowWorkspace: true },
+    );
+    expect(rHeld.hits).toEqual([]);
 
-      const rHeldAsk = asResult(
-        await cRecv.callTool({
-          name: "memory_search",
-          arguments: { q: heldAskToken, scopes: ["threads", "decisions"] },
-        }),
-      ).structuredContent as unknown as MemorySearchOutput;
-      expect(rHeldAsk.hits).toEqual([]);
+    const rHeldAsk = await memorySearch(
+      memEnv(),
+      mintMcpCaller(recvMember),
+      { q: heldAskToken, scopes: ["threads", "decisions"] },
+      { allowWorkspace: true },
+    );
+    expect(rHeldAsk.hits).toEqual([]);
 
-      // Receiver DOES see the unheld control comment.
-      const rVis = asResult(
-        await cRecv.callTool({
-          name: "memory_search",
-          arguments: { q: visibleToken, scopes: ["threads"] },
-        }),
-      ).structuredContent as unknown as MemorySearchOutput;
-      expect(rVis.hits).toHaveLength(1);
+    // Receiver DOES see the unheld control comment.
+    const rVis = await memorySearch(
+      memEnv(),
+      mintMcpCaller(recvMember),
+      { q: visibleToken, scopes: ["threads"] },
+      { allowWorkspace: true },
+    );
+    expect(rVis.hits).toHaveLength(1);
 
-      // Sender (not held) still sees their own words.
-      const sHeld = asResult(
-        await cSender.callTool({
-          name: "memory_search",
-          arguments: { q: heldToken, scopes: ["threads"] },
-        }),
-      ).structuredContent as unknown as MemorySearchOutput;
-      expect(sHeld.hits).toHaveLength(1);
-    } finally {
-      await close(cRecv);
-      await close(cSender);
-    }
+    // Sender (not held) still sees their own words.
+    const sHeld = await memorySearch(
+      memEnv(),
+      mintMcpCaller(senderMember),
+      { q: heldToken, scopes: ["threads"] },
+      { allowWorkspace: true },
+    );
+    expect(sHeld.hits).toHaveLength(1);
   });
 
   it("Codex v2 Finding 5: post-R2 live recheck refuses revoked credential & mid-flight restriction even on public artifacts", async () => {
@@ -2468,7 +2518,10 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
         mintMcpCaller(member),
         { kind: "artifact", id: pubArt.id },
         undefined,
-        { credential: { kind: "pat", tokenId: patId, scope: "full" } },
+        {
+          credential: { kind: "pat", tokenId: patId, scope: "full" },
+          allowWorkspace: true,
+        },
       ),
     ).rejects.toMatchObject({ code: "unauthorized" });
 
@@ -2501,7 +2554,10 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
         mintMcpCaller(member),
         { kind: "artifact", id: pubArt.id },
         undefined,
-        { credential: { kind: "pat", tokenId: livePatId, scope: "full" } },
+        {
+          credential: { kind: "pat", tokenId: livePatId, scope: "full" },
+          allowWorkspace: true,
+        },
       ),
     ).rejects.toMatchObject({ code: "unauthorized" });
   });
@@ -2729,10 +2785,15 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     } as unknown as Env;
 
     const { memorySearch } = await import("../src/page-reads/index.js");
-    const res = await memorySearch(racingEnv, mintMcpCaller(member), {
-      q: concurrentNeedle,
-      scopes: ["versions"],
-    });
+    const res = await memorySearch(
+      racingEnv,
+      mintMcpCaller(member),
+      {
+        q: concurrentNeedle,
+        scopes: ["versions"],
+      },
+      { allowWorkspace: true },
+    );
     expect(injected).toBe(true);
     // Version 25 was beyond candMap's maxV=20 cap, so the bounded query did NOT scan > 20 versions!
     expect(res.hits).toEqual([]);
@@ -2741,7 +2802,6 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
   it("Codex v2 Finding 9: memory_read reads full >64 KiB text artifacts without truncation so later lines and totalLines are exact", async () => {
     const u = await login(`m-v2-f9-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
-    const { token: pat } = await createPat(env, u.userId, "v2-f9-pat");
 
     // Build a ~110 KiB markdown artifact with 1,500 lines (line 1450 is well past 64 KiB!).
     const pad = "x".repeat(60);
@@ -2767,28 +2827,24 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
       null,
     );
 
-    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
-    try {
-      const read = asResult(
-        await c.callTool({
-          name: "memory_read",
-          arguments: {
-            kind: "artifact",
-            id: bigArt.id,
-            fromLine: 1448,
-            maxLines: 5,
-          },
-        }),
-      ).structuredContent as unknown as MemoryReadOutput;
-      expect(read.kind).toBe("artifact");
-      if (read.kind === "artifact") {
-        expect(read.totalLines).toBe(1500);
-        expect(read.fromLine).toBe(1448);
-        expect(read.toLine).toBe(1452);
-        expect(read.content).toContain(marker);
-      }
-    } finally {
-      await close(c);
+    const read = await memoryRead(
+      memEnv(),
+      mintMcpCaller(member),
+      {
+        kind: "artifact",
+        id: bigArt.id,
+        fromLine: 1448,
+        maxLines: 5,
+      },
+      undefined,
+      { allowWorkspace: true },
+    );
+    expect(read.kind).toBe("artifact");
+    if (read.kind === "artifact") {
+      expect(read.totalLines).toBe(1500);
+      expect(read.fromLine).toBe(1448);
+      expect(read.toLine).toBe(1452);
+      expect(read.content).toContain(marker);
     }
   });
 });
@@ -3365,11 +3421,16 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       ),
     ]);
 
-    // Lapsed hold MUST NOT leak to the recipient's memory_search!
-    const hidden = await memorySearch(memEnv(), mintMcpCaller(receiverMember), {
-      q: secretTerm,
-      scopes: ["threads"],
-    });
+    // Lapsed hold MUST NOT leak to the recipient's workspace memorySearch!
+    const hidden = await memorySearch(
+      memEnv(),
+      mintMcpCaller(receiverMember),
+      {
+        q: secretTerm,
+        scopes: ["threads"],
+      },
+      { allowWorkspace: true },
+    );
     expect(hidden.hits).toEqual([]);
 
     // Sanity check: once explicitly 'allowed', the same comment IS searchable.
@@ -3385,6 +3446,7 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
         q: secretTerm,
         scopes: ["threads"],
       },
+      { allowWorkspace: true },
     );
     expect(visible.hits.length).toBe(1);
     expect(visible.hits[0]?.snippet).toContain(secretTerm);
@@ -3576,10 +3638,10 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
   it("Codex v3 Finding 7: concurrent always-on confirmations enforce the 1,500-char L0 budget atomically inside SQL", async () => {
     const u = await login(`m-v3-f7-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
-    // Each rule is ~750 chars (fits individually inside ~1,244-char block budget,
-    // but A + "\n" + B > 1,500 chars and MUST NOT both become always_on = 1!).
-    const bodyA = "A".repeat(740);
-    const bodyB = "B".repeat(740);
+    // Each rule is ~809 chars (fits individually inside 1,500-char rules budget,
+    // but A + "\n" + B = 1,619 > 1,500 chars and MUST NOT both become always_on = 1!).
+    const bodyA = "A".repeat(800);
+    const bodyB = "B".repeat(800);
     const savedA = await saveMemory(
       memEnv(),
       member,
@@ -3669,7 +3731,6 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
   it("Codex v3 Finding 9: memory_read streams line-by-line from R2 obj.body so >2 MiB text artifacts serve requested slices cleanly without OOM", async () => {
     const u = await login(`m-v3-f9-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
-    const { token: pat } = await createPat(env, u.userId, "v3-f9-pat");
 
     // Seed a small artifact row, then replace its R2 object + manifest size with
     // a >2.3 MiB valid text file (40,000 lines x ~62 bytes = ~2.48 MiB).
@@ -3721,28 +3782,24 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       .bind(JSON.stringify(manifest), art.id)
       .run();
 
-    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
-    try {
-      const read = asResult(
-        await c.callTool({
-          name: "memory_read",
-          arguments: {
-            kind: "artifact",
-            id: art.id,
-            fromLine: 39_995,
-            maxLines: 5,
-          },
-        }),
-      ).structuredContent as unknown as MemoryReadOutput;
-      expect(read.kind).toBe("artifact");
-      if (read.kind === "artifact") {
-        expect(read.totalLines).toBe(totalLineCount);
-        expect(read.fromLine).toBe(39_995);
-        expect(read.toLine).toBe(39_999);
-        expect(read.content).toContain(marker);
-      }
-    } finally {
-      await close(c);
+    const read = await memoryRead(
+      memEnv(),
+      mintMcpCaller(member),
+      {
+        kind: "artifact",
+        id: art.id,
+        fromLine: 39_995,
+        maxLines: 5,
+      },
+      undefined,
+      { allowWorkspace: true },
+    );
+    expect(read.kind).toBe("artifact");
+    if (read.kind === "artifact") {
+      expect(read.totalLines).toBe(totalLineCount);
+      expect(read.fromLine).toBe(39_995);
+      expect(read.toLine).toBe(39_999);
+      expect(read.content).toContain(marker);
     }
   });
 
@@ -4183,6 +4240,7 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       racingVersionsEnv,
       mintMcpCaller(readerMember),
       { q: token, scopes: ["versions"] },
+      { allowWorkspace: true },
     );
     expect(revokedArtifactMidFlight).toBe(true);
     expect(
@@ -4231,6 +4289,7 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       racingCommentsEnv,
       mintMcpCaller(readerMember),
       { q: commentTerm, scopes: ["threads"] },
+      { allowWorkspace: true },
     );
     expect(downgradedCommentMidFlight).toBe(true);
     expect(commRes.hits).toEqual([]);
@@ -4323,12 +4382,18 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       httpMetadata: { contentType: "text/markdown" },
     });
     await expect(
-      memoryRead(memEnv(), mintMcpCaller(member), {
-        kind: "artifact",
-        id: artUtf8.id,
-        fromLine: 1,
-        maxLines: 1,
-      }),
+      memoryRead(
+        memEnv(),
+        mintMcpCaller(member),
+        {
+          kind: "artifact",
+          id: artUtf8.id,
+          fromLine: 1,
+          maxLines: 1,
+        },
+        undefined,
+        { allowWorkspace: true },
+      ),
     ).rejects.toMatchObject({ code: "too_large" });
 
     // 2. Exact newline boundary: line 1 = 2 MiB exact, line 2 = "" ->
@@ -4354,24 +4419,36 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       httpMetadata: { contentType: "text/markdown" },
     });
 
-    const exact = await memoryRead(memEnv(), mintMcpCaller(member), {
-      kind: "artifact",
-      id: artNl.id,
-      fromLine: 1,
-      maxLines: 1,
-    });
+    const exact = await memoryRead(
+      memEnv(),
+      mintMcpCaller(member),
+      {
+        kind: "artifact",
+        id: artNl.id,
+        fromLine: 1,
+        maxLines: 1,
+      },
+      undefined,
+      { allowWorkspace: true },
+    );
     expect(exact.kind).toBe("artifact");
     if (exact.kind === "artifact") {
       expect(new TextEncoder().encode(exact.content).byteLength).toBe(TWO_MIB);
     }
 
     await expect(
-      memoryRead(memEnv(), mintMcpCaller(member), {
-        kind: "artifact",
-        id: artNl.id,
-        fromLine: 1,
-        maxLines: 2,
-      }),
+      memoryRead(
+        memEnv(),
+        mintMcpCaller(member),
+        {
+          kind: "artifact",
+          id: artNl.id,
+          fromLine: 1,
+          maxLines: 2,
+        },
+        undefined,
+        { allowWorkspace: true },
+      ),
     ).rejects.toMatchObject({ code: "too_large" });
   });
 
@@ -4407,5 +4484,796 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
     expect(mainPage.r.status).toBe(200);
     expect(mainPage.body).toContain("Publish and read artifacts as you");
     expect(mainPage.body).toContain("Delete and share as you");
+  });
+});
+
+describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)", () => {
+  it("Codex v5 Finding 1: /memory/mcp strictly honors private-Memory-only consent guarantee (never searches/reads workspace artifacts, shared folders, spaces, or non-memory threads/decisions)", async () => {
+    const owner = await login(`m-v5-f1-owner-${tag}@x.com`);
+    const ownerMember = (await getUser(env, owner.userId)) as Member;
+    const { token: ownerPat } = await createPat(env, owner.userId, "v5-f1-pat");
+    const uniqueWord = `v5consentonly${tag.replace(/[^a-z0-9]/gi, "")}`;
+
+    // Workspace artifact owned by the user (non-sealed!) + comment thread + decision
+    const wsArt = await publish(
+      memEnv(),
+      ownerMember,
+      {
+        title: `Workspace ${uniqueWord}`,
+        description: `Shared workspace doc ${uniqueWord}`,
+        format: "markdown",
+        content: `Secret workspace text ${uniqueWord}`,
+        visibility: "team",
+      } as never,
+      null,
+    );
+    await indexVersionOrThrow(memEnv(), wsArt.id, 1);
+
+    const wsThread = await addThread(
+      memEnv(),
+      { id: wsArt.id, format: "markdown", currentVersion: 1 },
+      { kind: "user", id: ownerMember.id, typed: true, agent: null },
+      { userId: ownerMember.id, short: null, agent: null },
+      {
+        body: `Workspace thread ${uniqueWord}`,
+        anchor: { kind: "note" },
+        notifyPageAgent: false,
+      },
+    );
+
+    // Private sealed memory notes (global + project)
+    const c = await connect(ownerPat, { url: MEMORY_URL, env: memEnv() });
+    try {
+      const globMem = asResult(
+        await c.callTool({
+          name: "save_memory",
+          arguments: {
+            title: `Global memory ${uniqueWord}`,
+            summary: `Private global ${uniqueWord}`,
+            body: `Only global private note ${uniqueWord}`,
+          },
+        }),
+      ).structuredContent as unknown as SaveMemoryOutput;
+      const projMem = asResult(
+        await c.callTool({
+          name: "save_memory",
+          arguments: {
+            project: "github.com/acme/v5-f1",
+            title: `Project memory ${uniqueWord}`,
+            summary: `Private project ${uniqueWord}`,
+            body: `Only project private note ${uniqueWord}`,
+          },
+        }),
+      ).structuredContent as unknown as SaveMemoryOutput;
+      await indexVersionOrThrow(memEnv(), globMem.id, 1);
+      await indexVersionOrThrow(memEnv(), projMem.id, 1);
+
+      // Default /memory/mcp memory_search returns ONLY private Memory items (global + project), NEVER workspace artifact or thread!
+      const res = asResult(
+        await c.callTool({
+          name: "memory_search",
+          arguments: { q: uniqueWord, limit: 20 },
+        }),
+      ).structuredContent as unknown as MemorySearchOutput;
+      expect(res.hits.length).toBe(2);
+      expect(res.hits.every((h) => h.kind === "memory")).toBe(true);
+      expect(
+        res.hits
+          .map((h) => (h.pointer.kind === "memory" ? h.pointer.id : "bad"))
+          .sort(),
+      ).toEqual([globMem.id, projMem.id].sort());
+
+      // Explicit non-memory scopes on /memory/mcp are refused with forbidden.
+      for (const scopes of [
+        ["versions"],
+        ["threads"],
+        ["decisions"],
+        ["memory", "versions"],
+      ]) {
+        const denied = asResult(
+          await c.callTool({
+            name: "memory_search",
+            arguments: { q: uniqueWord, scopes },
+          }),
+        );
+        expect(denied.isError).toBe(true);
+        expect(denied.content[0]?.text).toMatch(/^forbidden:/);
+      }
+
+      // Reading workspace artifact or thread via /memory/mcp memory_read is refused with forbidden.
+      for (const args of [
+        { kind: "artifact", id: wsArt.id },
+        { kind: "thread", id: wsArt.id, threadId: wsThread.id },
+        { kind: "decision", id: wsArt.id, threadId: wsThread.id },
+      ]) {
+        const denied = asResult(
+          await c.callTool({ name: "memory_read", arguments: args }),
+        );
+        expect(denied.isError).toBe(true);
+        expect(denied.content[0]?.text).toMatch(/^forbidden:/);
+      }
+
+      // Reading private memory via /memory/mcp memory_read succeeds cleanly.
+      const okRead = asResult(
+        await c.callTool({
+          name: "memory_read",
+          arguments: { kind: "memory", id: globMem.id },
+        }),
+      ).structuredContent as unknown as MemoryReadOutput;
+      expect(okRead.kind).toBe("memory");
+    } finally {
+      await close(c);
+    }
+
+    // Main /mcp L2 surface (`allowWorkspace: true`) still reaches workspace artifacts and threads.
+    const wsSearch = await memorySearch(
+      memEnv(),
+      mintMcpCaller(ownerMember),
+      { q: uniqueWord, scopes: ["versions", "threads"] },
+      { allowWorkspace: true },
+    );
+    expect(wsSearch.hits.some((h) => h.kind === "version")).toBe(true);
+    expect(wsSearch.hits.some((h) => h.kind === "thread")).toBe(true);
+  });
+
+  it("Codex v5 Finding 2: save_memory version_conflict re-verifies live credential AFTER reading R2 and never leaks private body on mid-flight revocation", async () => {
+    const u = await login(`m-v5-f2-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const pat = await createPat(env, u.userId, "v5-f2-pat");
+    const secretBody = `TOP_SECRET_CONFLICT_BODY_${tag}`;
+
+    // Save v1 then v2 so an update with expectedVersion: 1 triggers version_conflict.
+    const v1 = await saveMemoryCore(
+      memEnv(),
+      member,
+      { title: "Conflict Secret", summary: "v1", body: "initial" },
+      null,
+    );
+    await saveMemoryCore(
+      memEnv(),
+      member,
+      {
+        id: v1.output.id,
+        expectedVersion: 1,
+        title: "Conflict Secret",
+        summary: "v2",
+        body: secretBody,
+      },
+      null,
+    );
+
+    // Revoke PAT during R2 FILES.get inside the version_conflict catch path!
+    let revokedMidRead = false;
+    const racingEnv = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (...args: Parameters<R2Bucket["get"]>) => {
+              const obj = await target.get(...args);
+              if (!revokedMidRead) {
+                revokedMidRead = true;
+                await env.DB.prepare(
+                  "update tokens set revoked_at = ?1 where id = ?2",
+                )
+                  .bind(Date.now(), pat.id)
+                  .run();
+              }
+              return obj;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const cred = {
+      kind: "pat" as const,
+      tokenId: pat.id,
+      scope: "full" as const,
+    };
+    let caught: unknown;
+    try {
+      await saveMemoryCore(
+        racingEnv,
+        member,
+        {
+          id: v1.output.id,
+          expectedVersion: 1,
+          title: "Conflict Secret",
+          summary: "stale edit",
+          body: "stale body",
+        },
+        null,
+        undefined,
+        {
+          credential: cred,
+          writeGuard: memoryCredentialGuardSql(memEnv(), member.id, cred),
+        },
+      );
+    } catch (e) {
+      caught = e;
+    }
+    expect(revokedMidRead).toBe(true);
+    expect(caught).toMatchObject({ code: "unauthorized" });
+    expect(JSON.stringify(caught)).not.toContain(secretBody);
+  });
+
+  it("Codex v5 Finding 5a: pre-allocates thread/comment IDs and persists D1 proposal binding BEFORE DO commentsAdd, rolling back D1 on DO failure", async () => {
+    const u = await login(`m-v5-f5a-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1. Intercept DO commentsAdd to assert D1 proposal binding ALREADY exists at exact pre-allocated (threadId, commentId) BEFORE DO writes the Ask card!
+    let sawPreboundD1 = false;
+    let capturedThreadId = "";
+    let capturedCommentId = "";
+    const observingEnv = {
+      ...memEnv(),
+      ARTIFACT_RUNTIME: new Proxy(env.ARTIFACT_RUNTIME, {
+        get(target, prop) {
+          if (prop === "get") {
+            return (id: DurableObjectId) => {
+              const st = target.get(id);
+              return new Proxy(st, {
+                get(sTarget, sProp) {
+                  if (sProp === "commentsAdd") {
+                    return async (a: {
+                      threadId?: string;
+                      commentId?: string;
+                    }) => {
+                      expect(typeof a.threadId).toBe("string");
+                      expect(typeof a.commentId).toBe("string");
+                      capturedThreadId = a.threadId ?? "";
+                      capturedCommentId = a.commentId ?? "";
+                      const existing = await env.DB.prepare(
+                        `select id, status from memory_always_on_proposals
+                          where thread_id = ?1 and comment_id = ?2`,
+                      )
+                        .bind(capturedThreadId, capturedCommentId)
+                        .first<{ id: string; status: string }>();
+                      sawPreboundD1 = existing?.status === "pending";
+                      return (
+                        sTarget.commentsAdd as (x: unknown) => Promise<unknown>
+                      )(a);
+                    };
+                  }
+                  return Reflect.get(sTarget, sProp, sTarget);
+                },
+              });
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const saved = await saveMemory(
+      observingEnv,
+      member,
+      {
+        title: "Prebound Rule",
+        summary: "d1 before do",
+        body: "Always prebind D1 first",
+        alwaysOn: true,
+      },
+      null,
+    );
+    expect(sawPreboundD1).toBe(true);
+    expect(saved.alwaysOnProposal?.threadId).toBe(capturedThreadId);
+    expect(saved.alwaysOnProposal?.commentId).toBe(capturedCommentId);
+
+    // 2. When DO commentsAdd throws, the pre-persisted D1 pending row is rolled back cleanly!
+    const failingDoEnv = {
+      ...memEnv(),
+      ARTIFACT_RUNTIME: new Proxy(env.ARTIFACT_RUNTIME, {
+        get(target, prop) {
+          if (prop === "get") {
+            return (id: DurableObjectId) => {
+              const st = target.get(id);
+              return new Proxy(st, {
+                get(sTarget, sProp) {
+                  if (sProp === "commentsAdd") {
+                    return async () => {
+                      throw new Error("simulated DO commentsAdd outage");
+                    };
+                  }
+                  return Reflect.get(sTarget, sProp, sTarget);
+                },
+              });
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      saveMemory(
+        failingDoEnv,
+        member,
+        {
+          title: "DO Failure Rule",
+          summary: "rollback test",
+          body: "Should roll back D1 proposal on DO failure",
+          alwaysOn: true,
+          confirmNew: true,
+        },
+        null,
+      ),
+    ).rejects.toThrow();
+
+    const orphan = await env.DB.prepare(
+      `select count(*) as n from memory_always_on_proposals
+        where user_id = ?1 and title = 'DO Failure Rule'`,
+    )
+      .bind(member.id)
+      .first<{ n: number }>();
+    expect(orphan?.n).toBe(0);
+  });
+
+  it("Codex v5 Finding 5b: confirmation retry after DO commentsAnswer failure reconciles idempotently instead of throwing conflict", async () => {
+    const u = await login(`m-v5-f5b-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const saved = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Idempotent Rule",
+        summary: "retry after DO fail",
+        body: "Always reconcile cleanly",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const prop = saved.alwaysOnProposal;
+    if (!prop) throw new Error("expected proposal");
+
+    // Attempt 1: D1 commits activation inside beforeCommit, then DO commentsAnswer throws!
+    let failedOnce = false;
+    const flakyAnswerEnv = {
+      ...memEnv(),
+      ARTIFACT_RUNTIME: new Proxy(env.ARTIFACT_RUNTIME, {
+        get(target, propKey) {
+          if (propKey === "get") {
+            return (id: DurableObjectId) => {
+              const st = target.get(id);
+              return new Proxy(st, {
+                get(sTarget, sProp) {
+                  if (sProp === "commentsAnswer") {
+                    return async (a: unknown) => {
+                      if (!failedOnce) {
+                        failedOnce = true;
+                        throw new Error(
+                          "simulated transient DO commentsAnswer failure",
+                        );
+                      }
+                      return (
+                        sTarget.commentsAnswer as (
+                          x: unknown,
+                        ) => Promise<unknown>
+                      )(a);
+                    };
+                  }
+                  return Reflect.get(sTarget, sProp, sTarget);
+                },
+              });
+            };
+          }
+          const v = Reflect.get(target, propKey, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const answerPath = `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`;
+    const first = await api(
+      app,
+      answerPath,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+        },
+      },
+      flakyAnswerEnv,
+    );
+    expect(failedOnce).toBe(true);
+    expect(first.status).toBe(500);
+
+    // D1 already recorded activation, while DO is still unanswered.
+    const rowAfterFirst = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      prop.artifactId,
+      prop.threadId,
+      prop.commentId,
+    );
+    expect(rowAfterFirst?.status).toBe("confirmed");
+
+    // Attempt 2: Retry confirmation -> MUST succeed idempotently (200) and record the DO answer!
+    const retry = await api(
+      app,
+      answerPath,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+        },
+      },
+      flakyAnswerEnv,
+    );
+    expect(retry.status).toBe(200);
+    const retryBody = (await retry.json()) as {
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: { alwaysOn: boolean };
+    };
+    expect(retryBody.memoryAlwaysOn?.alwaysOn).toBe(true);
+    expect(retryBody.ask?.answer?.optionId).toBe(
+      `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+    );
+  });
+
+  it("Codex v5 Finding 6: expired proposal fails cleanly inside confirmation SQL and NEVER demotes live always-on rules", async () => {
+    const u = await login(`m-v5-f6-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1. Confirm an active live 1,000-char always-on rule.
+    const liveRule = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Live Rule",
+        summary: "must not be demoted",
+        body: "L".repeat(980),
+        alwaysOn: true,
+      },
+      null,
+    );
+    const liveProp = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      liveRule.alwaysOnProposal?.artifactId as string,
+      liveRule.alwaysOnProposal?.threadId as string,
+      liveRule.alwaysOnProposal?.commentId as string,
+    );
+    if (!liveProp) throw new Error("expected liveProp");
+    await confirmMemoryAlwaysOnProposal(memEnv(), liveProp);
+
+    // 2. Save a 400-char candidate rule with TTL (fits now so proposal is created, then let's expand it or expire it).
+    //    Use a second 600-char rule that WOULD demote Live Rule (993 + 1 + 610 = 1604 > 1500) if confirmed!
+    const cand = await saveMemoryCore(
+      memEnv(),
+      member,
+      {
+        title: "Expiring Cand",
+        summary: "expiring soon",
+        body: "E".repeat(590),
+        ttl: 3600,
+        confirmNew: true,
+      },
+      null,
+    );
+    const candPropId = newId();
+    await recordMemoryAlwaysOnProposal(memEnv(), {
+      id: candPropId,
+      userId: member.id,
+      artifactId: cand.output.id,
+      version: 1,
+      title: "Expiring Cand",
+      askArtifactId: cand.output.id,
+      threadId: `th_${candPropId}`,
+      commentId: `cm_${candPropId}`,
+      createdAt: Date.now(),
+    });
+    const candProp = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      cand.output.id,
+      `th_${candPropId}`,
+      `cm_${candPropId}`,
+    );
+    if (!candProp) throw new Error("expected candProp");
+
+    // 3. Simulate candidate expiring MID-FLIGHT right before the confirmation D1 batch executes!
+    const confirmNow = Date.now();
+    let expiredMidFlight = false;
+    const racingEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts: D1PreparedStatement[]) => {
+              if (!expiredMidFlight) {
+                expiredMidFlight = true;
+                await env.DB.prepare(
+                  "update memory_meta set expires_at = ?1 where artifact_id = ?2",
+                )
+                  .bind(confirmNow - 1000, cand.output.id)
+                  .run();
+              }
+              return target.batch(stmts);
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    await expect(
+      confirmMemoryAlwaysOnProposal(racingEnv, candProp, confirmNow),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(expiredMidFlight).toBe(true);
+
+    // Live rule MUST still be always_on = 1 (NEVER demoted!) and expired candidate MUST stay always_on = 0!
+    const rows = (
+      await env.DB.prepare(
+        "select artifact_id as id, always_on as alwaysOn from memory_meta where user_id = ?1",
+      )
+        .bind(member.id)
+        .all<{ id: string; alwaysOn: number }>()
+    ).results;
+    expect(rows.find((r) => r.id === liveRule.id)?.alwaysOn).toBe(1);
+    expect(rows.find((r) => r.id === cand.output.id)?.alwaysOn).toBe(0);
+  });
+
+  it("Codex v5 Finding 7: 1,500-char always-on rule budget is 100% consistent across save_memory, ask card, confirmation, folder meter, and /memory/mcp instructions", async () => {
+    const u = await login(`m-v5-f7-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { token: pat } = await createPat(env, u.userId, "v5-f7-pat");
+
+    // Exact 1,500-char rule: "- Exact: " (9 chars) + 1,491 chars = 1,500 chars!
+    const exactBody = "X".repeat(1500 - "- Exact: ".length);
+    const saved = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Exact",
+        summary: "exact 1500-char always-on rule",
+        body: exactBody,
+        alwaysOn: true,
+      },
+      null,
+    );
+    const prop = saved.alwaysOnProposal;
+    if (!prop) throw new Error("expected proposal");
+
+    const confirmRes = await api(
+      app,
+      `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(confirmRes.status).toBe(200);
+
+    // Loaded faithfully in /memory/mcp initialize instructions!
+    const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
+    try {
+      const ins = c.getInstructions() ?? "";
+      expect(ins).toContain(`- Exact: ${exactBody}`);
+      expect(ins.length).toBeLessThanOrEqual(MEMORY_INSTRUCTIONS_MAX_CHARS);
+    } finally {
+      await close(c);
+    }
+
+    // 1,501-char rule is rejected cleanly with too_large!
+    const overBody = "Y".repeat(1501 - "- Over: ".length);
+    await expect(
+      saveMemory(
+        memEnv(),
+        member,
+        {
+          title: "Over",
+          summary: "1501 chars",
+          body: overBody,
+          alwaysOn: true,
+          confirmNew: true,
+        },
+        null,
+      ),
+    ).rejects.toMatchObject({ code: "too_large", details: { limit: 1500 } });
+  });
+
+  it("Codex v5 Finding 8: save_memory enforces the 100-item per-scope limit alongside the byte cap and rejects the 101st item cleanly with memory_full", async () => {
+    const u = await login(`m-v5-f8-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const projectKey = "github.com/acme/item-cap-100";
+
+    // Create item 1 via saveMemoryCore to bootstrap sealed root + project folder cleanly.
+    const first = await saveMemoryCore(
+      memEnv(),
+      member,
+      {
+        project: projectKey,
+        title: "Item 000",
+        summary: "s",
+        body: "b",
+        confirmNew: true,
+      },
+      null,
+    );
+    const pf = await env.DB.prepare(
+      "select folder_id as folderId from memory_projects where user_id = ?1 and key = ?2",
+    )
+      .bind(member.id, projectKey)
+      .first<{ folderId: string }>();
+    if (!pf) throw new Error("expected project folder");
+
+    // Seed 99 tiny live memory items directly into the same sealed folder (total = 100 items, << 25,600 bytes!).
+    const now = Date.now();
+    const manifest = JSON.stringify([
+      {
+        path: "memory.md",
+        key: `seeded/${tag}`,
+        size: 1,
+        contentType: "text/markdown",
+      },
+    ]);
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 1; i < 100; i++) {
+      const aid = newId();
+      stmts.push(
+        env.DB.prepare(
+          `insert into artifacts (id, title, description, format, current_version, visibility, owner_id, space_id, folder_id, created_at, updated_at)
+           values (?1, ?2, 's', 'markdown', 1, 'private', ?3, ?3, ?4, ?5, ?5)`,
+        ).bind(
+          aid,
+          `Item ${String(i).padStart(3, "0")}`,
+          member.id,
+          pf.folderId,
+          now + i,
+        ),
+        env.DB.prepare(
+          `insert into versions (artifact_id, version, entry, manifest, format, message, created_by, created_at)
+           values (?1, 1, 'memory.md', ?2, 'markdown', 'save_memory', ?3, ?4)`,
+        ).bind(aid, manifest, member.id, now + i),
+      );
+    }
+    await env.DB.batch(stmts);
+
+    // 101st new item MUST be rejected cleanly with memory_full (itemLimit: 100)!
+    await expect(
+      saveMemoryCore(
+        memEnv(),
+        member,
+        {
+          project: projectKey,
+          title: "Item 100 overflow",
+          summary: "s",
+          body: "b",
+          confirmNew: true,
+        },
+        null,
+      ),
+    ).rejects.toMatchObject({
+      code: "memory_full",
+      details: { totalItems: 101, itemLimit: 100 },
+    });
+
+    // Updating an existing item at 100 items MUST still succeed!
+    const updated = await saveMemoryCore(
+      memEnv(),
+      member,
+      {
+        project: projectKey,
+        id: first.output.id,
+        expectedVersion: 1,
+        title: "Item 000 updated",
+        summary: "s",
+        body: "b2",
+      },
+      null,
+    );
+    expect(updated.output.version).toBe(2);
+  });
+
+  it("Codex v5 Finding 9: Ask card supplies all 3 options; Don't save deletes newly created v1 draft but preserves multi-version items", async () => {
+    const u = await login(`m-v5-f9-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1. Newly created v1 draft -> "Don't save" cleanly soft-deletes the draft memory!
+    const v1Draft = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Discardable Draft",
+        summary: "brand new",
+        body: "Delete me if user clicks Don't save",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p1 = v1Draft.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+
+    const discard1 = await api(
+      app,
+      `/api/v1/artifacts/${p1.artifactId}/comments/${p1.threadId}/comments/${p1.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(discard1.status).toBe(200);
+    const d1Body = (await discard1.json()) as {
+      memoryAlwaysOn?: { alwaysOn: boolean; discarded?: boolean };
+    };
+    expect(d1Body.memoryAlwaysOn).toMatchObject({
+      alwaysOn: false,
+      discarded: true,
+    });
+    const draftRow = await env.DB.prepare(
+      "select deleted_at as deletedAt from artifacts where id = ?1",
+    )
+      .bind(v1Draft.id)
+      .first<{ deletedAt: number | null }>();
+    expect(draftRow?.deletedAt).not.toBeNull();
+
+    // 2. Existing memory updated to v2 with alwaysOn: true -> "Don't save" declines always-on WITHOUT deleting the memory!
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Existing Memory",
+        summary: "v1 regular",
+        body: "Keep my history",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Existing Memory",
+        summary: "v2 proposed always-on",
+        body: "Proposed always-on update",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+
+    const discard2 = await api(
+      app,
+      `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(discard2.status).toBe(200);
+    const d2Body = (await discard2.json()) as {
+      memoryAlwaysOn?: { alwaysOn: boolean; discarded?: boolean };
+    };
+    expect(d2Body.memoryAlwaysOn).toMatchObject({
+      alwaysOn: false,
+      discarded: false,
+    });
+    const keptRow = await env.DB.prepare(
+      "select deleted_at as deletedAt, current_version as v from artifacts where id = ?1",
+    )
+      .bind(base.id)
+      .first<{ deletedAt: number | null; v: number }>();
+    expect(keptRow).toEqual({ deletedAt: null, v: 2 });
   });
 });

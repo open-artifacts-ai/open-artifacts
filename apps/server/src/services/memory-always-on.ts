@@ -20,6 +20,8 @@ import {
 import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
   confirmMemoryAlwaysOnProposal,
+  deletePendingMemoryAlwaysOnProposal,
+  discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
   type MemoryAlwaysOnProposalRow,
   memoryConsentSummary,
@@ -32,6 +34,7 @@ import { addThread, type CommentWho, withdrawAsk } from "./comments.js";
 
 export const MEMORY_ALWAYS_ON_CONFIRM_PREFIX = "confirm_memory_always_on_";
 export const MEMORY_ALWAYS_ON_REJECT_PREFIX = "reject_memory_always_on_";
+export const MEMORY_ALWAYS_ON_DISCARD_PREFIX = "discard_memory_always_on_";
 
 const clip = (s: string, max: number): string =>
   s.length <= max ? s : `${s.slice(0, Math.max(0, max - 1))}…`;
@@ -113,6 +116,11 @@ export async function attachAlwaysOnConfirmCard(args: {
     "comments.moderate",
   );
   const proposalId = newId();
+  const threadId = newId();
+  const commentId = newId();
+  const confirmOptionId = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposalId}`;
+  const rejectOptionId = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposalId}`;
+  const discardOptionId = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposalId}`;
   const question = clip(
     `Allow "${title}" as an always-on global memory rule?`,
     ASK_QUESTION_MAX,
@@ -129,7 +137,26 @@ export async function attachAlwaysOnConfirmCard(args: {
   const ruleText = body.trim() ? `${title}: ${body.trim()}` : title;
   const ruleChars = `- ${title}: ${body}`.length;
 
-  let card: { threadId: string; commentId: string } | undefined;
+  // Persist the D1 proposal binding FIRST using pre-allocated thread/comment IDs
+  // before posting the answerable Ask card to the DO, so an early confirmation
+  // can NEVER race ahead of and miss the D1 binding. Roll back D1 on DO failure.
+  await recordMemoryAlwaysOnProposal(
+    env,
+    {
+      id: proposalId,
+      userId: user.id,
+      artifactId,
+      version,
+      title,
+      askArtifactId: artifactId,
+      threadId,
+      commentId,
+      createdAt: Date.now(),
+    },
+    { writeGuard },
+  );
+
+  let threadWritten = false;
   try {
     const thread = await addThread(
       env,
@@ -144,12 +171,16 @@ export async function attachAlwaysOnConfirmCard(args: {
           question,
           options: [
             {
-              id: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposalId}`,
-              label: "Allow always-on",
+              id: confirmOptionId,
+              label: "Add to Always-on",
             },
             {
-              id: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposalId}`,
-              label: "Keep as normal memory",
+              id: rejectOptionId,
+              label: "Save as regular memory",
+            },
+            {
+              id: discardOptionId,
+              label: "Don't save",
             },
           ],
           to: [{ key: user.id }],
@@ -158,12 +189,21 @@ export async function attachAlwaysOnConfirmCard(args: {
       {
         moderator: true,
         after: { version },
+        preallocatedIds: { threadId, commentId },
+        onThreadWritten: () => {
+          threadWritten = true;
+        },
         memoryProposal: {
           kind: "always_on_memory",
           ruleText,
           ruleChars,
           currentAlwaysOnChars: currentSummary.alwaysOnChars,
           maxAlwaysOnChars: MEMORY_LIMITS.alwaysOnChars,
+          options: {
+            always: confirmOptionId,
+            regular: rejectOptionId,
+            discard: discardOptionId,
+          },
         },
       },
     );
@@ -171,54 +211,33 @@ export async function attachAlwaysOnConfirmCard(args: {
     if (!first?.ask) {
       throw new Error("Missing always-on memory confirmation card");
     }
-    card = { threadId: thread.id, commentId: first.id };
-
-    await recordMemoryAlwaysOnProposal(
-      env,
-      {
-        id: proposalId,
-        userId: user.id,
-        artifactId,
-        version,
-        title,
-        askArtifactId: artifactId,
-        threadId: card.threadId,
-        commentId: card.commentId,
-        createdAt: Date.now(),
-      },
-      { writeGuard },
-    );
 
     return {
       proposalId,
       status: "pending",
       artifactId,
-      threadId: card.threadId,
-      commentId: card.commentId,
-      url: `${appOrigin(env)}${viewerPath(artifactId)}?thread=${encodeURIComponent(card.threadId)}`,
+      threadId: thread.id,
+      commentId: first.id,
+      url: `${appOrigin(env)}${viewerPath(artifactId)}?thread=${encodeURIComponent(thread.id)}`,
     };
   } catch (error) {
-    if (card) {
+    if (!threadWritten) {
       try {
-        const bound = await findMemoryAlwaysOnProposalByCard(
-          env,
+        await deletePendingMemoryAlwaysOnProposal(env, proposalId, user.id);
+      } catch (cleanupError) {
+        logWarn("memory_always_on_d1_rollback_failed", cleanupError, {
           artifactId,
-          card.threadId,
-          card.commentId,
-        );
-        if (!bound) {
-          await withdrawAsk(
-            env,
-            artifactId,
-            card.threadId,
-            card.commentId,
-            who,
-            viewer,
-          );
-        }
+          proposalId,
+        });
+      }
+    } else {
+      try {
+        await withdrawAsk(env, artifactId, threadId, commentId, who, viewer);
+        await deletePendingMemoryAlwaysOnProposal(env, proposalId, user.id);
       } catch (cleanupError) {
         logWarn("memory_always_on_ask_cleanup_failed", cleanupError, {
           artifactId,
+          proposalId,
         });
       }
     }
@@ -228,12 +247,13 @@ export async function attachAlwaysOnConfirmCard(args: {
 
 export type MemoryAlwaysOnDecisionHandler = {
   proposal: MemoryAlwaysOnProposalRow;
-  action: "confirm" | "reject";
+  action: "confirm" | "reject" | "discard";
   run: () => Promise<{
     alwaysOn: boolean;
     artifactId: string;
     version: number;
     demotedIds?: string[];
+    discarded?: boolean;
   }>;
 };
 
@@ -274,6 +294,7 @@ export async function memoryAlwaysOnDecision(
   const opt = typeof pick === "string" ? pick : "";
   const confirmId = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal.id}`;
   const rejectId = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal.id}`;
+  const discardId = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal.id}`;
   if (opt === confirmId) {
     // #3947: fail closed (allowStale: false) when memory.enabled is off so
     // switching the flag off blocks pending always-on confirmations.
@@ -311,6 +332,26 @@ export async function memoryAlwaysOnDecision(
         await rejectMemoryAlwaysOnProposal(env, proposal.id);
         return {
           alwaysOn: false,
+          artifactId: proposal.artifactId,
+          version: proposal.version,
+        };
+      },
+    };
+  }
+  if (opt === discardId) {
+    return {
+      proposal,
+      action: "discard",
+      run: async () => {
+        const res = await discardMemoryAlwaysOnProposal(
+          env,
+          user,
+          proposal,
+          ctx,
+        );
+        return {
+          alwaysOn: false,
+          discarded: res.discarded,
           artifactId: proposal.artifactId,
           version: proposal.version,
         };

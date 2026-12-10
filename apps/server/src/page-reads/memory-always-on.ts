@@ -1,7 +1,9 @@
+import type { Member } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
+import { softDelete } from "../services/artifacts.js";
 import { EFFECTIVE_ALWAYS_ON_SQL, liveMemoryMemberGuard } from "./memory.js";
 import { sealedRaw } from "./sealed.js";
 
@@ -112,6 +114,25 @@ export async function recordMemoryAlwaysOnProposal(
   }
 }
 
+/**
+ * Rolls back a pre-recorded pending always-on proposal row if posting the Ask
+ * card to the Durable Object failed. Only deletes rows still in `'pending'`
+ * state so an already-decided proposal is never touched.
+ */
+export async function deletePendingMemoryAlwaysOnProposal(
+  env: Env,
+  proposalId: string,
+  userId: string,
+): Promise<boolean> {
+  const res = await env.DB.prepare(
+    `delete from memory_always_on_proposals
+      where id = ?1 and user_id = ?2 and status = 'pending'`,
+  )
+    .bind(proposalId, userId)
+    .run();
+  return (res.meta?.changes ?? 0) > 0;
+}
+
 /** Finds a bound always-on proposal by its Ask card coordinates. */
 export async function findMemoryAlwaysOnProposalByCard(
   env: Env,
@@ -144,15 +165,25 @@ export async function confirmMemoryAlwaysOnProposal(
   now = Date.now(),
 ): Promise<{ artifactId: string; version: number; demotedIds: string[] }> {
   const maxBlockChars = MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
-  // page-read-ok: own-rows the owner's own sealed memory item and its current version
+  // page-read-ok: own-rows the owner's own sealed memory item, its current version, TTL, and live effective always-on status
   const item = await env.DB.prepare(
-    `select a.id as id, a.title as title, a.current_version as version, v.manifest as manifest
+    `select a.id as id, a.title as title, a.current_version as version, v.manifest as manifest,
+            mm.expires_at as expiresAt,
+            case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as effectiveAlwaysOn
        from artifacts a
        join versions v on v.artifact_id = a.id and v.version = a.current_version
+       left join memory_meta mm on mm.artifact_id = a.id
       where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")} and a.deleted_at is null`,
   )
     .bind(proposal.artifactId, proposal.userId)
-    .first<{ id: string; title: string; version: number; manifest: string }>();
+    .first<{
+      id: string;
+      title: string;
+      version: number;
+      manifest: string;
+      expiresAt: number | null;
+      effectiveAlwaysOn: number;
+    }>();
 
   if (!item) {
     throw new ApiError(
@@ -165,6 +196,35 @@ export async function confirmMemoryAlwaysOnProposal(
       "version_conflict",
       `This memory item changed (now version ${item.version}, proposed at version ${proposal.version}). Save again with alwaysOn: true to confirm the latest text.`,
       { currentVersion: item.version, proposedVersion: proposal.version },
+    );
+  }
+  if (item.expiresAt !== null && item.expiresAt <= now) {
+    throw new ApiError(
+      "conflict",
+      "This memory item has expired, so it cannot be made always-on.",
+    );
+  }
+
+  // Idempotent reconciliation: if D1 already recorded activation for this exact
+  // proposal/commentId (e.g. a retry after a transient DO commentsAnswer failure),
+  // return success without re-running demotions or throwing conflict.
+  if (proposal.status === "confirmed") {
+    if (item.effectiveAlwaysOn === 1) {
+      return {
+        artifactId: proposal.artifactId,
+        version: proposal.version,
+        demotedIds: [],
+      };
+    }
+    throw new ApiError(
+      "conflict",
+      "This always-on memory proposal has already been decided.",
+    );
+  }
+  if (proposal.status === "rejected") {
+    throw new ApiError(
+      "conflict",
+      "This always-on memory proposal has already been decided.",
     );
   }
 
@@ -261,6 +321,7 @@ export async function confirmMemoryAlwaysOnProposal(
   const confirmedNowGuard = `exists (
     select 1 from memory_always_on_proposals p
       join artifacts a on a.id = p.artifact_id
+      left join memory_meta mm_cand on mm_cand.artifact_id = a.id
      where p.id = ?4
        and p.user_id = ?2
        and p.status = 'confirmed'
@@ -270,6 +331,7 @@ export async function confirmMemoryAlwaysOnProposal(
        and a.deleted_at is null
        and a.current_version = p.version
        and a.title = p.title
+       and (mm_cand.expires_at is null or mm_cand.expires_at > ?3)
   )`;
 
   const stmts: D1PreparedStatement[] = [
@@ -284,12 +346,14 @@ export async function confirmMemoryAlwaysOnProposal(
           and status = 'pending'
           and exists (
             select 1 from artifacts a
+              left join memory_meta mm_cand on mm_cand.artifact_id = a.id
              where a.id = memory_always_on_proposals.artifact_id
                and a.space_id = memory_always_on_proposals.user_id
                and ${sealedRaw("a")}
                and a.deleted_at is null
                and a.current_version = memory_always_on_proposals.version
                and a.title = memory_always_on_proposals.title
+               and (mm_cand.expires_at is null or mm_cand.expires_at > ?1)
           )
           and (?7 + ${activeOtherCharsSql} <= ?9)`,
     ).bind(
@@ -338,16 +402,23 @@ export async function confirmMemoryAlwaysOnProposal(
   const results = await env.DB.batch(stmts);
   if ((results[0]?.meta?.changes ?? 0) === 0) {
     // Re-read the artifact and proposal to report whether it was deleted,
-    // edited/renamed mid-flight, lost the atomic L0 1,500-char budget race,
-    // or was already decided.
-    // page-read-ok: own-rows checks live version and title after atomic confirmation no-op
+    // edited/renamed mid-flight, expired, already confirmed idempotently,
+    // lost the atomic L0 1,500-char budget race, or was already decided.
+    // page-read-ok: own-rows checks live version, title, TTL, and always-on state after atomic confirmation no-op
     const latest = await env.DB.prepare(
-      `select a.current_version as version, a.title as title
+      `select a.current_version as version, a.title as title, mm.expires_at as expiresAt,
+              case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as effectiveAlwaysOn
          from artifacts a
+         left join memory_meta mm on mm.artifact_id = a.id
         where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")} and a.deleted_at is null`,
     )
       .bind(proposal.artifactId, proposal.userId)
-      .first<{ version: number; title: string }>();
+      .first<{
+        version: number;
+        title: string;
+        expiresAt: number | null;
+        effectiveAlwaysOn: number;
+      }>();
     if (!latest) {
       throw new ApiError(
         "not_found",
@@ -364,13 +435,35 @@ export async function confirmMemoryAlwaysOnProposal(
         { currentVersion: latest.version, proposedVersion: proposal.version },
       );
     }
-    const stillPending = await env.DB.prepare(
-      `select 1 as ok from memory_always_on_proposals
-        where id = ?1 and user_id = ?2 and status = 'pending'`,
+    if (latest.expiresAt !== null && latest.expiresAt <= now) {
+      throw new ApiError(
+        "conflict",
+        "This memory item has expired, so it cannot be made always-on.",
+      );
+    }
+    const latestProposal = await env.DB.prepare(
+      `select status from memory_always_on_proposals
+        where id = ?1 and user_id = ?2 and ask_artifact_id = ?3 and thread_id = ?4 and comment_id = ?5`,
     )
-      .bind(proposal.id, proposal.userId)
-      .first<{ ok: number }>();
-    if (stillPending) {
+      .bind(
+        proposal.id,
+        proposal.userId,
+        proposal.askArtifactId,
+        proposal.threadId,
+        proposal.commentId,
+      )
+      .first<{ status: string }>();
+    if (
+      latestProposal?.status === "confirmed" &&
+      latest.effectiveAlwaysOn === 1
+    ) {
+      return {
+        artifactId: proposal.artifactId,
+        version: proposal.version,
+        demotedIds: [],
+      };
+    }
+    if (latestProposal?.status === "pending") {
       throw new ApiError(
         "memory_full",
         `Always-on memory would exceed the ${maxBlockChars}-character budget after a concurrent confirmation. Confirm again to demote the coldest rule.`,
@@ -390,7 +483,11 @@ export async function confirmMemoryAlwaysOnProposal(
   };
 }
 
-/** Atomically rejects a pending always-on proposal (leaving the item as normal L1 memory). */
+/**
+ * Atomically rejects a pending always-on proposal (leaving the item as normal L1 memory).
+ * Idempotent if already rejected (reconciles after a transient DO write failure);
+ * refuses with `conflict` if already confirmed.
+ */
 export async function rejectMemoryAlwaysOnProposal(
   env: Env,
   proposalId: string,
@@ -403,7 +500,65 @@ export async function rejectMemoryAlwaysOnProposal(
   )
     .bind(now, proposalId)
     .run();
-  return (res.meta?.changes ?? 0) > 0;
+  if ((res.meta?.changes ?? 0) > 0) return true;
+  const existing = await env.DB.prepare(
+    `select status from memory_always_on_proposals where id = ?1`,
+  )
+    .bind(proposalId)
+    .first<{ status: string }>();
+  if (existing?.status === "confirmed") {
+    throw new ApiError(
+      "conflict",
+      "This always-on memory proposal has already been confirmed.",
+    );
+  }
+  return false;
+}
+
+/**
+ * Handles the "Don't save" (`discard`) option on a memory always-on proposal Ask card:
+ * rejects the proposal in D1 (idempotent if already rejected, refuses if already
+ * confirmed), and when the proposal was for a brand-new unmodified draft memory
+ * (`proposal.version === 1`, still at v1 with the proposed title), cleanly
+ * soft-deletes the draft memory item. Existing multi-version memories (`version > 1`)
+ * or items edited since the proposal only decline always-on without losing history.
+ */
+export async function discardMemoryAlwaysOnProposal(
+  env: Env,
+  user: Member,
+  proposal: MemoryAlwaysOnProposalRow,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  now = Date.now(),
+): Promise<{ discarded: boolean }> {
+  await rejectMemoryAlwaysOnProposal(env, proposal.id, now);
+  if (proposal.version !== 1) return { discarded: false };
+  // page-read-ok: own-rows checks whether the newly proposed v1 draft is still unmodified before discarding
+  const row = await env.DB.prepare(
+    `select a.current_version as version, a.title as title, a.deleted_at as deletedAt
+       from artifacts a
+      where a.id = ?1 and a.space_id = ?2 and ${sealedRaw("a")}`,
+  )
+    .bind(proposal.artifactId, user.id)
+    .first<{ version: number; title: string; deletedAt: number | null }>();
+  if (!row) return { discarded: false };
+  if (row.deletedAt !== null) return { discarded: true };
+  if (row.version !== 1 || row.title !== proposal.title) {
+    return { discarded: false };
+  }
+  try {
+    await softDelete(env, user, proposal.artifactId, ctx, {
+      expectedVersion: 1,
+    });
+    return { discarded: true };
+  } catch (e) {
+    if (
+      e instanceof ApiError &&
+      (e.code === "not_found" || e.code === "version_conflict")
+    ) {
+      return { discarded: e.code === "not_found" };
+    }
+    throw e;
+  }
 }
 
 async function renderedLineLength(

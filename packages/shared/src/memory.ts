@@ -540,6 +540,10 @@ export type MemoryCapResult =
       /** Bytes in the scope with the candidate counted. */
       totalBytes: number;
       limit: number;
+      /** Items in the scope with the candidate counted (present when item limit is exceeded). */
+      totalItems?: number;
+      /** Per-scope item limit (`MEMORY_LIMITS.scopeItems`, present when item limit is exceeded). */
+      itemLimit?: number;
       /** The largest existing items (without the replaced one): merge or forget these. */
       largest: MemoryCapItem[];
     };
@@ -547,9 +551,9 @@ export type MemoryCapResult =
 const NAMED_LARGEST = 3;
 
 /**
- * Size checks for one save, over the items already in the same scope. Refuses
- * and never truncates. `replacingId` marks an update: the candidate counts in
- * place of that item's old size.
+ * Size and item-count checks for one save, over the items already in the same
+ * scope. Refuses and never truncates. `replacingId` marks an update: the
+ * candidate counts in place of that item's old size and slot.
  */
 export function checkMemoryCaps(
   existing: readonly MemoryCapItem[],
@@ -565,13 +569,27 @@ export function checkMemoryCaps(
     };
   const others = existing.filter((i) => i.id !== replacingId);
   const totalBytes = others.reduce((n, i) => n + i.bytes, 0) + candidate.bytes;
+  const totalItems = others.length + 1;
   const limit =
     candidate.scope === "project"
       ? MEMORY_LIMITS.projectBytes
       : MEMORY_LIMITS.globalBytes;
-  if (totalBytes <= limit) return { ok: true, totalBytes };
+  if (totalBytes <= limit && totalItems <= MEMORY_LIMITS.scopeItems) {
+    return { ok: true, totalBytes };
+  }
   const largest = [...others]
     .sort((a, b) => b.bytes - a.bytes || a.id.localeCompare(b.id))
     .slice(0, NAMED_LARGEST);
+  if (totalItems > MEMORY_LIMITS.scopeItems) {
+    return {
+      ok: false,
+      code: "memory_full",
+      totalBytes,
+      limit,
+      totalItems,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+      largest,
+    };
+  }
   return { ok: false, code: "memory_full", totalBytes, limit, largest };
 }

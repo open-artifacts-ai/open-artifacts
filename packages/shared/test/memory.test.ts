@@ -278,6 +278,32 @@ describe("checkMemoryCaps", () => {
       false,
     );
   });
+  it("enforces the 100-item per-scope limit alongside the byte cap", () => {
+    const ninetyNine = Array.from({ length: 99 }, (_, i) =>
+      item(`m${String(i).padStart(3, "0")}`, 10),
+    );
+    // 100th item fits cleanly
+    expect(checkMemoryCaps(ninetyNine, cand(10, "global"))).toEqual({
+      ok: true,
+      totalBytes: 1000,
+    });
+    const hundred = [...ninetyNine, item("m099", 10)];
+    // 101st new item is rejected cleanly with memory_full even when bytes are well below 25,600
+    const over = checkMemoryCaps(hundred, cand(10, "global"));
+    expect(over).toMatchObject({
+      ok: false,
+      code: "memory_full",
+      totalBytes: 1010,
+      limit: MEMORY_LIMITS.globalBytes,
+      totalItems: 101,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+    });
+    // Updating an existing item at 100 items still fits
+    expect(checkMemoryCaps(hundred, cand(20, "global"), "m050")).toEqual({
+      ok: true,
+      totalBytes: 1010,
+    });
+  });
 });
 
 describe("SaveMemoryInputSchema", () => {

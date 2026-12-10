@@ -272,6 +272,8 @@ export {
 } from "./memory.js";
 export {
   confirmMemoryAlwaysOnProposal,
+  deletePendingMemoryAlwaysOnProposal,
+  discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
   type MemoryAlwaysOnProposalRow,
   recordMemoryAlwaysOnProposal,

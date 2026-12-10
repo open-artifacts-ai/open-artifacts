@@ -20,6 +20,8 @@ import { stripTemplateComment } from "../src/mcp/template.js";
 import {
   formatMemoryReaches,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
+  MEMORY_ALWAYS_ON_REJECT_PREFIX,
   memoryConsentSummary,
   saveMemory,
 } from "../src/services/memory.js";
@@ -709,12 +711,31 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     const comments = (await commentsRes.json()) as CommentList;
     const thread = comments.threads.find((t) => t.id === proposal?.threadId);
     const ask = thread?.comments[0]?.ask;
+    expect(ask?.options).toEqual([
+      {
+        id: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal?.proposalId}`,
+        label: "Add to Always-on",
+      },
+      {
+        id: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal?.proposalId}`,
+        label: "Save as regular memory",
+      },
+      {
+        id: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal?.proposalId}`,
+        label: "Don't save",
+      },
+    ]);
     expect(ask?.memoryProposal).toEqual({
       kind: "always_on_memory",
       ruleText: "No em dashes: Never use em dashes in replies.",
       ruleChars: expectedChars,
       currentAlwaysOnChars: 0,
       maxAlwaysOnChars: 1500,
+      options: {
+        always: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal?.proposalId}`,
+        regular: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal?.proposalId}`,
+        discard: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal?.proposalId}`,
+      },
     });
 
     // 2. Before confirmation: alwaysOnCount is 0 and per-item alwaysOn is false
@@ -818,6 +839,42 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
       ruleChars: "- Use pnpm: Always run pnpm, not npm.".length,
       currentAlwaysOnChars: expectedChars,
       maxAlwaysOnChars: 1500,
+      options: {
+        always: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+        regular: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+        discard: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+      },
+    });
+
+    // 6. Owner clicks "Don't save" on the newly created second draft -> cleanly soft-deletes draft memory!
+    const discardRes = await api(
+      app,
+      R.commentAnswer(
+        second.id,
+        second.alwaysOnProposal?.threadId ?? "",
+        second.alwaysOnProposal?.commentId ?? "",
+      ),
+      m.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${second.alwaysOnProposal?.proposalId}`,
+        },
+      },
+      foldersAndMemoryEnv(),
+    );
+    expect(discardRes.status).toBe(200);
+    const discardBody = (await discardRes.json()) as {
+      memoryAlwaysOn?: { alwaysOn: boolean; discarded?: boolean };
+    };
+    expect(discardBody.memoryAlwaysOn).toMatchObject({
+      alwaysOn: false,
+      discarded: true,
+    });
+    expect(await memoryConsentSummary(env, m.userId)).toMatchObject({
+      globalItems: 1,
+      alwaysOnCount: 1,
+      alwaysOnChars: expectedChars,
     });
   });
 });
