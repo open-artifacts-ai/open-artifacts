@@ -525,14 +525,18 @@ test.describe("Slides manual editing E2E (#4232 slice 1)", () => {
       await expect(nextBtn).toBeVisible();
       await expect(presentBtn).toBeVisible();
 
-      const dockBox = await dock.boundingBox();
-      const controlsBox = await controls.boundingBox();
-      expect(dockBox).not.toBeNull();
-      expect(controlsBox).not.toBeNull();
       // Bottom dock MUST sit strictly above playback controls (zero overlap!).
-      expect((dockBox?.y ?? 0) + (dockBox?.height ?? 0)).toBeLessThanOrEqual(
-        (controlsBox?.y ?? 0) + 1,
-      );
+      // Poll bounding boxes so transient layout settling on loaded runners never flakes.
+      await expect
+        .poll(async () => {
+          const [dockBox, controlsBox] = await Promise.all([
+            dock.boundingBox(),
+            controls.boundingBox(),
+          ]);
+          if (!dockBox || !controlsBox) return Number.POSITIVE_INFINITY;
+          return dockBox.y + dockBox.height - controlsBox.y;
+        })
+        .toBeLessThanOrEqual(1);
 
       // Verify soft-tinted Ask Agent pill parity in both light and dark themes
       const askColors = await page.evaluate(() => {
