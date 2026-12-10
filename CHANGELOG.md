@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.411.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.411.0...v0.411.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **bus:** Windows PATH/PATHEXT detection, logs mode guard, and PowerShell install docs ([#4260](https://github.com/open-artifacts-ai/open-artifacts/issues/4260)) ([#4261](https://github.com/open-artifacts-ai/open-artifacts/issues/4261)) ([bc4b664](https://github.com/open-artifacts-ai/open-artifacts/commit/bc4b6649fea1936a45b05027c93f03eac38f23b2))
+
 ## [0.411.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.410.1...v0.411.0) (2026-12-10)
 
 
