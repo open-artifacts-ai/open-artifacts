@@ -560,12 +560,14 @@ async function memoryItem(
   id: string;
   folderId: string;
   version: number;
+  summary: string | null;
   alwaysOn: number;
   sources: string | null;
   expiresAt: number | null;
 } | null> {
   return await env.DB.prepare(
     `select a.id as id, a.folder_id as folderId, a.current_version as version,
+            a.description as summary,
             case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as alwaysOn,
             mm.sources as sources,
             mm.expires_at as expiresAt
@@ -578,6 +580,7 @@ async function memoryItem(
       id: string;
       folderId: string;
       version: number;
+      summary: string | null;
       alwaysOn: number;
       sources: string | null;
       expiresAt: number | null;
@@ -849,6 +852,7 @@ export type SaveMemoryCoreResult = {
     version: number;
     title: string;
     summary: string;
+    priorSummary?: string;
     body: string;
     sources?: MemorySource[];
   };
@@ -1253,6 +1257,7 @@ export async function saveMemoryCore(
                 version: r.version,
                 title,
                 summary,
+                priorSummary: it.summary ?? "",
                 body,
                 ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
               },

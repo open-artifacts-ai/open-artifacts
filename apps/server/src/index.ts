@@ -211,6 +211,7 @@ async function mcpWithPatUnguarded(
               user,
               sessionEpoch,
               agent,
+              credential: patCred,
               exec: ctx,
               tokenScope: pat.scope,
               flags,
@@ -289,9 +290,18 @@ async function mcpWithMachineUnguarded(
     ...(verdict === "unknown" ? { linkUnknown: true } : {}),
   };
   const flags = await runtimeFlags(env, user, ctx, { allowStale: false });
+  const machineCred = { kind: "machine" as const, machineId: machine.id };
   return withCred({ kind: "machine", id: machine.id }, () =>
     mcpHandler(env, () =>
-      createServer({ env, user, sessionEpoch, agent, exec: ctx, flags }),
+      createServer({
+        env,
+        user,
+        sessionEpoch,
+        agent,
+        credential: machineCred,
+        exec: ctx,
+        flags,
+      }),
     ).fetch(link.req, {
       authInfo: { token: "", clientId: `machine:${machine.id}`, scopes: [] },
     }),

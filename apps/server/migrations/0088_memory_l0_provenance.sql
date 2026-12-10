@@ -19,17 +19,19 @@ CREATE INDEX memory_meta_user ON memory_meta(user_id);
 CREATE INDEX memory_meta_user_always_on ON memory_meta(user_id, always_on, last_used_at DESC, hit_count DESC);
 --> statement-breakpoint
 CREATE TABLE memory_always_on_proposals (
-  id              TEXT NOT NULL PRIMARY KEY,
-  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  artifact_id     TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-  version         INTEGER NOT NULL CHECK (version >= 1),
-  title           TEXT NOT NULL,
-  ask_artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
-  thread_id       TEXT NOT NULL,
-  comment_id      TEXT NOT NULL,
-  status          TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'rejected')),
-  created_at      INTEGER NOT NULL,
-  decided_at      INTEGER
+  id               TEXT NOT NULL PRIMARY KEY,
+  user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  artifact_id      TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  version          INTEGER NOT NULL CHECK (version >= 1),
+  title            TEXT NOT NULL,
+  prior_summary    TEXT,
+  ask_artifact_id  TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+  thread_id        TEXT NOT NULL,
+  comment_id       TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'confirmed', 'rejected', 'discarded')),
+  reverted_version INTEGER CHECK (reverted_version IS NULL OR reverted_version >= 1),
+  created_at       INTEGER NOT NULL,
+  decided_at       INTEGER
 ) WITHOUT ROWID;
 --> statement-breakpoint
 CREATE UNIQUE INDEX memory_always_on_proposals_card ON memory_always_on_proposals(ask_artifact_id, thread_id, comment_id);

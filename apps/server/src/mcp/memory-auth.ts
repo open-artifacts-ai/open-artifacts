@@ -1,11 +1,16 @@
-import { MEMORY_MCP_PATH, type Member, type TokenScope } from "@oa/shared";
+import {
+  MCP_PATH,
+  MEMORY_MCP_PATH,
+  type Member,
+  type TokenScope,
+} from "@oa/shared";
 import { canConnect } from "../auth/agents.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { getUserWithEpoch } from "../services/users.js";
 import { lookupUserGrant } from "./oauth-api.js";
 import { freshOAuthEnv, oauthStoreMode } from "./oauth-store.js";
-import { mcpResource } from "./server.js";
+import { type McpEndpoint, mcpResource } from "./server.js";
 
 /**
  * The credential backing a `/memory/mcp` request (#3895).
@@ -94,12 +99,14 @@ export async function lookupUserAccessToken(
 /**
  * Live uncached verification of an OAuth grant + individual access token
  * against the active store (`kv`, `dual`, or `d1`): verifies not revoked,
- * not expired, and bound to `/memory/mcp`.
+ * not expired, and bound to `endpoint` (`/memory/mcp` by default, or `/mcp`
+ * for main workspace MCP reads).
  */
 async function verifyLiveOAuthGrantAndToken(
   env: Env,
   userId: string,
   cred: Extract<MemoryCredential, { kind: "oauth_grant" }>,
+  endpoint: McpEndpoint = MEMORY_MCP_PATH,
 ): Promise<void> {
   if (!cred.grantId || !cred.tokenId) {
     throw new ApiError(
@@ -114,7 +121,7 @@ async function verifyLiveOAuthGrantAndToken(
       "Your memory access token expired. Reconnect to access memory.",
     );
   }
-  const memoryRes = mcpResource(env, MEMORY_MCP_PATH);
+  const expectedRes = mcpResource(env, endpoint);
   const freshEnv = freshOAuthEnv(env);
   const [grant, accessToken] = await Promise.all([
     lookupUserGrant(freshEnv, userId, cred.grantId),
@@ -134,10 +141,12 @@ async function verifyLiveOAuthGrantAndToken(
     );
   }
   const resource = (grant as { resource?: string }).resource;
-  if (resource && resource !== memoryRes) {
+  if (resource && resource !== expectedRes) {
     throw new ApiError(
       "unauthorized",
-      "This OAuth grant is not bound to the memory endpoint.",
+      endpoint === MEMORY_MCP_PATH
+        ? "This OAuth grant is not bound to the memory endpoint."
+        : "This OAuth grant is not bound to the MCP endpoint.",
     );
   }
   if (!accessToken) {
@@ -148,22 +157,40 @@ async function verifyLiveOAuthGrantAndToken(
   }
   const aud = accessToken.audience;
   const audList = Array.isArray(aud) ? aud : aud ? [aud] : [];
-  if (audList.length > 0 && !audList.includes(memoryRes)) {
+  if (audList.length > 0 && !audList.includes(expectedRes)) {
     throw new ApiError(
       "unauthorized",
-      "This OAuth access token is not bound to the memory endpoint.",
+      endpoint === MEMORY_MCP_PATH
+        ? "This OAuth access token is not bound to the memory endpoint."
+        : "This OAuth access token is not bound to the MCP endpoint.",
     );
   }
 }
+
+export type MemoryReadCredentialOptions = {
+  /**
+   * True for main `/mcp` L2 memory reads (`memory_search`, `memory_read`),
+   * where `/mcp` OAuth grants and `/mcp` machine tokens are live-verified.
+   * Defaults to `false` (strict `/memory/mcp` endpoint binding and machine
+   * token isolation per #3847).
+   */
+  allowWorkspace?: boolean;
+};
 
 function buildCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
   allowReadOnlyPat: boolean,
+  opts?: MemoryReadCredentialOptions,
 ): MemoryWriteGuard {
+  const allowWorkspace = opts?.allowWorkspace === true;
   if (cred.kind === "machine") {
-    return { sql: "0", params: [] };
+    if (!allowWorkspace) return { sql: "0", params: [] };
+    return {
+      sql: `exists (select 1 from bus_machines bm where bm.id = ? and bm.user_id = ? and bm.revoked_at is null)`,
+      params: [cred.machineId, userId],
+    };
   }
   if (cred.kind === "pat") {
     if (!allowReadOnlyPat && cred.scope === "read") {
@@ -177,6 +204,7 @@ function buildCredentialGuardSql(
   }
   // cred.kind === "oauth_grant"
   if (!cred.grantId || !cred.tokenId) return { sql: "0", params: [] };
+  const endpoint: McpEndpoint = allowWorkspace ? MCP_PATH : MEMORY_MCP_PATH;
   const grantKey = `grant:${userId}:${cred.grantId}`;
   const tokenKey = `token:${userId}:${cred.grantId}:${cred.tokenId}`;
   const statusCheck = `exists (select 1 from users ug where ug.id = ? and (ug.status_changed_at is null or ? > ug.status_changed_at))`;
@@ -200,7 +228,8 @@ function buildCredentialGuardSql(
   return {
     sql: `(${statusCheck}${expCheck} and not exists (select 1 from oauth_kv ok where ok.key = ? and ((ok.expires_at is not null and ok.expires_at <= unixepoch()) or (json_valid(ok.value) and json_extract(ok.value, '$.expiresAt') is not null and json_extract(ok.value, '$.expiresAt') <= unixepoch()))) and not exists (select 1 from oauth_kv ot where ot.key = ? and ((ot.expires_at is not null and ot.expires_at <= unixepoch()) or (json_valid(ot.value) and json_extract(ot.value, '$.expiresAt') is not null and json_extract(ot.value, '$.expiresAt') <= unixepoch()))))`,
     params: [userId, cred.issuedAt ?? 0, ...expParams, grantKey, tokenKey],
-    beforeCommit: () => verifyLiveOAuthGrantAndToken(env, userId, cred),
+    beforeCommit: () =>
+      verifyLiveOAuthGrantAndToken(env, userId, cred, endpoint),
   };
 }
 
@@ -221,16 +250,18 @@ export function memoryCredentialGuardSql(
 }
 
 /**
- * Builds the credential-level SQL predicate for post-fetch `/memory/mcp` read
+ * Builds the credential-level SQL predicate for post-fetch memory read
  * rechecks (allows read-only PATs while still verifying live revocation/expiry
- * via SQLite `unixepoch()`).
+ * via SQLite `unixepoch()`; when `allowWorkspace: true` for main `/mcp`, also
+ * live-verifies `/mcp` OAuth grants and `/mcp` machine tokens).
  */
 export function memoryReadCredentialGuardSql(
   env: Env,
   userId: string,
   cred: MemoryCredential,
+  opts?: MemoryReadCredentialOptions,
 ): MemoryWriteGuard {
-  return buildCredentialGuardSql(env, userId, cred, true);
+  return buildCredentialGuardSql(env, userId, cred, true, opts);
 }
 
 async function verifyMemoryCredential(
@@ -238,8 +269,10 @@ async function verifyMemoryCredential(
   userId: string,
   cred: MemoryCredential,
   allowReadOnlyPat: boolean,
+  opts?: MemoryReadCredentialOptions,
 ): Promise<Member> {
-  if (cred.kind === "machine") {
+  const allowWorkspace = opts?.allowWorkspace === true;
+  if (cred.kind === "machine" && !allowWorkspace) {
     throw new ApiError(
       "unauthorized",
       "Machine tokens issued for /mcp are not authorized for /memory/mcp.",
@@ -254,6 +287,19 @@ async function verifyMemoryCredential(
     );
   }
 
+  if (cred.kind === "machine") {
+    const live = await env.DB.prepare(
+      `select 1 as ok from bus_machines
+        where id = ?1 and user_id = ?2 and revoked_at is null`,
+    )
+      .bind(cred.machineId, userId)
+      .first<{ ok: number }>();
+    if (!live) {
+      throw new ApiError("unauthorized", "Your machine token was revoked.");
+    }
+    return row.user;
+  }
+
   if (cred.kind === "oauth_grant") {
     if (
       row.statusChangedAt !== null &&
@@ -264,7 +310,8 @@ async function verifyMemoryCredential(
         "Your memory connection grant is no longer valid. Reconnect to access memory.",
       );
     }
-    await verifyLiveOAuthGrantAndToken(env, userId, cred);
+    const endpoint: McpEndpoint = allowWorkspace ? MCP_PATH : MEMORY_MCP_PATH;
+    await verifyLiveOAuthGrantAndToken(env, userId, cred, endpoint);
     return row.user;
   }
 
@@ -312,14 +359,16 @@ export async function verifyMemoryWriteCredential(
 }
 
 /**
- * Post-fetch read liveness check for `/memory/mcp` reads (`memory_read` /
+ * Post-fetch read liveness check for memory reads (`memory_read` /
  * `memory_search`): verifies live member eligibility (`canConnect`), non-revoked
- * OAuth grant + individual access token or PAT (read-only PATs permitted).
+ * OAuth grant + individual access token, PAT (read-only PATs permitted), or
+ * (when `allowWorkspace: true` on main `/mcp`) non-revoked machine token.
  */
 export async function verifyMemoryReadCredential(
   env: Env,
   userId: string,
   cred: MemoryCredential,
+  opts?: MemoryReadCredentialOptions,
 ): Promise<Member> {
-  return await verifyMemoryCredential(env, userId, cred, true);
+  return await verifyMemoryCredential(env, userId, cred, true, opts);
 }

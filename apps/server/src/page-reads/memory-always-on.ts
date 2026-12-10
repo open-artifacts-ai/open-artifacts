@@ -10,23 +10,50 @@ import { sealedRaw } from "./sealed.js";
 // #1218: D1 persistence for always-on rule confirmation Ask card proposals
 // (Leo's decision La72ZFBH7y8rU2RR: confirm-card).
 
+export const MEMORY_ALWAYS_ON_CONFIRM_PREFIX = "confirm_memory_always_on_";
+export const MEMORY_ALWAYS_ON_REJECT_PREFIX = "reject_memory_always_on_";
+export const MEMORY_ALWAYS_ON_DISCARD_PREFIX = "discard_memory_always_on_";
+
+/**
+ * True iff `proposal` is an already-discarded v1 draft owned by `userId` and
+ * `optionId` matches its exact discard option id. Used to allow idempotent
+ * HTTP 200 completion when retrying an owner v1 discard after the first discard
+ * already trashed the draft.
+ */
+export function isDiscardedV1ProposalOption(
+  proposal: MemoryAlwaysOnProposalRow | null,
+  userId: string,
+  optionId: string,
+): boolean {
+  return (
+    proposal !== null &&
+    proposal.userId === userId &&
+    proposal.status === "discarded" &&
+    proposal.version === 1 &&
+    optionId === `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposal.id}`
+  );
+}
+
 export type MemoryAlwaysOnProposalRow = {
   id: string;
   userId: string;
   artifactId: string;
   version: number;
   title: string;
+  priorSummary: string | null;
   askArtifactId: string;
   threadId: string;
   commentId: string;
-  status: "pending" | "confirmed" | "rejected";
+  status: "pending" | "confirmed" | "rejected" | "discarded";
+  revertedVersion: number | null;
   createdAt: number;
   decidedAt: number | null;
 };
 
 const PROPOSAL_COLS = `id, user_id as userId, artifact_id as artifactId, version, title,
-  ask_artifact_id as askArtifactId, thread_id as threadId, comment_id as commentId,
-  status, created_at as createdAt, decided_at as decidedAt`;
+  prior_summary as priorSummary, ask_artifact_id as askArtifactId,
+  thread_id as threadId, comment_id as commentId, status,
+  reverted_version as revertedVersion, created_at as createdAt, decided_at as decidedAt`;
 
 /**
  * Records a new server-authored Ask card binding for an always-on memory rule,
@@ -42,6 +69,7 @@ export async function recordMemoryAlwaysOnProposal(
     artifactId: string;
     version: number;
     title?: string;
+    priorSummary?: string | null;
     askArtifactId: string;
     threadId: string;
     commentId: string;
@@ -75,8 +103,8 @@ export async function recordMemoryAlwaysOnProposal(
     ),
     env.DB.prepare(
       `insert into memory_always_on_proposals
-         (id, user_id, artifact_id, version, title, ask_artifact_id, thread_id, comment_id, status, created_at, decided_at)
-       select ?, ?, ?, ?, a.title, ?, ?, ?, 'pending', ?, null
+         (id, user_id, artifact_id, version, title, prior_summary, ask_artifact_id, thread_id, comment_id, status, reverted_version, created_at, decided_at)
+       select ?, ?, ?, ?, a.title, ?, ?, ?, ?, 'pending', null, ?, null
          from artifacts a
         where a.id = ? and a.space_id = ? and ${sealedRaw("a")} and a.deleted_at is null
           and a.current_version = ?${titleMatch}
@@ -86,6 +114,7 @@ export async function recordMemoryAlwaysOnProposal(
       row.userId,
       row.artifactId,
       row.version,
+      row.priorSummary ?? null,
       row.askArtifactId,
       row.threadId,
       row.commentId,
@@ -221,7 +250,7 @@ export async function confirmMemoryAlwaysOnProposal(
       "This always-on memory proposal has already been decided.",
     );
   }
-  if (proposal.status === "rejected") {
+  if (proposal.status === "rejected" || proposal.status === "discarded") {
     throw new ApiError(
       "conflict",
       "This always-on memory proposal has already been decided.",
@@ -491,9 +520,10 @@ export async function confirmMemoryAlwaysOnProposal(
 }
 
 /**
- * Atomically rejects a pending always-on proposal (leaving the item as normal L1 memory).
- * Idempotent if already rejected (reconciles after a transient DO write failure);
- * refuses with `conflict` if already confirmed.
+ * Atomically rejects a pending always-on proposal ("Save as regular memory",
+ * leaving the item as normal L1 memory). Idempotent ONLY if already `rejected`
+ * (reconciles after a transient DO write failure); refuses with `conflict` if
+ * already `confirmed` or `discarded`.
  */
 export async function rejectMemoryAlwaysOnProposal(
   env: Env,
@@ -519,18 +549,29 @@ export async function rejectMemoryAlwaysOnProposal(
       "This always-on memory proposal has already been confirmed.",
     );
   }
+  if (existing?.status === "discarded") {
+    throw new ApiError(
+      "conflict",
+      "This always-on memory proposal has already been discarded.",
+    );
+  }
   return false;
 }
 
 /**
  * Handles the "Don't save" (`discard`) option on a memory always-on proposal Ask card:
- * rejects the proposal in D1 (idempotent if already rejected, refuses if already
- * confirmed), and atomically pins BOTH `current_version = proposal.version` AND
+ * transitions the proposal in D1 to the distinct terminal state `'discarded'`
+ * (idempotent ONLY if already `'discarded'`; refuses with `conflict` if already
+ * `'confirmed'` or `'rejected'`/"Save as regular memory", so a lost DO answer
+ * write can NEVER let a later discard reverse an owner's Save as regular memory
+ * decision!), and atomically pins BOTH `current_version = proposal.version` AND
  * `title = proposal.title` inside SQL so a concurrent edit or rename can never
  * trash or overwrite a modified item:
  * - For a brand-new v1 draft (`proposal.version === 1`), cleanly soft-deletes it.
  * - For an existing memory update (`proposal.version > 1`), restores the prior
- *   version (`proposal.version - 1`) so the discarded revision is no longer current.
+ *   version (`proposal.version - 1`) AND its prior summary (`proposal.priorSummary`),
+ *   and atomically persists `reverted_version` so replays return the exact revert
+ *   version number.
  */
 export async function discardMemoryAlwaysOnProposal(
   env: Env,
@@ -539,7 +580,35 @@ export async function discardMemoryAlwaysOnProposal(
   ctx?: Pick<ExecutionContext, "waitUntil">,
   now = Date.now(),
 ): Promise<{ discarded: boolean; reverted?: boolean; version?: number }> {
-  await rejectMemoryAlwaysOnProposal(env, proposal.id, now);
+  const claim = await env.DB.prepare(
+    `update memory_always_on_proposals
+        set status = 'discarded', decided_at = ?1
+      where id = ?2 and status = 'pending'`,
+  )
+    .bind(now, proposal.id)
+    .run();
+  if ((claim.meta?.changes ?? 0) === 0) {
+    const existing = await env.DB.prepare(
+      `select status, reverted_version as revertedVersion
+         from memory_always_on_proposals
+        where id = ?1`,
+    )
+      .bind(proposal.id)
+      .first<{ status: string; revertedVersion: number | null }>();
+    if (!existing || existing.status !== "discarded") {
+      throw new ApiError(
+        "conflict",
+        "This always-on memory proposal has already been decided.",
+      );
+    }
+    if (proposal.version > 1 && existing.revertedVersion !== null) {
+      return {
+        discarded: true,
+        reverted: true,
+        version: existing.revertedVersion,
+      };
+    }
+  }
   // page-read-ok: own-rows checks whether the proposed memory revision is still current and unrenamed before discarding or reverting
   const row = await env.DB.prepare(
     `select a.current_version as version, a.title as title, a.deleted_at as deletedAt
@@ -585,6 +654,22 @@ export async function discardMemoryAlwaysOnProposal(
       {
         expectedVersion: proposal.version,
         expectedTitle: proposal.title,
+        ...(proposal.priorSummary !== null
+          ? { description: proposal.priorSummary }
+          : {}),
+        extraStatements: (writtenGuard) => [
+          env.DB.prepare(
+            `update memory_always_on_proposals
+                set reverted_version = (select a.current_version from artifacts a where a.id = ?1)
+              where id = ?2 and user_id = ?3 and status = 'discarded'
+                and (${writtenGuard.sql})`,
+          ).bind(
+            proposal.artifactId,
+            proposal.id,
+            user.id,
+            ...writtenGuard.params,
+          ),
+        ],
       },
     );
     return { discarded: true, reverted: true, version: restored.version };

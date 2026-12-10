@@ -206,10 +206,9 @@ async function apiFetch(
       }
     ).auth;
     const grantId = grantIdOf(authInfo?.token);
-    const tokenId =
-      endpoint === MEMORY_MCP_PATH && authInfo?.token
-        ? await oauthTokenIdOf(authInfo.token)
-        : null;
+    const tokenId = authInfo?.token
+      ? await oauthTokenIdOf(authInfo.token)
+      : null;
     const verdict = grantId
       ? await reportLink(env, user.id, `grant:${grantId}`, link)
       : "never";
@@ -272,6 +271,7 @@ async function apiFetch(
                   user,
                   sessionEpoch: row.sessionEpoch,
                   agent,
+                  credential: oauthCred,
                   exec: ctx,
                   clientVersion: true,
                   flags,

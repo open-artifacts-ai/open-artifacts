@@ -264,6 +264,8 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates confirmed always-on memory proposal status, not access",
   "page-reads/memory-always-on.ts:rejectMemoryAlwaysOnProposal":
     "updates rejected always-on memory proposal status, not access",
+  "page-reads/memory-always-on.ts:discardMemoryAlwaysOnProposal":
+    "updates discarded always-on memory proposal status (softDelete/restoreVersion handles artifact revocation)",
   "page-reads/memory.ts:buildMemoryMetaStmts":
     "updates rejected always-on memory proposal status on edit/demote, not access",
   "page-reads/memory.ts:clearMemoryAlwaysOnStmts":

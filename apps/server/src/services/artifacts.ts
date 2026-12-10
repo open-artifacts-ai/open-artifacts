@@ -2754,6 +2754,11 @@ export async function restoreVersion(
   opts?: {
     expectedVersion?: number;
     expectedTitle?: string;
+    description?: string | null;
+    extraStatements?: (writtenGuard: {
+      sql: string;
+      params: unknown[];
+    }) => D1PreparedStatement[];
   },
 ): Promise<PublishResult> {
   const { artifact, sealed } = await authorize(
@@ -2857,6 +2862,9 @@ export async function restoreVersion(
         language: src.language,
         message: `Restored v${v}`,
         pinLegacy: true,
+        ...(opts?.description !== undefined
+          ? { extra: [["description", opts.description] as [string, unknown]] }
+          : {}),
         ...(cas ? { cas } : {}),
         ...withMemoryShapeGuard(sealed, src.format, src.entry),
       }),
@@ -2865,6 +2873,7 @@ export async function restoreVersion(
       ...(sealed
         ? clearMemoryAlwaysOnStmts(env.DB, id, now, writtenGuard)
         : []),
+      ...(opts?.extraStatements ? opts.extraStatements(writtenGuard) : []),
     ]);
   } catch (e) {
     if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);

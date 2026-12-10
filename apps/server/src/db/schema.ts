@@ -1670,12 +1670,14 @@ export const memoryAlwaysOnProposals = sqliteTable(
       .references(() => artifacts.id, { onDelete: "cascade" }),
     version: integer("version").notNull(),
     title: text("title").notNull(),
+    priorSummary: text("prior_summary"),
     askArtifactId: text("ask_artifact_id")
       .notNull()
       .references(() => artifacts.id, { onDelete: "cascade" }),
     threadId: text("thread_id").notNull(),
     commentId: text("comment_id").notNull(),
     status: text("status").notNull().default("pending"),
+    revertedVersion: integer("reverted_version"),
     createdAt: integer("created_at").notNull(),
     decidedAt: integer("decided_at"),
   },
@@ -1689,8 +1691,12 @@ export const memoryAlwaysOnProposals = sqliteTable(
     index("memory_always_on_proposals_artifact").on(t.artifactId, t.status),
     check("memory_always_on_proposals_version_check", sql`${t.version} >= 1`),
     check(
+      "memory_always_on_proposals_reverted_version_check",
+      sql`${t.revertedVersion} is null or ${t.revertedVersion} >= 1`,
+    ),
+    check(
       "memory_always_on_proposals_status_check",
-      inList("status", ["pending", "confirmed", "rejected"]),
+      inList("status", ["pending", "confirmed", "rejected", "discarded"]),
     ),
   ],
 );

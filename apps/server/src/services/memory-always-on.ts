@@ -25,6 +25,10 @@ import {
   deletePendingMemoryAlwaysOnProposal,
   discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
+  isDiscardedV1ProposalOption,
+  MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
+  MEMORY_ALWAYS_ON_REJECT_PREFIX,
   type MemoryAlwaysOnProposalRow,
   memoryConsentSummary,
   type RequestCaller,
@@ -35,9 +39,12 @@ import { toRuntimeApiError } from "../runtime/do.js";
 import type { AgentAttr } from "./agent-usage.js";
 import { addThread, type CommentWho, withdrawAsk } from "./comments.js";
 
-export const MEMORY_ALWAYS_ON_CONFIRM_PREFIX = "confirm_memory_always_on_";
-export const MEMORY_ALWAYS_ON_REJECT_PREFIX = "reject_memory_always_on_";
-export const MEMORY_ALWAYS_ON_DISCARD_PREFIX = "discard_memory_always_on_";
+export {
+  isDiscardedV1ProposalOption,
+  MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
+  MEMORY_ALWAYS_ON_REJECT_PREFIX,
+};
 
 const clip = (s: string, max: number): string =>
   s.length <= max ? s : `${s.slice(0, Math.max(0, max - 1))}…`;
@@ -89,6 +96,7 @@ export async function attachAlwaysOnConfirmCard(args: {
   version: number;
   title: string;
   summary: string;
+  priorSummary?: string;
   body: string;
   sources?: readonly MemorySource[];
   credential?: MemoryCredential;
@@ -102,6 +110,7 @@ export async function attachAlwaysOnConfirmCard(args: {
     version,
     title,
     summary,
+    priorSummary,
     body,
     sources,
     credential,
@@ -151,6 +160,7 @@ export async function attachAlwaysOnConfirmCard(args: {
       artifactId,
       version,
       title,
+      priorSummary: priorSummary ?? null,
       askArtifactId: artifactId,
       threadId,
       commentId,
@@ -419,13 +429,31 @@ export async function memoryAlwaysOnDecision(
           version: res.version ?? proposal.version,
         };
       },
-      idempotentResult: () => ({
-        alwaysOn: false,
-        discarded: true,
-        ...(proposal.version > 1 ? { reverted: true } : {}),
-        artifactId: proposal.artifactId,
-        version: proposal.version,
-      }),
+      idempotentResult: () => {
+        if (proposal.version > 1) {
+          if (proposal.revertedVersion !== null) {
+            return {
+              alwaysOn: false,
+              discarded: true,
+              reverted: true,
+              artifactId: proposal.artifactId,
+              version: proposal.revertedVersion,
+            };
+          }
+          return {
+            alwaysOn: false,
+            discarded: false,
+            artifactId: proposal.artifactId,
+            version: proposal.version,
+          };
+        }
+        return {
+          alwaysOn: false,
+          discarded: true,
+          artifactId: proposal.artifactId,
+          version: proposal.version,
+        };
+      },
     };
   }
   throw new ApiError(

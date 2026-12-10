@@ -1,4 +1,4 @@
-import { isId } from "@oa/shared";
+import { AnswerBodySchema, isId } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
@@ -16,7 +16,11 @@ import {
   MEMORY_GUARD_TOOLS,
   memoryTargets,
 } from "../mcp/memory-guard.js";
-import { refuseMemoryWrite } from "../page-reads/index.js";
+import {
+  findMemoryAlwaysOnProposalByCard,
+  isDiscardedV1ProposalOption,
+  refuseMemoryWrite,
+} from "../page-reads/index.js";
 import { utf8Decoder } from "../util/text.js";
 import {
   accessLevel,
@@ -290,16 +294,81 @@ export const enforcePolicy = (
     // never read it.
     if (t.path !== "/*") await planNow(c.env);
     await withAccessCache(async () => {
-      await enforce(
-        p,
-        who,
-        c.env,
-        () => paramAt(c, t.index, "id"),
-        t.method !== "GET" && t.method !== "HEAD",
-        execCtx(c),
-        undefined,
-        flagChecked,
-      );
+      try {
+        await enforce(
+          p,
+          who,
+          c.env,
+          () => paramAt(c, t.index, "id"),
+          t.method !== "GET" && t.method !== "HEAD",
+          execCtx(c),
+          undefined,
+          flagChecked,
+        );
+      } catch (e) {
+        // #1218: retrying an owner v1 always-on discard (`dont_save`) after
+        // the first discard already trashed the draft must complete
+        // idempotently (HTTP 200) instead of 404 when the D1 proposal row
+        // already shows `discarded` for this exact commentId, owner, and optionId.
+        const canRetryDiscardedV1 =
+          e instanceof ApiError &&
+          e.code === "not_found" &&
+          route ===
+            "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer" &&
+          who.kind === "user" &&
+          interactiveSession(c);
+        if (!canRetryDiscardedV1) throw e;
+        const candId = paramAt(c, t.index, "id");
+        const candThread = paramAt(c, t.index, "threadId");
+        const candComment = paramAt(c, t.index, "commentId");
+        if (!isId(candId) || !isId(candThread) || !isId(candComment)) throw e;
+        const buf = await readCappedAhead(c, JSON_BODY_MAX);
+        if (!buf) throw e;
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(utf8Decoder.decode(buf));
+        } catch {
+          throw e;
+        }
+        const parsedBody = AnswerBodySchema.safeParse(parsedJson);
+        if (
+          !parsedBody.success ||
+          typeof parsedBody.data.optionId !== "string" ||
+          parsedBody.data.ownWords !== undefined ||
+          parsedBody.data.addToAnswer
+        ) {
+          throw e;
+        }
+        const proposal = await findMemoryAlwaysOnProposalByCard(
+          c.env,
+          candId,
+          candThread,
+          candComment,
+        );
+        if (
+          !isDiscardedV1ProposalOption(
+            proposal,
+            who.user.id,
+            parsedBody.data.optionId,
+          )
+        ) {
+          throw e;
+        }
+        const deletedAccess = await authorize(
+          c.env,
+          who,
+          candId,
+          "comments.write",
+          { allowDeleted: true, prefetch: true },
+        ).catch(() => null);
+        if (
+          !deletedAccess ||
+          !deletedAccess.sealed ||
+          deletedAccess.artifact.deletedAt == null
+        ) {
+          throw e;
+        }
+      }
       // #1218: no token route writes a memory item. A person in the dashboard
       // (interactive session) keeps every session write: new versions,
       // comments, data, storage, ask-slots, doc ops, thumbnails, delete,

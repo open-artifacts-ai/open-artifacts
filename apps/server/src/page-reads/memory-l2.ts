@@ -150,12 +150,14 @@ async function recheckMemoryRead(
   was: Caller,
   mode: "memory" | "artifact" | "comments",
   credential?: MemoryCredential,
+  allowWorkspace = false,
 ): Promise<void> {
   if (was.kind !== "user") {
     throw new ApiError("unauthorized", "Sign in first.");
   }
+  const credOpts = { allowWorkspace };
   if (credential) {
-    await verifyMemoryReadCredential(env, was.user.id, credential);
+    await verifyMemoryReadCredential(env, was.user.id, credential, credOpts);
   }
   const who = await callerNow(env, was);
   if (who?.kind !== "user" || !canConnect(who.user)) {
@@ -165,7 +167,7 @@ async function recheckMemoryRead(
     );
   }
   const credGuard = credential
-    ? memoryReadCredentialGuardSql(env, who.user.id, credential)
+    ? memoryReadCredentialGuardSql(env, who.user.id, credential, credOpts)
     : undefined;
   const memberGuard = liveMemoryMemberGuard(env, who.user.id, credGuard);
   const visibilityWhere =
@@ -820,13 +822,15 @@ export async function memorySearch(
   },
 ): Promise<MemorySearchOutput> {
   const who = requireConnectableUser(caller);
+  const allowWorkspace = opts?.allowWorkspace === true;
   if (opts?.credential) {
-    await verifyMemoryReadCredential(env, who.user.id, opts.credential);
+    await verifyMemoryReadCredential(env, who.user.id, opts.credential, {
+      allowWorkspace,
+    });
   }
   const input = parse<MemorySearchInput>(MemorySearchInputSchema, rawInput);
   const ftsExpr = sanitizeQuery(input.q);
   if (!ftsExpr) throw bad("q has no searchable words", "q");
-  const allowWorkspace = opts?.allowWorkspace === true;
   if (!allowWorkspace && input.scopes?.some((s) => s !== "memory")) {
     throw new ApiError(
       "forbidden",
@@ -894,8 +898,9 @@ async function filterLiveSearchHits(
   credential?: MemoryCredential,
   allowWorkspace = false,
 ): Promise<ScoredHit[]> {
+  const credOpts = { allowWorkspace };
   if (credential) {
-    await verifyMemoryReadCredential(env, was.user.id, credential);
+    await verifyMemoryReadCredential(env, was.user.id, credential, credOpts);
   }
   const liveWho = await callerNow(env, was);
   if (liveWho?.kind !== "user" || !canConnect(liveWho.user)) {
@@ -905,7 +910,7 @@ async function filterLiveSearchHits(
     );
   }
   const credGuard = credential
-    ? memoryReadCredentialGuardSql(env, liveWho.user.id, credential)
+    ? memoryReadCredentialGuardSql(env, liveWho.user.id, credential, credOpts)
     : undefined;
   const memberGuard = liveMemoryMemberGuard(env, liveWho.user.id, credGuard);
   const okMember = await env.DB.prepare(
@@ -1193,7 +1198,14 @@ export async function memoryRead(
     if (!obj) throw notFound();
     const rawBody = await obj.text();
     // Re-verify live access, member eligibility, and memory credential after R2 fetch.
-    await recheckMemoryRead(env, row.id, caller, "memory", opts?.credential);
+    await recheckMemoryRead(
+      env,
+      row.id,
+      caller,
+      "memory",
+      opts?.credential,
+      allowWorkspace,
+    );
     const sliced = sliceLines(rawBody, input.fromLine, input.maxLines);
 
     const now = Date.now();
@@ -1291,6 +1303,7 @@ export async function memoryRead(
       caller,
       "artifact",
       opts?.credential,
+      allowWorkspace,
     );
     return {
       kind: "artifact",
@@ -1323,6 +1336,7 @@ export async function memoryRead(
     proof.caller,
     "comments",
     opts?.credential,
+    allowWorkspace,
   );
   if (
     input.commentId !== undefined &&
@@ -1365,6 +1379,7 @@ export async function memoryRead(
     proof.caller,
     "comments",
     opts?.credential,
+    allowWorkspace,
   );
   const maskedThread = masked.threads[0];
   const comments = (maskedThread?.comments ?? []).map(toReadComment);

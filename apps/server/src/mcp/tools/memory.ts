@@ -28,6 +28,7 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
           );
         }
         const res = await memorySearch(t.env, t.caller, input, {
+          credential: t.credential,
           allowWorkspace: true,
         });
         return ok(
@@ -47,6 +48,7 @@ export function registerMemoryTools(server: McpServer, t: ToolEnv): void {
       }
       const res = await memoryRead(t.env, t.caller, input, t.exec, {
         agent: t.agentNow(),
+        credential: t.credential,
         allowWorkspace: true,
       });
       const summary =

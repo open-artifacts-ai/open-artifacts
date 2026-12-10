@@ -43,6 +43,7 @@ import {
   memoryRead,
   memorySearch,
   recordMemoryAlwaysOnProposal,
+  rejectMemoryAlwaysOnProposal,
   saveMemoryCore,
 } from "../src/page-reads/index.js";
 import { liveMemoryMemberGuard } from "../src/page-reads/memory.js";
@@ -5827,5 +5828,749 @@ describe("Shared Memory Codex v6 hardening regressions (#1218/#3846/#3895)", () 
       v: 2,
       deletedAt: null,
     });
+  });
+
+  it("Codex v7 Finding (a): main /mcp memory_search and memory_read pass caller live credential into post-read checks so mid-retrieval revocation NEVER returns results", async () => {
+    const u = await login(`m-v7-fa-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const saved = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Main MCP Live Cred Secret",
+        summary: "unique-v7-fa-token-check",
+        body: "TOP_SECRET_MAIN_MCP_PAYLOAD",
+      },
+      null,
+    );
+
+    // (a1) PAT revoked mid-retrieval during R2 FILES.get on main /mcp memory_read -> MUST error unauthorized!
+    const { id: patReadId, token: patRead } = await createPat(
+      env,
+      u.userId,
+      "v7-fa-read",
+    );
+    let revokedReadPat = false;
+    const revokeReadEnv = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (key: string, options?: unknown) => {
+              const res = await (
+                target.get as (k: string, o?: unknown) => Promise<unknown>
+              )(key, options);
+              if (!revokedReadPat) {
+                revokedReadPat = true;
+                await env.DB.prepare(
+                  "update tokens set revoked_at = ?1 where id = ?2",
+                )
+                  .bind(Date.now(), patReadId)
+                  .run();
+              }
+              return res;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const cRead = await connect(patRead, {
+      url: MCP_URL,
+      env: revokeReadEnv,
+    });
+    const readRes = asResult(
+      await cRead.callTool({
+        name: "memory_read",
+        arguments: { kind: "memory", id: saved.id },
+      }),
+    );
+    expect(revokedReadPat).toBe(true);
+    expect(readRes.isError).toBe(true);
+    expect(JSON.stringify(readRes)).not.toContain(
+      "TOP_SECRET_MAIN_MCP_PAYLOAD",
+    );
+    expect(JSON.stringify(readRes)).toContain("unauthorized");
+    await close(cRead);
+
+    // (a2) PAT revoked mid-retrieval after FTS search and before post-read check on main /mcp memory_search -> MUST error unauthorized!
+    const { id: patSearchId, token: patSearch } = await createPat(
+      env,
+      u.userId,
+      "v7-fa-search",
+    );
+    let revokedSearchPat = false;
+    const revokeSearchEnv = {
+      ...memEnv(),
+      DB: new Proxy(env.DB, {
+        get(target, prop) {
+          if (prop === "prepare") {
+            return (sqlText: string) => {
+              const stmt = target.prepare(sqlText);
+              if (sqlText.includes("artifact_search match")) {
+                return new Proxy(stmt, {
+                  get(st, sp) {
+                    if (sp === "bind") {
+                      return (...args: unknown[]) => {
+                        const bound = st.bind(...args);
+                        return new Proxy(bound, {
+                          get(bt, bp) {
+                            if (bp === "all") {
+                              return async () => {
+                                const out = await bt.all();
+                                if (!revokedSearchPat) {
+                                  revokedSearchPat = true;
+                                  await env.DB.prepare(
+                                    "update tokens set revoked_at = ?1 where id = ?2",
+                                  )
+                                    .bind(Date.now(), patSearchId)
+                                    .run();
+                                }
+                                return out;
+                              };
+                            }
+                            const bv = Reflect.get(bt, bp, bt);
+                            return typeof bv === "function" ? bv.bind(bt) : bv;
+                          },
+                        });
+                      };
+                    }
+                    const sv = Reflect.get(st, sp, st);
+                    return typeof sv === "function" ? sv.bind(st) : sv;
+                  },
+                });
+              }
+              return stmt;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const cSearch = await connect(patSearch, {
+      url: MCP_URL,
+      env: revokeSearchEnv,
+    });
+    const searchRes = asResult(
+      await cSearch.callTool({
+        name: "memory_search",
+        arguments: { q: "unique-v7-fa-token-check" },
+      }),
+    );
+    expect(revokedSearchPat).toBe(true);
+    expect(searchRes.isError).toBe(true);
+    expect(JSON.stringify(searchRes)).not.toContain(
+      "Main MCP Live Cred Secret",
+    );
+    expect(JSON.stringify(searchRes)).toContain("unauthorized");
+    await close(cSearch);
+
+    // (a3) Machine token on main /mcp succeeds while live, and MUST error unauthorized when revoked mid-retrieval!
+    const rawMachineToken = `oa_machine_${newId()}${newId()}`;
+    const hashBuf = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(rawMachineToken),
+    );
+    const tokenHash = [...new Uint8Array(hashBuf)]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const machineId = newId();
+    await env.DB.prepare(
+      "insert into bus_machines (id, user_id, label, token_hash, created_at) values (?1, ?2, ?3, ?4, ?5)",
+    )
+      .bind(machineId, u.userId, "v7-fa-machine", tokenHash, Date.now())
+      .run();
+
+    // Live machine token read succeeds on main /mcp
+    const cMachLive = await connect(rawMachineToken, {
+      url: MCP_URL,
+      env: memEnv(),
+    });
+    const machOk = asResult(
+      await cMachLive.callTool({
+        name: "memory_read",
+        arguments: { kind: "memory", id: saved.id },
+      }),
+    );
+    expect(machOk.isError).toBeFalsy();
+    expect(JSON.stringify(machOk)).toContain("TOP_SECRET_MAIN_MCP_PAYLOAD");
+    await close(cMachLive);
+
+    // Revoke machine token mid-retrieval during FILES.get -> MUST error unauthorized!
+    let revokedMachine = false;
+    const revokeMachEnv = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (key: string, options?: unknown) => {
+              const res = await (
+                target.get as (k: string, o?: unknown) => Promise<unknown>
+              )(key, options);
+              if (!revokedMachine) {
+                revokedMachine = true;
+                await env.DB.prepare(
+                  "update bus_machines set revoked_at = ?1 where id = ?2",
+                )
+                  .bind(Date.now(), machineId)
+                  .run();
+              }
+              return res;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const cMachRev = await connect(rawMachineToken, {
+      url: MCP_URL,
+      env: revokeMachEnv,
+    });
+    const machBlocked = asResult(
+      await cMachRev.callTool({
+        name: "memory_read",
+        arguments: { kind: "memory", id: saved.id },
+      }),
+    );
+    expect(revokedMachine).toBe(true);
+    expect(machBlocked.isError).toBe(true);
+    expect(JSON.stringify(machBlocked)).not.toContain(
+      "TOP_SECRET_MAIN_MCP_PAYLOAD",
+    );
+    expect(JSON.stringify(machBlocked)).toContain("unauthorized");
+    await close(cMachRev);
+
+    // (a4) OAuth grant on main /mcp succeeds while live, and MUST error unauthorized when revoked mid-retrieval!
+    const oa = await oauthToken(`m-v7-fa-oa-${tag}@x.com`);
+    const oaMember = (await getUser(env, oa.member.userId)) as Member;
+    const oaSaved = await saveMemory(
+      memEnv(),
+      oaMember,
+      {
+        title: "Main MCP OAuth Secret",
+        summary: "oauth-v7-fa-check",
+        body: "TOP_SECRET_OAUTH_MAIN_MCP",
+      },
+      null,
+    );
+    const oaGrantId = oa.accessToken.split(":")[1] ?? "";
+    const cOaLive = await connect(oa.accessToken, {
+      url: MCP_URL,
+      env: memEnv(),
+    });
+    const oaOk = asResult(
+      await cOaLive.callTool({
+        name: "memory_read",
+        arguments: { kind: "memory", id: oaSaved.id },
+      }),
+    );
+    expect(oaOk.isError).toBeFalsy();
+    expect(JSON.stringify(oaOk)).toContain("TOP_SECRET_OAUTH_MAIN_MCP");
+    await close(cOaLive);
+
+    let revokedOa = false;
+    const revokeOaEnv = {
+      ...memEnv(),
+      FILES: new Proxy(env.FILES, {
+        get(target, prop) {
+          if (prop === "get") {
+            return async (key: string, options?: unknown) => {
+              const res = await (
+                target.get as (k: string, o?: unknown) => Promise<unknown>
+              )(key, options);
+              if (!revokedOa) {
+                revokedOa = true;
+                await oauthApi(memEnv(), true).revokeGrant(
+                  oaGrantId,
+                  oaMember.id,
+                );
+              }
+              return res;
+            };
+          }
+          const v = Reflect.get(target, prop, target);
+          return typeof v === "function" ? v.bind(target) : v;
+        },
+      }),
+    } as unknown as Env;
+
+    const cOaRev = await connect(oa.accessToken, {
+      url: MCP_URL,
+      env: revokeOaEnv,
+    });
+    const oaBlocked = asResult(
+      await cOaRev.callTool({
+        name: "memory_read",
+        arguments: { kind: "memory", id: oaSaved.id },
+      }),
+    );
+    expect(revokedOa).toBe(true);
+    expect(oaBlocked.isError).toBe(true);
+    expect(JSON.stringify(oaBlocked)).not.toContain(
+      "TOP_SECRET_OAUTH_MAIN_MCP",
+    );
+    expect(JSON.stringify(oaBlocked)).toContain("unauthorized");
+    await close(cOaRev);
+  });
+
+  it("Codex v7 Finding (b): retrying an owner v1 discard (dont_save) after the draft was trashed completes idempotently with HTTP 200 (never 404), while wrong option/non-owner still 404", async () => {
+    const u = await login(`m-v7-fb-${tag}@x.com`);
+    const other = await login(`m-v7-fb-other-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+    const { token: ownerPat } = await createPat(env, u.userId, "v7-fb-pat");
+
+    // (b1) Normal v1 discard followed by idempotent replay after draft is trashed
+    const v1 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Idempotent V1 Discard Draft",
+        summary: "discardable v1",
+        body: "Will be trashed on first discard",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p1 = v1.alwaysOnProposal;
+    if (!p1) throw new Error("expected p1");
+    const answerUrl = `/api/v1/artifacts/${p1.artifactId}/comments/${p1.threadId}/comments/${p1.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p1.proposalId}`;
+    const confirmOpt = `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p1.proposalId}`;
+
+    const first = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(firstBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      artifactId: v1.id,
+      version: 1,
+    });
+
+    // Confirm D1 proposal row shows status = 'discarded' and draft is trashed
+    const propRow = await env.DB.prepare(
+      "select status from memory_always_on_proposals where id = ?1",
+    )
+      .bind(p1.proposalId)
+      .first<{ status: string }>();
+    expect(propRow?.status).toBe("discarded");
+
+    // Replay the exact owner v1 discard POST -> MUST return HTTP 200 (not 404)!
+    const replay = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(replay.status).toBe(200);
+    const replayBody = (await replay.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(replayBody.memoryAlwaysOn).toEqual(firstBody.memoryAlwaysOn);
+
+    // Wrong optionId on trashed draft -> MUST still return 404
+    const wrongOpt = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: confirmOpt } },
+      memEnv(),
+    );
+    expect(wrongOpt.status).toBe(404);
+
+    // Non-owner on trashed draft -> MUST still return 404
+    const stranger = await api(
+      app,
+      answerUrl,
+      other.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(stranger.status).toBe(404);
+
+    // Non-interactive PAT on trashed draft -> MUST still return 404
+    const patRes = await app.fetch(
+      new Request(`http://example.test${answerUrl}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${ownerPat}`,
+        },
+        body: JSON.stringify({ optionId: discardOpt }),
+      }),
+      memEnv(),
+    );
+    expect(patRes.status).toBe(404);
+
+    // (b2) Lost DO answer write after first discard trashed the v1 draft:
+    // D1 has status = 'discarded' & draft is trashed, DO still unanswered ->
+    // owner retry MUST succeed with HTTP 200 and record the DO answer!
+    const v1Lost = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Lost DO V1 Discard Draft",
+        summary: "lost do v1",
+        body: "Trashed before DO reply",
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      null,
+    );
+    const pLost = v1Lost.alwaysOnProposal;
+    if (!pLost) throw new Error("expected pLost");
+    const pLostRow = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      pLost.artifactId,
+      pLost.threadId,
+      pLost.commentId,
+    );
+    if (!pLostRow) throw new Error("expected pLostRow");
+    // Simulate first discard committing D1 status='discarded' + softDelete, then failing before DO commentsAnswer
+    const preDiscard = await discardMemoryAlwaysOnProposal(
+      memEnv(),
+      member,
+      pLostRow,
+    );
+    expect(preDiscard).toEqual({ discarded: true });
+
+    const retryLost = await api(
+      app,
+      `/api/v1/artifacts/${pLost.artifactId}/comments/${pLost.threadId}/comments/${pLost.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${pLost.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(retryLost.status).toBe(200);
+    const retryLostBody = (await retryLost.json()) as {
+      ask?: { answer?: { optionId?: string } };
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(retryLostBody.ask?.answer?.optionId).toBe(
+      `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${pLost.proposalId}`,
+    );
+    expect(retryLostBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      artifactId: v1Lost.id,
+      version: 1,
+    });
+  });
+
+  it("Codex v7 Findings (c) & (d): v2 discard restores prior summary (not rejected update summary) AND replay returns exact reverted version (3, matching first response)", async () => {
+    const u = await login(`m-v7-fcd-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Summary Revert Memory",
+        summary: "Original v1 summary text",
+        body: "Original v1 body text",
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Summary Revert Memory",
+        summary: "REJECTED_V2_SUMMARY_LEAK",
+        body: "REJECTED_V2_BODY_LEAK",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const answerUrl = `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`;
+    const discardOpt = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2.proposalId}`;
+
+    // First discard creates revert v3 and restores prior v1 summary + body
+    const first = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(first.status).toBe(200);
+    const firstBody = (await first.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(firstBody.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      reverted: true,
+      artifactId: base.id,
+      version: 3,
+    });
+
+    // Finding (d): memory_read & load_memory MUST show the restored v1 summary, NEVER the rejected v2 summary!
+    const readBack = await memoryRead(memEnv(), mintMcpCaller(member), {
+      kind: "memory",
+      id: base.id,
+    });
+    expect(readBack.kind).toBe("memory");
+    if (readBack.kind === "memory") {
+      expect(readBack.version).toBe(3);
+      expect(readBack.summary).toBe("Original v1 summary text");
+      expect(readBack.body).toBe("Original v1 body text");
+      expect(readBack.summary).not.toContain("REJECTED_V2_SUMMARY_LEAK");
+    }
+    const loaded = await loadMemory(memEnv(), member, {});
+    const idxEntry = loaded.global.index.find((i) => i.id === base.id);
+    expect(idxEntry?.summary).toBe("Original v1 summary text");
+
+    // Finding (c): D1 persisted reverted_version = 3 and replaying the discard returns EXACT version: 3!
+    const propRow = await env.DB.prepare(
+      "select status, reverted_version as revertedVersion from memory_always_on_proposals where id = ?1",
+    )
+      .bind(p2.proposalId)
+      .first<{ status: string; revertedVersion: number | null }>();
+    expect(propRow).toEqual({ status: "discarded", revertedVersion: 3 });
+
+    const replay = await api(
+      app,
+      answerUrl,
+      u.cookie,
+      { method: "POST", body: { optionId: discardOpt } },
+      memEnv(),
+    );
+    expect(replay.status).toBe(200);
+    const replayBody = (await replay.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(replayBody.memoryAlwaysOn).toEqual(firstBody.memoryAlwaysOn);
+
+    // Also verify retry after lost DO write on v2 discard does NOT create v4 and returns version: 3!
+    const base2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Lost DO V2 Revert Memory",
+        summary: "v1 prior summary two",
+        body: "v1 prior body two",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2Lost = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base2.id,
+        expectedVersion: 1,
+        title: "Lost DO V2 Revert Memory",
+        summary: "v2 bad summary two",
+        body: "v2 bad body two",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2Lost = v2Lost.alwaysOnProposal;
+    if (!p2Lost) throw new Error("expected p2Lost");
+    const p2LostRow = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2Lost.artifactId,
+      p2Lost.threadId,
+      p2Lost.commentId,
+    );
+    if (!p2LostRow) throw new Error("expected p2LostRow");
+    const preRevert = await discardMemoryAlwaysOnProposal(
+      memEnv(),
+      member,
+      p2LostRow,
+    );
+    expect(preRevert).toEqual({ discarded: true, reverted: true, version: 3 });
+
+    const retryV2 = await api(
+      app,
+      `/api/v1/artifacts/${p2Lost.artifactId}/comments/${p2Lost.threadId}/comments/${p2Lost.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p2Lost.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(retryV2.status).toBe(200);
+    const retryV2Body = (await retryV2.json()) as {
+      memoryAlwaysOn?: Record<string, unknown>;
+    };
+    expect(retryV2Body.memoryAlwaysOn).toEqual({
+      alwaysOn: false,
+      discarded: true,
+      reverted: true,
+      artifactId: base2.id,
+      version: 3,
+    });
+    const art2 = await env.DB.prepare(
+      "select current_version as v, description from artifacts where id = ?1",
+    )
+      .bind(base2.id)
+      .first<{ v: number; description: string }>();
+    expect(art2).toEqual({ v: 3, description: "v1 prior summary two" });
+  });
+
+  it("Codex v7 Finding (e): distinct D1 terminal states (rejected vs discarded) prevent a lost DO answer write from ever letting discard reverse Save as regular memory", async () => {
+    const u = await login(`m-v7-fe-${tag}@x.com`);
+    const member = (await getUser(env, u.userId)) as Member;
+
+    // 1. Owner chooses "Save as regular memory" -> D1 transitions to 'rejected', but DO answer write is lost.
+    // A subsequent "Don't save" (discard) on the still-unanswered Ask card MUST fail with 409 conflict
+    // and MUST NOT revert or trash the saved regular memory!
+    const base = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Keep Regular Decision",
+        summary: "v1 summary",
+        body: "v1 body",
+      },
+      null,
+    );
+    const v2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base.id,
+        expectedVersion: 1,
+        title: "Keep Regular Decision",
+        summary: "v2 saved regular summary",
+        body: "v2 saved regular body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p = v2.alwaysOnProposal;
+    if (!p) throw new Error("expected p");
+
+    // Simulate D1 commit of "Save as regular memory" while DO write was lost
+    const rejected = await rejectMemoryAlwaysOnProposal(memEnv(), p.proposalId);
+    expect(rejected).toBe(true);
+
+    const lateDiscard = await api(
+      app,
+      `/api/v1/artifacts/${p.artifactId}/comments/${p.threadId}/comments/${p.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${p.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(lateDiscard.status).toBe(409);
+
+    // Item MUST remain intact at v2 with v2 summary & body, and proposal status remains 'rejected'
+    const readIntact = await memoryRead(memEnv(), mintMcpCaller(member), {
+      kind: "memory",
+      id: base.id,
+    });
+    expect(readIntact.kind).toBe("memory");
+    if (readIntact.kind === "memory") {
+      expect(readIntact.version).toBe(2);
+      expect(readIntact.summary).toBe("v2 saved regular summary");
+      expect(readIntact.body).toBe("v2 saved regular body");
+    }
+    const propAfter = await env.DB.prepare(
+      "select status from memory_always_on_proposals where id = ?1",
+    )
+      .bind(p.proposalId)
+      .first<{ status: string }>();
+    expect(propAfter?.status).toBe("rejected");
+
+    // Replaying "Save as regular memory" (reject) reconciles cleanly with HTTP 200!
+    const reconcileReject = await api(
+      app,
+      `/api/v1/artifacts/${p.artifactId}/comments/${p.threadId}/comments/${p.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${p.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(reconcileReject.status).toBe(200);
+
+    // 2. Conversely, if D1 already transitioned to 'discarded' (lost DO write on v2 discard),
+    // a later "Save as regular memory" (reject) MUST fail with 409 conflict!
+    const base2 = await saveMemory(
+      memEnv(),
+      member,
+      {
+        title: "Keep Discarded Decision",
+        summary: "v1 keep",
+        body: "v1 keep body",
+        confirmNew: true,
+      },
+      null,
+    );
+    const v2b = await saveMemory(
+      memEnv(),
+      member,
+      {
+        id: base2.id,
+        expectedVersion: 1,
+        title: "Keep Discarded Decision",
+        summary: "v2 discard me",
+        body: "v2 discard me body",
+        alwaysOn: true,
+      },
+      null,
+    );
+    const p2 = v2b.alwaysOnProposal;
+    if (!p2) throw new Error("expected p2");
+    const p2Row = await findMemoryAlwaysOnProposalByCard(
+      memEnv(),
+      p2.artifactId,
+      p2.threadId,
+      p2.commentId,
+    );
+    if (!p2Row) throw new Error("expected p2Row");
+    await discardMemoryAlwaysOnProposal(memEnv(), member, p2Row);
+
+    const lateReject = await api(
+      app,
+      `/api/v1/artifacts/${p2.artifactId}/comments/${p2.threadId}/comments/${p2.commentId}/answer`,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${p2.proposalId}`,
+        },
+      },
+      memEnv(),
+    );
+    expect(lateReject.status).toBe(409);
   });
 });

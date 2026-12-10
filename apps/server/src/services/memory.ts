@@ -26,6 +26,7 @@ export {
   SAVE_MESSAGE,
 } from "../page-reads/index.js";
 export {
+  isDiscardedV1ProposalOption,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,

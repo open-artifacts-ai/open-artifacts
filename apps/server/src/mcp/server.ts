@@ -35,6 +35,7 @@ import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
+import type { MemoryCredential } from "./memory-auth.js";
 import {
   formatFeaturesOf,
   IMPORT_DOC_URI,
@@ -71,6 +72,8 @@ export type McpContext = {
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
+  credential?: MemoryCredential;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
 };
