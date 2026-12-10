@@ -34,7 +34,7 @@ import { machineLinkState } from "../services/bus.js";
 import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
-import { instrumentMcpServer } from "./analytics.js";
+import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
 import type { MemoryCredential } from "./memory-auth.js";
 import {
@@ -79,6 +79,8 @@ export type McpContext = {
   linkKind?: string;
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
+  /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
+  analyticsState?: McpTrackingState;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -310,6 +312,7 @@ export function createServer(ctx: McpContext): McpServer {
     linkKind: ctx.linkKind,
     clientVersion: ctx.clientVersion,
     exec: ctx.exec,
+    state: ctx.analyticsState,
   });
   return server;
 }

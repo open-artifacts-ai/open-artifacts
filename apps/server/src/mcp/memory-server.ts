@@ -28,7 +28,7 @@ import {
   saveMemory,
 } from "../services/memory.js";
 import { VERSION } from "../version.gen.js";
-import { instrumentMcpServer } from "./analytics.js";
+import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
 import {
   type MemoryCredential,
   memoryCredentialGuardSql,
@@ -61,6 +61,8 @@ export type MemoryMcpContext = {
   flags?: RuntimeFlags;
   /** Per-request always-on rules loaded strictly for this user; never cached across users. */
   alwaysOn?: readonly AlwaysOnItem[];
+  /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
+  analyticsState?: McpTrackingState;
 };
 
 /**
@@ -425,6 +427,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     linkKind: ctx.linkKind,
     clientVersion: ctx.clientVersion,
     exec: ctx.exec,
+    state: ctx.analyticsState,
   });
 
   return server;

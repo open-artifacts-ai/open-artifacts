@@ -567,8 +567,7 @@ export function normalizeMcpProtocolVersion(
   raw: string | null | undefined,
 ): string {
   if (typeof raw !== "string") return "other";
-  const v = raw.trim();
-  return MCP_PROTOCOL_VERSION_RE.test(v) ? v : "other";
+  return MCP_PROTOCOL_VERSION_RE.test(raw) ? raw : "other";
 }
 
 /** Clamps duration to a non-negative integer millisecond value. */
@@ -581,13 +580,21 @@ export const normalizeMcpAuthKind = (kind: string): McpAuthKind =>
     ? kind
     : "oauth";
 
+const TRACKABLE_MEMBER_ROLES: ReadonlySet<string> = new Set([
+  "owner",
+  "admin",
+  "member",
+]);
+
 const isTrackableMember = (
   userId: string | null | undefined,
-  userRole?: Member["role"],
+  userRole: Member["role"] | null | undefined,
 ): userId is string =>
   typeof userId === "string" &&
   userId.trim().length > 0 &&
-  (userRole === undefined || !isGuestRole(userRole));
+  typeof userRole === "string" &&
+  TRACKABLE_MEMBER_ROLES.has(userRole) &&
+  !isGuestRole(userRole as Member["role"]);
 
 export type McpToolCalledInput = {
   userId: string;
@@ -667,10 +674,9 @@ export function trackMcpToolCalled(
   ctx?: Ctx,
 ): void {
   if (!mcpTrackingOn(env, flags)) return;
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
   if (!isTrackableMember(input.userId, input.userRole)) return;
-  const p = sendMcpToolCalled(env, input);
-  if (ctx) ctx.waitUntil(p);
-  else void p;
+  ctx.waitUntil(sendMcpToolCalled(env, input));
 }
 
 /**
@@ -724,8 +730,7 @@ export function trackMcpSessionInitialized(
   ctx?: Ctx,
 ): void {
   if (!mcpTrackingOn(env, flags)) return;
+  if (!ctx || typeof ctx.waitUntil !== "function") return;
   if (!isTrackableMember(input.userId, input.userRole)) return;
-  const p = sendMcpSessionInitialized(env, input);
-  if (ctx) ctx.waitUntil(p);
-  else void p;
+  ctx.waitUntil(sendMcpSessionInitialized(env, input));
 }

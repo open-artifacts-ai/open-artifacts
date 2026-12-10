@@ -61,7 +61,7 @@ import {
   touchGrant,
   uaFamily,
 } from "../services/agent-usage.js";
-import { noteMemberFirst } from "../services/analytics.js";
+import { mcpTrackingOn, noteMemberFirst } from "../services/analytics.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf, reportLink } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
@@ -70,6 +70,10 @@ import {
   memoryConsentSummary,
 } from "../services/memory.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
+import {
+  type McpTrackingState,
+  trackPreDispatchMcpRejection,
+} from "./analytics.js";
 import { consentClientIcon } from "./client-marks.js";
 import {
   CONSENT_TEMPLATE,
@@ -199,6 +203,7 @@ async function apiFetch(
         return errorJson(404, "not_found", "Not found");
       }
     }
+    const startedAt = Date.now();
     const capped0 = await capMcpBody(req, env);
     if (capped0 instanceof Response) return capped0;
     const link = await linkOrUnlinked(env, user.id, capped0, ctx);
@@ -248,6 +253,8 @@ async function apiFetch(
       }
     }
     flags ??= await runtimeFlags(env, user, ctx, { allowStale: false });
+    const analyticsState: McpTrackingState = { handled: false };
+    const analyticsReq = mcpTrackingOn(env, flags) ? capped.clone() : undefined;
     let server: McpServer | undefined;
     // Audit rows from these tools name the grant (by id, never the token).
     const res = await withCred({ kind: "oauth_grant", id: grantId }, () =>
@@ -267,6 +274,7 @@ async function apiFetch(
                   linkKind: link.linkKind,
                   flags,
                   alwaysOn,
+                  analyticsState,
                 })
               : createServer({
                   env,
@@ -278,12 +286,28 @@ async function apiFetch(
                   clientVersion: true,
                   linkKind: link.linkKind,
                   flags,
+                  analyticsState,
                 });
           return server;
         },
         endpoint,
       )(capped, env, ctx),
     );
+    if (analyticsReq && (res.status === 400 || res.status === 403)) {
+      await trackPreDispatchMcpRejection(analyticsReq, res.status, {
+        env,
+        flags,
+        endpoint,
+        user,
+        agent,
+        credential: oauthCred,
+        linkKind: link.linkKind,
+        clientVersion: true,
+        exec: ctx,
+        startedAt,
+        state: analyticsState,
+      });
+    }
     if (grantId) {
       const version = clientVersionOf(
         server?.server.getClientVersion()?.version,

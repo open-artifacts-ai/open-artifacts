@@ -6,6 +6,11 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import {
+  CLIENT_CAPABILITIES_META_KEY,
+  CLIENT_INFO_META_KEY,
+  PROTOCOL_VERSION_META_KEY,
+} from "@modelcontextprotocol/server";
 import { LINK_KIND_HEADER, newMachineToken } from "@oa/bus-protocol";
 import {
   ANALYTICS_MCP_TRACKING_FLAG,
@@ -105,6 +110,26 @@ function rpcReq(
       ...extraHeaders,
     },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }),
+  });
+}
+
+function rpcBatchReq(
+  url: string,
+  token: string,
+  bodies: Array<Record<string, unknown>>,
+  extraHeaders: Record<string, string> = {},
+): Request {
+  return new Request(url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...extraHeaders,
+    },
+    body: JSON.stringify(
+      bodies.map((b, i) => ({ jsonrpc: "2.0", id: i + 1, ...b })),
+    ),
   });
 }
 
@@ -254,7 +279,11 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
 
   it("normalizeMcpProtocolVersion and normalizeMcpDurationMs enforce strict formats", () => {
     expect(normalizeMcpProtocolVersion("2025-06-18")).toBe("2025-06-18");
-    expect(normalizeMcpProtocolVersion(" 2025-11-25 ")).toBe("2025-11-25");
+    expect(normalizeMcpProtocolVersion("2025-11-25")).toBe("2025-11-25");
+    expect(normalizeMcpProtocolVersion("2026-07-28")).toBe("2026-07-28");
+    expect(normalizeMcpProtocolVersion(" 2025-11-25 ")).toBe("other");
+    expect(normalizeMcpProtocolVersion("\t2025-11-25")).toBe("other");
+    expect(normalizeMcpProtocolVersion("2025-11-25\n")).toBe("other");
     expect(normalizeMcpProtocolVersion("2025-6-18")).toBe("other");
     expect(normalizeMcpProtocolVersion("2025-06-18; evil")).toBe("other");
     expect(normalizeMcpProtocolVersion("not-a-version")).toBe("other");
@@ -333,7 +362,7 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
     ).toBe("forbidden");
   });
 
-  it("never emits for guest or empty userId callers", async () => {
+  it("fails closed: never emits without ctx or without an explicit valid non-guest role", async () => {
     const onFlags = {
       ...DEFAULT_RUNTIME_FLAGS,
       [ANALYTICS_MCP_TRACKING_FLAG]: true,
@@ -341,6 +370,25 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
     await sendMcpToolCalled(hostedEnv(), {
       userId: "guest-user-1",
       userRole: "guest",
+      endpoint: MCP_PATH,
+      toolName: "list_artifacts",
+      status: "ok",
+      durationMs: 10,
+      clientProduct: "claude_code",
+      authKind: "pat",
+    });
+    await sendMcpToolCalled(hostedEnv(), {
+      userId: "missing-role-user",
+      endpoint: MCP_PATH,
+      toolName: "list_artifacts",
+      status: "ok",
+      durationMs: 10,
+      clientProduct: "claude_code",
+      authKind: "pat",
+    });
+    await sendMcpToolCalled(hostedEnv(), {
+      userId: "invalid-role-user",
+      userRole: "unknown_role" as never,
       endpoint: MCP_PATH,
       toolName: "list_artifacts",
       status: "ok",
@@ -356,6 +404,42 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
       protocolVersion: "2025-06-18",
       authKind: "pat",
     });
+    await sendMcpSessionInitialized(hostedEnv(), {
+      userId: "   ",
+      userRole: "member",
+      endpoint: MCP_PATH,
+      clientProduct: "claude_code",
+      protocolVersion: "2025-06-18",
+      authKind: "pat",
+    });
+    await sendMcpSessionInitialized(hostedEnv(), {
+      userId: "missing-role-init",
+      endpoint: MCP_PATH,
+      clientProduct: "claude_code",
+      protocolVersion: "2025-06-18",
+      authKind: "pat",
+    });
+    // Calling trackMcpToolCalled / trackMcpSessionInitialized WITHOUT ctx must
+    // fail closed and never fire-and-forget outside ctx.waitUntil.
+    trackMcpToolCalled(hostedEnv(), onFlags, {
+      userId: "member-no-ctx",
+      userRole: "member",
+      endpoint: MCP_PATH,
+      toolName: "list_artifacts",
+      status: "ok",
+      durationMs: 5,
+      clientProduct: "codex",
+      authKind: "pat",
+    });
+    trackMcpSessionInitialized(hostedEnv(), onFlags, {
+      userId: "member-no-ctx",
+      userRole: "member",
+      endpoint: MEMORY_MCP_PATH,
+      clientProduct: "codex",
+      protocolVersion: "2026-07-28",
+      authKind: "oauth",
+    });
+    // Calling with ctx but missing role, guest role, or non-member role must also fail closed.
     trackMcpToolCalled(
       hostedEnv(),
       onFlags,
@@ -368,6 +452,20 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
         durationMs: 5,
         clientProduct: "codex",
         authKind: "oauth",
+      },
+      fakeCtx,
+    );
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "no-role-user-2",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 5,
+        clientProduct: "codex",
+        authKind: "pat",
       },
       fakeCtx,
     );
@@ -384,8 +482,55 @@ describe("MCP analytics strict privacy allowlists (#4251)", () => {
       },
       fakeCtx,
     );
+    trackMcpSessionInitialized(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "no-role-init-2",
+        endpoint: MCP_PATH,
+        clientProduct: "codex",
+        protocolVersion: "2025-06-18",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
     await flushFakeCtx();
+    await Promise.resolve();
+    expect(held).toHaveLength(0);
     expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Positive control: explicit valid non-guest member role + valid ctx emits via ctx.waitUntil.
+    trackMcpToolCalled(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "member-ok-1",
+        userRole: "member",
+        endpoint: MCP_PATH,
+        toolName: "list_artifacts",
+        status: "ok",
+        durationMs: 5,
+        clientProduct: "claude_code",
+        authKind: "pat",
+      },
+      fakeCtx,
+    );
+    trackMcpSessionInitialized(
+      hostedEnv(),
+      onFlags,
+      {
+        userId: "owner-ok-1",
+        userRole: "owner",
+        endpoint: MEMORY_MCP_PATH,
+        clientProduct: "codex",
+        protocolVersion: "2026-07-28",
+        authKind: "oauth",
+      },
+      fakeCtx,
+    );
+    expect(held).toHaveLength(2);
+    await flushFakeCtx();
+    expect(mcpEvents()).toHaveLength(2);
   });
 });
 
@@ -975,5 +1120,315 @@ describe("MCP PostHog tracking end-to-end across /mcp and /memory/mcp (#4251)", 
     expect(res3.status).toBe(200);
     const body3 = await res3.text();
     expect(body3).toContain("items");
+  });
+
+  it("tracks authenticated pre-dispatch 403 (read-only PAT + mixed batch) and 400 (protocol header/body mismatch) failures without double-emitting", async () => {
+    const email = `mcp-predispatch-${tag}@x.com`;
+    const u = await login(email);
+    const roPat = (await createPat(env, u.userId, "ro-pat-secret", "read"))
+      .token;
+    const fullPat = (await createPat(env, u.userId, "full-pat", "full")).token;
+    const e = trackedEnv();
+    const expectedDistinctId = await memberDistinctId(e, u.userId);
+
+    // 1. Read-only PAT single write denied on /mcp (403 -> forbidden)
+    const r1 = await callMcpRpc(
+      rpcReq(
+        MCP_URL,
+        roPat,
+        {
+          method: "tools/call",
+          params: {
+            name: "publish_artifact",
+            arguments: { title: "nope", format: "markdown", content: "secret" },
+          },
+        },
+        { [LINK_KIND_HEADER]: "claude_code" },
+      ),
+      e,
+    );
+    expect(r1.status).toBe(403);
+
+    // 2. Read-only PAT single write denied on /memory/mcp (403 -> forbidden)
+    const r2 = await callMcpRpc(
+      rpcReq(MEMORY_URL, roPat, {
+        method: "tools/call",
+        params: {
+          name: "save_memory",
+          arguments: { title: "nope", summary: "s", body: "secret" },
+        },
+      }),
+      e,
+    );
+    expect(r2.status).toBe(403);
+
+    // 3. Read-only PAT mixed read/write batch on /mcp (403 -> forbidden for each tools/call)
+    const r3 = await callMcpRpc(
+      rpcBatchReq(MCP_URL, roPat, [
+        {
+          method: "tools/call",
+          params: { name: "list_artifacts", arguments: {} },
+        },
+        {
+          method: "tools/call",
+          params: {
+            name: "publish_artifact",
+            arguments: { title: "nope", format: "markdown", content: "secret" },
+          },
+        },
+      ]),
+      e,
+    );
+    expect(r3.status).toBe(403);
+
+    // 4. Read-only PAT allowed read on /mcp (200 -> exactly 1 ok event, zero double-emission)
+    const r4 = await callMcpRpc(
+      rpcReq(MCP_URL, roPat, {
+        method: "tools/call",
+        params: { name: "list_artifacts", arguments: {} },
+      }),
+      e,
+    );
+    expect(r4.status).toBe(200);
+
+    // 5. MCP-Protocol-Version header/body mismatch on /mcp tools/call (400 -> invalid_input)
+    const r5 = await callMcpRpc(
+      rpcReq(
+        MCP_URL,
+        fullPat,
+        {
+          method: "tools/call",
+          params: {
+            name: "list_artifacts",
+            arguments: {},
+            _meta: {
+              [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+              [CLIENT_CAPABILITIES_META_KEY]: {},
+              [CLIENT_INFO_META_KEY]: { name: "codex", version: "1.0.0" },
+            },
+          },
+        },
+        {
+          "mcp-protocol-version": "2025-11-25",
+          "mcp-method": "tools/call",
+          "mcp-name": "list_artifacts",
+        },
+      ),
+      e,
+    );
+    expect(r5.status).toBe(400);
+
+    // 6. MCP-Protocol-Version header/body mismatch on /memory/mcp tools/call (400 -> invalid_input)
+    const r6 = await callMcpRpc(
+      rpcReq(
+        MEMORY_URL,
+        fullPat,
+        {
+          method: "tools/call",
+          params: {
+            name: "load_memory",
+            arguments: {},
+            _meta: {
+              [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+              [CLIENT_CAPABILITIES_META_KEY]: {},
+              [CLIENT_INFO_META_KEY]: { name: "cursor", version: "1.0.0" },
+            },
+          },
+        },
+        {
+          "mcp-protocol-version": "2025-11-25",
+          "mcp-method": "tools/call",
+          "mcp-name": "load_memory",
+        },
+      ),
+      e,
+    );
+    expect(r6.status).toBe(400);
+
+    // 7. Legacy initialize with modern MCP-Protocol-Version header on /mcp (400 -> invalid_input)
+    const r7 = await callMcpRpc(
+      rpcReq(
+        MCP_URL,
+        fullPat,
+        {
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-11-25",
+            capabilities: {},
+            clientInfo: { name: "claude-code", version: "1.0.0" },
+          },
+        },
+        { "mcp-protocol-version": "2026-07-28" },
+      ),
+      e,
+    );
+    expect(r7.status).toBe(400);
+
+    const events = mcpEvents();
+    expect(events).toHaveLength(8);
+    for (const ev of events) {
+      expect(ev.event).toBe("mcp_tool_called");
+      expect(ev.distinct_id).toBe(expectedDistinctId);
+    }
+
+    expect(events[0].properties).toMatchObject({
+      endpoint: "/mcp",
+      tool_name: "publish_artifact",
+      status: "error",
+      error_code: "forbidden",
+      client_product: "claude_code",
+      auth_kind: "pat",
+    });
+    expect(events[1].properties).toMatchObject({
+      endpoint: "/memory/mcp",
+      tool_name: "save_memory",
+      status: "error",
+      error_code: "forbidden",
+      auth_kind: "pat",
+    });
+    expect(events[2].properties).toMatchObject({
+      endpoint: "/mcp",
+      tool_name: "list_artifacts",
+      status: "error",
+      error_code: "forbidden",
+      auth_kind: "pat",
+    });
+    expect(events[3].properties).toMatchObject({
+      endpoint: "/mcp",
+      tool_name: "publish_artifact",
+      status: "error",
+      error_code: "forbidden",
+      auth_kind: "pat",
+    });
+    expect(events[4].properties).toMatchObject({
+      endpoint: "/mcp",
+      tool_name: "list_artifacts",
+      status: "ok",
+      auth_kind: "pat",
+    });
+    expect("error_code" in events[4].properties).toBe(false);
+    expect(events[5].properties).toMatchObject({
+      endpoint: "/mcp",
+      tool_name: "list_artifacts",
+      status: "error",
+      error_code: "invalid_input",
+      client_product: "codex",
+      auth_kind: "pat",
+    });
+    expect(events[6].properties).toMatchObject({
+      endpoint: "/memory/mcp",
+      tool_name: "load_memory",
+      status: "error",
+      error_code: "invalid_input",
+      client_product: "cursor",
+      auth_kind: "pat",
+    });
+    expect(events[7].properties).toMatchObject({
+      endpoint: "/mcp",
+      tool_name: "unknown",
+      status: "error",
+      error_code: "invalid_input",
+      client_product: "claude_code",
+      auth_kind: "pat",
+    });
+
+    // Flag OFF emits zero PostHog calls for pre-dispatch 403 / 400 rejections.
+    fetchSpy.mockClear();
+    const offEnv = hostedEnv({ FLAG_OVERRIDES: `${MEMORY_FLAG}=1` });
+    const off403 = await callMcpRpc(
+      rpcReq(MCP_URL, roPat, {
+        method: "tools/call",
+        params: {
+          name: "publish_artifact",
+          arguments: { title: "x", format: "markdown", content: "y" },
+        },
+      }),
+      offEnv,
+    );
+    expect(off403.status).toBe(403);
+    expect(mcpEvents()).toEqual([]);
+  });
+
+  it("tracks server/discover as mcp_session_initialized on both /mcp and /memory/mcp and enforces strict untrimmed protocol_version", async () => {
+    const email = `mcp-discover-${tag}@x.com`;
+    const u = await login(email);
+    const pat = (await createPat(env, u.userId, "pat-discover")).token;
+    const e = trackedEnv();
+    const expectedDistinctId = await memberDistinctId(e, u.userId);
+
+    const discoverReq = (url: string, clientName: string) =>
+      rpcReq(
+        url,
+        pat,
+        {
+          method: "server/discover",
+          params: {
+            _meta: {
+              [PROTOCOL_VERSION_META_KEY]: "2026-07-28",
+              [CLIENT_CAPABILITIES_META_KEY]: {},
+              [CLIENT_INFO_META_KEY]: { name: clientName, version: "2.0.0" },
+            },
+          },
+        },
+        {
+          "mcp-protocol-version": "2026-07-28",
+          "mcp-method": "server/discover",
+        },
+      );
+
+    // 1. server/discover on /mcp
+    const d1 = await callMcpRpc(discoverReq(MCP_URL, "claude-code"), e);
+    expect(d1.status).toBe(200);
+    expect(d1.text).toContain("2026-07-28");
+
+    // 2. server/discover on /memory/mcp
+    const d2 = await callMcpRpc(discoverReq(MEMORY_URL, "codex-cli"), e);
+    expect(d2.status).toBe(200);
+    expect(d2.text).toContain("2026-07-28");
+
+    // 3. initialize with whitespace-padded protocolVersion (" 2025-11-25 ") -> strictly "other"
+    const i3 = await callMcpRpc(
+      rpcReq(MCP_URL, pat, {
+        method: "initialize",
+        params: {
+          protocolVersion: " 2025-11-25 ",
+          capabilities: {},
+          clientInfo: { name: "opencode", version: "1.0.0" },
+        },
+      }),
+      e,
+    );
+    expect(i3.status).toBe(200);
+
+    const events = mcpEvents();
+    expect(events).toHaveLength(3);
+
+    expect(events[0].event).toBe("mcp_session_initialized");
+    expect(events[0].distinct_id).toBe(expectedDistinctId);
+    expect(events[0].properties).toMatchObject({
+      endpoint: "/mcp",
+      client_product: "claude_code",
+      protocol_version: "2026-07-28",
+      auth_kind: "pat",
+      $geoip_disable: true,
+    });
+
+    expect(events[1].event).toBe("mcp_session_initialized");
+    expect(events[1].distinct_id).toBe(expectedDistinctId);
+    expect(events[1].properties).toMatchObject({
+      endpoint: "/memory/mcp",
+      client_product: "codex",
+      protocol_version: "2026-07-28",
+      auth_kind: "pat",
+      $geoip_disable: true,
+    });
+
+    expect(events[2].event).toBe("mcp_session_initialized");
+    expect(events[2].properties).toMatchObject({
+      endpoint: "/mcp",
+      client_product: "opencode",
+      protocol_version: "other",
+      auth_kind: "pat",
+    });
   });
 });

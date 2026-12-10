@@ -1,10 +1,16 @@
 // #4251: privacy-safe PostHog tracking hooks for `/mcp` and `/memory/mcp`.
-// Wraps `initialize` and `tools/call` on the per-request McpServer only when
+// Wraps `initialize`, `server/discover`, and `tools/call` on the per-request
+// McpServer (plus authenticated pre-dispatch 400/403 rejections) only when
 // BOTH `analyticsOn(env)` and Quonfig `analytics.mcp_tracking` are true.
 // When off (the default in prod) or self-hosted, returns immediately with zero
 // wrapping, zero D1 work, and zero network calls.
 
-import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
+import {
+  type CallToolResult,
+  CLIENT_INFO_META_KEY,
+  type McpServer,
+  PROTOCOL_VERSION_META_KEY,
+} from "@modelcontextprotocol/server";
 import type { Member, RuntimeFlags } from "@oa/shared";
 import { isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
@@ -49,6 +55,10 @@ type ServerInternals = {
   _requestHandlers: Map<string, ReqHandler>;
 };
 
+export type McpTrackingState = {
+  handled: boolean;
+};
+
 export type InstrumentMcpOptions = {
   env: Env;
   flags: RuntimeFlags;
@@ -59,6 +69,7 @@ export type InstrumentMcpOptions = {
   linkKind?: string;
   clientVersion?: boolean;
   exec?: Pick<ExecutionContext, "waitUntil">;
+  state?: McpTrackingState;
 };
 
 const asRecord = (v: unknown): Record<string, unknown> | undefined =>
@@ -177,37 +188,52 @@ export function errorCodeFromThrown(e: unknown): McpAnalyticsErrorCode {
 }
 
 /**
- * Installs non-blocking `initialize` and `tools/call` PostHog tracking on a
- * per-request `McpServer`. No-ops synchronously when `analytics.mcp_tracking`
- * is off, analytics is off, or the caller is not an active member.
+ * Installs non-blocking `initialize`, `server/discover`, and `tools/call`
+ * PostHog tracking on a per-request `McpServer`. No-ops synchronously when
+ * `analytics.mcp_tracking` is off, analytics is off, `exec.waitUntil` is
+ * absent, or the caller is not an active non-guest member.
  */
 export function instrumentMcpServer(
   server: McpServer,
   opts: InstrumentMcpOptions,
 ): void {
   if (!mcpTrackingOn(opts.env, opts.flags)) return;
-  if (!opts.user.id || isGuestRole(opts.user.role)) return;
+  if (!opts.exec || typeof opts.exec.waitUntil !== "function") return;
+  if (!opts.user.id.trim() || isGuestRole(opts.user.role)) return;
 
   const authKind = authKindOf(opts.credential, opts.agent);
   const handlers = (server.server as unknown as ServerInternals)
     ._requestHandlers;
   if (!handlers) return;
 
-  const initHandler = handlers.get("initialize");
-  if (initHandler) {
-    handlers.set("initialize", async (request, extraCtx) => {
-      const res = await initHandler(request, extraCtx);
+  const wrappedSessionHandlers = new WeakSet<ReqHandler>();
+  const wrapSessionInitHandler = (handler: ReqHandler): ReqHandler => {
+    if (wrappedSessionHandlers.has(handler)) return handler;
+    const wrapped: ReqHandler = async (request, extraCtx) => {
+      const res = await handler(request, extraCtx);
+      if (opts.state) opts.state.handled = true;
       const params = asRecord(request.params);
-      const clientInfo = asRecord(params?.clientInfo);
+      const meta = asRecord(params?._meta) ?? extraCtx?.mcpReq?._meta;
+      const clientInfo =
+        asRecord(params?.clientInfo) ?? asRecord(meta?.[CLIENT_INFO_META_KEY]);
       const resRec = asRecord(res);
       const clientProduct = detectMcpClientProduct({
-        clientInfoName: asString(clientInfo?.name),
-        meta: asRecord(params?._meta) ?? extraCtx?.mcpReq?._meta,
+        clientInfoName:
+          asString(clientInfo?.name) ??
+          envelopeClientNameOf(extraCtx) ??
+          server.server.getClientVersion()?.name,
+        meta,
         agent: opts.agent,
         linkKind: opts.linkKind,
         clientVersion: opts.clientVersion,
         userAgent: headerOf(extraCtx, "user-agent"),
       });
+      const protocolVersion =
+        asString(params?.protocolVersion) ??
+        headerOf(extraCtx, "mcp-protocol-version") ??
+        asString(meta?.[PROTOCOL_VERSION_META_KEY]) ??
+        server.server.getNegotiatedProtocolVersion() ??
+        asString(resRec?.protocolVersion);
       trackMcpSessionInitialized(
         opts.env,
         opts.flags,
@@ -216,16 +242,32 @@ export function instrumentMcpServer(
           userRole: opts.user.role,
           endpoint: opts.endpoint,
           clientProduct,
-          protocolVersion:
-            asString(params?.protocolVersion) ??
-            asString(resRec?.protocolVersion),
+          protocolVersion,
           authKind,
         },
         opts.exec,
       );
       return res;
-    });
+    };
+    wrappedSessionHandlers.add(wrapped);
+    return wrapped;
+  };
+
+  for (const method of ["initialize", "server/discover"] as const) {
+    const existing = handlers.get(method);
+    if (existing) handlers.set(method, wrapSessionInitHandler(existing));
   }
+
+  // `serveModern` installs the `server/discover` handler after the server
+  // factory returns (`installModernOnlyHandlers`), so intercept late handler
+  // registrations to wrap `server/discover` (and `initialize`) automatically.
+  const origSet = handlers.set.bind(handlers);
+  handlers.set = (method: string, handler: ReqHandler) => {
+    if (method === "initialize" || method === "server/discover") {
+      return origSet(method, wrapSessionInitHandler(handler));
+    }
+    return origSet(method, handler);
+  };
 
   const callHandler = handlers.get("tools/call");
   if (callHandler) {
@@ -247,6 +289,7 @@ export function instrumentMcpServer(
         const result = (await callHandler(request, extraCtx)) as
           | CallToolResult
           | undefined;
+        if (opts.state) opts.state.handled = true;
         const durationMs = Date.now() - started;
         const isError = result?.isError === true;
         trackMcpToolCalled(
@@ -267,6 +310,7 @@ export function instrumentMcpServer(
         );
         return result;
       } catch (e) {
+        if (opts.state) opts.state.handled = true;
         const durationMs = Date.now() - started;
         trackMcpToolCalled(
           opts.env,
@@ -287,5 +331,81 @@ export function instrumentMcpServer(
         throw e;
       }
     });
+  }
+}
+
+/**
+ * Emits `mcp_tool_called` with `status: "error"` and fixed enum `error_code`
+ * (`"forbidden"` for 403, `"invalid_input"` for 400) via `ctx.waitUntil(...)`
+ * when an authenticated member's `tools/call` (single or batch), `initialize`,
+ * or `server/discover` request is rejected before reaching the MCP server
+ * handler. Never double-emits if `opts.state?.handled` is already true.
+ */
+export async function trackPreDispatchMcpRejection(
+  req: {
+    method: string;
+    headers: Headers;
+    clone: () => { json: () => Promise<unknown> };
+  },
+  status: number,
+  opts: InstrumentMcpOptions & { startedAt?: number },
+): Promise<void> {
+  if (status !== 400 && status !== 403) return;
+  if (opts.state?.handled) return;
+  if (!mcpTrackingOn(opts.env, opts.flags)) return;
+  if (!opts.exec || typeof opts.exec.waitUntil !== "function") return;
+  if (!opts.user.id.trim() || isGuestRole(opts.user.role)) return;
+  if (req.method.toUpperCase() !== "POST") return;
+  let parsed: unknown;
+  try {
+    parsed = await req.clone().json();
+  } catch {
+    return;
+  }
+  const messages = Array.isArray(parsed) ? parsed : [parsed];
+  const errorCode: McpAnalyticsErrorCode =
+    status === 403 ? "forbidden" : "invalid_input";
+  const authKind = authKindOf(opts.credential, opts.agent);
+  const durationMs =
+    opts.startedAt !== undefined ? Date.now() - opts.startedAt : 0;
+  const userAgent = req.headers.get("user-agent") ?? undefined;
+  for (const rawMsg of messages) {
+    const msg = asRecord(rawMsg);
+    const method = asString(msg?.method);
+    if (
+      method !== "tools/call" &&
+      method !== "initialize" &&
+      method !== "server/discover"
+    ) {
+      continue;
+    }
+    const params = asRecord(msg?.params);
+    const meta = asRecord(params?._meta);
+    const clientInfo =
+      asRecord(params?.clientInfo) ?? asRecord(meta?.[CLIENT_INFO_META_KEY]);
+    const clientProduct = detectMcpClientProduct({
+      clientInfoName: asString(clientInfo?.name),
+      meta,
+      agent: opts.agent,
+      linkKind: opts.linkKind,
+      clientVersion: opts.clientVersion,
+      userAgent,
+    });
+    trackMcpToolCalled(
+      opts.env,
+      opts.flags,
+      {
+        userId: opts.user.id,
+        userRole: opts.user.role,
+        endpoint: opts.endpoint,
+        toolName: method === "tools/call" ? asString(params?.name) : undefined,
+        status: "error",
+        errorCode,
+        durationMs,
+        clientProduct,
+        authKind,
+      },
+      opts.exec,
+    );
   }
 }
