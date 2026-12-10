@@ -182,6 +182,87 @@ describe("T3 Code thread detection & identity", () => {
     expect(JSON.stringify(err.content)).toContain("T3CODE_THREAD_ID");
   });
 
+  it("t3codeServer detects provider: antigravity from Antigravity env and refuses Antigravity subagents", async () => {
+    const hellos: Hello[] = [];
+    const serverByAgentEnv = t3codeServer({
+      env: () => ({
+        T3CODE_THREAD_ID: "thr-t3-agy-1",
+        ANTIGRAVITY_AGENT: "1",
+      }),
+      pid: () => 4322,
+      cwd: () => "/work/repo",
+      connect: async (h) => {
+        hellos.push(h);
+        return fakeClient("t3-agy");
+      },
+    });
+    const okRes = await callMcpTool(serverByAgentEnv, "self");
+    expect(okRes.isError).not.toBe(true);
+    expect(hellos).toHaveLength(1);
+    expect(hellos[0]).toMatchObject({
+      kind: "t3code",
+      agent_ref: "t3code:thr-t3-agy-1",
+      pid: 4322,
+      cwd: "/work/repo",
+      t3code: { thread_id: "thr-t3-agy-1", provider: "antigravity" },
+    });
+
+    // ANTIGRAVITY_CONVERSATION_ID alone also marks provider: "antigravity".
+    const serverByConvEnv = t3codeServer({
+      env: () => ({
+        T3CODE_THREAD_ID: "thr-t3-agy-2",
+        ANTIGRAVITY_CONVERSATION_ID: "conv-main-2",
+      }),
+      pid: () => 4323,
+      cwd: () => "/work/repo",
+      connect: async (h) => {
+        hellos.push(h);
+        return fakeClient("t3-agy-2");
+      },
+    });
+    const okConvRes = await callMcpTool(
+      serverByConvEnv,
+      "self",
+      {},
+      {
+        [AGY_META_CONVERSATION]: "conv-main-2",
+        [AGY_META_ROOT_CONVERSATION]: "conv-main-2",
+      },
+    );
+    expect(okConvRes.isError).not.toBe(true);
+    expect(hellos).toHaveLength(2);
+    expect(hellos[1]).toMatchObject({
+      kind: "t3code",
+      agent_ref: "t3code:thr-t3-agy-2",
+      t3code: { thread_id: "thr-t3-agy-2", provider: "antigravity" },
+    });
+
+    // Subagent (root_conversation_id !== conversation_id) is refused.
+    const subRes = await callMcpTool(
+      serverByAgentEnv,
+      "self",
+      {},
+      {
+        [AGY_META_CONVERSATION]: "conv-child",
+        [AGY_META_ROOT_CONVERSATION]: "conv-parent",
+      },
+    );
+    expect(subRes.isError).toBe(true);
+    expect(JSON.stringify(subRes.content)).toContain(AGY_SUBAGENT_REFUSAL);
+    expect(hellos).toHaveLength(2);
+
+    // root_conversation_id without conversation_id is refused.
+    const rootOnlyRes = await callMcpTool(
+      serverByAgentEnv,
+      "self",
+      {},
+      { [AGY_META_ROOT_CONVERSATION]: "conv-parent" },
+    );
+    expect(rootOnlyRes.isError).toBe(true);
+    expect(JSON.stringify(rootOnlyRes.content)).toContain(AGY_UNATTRIBUTED);
+    expect(hellos).toHaveLength(2);
+  });
+
   it("codexServer preserves full identity, thread pinning, and subagent checks under T3CODE_THREAD_ID", async () => {
     const codexHellos: Hello[] = [];
     const codex = codexServer({
@@ -281,38 +362,29 @@ describe("T3 Code thread detection & identity", () => {
     expect(codexHellos).toHaveLength(1);
   });
 
-  it("antigravityServer preserves full conversation and subagent refusals under T3CODE_THREAD_ID", async () => {
+  it("antigravityServer bypasses findAgy and agy-hello under T3CODE_THREAD_ID while keeping subagent refusals", async () => {
     const busDir = mkdtempSync(join(tmpdir(), "oa-t3-agy-"));
     try {
       const agyPid = 4444;
       const procStart = "Tue Dec  8 21:00:00 2026";
-      writeAgyConversation(
-        busDir,
-        {
-          pid: agyPid,
-          procStart,
-          conversationId: "conv-parent",
-          cwd: "/work/agy",
-        },
-        () => true,
-      );
-
       const agyHellos: Hello[] = [];
+      // No agy-hello conversation files in busDir AND parent is NOT an agy binary:
+      // T3 Code isolated Antigravity still succeeds and falls back to cwd().
       const agy = antigravityServer({
         env: () => ({ T3CODE_THREAD_ID: "thr-agy-1" }),
         pid: () => 2222,
-        ppid: agyPid,
-        proc: (p) => (p === agyPid ? { ppid: 1, name: "/usr/bin/agy" } : null),
-        cwd: () => "/work/agy",
+        ppid: 9999,
+        proc: () => ({ ppid: 1, name: "bash" }),
+        cwd: () => "/work/t3-agy",
         busHome: () => busDir,
-        procStart: (p) => (p === agyPid ? procStart : null),
+        procStart: () => null,
         connect: async (h) => {
           agyHellos.push(h);
           return fakeClient();
         },
       });
 
-      // Main joined conversation succeeds and identifies as t3code:<threadId>.
+      // Main conversation without any agy-hello record succeeds and sends t3code hello with provider: "antigravity".
       const mainRes = await callMcpTool(
         agy,
         "self",
@@ -327,22 +399,23 @@ describe("T3 Code thread detection & identity", () => {
       expect(agyHellos[0]).toMatchObject({
         kind: "t3code",
         agent_ref: "t3code:thr-agy-1",
-        cwd: "/work/agy",
+        pid: 2222,
+        cwd: "/work/t3-agy",
         t3code: { thread_id: "thr-agy-1", provider: "antigravity" },
       });
 
-      // Child subagent (root_conversation_id !== conversation_id) is refused under T3 Code,
-      // even when the child conversation itself has a joined record.
-      writeAgyConversation(
-        busDir,
-        {
-          pid: agyPid,
-          procStart,
-          conversationId: "conv-child",
-          cwd: "/work/agy",
-        },
-        () => true,
-      );
+      // Call with no _meta at all also succeeds under T3CODE_THREAD_ID.
+      const plainRes = await callMcpTool(agy, "self");
+      expect(plainRes.isError).not.toBe(true);
+      expect(agyHellos).toHaveLength(2);
+      expect(agyHellos[1]).toMatchObject({
+        kind: "t3code",
+        agent_ref: "t3code:thr-agy-1",
+        cwd: "/work/t3-agy",
+        t3code: { thread_id: "thr-agy-1", provider: "antigravity" },
+      });
+
+      // Child subagent (root_conversation_id !== conversation_id) is refused under T3 Code.
       const subRes = await callMcpTool(
         agy,
         "self",
@@ -354,10 +427,46 @@ describe("T3 Code thread detection & identity", () => {
       );
       expect(subRes.isError).toBe(true);
       expect(JSON.stringify(subRes.content)).toContain(AGY_SUBAGENT_REFUSAL);
-      expect(agyHellos).toHaveLength(1);
+      expect(agyHellos).toHaveLength(2);
 
-      // Non-T3 Antigravity (no T3CODE_THREAD_ID) preserves named-conversation behavior (#3593):
-      // a joined child conversation with root_conversation_id !== conversation_id still speaks as itself.
+      // root_conversation_id without conversation_id is refused.
+      const rootOnlyRes = await callMcpTool(
+        agy,
+        "self",
+        {},
+        {
+          [AGY_META_ROOT_CONVERSATION]: "conv-parent",
+        },
+      );
+      expect(rootOnlyRes.isError).toBe(true);
+      expect(JSON.stringify(rootOnlyRes.content)).toContain(AGY_UNATTRIBUTED);
+      expect(agyHellos).toHaveLength(2);
+
+      // Malformed conversation_id is refused.
+      const badConvRes = await callMcpTool(
+        agy,
+        "self",
+        {},
+        {
+          [AGY_META_CONVERSATION]: "../escape",
+        },
+      );
+      expect(badConvRes.isError).toBe(true);
+      expect(JSON.stringify(badConvRes.content)).toContain(AGY_UNATTRIBUTED);
+      expect(agyHellos).toHaveLength(2);
+
+      // Non-T3 Antigravity (no T3CODE_THREAD_ID) STILL requires findAgy, conversation record,
+      // and preserves named-conversation behavior (#3593).
+      writeAgyConversation(
+        busDir,
+        {
+          pid: agyPid,
+          procStart,
+          conversationId: "conv-child",
+          cwd: "/work/agy",
+        },
+        () => true,
+      );
       const nonT3Hellos: Hello[] = [];
       const nonT3Agy = antigravityServer({
         env: () => ({}),
@@ -389,62 +498,26 @@ describe("T3 Code thread detection & identity", () => {
         cwd: "/work/agy",
       });
 
-      // root_conversation_id without conversation_id is refused.
-      const rootOnlyRes = await callMcpTool(
-        agy,
+      const nonT3Unjoined = await callMcpTool(
+        nonT3Agy,
         "self",
         {},
-        {
-          [AGY_META_ROOT_CONVERSATION]: "conv-parent",
-        },
+        { [AGY_META_CONVERSATION]: "conv-unjoined" },
       );
-      expect(rootOnlyRes.isError).toBe(true);
-      expect(JSON.stringify(rootOnlyRes.content)).toContain(AGY_UNATTRIBUTED);
-      expect(agyHellos).toHaveLength(1);
+      expect(nonT3Unjoined.isError).toBe(true);
+      expect(JSON.stringify(nonT3Unjoined.content)).toContain(AGY_NOT_JOINED);
 
-      // Unjoined child conversation_id (even without root_conversation_id) is refused.
-      const unjoinedChildRes = await callMcpTool(
-        agy,
-        "self",
-        {},
-        {
-          [AGY_META_CONVERSATION]: "conv-unjoined-child",
-        },
-      );
-      expect(unjoinedChildRes.isError).toBe(true);
-      expect(JSON.stringify(unjoinedChildRes.content)).toContain(
-        AGY_NOT_JOINED,
-      );
-      expect(agyHellos).toHaveLength(1);
-
-      // Multiple live conversations with omitted conversation_id fails closed.
-      writeAgyConversation(
-        busDir,
-        {
-          pid: agyPid,
-          procStart,
-          conversationId: "conv-second",
-          cwd: "/work/agy",
-        },
-        () => true,
-      );
-      const ambiguousRes = await callMcpTool(agy, "self");
-      expect(ambiguousRes.isError).toBe(true);
-      expect(JSON.stringify(ambiguousRes.content)).toContain(AGY_UNATTRIBUTED);
-      expect(agyHellos).toHaveLength(1);
-
-      // Process not under agy is refused even when T3CODE_THREAD_ID is set.
-      const nonAgy = antigravityServer({
-        env: () => ({ T3CODE_THREAD_ID: "thr-agy-1" }),
+      const nonT3NotAgy = antigravityServer({
+        env: () => ({}),
         ppid: 9999,
         proc: () => ({ ppid: 1, name: "bash" }),
         busHome: () => busDir,
         procStart: () => procStart,
         connect: async () => fakeClient(),
       });
-      const nonAgyRes = await callMcpTool(nonAgy, "self");
-      expect(nonAgyRes.isError).toBe(true);
-      expect(JSON.stringify(nonAgyRes.content)).toContain(NOT_UNDER_AGY);
+      const nonT3NotAgyRes = await callMcpTool(nonT3NotAgy, "self");
+      expect(nonT3NotAgyRes.isError).toBe(true);
+      expect(JSON.stringify(nonT3NotAgyRes.content)).toContain(NOT_UNDER_AGY);
     } finally {
       rmSync(busDir, { recursive: true, force: true });
     }
@@ -530,5 +603,52 @@ describe("T3 Code thread detection & identity", () => {
       },
     );
     expect(agySub).toBeUndefined();
+
+    // Main Antigravity conversation inside T3 Code gets a valid t3code link session
+    // without needing agy-hello conversation files.
+    const agyMain = await resolveArtifactsLinkSession(
+      {
+        "antigravity.google/conversation_id": "conv-main",
+        "antigravity.google/root_conversation_id": "conv-main",
+      },
+      {
+        pid: 5556,
+        ppid: 5554,
+        cwd: "/work/t3-wt",
+        env: { T3CODE_THREAD_ID: "thr-link-9" },
+      },
+    );
+    expect(agyMain && "hello" in agyMain ? agyMain.key : undefined).toBe(
+      "t3code:thr-link-9",
+    );
+    expect(
+      agyMain && "hello" in agyMain ? agyMain.hello : undefined,
+    ).toMatchObject({
+      kind: "t3code",
+      agent_ref: "t3code:thr-link-9",
+      cwd: "/work/t3-wt",
+      t3code: { thread_id: "thr-link-9", provider: "antigravity" },
+    });
+
+    // Antigravity env without _meta under T3 Code still detects provider: "antigravity".
+    const agyEnvOnly = await resolveArtifactsLinkSession(
+      {},
+      {
+        pid: 5557,
+        ppid: 5554,
+        cwd: "/work/t3-wt",
+        env: {
+          T3CODE_THREAD_ID: "thr-link-9",
+          ANTIGRAVITY_AGENT: "1",
+        },
+      },
+    );
+    expect(
+      agyEnvOnly && "hello" in agyEnvOnly ? agyEnvOnly.hello : undefined,
+    ).toMatchObject({
+      kind: "t3code",
+      agent_ref: "t3code:thr-link-9",
+      t3code: { thread_id: "thr-link-9", provider: "antigravity" },
+    });
   });
 });

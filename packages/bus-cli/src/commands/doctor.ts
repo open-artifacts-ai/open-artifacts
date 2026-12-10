@@ -42,6 +42,8 @@ import {
   checkAdapters,
   codexProxyProblem,
   type Harness,
+  hasStandaloneAgy,
+  inspectT3AgyConfigs,
   machineProxyStatus,
   opencodeProxyProblem,
   opencodeV1Configured,
@@ -441,18 +443,38 @@ export async function doctor(ctx: Ctx): Promise<number> {
         busHome: ctx.home,
         env: ctx.env,
       });
-      const plugin = agyPluginProblem(ctx.userHome);
+      const standaloneAgy = hasStandaloneAgy({
+        home: ctx.userHome,
+        which: ctx.which,
+      });
+      const t3Agy = inspectT3AgyConfigs({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.(),
+      });
+      const plugin = standaloneAgy ? agyPluginProblem(ctx.userHome) : undefined;
       if (bad?.problem === "malformed")
         fail(c.agyMalformed(tilde(ctx, bad.file)));
       else if (plugin?.problem === "foreign")
         fail(c.agyPluginForeign(tilde(ctx, plugin.dir)));
       else if (wiring[h] === "configured") pass(c.wired(h));
       else fail(c.notWired(h));
+      for (const pr of t3Agy.problems) {
+        if (pr.problem === "missing-oa-bus")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} is missing oa_bus. Run ${ctx.busCmd} install.`,
+          ]);
+        else if (pr.problem === "missing-proxy")
+          fail([
+            `T3 Code Antigravity config ${tilde(ctx, pr.file)} is missing the machine MCP proxy entry for ${pr.origin}. Run ${ctx.busCmd} install.`,
+          ]);
+      }
       if (bad?.problem === "disabled" && wiring[h] === "configured")
         warn(c.agyDisabled());
       say(ctx, `Antigravity — ${habitsLine(ctx)}`);
       // agy S5: each Open Artifacts entry, and whether it links pages.
-      if (wired && bad?.problem !== "malformed")
+      if (standaloneAgy && wired && bad?.problem !== "malformed")
         try {
           const deps = {
             home: ctx.userHome,
@@ -489,7 +511,7 @@ export async function doctor(ctx: Ctx): Promise<number> {
       if (plugin?.problem === "off" && wiring[h] === "configured")
         warn(c.agyPluginOff());
       // agy S3: the always-allow rule for exactly the watcher's line.
-      if (wiring[h] === "configured") {
+      if (standaloneAgy && wiring[h] === "configured") {
         const bin = ctx.service.argv?.();
         // agy S2b: the watcher's line pins the home, default too, like the hook.
         const rule = agyRuleState(
@@ -553,8 +575,21 @@ export async function doctor(ctx: Ctx): Promise<number> {
         which: ctx.which,
         fetch: ctx.fetch,
       });
+      const t3Agy = inspectT3AgyConfigs({
+        home: ctx.userHome,
+        busHome: ctx.home,
+        env: ctx.env,
+        busBin: ctx.service.argv?.(),
+      });
+      const t3AgyBlocking = t3Agy.problems.filter(
+        (pr) => pr.problem !== "disabled",
+      );
       if (t3.token.state === "ok") {
-        pass(c.wired(h));
+        if (t3AgyBlocking.length === 0) {
+          pass(c.wired(h));
+        } else {
+          fail(c.notWired(h));
+        }
       } else if (t3.token.state === "open") {
         fail([
           `T3 Code token ${tilde(ctx, t3.token.path)} must have mode 0600. Run chmod 600 on it.`,

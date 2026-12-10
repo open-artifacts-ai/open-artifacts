@@ -7,9 +7,15 @@
 
 import { randomBytes } from "node:crypto";
 import {
+  chmodSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmdirSync,
@@ -18,7 +24,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { busHome } from "@oa/bus-adapter-claude-code";
+import { busHome, resolveT3CodeHome } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 
 /** The plugin's folder name, which agy also keys its on/off switch by. */
@@ -281,5 +287,121 @@ export function agyPluginProblem(
       : undefined;
   } catch {
     return undefined;
+  }
+}
+
+function isRealDir(p: string): boolean {
+  try {
+    const st = lstatSync(p);
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function isRealFile(p: string): boolean {
+  try {
+    const st = lstatSync(p);
+    return !st.isSymbolicLink() && st.isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Discovers isolated T3 Code Antigravity provider `mcp_config.json` files at
+ * `<T3CODE_HOME>/userdata/providers/antigravity/*\/config/mcp_config.json`.
+ * Uses `lstatSync` on every traversed component so symlinked directories or
+ * symlinked config files are strictly refused and never followed.
+ */
+export function discoverT3AgyMcpConfigs(
+  home: string,
+  env: Record<string, string | undefined> = {},
+): string[] {
+  const t3Home = resolveT3CodeHome(env, home);
+  const userdataDir = join(t3Home, "userdata");
+  const providersDir = join(userdataDir, "providers");
+  const agyDir = join(providersDir, "antigravity");
+  if (
+    !isRealDir(t3Home) ||
+    !isRealDir(userdataDir) ||
+    !isRealDir(providersDir) ||
+    !isRealDir(agyDir)
+  ) {
+    return [];
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(agyDir).sort();
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  for (const entry of entries) {
+    if (
+      !entry ||
+      entry === "." ||
+      entry === ".." ||
+      entry.includes("/") ||
+      entry.includes("\\")
+    ) {
+      continue;
+    }
+    const providerDir = join(agyDir, entry);
+    if (!isRealDir(providerDir)) continue;
+    const configDir = join(providerDir, "config");
+    if (!isRealDir(configDir)) continue;
+    const mcpFile = join(configDir, "mcp_config.json");
+    if (!isRealFile(mcpFile)) continue;
+    found.push(mcpFile);
+  }
+  return found;
+}
+
+/** Reads a regular file without following symlinks (`O_NOFOLLOW`). */
+export function readRegularNoFollow(filePath: string): string {
+  const fd = openSync(
+    filePath,
+    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`${filePath} is not a regular file; left it untouched`);
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Atomically writes a regular file without following symlinks on the file or its parent dir. */
+export function writeRegularNoFollow(filePath: string, text: string): void {
+  const dir = dirname(filePath);
+  if (!isRealDir(dir)) {
+    throw new Error(
+      `${dir} is a symlink or not a directory; left it untouched`,
+    );
+  }
+  let mode = 0o644;
+  try {
+    const st = lstatSync(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(
+        `${filePath} is a symlink or not a regular file; left it untouched`,
+      );
+    }
+    mode = st.mode & 0o777;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const tmp = `${filePath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, text, { mode, flag: "wx" });
+    chmodSync(tmp, mode);
+    renameSync(tmp, filePath);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
   }
 }

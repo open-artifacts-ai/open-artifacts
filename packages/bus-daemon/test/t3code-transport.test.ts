@@ -26,6 +26,7 @@ import {
   attestT3Code,
   attestT3CodeSync,
   darwinProcEnv,
+  parseDarwinProcargs2,
   parseDarwinPsEnv,
 } from "../src/attest.ts";
 import { CODEX_REFUSALS, type CodexAttestor } from "../src/codex-attest.ts";
@@ -776,17 +777,199 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
     expect(
       parseDarwinPsEnv("/bin/other T3CODE_THREAD_ID=thr-victim\n", `${argv}\n`),
     ).toBeNull();
+  });
 
-    // darwinProcEnv runner integration
-    const parsedFromPs = darwinProcEnv(5555, (args) => {
-      if (args[0] === "-ww") return `${argv}\n`;
-      if (args[0] === "eww") {
-        return `${argv} HOME=/Users/leo T3CODE_THREAD_ID=thr-mac-ok\n`;
+  it("reads exact NUL-delimited macOS KERN_PROCARGS2 via parseDarwinProcargs2 and darwinProcEnv", () => {
+    const buildProcargs2 = (opts: {
+      argc?: number;
+      execPath?: string;
+      execPadNuls?: number;
+      argv?: string[];
+      envPadNuls?: number;
+      envp?: string[];
+      trailingNuls?: number;
+      endian?: "LE" | "BE";
+    }): Buffer => {
+      const endian = opts.endian ?? "LE";
+      const argvList = opts.argv ?? ["/usr/local/bin/node", "index.js"];
+      const argc = opts.argc ?? argvList.length;
+      const head = Buffer.alloc(4);
+      if (endian === "BE") head.writeInt32BE(argc, 0);
+      else head.writeInt32LE(argc, 0);
+      const parts: Buffer[] = [
+        head,
+        Buffer.from(`${opts.execPath ?? "/usr/local/bin/node"}\0`, "utf8"),
+        Buffer.alloc(opts.execPadNuls ?? 3),
+      ];
+      for (const a of argvList) {
+        parts.push(Buffer.from(`${a}\0`, "utf8"));
       }
-      return null;
+      if (opts.envPadNuls) parts.push(Buffer.alloc(opts.envPadNuls));
+      for (const e of opts.envp ?? []) {
+        parts.push(Buffer.from(`${e}\0`, "utf8"));
+      }
+      if (opts.trailingNuls) parts.push(Buffer.alloc(opts.trailingNuls));
+      return Buffer.concat(parts);
+    };
+
+    // Exact macOS T3 Code failure case from #2688:
+    // T3_ACP_MCP_AUTHORIZATION=Bearer <tok> and /Applications/T3 Code (Beta).app/...
+    // immediately before T3CODE_THREAD_ID must parse cleanly.
+    const realMacBuf = buildProcargs2({
+      execPath:
+        "/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)",
+      execPadNuls: 5,
+      argv: [
+        "/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)",
+        "--workspace",
+        "/Users/leo/My Repo/with spaces",
+        "T3CODE_THREAD_ID=thr-argv-decoy",
+      ],
+      envPadNuls: 2,
+      envp: [
+        "HOME=/Users/leo",
+        "T3_ACP_MCP_AUTHORIZATION=Bearer tok_secret_12345",
+        "T3_APP_PATH=/Applications/T3 Code (Beta).app/Contents/Resources/app",
+        "T3CODE_THREAD_ID=thr-mac-real-2688",
+        "SHELL=/bin/zsh",
+      ],
+      trailingNuls: 4,
     });
-    expect(parsedFromPs).toEqual({ T3CODE_THREAD_ID: "thr-mac-ok" });
+    expect(parseDarwinProcargs2(realMacBuf, "LE")).toEqual({
+      HOME: "/Users/leo",
+      T3_ACP_MCP_AUTHORIZATION: "Bearer tok_secret_12345",
+      T3_APP_PATH: "/Applications/T3 Code (Beta).app/Contents/Resources/app",
+      T3CODE_THREAD_ID: "thr-mac-real-2688",
+      SHELL: "/bin/zsh",
+    });
+
+    // Big-endian endian parameter support
+    const beBuf = buildProcargs2({
+      endian: "BE",
+      argv: ["/bin/node", "mcp"],
+      envp: ["T3CODE_THREAD_ID=thr-be-1"],
+    });
+    expect(parseDarwinProcargs2(beBuf, "BE")).toEqual({
+      T3CODE_THREAD_ID: "thr-be-1",
+    });
+
+    // Values containing "=" preserve everything after the first "="
+    const eqBuf = buildProcargs2({
+      envp: ["OPTS=a=1 b=2", "T3CODE_THREAD_ID=thr-eq-1"],
+    });
+    expect(parseDarwinProcargs2(eqBuf, "LE")).toEqual({
+      OPTS: "a=1 b=2",
+      T3CODE_THREAD_ID: "thr-eq-1",
+    });
+
+    // Anti-smuggling: T3CODE_THREAD_ID=victim inside another var's value is NOT a T3CODE_THREAD_ID key
+    const smuggledBuf = buildProcargs2({
+      argv: ["/bin/sh", "-c", "T3CODE_THREAD_ID=thr-victim"],
+      envp: [
+        "FOO=bar T3CODE_THREAD_ID=thr-victim",
+        "OTHER_T3CODE_THREAD_ID=thr-victim",
+        "SHELL=/bin/zsh",
+      ],
+    });
+    const smuggledEnv = parseDarwinProcargs2(smuggledBuf, "LE");
+    expect(smuggledEnv).toEqual({
+      FOO: "bar T3CODE_THREAD_ID=thr-victim",
+      OTHER_T3CODE_THREAD_ID: "thr-victim",
+      SHELL: "/bin/zsh",
+    });
+    expect(smuggledEnv?.T3CODE_THREAD_ID).toBeUndefined();
+
+    // Anti-smuggling: duplicate T3CODE_THREAD_ID entries -> fail closed (null)
+    const dupBuf = buildProcargs2({
+      envp: [
+        "T3CODE_THREAD_ID=thr-victim",
+        "HOME=/Users/leo",
+        "T3CODE_THREAD_ID=thr-sibling",
+      ],
+    });
+    expect(parseDarwinProcargs2(dupBuf, "LE")).toBeNull();
+
+    // Empty envp -> {}
+    const emptyEnvBuf = buildProcargs2({ argv: ["/bin/node"], envp: [] });
+    expect(parseDarwinProcargs2(emptyEnvBuf, "LE")).toEqual({});
+
+    // Invalid / truncated buffers -> fail closed (null)
+    expect(parseDarwinProcargs2(Buffer.alloc(0), "LE")).toBeNull();
+    expect(parseDarwinProcargs2(Buffer.alloc(7), "LE")).toBeNull();
+
+    // Invalid argc (< 0 or > 65536) -> fail closed (null)
+    expect(
+      parseDarwinProcargs2(
+        buildProcargs2({
+          argc: -1,
+          argv: [],
+          envp: ["T3CODE_THREAD_ID=thr-1"],
+        }),
+        "LE",
+      ),
+    ).toBeNull();
+    expect(
+      parseDarwinProcargs2(
+        buildProcargs2({
+          argc: 65537,
+          argv: [],
+          envp: ["T3CODE_THREAD_ID=thr-1"],
+        }),
+        "LE",
+      ),
+    ).toBeNull();
+
+    // Truncated exec_path (no NUL terminator)
+    const noExecNul = Buffer.concat([
+      Buffer.from([1, 0, 0, 0]),
+      Buffer.from("/usr/bin/node", "utf8"),
+    ]);
+    expect(parseDarwinProcargs2(noExecNul, "LE")).toBeNull();
+
+    // Truncated argv (fewer than argc NUL-terminated strings)
+    expect(
+      parseDarwinProcargs2(
+        buildProcargs2({ argc: 3, argv: ["node", "script.js"], envp: [] }),
+        "LE",
+      ),
+    ).toBeNull();
+
+    // Truncated envp entry (missing trailing NUL terminator)
+    const truncEnv = Buffer.concat([
+      buildProcargs2({ argv: ["node"], envp: [] }),
+      Buffer.from("T3CODE_THREAD_ID=thr-trunc", "utf8"),
+    ]);
+    expect(parseDarwinProcargs2(truncEnv, "LE")).toBeNull();
+
+    // darwinProcEnv runner integration: verifies exact JXA args, base64 12-byte MIB,
+    // no pid interpolation in script, and fail-closed on errors/garbage
+    const capturedCalls: string[][] = [];
+    const parsedFromOsascript = darwinProcEnv(5555, (args) => {
+      capturedCalls.push(args);
+      return `${realMacBuf.toString("base64")}\n`;
+    });
+    expect(parsedFromOsascript?.T3CODE_THREAD_ID).toBe("thr-mac-real-2688");
+    expect(capturedCalls).toHaveLength(1);
+    const callArgs = capturedCalls[0]!;
+    expect(callArgs[0]).toBe("-l");
+    expect(callArgs[1]).toBe("JavaScript");
+    expect(callArgs[2]).toBe("-e");
+    expect(callArgs[3]).not.toContain("5555");
+    expect(callArgs[3]).toContain('ObjC["import"]("Foundation")');
+    expect(callArgs[3]).toContain('ObjC.bindFunction("sysctl"');
+    expect(callArgs[4]).toBe("--");
+    const mibDecoded = Buffer.from(callArgs[5]!, "base64");
+    expect(mibDecoded.length).toBe(12);
+    expect(mibDecoded.readInt32LE(0)).toBe(1); // CTL_KERN
+    expect(mibDecoded.readInt32LE(4)).toBe(49); // KERN_PROCARGS2
+    expect(mibDecoded.readInt32LE(8)).toBe(5555);
+
+    // Fail closed on invalid pid, null runner, empty output, or invalid base64
+    expect(darwinProcEnv(0, () => realMacBuf.toString("base64"))).toBeNull();
+    expect(darwinProcEnv(-1, () => realMacBuf.toString("base64"))).toBeNull();
     expect(darwinProcEnv(5555, () => null)).toBeNull();
+    expect(darwinProcEnv(5555, () => "")).toBeNull();
+    expect(darwinProcEnv(5555, () => "not-valid-base64!!!")).toBeNull();
 
     // attestT3CodeSync on darwin: matching thread succeeds, sibling mismatch fails, unreadable env fails closed
     const t3Home = makeTmp("oa-t3-mac-att-");
@@ -812,16 +995,23 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       ancestors: (p: number) => (p === 1234 ? [1234, 7777, 1] : [p, 1]),
     };
 
+    const okProcargs = buildProcargs2({
+      envp: [
+        "T3_ACP_MCP_AUTHORIZATION=Bearer tok_abc",
+        "T3_BIN=/Applications/T3 Code (Beta).app/Contents/MacOS/T3 Code (Beta)",
+        "T3CODE_THREAD_ID=thr-mac-ok",
+      ],
+    });
+    const siblingProcargs = buildProcargs2({
+      envp: ["T3CODE_THREAD_ID=thr-mac-sibling"],
+    });
+
     // Matching darwin env
     expect(
       attestT3CodeSync(macHello, {
         ...macDeps,
         t3codeProcEnv: () =>
-          darwinProcEnv(1234, (args) =>
-            args[0] === "eww"
-              ? `${argv} T3CODE_THREAD_ID=thr-mac-ok\n`
-              : `${argv}\n`,
-          ),
+          darwinProcEnv(1234, () => `${okProcargs.toString("base64")}\n`),
       }),
     ).toEqual({ ok: true, pid: 7777 });
 
@@ -830,11 +1020,7 @@ describe("T3 Code runtime discovery, SSRF guard & token storage", () => {
       attestT3CodeSync(macHello, {
         ...macDeps,
         t3codeProcEnv: () =>
-          darwinProcEnv(1234, (args) =>
-            args[0] === "eww"
-              ? `${argv} T3CODE_THREAD_ID=thr-mac-sibling\n`
-              : `${argv}\n`,
-          ),
+          darwinProcEnv(1234, () => `${siblingProcargs.toString("base64")}\n`),
       }).ok,
     ).toBe(false);
 

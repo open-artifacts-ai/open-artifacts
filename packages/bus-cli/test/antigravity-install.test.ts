@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jsoncValue } from "@oa/bus-adapter-mcp-json";
+import { writeT3CodeToken } from "@oa/bus-daemon";
 import { describe, expect, it, vi } from "vitest";
 import { doctor } from "../src/commands/doctor.ts";
 import { install } from "../src/commands/install.ts";
@@ -22,9 +23,15 @@ import {
   type AdapterDeps,
   agyProblem,
   checkAdapters,
+  inspectT3AgyConfigs,
   installAdapters,
   uninstallAdapters,
 } from "../src/steps/adapters.ts";
+import {
+  discoverT3AgyMcpConfigs,
+  readRegularNoFollow,
+  writeRegularNoFollow,
+} from "../src/steps/antigravity.ts";
 import { leftoverTargets } from "../src/steps/leftovers.ts";
 import { type Fake, fakeCtx, HUB, LABEL, status, TOKEN } from "./fake.ts";
 
@@ -322,5 +329,244 @@ describe("oa-bus mcp antigravity (agy S1b)", () => {
     const load = vi.fn(async () => ({}));
     expect(await mcp("antigravity", fakeCtx(), load)).toBeUndefined();
     expect(load).toHaveBeenCalledWith("antigravity");
+  });
+});
+
+describe("T3 Code isolated Antigravity mcp_config.json wiring (#2688)", () => {
+  const t3AgyPath = (t3Home: string, hash: string) =>
+    join(
+      t3Home,
+      "userdata",
+      "providers",
+      "antigravity",
+      hash,
+      "config",
+      "mcp_config.json",
+    );
+
+  const writeMachine = (busHome: string) => {
+    mkdirSync(busHome, { recursive: true });
+    writeFileSync(
+      join(busHome, "machine.json"),
+      JSON.stringify({
+        hub: HUB,
+        machine_id: "m",
+        label: LABEL,
+        machine_token: TOKEN,
+      }),
+      { mode: 0o600 },
+    );
+  };
+
+  it("handles 0-byte mcp_config.json and multiple provider hashes across install, check, and uninstall", async () => {
+    const { h, deps } = setup({ onPath: false });
+    const busHome = join(h, ".oa-bus");
+    writeMachine(busHome);
+
+    const t3Home = join(h, ".t3");
+    const cfgA = t3AgyPath(t3Home, "hash-alpha");
+    const cfgB = t3AgyPath(t3Home, "hash-beta");
+    // 0-byte file in hash-alpha, existing user server in hash-beta
+    put(cfgA, "");
+    put(
+      cfgB,
+      JSON.stringify(
+        {
+          mcpServers: {
+            custom: { command: "npx", args: ["custom-mcp"] },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+
+    expect(discoverT3AgyMcpConfigs(h)).toEqual([cfgA, cfgB]);
+    expect(checkAdapters(deps).antigravity).toBe("missing");
+
+    const installed = await installAdapters({
+      ...deps,
+      busHome,
+      hub: HUB,
+    });
+    expect(installed.installed).toContain("antigravity");
+
+    // Both provider configs have oa_bus AND open-artifacts (mcp-artifacts proxy)
+    for (const file of [cfgA, cfgB]) {
+      const parsed = JSON.parse(read(file));
+      expect(parsed.mcpServers.oa_bus).toEqual(ours(busHome));
+      expect(parsed.mcpServers["open-artifacts"]).toEqual({
+        command: BIN[0],
+        args: [BIN[1], "mcp-artifacts", "--instance", HUB],
+      });
+    }
+    // Existing custom server in hash-beta preserved
+    expect(JSON.parse(read(cfgB)).mcpServers.custom).toEqual({
+      command: "npx",
+      args: ["custom-mcp"],
+    });
+    // Standalone ~/.gemini/config/mcp_config.json was not unnecessarily created
+    expect(() =>
+      lstatSync(join(h, ".gemini/config/mcp_config.json")),
+    ).toThrow();
+
+    expect(checkAdapters({ ...deps, busHome }).antigravity).toBe("configured");
+    expect(
+      inspectT3AgyConfigs({ home: h, busHome, busBin: BIN }).problems,
+    ).toEqual([]);
+
+    // Idempotent second install changes nothing
+    const beforeA = read(cfgA);
+    const inoA = statSync(cfgA).ino;
+    await installAdapters({ ...deps, busHome, hub: HUB });
+    expect(read(cfgA)).toBe(beforeA);
+    expect(statSync(cfgA).ino).toBe(inoA);
+
+    // Uninstall cleanly removes oa_bus and open-artifacts from both configs
+    const removed = await uninstallAdapters({ ...deps, busHome });
+    expect(removed.removed).toContain("antigravity");
+    expect(JSON.parse(read(cfgA))).toEqual({});
+    expect(JSON.parse(read(cfgB))).toEqual({
+      mcpServers: {
+        custom: { command: "npx", args: ["custom-mcp"] },
+      },
+    });
+  });
+
+  it("refuses symlinked directories and symlinked mcp_config.json files without touching targets", async () => {
+    const { h, deps } = setup({ onPath: false });
+    const busHome = join(h, ".oa-bus");
+    writeMachine(busHome);
+
+    const t3Home = join(h, "custom-t3");
+    const env = { T3CODE_HOME: t3Home };
+
+    // Outside target files that must never be touched
+    const secretFile = join(h, "outside-secret.json");
+    const secretContent = '{"mcpServers":{"secret":{"command":"keep"}}}\n';
+    put(secretFile, secretContent);
+
+    const outsideDir = join(h, "outside-provider");
+    const outsideConfigFile = join(outsideDir, "config", "mcp_config.json");
+    put(outsideConfigFile, secretContent);
+
+    // 1. Symlinked mcp_config.json inside real provider dir
+    const symFile = t3AgyPath(t3Home, "hash-sym-file");
+    mkdirSync(join(symFile, ".."), { recursive: true });
+    symlinkSync(secretFile, symFile);
+
+    // 2. Symlinked provider hash directory
+    const symHashDir = join(
+      t3Home,
+      "userdata",
+      "providers",
+      "antigravity",
+      "hash-sym-dir",
+    );
+    symlinkSync(outsideDir, symHashDir);
+
+    // 3. Symlinked config directory
+    const symConfigParent = join(
+      t3Home,
+      "userdata",
+      "providers",
+      "antigravity",
+      "hash-sym-cfg",
+    );
+    mkdirSync(symConfigParent, { recursive: true });
+    symlinkSync(join(outsideDir, "config"), join(symConfigParent, "config"));
+
+    // 4. One legitimate real 0-byte config alongside the symlinks
+    const goodFile = t3AgyPath(t3Home, "hash-real");
+    put(goodFile, "");
+
+    expect(discoverT3AgyMcpConfigs(h, env)).toEqual([goodFile]);
+    expect(() => readRegularNoFollow(symFile)).toThrow();
+    expect(() => writeRegularNoFollow(symFile, "{}\n")).toThrow();
+
+    await installAdapters({ ...deps, busHome, env, hub: HUB });
+
+    // Real file was wired; symlink targets remain completely untouched
+    expect(JSON.parse(read(goodFile)).mcpServers.oa_bus).toEqual(ours(busHome));
+    expect(read(secretFile)).toBe(secretContent);
+    expect(read(outsideConfigFile)).toBe(secretContent);
+
+    // Symlinked userdata root refuses all discovery
+    const symT3Home = join(h, "sym-t3-root");
+    mkdirSync(symT3Home, { recursive: true });
+    symlinkSync(join(t3Home, "userdata"), join(symT3Home, "userdata"));
+    expect(discoverT3AgyMcpConfigs(h, { T3CODE_HOME: symT3Home })).toEqual([]);
+  });
+
+  it("doctor refuses to report Antigravity or T3 Code wired when a T3 Antigravity config is missing oa_bus or mcp-artifacts", async () => {
+    const ctx = make(false, {
+      which: (c) => c === "agy" || c === "t3",
+    });
+    const t3Home = join(ctx.userHome, ".t3");
+    const t3Cfg = t3AgyPath(t3Home, "hash-doc-1");
+    // Valid T3 token exists, and standalone Antigravity is wired via install FIRST
+    writeT3CodeToken(ctx.home, {
+      token: "t3_doc_valid_token",
+      t3Home,
+      label: "oa-bus",
+      source: "cli",
+    });
+    expect(await install({ label: LABEL, hub: HUB }, ctx)).toBe(0);
+
+    // Now T3 Code creates a fresh 0-byte isolated Antigravity mcp_config.json
+    put(t3Cfg, "");
+
+    // 1. Both oa_bus and mcp-artifacts missing -> doctor MUST NOT report Antigravity or T3 Code wired
+    const docMissing = make(false, {
+      home: ctx.home,
+      userHome: ctx.userHome,
+      which: (c) => c === "agy" || c === "t3",
+    });
+    const code1 = await doctor(docMissing);
+    const out1 = docMissing.all().join("\n");
+    expect(code1).toBe(1);
+    expect(out1).not.toContain("Antigravity wired");
+    expect(out1).not.toContain("T3 Code wired");
+    expect(out1).toContain("Antigravity is not wired");
+    expect(out1).toContain("T3 Code is not wired");
+
+    // 2. Only oa_bus present, mcp-artifacts missing -> STILL must not report wired
+    put(
+      t3Cfg,
+      JSON.stringify({ mcpServers: { oa_bus: ours(ctx.home) } }, null, 2) +
+        "\n",
+    );
+    const docNoProxy = make(false, {
+      home: ctx.home,
+      userHome: ctx.userHome,
+      which: (c) => c === "agy" || c === "t3",
+    });
+    const code2 = await doctor(docNoProxy);
+    const out2 = docNoProxy.all().join("\n");
+    expect(code2).toBe(1);
+    expect(out2).not.toContain("Antigravity wired");
+    expect(out2).not.toContain("T3 Code wired");
+    expect(out2).toContain("missing the machine MCP proxy entry");
+
+    // 3. Re-running install wires the T3 Antigravity config -> doctor now reports both wired
+    expect(
+      await install(
+        { label: LABEL, hub: HUB },
+        make(false, {
+          home: ctx.home,
+          userHome: ctx.userHome,
+          which: (c) => c === "agy" || c === "t3",
+        }),
+      ),
+    ).toBe(0);
+    const docOk = make(false, {
+      home: ctx.home,
+      userHome: ctx.userHome,
+      which: (c) => c === "agy" || c === "t3",
+    });
+    await doctor(docOk);
+    const out3 = docOk.all().join("\n");
+    expect(out3).toContain("[[success]]✓[[/success]]  Antigravity wired");
+    expect(out3).toContain("[[success]]✓[[/success]]  T3 Code wired");
   });
 });

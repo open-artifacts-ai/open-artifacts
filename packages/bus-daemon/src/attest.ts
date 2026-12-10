@@ -6,6 +6,7 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
+import { endianness } from "node:os";
 import {
   basename,
   dirname,
@@ -206,6 +207,34 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
 const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
 const T3_PS_TIMEOUT_MS = 1500;
 const T3_PS_MAX_BUFFER = 4 * 1024 * 1024;
+const DARWIN_CTL_KERN = 1;
+const DARWIN_KERN_PROCARGS2 = 49;
+const DARWIN_PROCARGS2_MAX_ARGC = 65_536;
+const DARWIN_PROCARGS2_MAX_BYTES = 2 * 1024 * 1024;
+
+const DARWIN_PROCARGS2_JXA = [
+  'ObjC["import"]("Foundation");',
+  'ObjC.bindFunction("sysctl", ["int", ["void *", "unsigned int", "void *", "void *", "void *", "unsigned long"]]);',
+  "function run(argv) {",
+  '  if (!argv || argv.length < 1) return "";',
+  "  var mib = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0);",
+  '  if (!mib || mib.length !== 12) return "";',
+  '  var size = Ref("unsigned long");',
+  "  size[0] = 0;",
+  '  if ($.sysctl(mib.bytes, 3, null, size, null, 0) !== 0) return "";',
+  "  var needed = Number(size[0]);",
+  '  if (!needed || needed <= 0) return "";',
+  `  var cap = ${DARWIN_PROCARGS2_MAX_BYTES};`,
+  "  var allocSize = Math.min(needed + 4096, cap);",
+  "  var buf = $.NSMutableData.dataWithLength(allocSize);",
+  '  if (!buf) return "";',
+  "  size[0] = allocSize;",
+  '  if ($.sysctl(mib.bytes, 3, buf.mutableBytes, size, null, 0) !== 0) return "";',
+  "  var actual = Number(size[0]);",
+  '  if (!actual || actual <= 0 || actual > allocSize) return "";',
+  "  return ObjC.unwrap(buf.subdataWithRange($.NSMakeRange(0, actual)).base64EncodedStringWithOptions(0));",
+  "}",
+].join("\n");
 
 const DARWIN_ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
 
@@ -322,20 +351,115 @@ export function parseDarwinPsEnv(
 }
 
 /**
- * Reads an own-UID process's `T3CODE_THREAD_ID` environment variable on macOS
- * via `ps eww -p <pid> -o args=` (stripped of argv via `ps -ww -p <pid> -o args=`).
+ * Parses a raw macOS `KERN_PROCARGS2` buffer (`sysctl([CTL_KERN=1,
+ * KERN_PROCARGS2=49, pid])`) into exact NUL-delimited environment entries.
+ *
+ * Layout:
+ *   - 4-byte signed native-endian `argc` (`0 <= argc <= 65536`)
+ *   - NUL-terminated `exec_path`
+ *   - zero or more NUL alignment bytes
+ *   - exactly `argc` NUL-terminated `argv` strings
+ *   - optional leading NUL padding, then NUL-terminated `KEY=VALUE` `envp` strings
+ *
+ * Fails closed (`null`) if the buffer is too short, `argc` is invalid,
+ * `exec_path`/`argv`/`envp` is truncated without a NUL terminator, or duplicate
+ * `T3CODE_THREAD_ID` keys appear. Because entries are exact NUL-delimited C
+ * strings split on the first `=`, spaces or `T3CODE_THREAD_ID=...` substrings
+ * inside another variable's value can never smuggle or break parsing.
+ */
+export function parseDarwinProcargs2(
+  buf: Buffer,
+  endian: "LE" | "BE" = endianness(),
+): Record<string, string> | null {
+  if (buf.length < 8) return null;
+  const argc = endian === "BE" ? buf.readInt32BE(0) : buf.readInt32LE(0);
+  if (argc < 0 || argc > DARWIN_PROCARGS2_MAX_ARGC) return null;
+
+  // 1. Skip NUL-terminated exec_path.
+  let offset = 4;
+  const execEnd = buf.indexOf(0, offset);
+  if (execEnd === -1) return null;
+  offset = execEnd + 1;
+
+  // 2. Skip alignment NUL bytes between exec_path and argv[0].
+  while (offset < buf.length && buf[offset] === 0) {
+    offset += 1;
+  }
+
+  // 3. Skip exactly argc NUL-terminated argv strings (fail closed if truncated).
+  for (let i = 0; i < argc; i += 1) {
+    if (offset >= buf.length) return null;
+    const end = buf.indexOf(0, offset);
+    if (end === -1) return null;
+    offset = end + 1;
+  }
+
+  // 4. Skip any leading NUL padding before envp.
+  while (offset < buf.length && buf[offset] === 0) {
+    offset += 1;
+  }
+
+  // 5. Parse remaining NUL-terminated envp entries, splitting on the first "=".
+  const env: Record<string, string> = {};
+  let seenT3ThreadId = false;
+  while (offset < buf.length) {
+    const end = buf.indexOf(0, offset);
+    if (end === -1) return null;
+    if (end === offset) {
+      offset = end + 1;
+      continue;
+    }
+    const entry = buf.subarray(offset, end).toString("utf8");
+    offset = end + 1;
+    const eq = entry.indexOf("=");
+    if (eq <= 0) continue;
+    const key = entry.slice(0, eq);
+    const value = entry.slice(eq + 1);
+    if (key === "T3CODE_THREAD_ID") {
+      if (seenT3ThreadId) return null;
+      seenT3ThreadId = true;
+    }
+    if (key === "__proto__") continue;
+    env[key] = value;
+  }
+  return env;
+}
+
+/**
+ * Reads an own-UID process's exact NUL-delimited environment on macOS via
+ * `sysctl([CTL_KERN=1, KERN_PROCARGS2=49, pid])` using stock macOS
+ * `/usr/bin/osascript -l JavaScript`. Passes the 12-byte native-endian Int32
+ * MIB base64-encoded as `argv[0]` (never interpolating `pid` into the script).
  * Returns `null` on any failure so callers fail closed.
  */
 export function darwinProcEnv(
   pid: number,
-  runPs?: (args: string[]) => string | null,
+  runOsascript?: (args: string[]) => string | null,
 ): Record<string, string> | null {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  const execPs =
-    runPs ??
-    ((args: string[]): string | null => {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return null;
+  const mib = Buffer.alloc(12);
+  if (endianness() === "BE") {
+    mib.writeInt32BE(DARWIN_CTL_KERN, 0);
+    mib.writeInt32BE(DARWIN_KERN_PROCARGS2, 4);
+    mib.writeInt32BE(pid, 8);
+  } else {
+    mib.writeInt32LE(DARWIN_CTL_KERN, 0);
+    mib.writeInt32LE(DARWIN_KERN_PROCARGS2, 4);
+    mib.writeInt32LE(pid, 8);
+  }
+  const args = [
+    "-l",
+    "JavaScript",
+    "-e",
+    DARWIN_PROCARGS2_JXA,
+    "--",
+    mib.toString("base64"),
+  ];
+  const execOsascript =
+    runOsascript ??
+    ((argv: string[]): string | null => {
       try {
-        return execFileSync(systemTool("ps"), args, {
+        return execFileSync(systemTool("osascript"), argv, {
           encoding: "utf8",
           timeout: T3_PS_TIMEOUT_MS,
           maxBuffer: T3_PS_MAX_BUFFER,
@@ -345,11 +469,15 @@ export function darwinProcEnv(
         return null;
       }
     });
-  const withoutEnv = execPs(["-ww", "-p", String(pid), "-o", "args="]);
-  if (withoutEnv === null) return null;
-  const withEnv = execPs(["eww", "-p", String(pid), "-o", "args="]);
-  if (withEnv === null) return null;
-  return parseDarwinPsEnv(withEnv, withoutEnv);
+  const raw = execOsascript(args);
+  if (raw === null) return null;
+  const b64 = raw.trim();
+  if (!b64 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+    return null;
+  }
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length < 8 || buf.length > DARWIN_PROCARGS2_MAX_BYTES) return null;
+  return parseDarwinProcargs2(buf);
 }
 
 function defaultT3CodeProcEnv(
