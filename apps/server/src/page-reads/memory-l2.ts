@@ -941,7 +941,6 @@ async function filterLiveSearchHits(
     if (p.kind === "memory") {
       memoryIds.add(p.id);
     } else if (!allowWorkspace) {
-      continue;
     } else if (p.kind === "artifact") {
       artifactIds.add(p.id);
     } else if (p.kind === "decision" || p.kind === "thread") {

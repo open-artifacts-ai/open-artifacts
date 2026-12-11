@@ -480,6 +480,10 @@ function Loaded({
   const imagesEnabled = useFlag(DOCS_IMAGES_FLAG);
   const imagesEnabledRef = useRef(imagesEnabled);
   imagesEnabledRef.current = imagesEnabled;
+  const imageCanCommentRef = useRef(canComment);
+  imageCanCommentRef.current = canComment;
+  const imageOnCommentRef = useRef<((quote: string) => void) | null>(null);
+  imageOnCommentRef.current = onCommentSelection ?? null;
 
   const extensions = useMemo(
     () => [
@@ -487,6 +491,8 @@ function Loaded({
       DocImagePasteDrop.configure({
         artifactId,
         enabledRef: imagesEnabledRef,
+        canCommentRef: imageCanCommentRef,
+        onCommentRef: imageOnCommentRef,
       }),
       ...collabExtensions({
         ydoc: room.ydoc,

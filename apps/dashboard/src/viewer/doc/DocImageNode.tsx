@@ -5,7 +5,14 @@ import {
   NodeViewWrapper,
   ReactNodeViewRenderer,
 } from "@tiptap/react";
-import { useState } from "react";
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+  useRef,
+  useState,
+} from "react";
+import { quoteLines } from "../comments/noteQuote";
 
 export type DocImageWidth = "fit" | "wide" | "full";
 
@@ -258,14 +265,54 @@ const docImagePasteKey = new PluginKey("docImagePaste");
 
 export interface DocImagePasteDropOptions {
   artifactId: string;
+  /** The docs.images flag: off means no controls, paste or drop (#4400). */
   enabledRef: { current: boolean };
+  /** Whether the viewer may comment (Comment / Ask Agent on an image). */
+  canCommentRef?: { current: boolean };
+  /** Hands a quoted image reference to the whole-page comment composer. */
+  onCommentRef?: { current: ((quote: string) => void) | null };
+}
+
+/** The window event the Docs bottom bar answers by opening Ask Agent (⌘J). */
+export const DOC_ASK_AGENT_EVENT = "oa-doc-ask-agent";
+
+const PRESETS: readonly DocImageWidth[] = ["fit", "wide", "full"];
+
+/**
+ * Snap a dragged width to a preset. The presets are the only widths the
+ * schema holds: fit is 76% of the column, wide the whole column, full bleeds
+ * past it.
+ */
+export function snapDocImageWidth(px: number, columnPx: number): DocImageWidth {
+  if (columnPx <= 0) return "fit";
+  const ratio = px / columnPx;
+  if (ratio < 0.88) return "fit";
+  if (ratio < 1.04) return "wide";
+  return "full";
+}
+
+/** Text a person typed, made safe for the schema's text attrs (no control chars, 500 max). */
+export function cleanImageText(value: string): string | null {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it strips
+  const clean = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ");
+  return clean.slice(0, 500).trim() ? clean.slice(0, 500) : null;
+}
+
+/** An image as the Markdown line doc.md holds, the anchor text of a comment on it. */
+export function docImageSource(alt: string | null, imageId: string): string {
+  return `![${alt ?? ""}](oa-doc-image://${imageId})`;
 }
 
 export const DocImagePasteDrop = Extension.create<DocImagePasteDropOptions>({
   name: "docImagePasteDrop",
 
   addOptions() {
-    return { artifactId: "", enabledRef: { current: false } };
+    return {
+      artifactId: "",
+      enabledRef: { current: false },
+      canCommentRef: { current: false },
+      onCommentRef: { current: null },
+    };
   },
 
   addProseMirrorPlugins() {
@@ -323,6 +370,13 @@ export const DocImagePasteDrop = Extension.create<DocImagePasteDropOptions>({
   },
 });
 
+function pasteDropOptions(editor: Editor): DocImagePasteDropOptions | null {
+  const ext = editor.extensionManager.extensions.find(
+    (e) => e.name === "docImagePasteDrop",
+  );
+  return (ext?.options as DocImagePasteDropOptions | undefined) ?? null;
+}
+
 function DocImageView({
   node,
   selected,
@@ -331,10 +385,11 @@ function DocImageView({
   deleteNode,
 }: NodeViewProps) {
   const {
-    src,
+    src: rawSrc,
     alt,
     caption,
     width,
+    imageId,
     uploadId,
     filename,
     uploading,
@@ -345,6 +400,7 @@ function DocImageView({
     alt: string | null;
     caption: string | null;
     width: DocImageWidth;
+    imageId: string | null;
     uploadId: string | null;
     filename: string | null;
     uploading: boolean;
@@ -352,8 +408,26 @@ function DocImageView({
     errorKind: "svg" | "unsupported" | "upload" | null;
   };
 
+  const opts = pasteDropOptions(editor);
+  const controlsOn = opts?.enabledRef.current === true;
+  const canComment = controlsOn && opts?.canCommentRef?.current === true;
+  // A doc.md or agent-written image carries only its imageId.
+  const src =
+    rawSrc ??
+    (imageId && opts?.artifactId
+      ? `/api/v1/artifacts/${opts.artifactId}/doc/images/${imageId}`
+      : null);
+
   const [altOpen, setAltOpen] = useState(false);
   const [altDraft, setAltDraft] = useState(alt ?? "");
+  const [dragPx, setDragPx] = useState<number | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startPx: number;
+    columnPx: number;
+    sign: 1 | -1;
+  } | null>(null);
 
   const widthClass =
     width === "wide"
@@ -385,12 +459,67 @@ function DocImageView({
   };
 
   const setWidth = (next: DocImageWidth) => {
-    updateAttributes({ width: next });
+    if (next !== width) updateAttributes({ width: next });
   };
 
   const saveAlt = () => {
-    updateAttributes({ alt: altDraft.trim() || null });
+    updateAttributes({ alt: cleanImageText(altDraft)?.trim() ?? null });
     setAltOpen(false);
+  };
+
+  const commentOnImage = () => {
+    if (!imageId) return;
+    const quote = quoteLines(docImageSource(alt, imageId));
+    if (quote) opts?.onCommentRef?.current?.(quote);
+  };
+
+  const askAboutImage = () => {
+    window.dispatchEvent(new CustomEvent(DOC_ASK_AGENT_EVENT));
+  };
+
+  const startResize = (sign: 1 | -1) => (e: PointerEvent) => {
+    const box = boxRef.current;
+    if (!box || !editable) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const column =
+      box.closest<HTMLElement>(".oa-doc-prose")?.clientWidth ||
+      box.parentElement?.parentElement?.clientWidth ||
+      box.offsetWidth;
+    dragRef.current = {
+      startX: e.clientX,
+      startPx: box.offsetWidth,
+      columnPx: column,
+      sign,
+    };
+    setDragPx(box.offsetWidth);
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+
+  const moveResize = (e: PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    // The figure is centred, so both edges move for one edge's drag.
+    const next = d.startPx + 2 * d.sign * (e.clientX - d.startX);
+    setDragPx(Math.max(80, next));
+  };
+
+  const endResize = (e: PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    dragRef.current = null;
+    const next = d.startPx + 2 * d.sign * (e.clientX - d.startX);
+    setDragPx(null);
+    setWidth(snapDocImageWidth(next, d.columnPx));
+  };
+
+  const keyResize = (e: KeyboardEvent) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const at = PRESETS.indexOf(width);
+    const grow = e.key === "ArrowRight";
+    const to = PRESETS[Math.min(2, Math.max(0, at + (grow ? 1 : -1)))];
+    if (to) setWidth(to);
   };
 
   if (uploading) {
@@ -475,62 +604,116 @@ function DocImageView({
     );
   }
 
+  const canEditImage = controlsOn && editable;
+  const showToolbar =
+    selected && Boolean(src) && (canEditImage || (canComment && !editable));
+  const tb = (label: string, extra = "") => ({
+    type: "button" as const,
+    className: `oa-doc-img-tb-btn ${extra}`.trim(),
+    "aria-label": label,
+    onMouseDown: (e: MouseEvent) => e.preventDefault(),
+  });
+
   return (
     <NodeViewWrapper
       className={`oa-doc-img ${widthClass} ${selected ? "oa-doc-img-selected" : ""}`}
       data-doc-image=""
       data-width={width}
+      style={
+        dragPx !== null ? { width: dragPx, transition: "none" } : undefined
+      }
     >
-      {selected && editable && src && (
+      {showToolbar && (
         <div className="oa-doc-img-tb-wrap" contentEditable={false}>
           <div
             className="oa-doc-img-toolbar"
             role="toolbar"
             aria-label="Selected image controls"
           >
-            {(["fit", "wide", "full"] as const).map((w) => (
-              <button
-                key={w}
-                type="button"
-                className={`oa-doc-img-tb-btn ${width === w ? "is-active" : ""}`}
-                aria-pressed={width === w}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setWidth(w)}
-              >
-                {w === "fit" ? "Fit" : w === "wide" ? "Wide" : "Full"}
-              </button>
-            ))}
-            <span className="oa-doc-img-tb-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className={`oa-doc-img-tb-btn ${altOpen ? "is-active" : ""}`}
-              aria-pressed={altOpen}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setAltDraft(alt ?? "");
-                setAltOpen((v) => !v);
-              }}
-            >
-              Alt
-            </button>
-            <span className="oa-doc-img-tb-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className="oa-doc-img-tb-btn is-danger"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={handleRemove}
-            >
-              Delete
-            </button>
+            {canEditImage && (
+              <>
+                {PRESETS.map((w) => (
+                  <button
+                    key={w}
+                    {...tb(
+                      w === "fit" ? "Fit" : w === "wide" ? "Wide" : "Full",
+                      width === w ? "is-active" : "",
+                    )}
+                    aria-pressed={width === w}
+                    onClick={() => setWidth(w)}
+                  >
+                    {w === "fit" ? "Fit" : w === "wide" ? "Wide" : "Full"}
+                  </button>
+                ))}
+                <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                <button
+                  {...tb("Alt", altOpen ? "is-active" : "")}
+                  aria-pressed={altOpen}
+                  aria-expanded={altOpen}
+                  onClick={() => {
+                    setAltDraft(alt ?? "");
+                    setAltOpen((v) => !v);
+                  }}
+                >
+                  Alt
+                </button>
+              </>
+            )}
+            {canComment && imageId && (
+              <>
+                <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                {opts?.onCommentRef?.current && (
+                  <button {...tb("Comment")} onClick={commentOnImage}>
+                    Comment
+                  </button>
+                )}
+                <button {...tb("Ask Agent")} onClick={askAboutImage}>
+                  Ask Agent
+                </button>
+              </>
+            )}
+            {canEditImage && (
+              <>
+                <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                <button {...tb("Delete", "is-danger")} onClick={handleRemove}>
+                  Delete
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
 
-      <div className={`oa-doc-img-box ${selected ? "is-selected" : ""}`}>
+      <div
+        ref={boxRef}
+        className={`oa-doc-img-box ${selected ? "is-selected" : ""}`}
+      >
         {src && <img src={src} alt={alt ?? ""} draggable={false} />}
+        {selected && canEditImage && src && (
+          <>
+            {([-1, 1] as const).map((sign) => (
+              <button
+                key={sign}
+                type="button"
+                className="oa-doc-img-handle"
+                data-side={sign < 0 ? "left" : "right"}
+                aria-label={`Resize image from the ${sign < 0 ? "left" : "right"} edge`}
+                contentEditable={false}
+                onPointerDown={startResize(sign)}
+                onPointerMove={moveResize}
+                onPointerUp={endResize}
+                onPointerCancel={() => {
+                  dragRef.current = null;
+                  setDragPx(null);
+                }}
+                onKeyDown={keyResize}
+              />
+            ))}
+          </>
+        )}
       </div>
 
-      {altOpen && editable && (
+      {altOpen && canEditImage && (
         <div className="oa-doc-img-alt-pop" contentEditable={false}>
           <label className="oa-doc-img-alt-label" htmlFor="oa-doc-img-alt-in">
             Alt text (screen readers &amp; doc.md)
@@ -540,6 +723,7 @@ function DocImageView({
             type="text"
             className="oa-doc-img-alt-input"
             value={altDraft}
+            maxLength={500}
             placeholder="Describe this image…"
             onChange={(e) => setAltDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -564,15 +748,16 @@ function DocImageView({
         </div>
       )}
 
-      {editable && selected ? (
+      {canEditImage && selected ? (
         <input
           type="text"
           className="oa-doc-img-caption-input"
           aria-label="Image caption"
           placeholder="Add a caption…"
+          maxLength={500}
           value={caption ?? ""}
           onChange={(e) =>
-            updateAttributes({ caption: e.target.value || null })
+            updateAttributes({ caption: cleanImageText(e.target.value) })
           }
         />
       ) : (
