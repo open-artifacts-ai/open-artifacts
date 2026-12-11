@@ -3585,10 +3585,12 @@ export type MentionMenuPos = {
  * inside the visible area (`visualViewport` when present, so iOS keyboard
  * shrink/pan never pushes the menu off-screen or behind the keyboard, #3426).
  * Opening above anchors `bottom` to `anchor.top - 4` so short menus hug the
- * composer instead of floating at the top of the viewport.
+ * composer instead of floating at the top of the viewport. Horizontally the
+ * menu starts at `anchor.left`, clamped inside `[vvLeft + 12, vvRight - width
+ * - 12]` (#4309).
  */
 export function mentionMenuPos(
-  anchor: { top: number; bottom: number; right: number },
+  anchor: { top: number; bottom: number; left: number },
   vp: {
     innerWidth: number;
     innerHeight: number;
@@ -3610,8 +3612,13 @@ export function mentionMenuPos(
   const vvRight = vvLeft + vvWidth;
 
   const width = Math.min(400, vvWidth - 24);
-  const right = Math.min(anchor.right, vvRight - 12);
-  const left = Math.max(vvLeft + 12, right - width);
+  // #4309: left-align to the composer so a wide composer keeps the menu under
+  // the typed `@`; a narrow right-docked rail (#3143) still shifts left just
+  // enough to stay inside `vvRight - 12`.
+  const left = Math.max(
+    vvLeft + 12,
+    Math.min(anchor.left, vvRight - width - 12),
+  );
 
   const below = vvBottom - (anchor.bottom + GAP) - PAD;
   const above = anchor.top - GAP - (vvTop + PAD);
