@@ -227,8 +227,8 @@ function useIsPhoneViewport(maxWidth = 520): boolean {
 }
 
 type MenuItemDef = {
-  id: "doc" | "slides" | "design" | "upload" | "folder";
-  group: "primary" | "secondary";
+  id: "doc" | "slides" | "design" | "upload" | "folder" | "browse-examples";
+  group: "primary" | "secondary" | "tertiary";
   iconClass: "doc" | "slides" | "design" | "util";
   icon: ReactNode;
   name: string;
@@ -606,9 +606,45 @@ function useCreateArtifactItems(
     return `New ${names.join(", ")}...`;
   }, [primaryItems]);
 
+  const inspirationEnabled = useFlag("onboarding.inspiration_v1");
+
+  const tertiaryItems = useMemo<MenuItemDef[]>(() => {
+    if (!inspirationEnabled) return [];
+    return [
+      {
+        id: "browse-examples",
+        group: "tertiary",
+        iconClass: "util",
+        icon: (
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="12" cy="12" r="10" />
+            <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+          </svg>
+        ),
+        name: "Browse examples",
+        hint: "Templates",
+        onSelect: () => {
+          onSelectClose();
+          document.dispatchEvent(new CustomEvent("oa-open-browse-examples"));
+        },
+      },
+    ];
+  }, [inspirationEnabled, onSelectClose]);
+
   return {
     primaryItems,
     secondaryItems,
+    tertiaryItems,
     busy,
     tooltipTitle,
     docsGateOpen,
@@ -621,6 +657,7 @@ function useCreateArtifactItems(
 function CreateArtifactMenuList({
   primaryItems,
   secondaryItems,
+  tertiaryItems = [],
   folderName,
   mobile = false,
   busy = false,
@@ -629,6 +666,7 @@ function CreateArtifactMenuList({
 }: {
   primaryItems: readonly MenuItemDef[];
   secondaryItems: readonly MenuItemDef[];
+  tertiaryItems?: readonly MenuItemDef[];
   folderName?: string;
   mobile?: boolean;
   busy?: boolean;
@@ -738,6 +776,11 @@ function CreateArtifactMenuList({
         <hr className="oa-cm-sep" />
       )}
       {secondaryItems.map(renderItem)}
+      {tertiaryItems.length > 0 &&
+        (secondaryItems.length > 0 || primaryItems.length > 0) && (
+          <hr className="oa-cm-sep" />
+        )}
+      {tertiaryItems.map(renderItem)}
       {folderName && (
         <div className="oa-cm-folder-foot" data-create-folder-context="">
           <FolderSvg />
@@ -986,6 +1029,7 @@ export function CreateArtifactSheet({
   const {
     primaryItems,
     secondaryItems,
+    tertiaryItems,
     busy,
     docsGateOpen,
     setDocsGateOpen,
@@ -1040,6 +1084,7 @@ export function CreateArtifactSheet({
             <CreateArtifactMenuList
               primaryItems={primaryItems}
               secondaryItems={secondaryItems}
+              tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}
               mobile
               busy={busy}
@@ -1096,6 +1141,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
   const {
     primaryItems,
     secondaryItems,
+    tertiaryItems,
     busy,
     tooltipTitle,
     docsGateOpen,
@@ -1282,6 +1328,7 @@ export function CreateArtifactMenu(props: CreateArtifactMenuProps) {
             <CreateArtifactMenuList
               primaryItems={primaryItems}
               secondaryItems={secondaryItems}
+              tertiaryItems={tertiaryItems}
               folderName={sharedProps.folderName}
               busy={busy}
               onEscape={closeAndReturnFocus}
