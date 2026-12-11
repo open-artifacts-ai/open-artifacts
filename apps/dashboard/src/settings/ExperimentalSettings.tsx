@@ -1,15 +1,20 @@
 // Settings > Experimental (#4308): Owners and Admins turn curated beta
 // features on for the whole workspace. Design of Record: KYp9xQ6zYJd1Jscu v2
 // (https://artifacts.leourbina.com/a/KYp9xQ6zYJd1Jscu), its markup and copy
-// ported here; experimental.css carries its styles.
+// ported here; experimental.css carries its styles. The Memory Always-on
+// character limit panel nested under Shared Memory (#4336) is ported from
+// SWC3gmnPxYQoaqVe v1 (https://artifacts.leourbina.com/a/SWC3gmnPxYQoaqVe).
 
 import {
+  approxTokens,
   type EarlyAccessFeature,
   type EarlyAccessPatch,
   ESIGNING_FLAG,
   INLINE_EDIT_FLAG,
   isRuntimeFlagKey,
+  MEMORY_ALWAYS_ON_LIMIT_PRESETS,
   MEMORY_FLAG,
+  type MemoryAlwaysOnLimitView,
   RUNTIME_FLAG_CATALOG,
   SLIDES_MANUAL_EDIT_FLAG,
 } from "@oa/shared";
@@ -18,11 +23,13 @@ import {
   CircleAlert,
   CircleCheckBig,
   FlaskConical,
+  Info,
   Lock,
   MessageSquare,
   ShieldCheck,
+  TriangleAlert,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import {
   dependentsOf,
   useEarlyAccess,
@@ -119,7 +126,7 @@ export function ExperimentalSettings() {
       </div>
     );
 
-  const { autoEnroll, features } = q.data;
+  const { autoEnroll, features, memoryAlwaysOn } = q.data;
   const active = features.filter((f) => f.enabled).length;
   const parentOn = (key: string) => {
     const parent = features.find((f) => f.key === key);
@@ -278,7 +285,18 @@ export function ExperimentalSettings() {
                   turnedOff={turnedOff?.key === f.key ? turnedOff : null}
                   onToggle={(next) => toggle(f, next)}
                   onUndo={undo}
-                />
+                >
+                  {f.key === MEMORY_FLAG && f.enabled && memoryAlwaysOn && (
+                    <MemoryLimitPanel
+                      view={memoryAlwaysOn}
+                      save={(value) =>
+                        patch
+                          .mutateAsync({ memoryAlwaysOnLimit: value })
+                          .then(() => undefined)
+                      }
+                    />
+                  )}
+                </FeatureRow>
               ))}
             </div>
           </XpCard>
@@ -316,6 +334,7 @@ function FeatureRow({
   turnedOff,
   onToggle,
   onUndo,
+  children,
 }: {
   f: EarlyAccessFeature;
   autoEnroll: boolean;
@@ -327,6 +346,8 @@ function FeatureRow({
   turnedOff: TurnedOff | null;
   onToggle: (next: boolean) => void;
   onUndo: (t: TurnedOff) => void;
+  /** #4336: a panel nested under the row (the Memory Always-on limit). */
+  children?: ReactNode;
 }) {
   const locked = f.lockedBy !== null;
   const blocked = !locked && missingParent !== null;
@@ -454,6 +475,270 @@ function FeatureRow({
         </div>
       </div>
       {note}
+      {children}
+    </div>
+  );
+}
+
+const fmt = (n: number) => n.toLocaleString("en-US");
+
+/** A preset's token hint, as the design writes it: ~375 tok, ~2.5k tok. */
+const tokHint = (chars: number) => {
+  const t = approxTokens(chars);
+  return t < 1000
+    ? `~${fmt(t)} tok`
+    : `~${(t / 1000).toLocaleString("en-US", { maximumFractionDigits: 1 })}k tok`;
+};
+
+/** Above this many chars the tradeoff note turns into a warning (DoR). */
+const HIGH_BUDGET_CHARS = 10_000;
+
+/**
+ * #4336: Settings > Experimental's Memory Always-on character limit, nested
+ * under Shared Memory (DoR SWC3gmnPxYQoaqVe v1). Presets and a numeric input
+ * edit a draft; Save commits it (optimistically, rolled back on refusal with
+ * a danger notice and Retry). Lowering below current usage never removes a
+ * rule; the meter turns amber and new rules wait until trimmed or raised.
+ */
+export function MemoryLimitPanel({
+  view,
+  save,
+}: {
+  view: MemoryAlwaysOnLimitView;
+  save: (value: number | null) => Promise<void>;
+}) {
+  const saved = view.limit;
+  const [draft, setDraft] = useState(String(saved));
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState<{ value: number | null } | null>(null);
+  // A saved limit from the server (or another tab) resets a clean draft.
+  const lastSaved = useRef(saved);
+  if (lastSaved.current !== saved) {
+    if (draft === String(lastSaved.current)) setDraft(String(saved));
+    lastSaved.current = saved;
+  }
+
+  const { min, max, defaultLimit, usageChars } = view;
+  const validate = (str: string): string | null => {
+    const t = str.trim();
+    if (!/^\d+$/.test(t))
+      return `Enter a whole number between ${fmt(min)} and ${fmt(max)} characters.`;
+    const n = Number(t);
+    if (n < min) return `Minimum limit is ${fmt(min)} characters.`;
+    if (n > max)
+      return `Maximum allowed on this instance is ${fmt(max)} characters.`;
+    return null;
+  };
+  const valErr = validate(draft);
+  const numVal = valErr ? null : Number(draft.trim());
+  const effectiveCap = numVal ?? saved;
+  const dirty = numVal !== null && numVal !== saved;
+  const overUsage = usageChars > effectiveCap;
+  const pct = Math.min(
+    100,
+    Math.max(2, Math.round((usageChars / Math.max(1, effectiveCap)) * 100)),
+  );
+  const isDefault = effectiveCap === defaultLimit && saved === defaultLimit;
+  const highBudget = effectiveCap > HIGH_BUDGET_CHARS;
+  const presets = [
+    ...new Set<number>([
+      ...MEMORY_ALWAYS_ON_LIMIT_PRESETS.filter((p) => p >= min && p <= max),
+      defaultLimit,
+    ]),
+  ].sort((a, b) => a - b);
+
+  const commit = (value: number | null) => {
+    const sent = value === defaultLimit ? null : value;
+    setFailed(null);
+    setSaving(true);
+    save(sent)
+      .catch(() => {
+        // Rolled back: the previous limit is kept, the attempted value stays
+        // in the draft for Retry (DoR error state).
+        setFailed({ value: sent });
+        setDraft(String(sent ?? defaultLimit));
+      })
+      .finally(() => setSaving(false));
+  };
+  const pick = (value: string) => {
+    setFailed(null);
+    setDraft(value);
+  };
+
+  return (
+    <div className="xp-cap" data-testid="memory-limit-panel">
+      <div className="xp-cap-head">
+        <span id="xp-cap-title" className="xp-cap-title">
+          Always-on memory limit
+        </span>
+        <button
+          type="button"
+          className="xp-cap-link"
+          disabled={isDefault || saving}
+          onClick={() => pick(String(defaultLimit))}
+        >
+          Reset to default ({fmt(defaultLimit)})
+        </button>
+      </div>
+
+      <div className="xp-cap-usage">
+        <div className={`xp-cap-meta${overUsage ? " over" : ""}`}>
+          <span>
+            Current always-on usage:{" "}
+            <strong>
+              {fmt(usageChars)} / {fmt(effectiveCap)} chars
+            </strong>
+          </span>
+          <span>~{fmt(approxTokens(usageChars))} tokens used</span>
+        </div>
+        {/* biome-ignore lint/a11y/useSemanticElements: <meter> cannot be styled per tone cross-browser */}
+        <div
+          className="xp-meter"
+          role="meter"
+          aria-label="Always-on memory usage"
+          aria-valuemin={0}
+          aria-valuemax={effectiveCap}
+          aria-valuenow={Math.min(usageChars, effectiveCap)}
+        >
+          <div
+            className={`xp-meter-fill${overUsage ? " over" : ""}`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </div>
+
+      {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would bring its own border and legend */}
+      <div
+        className="xp-presets"
+        role="group"
+        aria-label="Character limit presets"
+      >
+        {presets.map((p) => (
+          <button
+            key={p}
+            type="button"
+            className="xp-preset"
+            aria-pressed={numVal === p}
+            disabled={saving}
+            onClick={() => pick(String(p))}
+          >
+            <span>{fmt(p)}</span>
+            <small>{p === defaultLimit ? "Default" : tokHint(p)}</small>
+          </button>
+        ))}
+      </div>
+
+      <div className="xp-cap-input-row">
+        <div className={`xp-num${valErr ? " err" : ""}`}>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={draft}
+            aria-label="Always-on character limit"
+            aria-invalid={Boolean(valErr)}
+            aria-describedby={valErr ? "xp-cap-err" : undefined}
+            disabled={saving}
+            onChange={(e) => pick(e.target.value)}
+          />
+          <span className="xp-num-suf">chars</span>
+        </div>
+        {numVal !== null && (
+          <span className="xp-tok">
+            ≈ {fmt(approxTokens(numVal))} tokens / session
+          </span>
+        )}
+        <div className="xp-cap-actions">
+          {dirty && !saving && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => pick(String(saved))}
+            >
+              Discard
+            </Button>
+          )}
+          <Button
+            size="sm"
+            disabled={!dirty || Boolean(valErr) || saving}
+            onClick={() => numVal !== null && commit(numVal)}
+          >
+            {saving ? (
+              <>
+                <span className="xp-spin" aria-hidden="true" />
+                <span>Saving...</span>
+              </>
+            ) : (
+              "Save"
+            )}
+          </Button>
+        </div>
+      </div>
+
+      {valErr && (
+        <div id="xp-cap-err" className="xp-cap-err" role="alert">
+          {valErr}
+        </div>
+      )}
+      {failed && (
+        <div className="xp-cap-notice danger" role="alert">
+          <CircleAlert {...ICON} />
+          <div className="xp-cap-notice-body">
+            <span className="xp-cap-notice-title">Couldn't save limit</span>
+            <span>
+              Couldn't save your always-on memory limit. Your previous setting (
+              {fmt(saved)} chars) was kept.
+            </span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => commit(failed.value ?? defaultLimit)}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+      {overUsage && (
+        <div className="xp-cap-notice warn" role="status">
+          <TriangleAlert {...ICON} />
+          <div className="xp-cap-notice-body">
+            <span className="xp-cap-notice-title">
+              Current usage ({fmt(usageChars)} chars) is above your{" "}
+              {fmt(effectiveCap)}-char limit
+            </span>
+            <span>
+              Existing always-on rules stay intact and keep working. Adding new
+              always-on rules will be blocked until you trim existing rules or
+              raise this limit.
+            </span>
+          </div>
+        </div>
+      )}
+      {highBudget ? (
+        <div className="xp-cap-notice warn" role="note">
+          <TriangleAlert {...ICON} />
+          <div className="xp-cap-notice-body">
+            <span className="xp-cap-notice-title">
+              Higher limits use more of every agent session's context window
+            </span>
+            <span>
+              Always-on memory is injected at the start of every chat (~
+              {fmt(approxTokens(effectiveCap))} tokens max). Large limits
+              increase per-session token cost and can reduce how closely agents
+              follow instructions.
+            </span>
+          </div>
+        </div>
+      ) : (
+        <div className="xp-cap-notice info" role="note">
+          <Info {...ICON} />
+          <div className="xp-cap-notice-body">
+            Always-on memory is loaded at the start of every session (~
+            {fmt(approxTokens(effectiveCap))} tokens max). Keep this compact for
+            lower token cost and sharper instruction adherence.
+          </div>
+        </div>
+      )}
     </div>
   );
 }

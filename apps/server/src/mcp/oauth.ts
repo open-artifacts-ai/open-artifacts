@@ -33,6 +33,7 @@ import { orgCan } from "../auth/policy.js";
 import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { jsonBody, readCappedRequest } from "../http/body.js";
 import { ApiError, errorJson } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -742,9 +743,11 @@ async function showConsent(c: Context<AppEnv>): Promise<Response> {
     const clientName = clientNameOf(details.clientName, details.clientId);
     const csrfToken = await consentCsrf(c.env, user.id, consent.handle);
     if (isMemoryTarget) {
-      const reaches = formatMemoryReaches(
-        await memoryConsentSummary(c.env, user.id),
-      );
+      const [summary, alwaysOnLimit] = await Promise.all([
+        memoryConsentSummary(c.env, user.id),
+        resolveMemoryAlwaysOnLimit(c.env, user, execCtx(c)),
+      ]);
+      const reaches = formatMemoryReaches(summary, alwaysOnLimit.limit);
       const page = fillTemplate(
         MEMORY_CONSENT_TEMPLATE,
         {

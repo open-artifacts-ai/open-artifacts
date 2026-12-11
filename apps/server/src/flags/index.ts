@@ -16,6 +16,7 @@ import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import {
+  evaluateIntConfig,
   evaluateSnapshotDetailed,
   type FlagContexts,
   type FlagSnapshot,
@@ -461,42 +462,39 @@ export async function cachedRuntimeFlags(
 }
 
 /**
- * The current Quonfig evaluation for this user: `undefined` offline (no
+ * The current Quonfig delivery snapshot: `undefined` offline (no
  * QUONFIG_SDK_KEY), `null` when Quonfig is unreachable or malformed.
  */
-async function quonfigFor(
+async function snapshotFor(
   env: Env,
-  user: FlagUser,
   ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
   opts: RuntimeFlagOptions,
-): Promise<SnapshotEvaluation | undefined | null> {
+): Promise<FlagSnapshot | undefined | null> {
   if (!env.QUONFIG_SDK_KEY) return undefined;
 
   const now = opts.now ?? (() => Date.now());
   const digest = await cacheDigest(env);
-  const evaluate = (snapshot: FlagSnapshot): SnapshotEvaluation =>
-    evaluateForUser(env, user, snapshot);
 
   const allowStale = opts.allowStale !== false;
   const mem = memory.get(digest);
   // Fresh memory cache.
-  if (mem && now() - mem.at < TTL_MS) return evaluate(mem.snapshot);
+  if (mem && now() - mem.at < TTL_MS) return mem.snapshot;
   // Stale memory: serve it and refresh in the background (SWR) when allowed.
   if (mem && allowStale) {
     scheduleRefresh(env, ctx, opts, now, digest);
-    return evaluate(mem.snapshot);
+    return mem.snapshot;
   }
   // Cold isolate, or expired memory with allowStale=false: check edge cache.
   const cached = await readCache(opts.cache ?? defaultCache(), digest);
   if (cached) {
     if (now() - cached.at < TTL_MS) {
       remember(digest, cached);
-      return evaluate(cached.snapshot);
+      return cached.snapshot;
     }
     if (allowStale) {
       remember(digest, cached);
       scheduleRefresh(env, ctx, opts, now, digest);
-      return evaluate(cached.snapshot);
+      return cached.snapshot;
     }
   }
   // Cold, or expired with allowStale=false: fetch (blocking), with failover.
@@ -510,9 +508,54 @@ async function quonfigFor(
     );
     if (ctx) ctx.waitUntil(write);
     else void write;
-    return evaluate(snapshot);
+    return snapshot;
   }
   return null;
+}
+
+/**
+ * The current Quonfig evaluation for this user: `undefined` offline (no
+ * QUONFIG_SDK_KEY), `null` when Quonfig is unreachable or malformed.
+ */
+async function quonfigFor(
+  env: Env,
+  user: FlagUser,
+  ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
+  opts: RuntimeFlagOptions,
+): Promise<SnapshotEvaluation | undefined | null> {
+  const snapshot = await snapshotFor(env, ctx, opts);
+  if (!snapshot) return snapshot;
+  return evaluateForUser(env, user, snapshot);
+}
+
+/**
+ * A typed `int` Quonfig config for this request (#4336), e.g.
+ * `memory.always_on_max_chars`, from the same cached delivery snapshot the
+ * runtime flags read. `undefined` offline (self-hosted, no QUONFIG_SDK_KEY),
+ * when Quonfig is unreachable, or when the config is absent, matches nothing
+ * or is not an integer: the caller falls back to its compiled default.
+ * Never throws.
+ */
+export async function runtimeConfigInt(
+  env: Env,
+  key: string,
+  user: FlagUser,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts: RuntimeFlagOptions = {},
+): Promise<number | undefined> {
+  try {
+    const snapshot = await snapshotFor(env, ctx, opts);
+    if (!snapshot) return undefined;
+    return evaluateIntConfig(
+      snapshot,
+      env.QUONFIG_ENV ?? snapshot.environment,
+      buildFlagContexts(env, user),
+      key,
+    );
+  } catch (e) {
+    logError("flags_config_int_failed", e, { key });
+    return undefined;
+  }
 }
 
 /**

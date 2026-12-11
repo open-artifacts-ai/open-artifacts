@@ -15,6 +15,7 @@ import {
 import type { Context } from "hono";
 import { callerOf, interactiveSession, requireUser } from "../auth/authz.js";
 import { isSealedKind } from "../auth/sealed.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -147,7 +148,14 @@ export function mountFolders(app: AppType): void {
       excludeMemory: await excludeMemory(c, user),
     });
     if (isSealedKind(detail.kind)) {
-      detail.memory = await memoryFolderMeta(c.env, user.id, detail);
+      // #4336: the meter (and every open proposal card) shows the
+      // workspace's effective Always-on limit.
+      const { limit } = await resolveMemoryAlwaysOnLimit(
+        c.env,
+        user,
+        execCtx(c),
+      );
+      detail.memory = await memoryFolderMeta(c.env, user.id, detail, limit);
     }
     return c.json(detail);
   });

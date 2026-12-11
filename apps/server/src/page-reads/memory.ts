@@ -43,6 +43,7 @@ import {
   refuseViewOnly,
 } from "../billing/plan.js";
 import type { Env } from "../env.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
 import {
   type MemoryCredential,
@@ -657,15 +658,19 @@ export type LoadedAlwaysOnItem = {
 /**
  * Loads THIS user's active, non-expired always-on global memory items for
  * per-request `/memory/mcp` instructions (never cached across users).
- * Orders hot/recent first, keeps items within the `MEMORY_LIMITS.alwaysOnChars` L0 budget,
- * and records L0 hit/usage tracking.
+ * Orders hot/recent first, keeps items within the L0 budget, and records L0
+ * hit/usage tracking. The budget is `opts.maxChars`: the install ceiling
+ * (#4336), never a workspace override lowered below usage, so lowering the
+ * limit never stops an existing rule from loading. Defaults to
+ * `MEMORY_LIMITS.alwaysOnChars`.
  */
 export async function loadAlwaysOnForInstructions(
   env: Env,
   userId: string,
   ctx?: Ctx,
-  opts?: { credential?: MemoryCredential },
+  opts?: { credential?: MemoryCredential; maxChars?: number },
 ): Promise<LoadedAlwaysOnItem[]> {
+  const maxChars = opts?.maxChars ?? MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
   const root = await sealedRoot(env, userId);
   if (!root) {
     await recheckLiveMemoryAccess(env, userId, opts?.credential);
@@ -690,7 +695,7 @@ export async function loadAlwaysOnForInstructions(
     const body = bodies[idx] as string;
     const lineLen = `- ${it.title}: ${body}`.length;
     const sep = selected.length > 0 ? 1 : 0;
-    if (chars + sep + lineLen > MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS) continue;
+    if (chars + sep + lineLen > maxChars) continue;
     chars += sep + lineLen;
     selected.push({
       id: it.id,
@@ -924,18 +929,22 @@ function buildMemoryMetaStmts(
 }
 
 /**
- * Refuses if an always-on candidate exceeds the L0 block budget that keeps the
- * complete `/memory/mcp` instructions (preamble + L0 rules) within `MEMORY_LIMITS.alwaysOnChars`.
+ * Refuses if an always-on candidate exceeds the workspace's effective
+ * Always-on limit (#4336: the Quonfig ceiling or the Settings > Experimental
+ * override, `MEMORY_LIMITS.alwaysOnChars` by default). Over the limit
+ * already (it was lowered below usage), every new rule is refused until
+ * rules are trimmed or the limit is raised; existing rules are never touched.
  */
 async function checkAlwaysOnCap(
   env: Env,
+  user: Pick<Member, "id" | "role" | "email">,
   existingItems: readonly ScopeItem[],
   candidateTitle: string,
   candidateBody: string,
   replacingId: string | undefined,
   now: number,
 ): Promise<void> {
-  const maxBlockChars = MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
+  const { limit: maxBlockChars } = await resolveMemoryAlwaysOnLimit(env, user);
   const candidateLen = `- ${candidateTitle}: ${candidateBody}`.length;
   if (candidateLen > maxBlockChars) {
     throw new ApiError(
@@ -1192,7 +1201,7 @@ export async function saveMemoryCore(
       scope === "global" &&
       (alwaysOn === true || (alwaysOn === undefined && it.alwaysOn === 1));
     if (needsAlwaysOnConfirm) {
-      await checkAlwaysOnCap(env, existingItems, title, body, id, now);
+      await checkAlwaysOnCap(env, user, existingItems, title, body, id, now);
     }
     const nextSources =
       sources !== undefined
@@ -1365,7 +1374,15 @@ export async function saveMemoryCore(
       : [];
     caps(existingItems);
     if (needsAlwaysOnConfirm) {
-      await checkAlwaysOnCap(env, existingItems, title, body, undefined, now);
+      await checkAlwaysOnCap(
+        env,
+        user,
+        existingItems,
+        title,
+        body,
+        undefined,
+        now,
+      );
     }
     if (!input.confirmNew && planned.folderExists) {
       const m = await closeMatches(env, user.id, folderId, title, summary);
@@ -1480,7 +1497,10 @@ const pluralCount = (n: number, one: string, many: string) =>
   n === 1 ? `1 ${one}` : `${n.toLocaleString("en-US")} ${many}`;
 
 /** Formats live "What it reaches" summary values for MEMORY_CONSENT_TEMPLATE (#3846). */
-export function formatMemoryReaches(summary: MemoryConsentSummary): {
+export function formatMemoryReaches(
+  summary: MemoryConsentSummary,
+  alwaysOnLimit: number = MEMORY_LIMITS.alwaysOnChars,
+): {
   reaches_state: "empty" | "populated";
   global_label: string;
   global_summary: string;
@@ -1510,7 +1530,7 @@ export function formatMemoryReaches(summary: MemoryConsentSummary): {
   return {
     reaches_state: "populated",
     global_label: "Global memory",
-    global_summary: `${pluralCount(summary.globalItems, "item", "items")} · ${summary.alwaysOnCount.toLocaleString("en-US")} always-on (${summary.alwaysOnChars.toLocaleString("en-US")} / ${MEMORY_LIMITS.alwaysOnChars.toLocaleString("en-US")} chars)`,
+    global_summary: `${pluralCount(summary.globalItems, "item", "items")} · ${summary.alwaysOnCount.toLocaleString("en-US")} always-on (${summary.alwaysOnChars.toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars)`,
     projects_label: `Project folders (${summary.projectCount.toLocaleString("en-US")})`,
     projects_summary: `${projectList} · ${pluralCount(summary.projectItems, "item", "items")}`,
     reaches_guard: "Does not reach your shared artifacts, folders, or spaces.",
@@ -1588,6 +1608,8 @@ export async function memoryFolderMeta(
   env: Env,
   userId: string,
   folder: { id: string; parentId: string | null },
+  /** #4336: the workspace's effective Always-on limit (resolveMemoryAlwaysOnLimit). */
+  alwaysOnLimit: number = MEMORY_LIMITS.alwaysOnChars,
 ): Promise<FolderMemoryMeta> {
   const scope = folder.parentId === null ? "global" : "project";
   const bytesLimit =
@@ -1614,7 +1636,7 @@ export async function memoryFolderMeta(
       scope,
       alwaysOnCount: 0,
       alwaysOnChars: 0,
-      alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
+      alwaysOnLimit,
       itemCount: stats?.itemCount ?? 0,
       itemLimit: MEMORY_LIMITS.scopeItems,
       bytes: stats?.bytes ?? 0,
@@ -1705,7 +1727,7 @@ export async function memoryFolderMeta(
     scope,
     alwaysOnCount,
     alwaysOnChars,
-    alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
+    alwaysOnLimit,
     itemCount,
     itemLimit: MEMORY_LIMITS.scopeItems,
     bytes,

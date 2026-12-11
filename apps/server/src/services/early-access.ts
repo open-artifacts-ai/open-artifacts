@@ -7,6 +7,8 @@ import {
   flagRequires,
   isRuntimeFlagKey,
   type LabsPrefs,
+  MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
+  type MemoryAlwaysOnLimitView,
   RUNTIME_FLAGS,
   type RuntimeFlagKey,
 } from "@oa/shared";
@@ -22,7 +24,15 @@ import {
   rememberLabsPrefs,
   serializeLabsPrefs,
 } from "../flags/labs.js";
+import {
+  alwaysOnOverrideWrite,
+  overrideAllowed,
+  readAlwaysOnOverride,
+  rememberAlwaysOnOverride,
+  resolveMemoryAlwaysOnLimit,
+} from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
+import { memoryConsentSummary } from "../page-reads/index.js";
 import { type LabsFlagToggled, trackLabsFlagToggled } from "./analytics.js";
 import { type AuditActor, audit } from "./audit.js";
 
@@ -66,17 +76,60 @@ function viewOf(r: ResolvedFlags, prefs: LabsPrefs): EarlyAccessView {
   return { autoEnroll: prefs.autoEnroll, features };
 }
 
+/**
+ * #4336: the Always-on limit panel, only while `memory.enabled` is on here
+ * (undefined otherwise: the panel fails closed). Usage is the caller's own
+ * live Global Always-on usage.
+ */
+async function memoryAlwaysOnView(
+  env: Env,
+  user: FlagUser,
+  resolved: ResolvedFlags,
+  ctx?: Ctx,
+  fresh = false,
+): Promise<MemoryAlwaysOnLimitView | undefined> {
+  if (!overrideAllowed(resolved.flags)) return undefined;
+  const [limit, usage] = await Promise.all([
+    resolveMemoryAlwaysOnLimit(env, user, ctx, {
+      flags: resolved.flags,
+      allowStale: false,
+      fresh,
+    }),
+    memoryConsentSummary(env, user.id),
+  ]);
+  return {
+    limit: limit.limit,
+    defaultLimit: limit.ceiling,
+    min: MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min,
+    max: limit.ceiling,
+    override: limit.applied ? limit.limit : null,
+    usageChars: usage.alwaysOnChars,
+    usageCount: usage.alwaysOnCount,
+  };
+}
+
 /** GET R.settingsEarlyAccess. */
 export async function earlyAccessView(
   env: Env,
   user: FlagUser,
   ctx?: Ctx,
+  opts: { fresh?: boolean } = {},
 ): Promise<EarlyAccessView> {
   const [resolved, prefs] = await Promise.all([
     runtimeFlagsDetailed(env, user, ctx, { allowStale: false }),
-    readLabsPrefs(env),
+    readLabsPrefs(env, { fresh: opts.fresh }),
   ]);
-  return viewOf(resolved, prefs);
+  const memoryAlwaysOn = await memoryAlwaysOnView(
+    env,
+    user,
+    resolved,
+    ctx,
+    opts.fresh,
+  );
+  return {
+    ...viewOf(resolved, prefs),
+    ...(memoryAlwaysOn ? { memoryAlwaysOn } : {}),
+  };
 }
 
 /** `key` and everything it requires, transitively (parents first). */
@@ -179,6 +232,33 @@ function toggledEvents(before: LabsPrefs, after: LabsPrefs): LabsFlagToggled[] {
 }
 
 /**
+ * #4336: the stored override a `memoryAlwaysOnLimit` patch asks for, validated
+ * against the safe bounds (400 outside `[min, ceiling]`, or while
+ * `memory.enabled` is off). `null` resets to the install default; so does
+ * a value equal to the default, so the workspace follows future changes of it.
+ */
+export function applyMemoryLimitPatch(
+  value: number | null,
+  ceiling: number,
+  allowed: boolean,
+): number | null {
+  if (!allowed)
+    throw bad(
+      "Shared memory is not enabled on this workspace",
+      "memoryAlwaysOnLimit",
+    );
+  if (value === null || value === ceiling) return null;
+  const { min } = MEMORY_ALWAYS_ON_LIMIT_BOUNDS;
+  const fmt = (n: number) => n.toLocaleString("en-US");
+  if (!Number.isSafeInteger(value) || value < min || value > ceiling)
+    throw bad(
+      `Enter a whole number between ${fmt(min)} and ${fmt(ceiling)} characters.`,
+      "memoryAlwaysOnLimit",
+    );
+  return value;
+}
+
+/**
  * PATCH R.settingsEarlyAccess: validate, write the row and its audit event in
  * one batch, refresh this isolate's cache, then report to PostHog (when
  * configured). A patch that changes nothing writes nothing.
@@ -195,9 +275,32 @@ export async function patchEarlyAccess(
     readLabsPrefs(env, { fresh: true }),
   ]);
   const after = applyEarlyAccessPatch(before, patch, resolved);
-  if (serializeLabsPrefs(after) !== serializeLabsPrefs(before)) {
-    const events = toggledEvents(before, after);
-    await env.DB.batch([
+
+  // #4336: validate the Always-on limit before writing anything.
+  let limitChange: { from: number | null; to: number | null } | null = null;
+  if (patch.memoryAlwaysOnLimit !== undefined) {
+    const allowed = overrideAllowed(resolved.flags);
+    const current = allowed
+      ? await resolveMemoryAlwaysOnLimit(env, user, ctx, {
+          flags: resolved.flags,
+          allowStale: false,
+          fresh: true,
+        })
+      : null;
+    const to = applyMemoryLimitPatch(
+      patch.memoryAlwaysOnLimit,
+      current?.ceiling ?? 0,
+      allowed,
+    );
+    const from = await readAlwaysOnOverride(env, { fresh: true });
+    if (to !== from) limitChange = { from, to };
+  }
+
+  const prefsChanged = serializeLabsPrefs(after) !== serializeLabsPrefs(before);
+  const stmts: D1PreparedStatement[] = [];
+  const events = prefsChanged ? toggledEvents(before, after) : [];
+  if (prefsChanged)
+    stmts.push(
       labsPrefsWrite(env, after),
       audit(
         env,
@@ -220,9 +323,25 @@ export async function patchEarlyAccess(
           },
         },
       ),
-    ]);
-    rememberLabsPrefs(env, after);
-    trackLabsFlagToggled(env, events, ctx);
+    );
+  if (limitChange)
+    stmts.push(
+      alwaysOnOverrideWrite(env, limitChange.to),
+      audit(
+        env,
+        "settings.memory_always_on_limit_updated",
+        { type: "settings", id: "memory_always_on_limit" },
+        by,
+        { detail: { from: limitChange.from, to: limitChange.to } },
+      ),
+    );
+  if (stmts.length > 0) {
+    await env.DB.batch(stmts);
+    if (prefsChanged) {
+      rememberLabsPrefs(env, after);
+      trackLabsFlagToggled(env, events, ctx);
+    }
+    if (limitChange) rememberAlwaysOnOverride(env, limitChange.to);
   }
   return earlyAccessView(env, user, ctx);
 }
