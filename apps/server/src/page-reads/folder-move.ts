@@ -16,7 +16,7 @@ import {
 } from "../auth/authz.js";
 import { authConfig } from "../auth/config.js";
 import { orgCan } from "../auth/policy.js";
-import { isSealedKind } from "../auth/sealed.js";
+import { isSealedKind, sealedKindRaw } from "../auth/sealed.js";
 import { featuresOf, scopedPlan } from "../billing/features.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -569,15 +569,16 @@ export async function moveArtifactFolder(
   await requireMoveAuthority(env, who, user, spaceId, access.personal);
 
   // Check if the page currently sits in a sealed folder.
+  let sourceSealed = false;
   if (artifact.folderId) {
     const cur = await env.DB.prepare("select kind from folders where id = ?")
       .bind(artifact.folderId)
       .first<{ kind: string }>();
-    if (cur && isSealedKind(cur.kind))
-      throw sealedRefusal("page cannot be moved");
+    if (cur && isSealedKind(cur.kind)) sourceSealed = true;
   }
 
   const destId = input.folderId;
+  let destSealed = false;
   if (destId !== null) {
     const destAccess = await readFolderWithPlanLift(
       env,
@@ -595,13 +596,54 @@ export async function moveArtifactFolder(
         reason: "folder_space_mismatch",
       });
     }
-    if (isSealedKind(destFolder.kind)) throw sealedRefusal("takes nothing in");
+    if (isSealedKind(destFolder.kind)) destSealed = true;
+    if (!destSealed && sourceSealed)
+      throw sealedRefusal("page cannot be moved");
+    if (destSealed && !sourceSealed) throw sealedRefusal("takes nothing in");
     if (destFolder.deletedAt !== null) throw parentInTrash();
+  } else if (sourceSealed) {
+    throw sealedRefusal("page cannot be moved");
   }
+
+  // Owner memory-internal move: both source and dest are sealed folders in the
+  // caller's own personal space. Skip the preview/confirm flow — no visibility
+  // change is possible (sealed folders have no shares).
+  const isMemoryMove =
+    sourceSealed && destSealed && access.personal && spaceId === user.id;
+  if (sourceSealed && !isMemoryMove)
+    throw sealedRefusal("page cannot be moved");
+  if (destSealed && !isMemoryMove) throw sealedRefusal("takes nothing in");
 
   // No-op: already in this folder (a confirmToken issued for another source is stale).
   if ((artifact.folderId ?? null) === destId) {
     if (input.confirmToken) throw previewStale();
+    return getSummary(env, who, artifactId);
+  }
+
+  if (isMemoryMove) {
+    const oldFolderId = artifact.folderId ?? null;
+    const result = await env.DB.prepare(
+      `update artifacts set folder_id = ?1, deleted_via = null
+         where id = ?2 and space_id = ?3 and deleted_at is null
+           and folder_id is ?4
+           and exists (select 1 from folders sf where sf.id = ?4 and ${sealedKindRaw("sf")} and sf.space_id = ?3)
+           and exists (select 1 from folders df where df.id = ?1 and ${sealedKindRaw("df")} and df.space_id = ?3 and df.deleted_at is null)`,
+    )
+      .bind(destId, artifactId, spaceId, oldFolderId)
+      .run();
+    if (!result.meta.changes) throw previewStale();
+    await env.DB.batch([
+      audit(
+        env,
+        "artifact.move",
+        { type: "artifact", id: artifactId },
+        userActor(user.id),
+        {
+          spaceId,
+          detail: { fromFolderId: oldFolderId, toFolderId: destId },
+        },
+      ),
+    ]);
     return getSummary(env, who, artifactId);
   }
 

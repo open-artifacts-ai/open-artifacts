@@ -596,6 +596,234 @@
   border-top: 1px solid var(--oa-divider);
 }
 
+/* #4383 Pending approval amber badge */
+.oa-mem-badge-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--oa-warning-soft);
+  border: 1px solid var(--oa-warning);
+  color: var(--oa-warning);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* #4383 On-demand muted badge */
+.oa-mem-badge-ondemand {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--oa-surface-2);
+  color: var(--oa-text-muted);
+  font-size: 10.5px;
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* #4383 Section subtitle */
+.oa-mem-sec-sub {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+  line-height: 1.4;
+}
+
+/* #4383 Pending row left accent bar */
+.oa-mem-row-pending {
+  box-shadow: inset 3px 0 0 var(--oa-warning);
+  padding-left: 11px;
+}
+
+/* #4383 Memory item row with grid for grip+icon+content+actions */
+.oa-mem-item-row-grid {
+  display: grid;
+  grid-template-columns: 16px 18px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--oa-divider);
+  position: relative;
+}
+
+.oa-mem-item-row-grid:hover {
+  background: var(--oa-surface-2);
+}
+
+/* #4383 Drag grip handle */
+.oa-mem-drag-grip {
+  color: var(--oa-text-muted);
+  opacity: 0.45;
+  cursor: grab;
+  margin-top: 2px;
+  display: grid;
+  place-items: center;
+}
+
+.oa-mem-item-row-grid:hover .oa-mem-drag-grip {
+  opacity: 0.9;
+}
+
+/* #4383 ••• more button */
+.oa-mem-more-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--oa-text-muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+
+.oa-mem-item-row-grid:hover .oa-mem-more-btn,
+.oa-mem-more-btn.is-open {
+  border-color: var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+}
+
+/* #4383 Review button */
+.oa-mem-review-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-warning);
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.oa-mem-review-btn:hover {
+  filter: brightness(0.96);
+}
+
+/* #4383 Row actions container */
+.oa-mem-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* #4383 Row popover menu */
+.oa-mem-row-menu {
+  position: absolute;
+  right: 14px;
+  z-index: 30;
+  width: 238px;
+  padding: 5px;
+  border-radius: 10px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  box-shadow: var(--oa-shadow-2);
+}
+
+.oa-mem-rm-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--oa-text);
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.oa-mem-rm-item:hover {
+  background: var(--oa-surface-2);
+}
+
+.oa-mem-rm-item-amber {
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+  font-weight: 600;
+}
+
+.oa-mem-rm-item-danger {
+  color: var(--oa-danger);
+}
+
+.oa-mem-rm-sep {
+  height: 1px;
+  background: var(--oa-divider);
+  margin: 4px 2px;
+}
+
+.oa-mem-rm-sub {
+  font-family: var(--oa-font-mono);
+  font-size: 10.5px;
+  color: var(--oa-text-muted);
+}
+
+/* #4383 Project drop target highlight */
+.oa-mem-item-row.oa-mem-drop-target {
+  background: var(--oa-accent-soft);
+  box-shadow: inset 0 0 0 2px var(--oa-accent);
+}
+
+/* #4383 Drag banner */
+.oa-mem-drag-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--oa-accent-border, var(--oa-accent));
+  background: var(--oa-accent-soft);
+  font-size: 12.5px;
+  color: var(--oa-text);
+}
+
+/* #4383 Toast notification */
+.oa-mem-toast {
+  margin-top: 14px;
+  padding: 9px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--oa-accent-border, var(--oa-accent));
+  background: var(--oa-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+/* #4383 Pending meta note */
+.oa-mem-pending-note {
+  color: var(--oa-warning);
+  font-weight: 550;
+}
+
+/* #4383 Doc icon cell */
+.oa-mem-doc-icon {
+  color: var(--oa-text-muted);
+  margin-top: 2px;
+  display: grid;
+  place-items: center;
+}
+
 @media (max-width: 480px) {
   .oa-mem-folder-card {
     padding: 14px 12px;
@@ -607,5 +835,16 @@
   .oa-mem-item-link {
     flex-wrap: wrap;
     align-items: flex-start;
+  }
+  .oa-mem-item-row-grid {
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 11px 6px;
+  }
+  .oa-mem-drag-grip {
+    display: none;
+  }
+  .oa-mem-review-btn-desktop {
+    display: none;
   }
 }
