@@ -106,6 +106,8 @@ export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 /** Runtime flag key for inline images in Docs (#4400). */
 export const DOCS_IMAGES_FLAG = "docs.images" as const;
+/** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
+export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -136,6 +138,7 @@ export const RUNTIME_FLAGS = [
   SHARE_PANEL_V2_FLAG,
   RELINK_AGENT_FLAG,
   DOCS_IMAGES_FLAG,
+  VIEWER_TOP_NAV_V2_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -194,6 +197,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SHARE_PANEL_V2_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
   [DOCS_IMAGES_FLAG]: false,
+  [VIEWER_TOP_NAV_V2_FLAG]: false,
 };
 
 /**
@@ -231,6 +235,7 @@ export const RuntimeFlagsSchema = z.object({
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
+  [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -404,6 +409,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
+  [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

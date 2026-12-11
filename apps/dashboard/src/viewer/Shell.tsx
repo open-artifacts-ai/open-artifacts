@@ -148,6 +148,7 @@ import { SlidesVisualCanvas } from "./slides/SlidesVisualCanvas";
 import { parseSlideCanvas } from "./slides/slideCanvasHtml";
 import { useSlidesEditor } from "./slides/useSlidesEditor";
 import { TitleBar } from "./TitleBar";
+import { TopNavV2 } from "./TopNavV2";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
 import { prefetchContentUrl, useContentUrl } from "./useContentUrl";
 import { useDesignCommit, useDesignCommitState } from "./useDesignCommit";
@@ -448,6 +449,7 @@ function Viewer({
       ? artifact.format
       : undefined);
   const attachmentsEnabled = useFlag("artifacts.attachments");
+  const topNavV2 = useFlag("viewer.top_nav_v2");
   const designEnabled = useFlag("design.enabled");
   const design = fmt === "design" && designEnabled;
   const slides = fmt === "slides" && slidesOn;
@@ -2399,11 +2401,12 @@ function Viewer({
     commentsOn && asks
       ? {
           count: asks.count,
-          // #2486 / #4019: on desktop wide (`column`), the toolbar always keeps "N asks for you"
-          // (closed or open). Only in the tight mid-width panel or open phone sheet does the open
-          // comments list take over the single pill while showing the Comments tab.
+          // #4066: single-placement pill — when the comments surface is open on
+          // the Comments tab, the pill lives inside the panel/column/dialog header
+          // and hides from the title bar to avoid a duplicate.
           inPanel:
             ((surface === "panel" && panelOpen && tab === "comments") ||
+              (surface === "column" && columnShown) ||
               (surface === "dialog" && dialogOpen)) &&
             cmt.view === "comments",
           onClick: () => {
@@ -2500,90 +2503,161 @@ function Viewer({
           </p>
           {!chromeless && (
             <>
-              {role === "guest" && authed ? (
-                <GuestBar
-                  sender={artifact.sharedBy?.name ?? null}
-                  hosted={hosted}
+              {topNavV2 ? (
+                <TopNavV2
+                  onPrint={print}
+                  meId={meId ?? null}
+                  org={org}
+                  outsider={authed && role === "guest"}
+                  artifact={artifact}
+                  version={effectiveVersion}
+                  explicitVersion={explicitVersion}
+                  authed={authed}
+                  inlineEdit={
+                    canInlineEdit
+                      ? {
+                          active: anyEditActive,
+                          onToggle: togglePenEdit,
+                          disabled: anyEditFlushing,
+                        }
+                      : undefined
+                  }
+                  onShare={() => setPanel(true, "share")}
+                  versionsOpen={panelOpen && tab === "versions"}
+                  onVersions={() =>
+                    setPanel(!(panelOpen && tab === "versions"), "versions")
+                  }
+                  properties={native ? undefined : propertiesToggle}
+                  live={
+                    <>
+                      {slot}
+                      {isDoc && (docStatus || versionNote) && (
+                        <DocState label={docStatus} note={versionNote} />
+                      )}
+                    </>
+                  }
+                  newer={newer && effectiveVersion < newest}
+                  gone={gone !== null}
+                  docMode={
+                    isDoc && showDocSuggestions && shown ? (
+                      <DocModeSwitcher
+                        mode={effectiveDocMode}
+                        canEdit={
+                          docCanEdit &&
+                          docRoomRole !== "read" &&
+                          docRoomRole !== "suggest"
+                        }
+                        canComment={docCanComment && docRoomRole !== "read"}
+                        onChange={setPickedDocMode}
+                        disabled={gone !== null}
+                      />
+                    ) : showSlideModeSwitcher ? (
+                      <DocModeSwitcher
+                        surface="slides"
+                        mode={effectiveSlideMode}
+                        canEdit={slideCanEdit}
+                        canComment={slideCanComment}
+                        onChange={handleSlideModeChange}
+                        disabled={gone !== null}
+                      />
+                    ) : undefined
+                  }
+                  comments={commentsButton}
+                  asks={asksButton}
+                  onRequestSignatures={
+                    esigningOn && authed && can.edit && !readOnly
+                      ? () => setRequestSignOpen(true)
+                      : undefined
+                  }
                 />
               ) : (
-                <Crumbs title={artifact.title} />
+                <>
+                  {role === "guest" && authed ? (
+                    <GuestBar
+                      sender={artifact.sharedBy?.name ?? null}
+                      hosted={hosted}
+                    />
+                  ) : (
+                    <Crumbs title={artifact.title} />
+                  )}
+                  <TitleBar
+                    onPrint={print}
+                    meId={meId ?? null}
+                    org={org}
+                    outsider={authed && role === "guest"}
+                    artifact={artifact}
+                    version={effectiveVersion}
+                    explicitVersion={explicitVersion}
+                    authed={authed}
+                    inlineEdit={
+                      canInlineEdit
+                        ? {
+                            active: anyEditActive,
+                            onToggle: togglePenEdit,
+                            disabled: anyEditFlushing,
+                          }
+                        : undefined
+                    }
+                    onShare={() => setPanel(true, "share")}
+                    versionsOpen={panelOpen && tab === "versions"}
+                    onVersions={() =>
+                      setPanel(!(panelOpen && tab === "versions"), "versions")
+                    }
+                    properties={native ? undefined : propertiesToggle}
+                    live={
+                      <>
+                        {slot}
+                        {isDoc && (docStatus || versionNote) && (
+                          <DocState label={docStatus} note={versionNote} />
+                        )}
+                      </>
+                    }
+                    newer={newer && effectiveVersion < newest}
+                    gone={gone !== null}
+                    docMode={
+                      isDoc && showDocSuggestions && shown ? (
+                        <DocModeSwitcher
+                          mode={effectiveDocMode}
+                          canEdit={
+                            docCanEdit &&
+                            docRoomRole !== "read" &&
+                            docRoomRole !== "suggest"
+                          }
+                          canComment={docCanComment && docRoomRole !== "read"}
+                          onChange={setPickedDocMode}
+                          disabled={gone !== null}
+                        />
+                      ) : showSlideModeSwitcher ? (
+                        <DocModeSwitcher
+                          surface="slides"
+                          mode={effectiveSlideMode}
+                          canEdit={slideCanEdit}
+                          canComment={slideCanComment}
+                          onChange={handleSlideModeChange}
+                          disabled={gone !== null}
+                        />
+                      ) : undefined
+                    }
+                    comments={commentsButton}
+                    asks={asksButton}
+                    titleReadOnly={docTitleReadOnly}
+                    freshTitle={freshDoc}
+                    onFreshTitleEnter={
+                      isDoc && shown
+                        ? () => {
+                            dismissToast(NEW_DOC_TOAST);
+                            docFocusRef.current?.();
+                          }
+                        : undefined
+                    }
+                    onRequestSignatures={
+                      esigningOn && authed && can.edit && !readOnly
+                        ? () => setRequestSignOpen(true)
+                        : undefined
+                    }
+                  />
+                </>
               )}
-              <TitleBar
-                onPrint={print}
-                meId={meId ?? null}
-                org={org}
-                outsider={authed && role === "guest"}
-                artifact={artifact}
-                version={effectiveVersion}
-                explicitVersion={explicitVersion}
-                authed={authed}
-                inlineEdit={
-                  canInlineEdit
-                    ? {
-                        active: anyEditActive,
-                        onToggle: togglePenEdit,
-                        disabled: anyEditFlushing,
-                      }
-                    : undefined
-                }
-                onShare={() => setPanel(true, "share")}
-                versionsOpen={panelOpen && tab === "versions"}
-                onVersions={() =>
-                  setPanel(!(panelOpen && tab === "versions"), "versions")
-                }
-                properties={native ? undefined : propertiesToggle}
-                live={
-                  <>
-                    {slot}
-                    {isDoc && (docStatus || versionNote) && (
-                      <DocState label={docStatus} note={versionNote} />
-                    )}
-                  </>
-                }
-                newer={newer && effectiveVersion < newest}
-                gone={gone !== null}
-                docMode={
-                  isDoc && showDocSuggestions && shown ? (
-                    <DocModeSwitcher
-                      mode={effectiveDocMode}
-                      canEdit={
-                        docCanEdit &&
-                        docRoomRole !== "read" &&
-                        docRoomRole !== "suggest"
-                      }
-                      canComment={docCanComment && docRoomRole !== "read"}
-                      onChange={setPickedDocMode}
-                      disabled={gone !== null}
-                    />
-                  ) : showSlideModeSwitcher ? (
-                    <DocModeSwitcher
-                      surface="slides"
-                      mode={effectiveSlideMode}
-                      canEdit={slideCanEdit}
-                      canComment={slideCanComment}
-                      onChange={handleSlideModeChange}
-                      disabled={gone !== null}
-                    />
-                  ) : undefined
-                }
-                comments={commentsButton}
-                asks={asksButton}
-                titleReadOnly={docTitleReadOnly}
-                freshTitle={freshDoc}
-                onFreshTitleEnter={
-                  isDoc && shown
-                    ? () => {
-                        dismissToast(NEW_DOC_TOAST);
-                        docFocusRef.current?.();
-                      }
-                    : undefined
-                }
-                onRequestSignatures={
-                  esigningOn && authed && can.edit && !readOnly
-                    ? () => setRequestSignOpen(true)
-                    : undefined
-                }
-              />
               {attachmentsEnabled &&
                 artifact.attachedTo &&
                 artifact.attachedTo.length > 0 && (
