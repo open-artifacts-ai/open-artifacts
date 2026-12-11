@@ -52,7 +52,7 @@ const FETCHES: Record<string, string> = {
     "SSRF-pinned https://api.github.com client (#2619 Step 2); never calls any broker",
   "flags/index.ts: refresh: alias":
     "the Quonfig config fetcher (only reached with an injected fetcher; the global fetch stands in)",
-  "flags/index.ts: runtimeFlags: alias":
+  "flags/index.ts: quonfigFor: alias":
     "the Quonfig config fetcher (only reached with an injected fetcher; the global fetch stands in)",
 };
 

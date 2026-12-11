@@ -133,6 +133,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "library.dnd_context_menu": false,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
+      "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
     });
@@ -733,6 +734,7 @@ describe("GET /api/v1/me flags payload", () => {
       "library.dnd_context_menu": false,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
+      "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
     });

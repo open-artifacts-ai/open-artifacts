@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.421.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.420.0...v0.421.0) (2026-12-11)
+
+
+### Features
+
+* **flags:** workspace Early Access self-enrollment backend (Refs [#4308](https://github.com/open-artifacts-ai/open-artifacts/issues/4308)) ([#4321](https://github.com/open-artifacts-ai/open-artifacts/issues/4321)) ([aa55b63](https://github.com/open-artifacts-ai/open-artifacts/commit/aa55b63118284407d18101eca581a92917240024))
+
 ## [0.420.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.2...v0.420.0) (2026-12-11)
 
 

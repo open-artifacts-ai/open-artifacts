@@ -951,6 +951,68 @@ export function trackMcpSessionInitialized(
   ctx.waitUntil(sendMcpSessionInitialized(env, input));
 }
 
+/** One Early Access change (#4308): which flag, its new state, and autoEnroll. */
+export type LabsFlagToggled = {
+  /** The beta flag key, or null when only autoEnroll changed. */
+  flagKey: string | null;
+  enabled: boolean;
+  autoEnroll: boolean;
+};
+
+/**
+ * Sends privacy-safe `labs_flag_toggled` events (#4308); never throws. A
+ * workspace-level event: distinct_id is the install id, and the properties
+ * are the flag key, its new state and autoEnroll only. No user id, email,
+ * name, IP or user agent.
+ */
+async function sendLabsFlagToggled(
+  env: Env,
+  events: readonly LabsFlagToggled[],
+  now = Date.now(),
+): Promise<void> {
+  if (!analyticsOn(env)) return;
+  const id = installId(env) as string;
+  const when = new Date(now).toISOString();
+  for (const e of events) {
+    try {
+      await postCapture(env, {
+        api_key: env.POSTHOG_KEY?.trim(),
+        event: "labs_flag_toggled",
+        distinct_id: id,
+        properties: {
+          instance_id: id,
+          time: when,
+          $groups: { instance: id },
+          $geoip_disable: true,
+          $process_person_profile: false,
+          flagKey: e.flagKey,
+          enabled: e.enabled,
+          autoEnroll: e.autoEnroll,
+        },
+      });
+    } catch (err) {
+      logWarn("analytics_send_failed", {
+        code: err instanceof Error ? err.name : "error",
+      });
+    }
+  }
+}
+
+/**
+ * Enqueues the `labs_flag_toggled` events after the response when PostHog is
+ * configured (analyticsOn); a no-op otherwise. Never blocks or throws.
+ */
+export function trackLabsFlagToggled(
+  env: Env,
+  events: readonly LabsFlagToggled[],
+  ctx?: Ctx,
+): void {
+  if (!events.length || !analyticsOn(env)) return;
+  const p = sendLabsFlagToggled(env, events);
+  if (ctx) ctx.waitUntil(p);
+  else void p;
+}
+
 /** Sends one privacy-safe `$mcp_resource_read` event now (#4278); never throws. */
 async function sendMcpResourceRead(
   env: Env,
