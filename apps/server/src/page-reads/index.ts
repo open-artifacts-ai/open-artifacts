@@ -118,6 +118,7 @@ export {
   readVisibleFoldersForPages,
 } from "./inbox-search.js";
 export {
+  asksForMeSql,
   compareTitleCursor,
   encodeListCursor,
   type ListCursorRow,
@@ -125,6 +126,7 @@ export {
   listWhereConditions,
   runListBatches,
   type TitleCursorRow,
+  wantsAsksForMe,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
 export { recheck } from "./guard.js";

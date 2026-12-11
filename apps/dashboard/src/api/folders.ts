@@ -190,11 +190,14 @@ export function useFolder(
 /** Direct children of a folder (subfolders then pages). */
 export function useFolderChildren(
   id: string | undefined,
-  opts: { enabled?: boolean; limit?: number } = {},
+  opts: { enabled?: boolean; limit?: number; asks?: "for_me" } = {},
 ) {
   const { foldersEnabled, retry, guard } = useFolderQueryGate();
   const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
-  const queryKey = fk.children(id ?? "");
+  // #4339: the filtered list caches apart, under the same children prefix.
+  const queryKey = opts.asks
+    ? [...fk.children(id ?? ""), opts.asks]
+    : fk.children(id ?? "");
   return useInfiniteQuery({
     enabled,
     retry,
@@ -206,6 +209,7 @@ export function useFolderChildren(
           withQuery(R.folderChildren(id as string), {
             cursor: pageParam,
             limit: opts.limit ?? 100,
+            asks: opts.asks,
           }),
           FolderChildrenSchema,
           signal,

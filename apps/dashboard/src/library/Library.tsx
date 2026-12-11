@@ -68,6 +68,7 @@ import {
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
 import { GuestPublishNote, MemberGetStarted } from "./MemberGetStarted";
+import { NeedsMyAnswerEmpty, needsCount, readAsksParam } from "./NeedsMyAnswer";
 import { NewDesign } from "./NewDesign";
 import { DocsGate, NewDocButton, useCanCreate, useGate } from "./NewDoc";
 import { ALERT, BAR, Empty, GRID, H1, LIST, PAGE } from "./ui";
@@ -187,13 +188,15 @@ export function Library({ scope }: { scope: Scope }) {
     audience?: AudienceFilter;
     view?: LibraryView;
     sort?: LibrarySort;
+    asks?: string;
     filter?: string;
   };
   const designEnabled = useFlag("design.enabled");
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
   const headerV2 = useFlag("library.header_v2");
-  // The root route passes unvalidated params through: a stale filter value is none.
-  const filter = s.filter === "needs_answer" ? s.filter : undefined;
+  // The root route passes unvalidated params through: a stale filter value is
+  // none. #4339: ?asks=for_me (the older ?filter=needs_answer reads as it).
+  const asks = readAsksParam(s);
   const audienceParsed = AudienceFilterSchema.safeParse(s.audience);
   const audience = audienceParsed.success ? audienceParsed.data : undefined;
   const sort: LibrarySort =
@@ -222,7 +225,7 @@ export function Library({ scope }: { scope: Scope }) {
     agentVia,
     space: space?.id,
     audience,
-    filter,
+    asks,
     sort: headerV2 && sort !== "updated" ? sort : undefined,
   });
   // A space-scoped 404: the caller's role in it is gone (or the space is), and
@@ -347,8 +350,11 @@ export function Library({ scope }: { scope: Scope }) {
       agent: undefined,
       agentVia: undefined,
       audience: undefined,
+      asks: undefined,
       filter: undefined,
     });
+  const setAsks = (next: "for_me" | undefined) =>
+    set({ asks: next, filter: undefined });
   // Guests and restricted (capped) members can't create anywhere, nor can
   // anyone on an unpaid Solo (publishing is paused for the owner too).
   const canCreate = useCanCreate();
@@ -371,7 +377,7 @@ export function Library({ scope }: { scope: Scope }) {
     agent,
     agentVia,
     audience,
-    filter,
+    asks,
     headerV2 ? sort : undefined,
   ]);
   const [selecting, setSelecting] = useState(false);
@@ -390,7 +396,7 @@ export function Library({ scope }: { scope: Scope }) {
     }
   }, [selecting, hasManageableItems]);
 
-  const filtered = Boolean(format || agent || agentVia || filter || audience);
+  const filtered = Boolean(format || agent || agentVia || asks || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
   // Personal-root folder creation is permitted for the personal owner even under a plan cap
@@ -493,9 +499,9 @@ export function Library({ scope }: { scope: Scope }) {
           format={format}
           agent={agent}
           agents={agents}
-          waiting={filter}
+          waiting={asks ? "needs_answer" : undefined}
           hasAudience={Boolean(audience)}
-          onWaiting={(filter) => set({ filter })}
+          onWaiting={(next) => setAsks(next ? "for_me" : undefined)}
           via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
           view={view}
           onFormat={(format) => set({ format })}
@@ -546,20 +552,21 @@ export function Library({ scope }: { scope: Scope }) {
       {q.isSuccess &&
         items.length === 0 &&
         topFolders.length === 0 &&
-        (headerV2 && filtered ? (
+        (headerV2 && asks ? (
+          <NeedsMyAnswerEmpty
+            where={spaceName ?? "Library"}
+            onClear={() => setAsks(undefined)}
+          />
+        ) : headerV2 && filtered ? (
           <LibraryEmptyMatchV2
-            title={
-              filter === "needs_answer"
-                ? "No asks need your answer."
-                : "No artifacts match these filters"
-            }
+            title="No artifacts match these filters"
             onClear={clearAllFilters}
           />
         ) : (
           <Empty
             icon={<LibraryIcon />}
             title={
-              filter === "needs_answer"
+              asks
                 ? "No asks need your answer."
                 : filtered
                   ? "No artifacts match these filters"
@@ -846,7 +853,12 @@ export function Library({ scope }: { scope: Scope }) {
             audience={audience}
             agent={agent}
             via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
-            waiting={filter}
+            asks={asks}
+            needsCount={
+              asks && !q.isSuccess
+                ? undefined
+                : needsCount(items, Boolean(q.hasNextPage))
+            }
             sort={sort}
             view={view}
             agentCatalog={agentCatalog}
@@ -855,7 +867,7 @@ export function Library({ scope }: { scope: Scope }) {
             onFormat={(format) => set({ format })}
             onAudience={(next) => set({ audience: next })}
             onAgent={(next) => set({ agent: next, agentVia: undefined })}
-            onWaiting={(next) => set({ filter: next })}
+            onAsks={setAsks}
             onClearAll={clearAllFilters}
             onSort={(next) =>
               set({ sort: next === "updated" ? undefined : next })

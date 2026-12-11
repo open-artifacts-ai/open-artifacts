@@ -27,6 +27,11 @@ import {
   type LibrarySort,
   type UnifiedAgentEntry,
 } from "./agentCatalog";
+import {
+  type AsksParam,
+  NEEDS_MY_ANSWER,
+  NeedsMyAnswerSection,
+} from "./NeedsMyAnswer";
 import type { Scope } from "./useLibraryQuery";
 import { ViewToggle } from "./ViewToggle";
 import "./libraryHeaderV2.css";
@@ -261,7 +266,10 @@ export type LibraryToolbarV2Props = {
   audience: AudienceFilter | undefined;
   agent: string | undefined;
   via: { label: string } | undefined;
-  waiting: "needs_answer" | undefined;
+  /** #4339: "Needs my answer" (`?asks=for_me`). */
+  asks: AsksParam | undefined;
+  /** Shown pages waiting on the caller ("3", "3+"), on the popover toggle. */
+  needsCount?: string;
   sort: LibrarySort;
   view: "grid" | "list";
   agentCatalog: readonly UnifiedAgentEntry[];
@@ -271,7 +279,7 @@ export type LibraryToolbarV2Props = {
   onFormat: (f: Format | undefined) => void;
   onAudience: (a: AudienceFilter | undefined) => void;
   onAgent: (a: string | undefined) => void;
-  onWaiting: (w: "needs_answer" | undefined) => void;
+  onAsks: (a: AsksParam | undefined) => void;
   onClearAll: () => void;
   onSort: (s: LibrarySort) => void;
   onView: (v: "grid" | "list") => void;
@@ -282,7 +290,7 @@ export type LibraryToolbarV2Props = {
 };
 
 type ActiveChip = {
-  key: "format" | "audience" | "agent" | "waiting";
+  key: "format" | "audience" | "agent" | "asks";
   label: string;
   remove: () => void;
 };
@@ -346,11 +354,11 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       remove: () => p.onAgent(undefined),
     });
   }
-  if (p.waiting === "needs_answer") {
+  if (p.asks) {
     activeChips.push({
-      key: "waiting",
-      label: "Needs your answer",
-      remove: () => p.onWaiting(undefined),
+      key: "asks",
+      label: NEEDS_MY_ANSWER,
+      remove: () => p.onAsks(undefined),
     });
   }
 
@@ -382,6 +390,14 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
             </button>
           </div>
         </>
+      )}
+
+      {p.authedMember && (
+        <NeedsMyAnswerSection
+          on={Boolean(p.asks)}
+          count={p.needsCount}
+          onToggle={() => p.onAsks(p.asks ? undefined : "for_me")}
+        />
       )}
 
       <div className="libv2-pop-sec">
@@ -513,24 +529,6 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
         </div>
       )}
 
-      {p.authedMember && (
-        <label className="libv2-check-row" data-needs-answer-toggle="">
-          <span className="libv2-check-row-left">
-            <input
-              type="checkbox"
-              checked={p.waiting === "needs_answer"}
-              onChange={(e) =>
-                p.onWaiting(e.target.checked ? "needs_answer" : undefined)
-              }
-            />
-            <span>
-              <strong>Needs your answer</strong>
-            </span>
-          </span>
-          <span className="libv2-pill-warn">Open asks</span>
-        </label>
-      )}
-
       {mobile && (
         <>
           <div className="libv2-pop-sec">
@@ -575,7 +573,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       type="button"
       data-library-filter-trigger=""
       aria-expanded={filterOpen}
-      className={`libv2-btn libv2-btn-xs${activeCount > 0 ? " libv2-btn-accent-soft" : ""}`}
+      className={`libv2-btn libv2-btn-xs${p.asks ? " libv2-btn-warn-soft" : activeCount > 0 ? " libv2-btn-accent-soft" : ""}`}
     >
       <FilterFunnelIcon />
       <span>Filter</span>

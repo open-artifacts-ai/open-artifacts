@@ -48,6 +48,13 @@ import {
   useCreateDesign,
 } from "../library/CreateArtifactMenu";
 import { LibraryItems } from "../library/LibraryItems";
+import {
+  AsksFilterPopover,
+  NeedsMyAnswerChip,
+  NeedsMyAnswerEmpty,
+  needsCount,
+  readAsksParam,
+} from "../library/NeedsMyAnswer";
 import { Empty, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
 import { ViewToggle } from "../library/ViewToggle";
 import {
@@ -165,8 +172,17 @@ export function FolderView({ folderId }: { folderId: string }) {
   const designEnabled = useFlag("design.enabled");
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const navigate = useNavigate();
-  const s = useSearch({ strict: false }) as { view?: LibraryView };
+  const s = useSearch({ strict: false }) as {
+    view?: LibraryView;
+    asks?: string;
+  };
   const view: LibraryView = resolveLibraryView(s.view);
+  const setAsks = (next: "for_me" | undefined) =>
+    void navigate({
+      to: "/f/$folderId",
+      params: { folderId },
+      search: (prev: Record<string, unknown>) => ({ ...prev, asks: next }),
+    } as never);
   const setView = (next: LibraryView) => {
     writeStoredLibraryView(next);
     void navigate({
@@ -184,8 +200,17 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hiddenSealedFolder = Boolean(
     folder && folder.kind === "sealed" && !memoryEnabled,
   );
+  // #4339: "Needs my answer" in a Filter popover, at every folder depth, for
+  // signed-in members (not guests, as in the Library), never in Memory.
+  const canFilterAsks =
+    headerV2 &&
+    me.status === "authed" &&
+    me.me.user.role !== "guest" &&
+    folder?.kind !== "sealed";
+  const asks = canFilterAsks ? readAsksParam({ asks: s.asks }) : undefined;
   const childrenQ = useFolderChildren(folderId, {
     enabled: folderQ.isSuccess && !hiddenSealedFolder,
+    asks,
   });
   const trashFolder = useTrashFolder();
   const restoreFolder = useRestoreFolder();
@@ -515,6 +540,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       <div
         className="libv2-folder-header flex flex-wrap items-center gap-2"
         data-folder-header=""
+        data-asks-filter={canFilterAsks ? "" : undefined}
       >
         <div className="libv2-folder-title-wrap flex min-w-0 flex-1 items-center gap-2">
           <FolderIcon
@@ -593,6 +619,18 @@ export function FolderView({ folderId }: { folderId: string }) {
             >
               {effectiveSelecting ? "Done" : "Select"}
             </button>
+          )}
+          {canFilterAsks && (
+            <AsksFilterPopover
+              on={Boolean(asks)}
+              count={
+                childrenQ.isSuccess
+                  ? needsCount(pages, Boolean(childrenQ.hasNextPage))
+                  : undefined
+              }
+              onToggle={() => setAsks(asks ? undefined : "for_me")}
+              label="Filter folder"
+            />
           )}
           <ViewToggle
             view={view}
@@ -676,6 +714,8 @@ export function FolderView({ folderId }: { folderId: string }) {
         </div>
       </div>
 
+      {asks && <NeedsMyAnswerChip onClear={() => setAsks(undefined)} />}
+
       {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
       {canCreatePage && (
         <DropZone
@@ -717,7 +757,14 @@ export function FolderView({ folderId }: { folderId: string }) {
         </div>
       )}
 
-      {isEmpty && (
+      {isEmpty && asks && (
+        <NeedsMyAnswerEmpty
+          where={folder.name}
+          onClear={() => setAsks(undefined)}
+        />
+      )}
+
+      {isEmpty && !asks && (
         <Empty
           icon={<FolderIcon className="size-6" aria-hidden="true" />}
           title="This folder is empty"

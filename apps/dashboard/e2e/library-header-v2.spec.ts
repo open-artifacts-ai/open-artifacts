@@ -345,7 +345,7 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await assertNoHorizontalOverflow(page);
       await snap(page, `team-default-desktop-1280-${scheme}`);
 
-      // 3. Open single Filter popover: Format, Visibility (+Team), Unified Agent picker, Needs your answer.
+      // 3. Open single Filter popover: Needs my answer, Format, Visibility (+Team), Unified Agent picker.
       await page.locator("[data-library-filter-trigger]").click();
       const pop = page.locator("[data-library-filter-popover]");
       await expect(pop).toBeVisible();
@@ -364,18 +364,18 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await expect(pop.locator("[data-agent-option]").first()).toBeVisible();
       await agentSearch.fill("");
 
-      // Apply Format: HTML + Needs your answer -> verify URL params + active chips + count badge.
+      // Apply Format: HTML + Needs my answer -> verify URL params + active chips + count badge.
       await pop.locator("[data-filter-format='html']").click();
       await pop.locator("[data-needs-answer-toggle]").click();
       await expect(page).toHaveURL(/format=html/);
-      await expect(page).toHaveURL(/filter=needs_answer/);
+      await expect(page).toHaveURL(/asks=for_me/);
       await page.keyboard.press("Escape");
       await expect(pop).toBeHidden();
 
       const chips = page.locator("[data-active-filter-chips]");
       await expect(chips).toBeVisible();
       await expect(chips).toContainText("Format: HTML");
-      await expect(chips).toContainText("Needs your answer");
+      await expect(chips).toContainText("Needs my answer");
       await expect(page.locator("[data-filter-count]")).toHaveText("2");
       await snap(page, `active-chips-desktop-1280-${scheme}`);
 
@@ -943,7 +943,7 @@ test.describe("library.header_v2 ON: Phone 390px", () => {
       await assertNoHorizontalOverflow(page);
       await snap(page, `filter-sheet-mobile-390-${scheme}`);
 
-      // Pick HTML + Needs your answer and close sheet.
+      // Pick HTML + Needs my answer and close sheet.
       await sheet.locator("[data-filter-format='html']").click();
       await sheet.locator("[data-needs-answer-toggle]").click();
       await sheet
