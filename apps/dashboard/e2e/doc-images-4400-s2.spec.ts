@@ -246,24 +246,21 @@ for (const scheme of ["light", "dark"] as const) {
         await shot(page, `commenter-${tag}`);
       });
 
-      // Known gap (reported on #4400): the suggesting editor is editable, so a
-      // commenter gets Fit/Wide/Full/Alt/Delete, which edit the doc directly
-      // instead of becoming suggestions. test.fail flips red when it is fixed.
-      test.fail(
-        "a suggesting commenter gets no direct-edit controls",
-        async ({ page }, info) => {
-          await open(page, info, {
-            flag: ON,
-            hello: "suggest",
-            mock: "doc-commenter",
-          });
-          await page.locator(".oa-doc-img-box img").click();
-          await expect(toolbar(page)).toBeVisible();
-          await expect(
-            toolbar(page).getByRole("button", { name: "Delete" }),
-          ).toHaveCount(0);
-        },
-      );
+      // Suggesting mode edits nothing directly: no Fit/Wide/Full/Alt/Delete.
+      test("a suggesting commenter gets no direct-edit controls", async ({
+        page,
+      }, info) => {
+        await open(page, info, {
+          flag: ON,
+          hello: "suggest",
+          mock: "doc-commenter",
+        });
+        await page.locator(".oa-doc-img-box img").click();
+        await expect(toolbar(page)).toBeVisible();
+        await expect(
+          toolbar(page).getByRole("button", { name: "Delete" }),
+        ).toHaveCount(0);
+      });
     });
   }
 }

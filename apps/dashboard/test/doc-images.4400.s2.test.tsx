@@ -47,7 +47,9 @@ function Harness({
   editable = true,
   canComment = true,
   onComment = null,
+  directEditing,
 }: {
+  directEditing?: boolean;
   enabled?: boolean;
   editable?: boolean;
   canComment?: boolean;
@@ -60,6 +62,9 @@ function Harness({
         artifactId: "art_s2",
         enabledRef: { current: enabled },
         canCommentRef: { current: canComment },
+        ...(directEditing === undefined
+          ? {}
+          : { directEditingRef: { current: directEditing } }),
         onCommentRef: { current: onComment },
       }),
     ],
@@ -240,6 +245,17 @@ describe("docImage inline controls (#4400 Slice 2)", () => {
     }
     expect(screen.queryByLabelText("Image caption")).toBeNull();
     expect(document.querySelector(".oa-doc-img-handle")).toBeNull();
+  });
+
+  it("a suggesting commenter (editable, not direct editing) gets Comment and Ask Agent only", async () => {
+    await mountWithImage({ directEditing: false, onComment: vi.fn() });
+    expect(screen.getByRole("button", { name: "Comment" })).toBeInTheDocument();
+    for (const name of ["Fit", "Wide", "Full", "Alt", "Delete"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+    expect(screen.queryByLabelText("Image caption")).toBeNull();
+    expect(document.querySelector(".oa-doc-img-handle")).toBeNull();
+    expect(imageAttrs().width).toBe("fit");
   });
 
   it("snaps a dragged width to the three presets and cleans typed text", () => {

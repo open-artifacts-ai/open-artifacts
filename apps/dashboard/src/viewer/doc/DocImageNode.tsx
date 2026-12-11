@@ -269,6 +269,12 @@ export interface DocImagePasteDropOptions {
   enabledRef: { current: boolean };
   /** Whether the viewer may comment (Comment / Ask Agent on an image). */
   canCommentRef?: { current: boolean };
+  /**
+   * False in Suggesting mode: image edits (width, alt, caption, delete, paste,
+   * drop) would land untracked, so only Comment / Ask Agent show there.
+   * Absent means direct editing (#4400).
+   */
+  directEditingRef?: { current: boolean };
   /** Hands a quoted image reference to the whole-page comment composer. */
   onCommentRef?: { current: ((quote: string) => void) | null };
 }
@@ -328,6 +334,7 @@ export const DocImagePasteDrop = Extension.create<DocImagePasteDropOptions>({
         props: {
           handlePaste(_view, event) {
             if (!opts.enabledRef.current) return false;
+            if (opts.directEditingRef?.current === false) return false;
             const files = Array.from(event.clipboardData?.files ?? []);
             const img = files.find(isImageLikeFile);
             if (!img) return false;
@@ -337,6 +344,7 @@ export const DocImagePasteDrop = Extension.create<DocImagePasteDropOptions>({
           handleDrop(view, event) {
             setDropActive(view.dom, false);
             if (!opts.enabledRef.current) return false;
+            if (opts.directEditingRef?.current === false) return false;
             const files = Array.from(
               (event as DragEvent).dataTransfer?.files ?? [],
             );
@@ -437,7 +445,8 @@ function DocImageView({
         : "oa-doc-img-fit";
 
   const pending = uploadId ? pendingUploads.get(uploadId) : undefined;
-  const editable = editor.isEditable;
+  const directEditing = opts?.directEditingRef?.current !== false;
+  const editable = editor.isEditable && directEditing;
 
   const handleCancel = () => {
     if (uploadId) {
@@ -605,8 +614,7 @@ function DocImageView({
   }
 
   const canEditImage = controlsOn && editable;
-  const showToolbar =
-    selected && Boolean(src) && (canEditImage || (canComment && !editable));
+  const showToolbar = selected && Boolean(src) && (canEditImage || canComment);
   const tb = (label: string, extra = "") => ({
     type: "button" as const,
     className: `oa-doc-img-tb-btn ${extra}`.trim(),

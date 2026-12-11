@@ -482,6 +482,8 @@ function Loaded({
   imagesEnabledRef.current = imagesEnabled;
   const imageCanCommentRef = useRef(canComment);
   imageCanCommentRef.current = canComment;
+  const imageDirectEditingRef = useRef(true);
+  imageDirectEditingRef.current = !suggestingEnabled || directEditing;
   const imageOnCommentRef = useRef<((quote: string) => void) | null>(null);
   imageOnCommentRef.current = onCommentSelection ?? null;
 
@@ -492,6 +494,7 @@ function Loaded({
         artifactId,
         enabledRef: imagesEnabledRef,
         canCommentRef: imageCanCommentRef,
+        directEditingRef: imageDirectEditingRef,
         onCommentRef: imageOnCommentRef,
       }),
       ...collabExtensions({
