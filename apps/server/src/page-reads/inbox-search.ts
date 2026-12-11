@@ -852,6 +852,9 @@ export async function readInboxUnreadUpdatesPage(
         ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
+        opts?.interrupt === "everything"
+          ? notInArray(inboxItems.kind, ["reply", "share"])
+          : undefined,
         eq(inboxItems.userId, who.user.id),
         eq(inboxItems.level, "update"),
         isNull(inboxItems.readAt),

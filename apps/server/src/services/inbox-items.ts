@@ -871,13 +871,16 @@ export async function markRead(
   return n;
 }
 
-/** Marks all my updates read. A mention (Needs you) clears only when it is read by id. */
-export async function markAllRead(env: Env, userId: string): Promise<number> {
-  const r = await stmt(
-    env.DB,
-    "update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null",
-  )
-    .bind(Date.now(), userId)
-    .run();
+/** Marks all my updates read. Needs-you items (mentions, and promoted replies/shares under 'everything') clear only when read by id. */
+export async function markAllRead(
+  env: Env,
+  userId: string,
+  opts?: { interrupt?: "everything" | "mentions" | "none" },
+): Promise<number> {
+  const sqlStr =
+    opts?.interrupt === "everything"
+      ? "update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null and kind not in ('reply', 'share')"
+      : "update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null";
+  const r = await stmt(env.DB, sqlStr).bind(Date.now(), userId).run();
   return r.meta.changes ?? 0;
 }

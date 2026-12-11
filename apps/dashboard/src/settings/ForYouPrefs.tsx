@@ -286,8 +286,11 @@ function DeviceBanner({
     patch.mutate(
       { id: mine.id, body: { needsYou: false } },
       {
-        onError: () =>
-          toast({ title: "Couldn't turn off notifications.", tone: "danger" }),
+        onError: (e) => {
+          if ((e as { status?: number } | null)?.status === 404)
+            void qc.invalidateQueries({ queryKey: pushSubsKey });
+          toast({ title: "Couldn't turn off notifications.", tone: "danger" });
+        },
         onSuccess: () => {
           void navigator.serviceWorker
             ?.getRegistration()
@@ -365,7 +368,12 @@ function DeviceBanner({
               >
                 Send a test
               </Button>
-              <Button variant="outline" size="sm" onClick={turnItOff}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={patch.isPending}
+                onClick={turnItOff}
+              >
                 Turn off
               </Button>
             </>

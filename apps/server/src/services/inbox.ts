@@ -1,6 +1,6 @@
 import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
 import { roleCardPath, roleCardText, viewerPath } from "@oa/shared";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
@@ -165,7 +165,10 @@ export async function needsYouCount(
       .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
       .where(
         and(
-          listFilterSql(caller, "all", false, undefined, undefined, true),
+          or(
+            and(sql`kind = 'share'`, listFilterSql(caller, "all")),
+            listFilterSql(caller, "all", false, undefined, undefined, true),
+          ),
           unsealed(opts),
           eq(inboxItems.userId, caller.user.id),
           eq(inboxItems.level, "update"),

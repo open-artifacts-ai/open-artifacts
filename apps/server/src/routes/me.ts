@@ -484,7 +484,10 @@ export function mountMe(app: AppType): void {
   app.post(R.meInboxReadAll, async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    return c.json({ read: await markAllRead(c.env, user.id) });
+    const prefs = await getPrefs(c.env, user.id);
+    return c.json({
+      read: await markAllRead(c.env, user.id, { interrupt: prefs.interrupt }),
+    });
   });
 
   // Session (CSRF-guarded by csrf() in createApp) or PAT; guests included.
