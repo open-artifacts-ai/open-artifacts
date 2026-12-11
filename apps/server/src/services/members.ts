@@ -1209,6 +1209,9 @@ const ERASE_WIPES = [
   `delete from user_handle_redirects where user_id = ?1`,
   // #3929: their Library pins (the users row stays, so no cascade fires).
   `delete from user_artifact_pins where user_id = ?1`,
+  // #4363: the links they made stay (the pages' editors own them); only the
+  // maker's id goes (the users row stays, so ON DELETE SET NULL never fires).
+  `update artifact_attachments set attached_by = null where attached_by = ?1`,
   // The users_personal_space trigger copied their name or address into it.
   `update spaces set name = '' where id = ?1 and kind = 'personal'`,
 ].map((w) => `${w} and ${ERASABLE}`);

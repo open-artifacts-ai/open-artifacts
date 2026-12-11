@@ -32,6 +32,10 @@ import {
   softDelete,
   undelete,
 } from "../../services/artifacts.js";
+import {
+  attachmentsFor,
+  withAttachmentFields,
+} from "../../services/attachments.js";
 import { listComments } from "../../services/comments.js";
 import {
   commitDesign,
@@ -443,6 +447,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
         input.includeContent &&
         docsAvailable(env);
       if (!file && !virtualLiveDocJson) throw notFound();
+      // #4363: attachmentOnly, readable parents and the page's attachments
+      // as this caller may see them, while artifacts.attachments is on.
+      await withAttachmentFields(env, caller, artifact, t.exec);
+      const attachments = await attachmentsFor(env, caller, input.id, t.exec);
       const out: GetArtifactResult = { artifact, version };
       if (
         virtualLiveDocJson ||
@@ -525,6 +533,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
           contentViewer(env, user.id, t.sessionEpoch, capOfCaller(caller)),
         );
       }
+      if (attachments) out.attachments = attachments;
       const what =
         out.content !== undefined
           ? input.sinceVersion !== undefined
