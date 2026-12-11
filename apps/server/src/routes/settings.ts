@@ -1,5 +1,6 @@
 import {
   type DomainUnprovenDetails,
+  EarlyAccessPatchSchema,
   LoginProviderPutSchema,
   LoginSeatLimitPutSchema,
   LoginSettingsPutSchema,
@@ -15,10 +16,12 @@ import {
 import { orgCan } from "../auth/policy.js";
 import { setProviderEnabled } from "../auth/provider-sessions.js";
 import { requireFreshReauth } from "../auth/reauth.js";
+import { flagUserOf } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { execCtx } from "../http/middleware.js";
 import { userActor } from "../services/audit.js";
+import { earlyAccessView, patchEarlyAccess } from "../services/early-access.js";
 import {
   firstUnproven,
   loginEditable,
@@ -52,6 +55,22 @@ function cleanName(raw: string): string {
   return name;
 }
 
+/** #4308: Early Access is the owner's and admins' (403 admins_only, as the route gate). */
+function requireEarlyAccessAdmin(c: Parameters<typeof requireUser>[0]) {
+  const user = requireUser(c);
+  if (
+    !orgCan(user, "settings.manage", {
+      cap: capOfCaller(caller(c)),
+      read: c.req.method === "GET",
+    })
+  )
+    throw new ApiError(
+      "admins_only",
+      "Only workspace owners and admins can change this",
+    );
+  return user;
+}
+
 export function mountSettings(app: AppType): void {
   // Any member (owner/admin/member); guests get 404, anonymous 401.
   app.get(R.settings, async (c) => {
@@ -77,6 +96,29 @@ export function mountSettings(app: AppType): void {
         by: userActor(actor.id),
         ctx: execCtx(c),
       }),
+    );
+  });
+
+  // #4308: Settings -> Early Access. The route policy is the gate: 404
+  // while labs.early_access is off, then owner or admin (403 admins_only).
+  app.get(R.settingsEarlyAccess, async (c) => {
+    requireEarlyAccessAdmin(c);
+    return c.json(
+      await earlyAccessView(c.env, flagUserOf(caller(c)), execCtx(c)),
+    );
+  });
+
+  app.patch(R.settingsEarlyAccess, async (c) => {
+    const user = requireEarlyAccessAdmin(c);
+    const patch = await jsonBody(c, EarlyAccessPatchSchema);
+    return c.json(
+      await patchEarlyAccess(
+        c.env,
+        flagUserOf(caller(c)),
+        patch,
+        userActor(user.id),
+        execCtx(c),
+      ),
     );
   });
 

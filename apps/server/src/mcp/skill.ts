@@ -71,24 +71,24 @@ type SkillEnv = Pick<
   Partial<
     Pick<
       Env,
-      "FLAG_OVERRIDES" | "QUONFIG_SDK_KEY" | "QUONFIG_ENV" | "INSTALL_ID"
+      "FLAG_OVERRIDES" | "QUONFIG_SDK_KEY" | "QUONFIG_ENV" | "INSTALL_ID" | "DB"
     >
   >;
 
 const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
 
 /**
- * Evaluates instance-level Quonfig runtime flags for public /skill.md routes
- * (no D1, no session). Offline envs (no QUONFIG_SDK_KEY) resolve synchronously
- * from defaults + FLAG_OVERRIDES. Always passes `allowStale: false` so an
- * expired snapshot never advertises a disabled feature.
+ * Evaluates instance-level runtime flags for public /skill.md routes (no
+ * session). Offline envs (no QUONFIG_SDK_KEY) resolve from defaults +
+ * FLAG_OVERRIDES + the workspace's Early Access opt-ins (#4308, one cached
+ * D1 read, only while labs.early_access is on). Always passes `allowStale:
+ * false` so an expired snapshot never advertises a disabled feature.
  */
 export async function skillRuntimeFlags(
   env: SkillEnv,
   ctx?: Pick<ExecutionContext, "waitUntil">,
   opts?: Omit<RuntimeFlagOptions, "allowStale">,
 ): Promise<RuntimeFlags> {
-  if (!env.QUONFIG_SDK_KEY) return offlineFlags(env as Env);
   return runtimeFlags(env as Env, ANON_FLAG_USER, ctx, {
     ...opts,
     allowStale: false,
