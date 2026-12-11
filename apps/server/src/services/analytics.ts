@@ -34,8 +34,8 @@ import { billingOn, readPlan } from "../billing/plan.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
-import { maintenanceFailed } from "./maintenance-budget.js";
 import { MEMORY_TOOL_NAMES, TOOL_DEFS } from "../mcp/tool-defs.js";
+import { maintenanceFailed } from "./maintenance-budget.js";
 import {
   NOT_A_WELCOME,
   SELF_TEST,

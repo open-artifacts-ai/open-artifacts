@@ -3,7 +3,10 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { OAuthAuthorizationServer, OAuthResourceServer } from "@cloudflare/workers-oauth-provider";
+import {
+  OAuthAuthorizationServer,
+  OAuthResourceServer,
+} from "@cloudflare/workers-oauth-provider";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
@@ -12,7 +15,11 @@ import {
 } from "../src/auth/agents.js";
 import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
-import { authServer, authServerOptions, oauthApi } from "../src/mcp/oauth-api.js";
+import {
+  authServer,
+  authServerOptions,
+  oauthApi,
+} from "../src/mcp/oauth-api.js";
 import {
   advanceAuthorizationEffects,
   advanceAuthorizationManifest,
@@ -1274,7 +1281,10 @@ it.each([
       const e = prepareOAuthWriterEnv(f.e),
         ctx = createExecutionContext();
       const resource = new OAuthResourceServer({
-        resourceMetadata: { resource: `${APP}/mcp`, authorization_servers: [APP] },
+        resourceMetadata: {
+          resource: `${APP}/mcp`,
+          authorization_servers: [APP],
+        },
         validateToken: (store: Env) => (audience: string, token: string) =>
           authServer(store).validateToken(audience, token, store),
         handler: {
@@ -1423,29 +1433,32 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
     const e = prepareOAuthWriterEnv(f.e),
       ctx = createExecutionContext();
     const provider = new OAuthResourceServer({
-      resourceMetadata: { resource: `${APP}/mcp`, authorization_servers: [APP] },
+      resourceMetadata: {
+        resource: `${APP}/mcp`,
+        authorization_servers: [APP],
+      },
       validateToken: (store: Env) => (audience: string, token: string) =>
         authServer(store).validateToken(audience, token, store),
       handler: {
-          fetch: async (_req, actual, context) => {
-            const c = context as ExecutionContext & {
-              props?: {
-                userId: string;
-                issuedAt: number;
-                sessionEpoch: number;
-              };
-              auth?: { token: string };
+        fetch: async (_req, actual, context) => {
+          const c = context as ExecutionContext & {
+            props?: {
+              userId: string;
+              issuedAt: number;
+              sessionEpoch: number;
             };
-            const id = c.auth?.token?.split(":")[1] ?? null;
-            const allowed = await checkOAuthWriterAccess(actual, {
-              userId: c.props?.userId ?? "",
-              grantId: id,
-              issuedAt: c.props?.issuedAt,
-              sessionEpoch: c.props?.sessionEpoch,
-            });
-            return new Response(null, { status: allowed === true ? 200 : 401 });
-          },
+            auth?: { token: string };
+          };
+          const id = c.auth?.token?.split(":")[1] ?? null;
+          const allowed = await checkOAuthWriterAccess(actual, {
+            userId: c.props?.userId ?? "",
+            grantId: id,
+            issuedAt: c.props?.issuedAt,
+            sessionEpoch: c.props?.sessionEpoch,
+          });
+          return new Response(null, { status: allowed === true ? 200 : 401 });
         },
+      },
     });
     const res = await provider.fetch(
       new Request(`${APP}/mcp`, {

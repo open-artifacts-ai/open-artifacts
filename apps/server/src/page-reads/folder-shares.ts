@@ -883,11 +883,11 @@ export async function deleteFolderShare(
             },
           ),
           // Atomic guest lapse: if zero live grants remain across pages and
-        // folders, enqueue retryable `guest_lapse` (sockets + OAuth grants),
-        // audit, delete PATs, and bump status/session_epoch in the same batch.
-        prepFrag(
-          env,
-          q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
+          // folders, enqueue retryable `guest_lapse` (sockets + OAuth grants),
+          // audit, delete PATs, and bump status/session_epoch in the same batch.
+          prepFrag(
+            env,
+            q`insert into revoke_outbox (id, kind, target_id, reason, created_at)
             select lower(hex(cast(${outboxOperation}||g.id as blob))), 'user', g.id, ${GUEST_LAPSE_REASON}, ${now}
             from (select users.id as id from users where ${lapsingWhere}) g`,
           ),

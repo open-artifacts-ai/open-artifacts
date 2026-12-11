@@ -1379,6 +1379,7 @@ describe("content revocation (P3 T11)", () => {
 });
 
 import { establishStatusCutoff as setUserStatus } from "./auth-helpers.js";
+
 describe("MCP tool annotations (#4216)", () => {
   type ListedToolAnnotations = {
     title?: unknown;

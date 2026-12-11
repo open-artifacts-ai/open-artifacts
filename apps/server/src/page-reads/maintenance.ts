@@ -1,6 +1,5 @@
-import { sweepRevokedSessions } from "../auth/session.js";
-import { sweepSupersededInlineEditKeys } from "./inline-edit.js";
 import { sweepLoginCodes } from "../auth/codes.js";
+import { sweepRevokedSessions } from "../auth/session.js";
 import { withReadBudget, withRetries } from "../db/retry.js";
 import { advanceDisconnectNotice } from "../directory/disconnect-notices.js";
 import { retireTenant } from "../directory/retire.js";
@@ -46,6 +45,7 @@ import {
 import { embedUserWords } from "../services/user-word-recall.js";
 import { purgeFolders } from "./folders-lifecycle.js";
 import { reconcileHeld } from "./held-recovery.js";
+import { sweepSupersededInlineEditKeys } from "./inline-edit.js";
 import {
   sweepPendingPictures as sweepPictures,
   sweepExpiredUploads as sweepUploads,

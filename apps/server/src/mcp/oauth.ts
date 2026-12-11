@@ -91,8 +91,8 @@ import {
   lookupUserGrant,
   OAUTH,
   oauthApi,
-  withOAuthApiStore,
   oauthRawEnv,
+  withOAuthApiStore,
 } from "./oauth-api.js";
 import { isOAuthCopyRequest } from "./oauth-copy.js";
 import {
@@ -647,7 +647,8 @@ export async function serveAppHost(
         fresh:
           req.method !== "GET" &&
           req.method !== "HEAD" &&
-          (mcpEndpointOf(path) !== null || Object.values(OAUTH).some((p) => p === path)),
+          (mcpEndpointOf(path) !== null ||
+            Object.values(OAUTH).some((p) => p === path)),
       });
     const store = prepareOAuthWriterEnv(
       env,
@@ -672,7 +673,9 @@ export async function serveAppHost(
         ) {
           const memoryOn = await isMemoryEnabled(env, ownedContext);
           return authServer(env, memoryOn).fetch(
-            asIssuerRequest(req, env), store, ownedContext,
+            asIssuerRequest(req, env),
+            store,
+            ownedContext,
           );
         }
         if (
@@ -682,9 +685,12 @@ export async function serveAppHost(
           const endpoint =
             mcpEndpointOf(path) ??
             (path === `${PROTECTED_RESOURCE_META}${MEMORY_MCP_PATH}`
-              ? MEMORY_MCP_PATH : MCP_PATH);
+              ? MEMORY_MCP_PATH
+              : MCP_PATH);
           const response = await resourceServer(env, endpoint).fetch(
-            asIssuerRequest(req, env), store, ownedContext,
+            asIssuerRequest(req, env),
+            store,
+            ownedContext,
           );
           if (validatorFailures.has(store)) throw validatorFailures.get(store);
           return response;
