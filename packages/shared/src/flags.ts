@@ -60,6 +60,10 @@ import { z } from "zod";
  * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
  * with names, handles and guest tooltips, compact role dropdowns, plain-English
  * interactive page permissions, and a sticky Copy link footer.
+ * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
+ * TitleBar publisher chip without republishing (#4286). Off, the PUT
+ * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
+ * PublisherLine popover.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -95,6 +99,8 @@ export const LIBRARY_PINS_FLAG = "library.pins" as const;
 export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 /** Runtime flag key for redesigned Share panel (#4281). */
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
+/** Runtime flag key for click-to-relink agent on published pages (#4286). */
+export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -123,6 +129,7 @@ export const RUNTIME_FLAGS = [
   LIBRARY_PINS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
+  RELINK_AGENT_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -178,6 +185,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LIBRARY_PINS_FLAG]: false,
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
+  [RELINK_AGENT_FLAG]: false,
 };
 
 /**
@@ -213,6 +221,7 @@ export const RuntimeFlagsSchema = z.object({
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
+  [RELINK_AGENT_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -384,6 +393,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
+  [RELINK_AGENT_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

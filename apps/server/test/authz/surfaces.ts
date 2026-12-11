@@ -1435,6 +1435,19 @@ export const SURFACES: readonly Surface[] = [
       status(204),
     ),
   ),
+  // #4286: click-to-relink agent override (gated by artifacts.relink_agent).
+  // Owner or editor only (publish); passing { agentKey: null } unlinks (204).
+  rest(
+    "relink agent",
+    "publish",
+    [`PUT ${ARTS}/linked-agent`],
+    exact(
+      "PUT",
+      (id) => `${A(id)}/linked-agent`,
+      () => ({ body: { agentKey: null } }),
+      status(204),
+    ),
+  ),
   rest(
     "comments post",
     "comments.write",

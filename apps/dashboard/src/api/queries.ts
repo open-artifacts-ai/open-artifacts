@@ -48,6 +48,7 @@ import {
   type PublishInput,
   PublishResultSchema,
   R,
+  type RelinkAgentBody,
   SearchHitSchema,
   type SettingsPatch,
   SettingsSchema,
@@ -1576,3 +1577,15 @@ export const useAuditLog = (params: AuditQueryParams, enabled = true) =>
     },
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
+
+export const useRelinkAgent = (artifactId: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: RelinkAgentBody) =>
+      api.send("PUT", R.artifactLinkedAgent(artifactId), body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: qk.artifact(artifactId) });
+    },
+    onError: (e) => failToast(e, "Couldn't update the linked agent."),
+  });
+};
