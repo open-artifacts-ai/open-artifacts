@@ -1,5 +1,6 @@
-import type { Role } from "@oa/shared";
+import { LABS_EARLY_ACCESS_FLAG, type Role } from "@oa/shared";
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
+import { FlaskConical } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
@@ -13,6 +14,7 @@ import { useNoAgentsPage } from "./AgentSetupCard";
 import { useDeparted } from "./departed";
 import { canAdminSpaces } from "./spaces/access";
 import { MEASURE } from "./ui";
+import "./experimental.css";
 
 /** Route links styled as shadcn's line tabs: the hairline is an inset
     shadow and the underline sits on it, so a wrapping second row clips
@@ -40,6 +42,8 @@ const TABS: {
   usage?: true;
   /** #2619: self-hosted instances only (hidden when hosted). */
   selfHosted?: true;
+  /** #4308: only while labs.early_access is on; drawn with the lab icon. */
+  labs?: true;
 }[] = [
   {
     to: "/settings/profile",
@@ -95,6 +99,13 @@ const TABS: {
     selfHosted: true,
   },
   { to: "/settings/instance", label: "Instance", roles: ["owner", "admin"] },
+  // #4308, Design of Record KYp9xQ6zYJd1Jscu v2: after Instance.
+  {
+    to: "/settings/experimental",
+    label: "Experimental",
+    roles: ["owner", "admin"],
+    labs: true,
+  },
   {
     to: "/settings/usage",
     label: "Usage",
@@ -132,6 +143,7 @@ export function SettingsLayout() {
   // #3933 PR 2: the consolidated Agents view folds Settings › Agents into the
   // top-level Agents page, so its Settings tab goes away when the flag is on.
   const agentsConsolidated = useFlag("agents.consolidated_view");
+  const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
   const login = useLoginSettings(
     role === "owner" || role === "admin",
   ).isSuccess;
@@ -162,6 +174,7 @@ export function SettingsLayout() {
             (!t.login || login) &&
             (!t.usage || !hasFeature(me, "usage_off")) &&
             (!t.selfHosted || !me?.instance.hosted) &&
+            (!t.labs || labs) &&
             (t.to !== "/settings/connections" || !noAgents),
         ).map((t) => (
           <AppLink
@@ -176,6 +189,14 @@ export function SettingsLayout() {
                 : undefined
             }
           >
+            {t.labs && (
+              <FlaskConical
+                className="xp-tab-icon"
+                strokeWidth={1.8}
+                aria-hidden="true"
+                data-icon="flask-conical"
+              />
+            )}
             {t.label}
             {t.to === "/settings/members" && departed.length > 0 && (
               <AttentionDot />

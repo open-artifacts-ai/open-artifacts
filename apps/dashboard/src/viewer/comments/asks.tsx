@@ -1743,6 +1743,9 @@ export function AskBlock({
     return (
       <MemoryAlwaysOnAskCard
         agentName={c.author.name}
+        author={guest ? undefined : c.author}
+        from={from}
+        boxed={boxed}
         when={relativeTime(c.createdAt) || "just now"}
         decidedWhen={ask.answer ? clockTime(ask.answer.at) : undefined}
         question={ask.question}

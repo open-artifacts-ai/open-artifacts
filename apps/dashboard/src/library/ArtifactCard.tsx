@@ -125,6 +125,7 @@ export function ArtifactCard(p: CardProps) {
             src={a.thumbnailUrl}
             alt=""
             loading="lazy"
+            draggable={p.draggable ? false : undefined}
             className="absolute inset-0 block size-full object-cover"
             onError={(e) => {
               e.currentTarget.hidden = true;
@@ -152,6 +153,7 @@ export function ArtifactCard(p: CardProps) {
               <AppLink
                 className={`${TITLE_LINK} block min-w-0 truncate [overflow-wrap:anywhere] max-[600px]:line-clamp-2 max-[600px]:whitespace-normal`}
                 href={`/a/${a.id}`}
+                draggable={p.draggable ? false : undefined}
                 onClick={(e) => {
                   e.preventDefault();
                   p.onToggleSelect?.(e.shiftKey);
@@ -172,6 +174,7 @@ export function ArtifactCard(p: CardProps) {
           <AppLink
             className={`${TITLE_LINK} block min-w-0 overflow-hidden [overflow-wrap:anywhere] max-[600px]:line-clamp-2`}
             href={`/a/${a.id}`}
+            draggable={p.draggable ? false : undefined}
           >
             {a.title}
           </AppLink>
