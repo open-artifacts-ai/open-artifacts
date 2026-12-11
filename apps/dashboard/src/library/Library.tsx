@@ -55,11 +55,13 @@ import {
   isMultiMemberWorkspace,
   type LibrarySort,
 } from "./agentCatalog";
+import { BrowseExamplesGallery } from "./BrowseExamplesGallery";
 import { folderCanForSpace } from "./ContextMenu";
 import { CreateArtifactMenu } from "./CreateArtifactMenu";
 import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
+import { InspirationShelf } from "./InspirationShelf";
 import { LibraryIcon } from "./icons";
 import {
   LibraryEmptyMatchV2,
@@ -195,6 +197,16 @@ export function Library({ scope }: { scope: Scope }) {
   const designEnabled = useFlag("design.enabled");
   const format = s.format === "design" && !designEnabled ? undefined : s.format;
   const headerV2 = useFlag("library.header_v2");
+  const inspirationEnabled = useFlag("onboarding.inspiration_v1");
+  const [galleryOpen, setGalleryOpen] = useState(false);
+
+  useEffect(() => {
+    if (!inspirationEnabled) return;
+    const handler = () => setGalleryOpen(true);
+    document.addEventListener("oa-open-browse-examples", handler);
+    return () =>
+      document.removeEventListener("oa-open-browse-examples", handler);
+  }, [inspirationEnabled]);
   // The root route passes unvalidated params through: a stale filter value is
   // none. #4339: ?asks=for_me (the older ?filter=needs_answer reads as it).
   const asks = readAsksParam(s);
@@ -573,7 +585,15 @@ export function Library({ scope }: { scope: Scope }) {
       {q.isSuccess &&
         items.length === 0 &&
         topFolders.length === 0 &&
-        (headerV2 && asks && !format && !agent && !agentVia && !audience ? (
+        (inspirationEnabled &&
+        !filtered &&
+        !space &&
+        scope === "all" &&
+        !showRevoked ? (
+          <InspirationShelf
+            onUploadFiles={() => libraryFilePickerRef.current?.click()}
+          />
+        ) : headerV2 && asks && !format && !agent && !agentVia && !audience ? (
           <NeedsMyAnswerEmpty
             where={spaceName ?? "Library"}
             onClear={() => setAsks(undefined)}
@@ -952,6 +972,9 @@ export function Library({ scope }: { scope: Scope }) {
           spaceId={space?.id}
           onClose={() => setNewFolderOpen(false)}
         />
+      )}
+      {inspirationEnabled && galleryOpen && (
+        <BrowseExamplesGallery onClose={() => setGalleryOpen(false)} />
       )}
     </section>
   );

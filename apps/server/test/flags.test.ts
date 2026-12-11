@@ -142,6 +142,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.attachments": false,
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
+      "onboarding.inspiration_v1": false,
     });
   });
 });
@@ -747,6 +748,7 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.attachments": false,
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
+      "onboarding.inspiration_v1": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());
