@@ -43,8 +43,15 @@ export const LOGIN_EDITABLE_PROPS = "LOGIN_EDITABLE";
 /** The ctx.props key carrying the login gate (platform LoginGate: login-domain changes and the opt-out list, #2652). */
 export const LOGIN_PROPS = "LOGIN";
 
+/** The ctx.props key carrying the MCP gateway's verified identity (cloud #849 Slice 3). */
+export const MCP_GATEWAY_PROPS = "mcpGateway";
+
 type Gates = Partial<Record<BrokerName | "billing" | "login", BrokerGate>> & {
   loginEditable?: boolean;
+  /** The raw mcpGateway prop, unparsed: only mcp/gateway-entry.ts reads it, and parses it strictly. */
+  mcpGateway?: unknown;
+  /** True when a LOGIN prop of any shape is present (the gateway never sends one). */
+  loginPresent?: boolean;
 };
 
 const invocation = new AsyncLocalStorage<Gates>();
@@ -71,6 +78,10 @@ function gatesOf(ctx: { props?: unknown } | null | undefined): Gates {
   if (isGate(b)) out.billing = b;
   const l = (props as Record<string, unknown>)[LOGIN_PROPS];
   if (isGate(l)) out.login = l;
+  const gw = (props as Record<string, unknown>)[MCP_GATEWAY_PROPS];
+  if (gw !== undefined) out.mcpGateway = gw;
+  if ((props as Record<string, unknown>)[LOGIN_PROPS] !== undefined)
+    out.loginPresent = true;
   // Only the platform's own `true`: absent, false or anything else is no.
   if ((props as Record<string, unknown>)[LOGIN_EDITABLE_PROPS] === true)
     out.loginEditable = true;
@@ -107,6 +118,16 @@ export const billingGate = (): BrokerGate | null =>
  */
 export const loginGate = (): BrokerGate | null =>
   invocation.getStore()?.login ?? null;
+
+/**
+ * This invocation's raw ctx.props.mcpGateway, or undefined. Honoured only by
+ * mcp/gateway-entry.ts (HOSTED=1, /mcp), after a strict parse.
+ */
+export const mcpGatewayProp = (): unknown => invocation.getStore()?.mcpGateway;
+
+/** Whether ctx.props carries a LOGIN prop of any shape (gateway calls must not). */
+export const loginPropPresent = (): boolean =>
+  invocation.getStore()?.loginPresent === true;
 
 /** Whether this invocation's ctx.props says login changes are allowed (LOGIN_EDITABLE === true). */
 export const loginEditableProp = (): boolean =>

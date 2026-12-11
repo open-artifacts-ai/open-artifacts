@@ -26,6 +26,7 @@ import {
   trackPreDispatchMcpRejection,
 } from "./mcp/analytics.js";
 import { guardMcpEntry, linkOrUnlinked } from "./mcp/entry.js";
+import { isGatewayCall, serveGatewayMcp } from "./mcp/gateway-entry.js";
 import {
   createMemoryServer,
   loadPerUserAlwaysOn,
@@ -467,6 +468,13 @@ async function serve(
       : url.pathname === MEMORY_MCP_PATH
         ? MEMORY_MCP_PATH
         : null;
+  // The MCP gateway's verified identity (cloud #849 Slice 3): /mcp only, hosted
+  // only, props only (mcp/gateway-entry.ts). Before the PAT and machine checks.
+  if (isGatewayCall(env, url.pathname))
+    return withSecurityHeaders(
+      await serveGatewayMcp(req, env, ctx),
+      appHostOpts(env, req.method, url.pathname),
+    );
   const authHeader = req.headers.get("authorization") ?? "";
   const pat = endpoint ? PAT_BEARER.exec(authHeader) : null;
   // #3847: machine tokens (`oa_machine_...`) are enrolled for the bus and /mcp

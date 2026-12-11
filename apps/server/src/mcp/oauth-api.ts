@@ -11,6 +11,7 @@ import {
   MEMORY_MCP_PATH,
   normalizeHost,
 } from "@oa/shared";
+import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
@@ -223,6 +224,14 @@ export async function revokeAllGrants(
   env: Env,
   userId: string,
 ): Promise<{ complete: boolean }> {
+  // The MCP gateway's grants for this user (cloud #849 Slice 3) are D1 rows,
+  // not KV grants: every revocation path comes through here, so they end too.
+  await stmt(
+    env.DB,
+    "update gateway_grants set revoked_at = ?1 where user_id = ?2 and revoked_at is null",
+  )
+    .bind(Date.now(), userId)
+    .run();
   // One store for every page: its cache and batched deletes keep a large
   // revocation within D1's per-invocation query limit.
   const oauth = oauthApi(env);

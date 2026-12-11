@@ -333,6 +333,7 @@ export const AuditCredKindSchema = z.enum([
   "pat",
   "oauth_grant",
   "machine",
+  "gateway_grant",
   "system",
   "test_hook",
 ]);
