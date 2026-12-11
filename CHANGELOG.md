@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.440.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.439.0...v0.440.0) (2026-12-11)
+
+
+### Features
+
+* **server:** gateway identity on /mcp and member index sync (cloud[#849](https://github.com/open-artifacts-ai/open-artifacts/issues/849) Slice 3) ([#4435](https://github.com/open-artifacts-ai/open-artifacts/issues/4435)) ([9eb0356](https://github.com/open-artifacts-ai/open-artifacts/commit/9eb0356e478b7f0a807811d900013616dcbe8986))
+
 ## [0.439.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.438.0...v0.439.0) (2026-12-11)
 
 
