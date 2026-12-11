@@ -9,6 +9,7 @@ import { DESKTOP_APP_FLAG, newId } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
+import { providerGenerationKey } from "../src/auth/provider-sessions.js";
 import {
   revokeSession,
   sessionCookieName,
@@ -815,8 +816,18 @@ describe("Desktop OAuth/PKCE server endpoints (#4270)", () => {
       { label: "malformed json", meta: "{not-json", env: withFlag(true) },
       {
         label: "dev provider in prod",
-        meta: JSON.stringify({ p: "dev" }),
+        meta: JSON.stringify({ p: "dev", e: 0, s: "sid_1" }),
         env: { ...withFlag(true), ENVIRONMENT: "production" } as Env,
+      },
+      {
+        label: "missing epoch e",
+        meta: JSON.stringify({ p: "google", s: "sid_missing_e" }),
+        env: withFlag(true),
+      },
+      {
+        label: "missing session sid s",
+        meta: JSON.stringify({ p: "google", e: 0 }),
+        env: withFlag(true),
       },
     ];
 
@@ -968,5 +979,165 @@ describe("Desktop OAuth/PKCE server endpoints (#4270)", () => {
     expect(
       ((await epochRes.json()) as { session_token: string }).session_token,
     ).toBeTruthy();
+  });
+
+  it("fails closed when a link-only provider (github) rotates generation or is disabled, and blocks Authorization header on POST authorize", async () => {
+    const email = `desk-gh-${newId().slice(0, 6).toLowerCase()}@example.com`;
+    const { userId } = await login(email, "member");
+    const redirectUri = "http://127.0.0.1:49213/auth/callback";
+    const ghKey = providerGenerationKey("github");
+    const ghEnv: Env = {
+      ...withFlag(true),
+      AUTH_PROVIDERS: "google,github",
+      GITHUB_CLIENT_ID: "gh_client_test",
+      GITHUB_CLIENT_SECRET: "gh_secret_test",
+    };
+
+    try {
+      const approveWithGithub = async (gen: string) => {
+        await env.DB.prepare(
+          "insert into settings (key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
+        )
+          .bind(ghKey, gen)
+          .run();
+        const epochRow = await env.DB.prepare(
+          "select session_epoch as e from users where id = ?",
+        )
+          .bind(userId)
+          .first<{ e: number }>();
+        const ghSession = await signSession(ghEnv, userId, Date.now(), {
+          provider: "github",
+          epoch: epochRow?.e ?? 0,
+          linkGeneration: gen,
+        });
+        const cookie = `${sessionCookieName(ghEnv)}=${ghSession}`;
+        const { codeVerifier, codeChallenge, state } = await pkcePair();
+        const q = new URLSearchParams({
+          response_type: "code",
+          code_challenge: codeChallenge,
+          code_challenge_method: "S256",
+          state,
+          redirect_uri: redirectUri,
+        });
+        const getRes = await req(
+          `/auth/desktop/authorize?${q.toString()}`,
+          { method: "GET", headers: { cookie } },
+          ghEnv,
+        );
+        expect(getRes.status).toBe(200);
+        const html = await getRes.text();
+        const approveRes = await req(
+          "/auth/desktop/authorize",
+          {
+            method: "POST",
+            headers: {
+              cookie,
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            body: new URLSearchParams({
+              csrf: extractHiddenInput(html, "csrf"),
+              request: extractHiddenInput(html, "request"),
+              decision: "approve",
+            }).toString(),
+          },
+          ghEnv,
+        );
+        expect(approveRes.status).toBe(302);
+        const code =
+          new URL(approveRes.headers.get("location") ?? "").searchParams.get(
+            "code",
+          ) ?? "";
+        return { code, codeVerifier, cookie, html };
+      };
+
+      // Case 1: GitHub generation rotated between authorize and token exchange -> PAT without Set-Cookie.
+      const flowRotated = await approveWithGithub("gen-1");
+      await env.DB.prepare("update settings set value = ?2 where key = ?1")
+        .bind(ghKey, "gen-2")
+        .run();
+      const rotatedRes = await req(
+        "/auth/desktop/token",
+        {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            code: flowRotated.code,
+            code_verifier: flowRotated.codeVerifier,
+            redirect_uri: redirectUri,
+          }).toString(),
+        },
+        ghEnv,
+      );
+      expect(rotatedRes.status).toBe(200);
+      expect(rotatedRes.headers.get("set-cookie")).toBeNull();
+      expect(
+        ((await rotatedRes.json()) as { session_token: string }).session_token,
+      ).toBeTruthy();
+
+      // Case 2: GitHub provider disabled before token exchange -> PAT without Set-Cookie.
+      const flowDisabled = await approveWithGithub("gen-3");
+      await env.DB.prepare("update settings set value = '' where key = ?1")
+        .bind(ghKey)
+        .run();
+      const disabledRes = await req(
+        "/auth/desktop/token",
+        {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({
+            grant_type: "authorization_code",
+            code: flowDisabled.code,
+            code_verifier: flowDisabled.codeVerifier,
+            redirect_uri: redirectUri,
+          }).toString(),
+        },
+        ghEnv,
+      );
+      expect(disabledRes.status).toBe(200);
+      expect(disabledRes.headers.get("set-cookie")).toBeNull();
+      expect(
+        ((await disabledRes.json()) as { session_token: string }).session_token,
+      ).toBeTruthy();
+
+      // Case 3: POST /auth/desktop/authorize sent with an Authorization header (even alongside a valid cookie) fails closed.
+      const pat = await createPat(env, userId, "authz-header-pat");
+      const { cookie: normalCookie } = await login(
+        `desk-hdr-${newId().slice(0, 6).toLowerCase()}@example.com`,
+        "member",
+      );
+      const { codeChallenge, state } = await pkcePair();
+      const q3 = new URLSearchParams({
+        response_type: "code",
+        code_challenge: codeChallenge,
+        code_challenge_method: "S256",
+        state,
+        redirect_uri: redirectUri,
+      });
+      const get3 = await req(`/auth/desktop/authorize?${q3.toString()}`, {
+        method: "GET",
+        headers: { cookie: normalCookie },
+      });
+      expect(get3.status).toBe(200);
+      const html3 = await get3.text();
+      const postWithBearer = await req("/auth/desktop/authorize", {
+        method: "POST",
+        headers: {
+          cookie: normalCookie,
+          authorization: `Bearer ${pat.token}`,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams({
+          csrf: extractHiddenInput(html3, "csrf"),
+          request: extractHiddenInput(html3, "request"),
+          decision: "approve",
+        }).toString(),
+      });
+      expect(postWithBearer.status).toBe(401);
+    } finally {
+      await env.DB.prepare("delete from settings where key = ?1")
+        .bind(ghKey)
+        .run();
+    }
   });
 });

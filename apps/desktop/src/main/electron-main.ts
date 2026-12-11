@@ -51,6 +51,10 @@ export interface ElectronCookieSetDetails {
 }
 
 export interface ElectronCookiesLike {
+  get?(filter: {
+    url?: string;
+    name?: string;
+  }): Promise<Array<{ name: string; value: string }>>;
   set(details: ElectronCookieSetDetails): Promise<void>;
   remove(url: string, name: string): Promise<void>;
 }
@@ -205,11 +209,52 @@ export interface BootElectronDesktopOptions {
   readonly exchangeAuthCode?: (
     opts: ExchangeDesktopAuthCodeOptions,
   ) => Promise<ExchangeDesktopAuthCodeResult>;
+  readonly fetchFn?: typeof fetch;
   readonly rendererDistDir?: string;
   readonly preloadEntryPath?: string;
   readonly resourcesDir?: string;
   readonly platform?: NodeJS.Platform;
   readonly createBusSupervisorFn?: typeof createBusSupervisor;
+}
+
+const LOGOUT_TIMEOUT_MS = 3_000;
+const SESSION_COOKIE_NAMES = ["__Host-oa_session", "oa_session"] as const;
+
+/**
+ * Builds Electron `cookies.set` details for an interactive web session cookie,
+ * omitting `domain` so Chromium stores a host-only cookie (mandatory for `__Host-`).
+ */
+export function buildElectronCookieSetDetails(
+  instanceOrigin: string,
+  cookie: DesktopWebSessionCookie,
+  nowMs: number = Date.now(),
+): ElectronCookieSetDetails {
+  const targetUrl = `${instanceOrigin.replace(/\/$/, "")}/`;
+  const expirationDate =
+    cookie.maxAgeSeconds !== undefined
+      ? Math.floor(nowMs / 1000) + cookie.maxAgeSeconds
+      : undefined;
+  return {
+    url: targetUrl,
+    name: cookie.name,
+    value: cookie.value,
+    path: cookie.path,
+    httpOnly: cookie.httpOnly,
+    secure: cookie.secure,
+    sameSite: cookie.sameSite,
+    ...(expirationDate !== undefined ? { expirationDate } : {}),
+  };
+}
+
+/**
+ * Installs an interactive web session cookie into the given Electron cookie jar.
+ */
+export async function installWebSessionCookie(
+  cookies: ElectronCookiesLike,
+  instanceOrigin: string,
+  cookie: DesktopWebSessionCookie,
+): Promise<void> {
+  await cookies.set(buildElectronCookieSetDetails(instanceOrigin, cookie));
 }
 
 /**
@@ -517,33 +562,11 @@ export async function bootElectronDesktop(
   }
 
   const exchangeAuthCode = opts.exchangeAuthCode ?? exchangeDesktopAuthCode;
+  const fetchImpl = opts.fetchFn ?? fetch;
   const instanceConfigStore = createFileInstanceConfigStore(
     join(userDataDir, "instance-origin.json"),
     { allowDevHttp },
   );
-  const installWebSessionCookie = async (
-    instanceOrigin: string,
-    cookie: DesktopWebSessionCookie,
-  ): Promise<void> => {
-    const cookies = electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
-    if (!cookies) return;
-    const targetUrl = `${instanceOrigin.replace(/\/$/, "")}/`;
-    const expirationDate =
-      cookie.maxAgeSeconds !== undefined
-        ? Math.floor(Date.now() / 1000) + cookie.maxAgeSeconds
-        : undefined;
-    // Omit `domain` so Chromium stores a host-only cookie (mandatory for __Host-).
-    await cookies.set({
-      url: targetUrl,
-      name: cookie.name,
-      value: cookie.value,
-      path: cookie.path,
-      httpOnly: cookie.httpOnly,
-      secure: cookie.secure,
-      sameSite: cookie.sameSite,
-      ...(expirationDate !== undefined ? { expirationDate } : {}),
-    });
-  };
   let quitting = false;
 
   const runtime = createDesktopRuntime({
@@ -675,31 +698,65 @@ export async function bootElectronDesktop(
         if (!outcome.ok) {
           throw new Error(`Sign-in failed: ${outcome.reason}`);
         }
-        const exchanged = await exchangeAuthCode({
+        return await exchangeAuthCode({
           instanceOrigin: origin,
           allowDevHttp,
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
         });
-        if (exchanged.webSessionCookie) {
-          await installWebSessionCookie(
-            exchanged.instanceOrigin,
-            exchanged.webSessionCookie,
-          );
-        }
-        return exchanged;
       } finally {
         activeDeepLinkHandler = null;
         await session.cancel();
       }
     },
+    onInstallSessionCookie: async (origin, cookie) => {
+      const cookies =
+        electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
+      if (!cookies) return;
+      await installWebSessionCookie(cookies, origin, cookie);
+    },
     onClearSessionCookies: async (origin) => {
       const cookies =
         electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
       if (!cookies) return;
-      const targetUrl = `${origin.replace(/\/$/, "")}/`;
-      for (const name of ["__Host-oa_session", "oa_session"]) {
+      const normalizedOrigin = origin.replace(/\/$/, "");
+      const targetUrl = `${normalizedOrigin}/`;
+      // Best-effort server-side session revocation before clearing the local cookie.
+      try {
+        const existing = (await cookies.get?.({ url: targetUrl })) ?? [];
+        const sessionCookies = existing.filter((c) =>
+          (SESSION_COOKIE_NAMES as readonly string[]).includes(c.name),
+        );
+        if (sessionCookies.length > 0) {
+          const cookieHeader = sessionCookies
+            .map((c) => `${c.name}=${c.value}`)
+            .join("; ");
+          const controller = new AbortController();
+          const timer = setTimeout(
+            () => controller.abort("logout_timeout"),
+            LOGOUT_TIMEOUT_MS,
+          );
+          try {
+            await fetchImpl(`${normalizedOrigin}/auth/logout`, {
+              method: "POST",
+              redirect: "error",
+              headers: {
+                Cookie: cookieHeader,
+                Origin: normalizedOrigin,
+                "Sec-Fetch-Site": "same-origin",
+                "X-OA-Request": "1",
+              },
+              signal: controller.signal,
+            });
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      } catch {
+        // Offline / unreachable workspace: still clear local Chromium cookies below.
+      }
+      for (const name of SESSION_COOKIE_NAMES) {
         await cookies.remove(targetUrl, name).catch(() => {});
       }
     },

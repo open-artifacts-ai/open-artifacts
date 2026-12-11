@@ -500,7 +500,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(fakeSupervisor.stop).toHaveBeenCalledTimes(1);
   });
 
-  it("installs webSessionCookie into persist:oa-servers BEFORE navigating home and clears session cookies on auth:sign-out", async () => {
+  it("installs webSessionCookie into persist:oa-servers BEFORE navigating home, revokes server session on sign-out, preserves saved origin on auth:status, and fails closed on keychain or cookie errors", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
     const callOrder: string[] = [];
     const setCookies: Array<{
@@ -512,6 +512,15 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       url: string;
       name: string;
     }> = [];
+    const logoutCalls: Array<{
+      url: string;
+      method: string | undefined;
+      headers: Record<string, string>;
+    }> = [];
+    const storedCookiesByUrl = new Map<
+      string,
+      Array<{ name: string; value: string }>
+    >();
 
     const OrigView = mock.electron.WebContentsView;
     mock.electron.WebContentsView = class TrackingWebContentsView extends (
@@ -525,20 +534,47 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       }
     };
 
+    let shouldFailCookieSet = false;
     mock.electron.session = {
       fromPartition: (partition: string) => ({
         cookies: {
+          get: vi.fn(async (filter: { url?: string }) => {
+            return filter.url ? (storedCookiesByUrl.get(filter.url) ?? []) : [];
+          }),
           set: vi.fn(async (details: ElectronCookieSetDetails) => {
+            if (shouldFailCookieSet) {
+              throw new Error("chromium_cookie_store_error");
+            }
             callOrder.push(`cookie.set:${partition}:${details.name}`);
             setCookies.push({ partition, details });
+            const list = storedCookiesByUrl.get(details.url) ?? [];
+            list.push({ name: details.name, value: details.value });
+            storedCookiesByUrl.set(details.url, list);
           }),
           remove: vi.fn(async (url: string, name: string) => {
             callOrder.push(`cookie.remove:${partition}:${name}`);
             removedCookies.push({ partition, url, name });
+            const list = (storedCookiesByUrl.get(url) ?? []).filter(
+              (c) => c.name !== name,
+            );
+            storedCookiesByUrl.set(url, list);
           }),
         },
       }),
     };
+
+    const mockFetch = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        callOrder.push(`fetch:${url}`);
+        logoutCalls.push({
+          url,
+          method: init?.method,
+          headers: (init?.headers ?? {}) as Record<string, string>,
+        });
+        return new Response(null, { status: 204 });
+      },
+    ) as unknown as typeof fetch;
 
     mock.electron.shell.openExternal = vi.fn(async (authorizeUrl: string) => {
       const parsed = new URL(authorizeUrl);
@@ -565,10 +601,49 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
     const booted = await bootElectronDesktop(mock.electron, {
       exchangeAuthCode,
+      fetchFn: mockFetch,
     });
     expect(booted).not.toBeNull();
     callOrder.length = 0;
 
+    // 1. Keychain unavailable fails closed BEFORE installing webSessionCookie.
+    mock.electron.safeStorage.isEncryptionAvailable = () => false;
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.leourbina.com" },
+      ),
+    ).rejects.toThrow(/keychain/i);
+    expect(setCookies).toHaveLength(0);
+    mock.electron.safeStorage.isEncryptionAvailable = () => true;
+
+    // 2. cookies.set failure leaves auth state cleanly signed out and never navigates home.
+    shouldFailCookieSet = true;
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.leourbina.com" },
+      ),
+    ).rejects.toThrow(/chromium_cookie_store_error/);
+    expect(
+      await mock.ipcHandlers.get("auth:status")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      ),
+    ).toEqual({ signedIn: false, instanceOrigin: null });
+    expect(callOrder.some((c) => c.startsWith("loadURL:"))).toBe(false);
+    shouldFailCookieSet = false;
+
+    // 3. Happy path: installs cookie into persist:oa-servers BEFORE navigating home.
     await mock.ipcHandlers.get("auth:start-sign-in")?.(
       {
         sender: mock.webContentsObj,
@@ -616,14 +691,33 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       },
     ]);
     removedCookies.length = 0;
+    callOrder.length = 0;
 
-    // Sign-out removes both __Host-oa_session and oa_session from persist:oa-servers.
+    // 4. Sign-out revokes server session via POST /auth/logout BEFORE removing local cookies,
+    // and auth:status preserves the saved instanceOrigin while signedIn=false.
     await mock.ipcHandlers.get("auth:sign-out")?.(
       {
         sender: mock.webContentsObj,
         senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
       },
       {},
+    );
+    expect(logoutCalls).toEqual([
+      {
+        url: "https://artifacts.leourbina.com/auth/logout",
+        method: "POST",
+        headers: {
+          Cookie: "__Host-oa_session=signed.cookie.payload",
+          Origin: "https://artifacts.leourbina.com",
+          "Sec-Fetch-Site": "same-origin",
+          "X-OA-Request": "1",
+        },
+      },
+    ]);
+    expect(
+      callOrder.indexOf("fetch:https://artifacts.leourbina.com/auth/logout"),
+    ).toBeLessThan(
+      callOrder.indexOf("cookie.remove:persist:oa-servers:__Host-oa_session"),
     );
     expect(removedCookies).toEqual([
       {
@@ -637,6 +731,18 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         name: "oa_session",
       },
     ]);
+    expect(
+      await mock.ipcHandlers.get("auth:status")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      ),
+    ).toEqual({
+      signedIn: false,
+      instanceOrigin: "https://artifacts.leourbina.com",
+    });
 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();

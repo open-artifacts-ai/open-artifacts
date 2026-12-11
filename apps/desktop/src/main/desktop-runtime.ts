@@ -33,6 +33,7 @@ import {
   registerDesktopIpc,
   type SafeStorageAdapter,
 } from "./ipc-router.ts";
+import type { DesktopWebSessionCookie } from "./oauth-loopback.ts";
 import {
   createTabManager,
   type DesktopTabSummary,
@@ -125,9 +126,15 @@ export interface DesktopRuntimeOptions {
   appHost: DesktopAppHost;
   trayHost?: DesktopTrayHost;
   busSupervisor?: BusSupervisor;
-  signInRunner: (
+  signInRunner: (instanceOrigin: string) => Promise<{
+    sessionToken: string;
+    instanceOrigin: string;
+    webSessionCookie?: DesktopWebSessionCookie;
+  }>;
+  onInstallSessionCookie?: (
     instanceOrigin: string,
-  ) => Promise<{ sessionToken: string; instanceOrigin: string }>;
+    cookie: DesktopWebSessionCookie,
+  ) => Promise<void> | void;
   onClearSessionCookies?: (instanceOrigin: string) => Promise<void> | void;
   detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
   connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
@@ -792,9 +799,22 @@ export function createDesktopRuntime(
           allowDevHttp: opts.allowDevHttp,
         });
         const encrypted = opts.safeStorage.encryptString(result.sessionToken);
+        if (result.webSessionCookie) {
+          await opts.onInstallSessionCookie?.(
+            nextOrigin,
+            result.webSessionCookie,
+          );
+        }
         const previousOrigin = currentInstanceOrigin;
         stopLiveSync();
-        opts.tokenStore.set(tokenKey, encrypted);
+        try {
+          opts.tokenStore.set(tokenKey, encrypted);
+        } catch (err) {
+          if (result.webSessionCookie) {
+            await opts.onClearSessionCookies?.(nextOrigin);
+          }
+          throw err;
+        }
         currentInstanceOrigin = nextOrigin;
         opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
         if (previousOrigin !== nextOrigin) {
@@ -807,6 +827,8 @@ export function createDesktopRuntime(
         return { ok: true, instanceOrigin: currentInstanceOrigin };
       },
       getInstanceOrigin: () => currentInstanceOrigin,
+      getSavedInstanceOrigin: () =>
+        opts.instanceConfigStore?.getInstanceOrigin() ?? null,
       onSignOut: async () => {
         clearFlagPollTimer();
         stopLiveSync();

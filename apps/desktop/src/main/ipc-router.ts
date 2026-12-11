@@ -55,6 +55,7 @@ export interface DesktopIpcHandlers {
   readonly auth: {
     startSignIn(instanceOrigin: string): Promise<unknown>;
     getInstanceOrigin(): string | null;
+    getSavedInstanceOrigin?(): string | null;
     onSignOut?(): Promise<void> | void;
   };
   readonly connectors: {
@@ -143,7 +144,9 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         }
         return {
           signedIn,
-          instanceOrigin: signedIn ? opts.auth.getInstanceOrigin() : null,
+          instanceOrigin: signedIn
+            ? opts.auth.getInstanceOrigin()
+            : (opts.auth.getSavedInstanceOrigin?.() ?? null),
         };
       }
       case "connectors:detect":

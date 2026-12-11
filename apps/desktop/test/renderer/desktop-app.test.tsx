@@ -598,34 +598,16 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(submitQuitDecision).toHaveBeenCalledWith("quit-anyway");
   });
 
-  it("hydrates persisted workspaceOrigin from tabs.list().homeTab.url when signed out and passes it to Continue in browser", async () => {
+  it("hydrates saved workspaceOrigin from auth.status() when signed out and passes it to Continue in browser", async () => {
     const startSignIn = vi.fn().mockResolvedValue({ ok: true });
     const bridge: ChromeDesktopApi = {
-      tabs: {
-        list: vi.fn().mockResolvedValue({
-          homeTab: {
-            id: "tab_home",
-            url: "https://artifacts.leourbina.com/",
-            title: "Home",
-            zone: "server",
-            pinned: true,
-            dirty: false,
-          },
-          visibleTabs: [],
-          overflowTabs: [],
-          activeTabId: "tab_home",
-          dirtyTabIds: [],
-        }),
-        open: vi.fn(),
-        close: vi.fn(),
-        activate: vi.fn(),
-      },
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
       auth: {
         startSignIn,
         signOut: vi.fn(),
         status: vi.fn().mockResolvedValue({
           signedIn: false,
-          instanceOrigin: null,
+          instanceOrigin: "https://artifacts.leourbina.com",
         }),
       },
       connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },

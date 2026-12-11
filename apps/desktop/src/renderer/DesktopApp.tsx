@@ -65,12 +65,21 @@ function detectTheme(): DesktopTheme {
   return "light";
 }
 
-function parseHttpsOriginOrUndefined(value: unknown): string | undefined {
+function parseWorkspaceOriginOrUndefined(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   try {
     const parsed = new URL(value);
-    if (parsed.protocol !== "https:" || !parsed.hostname) return undefined;
-    return parsed.origin;
+    if (!parsed.hostname) return undefined;
+    if (parsed.protocol === "https:") return parsed.origin;
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "[::1]")
+    ) {
+      return parsed.origin;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -86,7 +95,7 @@ function parseAuthStatus(raw: unknown): {
   const obj = raw as Record<string, unknown>;
   return {
     signedIn: obj.signedIn === true,
-    instanceOrigin: parseHttpsOriginOrUndefined(obj.instanceOrigin),
+    instanceOrigin: parseWorkspaceOriginOrUndefined(obj.instanceOrigin),
   };
 }
 
@@ -316,18 +325,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
 
         if (!auth.signedIn) {
-          if (!auth.instanceOrigin) {
-            const tabsRaw = await Promise.resolve(bridge.tabs.list()).catch(
-              () => null,
-            );
-            const parsedTabs = parseTabBarSnapshot(tabsRaw);
-            const homeOrigin = parseHttpsOriginOrUndefined(
-              parsedTabs?.homeTab.url,
-            );
-            if (homeOrigin) {
-              setWorkspaceOrigin(homeOrigin);
-            }
-          }
           setScreen("signin");
           return;
         }

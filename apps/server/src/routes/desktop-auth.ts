@@ -185,8 +185,8 @@ interface DesktopSessionMeta {
   g?: string;
   a?: number;
   m?: 1;
-  e?: number;
-  s?: string;
+  e: number;
+  s: string;
 }
 
 function canMintWebSessionProvider(
@@ -227,13 +227,10 @@ function parseDesktopSessionMeta(
     return null;
   }
   if (obj.m !== undefined && obj.m !== 1) return null;
-  if (
-    obj.e !== undefined &&
-    (typeof obj.e !== "number" || !Number.isSafeInteger(obj.e) || obj.e < 0)
-  ) {
+  if (typeof obj.e !== "number" || !Number.isSafeInteger(obj.e) || obj.e < 0) {
     return null;
   }
-  if (obj.s !== undefined && (typeof obj.s !== "string" || !obj.s)) return null;
+  if (typeof obj.s !== "string" || !obj.s) return null;
 
   return {
     p: obj.p,
@@ -242,8 +239,8 @@ function parseDesktopSessionMeta(
     ...(isLinkOnlyProvider(obj.p) && obj.g !== undefined ? { g: obj.g } : {}),
     ...(obj.a !== undefined ? { a: obj.a } : {}),
     ...(obj.m === 1 ? { m: 1 as const } : {}),
-    ...(obj.e !== undefined ? { e: obj.e } : {}),
-    ...(obj.s !== undefined ? { s: obj.s } : {}),
+    e: obj.e,
+    s: obj.s,
   };
 }
 
@@ -589,12 +586,8 @@ export function mountDesktopAuth(app: AppType): void {
           !isLinkOnlyProvider(sessionMeta.p) ||
           (sessionMeta.g !== undefined &&
             sessionMeta.g === (await providerGeneration(c.env, sessionMeta.p)));
-        const epochOk =
-          sessionMeta.e === undefined ||
-          sessionMeta.e === userWithEpoch.sessionEpoch;
-        const notRevoked =
-          sessionMeta.s === undefined ||
-          !(await isSessionRevoked(c.env, sessionMeta.s));
+        const epochOk = sessionMeta.e === userWithEpoch.sessionEpoch;
+        const notRevoked = !(await isSessionRevoked(c.env, sessionMeta.s));
         if (generationOk && epochOk && notRevoked) {
           const webSession = await signSession(c.env, user.id, now, {
             provider: sessionMeta.p,
