@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.441.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.440.0...v0.441.0) (2026-12-11)
+
+
+### Features
+
+* **slides:** Suggesting mode with tracked Accept / Reject in the shared rail (Slice 3, [#4232](https://github.com/open-artifacts-ai/open-artifacts/issues/4232)) ([#4436](https://github.com/open-artifacts-ai/open-artifacts/issues/4436)) ([8804340](https://github.com/open-artifacts-ai/open-artifacts/commit/88043405303b8d43e32defb1953ad16a314333b6))
+
 ## [0.440.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.439.0...v0.440.0) (2026-12-11)
 
 
