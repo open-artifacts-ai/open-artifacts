@@ -39,6 +39,7 @@ describe("validators", () => {
       "DATA_DOC_BYTES",
       "EMBED_ALLOW_SAME_SITE",
       "EMBED_ORIGINS",
+      "FLAG_OVERRIDES",
       "FREE_DATA_DAILY_WRITES",
       "FREE_DATA_DAILY_WRITES_TOTAL",
       "FREE_DATA_DOCS",
@@ -1056,5 +1057,189 @@ describe("OAUTH_STORE preservation (#1008)", () => {
     );
     expect(w.ops).not.toContain("deploy");
     expect(w.deployed()).toBeUndefined();
+  });
+});
+
+describe("FLAG_OVERRIDES tunable (#4367)", () => {
+  it("valid FLAG_OVERRIDES values: recognized runtime flags", () => {
+    for (const ok of [
+      "design.enabled",
+      "design.enabled=true",
+      "design.enabled=true,slides.enabled=false",
+      "design.enabled,folders.enabled",
+      "design.enabled=1,folders.enabled=0",
+      "design.enabled=on,folders.enabled=off",
+      "design.enabled=yes,folders.enabled=no",
+    ])
+      expect(err("FLAG_OVERRIDES", ok), ok).toBeUndefined();
+  });
+
+  it("empty clears", () => {
+    expect(err("FLAG_OVERRIDES", "")).toBeUndefined();
+  });
+
+  it("rejects values with invalid key format", () => {
+    for (const bad of ["123bad", "=true", " =true", "foo bar=true"])
+      expect(err("FLAG_OVERRIDES", bad), bad).toMatch(/FLAG_OVERRIDES/);
+  });
+
+  it("rejects values with no recognized runtime flag keys", () => {
+    expect(err("FLAG_OVERRIDES", "not.a.real.flag=true")).toMatch(
+      /unknown runtime flag key/,
+    );
+  });
+
+  it("resolveVars precedence: flag > state > live", () => {
+    const r = resolveVars({
+      flags: { FLAG_OVERRIDES: "design.enabled=true" },
+      state: { FLAG_OVERRIDES: "slides.enabled=true" },
+      live: { FLAG_OVERRIDES: "folders.enabled=true" },
+    });
+    expect(r.values.FLAG_OVERRIDES).toBe("design.enabled=true");
+  });
+
+  it("resolveVars: state wins when no flag", () => {
+    const r = resolveVars({
+      flags: {},
+      state: { FLAG_OVERRIDES: "slides.enabled=true" },
+      live: { FLAG_OVERRIDES: "folders.enabled=true" },
+    });
+    expect(r.values.FLAG_OVERRIDES).toBe("slides.enabled=true");
+  });
+
+  it("resolveVars: live value kept when no flag or state", () => {
+    const r = resolveVars({
+      flags: {},
+      state: {},
+      live: { FLAG_OVERRIDES: "design.enabled=true" },
+    });
+    expect(r.values.FLAG_OVERRIDES).toBe("design.enabled=true");
+    expect(r.kept).toEqual(["FLAG_OVERRIDES=design.enabled=true"]);
+  });
+
+  it("resolveVars: empty flag clears live and state", () => {
+    const r = resolveVars({
+      flags: { FLAG_OVERRIDES: "" },
+      state: { FLAG_OVERRIDES: "slides.enabled" },
+      live: { FLAG_OVERRIDES: "design.enabled" },
+    });
+    expect(r.values.FLAG_OVERRIDES).toBe("");
+    expect(r.kept).toEqual([]);
+  });
+
+  it("resolveVars: unset produces no value", () => {
+    const r = resolveVars({
+      flags: {},
+      state: {},
+      live: {},
+    });
+    expect(r.values.FLAG_OVERRIDES).toBeUndefined();
+  });
+
+  it("--var FLAG_OVERRIDES=... renders into config, saves in state, reports it", async () => {
+    const w = world();
+    const code = await run(
+      [...HOSTS, "--var", "FLAG_OVERRIDES=design.enabled=true"],
+      w.deps,
+      ROOT,
+    );
+    expect(code).toBe(0);
+    expect(cfgVars(w).FLAG_OVERRIDES).toBe("design.enabled=true");
+    expect(w.state().vars).toMatchObject({
+      FLAG_OVERRIDES: "design.enabled=true",
+    });
+    expect(line(w, "deploy").data.vars).toMatchObject({
+      FLAG_OVERRIDES: "design.enabled=true",
+    });
+  });
+
+  it("a later --upgrade without the flag keeps the saved value", async () => {
+    const w = world();
+    await run(
+      [...HOSTS, "--var", "FLAG_OVERRIDES=design.enabled=true"],
+      w.deps,
+      ROOT,
+    );
+    expect(await run([...HOSTS, "--upgrade"], w.deps, ROOT)).toBe(0);
+    expect(cfgVars(w).FLAG_OVERRIDES).toBe("design.enabled=true");
+  });
+
+  it("keeps a live (dashboard-set) FLAG_OVERRIDES missing from state, with a note", async () => {
+    const w = world({
+      workerBindings: [
+        {
+          type: "plain_text",
+          name: "FLAG_OVERRIDES",
+          text: "design.enabled=true",
+        },
+      ],
+    });
+    expect(await run(HOSTS, w.deps, ROOT)).toBe(0);
+    expect(cfgVars(w).FLAG_OVERRIDES).toBe("design.enabled=true");
+    expect(line(w, "deploy").message).toContain(
+      "kept live FLAG_OVERRIDES=design.enabled=true",
+    );
+    expect(w.state().vars).toMatchObject({
+      FLAG_OVERRIDES: "design.enabled=true",
+    });
+  });
+
+  it("--var FLAG_OVERRIDES= clears a saved value", async () => {
+    const w = world();
+    await run(
+      [...HOSTS, "--var", "FLAG_OVERRIDES=design.enabled=true"],
+      w.deps,
+      ROOT,
+    );
+    expect(
+      await run([...HOSTS, "--var", "FLAG_OVERRIDES="], w.deps, ROOT),
+    ).toBe(0);
+    expect(cfgVars(w).FLAG_OVERRIDES ?? "").toBe("");
+  });
+
+  it("an invalid value exits 1 before anything runs", async () => {
+    const w = world();
+    expect(
+      await run(
+        [...HOSTS, "--var", "FLAG_OVERRIDES=not.a.real.flag"],
+        w.deps,
+        ROOT,
+      ),
+    ).toBe(1);
+    expect(w.ops).toEqual([]);
+    expect(w.files.has(STATE)).toBe(false);
+  });
+
+  it("drops an invalid live FLAG_OVERRIDES and reports it", () => {
+    const r = resolveVars({
+      flags: {},
+      state: {},
+      live: { FLAG_OVERRIDES: "123bad" },
+    });
+    expect(r.values.FLAG_OVERRIDES).toBeUndefined();
+    expect(r.ignored).toContain("FLAG_OVERRIDES");
+  });
+
+  it("drops an invalid saved FLAG_OVERRIDES and falls back to live", () => {
+    const r = resolveVars({
+      flags: {},
+      state: { FLAG_OVERRIDES: "123bad" },
+      live: { FLAG_OVERRIDES: "design.enabled=true" },
+    });
+    expect(r.values.FLAG_OVERRIDES).toBe("design.enabled=true");
+    expect(r.ignoredSaved).toContain("FLAG_OVERRIDES");
+    expect(r.kept).toEqual(["FLAG_OVERRIDES=design.enabled=true"]);
+  });
+
+  it("rejects comma-only, invalid boolean value, and partially unknown keys", () => {
+    expect(() => parseVarFlags(["FLAG_OVERRIDES=,,,"])).toThrow(
+      /expected comma-separated/,
+    );
+    expect(() =>
+      parseVarFlags(["FLAG_OVERRIDES=design.enabled=maybe"]),
+    ).toThrow(/expected true\/false/);
+    expect(() =>
+      parseVarFlags(["FLAG_OVERRIDES=design.enabled=true,typo.flag=true"]),
+    ).toThrow(/unknown runtime flag key\(s\): typo\.flag/);
   });
 });

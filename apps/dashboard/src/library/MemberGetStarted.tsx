@@ -123,7 +123,6 @@ function MemberConnectStep({
   return (
     <div className="grid min-w-0 gap-2" data-member-connect="">
       <ClaudeDesktopMiniStrip
-        showTrafficLights={false}
         text={
           <>
             In Claude Desktop, click <strong>&lt;/&gt; (Code)</strong> at
