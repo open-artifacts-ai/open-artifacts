@@ -33,6 +33,7 @@ import {
   type CommentThread as Thread,
   type ThreadAgent,
 } from "@oa/shared";
+import * as Y from "yjs";
 import { canConnect } from "../auth/agents.js";
 import {
   type ArtifactRow,
@@ -370,7 +371,7 @@ export type CheckedAnchor = { anchor: Anchor; version: number };
  */
 export async function checkAnchor(
   env: Pick<Env, "DB" | "FILES" | "PLAN">,
-  a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
+  a: Pick<ArtifactRow, "id" | "format" | "currentVersion"> & { doc?: number },
   raw: unknown,
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
@@ -379,6 +380,27 @@ export async function checkAnchor(
   if (!p.success)
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
   const input = p.data;
+  if (input.kind === "text" && input.yjs) {
+    if (a.doc !== 1)
+      throw new ApiError(
+        "invalid_anchor",
+        "Yjs anchors are available on docs only",
+      );
+    for (const value of [input.yjs.from, input.yjs.to]) {
+      try {
+        const bytes = Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+        const position = Y.decodeRelativePosition(bytes);
+        const encoded = Y.encodeRelativePosition(position);
+        if (
+          encoded.length !== bytes.length ||
+          encoded.some((v, i) => v !== bytes[i])
+        )
+          throw new Error("Non-canonical relative position");
+      } catch {
+        throw new ApiError("invalid_anchor", "Invalid Yjs relative position");
+      }
+    }
+  }
   const current = Math.max(1, a.currentVersion);
   if (input.kind === "note") return { anchor: input, version: current };
   const version = input.version ?? current;
@@ -3308,7 +3330,7 @@ function claimCommentPictures(
 /** A new thread: `raw` is the anchor as posted, `body` the first comment. 201 Thread. */
 async function addThreadInner(
   env: Env,
-  a: Pick<ArtifactRow, "id" | "format" | "currentVersion">,
+  a: Pick<ArtifactRow, "id" | "format" | "currentVersion"> & { doc?: number },
   who: CommentWho,
   viewer: CommentViewer,
   raw: {

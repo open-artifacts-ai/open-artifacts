@@ -28,6 +28,7 @@ const setupMe = (
 ) => {
   const mergedFlags = {
     ...DEFAULT_RUNTIME_FLAGS,
+    "docs.enabled": true,
     ...flags,
   };
   server.use(
@@ -295,12 +296,12 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       fireEvent.click(docItem);
 
       const dialog = await screen.findByRole("dialog", {
-        name: "Docs need Cloudflare's Workers Paid plan",
+        name: "Update this instance to enable Docs",
       });
       expect(dialog).toBeVisible();
       expect(
         within(dialog).getByRole("link", {
-          name: "How to turn on Workers Paid",
+          name: "How to update this instance",
         }),
       ).toBeVisible();
       expect(
@@ -320,7 +321,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       await waitFor(() =>
         expect(
           screen.queryByRole("dialog", {
-            name: "Docs need Cloudflare's Workers Paid plan",
+            name: "Update this instance to enable Docs",
           }),
         ).toBeNull(),
       );
@@ -383,7 +384,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       const posts = calls("POST");
 
       const note = await screen.findByRole("region", {
-        name: "Docs need Cloudflare's Workers Paid plan",
+        name: "Update this instance to enable Docs",
       });
       const headerBtn = document.querySelector<HTMLButtonElement>(
         '[data-create-artifact-trigger="header"]',
@@ -427,9 +428,10 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       ).toBeNull();
     });
 
-    it("omits Slides, Design, and New folder when flags are OFF (prod default)", async () => {
+    it("omits Docs, Slides, Design, and New folder when rollout flags are OFF even with stale Docs capability", async () => {
       setupMe({
         "library.header_v2": true,
+        "docs.enabled": false,
         "slides.enabled": false,
         "folders.enabled": false,
       });
@@ -438,7 +440,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       const plusBtn = await screen.findByRole("button", {
         name: "Create new artifact",
       });
-      expect(plusBtn).toHaveAttribute("title", "New Doc...");
+      expect(plusBtn).toHaveAttribute("title", "Create new artifact");
       fireEvent.click(plusBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
 
@@ -446,7 +448,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
         within(menu)
           .getAllByRole("menuitem")
           .map((el) => el.getAttribute("data-create-item")),
-      ).toEqual(["doc", "upload"]);
+      ).toEqual(["upload"]);
       expect(within(menu).queryByText("Slides")).toBeNull();
       expect(within(menu).queryByText("New design")).toBeNull();
       expect(within(menu).queryByText("New folder")).toBeNull();

@@ -47,7 +47,6 @@ import {
   MoveFolderToolInputSchema,
   PlaceAskInputSchema,
   PostChatInputSchema,
-  PublishToolInputNeedPaidSchema,
   PublishToolInputNoDocSchema,
   PublishToolInputSchema,
   ReactToCommentInputSchema,
@@ -158,7 +157,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "publish_artifact",
-    inputSchema: PublishToolInputNoDocSchema,
+    inputSchema: PublishToolInputSchema,
     example: {
       title: "Q3 report",
       format: "markdown",
@@ -266,7 +265,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "list_artifacts",
-    inputSchema: McpListQueryNoDocSchema,
+    inputSchema: McpListQuerySchema,
     example: { scope: "mine", format: "html", limit: 10 },
     annotations: {
       title: "List Artifacts",
@@ -1107,7 +1106,7 @@ export const descriptionFor = (name: ToolName, spaces = true): string => {
 export const toolConfig = <N extends ToolName>(
   name: N,
   spaces = true,
-  docs: boolean | "needs_paid" = false,
+  docs: boolean = false,
 ) => {
   const d = defOf(name);
   return {
@@ -1115,13 +1114,15 @@ export const toolConfig = <N extends ToolName>(
     description: descriptionFor(name, spaces),
     annotations: { ...d.annotations },
     // A deployment with docs on (DOCS_ENABLED) takes the schema that names doc.
-    inputSchema: (docs === "needs_paid" && name === "publish_artifact"
-      ? PublishToolInputNeedPaidSchema
-      : docs === true && name === "publish_artifact"
-        ? PublishToolInputSchema
+    inputSchema: (docs === true && name === "publish_artifact"
+      ? PublishToolInputSchema
+      : docs === false && name === "publish_artifact"
+        ? PublishToolInputNoDocSchema
         : docs === true && name === "list_artifacts"
           ? McpListQuerySchema
-          : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
+          : docs === false && name === "list_artifacts"
+            ? McpListQueryNoDocSchema
+            : d.inputSchema) as Extract<ToolDef, { name: N }>["inputSchema"],
   };
 };
 

@@ -174,7 +174,11 @@ test("hides Saving/Saved on normal edits while keeping Offline, View only, and d
   room = await startRoom(info, page, ["--full"]);
   await page.goto(`/a/${LANDING}?mock=doc`);
   await expect(page.getByRole("alert")).toContainText(
-    "This doc is full (2 MB).",
+    "This doc is full (2 MB) and is read-only. Start a new doc to keep writing.",
+  );
+  await expect(page.locator(".ProseMirror")).toHaveAttribute(
+    "contenteditable",
+    "false",
   );
 });
 

@@ -9,7 +9,7 @@ import {
   newId,
   type Plan,
 } from "@oa/shared";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
 import { type FlagCache, resetFlagsMemoryCache } from "../src/flags/index.js";
 import {
@@ -42,6 +42,7 @@ import {
 } from "../src/mcp/skill.generated.js";
 import {
   applyDocTools,
+  applyFeatureGates,
   busLine,
   FOLLOW_PR_LINE,
   formatFeaturesOf,
@@ -221,7 +222,10 @@ describe("skill.md drift", () => {
         APP_HOST: string;
       } & Parameters<typeof busOn>[0];
       const { plan, docBytes } = dataLimits(e);
-      const features = formatFeaturesOf(e as never, {});
+      const features = formatFeaturesOf(
+        e as never,
+        await skillRuntimeFlags(e as never),
+      );
       const v: Record<string, string> = {
         ...planText(plan, docBytes),
         origin: skillOrigin(e.APP_HOST),
@@ -236,13 +240,14 @@ describe("skill.md drift", () => {
         docFormat: docFormatLine(
           Boolean(features.docs),
           Boolean(features.docSuggest),
+          features.docCreation !== false,
         ),
         slidesFormat: slidesFormatLine(Boolean(features.slides)),
         foldersLine: foldersPublishingLine(Boolean(features.folders)),
       };
-      const fresh = applyDocTools(
+      const fresh = applyFeatureGates(
         renderSkillTemplate(spaces),
-        docsAvailable(e as never),
+        features,
       ).replace(/\{\{(\w+)\}\}/g, (m, k: string) => v[k] ?? m);
       expect(await skill(e)).toBe(fresh);
     },
@@ -292,7 +297,7 @@ describe("skill.md drift", () => {
       const onEnv = E({
         FEATURES,
         FLAG_OVERRIDES:
-          "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+          "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
       });
       const cOn = await connect(pat, { env: onEnv });
       const { tools: onTools } = await cOn.listTools();
@@ -852,15 +857,20 @@ describe("skill.md frontmatter (agentskills.io)", () => {
 
   it("an install value containing the doc-tool markers is not cut (#2578)", async () => {
     const host = "h.example.com\n\n<!--doc-tool-->\nmid\n<!--/doc-tool-->\nend";
-    const md = await renderSkillPart("tools", {
-      APP_HOST: host,
-      ENVIRONMENT: "production",
-      PLAN: "free",
-    });
-    // Docs are off here: the template block goes, the value is left alone.
-    expect(md).toContain(host);
-    expect(toolSections(md).has("edit_doc")).toBe(false);
-    expect(toolSections(md).has("publish_artifact")).toBe(true);
+    DOC_SWITCH.creation = false;
+    try {
+      const md = await renderSkillPart("tools", {
+        APP_HOST: host,
+        ENVIRONMENT: "production",
+        PLAN: "free",
+      });
+      // Docs are off here: the template block goes, the value is left alone.
+      expect(md).toContain(host);
+      expect(toolSections(md).has("edit_doc")).toBe(false);
+      expect(toolSections(md).has("publish_artifact")).toBe(true);
+    } finally {
+      DOC_SWITCH.creation = true;
+    }
   });
 
   it("renderSkill does not memoize a failure", async () => {
@@ -977,8 +987,8 @@ describe("GET /skill.md", () => {
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
     expect(r.headers.get("set-cookie")).toBeNull();
     const etag = r.headers.get("etag");
-    // Spaces off (the default test env): the no-spaces template's hash.
-    expect(etag).toBe(`"${VERSION}-free-nospaces-${SKILL_HASH_NO_SPACES}"`);
+    // Spaces off (the default test env), docs on: the no-spaces template's hash with -docs.
+    expect(etag).toBe(skillEtag(E(), undefined, { "docs.enabled": true }));
     const nm = await get(`${APP}/skill.md`, {
       headers: { "if-none-match": etag ?? "" },
     });
@@ -1040,7 +1050,13 @@ describe("GET /skill.md", () => {
     const rt = await c.readResource({ uri: RUNTIME_DOC_URI });
     const rtBody = (rt.contents[0] as { text?: string }).text;
     expect(rtBody).toBe(
-      RUNTIME_DOC("free", "http://app.localhost/skill.md", undefined, false),
+      RUNTIME_DOC(
+        "free",
+        "http://app.localhost/skill.md",
+        undefined,
+        false,
+        formatFeaturesOf(E(), await skillRuntimeFlags(E())),
+      ),
     );
     await c.close();
   });
@@ -1074,19 +1090,23 @@ it("teaches client checksums and exact-byte uploads in the files skill part", ()
 });
 
 describe("edit_doc in the skill is per install (#2578)", () => {
-  const open = async <T>(f: () => Promise<T>): Promise<T> => {
-    DOC_SWITCH.creation = true;
+  const withSwitch = async <T>(
+    on: boolean,
+    f: () => Promise<T>,
+  ): Promise<T> => {
+    const prev = DOC_SWITCH.creation;
+    DOC_SWITCH.creation = on;
     try {
       return await f();
     } finally {
-      DOC_SWITCH.creation = false;
+      DOC_SWITCH.creation = prev;
     }
   };
   const count = (md: string) =>
     /tools\/list shows the (\d+) tools/.exec(md)?.[1] ?? "";
 
-  it("a self-host Free install keeps edit_doc out of the tools/setup parts, count and ETag", async () => {
-    await open(async () => {
+  it("when the doc switch is off, edit_doc stays out of the tools/setup parts, count and ETag", async () => {
+    await withSwitch(false, async () => {
       const free = E({ PLAN: "free", HOSTED: "" });
       expect(docsAvailable(free)).toBe(false);
       const toolsMd = await skillPart("tools", free);
@@ -1099,9 +1119,10 @@ describe("edit_doc in the skill is per install (#2578)", () => {
     });
   });
 
-  it("a paid or hosted install lists edit_doc, and the ETag differs", async () => {
-    await open(async () => {
+  it("free, paid, and hosted installs list edit_doc with -docs in the ETag when on", async () => {
+    await withSwitch(true, async () => {
       for (const over of [
+        { PLAN: "free", HOSTED: "" },
         { PLAN: "paid", HOSTED: "" },
         { PLAN: "free", HOSTED: "1" },
       ]) {
@@ -1114,14 +1135,11 @@ describe("edit_doc in the skill is per install (#2578)", () => {
         expect(Number(count(setupMd))).toBe(TOOL_DEFS.length - 1);
         expect(skillPartEtag("tools", e)).toContain("-docs");
       }
-      expect(skillPartEtag("tools", E({ PLAN: "paid", HOSTED: "" }))).not.toBe(
-        skillPartEtag("tools", E({ PLAN: "free", HOSTED: "" })),
-      );
     });
   });
 
   it("the sections equal tools/list on a Free install with the switch open", async () => {
-    await open(async () => {
+    await withSwitch(true, async () => {
       const over = { PLAN: "free", HOSTED: "" };
       const u = await login(
         `skill-doc-${newId().slice(0, 6).toLowerCase()}@x.com`,
@@ -1131,7 +1149,7 @@ describe("edit_doc in the skill is per install (#2578)", () => {
       });
       const { tools } = await c.listTools();
       await c.close();
-      expect(tools.map((t) => t.name)).not.toContain("edit_doc");
+      expect(tools.map((t) => t.name)).toContain("edit_doc");
       expect(
         [...toolSections(await skillPart("tools", E(over))).keys()].sort(),
       ).toEqual(tools.map((t) => t.name).sort());
@@ -1223,7 +1241,7 @@ describe("core size, short instructions, and on-demand parts (#3169)", () => {
       expect(r.headers.get("x-content-type-options")).toBe("nosniff");
       expect(r.headers.get("set-cookie")).toBeNull();
       const etag = r.headers.get("etag") ?? "";
-      expect(etag).toBe(skillPartEtag(p, E()));
+      expect(etag).toBe(skillPartEtag(p, E(), { "docs.enabled": true }));
       const md = await r.text();
       expect(md.startsWith("# Open Artifacts (app.localhost): "), p).toBe(true);
       expect(md, p).toContain(`Back to core skill: ${ORIGIN}/skill.md`);
@@ -1351,6 +1369,13 @@ describe("import skill part and MCP resource (#1627)", () => {
 });
 
 describe("flag-aware format selection & collaboration habits", () => {
+  const priorSwitch = DOC_SWITCH.creation;
+  beforeEach(() => {
+    DOC_SWITCH.creation = false;
+  });
+  afterEach(() => {
+    DOC_SWITCH.creation = priorSwitch;
+  });
   it("all optional flags OFF: includes HTML and Ask cards, omits Docs, Slides, and Folders", async () => {
     const offEnv = E({
       PLAN: "paid",
@@ -1481,12 +1506,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     const docsOnlyEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "",
+      FLAG_OVERRIDES: "docs.enabled",
     });
     const docsSuggestEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: "docs.enabled,docs.suggesting_and_ask_bar",
     });
 
     const coreNoSuggest = await skill(docsOnlyEnv);
@@ -1556,7 +1581,7 @@ describe("flag-aware format selection & collaboration habits", () => {
       PLAN: "paid",
       DOCS_PREVIEW: "1",
       FLAG_OVERRIDES:
-        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
     });
     const cOn = await connect(pat, { env: onEnv });
     try {
@@ -1684,12 +1709,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     const docsOnlyEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "",
+      FLAG_OVERRIDES: "docs.enabled",
     });
     const docsSuggestEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: "docs.enabled,docs.suggesting_and_ask_bar",
     });
     const editOff = toolSections(await skillPart("tools", docsOnlyEnv)).get(
       "edit_doc",
@@ -1826,7 +1851,7 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-on",
         "1",
-        "slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
+        "docs.enabled,slides.enabled,folders.enabled,docs.suggesting_and_ask_bar",
         { docs: true, docSuggest: true, slides: true, folders: true },
       ],
     ] as const;

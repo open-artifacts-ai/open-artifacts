@@ -9,6 +9,7 @@ import { z } from "zod";
  * authz stay authoritative and are never overridden by a runtime flag. These
  * keys are rollout & visibility switches only.
  *
+ * `docs.enabled`: new Docs creation and inline anchor/highlight UI; existing docs remain usable.
  * `design.enabled`: Collaborative Design artifacts and native canvas (#3488).
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
@@ -73,6 +74,7 @@ export const DESKTOP_APP_FLAG = "desktop.app" as const;
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 
 export const RUNTIME_FLAGS = [
+  "docs.enabled",
   "design.enabled",
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
@@ -108,6 +110,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 
 /** Every runtime flag, compiled to its safe default (all off). */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
+  "docs.enabled": false,
   "design.enabled": false,
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
@@ -139,6 +142,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
  * previous server during deploy skew never rejects `/me`.
  */
 export const RuntimeFlagsSchema = z.object({
+  "docs.enabled": z.boolean().default(false),
   "design.enabled": z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
@@ -235,6 +239,7 @@ export type BetaFlagCatalogEntry = Extract<
 export const RUNTIME_FLAG_CATALOG: {
   readonly [K in RuntimeFlagKey]: RuntimeFlagCatalogEntry;
 } = {
+  "docs.enabled": { tier: "internal" },
   "design.enabled": {
     tier: "beta",
     title: "Design canvas",

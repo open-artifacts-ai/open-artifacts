@@ -169,6 +169,8 @@ export function devConfig(): Record<string, unknown> {
     // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
     // for a direct-sign-in install with hosted features on.
     FLAG_OVERRIDES: [
+      // Docs specs opt into creation; production stays default-off.
+      "docs.enabled=true",
       // The isolated real-test install exercises native Design and Slides in the full suite.
       // Explicit config/environment overrides below can still turn them off.
       "design.enabled=true",

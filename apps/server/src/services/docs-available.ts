@@ -1,20 +1,29 @@
-import { planOf } from "@oa/shared";
-import { billingOn } from "../billing/plan.js";
+import type { Member, RuntimeFlags } from "@oa/shared";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { docCreationOpen } from "./doc-switch.js";
 
 /**
- * Whether this deployment creates collaborative docs (#1100): the creation
- * switch (docCreationOpen: DOC_SWITCH, or DOCS_PREVIEW on staging), and a hosted install (Workers for Platforms, always paid) or a
- * self-host on the Workers Paid plan (PLAN=paid).
+ * Legacy stored-doc capability for this deployment (#1100): open whenever
+ * docCreationOpen(env) is true — including self-hosted Workers Free using
+ * SQLite Durable Objects (with client/server throttling in DocRoom).
  */
 export const docsAvailable = (
   env: Pick<Env, "HOSTED" | "PLAN" | "DOCS_PREVIEW">,
-): boolean =>
-  docCreationOpen(env) && (billingOn(env) || planOf(env.PLAN) === "paid");
+): boolean => docCreationOpen(env);
 
-/** What /me tells the dashboard: absent while the switch is off. */
+/** Creation capability in /me, absent while either switch or rollout is off. */
 export const docsState = (
   env: Parameters<typeof docsAvailable>[0],
-): "on" | "needs_paid" | undefined =>
-  docCreationOpen(env) ? (docsAvailable(env) ? "on" : "needs_paid") : undefined;
+  flags: RuntimeFlags,
+): "on" | undefined =>
+  docCreationOpen(env) && flags["docs.enabled"] ? "on" : undefined;
+
+/** New creation only. Existing docs retain the legacy switch, authz and caps. */
+export const docsCreationEnabled = async (
+  env: Env,
+  user: Pick<Member, "id" | "email" | "role">,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> =>
+  docsAvailable(env) &&
+  (await runtimeFlags(env, user, ctx, { allowStale: false }))["docs.enabled"];

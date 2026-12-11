@@ -7,7 +7,13 @@
 // when set.
 import type { ChildProcess } from "node:child_process";
 import { createRequire } from "node:module";
-import { expect, type Page, type Request, test } from "@playwright/test";
+import {
+  expect,
+  type Page,
+  type Request,
+  type Response,
+  test,
+} from "@playwright/test";
 import { startRoom, stopRoom } from "./room";
 
 const LANDING = "Cd5fGhJkLm6nPqRs";
@@ -79,6 +85,63 @@ async function axe(page: Page) {
   expect(v).toEqual([]);
 }
 
+type PendingPresentation = { opacity: string; busy: string | null };
+type PendingWindow = Window & {
+  pendingCommentPresentation?: {
+    samples: PendingPresentation[];
+    observer: MutationObserver;
+  };
+};
+
+/** Observe the ordinary optimistic render without delaying its response. */
+async function watchPendingComments(page: Page) {
+  await page.evaluate(() => {
+    const samples: PendingPresentation[] = [];
+    const observer = new MutationObserver(() => {
+      for (const row of document.querySelectorAll(
+        "[data-comment][data-sending]",
+      )) {
+        samples.push({
+          opacity: getComputedStyle(row).opacity,
+          busy: row.getAttribute("aria-busy"),
+        });
+      }
+    });
+    observer.observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    (window as PendingWindow).pendingCommentPresentation = {
+      samples,
+      observer,
+    };
+  });
+}
+
+/** A sent request is not a committed card; wait for the server's real ID. */
+async function committedComment(page: Page, response: Response) {
+  expect(response.status()).toBe(201);
+  const thread = (await response.json()) as { comments: { id: string }[] };
+  const comment = thread.comments[0];
+  expect(comment).toBeDefined();
+  const row = page.locator(`[data-comment="${comment.id}"]`);
+  await expect(row).toBeVisible();
+  await expect(row).not.toHaveAttribute("data-sending");
+  await expect(row).not.toHaveAttribute("aria-busy", "true");
+  await expect(row).toHaveCSS("opacity", "1");
+  const samples = await page.evaluate(() => {
+    const observation = (window as PendingWindow).pendingCommentPresentation;
+    observation?.observer.disconnect();
+    return observation?.samples ?? [];
+  });
+  // Pending rows retain readable full-opacity text as well as busy semantics.
+  expect(samples.length).toBeGreaterThan(0);
+  expect(
+    samples.every((sample) => sample.opacity === "1" && sample.busy === "true"),
+  ).toBe(true);
+}
+
 const open = async (
   page: Page,
   info: Parameters<typeof startRoom>[0],
@@ -91,6 +154,23 @@ const open = async (
 };
 const composer = (page: Page) =>
   page.getByRole("textbox", { name: "Comment on the whole page" });
+
+test("rollout off keeps selection-to-note and existing document editing", async ({
+  page,
+}, info) => {
+  await open(page, info, "&flags=docs.enabled=false");
+  const prose = page.locator(".ProseMirror");
+  await expect(prose).toHaveAttribute("contenteditable", "true");
+  await select(page, "We ship", "We ship", [16, 28]);
+  await page
+    .locator(".oa-doc-selcomment")
+    .getByRole("button", { name: "Comment" })
+    .click();
+  await expect(composer(page)).toHaveValue("> landing page\n\n");
+  await expect(
+    page.locator(".oa-doc-anchor, .oa-doc-agent-edit, .oa-doc-ask-popover"),
+  ).toHaveCount(0);
+});
 
 /** Selects from the start of block `from` to the end of block `to` (or part of one). */
 const select = (
@@ -142,6 +222,12 @@ test.describe(`${scheme} ${width}`, () => {
       await expect(box).toBeVisible();
       // A doc has no pins.
       await expect(page.getByRole("button", { name: /^Pin/ })).toHaveCount(0);
+      await watchPendingComments(page);
+      const committed = page.waitForResponse(
+        (r) =>
+          r.request().method() === "POST" &&
+          r.url().endsWith(`/api/v1/artifacts/${LANDING}/comments`),
+      );
       const posted = page.waitForRequest(
         (r: Request) =>
           r.method() === "POST" &&
@@ -158,6 +244,7 @@ test.describe(`${scheme} ${width}`, () => {
         mentions: [{ key: "agent:claude-code" }],
       });
       expect(body.body).toContain("@Claude Code");
+      await committedComment(page, await committed);
       await expect(page.getByText(/Please check this/).first()).toBeVisible();
       // An ask for me: pick B.
       const picked = page.waitForRequest(
@@ -171,7 +258,7 @@ test.describe(`${scheme} ${width}`, () => {
     },
   );
 
-  test("(b) Comment on a selection: a quote, a blank line, then the cursor", async ({
+  test("(b) Comment on a selection: live text anchor with Yjs RelativePosition (#2535)", async ({
     page,
   }, info) => {
     await open(page, info, "");
@@ -183,23 +270,39 @@ test.describe(`${scheme} ${width}`, () => {
     await expect(button).toBeVisible();
     await shot(page, info, `doc-comment-selection-${scheme}-${width}.png`);
     await button.click();
-    const box = composer(page);
-    await expect(box).toBeFocused();
-    await expect(box).toHaveValue("> landing page\n\n");
-    // The cursor is after the blank line: typing goes there.
-    await page.keyboard.type("Is this the right name?");
-    await expect(box).toHaveValue("> landing page\n\nIs this the right name?");
+    // Draft anchor highlights inline in the doc.
+    await expect(page.locator(".oa-doc-anchor-draft")).toContainText(
+      "landing page",
+    );
+    const box = page.getByRole("textbox", { name: "Add a comment" });
+    await expect(box).toBeVisible();
+    await box.fill("Is this the right name?");
     await shot(page, info, `doc-comment-quoted-${scheme}-${width}.png`);
+    await watchPendingComments(page);
+    const committed = page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        r.url().endsWith(`/api/v1/artifacts/${LANDING}/comments`),
+    );
     const posted = page.waitForRequest(
       (r: Request) =>
         r.method() === "POST" &&
         r.url().endsWith(`/api/v1/artifacts/${LANDING}/comments`),
     );
     await page.getByRole("button", { name: "Comment", exact: true }).click();
-    expect((await posted).postDataJSON()).toMatchObject({
-      anchor: { kind: "note" },
-      body: "> landing page\n\nIs this the right name?",
+    const payload = (await posted).postDataJSON();
+    expect(payload).toMatchObject({
+      anchor: {
+        kind: "text",
+        exact: "landing page",
+        yjs: {
+          from: expect.any(String),
+          to: expect.any(String),
+        },
+      },
+      body: "Is this the right name?",
     });
+    await committedComment(page, await committed);
     await axe(page);
   });
 });

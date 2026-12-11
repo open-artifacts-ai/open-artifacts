@@ -21,6 +21,7 @@ export const TOOLS = [
   "design_inspect",
   "design_apply",
   "design_undo",
+  "edit_doc",
   "publish_artifact",
   "create_upload",
   "get_artifact",

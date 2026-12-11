@@ -181,6 +181,7 @@ describe("the catalog (GET)", () => {
     expect(v.autoEnroll).toBe(false);
     expect(v.features.map((f) => f.key)).toEqual(earlyAccessFlagKeys());
     for (const internal of [
+      "docs.enabled",
       "labs.early_access",
       "analytics.mcp_tracking",
       "comments.page_chat",
@@ -231,6 +232,7 @@ describe("the catalog (GET)", () => {
 describe("PATCH: validation", () => {
   it.each([
     ["an internal flag", "analytics.mcp_tracking"],
+    ["the internal Docs creation rollout", "docs.enabled"],
     ["the Early Access gate itself", "labs.early_access"],
     ["a retired flag", "comments.page_chat"],
     ["an unknown key", "nope.enabled"],
@@ -369,6 +371,7 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
     for (const k of earlyAccessFlagKeys())
       expect(flags[k], k).toBe(k !== "design.enabled");
     for (const k of [
+      "docs.enabled",
       "analytics.mcp_tracking",
       "comments.page_chat",
       "library.header_v2",
@@ -686,15 +689,18 @@ describe("hosted: Quonfig precedence", () => {
     expect(r.flags["slides.enabled"]).toBe(false);
   });
 
-  it("an opt-in never turns on an internal flag", async () => {
-    await storePrefs({
-      autoEnroll: true,
-      enabled: ["analytics.mcp_tracking"],
-      disabled: [],
-    });
-    const r = await hostedFlags(HOSTED(), { configs: [gateOn] });
-    expect(r.flags["analytics.mcp_tracking"]).toBe(false);
-  });
+  it.each(["analytics.mcp_tracking", "docs.enabled"] as const)(
+    "an opt-in never turns on internal flag %s",
+    async (key) => {
+      await storePrefs({
+        autoEnroll: true,
+        enabled: [key],
+        disabled: [],
+      });
+      const r = await hostedFlags(HOSTED(), { configs: [gateOn] });
+      expect(r.flags[key]).toBe(false);
+    },
+  );
 
   it("fails closed when Quonfig is unreachable: no opt-ins apply", async () => {
     await storePrefs({

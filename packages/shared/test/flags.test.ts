@@ -17,6 +17,7 @@ import {
 describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag and compiles every default off", () => {
     expect(RUNTIME_FLAGS).toEqual([
+      "docs.enabled",
       "design.enabled",
       "slides.enabled",
       "slides.manual_edit",
@@ -218,6 +219,7 @@ describe("Early Access catalog (#4308)", () => {
 
   it("keeps rollout plumbing, retired and WIP flags internal", () => {
     for (const key of [
+      "docs.enabled",
       "analytics.mcp_tracking",
       "comments.page_chat",
       "labs.early_access",

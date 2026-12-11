@@ -84,3 +84,11 @@ Consider Workers Paid (from $5 a month) if you publish heavily, share public lin
 Server-side thumbnails (Browser Run) are best-effort and work best on Workers Paid. On Free, previews fall back to the in-browser capture.
 
 Cloudflare's free allowances change from time to time. Check Cloudflare's pricing pages for the current numbers.
+
+### Collaborative Docs on Workers Free
+
+Docs are eligible on Free and Paid. New creation and inline comment/highlight UI follow the `docs.enabled` rollout flag, off by default; this does not disable access to existing docs. Their `DocRoom` instances share the account's Durable Object requests, SQLite rows written, and 5 GB storage allowance with `BusHub`, `UserPresence`, and `ArtifactRuntime`. Free includes 100,000 Durable Object requests and 100,000 SQLite rows written daily; `setAlarm()` also counts as a row written. Reaching an account allowance can interrupt other features until the daily reset. See [Cloudflare pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [limits](https://developers.cloudflare.com/durable-objects/platform/limits/).
+
+Free DocRooms enforce four inbound update frames per second per socket and actor, and at most 2,000 accepted socket updates per room per UTC day. The room budget persists across hibernation; rejected updates do not consume it. This reserves headroom for other work but is not an account-wide quota guarantee: multiple rooms and other features still share the allowance. A missing `PLAN` uses Free limits.
+
+A Doc's stored Yjs-state cap is shown in the editor and applies on every plan. Local compaction and agent conversion timings are development measurements, not proof of Cloudflare production CPU compliance. Production CPU and staging acceptance still require separate measurement.

@@ -50,6 +50,23 @@ const noteAnchorShape = {
 };
 export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 
+/** Canonical, padded base64; the server additionally checks the Yjs wire format. */
+const relativePosition = z
+  .string()
+  .min(4)
+  .max(256)
+  .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
+  .refine((s) => {
+    try {
+      return btoa(atob(s)) === s;
+    } catch {
+      return false;
+    }
+  });
+const yjsAnchorShape = { from: relativePosition, to: relativePosition };
+export const yjsAnchorSchema = z.strictObject(yjsAnchorShape);
+const yjsAnchorResponseSchema = z.object(yjsAnchorShape);
+
 const textAnchorBaseShape = {
   kind: z.literal("text"),
   version,
@@ -62,6 +79,8 @@ const textAnchorBaseShape = {
 export const textAnchorSchema = z.strictObject({
   ...textAnchorBaseShape,
   block: blockHintSchema.optional(),
+  /** Yjs RelativePosition pair (base64) for live collaborative docs (#2535). */
+  yjs: yjsAnchorSchema.optional(),
   /** Native Design target. The quote is the label when the comment was made. */
   elementId: z.uuid().optional(),
 });
@@ -115,6 +134,7 @@ export const anchorResponseSchema = z.discriminatedUnion("kind", [
     ...textAnchorBaseShape,
     elementId: z.uuid().optional(),
     block: blockHintResponseSchema.optional(),
+    yjs: yjsAnchorResponseSchema.optional(),
   }),
   z.object(pinAnchorShape),
   z.object(elementAnchorShape),
@@ -125,6 +145,7 @@ export const selectionAnchorSchema = textAnchorSchema.omit({ version: true });
 export type SelectionAnchor = z.infer<typeof selectionAnchorSchema>;
 
 export type BlockHint = z.infer<typeof blockHintSchema>;
+export type YjsAnchor = z.infer<typeof yjsAnchorSchema>;
 export type NoteAnchor = z.infer<typeof noteAnchorSchema>;
 export type TextAnchor = z.infer<typeof textAnchorSchema>;
 export type PinAnchor = z.infer<typeof pinAnchorSchema>;

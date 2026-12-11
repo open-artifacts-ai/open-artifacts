@@ -257,7 +257,7 @@ const REPLACE_OP = [{ op: "replace", quote: "Friday", with: "Monday" }];
 
 describe("flag OFF (docs.suggesting_and_ask_bar = false): fail closed", () => {
   it("rejects edit_doc({ suggest: true }) over REST, MCP, and DocRoom.applyOps while keeping direct edits unchanged", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = undefined;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = "docs.enabled";
     const { id, stub } = await mkDoc();
 
     // REST suggest: true fails closed with 403 feature_disabled for Owner, Editor, Commenter.
@@ -356,7 +356,8 @@ describe("flag OFF (docs.suggesting_and_ask_bar = false): fail closed", () => {
 
 describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, ledger, paired cards & Accept/Reject", () => {
   it("writes agent-attributed marks, records suggestion_authors ownership, creates paired Comments cards, and supports human Accept & Reject", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
     const original = "# Plan\n\nShip it on Friday.\n\nKeep this note.\n";
     const { id, stub } = await mkDoc({ content: original });
 
@@ -404,11 +405,13 @@ describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, led
       yXmlFragmentToDoc(docFragment(editorWs.doc)),
     );
     expect(extracted).toHaveLength(3);
+    // Shared Yjs suggestion marks cannot carry the credential owner's private PAT label.
+    expect(JSON.stringify(extracted)).not.toContain("Edit Bot");
     const expectedAuthorId = `agent:t:${owner.patId}`;
     expect(extracted[0]).toMatchObject({
       suggestionId: replaceSid,
       authorId: expectedAuthorId,
-      authorName: "Edit Bot",
+      authorName: "A member's agent",
       authorKind: "agent",
       kind: "replace",
       deletedText: "Friday",
@@ -417,7 +420,7 @@ describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, led
     expect(extracted[1]).toMatchObject({
       suggestionId: deleteSid,
       authorId: expectedAuthorId,
-      authorName: "Edit Bot",
+      authorName: "A member's agent",
       authorKind: "agent",
       kind: "delete",
       deletedText: "Keep this note.",
@@ -425,7 +428,7 @@ describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, led
     expect(extracted[2]).toMatchObject({
       suggestionId: insertSid,
       authorId: expectedAuthorId,
-      authorName: "Edit Bot",
+      authorName: "A member's agent",
       authorKind: "agent",
       kind: "insert",
       insertedText: "Budget approved.",
@@ -532,7 +535,8 @@ describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, led
   });
 
   it("human Editor rejecting all agent suggestions restores the original doc verbatim", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
     const original = "# Plan\n\nShip it on Friday.\n";
     const { id, stub } = await mkDoc({ content: original });
 
@@ -567,7 +571,8 @@ describe("flag ON (docs.suggesting_and_ask_bar = true): tracked suggestions, led
 
 describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Unauth)", () => {
   it("allows Owner, Editor, and Commenter with suggest: true, and rejects Viewer, Guest, Unauth, Stranger, and Commenter direct edits", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
     const { id, stub } = await mkDoc({
       content: "Alpha line.\n\nBeta line.\n\nGamma line.\n\nDelta line.\n",
     });
@@ -702,7 +707,8 @@ describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Una
   });
 
   it("rejects signed-in Viewers (including inherited comment access) on team and public docs with comments enabled", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
     for (const visibility of ["team", "public"] as const) {
       const { id } = await mkDoc({
         visibility,
@@ -740,7 +746,8 @@ describe("flag ON: ACL matrix (Owner / Editor / Commenter / Viewer / Guest / Una
 
 describe("compensating rollback when paired thread creation fails", () => {
   it("rolls back DocRoom suggestions (and partial threads) and fails cleanly with 500 instead of returning ok: true", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
     const original = "# Plan\n\nShip it on Friday.\n\nKeep this note.\n";
     const { id, stub } = await mkDoc({ content: original });
 
@@ -906,7 +913,8 @@ describe("compensating rollback when paired thread creation fails", () => {
 
 describe("MCP edit_doc({ suggest: true }) end-to-end", () => {
   it("exposes suggest in tools/list and enforces flag + ACL end-to-end over MCP", async () => {
-    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES = DOCS_SUGGESTING_FLAG;
+    (env as { FLAG_OVERRIDES?: string }).FLAG_OVERRIDES =
+      `docs.enabled,${DOCS_SUGGESTING_FLAG}`;
     const { id, stub } = await mkDoc({
       content: "# Notes\n\nLaunch on Friday. Target Q4.\n",
     });

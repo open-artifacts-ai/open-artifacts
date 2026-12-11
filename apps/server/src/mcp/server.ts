@@ -217,6 +217,7 @@ export function createServer(ctx: McpContext): McpServer {
   };
   const t: ToolEnv = {
     ...ctx,
+    flags,
     // The page-reads caller for this MCP session (minted only here for MCP).
     caller: mintRequestCaller(callerOf(ctx.user)),
     agentNow,

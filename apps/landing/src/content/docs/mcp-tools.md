@@ -15,7 +15,7 @@ Tool inputs are JSON Schema. Each tool returns plain text plus structured output
 | `id` | The artifact to publish a new version of, or to change settings on. Leave it out to create one, or pass an id reserved by `create_upload`. |
 | `title` | Required when creating (no `id`). Up to 200 characters. |
 | `description` | Optional. Up to 2,000 characters. |
-| `format` | `html`, `markdown`, `code`, `pdf`, `image`, or `slides`. Slides require an explicit `format`, an HTML `entry`, and `files` containing a root `slides.json`; see [Publishing Slides](#publishing-slides). With other formats, when `format` is left out, it's taken from the entry file's extension (`.html`, `.md` and `.pdf`; `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` are `image`; a known text file such as source code, `.txt`, `.csv`, `.tsv`, `.log`, `.env`, `.conf` or `.cfg` is `code`). Any other file publishes as `code` when it is UTF-8 text (a `LICENSE` or `.gitignore`), and otherwise, such as an archive, fails with the error code `"unsupported_format"`; so does a HEIC photo (save it as JPEG first). An `image` artifact is one file, the image. The entry's content must fit its format: `code`, `markdown` and `html` are UTF-8 text, a `pdf` starts with `%PDF`, an image starts with its extension's signature (an `.svg` is UTF-8 text with an `<svg>` root), and an uploaded image's `contentType` matches its extension; otherwise the publish fails with the error code `"binary_entry"`. |
+| `format` | `html`, `markdown`, `code`, `pdf`, `image`, `doc`, or `slides`. Slides require an explicit `format`, an HTML `entry`, and `files` containing a root `slides.json`; see [Publishing Slides](#publishing-slides). With other formats, when `format` is left out, it's taken from the entry file's extension (`.html`, `.md` and `.pdf`; `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` are `image`; a known text file such as source code, `.txt`, `.csv`, `.tsv`, `.log`, `.env`, `.conf` or `.cfg` is `code`). Any other file publishes as `code` when it is UTF-8 text (a `LICENSE` or `.gitignore`), and otherwise, such as an archive, fails with the error code `"unsupported_format"`; so does a HEIC photo (save it as JPEG first). An `image` artifact is one file, the image. The entry's content must fit its format: `code`, `markdown` and `html` are UTF-8 text, a `pdf` starts with `%PDF`, an image starts with its extension's signature (an `.svg` is UTF-8 text with an `<svg>` root), and an uploaded image's `contentType` matches its extension; otherwise the publish fails with the error code `"binary_entry"`. |
 | `content` | A single file as a string. Needs `format` or `entry`. |
 | `files` | Instead of `content`: a map of path to file, for an HTML page with its CSS, JS, and images. Each file is a string, `{ "base64": "…" }` for binary, or `{ "uploadId": "…" }` from `create_upload`. |
 | `entry` | The file to open first. With `files`, it defaults to `index.html`, then `README.md`, then the first file. |
@@ -39,6 +39,9 @@ Only the artifact's creator can change `visibility`, `capabilities`, or `dataWri
 
 It returns the artifact's `id`, the new `version` (the current one for a settings-only update), and its view URL.
 
+## Collaborative docs
+
+- `edit_doc`: applies structured operations (`ops`) to a live collaborative `doc` artifact in one transaction (preserving concurrent human edits and saving people's unsaved edits as a version first). Accepts optional `expectedVersion` to avoid overwriting stale state.
 ## Design
 
 Design tools edit a typed canvas and publish its saved previews together. Use the returned version number to inspect or share a fixed snapshot.

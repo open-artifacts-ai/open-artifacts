@@ -52,6 +52,8 @@ export type PlanWords = {
 export type FormatFeatures = {
   /** Collaborative Docs (`format: "doc"`, `edit_doc`) via docsAvailable(env). */
   docs?: boolean;
+  /** New Docs creation rollout; false keeps existing-doc editing available. */
+  docCreation?: boolean;
   /** Tracked suggestions (`edit_doc` with `suggest: true`) via `docs.suggesting_and_ask_bar`. */
   docSuggest?: boolean;
   /** Native Slides (`format: "slides"`) via `slides.enabled`. */
@@ -61,8 +63,14 @@ export type FormatFeatures = {
 };
 
 /** Formats section bullet for Collaborative Docs; empty when docs are disabled. */
-export function docFormatLine(docs: boolean, docSuggest = false): string {
+export function docFormatLine(
+  docs: boolean,
+  docSuggest = false,
+  creation = true,
+): string {
   if (!docs) return "";
+  if (!creation)
+    return "- Existing Docs remain editable with edit_doc. New Docs creation is off.\n";
   return docSuggest
     ? "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline or review with suggestions. Prefer edit_doc for changes, and pass suggest: true when proposing edits to a human-authored doc rather than silently overwriting.\n"
     : "- doc: a collaborative document for writing, specs, memos, proposals and notes people co-edit inline. Prefer edit_doc for changes rather than rewriting the whole doc.\n";
@@ -89,7 +97,7 @@ export function coreFormatHabits(f: FormatFeatures): string {
   const formats = [
     "`html` for dashboards, prototypes, comparisons, status pages",
   ];
-  if (f.docs) {
+  if (f.docs && f.docCreation !== false) {
     formats.push(
       f.docSuggest
         ? "`doc` for specs/memos/notes (`edit_doc`; `suggest: true` on human-authored docs)"
@@ -116,7 +124,7 @@ export function instructionFormatHabits(f: FormatFeatures): string {
   const formats = [
     '"html" for dashboards, prototypes, comparisons, status pages',
   ];
-  if (f.docs) {
+  if (f.docs && f.docCreation !== false) {
     formats.push(
       f.docSuggest
         ? '"doc" for co-edited specs/memos/notes (edit_doc; suggest: true for proposed edits)'
@@ -139,7 +147,7 @@ export function instructionFormatHabits(f: FormatFeatures): string {
 }
 
 const featureKey = (f: FormatFeatures): string =>
-  `${f.docs ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+  `${f.docs ? 1 : 0}${f.docCreation !== false ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
 
 /** PlanWords plus what the sections branch on (never a skill token). */
 export type PlanText = PlanWords & {
@@ -349,6 +357,7 @@ ${renderSections(
     docFormat: docFormatLine(
       Boolean(features.docs),
       Boolean(features.docSuggest),
+      features.docCreation !== false,
     ),
     slidesFormat: slidesFormatLine(Boolean(features.slides)),
     foldersLine: foldersPublishingLine(Boolean(features.folders)),

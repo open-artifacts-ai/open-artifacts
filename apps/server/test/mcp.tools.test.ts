@@ -1169,12 +1169,7 @@ describe("tool manifest", () => {
       ),
     );
     expect(manifest.map((t) => t.name).sort()).toEqual(
-      [
-        ...SPACES_TOOLS,
-        ...BUS_TOOLS,
-        ...GITHUB_TOOLS,
-        ...DOC_GATED_TOOLS.filter((n) => !docToolOff(n)),
-      ].sort(),
+      [...SPACES_TOOLS, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
     );
   });
 

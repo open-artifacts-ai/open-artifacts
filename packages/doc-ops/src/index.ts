@@ -29,6 +29,7 @@ export {
   applyDocOps,
   type EditOptions,
   type EditResult,
+  hasPendingDocUpdates,
   MAX_DOC_BYTES,
   readDoc,
   rejectSuggestionOnYDoc,

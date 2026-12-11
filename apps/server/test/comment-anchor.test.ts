@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { newId } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
+import * as Y from "yjs";
 import { publish } from "../src/services/artifacts.js";
 import {
   decodeEntities,
@@ -308,6 +309,27 @@ describe("verifyQuote and checkAnchor", () => {
       verifyQuote(env, id, 9, { exact: "Hello" }),
     ).rejects.toMatchObject({ code: "anchor_not_in_version" });
   });
+  it("keeps a valid relative-position pair on a stored Doc anchor", async () => {
+    const doc = new Y.Doc();
+    const value = btoa(
+      String.fromCharCode(
+        ...Y.encodeRelativePosition(
+          Y.createRelativePositionFromTypeIndex(
+            doc.getXmlFragment("default"),
+            0,
+          ),
+        ),
+      ),
+    );
+    doc.destroy();
+    const yjs = { from: value, to: value };
+    const result = await checkAnchor(
+      env,
+      { ...art(mdId, "markdown"), doc: 1 },
+      { kind: "text", exact: "Hi", prefix: "", suffix: "", yjs },
+    );
+    expect(result.anchor).toHaveProperty("yjs", yjs);
+  });
   it("other formats get schema validation only", async () => {
     const r = await checkAnchor(env, art(mdId, "markdown"), {
       kind: "text",
@@ -428,5 +450,44 @@ describe("quotes on a page with named entities (#1735)", () => {
         exact: "a \u2265 b \u2260 c \u2192 d\u2026 e f \u00a9 2026",
       }),
     ).not.toBeNull();
+  });
+});
+
+describe("Doc-only validated relative positions", () => {
+  const position = () => {
+    const doc = new Y.Doc();
+    try {
+      const bytes = Y.encodeRelativePosition(
+        Y.createRelativePositionFromTypeIndex(doc.getXmlFragment("default"), 0),
+      );
+      return btoa(String.fromCharCode(...bytes));
+    } finally {
+      doc.destroy();
+    }
+  };
+  const anchor = () => ({
+    kind: "text",
+    version: 1,
+    exact: "hello",
+    prefix: "",
+    suffix: "",
+    yjs: { from: position(), to: position() },
+  });
+  it.each(["html", "markdown", "pdf"])(
+    "rejects Yjs data on %s before reading files",
+    async (format) => {
+      await expect(
+        checkAnchor(env, { id: newId(), format, currentVersion: 1 }, anchor()),
+      ).rejects.toMatchObject({ code: "invalid_anchor" });
+    },
+  );
+  it("rejects base64 that is not a canonical Yjs relative-position frame", async () => {
+    await expect(
+      checkAnchor(
+        env,
+        { id: newId(), format: "markdown", currentVersion: 1, doc: 1 },
+        { ...anchor(), yjs: { from: "////", to: position() } },
+      ),
+    ).rejects.toMatchObject({ code: "invalid_anchor" });
   });
 });

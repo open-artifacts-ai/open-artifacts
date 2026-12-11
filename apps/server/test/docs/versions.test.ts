@@ -34,7 +34,6 @@ beforeAll(async () => {
 });
 afterAll(() => {
   (env as { PLAN?: string }).PLAN = savedPlan;
-  DOC_SWITCH.creation = false;
 });
 
 const T0 = 1_800_000_000_000;
@@ -77,6 +76,8 @@ async function connect(
     headers: {
       Upgrade: "websocket",
       [ACTOR_HEADER]: o.actor ?? `u:${owner.userId}`,
+      "X-OA-Doc-Named": "1",
+      "X-OA-Doc-Viewer": owner.userId,
       [DOC_ROLE_HEADER]: o.role ?? "edit",
       [AUTHZ_AT_HEADER]: String(Date.now()),
       ...(o.name ? { "X-OA-Doc-Name": o.name } : {}),

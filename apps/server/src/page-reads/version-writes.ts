@@ -61,13 +61,11 @@ import { audit, userActor } from "../services/audit.js";
 import { restoreDocVersion } from "../services/doc-edit.js";
 import {
   docPlanInput,
-  docsNeedPaid,
   docsUnavailable,
   notConvertible,
   useEditDoc,
 } from "../services/doc-format.js";
-import { docCreationOpen } from "../services/doc-switch.js";
-import { docsAvailable } from "../services/docs-available.js";
+import { docsCreationEnabled } from "../services/docs-available.js";
 import { notifyChanged } from "../services/follows.js";
 import {
   type ManifestEntry,
@@ -517,8 +515,6 @@ export async function publishNative(
   // An edits publish plans from the current version, once it is known; a
   // doc (#1100) once it is known to be a create.
   const asDoc = input.format === "doc";
-  if (asDoc && !docsAvailable(env))
-    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
   const action = restoredFrom === undefined ? "publish" : "restore";
   let plan: Plan | null =
     design?.plan ?? (input.edits || asDoc ? null : planFiles(input));
@@ -772,6 +768,9 @@ export async function publishNative(
       format: decodeVersionFormat(cur),
     });
   }
+  // Gate actual new creation, including owned reserved IDs, before materialization.
+  if (create && asDoc && !(await docsCreationEnabled(env, user, ctx)))
+    throw docsUnavailable();
   // A new doc: its Markdown as one file (an existing id never gets here).
   if (!plan && asDoc)
     plan = planFiles(docPlanInput({ ...input, format: "doc" }));

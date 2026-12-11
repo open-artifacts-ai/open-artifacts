@@ -47,9 +47,8 @@ import {
   versionEvent,
 } from "../services/artifacts.js";
 import { audit, userActor } from "../services/audit.js";
-import { docsNeedPaid, docsUnavailable } from "../services/doc-format.js";
-import { docCreationOpen } from "../services/doc-switch.js";
-import { docsAvailable } from "../services/docs-available.js";
+import { docsUnavailable } from "../services/doc-format.js";
+import { docsCreationEnabled } from "../services/docs-available.js";
 import type { ManifestEntry } from "../services/manifest.js";
 import { outsideAddress, outsideSharingOn } from "../services/outside.js";
 import { MAX_SHARES } from "../services/shares.js";
@@ -174,8 +173,8 @@ export async function copyPage(
     if (suspendedMember(user)) requireTeamPlan(planOfMember(user));
   }
   const asDoc = orig.doc === 1;
-  if (asDoc && !docsAvailable(env))
-    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
+  if (asDoc && !(await docsCreationEnabled(env, user, ctx)))
+    throw docsUnavailable();
 
   // Resolve requested version (default: currentVersion); missing -> 404.
   const srcVersionNum = input.version ?? orig.currentVersion;

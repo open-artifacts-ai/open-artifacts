@@ -391,6 +391,7 @@ function useCreateArtifactItems(
   onSelectClose: () => void,
 ) {
   const slidesEnabled = useFlag("slides.enabled");
+  const docsEnabled = useFlag("docs.enabled");
   const foldersEnabled = useFlag("folders.enabled");
   const designEnabled = useOptionalFlag("design.enabled");
   const navigate = useNavigate();
@@ -419,6 +420,7 @@ function useCreateArtifactItems(
       }
       return;
     }
+    if (!docsEnabled || props.docs !== "on") return;
     if (busy) return;
     setBusy(true);
     try {
@@ -452,7 +454,7 @@ function useCreateArtifactItems(
     } finally {
       setBusy(false);
     }
-  }, [busy, navigate, props, qc]);
+  }, [busy, docsEnabled, navigate, props, qc]);
 
   const createSlides = useCallback(async () => {
     if (busy) return;
@@ -499,7 +501,7 @@ function useCreateArtifactItems(
   const primaryItems = useMemo<MenuItemDef[]>(() => {
     if (!canCreateArtifacts) return [];
     const list: MenuItemDef[] = [];
-    if (props.docs) {
+    if (props.docs && (docsEnabled || props.docs === "needs_paid")) {
       list.push({
         id: "doc",
         group: "primary",
@@ -551,6 +553,7 @@ function useCreateArtifactItems(
     createDoc,
     createSlides,
     designEnabled,
+    docsEnabled,
     onSelectClose,
     props.docs,
     slidesEnabled,

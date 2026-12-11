@@ -59,6 +59,7 @@ describe("evaluateSnapshot (#3947)", () => {
   it("keeps the compiled default when a key is absent", () => {
     const out = evaluateSnapshot({ configs: [] }, undefined, ctx());
     expect(out).toEqual({
+      "docs.enabled": false,
       "design.enabled": false,
       "slides.enabled": false,
       "slides.manual_edit": false,

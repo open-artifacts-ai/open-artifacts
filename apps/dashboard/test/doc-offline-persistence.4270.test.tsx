@@ -631,6 +631,130 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     readRoom.destroy();
   });
 
+  it.each([
+    "after-sync",
+    "before-hello",
+    "before-sync",
+    "reconnect-sync",
+    "after-send-before-ack",
+  ] as const)(
+    "waits for the storage ACK on a hydrated update arriving %s",
+    async (order) => {
+      let releaseRead!: () => void;
+      const readReady = new Promise<void>((resolve) => {
+        releaseRead = resolve;
+      });
+      const mem = createMemoryDocStorage({ delayRead: () => readReady });
+      const seed = new Y.Doc();
+      seed.getText("t").insert(0, "Offline draft");
+      await mem.storage.replaceWithSnapshot(
+        offlineDocKey("u_alice", "art_ack"),
+        Y.encodeStateAsUpdate(seed),
+      );
+      let provider!: FakeProvider;
+      const room = createDocRoom(
+        (ydoc) => {
+          provider = new FakeProvider(ydoc);
+          return provider;
+        },
+        {
+          offlinePersistence: {
+            userId: "u_alice",
+            artifactId: "art_ack",
+            storage: mem.storage,
+          },
+        },
+      );
+      const hello = JSON.stringify({
+        type: "hello",
+        role: "edit",
+        updateAcks: true,
+      });
+      if (
+        order === "after-sync" ||
+        order === "reconnect-sync" ||
+        order === "after-send-before-ack"
+      ) {
+        provider.connect(false);
+        provider.frame(hello);
+        provider.completeSync();
+        if (order === "reconnect-sync") provider.disconnect();
+      }
+      releaseRead();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(room.ydoc.getText("t").toString()).toBe("Offline draft");
+      if (order === "after-send-before-ack") {
+        expect(provider.sentUpdates).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + 100);
+        expect(room.getSnapshot().status).toBe("saving");
+        provider.disconnect();
+        provider.autoHello = { role: "edit", updateAcks: true };
+        provider.connect();
+      } else if (order === "reconnect-sync") {
+        provider.connect();
+      } else if (order !== "after-sync") {
+        provider.connect(false);
+        if (order === "before-hello") {
+          provider.completeSync();
+          expect(provider.sentUpdates).toHaveLength(0);
+          expect(room.getSnapshot().status).toBe("saving");
+        }
+        provider.frame(hello);
+        if (order === "before-sync") provider.completeSync();
+      }
+      expect(provider.sentUpdates).toHaveLength(
+        order === "after-send-before-ack" ? 2 : 1,
+      );
+      await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + 100);
+      expect(room.getSnapshot().status).toBe("saving");
+      provider.frame('{"type":"update_ack"}');
+      expect(room.getSnapshot().status).toBe("saved");
+      room.destroy();
+      seed.destroy();
+    },
+  );
+
+  it("does not treat an earlier local update ACK as the cached replay ACK", async () => {
+    let releaseRead!: () => void;
+    const readReady = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const mem = createMemoryDocStorage({ delayRead: () => readReady });
+    const seed = new Y.Doc();
+    seed.getText("t").insert(0, "Cached draft");
+    await mem.storage.replaceWithSnapshot(
+      offlineDocKey("u_alice", "art_ordered_ack"),
+      Y.encodeStateAsUpdate(seed),
+    );
+    let provider!: FakeProvider;
+    const room = createDocRoom(
+      (ydoc) => {
+        provider = new FakeProvider(ydoc);
+        provider.autoHello = { role: "edit", updateAcks: true };
+        return provider;
+      },
+      {
+        offlinePersistence: {
+          userId: "u_alice",
+          artifactId: "art_ordered_ack",
+          storage: mem.storage,
+        },
+      },
+    );
+    provider.connect();
+    room.ydoc.getText("local").insert(0, "New edit");
+    await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + 100);
+    releaseRead();
+    await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + 100);
+    expect(provider.sentUpdates).toHaveLength(2);
+    provider.frame('{"type":"update_ack"}');
+    expect(room.getSnapshot().status).toBe("saving");
+    provider.frame('{"type":"update_ack"}');
+    expect(room.getSnapshot().status).toBe("saved");
+    room.destroy();
+    seed.destroy();
+  });
+
   it("purges cached doc on 4403 access_removed, 4404 not_found, doc_too_large resync, and saved sign-out (preserves unsent sign-out)", async () => {
     const seedAndOpen = async (
       artifactId: string,
