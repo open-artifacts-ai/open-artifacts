@@ -704,6 +704,116 @@
   color: var(--oa-warning);
 }
 
+/* #4339: "Needs my answer" in the Filter popover (DoR 5Lw3HREA7YQTeYdD, State 4). */
+.libv2-needs-toggle {
+  --libv2-warn-line: var(
+    --oa-warning-border,
+    color-mix(in srgb, var(--oa-warning) 55%, var(--oa-border))
+  );
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  color: var(--oa-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.libv2-needs-toggle:hover {
+  border-color: var(--libv2-warn-line);
+}
+
+.libv2-needs-toggle:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.libv2-needs-toggle[aria-pressed="true"] {
+  border-color: var(--libv2-warn-line);
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+  font-weight: 600;
+}
+
+.libv2-needs-cnt {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+  border: 1px solid var(--libv2-warn-line);
+}
+
+.libv2-needs-toggle[aria-pressed="true"] .libv2-needs-cnt {
+  background: var(--oa-warning);
+  color: var(--oa-bg);
+  border-color: transparent;
+}
+
+/* The Filter trigger while "Needs my answer" is on. */
+.libv2-btn-warn-soft,
+.libv2-btn-warn-soft:hover:not(:disabled) {
+  border-color: var(
+    --oa-warning-border,
+    color-mix(in srgb, var(--oa-warning) 55%, var(--oa-border))
+  );
+  background: var(--oa-surface);
+  color: var(--oa-warning);
+}
+
+.libv2-btn-warn-soft .libv2-cnt-badge {
+  background: var(--oa-warning);
+  color: var(--oa-bg);
+}
+
+.libv2-popover-narrow {
+  width: min(256px, calc(100vw - 28px));
+}
+
+.libv2-needs-empty {
+  border-color: var(--oa-divider);
+  padding: 36px 18px;
+}
+
+.libv2-needs-empty h2 {
+  font-size: 14.5px;
+}
+
+.libv2-needs-empty p {
+  color: var(--oa-text-muted);
+  max-width: 42ch;
+}
+
+.libv2-needs-empty .libv2-btn {
+  margin-top: 4px;
+  height: 32px;
+  border-radius: 7px;
+}
+
+.libv2-needs-empty-ic {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+  display: grid;
+  place-items: center;
+  margin-bottom: 2px;
+}
+
 .libv2-drop-target {
   border: 1.5px dashed var(--oa-border-strong);
   border-radius: 9px;
@@ -931,6 +1041,11 @@
   .libv2-folder-title-wrap,
   .libv2-folder-actions {
     gap: 6px;
+  }
+
+  /* #4339: with the Filter trigger the actions wrap below a readable title. */
+  .libv2-folder-header[data-asks-filter] .libv2-folder-title-wrap {
+    min-width: min(100%, 180px);
   }
 
   .libv2-folder-icon {

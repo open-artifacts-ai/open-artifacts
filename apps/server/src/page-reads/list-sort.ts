@@ -267,14 +267,28 @@ export function listWhereConditions(
       eq(artifacts.visibility, "private"),
       sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}) or ${inheritedGrantExistsSql()})`,
     );
-  // #1623 / #4201: open asks addressed to the caller, only on pages where the caller may read comments.
-  if (q.filter === "needs_answer") {
-    conds.push(
-      listFilterSql(caller, "all", false, undefined, undefined, true),
-      sql`exists (select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
-    );
-  }
+  // #1623 / #4201 / #4339: open asks addressed to the caller.
+  if (wantsAsksForMe(q)) conds.push(...asksForMeSql(caller));
   return conds;
+}
+
+/** filter=needs_answer (#1535) and asks=for_me (#4339) are the same filter. */
+export const wantsAsksForMe = (q: {
+  filter?: "needs_answer";
+  asks?: "for_me";
+}): boolean => q.filter === "needs_answer" || q.asks === "for_me";
+
+/**
+ * #1623 / #4201: pages with an open ask addressed to the caller, only where the
+ * caller may read comments. Signed out (no user id) nothing matches.
+ */
+export function asksForMeSql(caller: Caller): SQL[] {
+  if (caller.kind !== "user") return [sql`0`];
+  const me = caller.user.id;
+  return [
+    listFilterSql(caller, "all", false, undefined, undefined, true),
+    sql`exists (select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1)`,
+  ];
 }
 
 /**

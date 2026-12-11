@@ -310,17 +310,23 @@ export function createFolderMock(d: FolderMockDeps) {
    */
   const childrenPage = (f: Rec, req: Request, filtered = false) => {
     // GET R.artifacts?folderId carries the list's other filters too: only the page window counts here.
-    const q = query(req, FolderChildrenQuerySchema, ["cursor", "limit"]);
+    const q = query(req, FolderChildrenQuerySchema, [
+      "cursor",
+      "limit",
+      "asks",
+    ]);
     if (q.error) return q.error;
     const start = q.data.cursor ? Number(q.data.cursor.replace(/^o/, "")) : 0;
     if (!Number.isInteger(start) || start < 0)
       return d.err("bad_request", "Invalid cursor", { path: "cursor" });
     const { kids, pages } = children(f);
     const params = new URL(req.url).searchParams;
+    // #4339: asks=for_me lists only matching direct pages, no subfolders.
+    const asksOnly = params.get("asks") === "for_me";
     const all: (Folder | ArtifactSummary)[] = [
-      ...kids.map(view),
+      ...(asksOnly ? [] : kids.map(view)),
       ...pages
-        .filter((a) => !filtered || rules.filter(a, params))
+        .filter((a) => (!filtered && !asksOnly) || rules.filter(a, params))
         .map((a) => rules.decorate(a, req)),
     ];
     const slice = all.slice(start, start + q.data.limit);

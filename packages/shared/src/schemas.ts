@@ -791,62 +791,90 @@ export const ListSortSchema = z.enum(["updated", "created", "title"]);
 export type ListSort = z.infer<typeof ListSortSchema>;
 
 /**
+ * #4339: `asks=for_me` keeps only pages with at least one open, unanswered ask
+ * addressed to the caller (the #1623 asks index, same as filter=needs_answer).
+ * Accepted on the Library list, a folder's children and search (REST only).
+ */
+export const AsksFilterSchema = z.enum(["for_me"]);
+export type AsksFilter = z.infer<typeof AsksFilterSchema>;
+
+/**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
  * caller has a role in. spaceId narrows any scope; another user's personal
  * space is 400 space_personal.
  */
+const listQueryObject = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
+  format: F,
+  limit: L,
+) =>
+  z.object({
+    scope: z
+      .enum(["mine", "shared", "team", "all", "space", "spaces"])
+      .default("all"),
+    /** Narrows any scope to one space. With scope "mine", only the caller's personal space (else 400, path spaceId). */
+    spaceId: z.string().optional(),
+    /**
+     * #1499: list one folder's direct children, folders then pages. The
+     * folder level decides access (404 for a folder the caller cannot open).
+     */
+    folderId: z.string().optional(),
+    format: format.optional(),
+    visibility: VisibilitySchema.optional(),
+    /** #3292 S4: "Who can see" audience filter chip. */
+    audience: AudienceFilterSchema.optional(),
+    /** An owner's email, or the literal "me" for the caller. */
+    owner: z.string().optional(),
+    owners: OwnerIdsSchema.optional(),
+    updatedBefore: z.string().optional(),
+    madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
+    agent: z.string().optional(),
+    q: z.string().optional(),
+    updatedSince: z.string().optional(),
+    cursor: z.string().optional(),
+    limit,
+    archived: z.union([z.boolean(), z.stringbool()]).optional(),
+    includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
+    /** #1535: needs_answer = open asks addressed to the caller. */
+    filter: z.enum(["needs_answer"]).optional(),
+    /** #4163: server-side paginated ordering (default "updated"). */
+    sort: ListSortSchema.optional(),
+    /**
+     * #4363: also list pages uploaded as attachments (hidden by default).
+     * Honored only while `artifacts.attachments` is on.
+     */
+    includeAttachments: z.union([z.boolean(), z.stringbool()]).optional(),
+  });
+const listAgentVia = {
+  /**
+   * Artifacts with any version from this connection (AgentViaSchema). Only
+   * the caller's own grant or token matches; any other is an empty page.
+   */
+  agentVia: AgentViaSchema.optional(),
+};
+const spaceScopeNeedsId: [
+  (q: { scope: string; spaceId?: string }) => boolean,
+  { message: string; path: string[] },
+] = [
+  (q) => q.scope !== "space" || q.spaceId !== undefined,
+  { message: 'scope "space" requires spaceId', path: ["spaceId"] },
+];
 const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
   format: F,
   limit: L,
 ) =>
-  z
-    .object({
-      scope: z
-        .enum(["mine", "shared", "team", "all", "space", "spaces"])
-        .default("all"),
-      /** Narrows any scope to one space. With scope "mine", only the caller's personal space (else 400, path spaceId). */
-      spaceId: z.string().optional(),
-      /**
-       * #1499: list one folder's direct children, folders then pages. The
-       * folder level decides access (404 for a folder the caller cannot open).
-       */
-      folderId: z.string().optional(),
-      format: format.optional(),
-      visibility: VisibilitySchema.optional(),
-      /** #3292 S4: "Who can see" audience filter chip. */
-      audience: AudienceFilterSchema.optional(),
-      /** An owner's email, or the literal "me" for the caller. */
-      owner: z.string().optional(),
-      owners: OwnerIdsSchema.optional(),
-      updatedBefore: z.string().optional(),
-      madeByAgent: z.union([z.boolean(), z.stringbool()]).optional(),
-      agent: z.string().optional(),
-      q: z.string().optional(),
-      updatedSince: z.string().optional(),
-      cursor: z.string().optional(),
-      limit,
-      archived: z.union([z.boolean(), z.stringbool()]).optional(),
-      includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
-      /** #1535: needs_answer = open asks addressed to the caller. */
-      filter: z.enum(["needs_answer"]).optional(),
-      /** #4163: server-side paginated ordering (default "updated"). */
-      sort: ListSortSchema.optional(),
-      /**
-       * #4363: also list pages uploaded as attachments (hidden by default).
-       * Honored only while `artifacts.attachments` is on.
-       */
-      includeAttachments: z.union([z.boolean(), z.stringbool()]).optional(),
-      /**
-       * Artifacts with any version from this connection (AgentViaSchema). Only
-       * the caller's own grant or token matches; any other is an empty page.
-       */
-      agentVia: AgentViaSchema.optional(),
-    })
-    .refine((q) => q.scope !== "space" || q.spaceId !== undefined, {
-      message: 'scope "space" requires spaceId',
-      path: ["spaceId"],
-    });
+  listQueryObject(format, limit)
+    .extend(listAgentVia)
+    .refine(...spaceScopeNeedsId);
+/** The REST list also takes `asks` (#4339); the MCP tool keeps `filter`. */
+const restListQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
+  format: F,
+  limit: L,
+) =>
+  listQueryObject(format, limit)
+    // Keep agentVia last in the published schema key order.
+    .extend({ asks: AsksFilterSchema.optional(), ...listAgentVia })
+    .refine(...spaceScopeNeedsId);
 const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
 const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
 const noDocFormat = z.enum([
@@ -854,9 +882,9 @@ const noDocFormat = z.enum([
   "slides",
 ]) as unknown as typeof FormatSchema;
 
-export const ListQuerySchema = listQuery(FormatSchema, restListLimit);
+export const ListQuerySchema = restListQuery(FormatSchema, restListLimit);
 /** ListQuerySchema without the doc format filter, while docs are unavailable (#2140). */
-export const ListQueryNoDocSchema = listQuery(noDocFormat, restListLimit);
+export const ListQueryNoDocSchema = restListQuery(noDocFormat, restListLimit);
 /** MCP list_artifacts input: leaves `limit` optional so omitted defaults stay under 10 KiB (#3473). */
 export const McpListQuerySchema = listQuery(FormatSchema, mcpListLimit);
 /** McpListQuerySchema without the doc format filter, while docs are unavailable. */
@@ -1039,14 +1067,21 @@ export const RenameFolderInputSchema = z.strictObject({ name: z.string() });
 export type RenameFolderInput = z.infer<typeof RenameFolderInputSchema>;
 
 /** GET R.folderChildren(id) and GET R.folders query. */
-export const FolderChildrenQuerySchema = z.strictObject({
+const folderPageQuery = z.strictObject({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
+});
+/**
+ * GET R.folderChildren query. #4339: `asks=for_me` lists only the folder's
+ * direct pages with an open ask for the caller, and no subfolders.
+ */
+export const FolderChildrenQuerySchema = folderPageQuery.extend({
+  asks: AsksFilterSchema.optional(),
 });
 export type FolderChildrenQuery = z.infer<typeof FolderChildrenQuerySchema>;
 
 /** GET R.folders query: the top-level folders of a space. */
-export const TopFoldersQuerySchema = FolderChildrenQuerySchema.extend({
+export const TopFoldersQuerySchema = folderPageQuery.extend({
   spaceId: z.string().optional(),
 });
 export type TopFoldersQuery = z.infer<typeof TopFoldersQuerySchema>;
@@ -2443,7 +2478,7 @@ export type GetArtifactInput = z.infer<typeof GetArtifactInputSchema>;
 export type GetArtifactInputInput = z.input<typeof GetArtifactInputSchema>;
 
 /** GET R.search. spaceId narrows the hits to one space (as the list's). */
-const searchInput = z.strictObject({
+const searchInputBase = z.strictObject({
   q: z.string().trim().max(500).default(""),
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -2463,12 +2498,17 @@ const searchInput = z.strictObject({
   sort: z.enum(["best", "updated"]).optional(),
   /** #4363: also match pages uploaded as attachments (honored while `artifacts.attachments` is on). */
   includeAttachments: z.union([z.boolean(), z.stringbool()]).optional(),
+});
+const searchInput = searchInputBase.extend({
   // Preserve the published schema order for connection-scoped searches.
   agentVia: AgentViaSchema.optional(),
 });
-export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
+export function hasSearchCriteria(
+  q: Partial<z.output<typeof searchInput>> & { asks?: AsksFilter },
+) {
   return !!(
     q.q?.trim() ||
+    q.asks ||
     q.spaceId ||
     q.folderId ||
     q.owner ||
@@ -2483,10 +2523,14 @@ export function hasSearchCriteria(q: Partial<z.output<typeof searchInput>>) {
     q.sort
   );
 }
-export const SearchQuerySchema = searchInput.refine(
-  hasSearchCriteria,
-  "Enter keywords or choose a filter",
-);
+/** The REST search also takes `asks` (#4339); the MCP tool's input is unchanged. */
+export const SearchQuerySchema = searchInputBase
+  // Preserve the published schema order: agentVia stays last.
+  .extend({
+    asks: AsksFilterSchema.optional(),
+    agentVia: AgentViaSchema.optional(),
+  })
+  .refine(hasSearchCriteria, "Enter keywords or choose a filter");
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
 

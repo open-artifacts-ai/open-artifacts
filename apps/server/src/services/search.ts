@@ -30,6 +30,7 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  asksForMeSql,
   attachmentFilterSql,
   folderRefsBatch,
   folderSubtreeSql,
@@ -578,6 +579,8 @@ export function searchQuery(
           designEnabled,
         ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
+        // #4339: only pages with an open ask for the caller.
+        ...(filters.asks === "for_me" ? asksForMeSql(caller) : []),
         // #4363: attachment-only pages only on request (search() gates it).
         attachmentFilterSql(filters.includeAttachments),
       ),

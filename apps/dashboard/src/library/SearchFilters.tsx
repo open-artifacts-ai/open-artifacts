@@ -19,6 +19,7 @@ import {
   typeLabels,
 } from "./filterTypes";
 import { FilterIcon } from "./icons";
+import { NEEDS_MY_ANSWER, NeedsMyAnswerSection } from "./NeedsMyAnswer";
 import {
   OwnerFace,
   OwnerPicker,
@@ -33,12 +34,14 @@ function FilterMenu({
   label,
   faces,
   remove,
+  menuClassName,
   children,
 }: {
   title: string;
   label?: string;
   faces?: ReactNode;
   remove?: () => void;
+  menuClassName?: string;
   children: ReactNode;
 }) {
   return (
@@ -51,7 +54,11 @@ function FilterMenu({
             {!label && <FilterIcon name="caret" />}
           </button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="sf-menu">
+        <PopoverContent
+          align="start"
+          collisionPadding={8}
+          className={menuClassName ? `sf-menu ${menuClassName}` : "sf-menu"}
+        >
           {children}
         </PopoverContent>
       </Popover>
@@ -200,12 +207,16 @@ export function SearchFilters({
         ]
       : []),
   ];
+  // #4339: "Needs my answer" in a Filter popover (not for guests).
+  const asksOn = value.asks === "for_me";
+  const toggleAsks = () => change({ asks: asksOn ? undefined : "for_me" });
   const n = [
     value.owners || value.owner,
     types.length,
     updated,
     value.space,
     ...switches.map((s) => s.on),
+    !guest && asksOn,
   ].filter(Boolean).length;
   const sort = value.q?.trim() ? (value.sort ?? "best") : "updated";
   const option = (
@@ -322,6 +333,20 @@ export function SearchFilters({
               {s.on && <FilterIcon name="check" />} {s.label}
             </button>
           ))}
+          {!guest && (
+            <FilterMenu
+              title="Filter"
+              label={asksOn ? NEEDS_MY_ANSWER : undefined}
+              remove={() => change({ asks: undefined })}
+              menuClassName="sf-asksmenu"
+            >
+              <NeedsMyAnswerSection
+                on={asksOn}
+                count={asksOn ? `${count}${more ? "+" : ""}` : undefined}
+                onToggle={toggleAsks}
+              />
+            </FilterMenu>
+          )}
         </div>
         <Sheet>
           <SheetTrigger asChild>
@@ -436,6 +461,19 @@ export function SearchFilters({
                   <span />
                 </button>
               ))}
+              {!guest && (
+                <button
+                  className="sf-setting"
+                  type="button"
+                  role="switch"
+                  aria-checked={asksOn}
+                  data-needs-answer-switch=""
+                  onClick={toggleAsks}
+                >
+                  {NEEDS_MY_ANSWER}
+                  <span />
+                </button>
+              )}
             </div>
             <footer>
               <SheetClose asChild>
