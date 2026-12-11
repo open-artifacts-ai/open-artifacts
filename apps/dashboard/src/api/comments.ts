@@ -68,6 +68,7 @@ import {
   type ErrorContext,
   errorCopy,
 } from "./errorCopy";
+import { inboxSearchKeys } from "./inbox-search";
 import { qk } from "./queries";
 
 export const commentsKey = (id: string) => ["comments", id] as const;
@@ -292,6 +293,8 @@ const useRefetching = <V, T>(
       void qc.invalidateQueries({ queryKey: inboxKey });
       // #2456 Phase 2: answering or changing an ask refreshes the Decisions view immediately.
       void qc.invalidateQueries({ queryKey: decisionsKey });
+      // #4358: and Inbox > Decisions, which reads inbox search.
+      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
       void qc.invalidateQueries({ queryKey: qk.me, exact: true });
       return qc.invalidateQueries({ queryKey: commentsKey(id) });
     },
@@ -1095,6 +1098,7 @@ export const useAnswerAsk = (
       void invalidateAskSlots(qc);
       void qc.invalidateQueries({ queryKey: inboxKey });
       void qc.invalidateQueries({ queryKey: decisionsKey });
+      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
       void qc.invalidateQueries({ queryKey: qk.me, exact: true });
       void qc.invalidateQueries({ queryKey: commentsKey(id) });
     },

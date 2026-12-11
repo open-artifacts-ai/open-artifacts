@@ -2287,18 +2287,33 @@ export async function inboxFacets(
   );
   const counts = new Map<string, InboxFacetItem>();
 
+  let indexed: number | undefined;
   if (query.kind === "page") {
+    // #4358: how many pages the scope holds before the needle narrows it, so
+    // the Decisions `page:` autocomplete can say how much it searched.
+    const indexedIds = new Set<string>();
+    for (const { item } of rawCandidates) {
+      if (item.artifact) indexedIds.add(item.artifact.id);
+    }
+    indexed = indexedIds.size;
     for (const { item } of candidates) {
       if (!item.artifact) continue;
       const key = item.artifact.id;
       const cur = counts.get(key);
-      if (cur) cur.count += 1;
-      else {
+      if (cur) {
+        cur.count += 1;
+        if (cur.latestAt === undefined || item.createdAt > cur.latestAt) {
+          cur.latestAt = item.createdAt;
+        }
+        if (cur.folder == null && item.folder) cur.folder = item.folder.name;
+      } else {
         counts.set(key, {
           value: item.artifact.title,
           label: item.artifact.title,
           id: item.artifact.id,
           count: 1,
+          folder: item.folder?.name ?? null,
+          latestAt: item.createdAt,
         });
       }
     }
@@ -2377,5 +2392,6 @@ export async function inboxFacets(
     kind: query.kind,
     q: query.q,
     facets: filtered,
+    ...(indexed !== undefined ? { indexed } : {}),
   };
 }

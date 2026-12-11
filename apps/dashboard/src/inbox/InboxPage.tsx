@@ -2,8 +2,9 @@ import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
-import { useFlagState } from "../api/useFlag";
+import { useFlag, useFlagState } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
+import { DecisionsPage } from "../decisions/DecisionsPage";
 import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
 import {
@@ -19,6 +20,7 @@ import { WaitMark } from "../foryou/waiting";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { askerLabel } from "./askerLabel";
 import { SearchableInbox } from "./SearchableInbox";
 import type { InboxUrlSearch } from "./searchModel";
 
@@ -30,13 +32,7 @@ const TAB =
 const BADGE =
   "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--oa-sunken)] px-1.5 font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]";
 
-/** Who asked: person or agent, and for whom when an agent acts for someone. */
-export function askerLabel(actor: InboxItem["actor"]): string {
-  if (!actor) return "Someone";
-  if (actor.kind === "agent" && actor.for)
-    return `${actor.name} for ${actor.for}`;
-  return actor.name;
-}
+export { askerLabel } from "./askerLabel";
 
 /** Open asks addressed to the caller, deduplicated and sorted newest first. */
 export function waitingOnMeAsks(
@@ -113,6 +109,7 @@ export function InboxPage({
 
 function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   useDocumentTitle("Inbox");
+  const asksPhase2 = useFlag("asks.phase2");
   const navigate = useNavigate();
   const openHref = useOpenHref();
   const list = useInbox(true);
@@ -200,7 +197,13 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
         </button>
       </div>
 
-      {list.isError ? (
+      {tab === "decisions" && asksPhase2 ? (
+        // #4358: with search off, the full history (once /decisions) lives
+        // here, loaded on its own so it does not wait on the Inbox list.
+        <section aria-label="Decisions">
+          <DecisionsPage embedded />
+        </section>
+      ) : list.isError ? (
         <div
           role="alert"
           className="rounded-xl border border-[var(--oa-border)] bg-[var(--oa-surface)] px-5 py-8 text-center text-[var(--oa-text-2)]"

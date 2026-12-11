@@ -84,7 +84,7 @@ const withInbox = (data: Inbox = sampleInbox()) => {
 };
 
 describe("Inbox page (#3017)", () => {
-  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Decisions, Agents (#3534)", async () => {
+  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Agents, with no Decisions link (#3534, #4358)", async () => {
     const data = sampleInbox();
     server.use(
       http.get(`*${R.me}`, () =>
@@ -101,17 +101,18 @@ describe("Inbox page (#3017)", () => {
     await screen.findByRole("link", { name: /Inbox/ });
     const primary = screen.getByRole("navigation", { name: "Primary" });
     const links = within(primary).getAllByRole("link");
-    expect(links).toHaveLength(4);
+    expect(links).toHaveLength(3);
     expect(links[0]).toHaveAttribute("href", "/");
     expect(links[0]).toHaveTextContent("Library");
     expect(links[1]).toHaveAttribute("href", "/inbox");
     expect(links[1]).toHaveTextContent("Inbox");
     expect(links[1]).toHaveTextContent("2");
-    // asks.phase2 (GA) adds Decisions after Inbox.
-    expect(links[2]).toHaveAttribute("href", "/decisions");
-    expect(links[2]).toHaveTextContent("Decisions");
-    expect(links[3]).toHaveAttribute("href", "/agents");
-    expect(links[3]).toHaveTextContent("Agents");
+    // #4358: Decisions folded into Inbox; asks.phase2 (GA) adds no rail link.
+    expect(links[2]).toHaveAttribute("href", "/agents");
+    expect(links[2]).toHaveTextContent("Agents");
+    expect(
+      within(primary).queryByRole("link", { name: /Decisions/ }),
+    ).toBeNull();
   });
 
   it("renders Needs you, Updates, and Decisions tabs with no answer buttons", async () => {
@@ -131,6 +132,13 @@ describe("Inbox page (#3017)", () => {
 
   it("Decisions tab defaults to Waiting on me, newest first, with title, question, asker (and for whom), and age", async () => {
     withInbox();
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = legacyMe();
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json({ ...me, inbox: sampleInbox().counts });
+      }),
+    );
     mount("/inbox?tab=decisions");
     await screen.findByRole("heading", { level: 1, name: "Inbox" });
     expect(
@@ -156,6 +164,45 @@ describe("Inbox page (#3017)", () => {
       "href",
       olderAsk.href,
     );
+  });
+
+  it("with asks.phase2 on, the legacy Decisions tab holds the full decision history that /decisions used to show (#4358)", async () => {
+    withInbox();
+    server.use(
+      http.get(`*${R.meDecisions}`, () =>
+        HttpResponse.json({
+          items: [
+            {
+              id: "dec:a_arch:c_changed",
+              status: "decided",
+              artifact: { id: "a_arch", title: "Architecture RFC" },
+              threadId: "t_changed",
+              commentId: "c_changed",
+              question: "Which queue backend should we use?",
+              answer: "Cloudflare Queues",
+              actor: { kind: "user", id: "u_me", name: "Leo", me: true },
+              decidedByMe: true,
+              was: {
+                optionId: "do",
+                label: "Durable Object alarm",
+                at: "2026-12-05T10:00:00.000Z",
+              },
+              at: "2026-12-06T12:00:00.000Z",
+              href: "/a/a_arch?thread=t_changed",
+            },
+          ],
+        }),
+      ),
+    );
+    mount("/inbox?tab=decisions");
+    await screen.findByRole("heading", { level: 1, name: "Inbox" });
+    // Embedded: no second "Decisions" page heading.
+    expect(screen.queryByRole("heading", { name: "Decisions" })).toBeNull();
+    const list = await screen.findByRole("list", { name: "Decisions" });
+    const row = within(list).getByRole("listitem");
+    expect(row).toHaveTextContent("✓ Cloudflare Queues");
+    expect(row).toHaveTextContent("Was: Durable Object alarm");
+    expect(screen.getByRole("button", { name: /Changed/ })).toBeVisible();
   });
 
   it("Updates tab shares read state and supports Mark all read", async () => {

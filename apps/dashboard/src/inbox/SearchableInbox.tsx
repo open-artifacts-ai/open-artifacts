@@ -62,10 +62,11 @@ import {
   waitMs,
   waitText,
 } from "../foryou/model";
-import { TabStrip } from "../layout/TabStrip";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
-import { askerLabel } from "./InboxPage";
+import { askerLabel } from "./askerLabel";
+import { InboxDecisions } from "./InboxDecisions";
+import { InboxTabBar } from "./InboxTabBar";
 import {
   type AutocompleteOption,
   activePresetId,
@@ -79,7 +80,6 @@ import {
   getStaticSuggestions,
   harnessDisplayName,
   INBOX_PRESETS,
-  INBOX_VIEWS,
   type InboxQueryChip,
   type InboxSearchState,
   type InboxUrlSearch,
@@ -546,6 +546,14 @@ type SnoozeTarget =
   | { kind: "group"; groupKey: string; itemIds: string[] };
 
 export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
+  const scope = resolveInboxSearchState(urlSearch).scope;
+  // #4358: Inbox > Decisions has its own search, pills and paging (design of
+  // record fLCuN8YEirGdSwqj), so it never mounts the triage list's shortcuts.
+  if (scope === "decisions") return <InboxDecisions urlSearch={urlSearch} />;
+  return <SearchableInboxList urlSearch={urlSearch} />;
+}
+
+function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   useDocumentTitle("Inbox");
   const navigate = useNavigate();
   const openHref = useOpenHref();
@@ -601,7 +609,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const saveQueryBtnRef = useRef<HTMLButtonElement>(null);
   const openSaveFormBtnRef = useRef<HTMLButtonElement>(null);
   const editFilterBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const shortcutsWrapRef = useRef<HTMLDivElement>(null);
   const filterNameInputRef = useRef<HTMLInputElement>(null);
   const snoozeFirstItemRef = useRef<HTMLButtonElement>(null);
@@ -629,7 +636,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   focusedRowIdRef.current = focusedRowId;
   const selectedIdsRef = useRef(selectedIds);
   selectedIdsRef.current = selectedIds;
-  const tabIdPrefix = useId();
   const listboxId = useId();
   const savedPopoverId = useId();
   const shortcutsPopoverId = useId();
@@ -1864,26 +1870,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     commitState({ scope, q: "", page: 1 });
   };
 
-  const handleTabKeyDown = (
-    e: ReactKeyboardEvent<HTMLButtonElement>,
-    idx: number,
-  ) => {
-    const len = INBOX_VIEWS.length;
-    let nextIdx: number | null = null;
-    if (e.key === "ArrowRight") nextIdx = (idx + 1) % len;
-    else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + len) % len;
-    else if (e.key === "Home") nextIdx = 0;
-    else if (e.key === "End") nextIdx = len - 1;
-    if (nextIdx === null) return;
-    e.preventDefault();
-    const nextView = INBOX_VIEWS[nextIdx];
-    if (!nextView) return;
-    if (nextView.id !== state.scope) {
-      handleSelectView(nextView.id);
-    }
-    tabRefs.current[nextIdx]?.focus();
-  };
-
   const handleSelectPreset = (presetId: string) => {
     const preset = INBOX_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
@@ -2054,8 +2040,6 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     currentPresetId === null &&
     activeSavedFilter === null &&
     state.q.trim().length === 0;
-  const activeTabIndex = INBOX_VIEWS.findIndex((v) => v.id === state.scope);
-  const rovingTabIndex = activeTabIndex >= 0 ? activeTabIndex : 0;
   const bulkSnoozeOpen = snoozeTarget?.kind === "bulk";
 
   const renderInboxRow = (item: InboxSearchItem, groupedChild = false) => {
@@ -2430,47 +2414,13 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         </div>
       </div>
 
-      {/* Row 2: Hairline TabStrip (Needs you / Updates) + Saved Filters Popover */}
-      <div className="oa-ib-tabbar">
-        <TabStrip
-          tab={state.scope}
-          count={INBOX_VIEWS.length}
-          className="oa-ib-tabstrip"
-        >
-          <div
-            role="tablist"
-            aria-label="Inbox views"
-            className="oa-ib-tablist"
-          >
-            {INBOX_VIEWS.map((v, idx) => {
-              const selected = state.scope === v.id;
-              const cnt = viewCountFor(v.id);
-              return (
-                <button
-                  key={v.id}
-                  ref={(el) => {
-                    tabRefs.current[idx] = el;
-                  }}
-                  id={`${tabIdPrefix}-trigger-${v.id}`}
-                  type="button"
-                  role="tab"
-                  tabIndex={idx === rovingTabIndex ? 0 : -1}
-                  data-inbox-view={v.id}
-                  aria-selected={selected}
-                  className="oa-ib-tab-btn"
-                  onClick={() => handleSelectView(v.id)}
-                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                >
-                  <span>{v.label}</span>
-                  {cnt !== undefined && cnt > 0 && (
-                    <span className="oa-ib-tab-badge">{cnt}</span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </TabStrip>
-
+      {/* Row 2: Hairline TabStrip (Needs you / Updates / Decisions) + Saved Filters Popover */}
+      <InboxTabBar
+        scope={state.scope}
+        needsYouCount={viewCountFor("needs_you")}
+        updatesCount={viewCountFor("updates")}
+        onSelect={handleSelectView}
+      >
         <div className="oa-ib-saved-wrap" ref={savedWrapRef}>
           <button
             ref={savedTriggerRef}
@@ -2755,7 +2705,7 @@ export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             </div>
           )}
         </div>
-      </div>
+      </InboxTabBar>
 
       {/* Row 3: Distinct Flat Filter Bar with Funnel Icon, Contextual Save & Autocomplete */}
       <div className="oa-ib-filter-zone" ref={searchWrapRef}>

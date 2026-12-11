@@ -1071,6 +1071,10 @@ export const InboxFacetItemSchema = z.object({
   count: z.number().int().min(1),
   id: z.string().optional(),
   actorKind: CommentAuthorSchema.shape.kind.optional(),
+  /** #4358: `page` facets only. Folder name of the page, or null when unfiled. */
+  folder: z.string().nullable().optional(),
+  /** #4358: `page` facets only. Newest matching item's timestamp on the page. */
+  latestAt: z.string().optional(),
 });
 export type InboxFacetItem = z.infer<typeof InboxFacetItemSchema>;
 
@@ -1078,5 +1082,7 @@ export const InboxFacetsResponseSchema = z.object({
   kind: InboxFacetKindSchema,
   q: z.string(),
   facets: z.array(InboxFacetItemSchema).max(INBOX_FACETS_LIMIT),
+  /** #4358: `page` facets only. Distinct pages in scope before the needle filter. */
+  indexed: z.number().int().min(0).optional(),
 });
 export type InboxFacetsResponse = z.infer<typeof InboxFacetsResponseSchema>;

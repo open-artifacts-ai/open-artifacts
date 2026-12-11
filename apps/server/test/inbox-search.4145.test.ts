@@ -759,6 +759,45 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     }
   });
 
+  it("adds folder, latestAt and the indexed page count to page facets for the Inbox Decisions autocomplete (#4358)", async () => {
+    const all = InboxFacetsResponseSchema.parse(
+      await (await facetsApi(alice.cookie, { kind: "page" })).json(),
+    );
+    expect(all.indexed).toBeGreaterThanOrEqual(all.facets.length);
+    const roadmap = all.facets.find((f) => f.id === roadmapPageId);
+    expect(roadmap?.folder).toBe("Product Specs");
+    expect(Number.isNaN(Date.parse(roadmap?.latestAt ?? ""))).toBe(false);
+
+    // The needle narrows facets but not the indexed count; unfiled pages say null.
+    const billing = InboxFacetsResponseSchema.parse(
+      await (
+        await facetsApi(alice.cookie, { kind: "page", q: "billing" })
+      ).json(),
+    );
+    expect(billing.facets.map((f) => f.id)).toEqual([billingPageId]);
+    expect(billing.facets[0]?.folder).toBeNull();
+    expect(billing.indexed).toBe(all.indexed);
+
+    // scope=decisions counts decisions per page and carries the same fields.
+    const decided = InboxFacetsResponseSchema.parse(
+      await (
+        await facetsApi(alice.cookie, { kind: "page", scope: "decisions" })
+      ).json(),
+    );
+    expect(decided.indexed).toBeGreaterThanOrEqual(decided.facets.length);
+    for (const f of decided.facets) {
+      expect(f.latestAt).toBeTypeOf("string");
+      expect(f.folder === null || typeof f.folder === "string").toBe(true);
+    }
+
+    // Folder and from facets stay unchanged: no page-only fields.
+    const folders = InboxFacetsResponseSchema.parse(
+      await (await facetsApi(alice.cookie, { kind: "folder" })).json(),
+    );
+    expect(folders.indexed).toBeUndefined();
+    expect(folders.facets.every((f) => f.latestAt === undefined)).toBe(true);
+  });
+
   it("strictly enforces ACL isolation: Bob & guest never see Alice's private pages, private folders, or revoked shares", async () => {
     // 1. Bob searches all — sees ONLY items on secretSharedPageId (its share + comment),
     //    NEVER aliceOnlyPageId / roadmapPageId / billingPageId,
