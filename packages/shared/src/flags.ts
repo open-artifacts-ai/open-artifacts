@@ -135,8 +135,8 @@ export const RUNTIME_FLAGS = [
   LIBRARY_PINS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
-  REACT_RUNTIME_FLAG,
   RELINK_AGENT_FLAG,
+  REACT_RUNTIME_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -153,6 +153,7 @@ export const GA_RUNTIME_FLAGS = [
   INBOX_SEARCH_V2_FLAG,
   DOCS_SUGGESTING_FLAG,
   PDF_EXPORT_FLAG,
+  LIBRARY_DND_CONTEXT_MENU_FLAG,
 ] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
@@ -183,7 +184,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [INBOX_SEARCH_V2_FLAG]: true,
   [INLINE_EDIT_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
@@ -192,8 +193,8 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LIBRARY_PINS_FLAG]: false,
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
-  [REACT_RUNTIME_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
+  [REACT_RUNTIME_FLAG]: false,
 };
 
 /**
@@ -229,8 +230,8 @@ export const RuntimeFlagsSchema = z.object({
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
-  [REACT_RUNTIME_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
+  [REACT_RUNTIME_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -402,8 +403,8 @@ export const RUNTIME_FLAG_CATALOG: {
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
-  [REACT_RUNTIME_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
+  [REACT_RUNTIME_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

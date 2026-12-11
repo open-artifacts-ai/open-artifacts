@@ -208,7 +208,7 @@ it.each(["fresh install", "upgrade from 0087"])(
                   expect(linked_agent_user_id).toBeNull();
                 if (linked_agent_updated_at !== undefined)
                   expect(linked_agent_updated_at).toBeNull();
-                // #4263: 0096 adds import_key (null) to every row.
+                // #4263: 0097 adds import_key (null) to every row.
                 if (import_key !== undefined) expect(import_key).toBeNull();
                 return row;
               },

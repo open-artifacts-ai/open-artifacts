@@ -44,8 +44,8 @@ describe("runtime flag registry (#3947)", () => {
       "library.pins",
       "artifacts.attachments",
       "share.panel_v2",
-      "artifacts.react_runtime",
       "artifacts.relink_agent",
+      "artifacts.react_runtime",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -58,6 +58,7 @@ describe("runtime flag registry (#3947)", () => {
         "docs.suggesting_and_ask_bar",
         "folders.enabled",
         "inbox.search_v2",
+        "library.dnd_context_menu",
         "library.header_v2",
       ].sort(),
     );
@@ -156,9 +157,10 @@ describe("runtime flag registry (#3947)", () => {
   it("RuntimeFlagsSchema defaults library.dnd_context_menu to false when omitted (deploy skew)", () => {
     const { "library.dnd_context_menu": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
-      DEFAULT_RUNTIME_FLAGS,
-    );
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
+      ...DEFAULT_RUNTIME_FLAGS,
+      "library.dnd_context_menu": false,
+    });
   });
   it("RuntimeFlagsSchema defaults memory.enabled to false when omitted (deploy skew)", () => {
     const { "memory.enabled": _omitted, ...olderServerFlags } =
