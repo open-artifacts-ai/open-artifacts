@@ -48,7 +48,12 @@ export type AgentWithMachine = Omit<AgentRow, "sessionStartRowid"> & {
  * (BusAgentSchema). `connected`: its machine holds a daemon socket (live),
  * else queued. Callers omit closed agents and agents of revoked machines.
  */
-export const agentDto = (a: AgentWithMachine, connected: boolean): BusAgent => {
+export const agentDto = (
+  a: AgentWithMachine,
+  connected: boolean,
+  /** #4138: the clock the `working` TTL is read at. */
+  now: number = Date.now(),
+): BusAgent => {
   const product = productOf(a.kind);
   return {
     id: a.id,
@@ -80,7 +85,7 @@ export const agentDto = (a: AgentWithMachine, connected: boolean): BusAgent => {
         : iso(a.updatedAt),
     updatedAt: iso(a.updatedAt),
     ...(a.nameChosen === 0 && a.roleHolder === 0 ? { unnamed: true } : {}),
-    ...statusFields(a),
+    ...statusFields(a, now),
     ...waitingFields(a),
     ...(a.roleName ? { role: a.roleName } : {}),
     ...(a.roleId ? { roleId: a.roleId } : {}),
