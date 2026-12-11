@@ -731,7 +731,7 @@ export const DECISION_PILLS: readonly {
 }[] = [
   { id: "all", label: "All", query: "" },
   { id: "open", label: "Open asks", query: "is:open" },
-  { id: "decided", label: "Decided by me", query: "is:decided" },
+  { id: "decided", label: "Decided", query: "is:decided" },
   { id: "changed", label: "Changed", query: "is:changed" },
 ] as const;
 

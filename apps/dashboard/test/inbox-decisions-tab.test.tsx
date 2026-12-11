@@ -272,7 +272,7 @@ describe("Inbox > Decisions tab (#4358)", () => {
       within(pills).getByRole("button", { name: /Open asks/ }),
     ).toHaveTextContent("1");
     expect(
-      within(pills).getByRole("button", { name: /Decided by me/ }),
+      within(pills).getByRole("button", { name: /^Decided/ }),
     ).toHaveTextContent("3");
     expect(
       within(pills).getByRole("button", { name: /Changed/ }),
@@ -465,7 +465,7 @@ describe("Inbox > Decisions tab (#4358)", () => {
       }),
     );
     expect(
-      screen.getByRole("button", { name: /Decided by me/ }),
+      screen.getByRole("button", { name: /^Decided/ }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(input).toHaveValue("");
 
