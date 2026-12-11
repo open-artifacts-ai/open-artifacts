@@ -9,6 +9,7 @@ import type { CommentThread } from "@oa/shared";
 import { TooltipProvider } from "@oa/ui/shadcn";
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -54,7 +55,13 @@ Range.prototype.getBoundingClientRect ??= (() =>
   new DOMRect(0, 0, 0, 0)) as never;
 
 // A clock, not the wall: the editor's carets, notices and debounces run on it.
-installClock();
+installClock(async () => {
+  cleanup();
+  // y-prosemirror batches awareness metadata in a module-level queue with a
+  // zero-delay timer. Flush it before restoring the clock so the next test
+  // cannot inherit a queue whose dispatch timer was discarded.
+  await settle(0);
+});
 
 const editors: Editor[] = [];
 afterEach(() => {
@@ -1783,33 +1790,28 @@ describe("cursor name flags", () => {
   });
 
   it("opens a flag on a move and closes it after 2 s", () => {
-    vi.useFakeTimers();
-    try {
-      const root = document.createElement("div");
-      const a = renderCaret({ name: "Maya" }, false);
-      const b = renderCaret({ name: "Sam" }, false);
-      root.append(a, b);
-      const activity = new CaretActivity(() => root);
-      activity.touch("Maya");
-      expect(a.hasAttribute("data-active")).toBe(true);
-      expect(b.hasAttribute("data-active")).toBe(false);
-      vi.advanceTimersByTime(FLAG_MS - 1);
-      expect(a.hasAttribute("data-active")).toBe(true);
-      // A move resets the 2 s.
-      activity.touch("Maya");
-      vi.advanceTimersByTime(FLAG_MS - 1);
-      expect(a.hasAttribute("data-active")).toBe(true);
-      vi.advanceTimersByTime(1);
-      expect(a.hasAttribute("data-active")).toBe(false);
-      // A caret built while a flag is open starts open.
-      activity.touch("Sam");
-      expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
-        "",
-      );
-      expect(FLAG_MS).toBe(2000);
-    } finally {
-      vi.useRealTimers();
-    }
+    const root = document.createElement("div");
+    const a = renderCaret({ name: "Maya" }, false);
+    const b = renderCaret({ name: "Sam" }, false);
+    root.append(a, b);
+    const activity = new CaretActivity(() => root);
+    activity.touch("Maya");
+    expect(a.hasAttribute("data-active")).toBe(true);
+    expect(b.hasAttribute("data-active")).toBe(false);
+    vi.advanceTimersByTime(FLAG_MS - 1);
+    expect(a.hasAttribute("data-active")).toBe(true);
+    // A move resets the 2 s.
+    activity.touch("Maya");
+    vi.advanceTimersByTime(FLAG_MS - 1);
+    expect(a.hasAttribute("data-active")).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(a.hasAttribute("data-active")).toBe(false);
+    // A caret built while a flag is open starts open.
+    activity.touch("Sam");
+    expect(renderCaret({ name: "Sam" }, false, activity).dataset.active).toBe(
+      "",
+    );
+    expect(FLAG_MS).toBe(2000);
   });
 
   it("a remote cursor that moves opens its flag in the editor; one that does not, does not", async () => {
@@ -1832,19 +1834,12 @@ describe("cursor name flags", () => {
     const fake = p.made.last as NonNullable<typeof p.made.last>;
     act(() => fake.connect());
     const ydoc = fake.doc;
-    // Insert valid text atomically, then wait for the bound editor to render
-    // it before resolving relative cursor positions against its mapping.
-    const para = new Y.XmlElement("paragraph");
-    const text = new Y.XmlText("hello world");
-    para.insert(0, [text]);
     act(() => {
-      ydoc.getXmlFragment("default").insert(0, [para]);
+      ydoc.getXmlFragment("default").insert(0, [new Y.XmlElement("paragraph")]);
     });
-    await waitFor(() =>
-      expect(document.querySelector(".ProseMirror")).toHaveTextContent(
-        "hello world",
-      ),
-    );
+    const para = ydoc.getXmlFragment("default").get(0) as Y.XmlElement;
+    const text = new Y.XmlText("hello world");
+    act(() => para.insert(0, [text]));
     const remote = new Y.Doc();
     const { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate } =
       await import("y-protocols/awareness");
@@ -1855,14 +1850,12 @@ describe("cursor name flags", () => {
       i: number,
       user = { name: "Maya Chen", color: "#c2410c", kind: "user" },
     ) => {
-      act(() => {
-        ra.setLocalState({ user, cursor: { anchor: at(i), head: at(i) } });
-        applyAwarenessUpdate(
-          fake.awareness,
-          encodeAwarenessUpdate(ra, [ra.clientID]),
-          "remote",
-        );
-      });
+      ra.setLocalState({ user, cursor: { anchor: at(i), head: at(i) } });
+      applyAwarenessUpdate(
+        fake.awareness,
+        encodeAwarenessUpdate(ra, [ra.clientID]),
+        "remote",
+      );
     };
     const caret = () =>
       document.querySelector<HTMLElement>(
