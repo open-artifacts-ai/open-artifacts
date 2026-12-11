@@ -60,6 +60,7 @@ describe("evaluateSnapshot (#3947)", () => {
     const out = evaluateSnapshot({ configs: [] }, undefined, ctx());
     expect(out).toEqual({
       "design.enabled": false,
+      "design.html_artboards": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
       "folders.enabled": true,
