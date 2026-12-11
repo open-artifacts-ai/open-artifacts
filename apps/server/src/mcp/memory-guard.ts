@@ -22,6 +22,31 @@
 // write to a memory item: new versions, comments, data, storage, ask-slots,
 // doc ops, thumbnails, delete, undelete and restore version (open question
 // 5). The runtime check, not this table, carries that carve-out.
+//
+// #4333: a memory item's comment thread is not memory content. Entries marked
+// `thread` (comment, reply, reaction, edit of one's own comment, resolve,
+// withdraw of one's own ask) let the page whose thread is written be the
+// caller's own memory item, so the owner's agents can answer @mentions and
+// asks on it. Nothing else changes: the page still resolves only for its
+// owner (authz), and a call that also names a second page (a cross-page ask
+// replace) is guarded on every target, the thread page included, so no card
+// links memory and another page. An ask placed in one of the page's
+// `[data-oa-ask]` slots (`ask.slot`) is page content, as with place_ask, so
+// such a call is guarded on the thread page too.
+
+/**
+ * #4333: a write to one page's comment thread only. `page` is the target that
+ * names that page (`id`, `param.id`); `crossPage` the targets that may name a
+ * second page. When none names a page other than `page`, memoryTargets leaves
+ * the thread page out; otherwise every target is guarded. `slot` is the field
+ * that places the ask in a `[data-oa-ask]` slot of the thread page: a slot is
+ * page content (like place_ask), so a call naming one guards the thread page.
+ */
+export type MemoryThreadWrite = {
+  readonly page: string;
+  readonly crossPage: readonly string[];
+  readonly slot?: string;
+};
 
 /** A call names these artifact/folder ids (and optional folder paths), or can never write a memory item. */
 export type MemoryGuardEntry =
@@ -29,8 +54,17 @@ export type MemoryGuardEntry =
       readonly targets: readonly string[];
       readonly folderPaths?: readonly string[];
       readonly spaceField?: string;
+      readonly thread?: MemoryThreadWrite;
     }
   | { readonly exempt: string };
+
+const THREAD_TOOL: MemoryThreadWrite = { page: "id", crossPage: [] };
+const THREAD_ROUTE: MemoryThreadWrite = { page: "param.id", crossPage: [] };
+/** A REST comment or reply post, whose ask may name a slot (`body.ask.slot`). */
+const THREAD_ROUTE_ASK: MemoryThreadWrite = {
+  ...THREAD_ROUTE,
+  slot: "body.ask.slot",
+};
 
 /**
  * Implemented in src/page-reads/memory-guard-check.ts. It reads only the folder's
@@ -80,14 +114,26 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   artifact_data_delete: { targets: ["id"] },
   post_chat: { targets: ["id"] },
   // `ask.replaces.artifactId` is a second artifact: the cross-page replace
-  // withdraws the card there, which writes to it.
-  add_comment: { targets: ["id", "ask.replaces.artifactId"] },
-  resolve_comment: { targets: ["id"] },
+  // withdraws the card there, which writes to it. Thread write (#4333) on
+  // `id` unless that second page is named, or `ask.slot` places the ask in a
+  // slot of `id` (page content, as place_ask).
+  add_comment: {
+    targets: ["id", "ask.replaces.artifactId"],
+    thread: {
+      page: "id",
+      crossPage: ["ask.replaces.artifactId"],
+      slot: "ask.slot",
+    },
+  },
+  resolve_comment: { targets: ["id"], thread: THREAD_TOOL },
   // `replacedBy.artifactId` is only read (checkCrossReplace), but its
   // reference is persisted on the withdrawn card, so it is a target too.
-  withdraw_ask: { targets: ["id", "replacedBy.artifactId"] },
-  edit_comment: { targets: ["id"] },
-  react_to_comment: { targets: ["id"] },
+  withdraw_ask: {
+    targets: ["id", "replacedBy.artifactId"],
+    thread: { page: "id", crossPage: ["replacedBy.artifactId"] },
+  },
+  edit_comment: { targets: ["id"], thread: THREAD_TOOL },
+  react_to_comment: { targets: ["id"], thread: THREAD_TOOL },
   // `id` is the page that shows the slot, `homeArtifactId` the page of the ask.
   place_ask: { targets: ["id", "homeArtifactId"] },
   remove_ask_slot: { targets: ["id"] },
@@ -201,7 +247,11 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   },
   "DELETE /api/v1/artifacts/:id/ask-slots/:key": { targets: ID },
   // The REST comment bodies take no `ask` (MCP only), so no nested target.
-  "POST /api/v1/artifacts/:id/comments": { targets: ID },
+  // Thread writes (#4333), as their MCP twins.
+  "POST /api/v1/artifacts/:id/comments": {
+    targets: ID,
+    thread: THREAD_ROUTE_ASK,
+  },
   "POST /api/v1/artifacts/:id/chat/pictures": { targets: ID },
   "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId": {
     exempt: SIGNED_PUT,
@@ -212,10 +262,17 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/signatures/:requestId/sign": { targets: ID },
   "POST /api/v1/artifacts/:id/signatures/:requestId/decline": { targets: ID },
   "POST /api/v1/artifacts/:id/signatures/:requestId/withdraw": { targets: ID },
-  "PATCH /api/v1/artifacts/:id/comments/:threadId": { targets: ID },
-  "POST /api/v1/artifacts/:id/comments/:threadId/replies": { targets: ID },
+  "PATCH /api/v1/artifacts/:id/comments/:threadId": {
+    targets: ID,
+    thread: THREAD_ROUTE,
+  },
+  "POST /api/v1/artifacts/:id/comments/:threadId/replies": {
+    targets: ID,
+    thread: THREAD_ROUTE_ASK,
+  },
   "PATCH /api/v1/artifacts/:id/comments/:threadId/comments/:commentId": {
     targets: ID,
+    thread: THREAD_ROUTE,
   },
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer": {
     targets: ID,
@@ -228,9 +285,13 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/ask/decider":
     { targets: ID },
   "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
-    { targets: ["param.id", "body.replacedBy.artifactId"] },
+    {
+      targets: ["param.id", "body.replacedBy.artifactId"],
+      thread: { page: "param.id", crossPage: ["body.replacedBy.artifactId"] },
+    },
   "POST /api/v1/artifacts/:id/comments/:threadId/:commentId/reactions": {
     targets: ID,
+    thread: THREAD_ROUTE,
   },
   "POST /api/v1/artifacts/:id/mention-candidates": { exempt: READ_SHAPED },
   "DELETE /api/v1/artifacts/:id/comments/:threadId/agents/:key": {
@@ -293,10 +354,12 @@ export type MemoryCallArgs = {
 };
 
 /**
- * The artifact ids a call names, in target order, without duplicates.
- * Absent or non-string fields are skipped (an optional `id` names nothing when
- * it is missing). An exempt entry names none. An unclassified name throws, so
- * a caller cannot treat a new tool or route as harmless.
+ * The artifact ids a call names that the guard checks, in target order,
+ * without duplicates. Absent or non-string fields are skipped (an optional
+ * `id` names nothing when it is missing). An exempt entry names none; a
+ * thread write (#4333) leaves out its thread page unless the call also names
+ * a second page. An unclassified name throws, so a caller cannot treat a new
+ * tool or route as harmless.
  */
 export function memoryTargets(
   kind: "tool" | "route",
@@ -307,13 +370,33 @@ export function memoryTargets(
   const entry = Object.hasOwn(table, name) ? table[name] : undefined;
   if (!entry) throw new Error(`memory guard: unclassified ${kind} ${name}`);
   if ("exempt" in entry) return [];
-  const ids: string[] = [];
-  for (const t of entry.targets) {
+  const named = (t: string): string | undefined => {
     let v: unknown;
     if (kind === "tool") v = valueAt(args.input, t);
     else if (t.startsWith("param.")) v = args.params?.[t.slice(6)];
     else if (t.startsWith("body.")) v = valueAt(args.body, t.slice(5));
-    if (typeof v === "string" && v !== "" && !ids.includes(v)) ids.push(v);
+    return typeof v === "string" && v !== "" ? v : undefined;
+  };
+  // A thread write on one page names nothing to guard; a cross-page one
+  // (a second page other than the thread page), or one that places its ask in
+  // a slot of the page, is guarded on every target.
+  let threadPage: string | undefined;
+  if (entry.thread) {
+    const page = named(entry.thread.page);
+    const cross = entry.thread.crossPage.some((t) => {
+      const v = named(t);
+      return v !== undefined && v !== page;
+    });
+    const slotted =
+      entry.thread.slot !== undefined && named(entry.thread.slot) !== undefined;
+    if (!cross && !slotted) threadPage = page;
+  }
+  const ids: string[] = [];
+  for (const t of entry.targets) {
+    const v = named(t);
+    if (v === undefined || ids.includes(v)) continue;
+    if (threadPage !== undefined && v === threadPage) continue;
+    ids.push(v);
   }
   return ids;
 }

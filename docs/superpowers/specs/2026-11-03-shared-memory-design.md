@@ -281,6 +281,13 @@ Enforced on the server, in one place, not in tool text:
   `set_visibility`, `share_artifact`, `artifact_data_*`, and every folder and
   tag tool F1 adds (move into or out of, share, rename, tag the reserved
   `memory` tag).
+- The one carve-out (#4333): a memory item's comment thread is not memory
+  content. Its owner's agents may comment, reply, react, edit their own
+  comment, resolve and withdraw their own ask on it (`add_comment`,
+  `resolve_comment`, `react_to_comment`, `edit_comment`, `withdraw_ask` and
+  their REST twins), so they can answer @mentions and asks there. The page
+  still resolves only for its owner, and a cross-page ask replace that names
+  a memory item and another page stays refused with `memory_folder`.
 - The check runs at the tool-policy choke point (`enforceToolPolicy` in
   `apps/server/src/mcp/server.ts`), driven by a list built from `TOOL_DEFS`,
   so a new write tool fails its test until it is classified.

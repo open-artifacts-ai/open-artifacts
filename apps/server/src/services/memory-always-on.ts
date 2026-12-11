@@ -38,7 +38,12 @@ import {
 } from "../page-reads/index.js";
 import { toRuntimeApiError } from "../runtime/do.js";
 import type { AgentAttr } from "./agent-usage.js";
-import { addThread, type CommentWho, withdrawAsk } from "./comments.js";
+import {
+  addThread,
+  type CommentWho,
+  MEMORY_PROPOSAL_ROLLBACK,
+  withdrawAsk,
+} from "./comments.js";
 
 export {
   isDiscardedV1ProposalOption,
@@ -277,7 +282,17 @@ export async function attachAlwaysOnConfirmCard(args: {
       }
     } else {
       try {
-        await withdrawAsk(env, artifactId, threadId, commentId, who, viewer);
+        await withdrawAsk(
+          env,
+          artifactId,
+          threadId,
+          commentId,
+          who,
+          viewer,
+          undefined,
+          undefined,
+          MEMORY_PROPOSAL_ROLLBACK,
+        );
         await deletePendingMemoryAlwaysOnProposal(env, proposalId, user.id);
       } catch (cleanupError) {
         logWarn("memory_always_on_ask_cleanup_failed", cleanupError, {

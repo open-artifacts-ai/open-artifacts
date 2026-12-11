@@ -792,6 +792,15 @@ const same = (a: StoredActor, b: StoredActor): boolean =>
   agentKey(a) === agentKey(b);
 
 /**
+ * #4333: a memory_always_on confirmation card (`ask.memoryProposal`) is the
+ * server's, bound to a pending D1 proposal row. Nobody withdraws, replaces or
+ * edits it; only the owner answers it, and only the server's own rollback
+ * withdraws it.
+ */
+export const MEMORY_CARD_LOCKED =
+  "This is a memory confirmation card, so it can't be withdrawn, replaced or edited. Only its owner answers it, in the browser.";
+
+/**
  * #2323: `replaces` must name an ask of this artifact, posted by the same
  * asker (the same person, and the same agent when an agent posted it), not the
  * new comment itself and not already replaced by another ask. Thrown inside the
@@ -812,12 +821,19 @@ function checkReplaces(
   };
   if (old === commentId) refuse("bad_request", "An ask cannot replace itself");
   const row = sql
-    .exec<{ author: string; answer: string | null; withdrawn: string | null }>(
-      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
+    .exec<{
+      author: string;
+      answer: string | null;
+      withdrawn: string | null;
+      memory_proposal: string | null;
+    }>(
+      "select c.author as author, a.answer as answer, a.withdrawn as withdrawn, a.memory_proposal as memory_proposal from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
       old,
     )
     .toArray()[0];
   if (!row) refuse("bad_request", "`replaces` must be an ask on this artifact");
+  if ((row as { memory_proposal: string | null }).memory_proposal)
+    refuse("forbidden", MEMORY_CARD_LOCKED);
   const me = sql
     .exec<{ author: string }>(
       "select author from comments where id = ?",
@@ -878,7 +894,9 @@ function hasDecision(sql: SqlStorage, commentId: string): boolean {
  * Refused 409 `already_answered` once it has a decision. Idempotent: a repeat
  * returns the same state, and a repeat that names the card that replaces it
  * fills that in (the retry of a cross-page replace); a different one is
- * `already_replaced`. Returns whether anything changed.
+ * `already_replaced`. Returns whether anything changed. A memory confirmation
+ * card is refused 403 (#4333) unless `memoryProposalRollback`: the server
+ * withdrawing the card it just failed to post.
  */
 export function withdrawAsk(
   sql: SqlStorage,
@@ -887,9 +905,12 @@ export function withdrawAsk(
   by: StoredActor,
   now: string,
   replacedBy?: { artifactId: string; threadId: string; commentId: string },
+  memoryProposalRollback = false,
 ): boolean {
   const r = askRow(sql, threadId, commentId);
   if (!r) throw new Error("oa:not_found:Not found");
+  if (r.ask.memoryProposal && !memoryProposalRollback)
+    throw new Error(`oa:forbidden:${MEMORY_CARD_LOCKED}`);
   const w = r.ask.withdrawn;
   if (w) {
     const have = w.replacedBy;

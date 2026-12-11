@@ -105,6 +105,7 @@ import {
   type LatestActivity,
   latestActivity,
   listThreads,
+  MEMORY_CARD_LOCKED,
   mayExtendAnswer,
   type NewExtras,
   openCount,
@@ -3493,6 +3494,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
     by: StoredActor;
     rate: string;
     replacedBy?: { artifactId: string; threadId: string; commentId: string };
+    /** #4333: the server rolling back the memory confirmation card it failed to post (never a caller's withdraw). */
+    memoryProposalRollback?: boolean;
   }): Promise<{ comment: StoredComment; changed: boolean }> {
     const out = await this.wordMutation(() => {
       this.countComment(a.rate, false);
@@ -3507,6 +3510,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
           a.by,
           this.iso(),
           a.replacedBy,
+          a.memoryProposalRollback === true,
         );
       } catch (e) {
         const m = /^oa:([a-z_]+):(.*)$/.exec(
@@ -4029,6 +4033,8 @@ export class ArtifactRuntime extends DurableObject<Env> {
       // edited once anyone has picked, nor from the start when it names an
       // action or needs a passkey. Withdraw it and post a new card.
       const ask = askRow(this.sql, a.threadId, a.commentId);
+      // #4333: the server's memory confirmation card is never edited.
+      if (ask?.ask.memoryProposal) fail("forbidden", MEMORY_CARD_LOCKED);
       if (ask && ((ask.ask.history?.length ?? 0) > 0 || ask.ask.answer))
         fail(
           "already_answered",
