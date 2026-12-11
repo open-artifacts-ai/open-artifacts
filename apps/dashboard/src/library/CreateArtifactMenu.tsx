@@ -21,6 +21,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
+import { Palette } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -156,23 +157,21 @@ const SlidesSvg = () => (
   </svg>
 );
 
-const DesignSvg = () => (
-  <svg
-    width="15"
-    height="15"
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.6"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
-    <circle cx="6" cy="6" r="1.2" />
-    <path d="M13.5 10.5L10 7 4.5 13.5" />
-  </svg>
-);
+/**
+ * Quiet right-aligned Beta pill on the "New design" item in every + New menu
+ * (Design of Record r46pc5wLrD73YuFX).
+ */
+export function DesignBetaPill() {
+  // The leading space keeps the accessible name "New design Beta".
+  return (
+    <>
+      {" "}
+      <span className="oa-beta-pill" data-beta-pill="">
+        Beta
+      </span>
+    </>
+  );
+}
 
 const UploadSvg = () => (
   <svg
@@ -233,7 +232,11 @@ type MenuItemDef = {
   iconClass: "doc" | "slides" | "design" | "util";
   icon: ReactNode;
   name: string;
+  /** Short name for the trigger tooltip ("New Doc, Slides, Design..."). Defaults to `name`. */
+  tooltipName?: string;
   hint: string;
+  /** Right-aligned pill after the text (the Design item's Beta pill). */
+  badge?: ReactNode;
   ariaDisabled?: boolean;
   onSelect: () => void;
 };
@@ -274,6 +277,115 @@ export interface CreateArtifactMenuProps extends CreateArtifactMenuSharedProps {
   mobileSidebarExpanded?: boolean;
 }
 
+/**
+ * Creates a native Design ("Untitled design") and files it into `folderId`
+ * when given, asking before a move would widen access. Shared by every + New
+ * menu: the header/sidebar CreateArtifactMenu and FolderView's legacy menu
+ * and mobile sheet (Design of Record r46pc5wLrD73YuFX).
+ */
+export function useCreateDesign({
+  spaceId,
+  folderId,
+  folderName,
+  onCreateDesign,
+}: Pick<
+  CreateArtifactMenuSharedProps,
+  "spaceId" | "folderId" | "folderName" | "onCreateDesign"
+>) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [pendingFolderConfirm, setPendingFolderConfirm] =
+    useState<PendingFolderConfirm | null>(null);
+
+  const createDesign = useCallback(async () => {
+    if (onCreateDesign) {
+      await onCreateDesign();
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    try {
+      const made = await api.send(
+        "POST",
+        DESIGN_CREATE_PATH,
+        {
+          requestId: crypto.randomUUID(),
+          title: "Untitled design",
+          template: "blank",
+          ...(spaceId ? { spaceId: spaceId } : {}),
+        },
+        DesignCreateResultSchema,
+      );
+      let fileError: unknown = null;
+      if (folderId) {
+        try {
+          const filed = await fileCreatedArtifactInFolder(made.id, folderId);
+          if (filed.status === "needs_confirm") {
+            void qc.invalidateQueries({ queryKey: ["artifacts"] });
+            setPendingFolderConfirm({
+              artifactId: made.id,
+              title: "Untitled design",
+              folderId: folderId,
+              folderName: folderName,
+              preview: filed.preview,
+            });
+            return;
+          }
+        } catch (err) {
+          fileError = err;
+        }
+      }
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      if (folderId) {
+        void qc.invalidateQueries({ queryKey: fk.all });
+        void qc.invalidateQueries({ queryKey: qk.artifact(made.id) });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+      }
+      await navigate({ to: `/a/${made.id}` } as never);
+      if (fileError) {
+        toast({
+          title: "Created design canvas, but couldn't file it into the folder.",
+          description: folderPreviewError(fileError).message,
+          tone: "warning",
+        });
+      } else {
+        toast({
+          title: "Created design canvas.",
+          tone: "neutral",
+        });
+      }
+    } catch (e) {
+      toast({
+        title: "Couldn't create the design.",
+        description: e instanceof Error ? e.message : undefined,
+        tone: "danger",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, folderId, folderName, navigate, onCreateDesign, qc, spaceId]);
+
+  const folderConfirm = pendingFolderConfirm ? (
+    <PendingFolderConfirmModal
+      key={pendingFolderConfirm.artifactId}
+      pending={pendingFolderConfirm}
+      onPreviewChange={(preview) =>
+        setPendingFolderConfirm((cur) => (cur ? { ...cur, preview } : null))
+      }
+      onClear={() => setPendingFolderConfirm(null)}
+    />
+  ) : null;
+
+  return {
+    createDesign,
+    busy,
+    pendingFolderConfirm,
+    setPendingFolderConfirm,
+    folderConfirm,
+  };
+}
+
 function useCreateArtifactItems(
   props: CreateArtifactMenuSharedProps,
   onSelectClose: () => void,
@@ -283,10 +395,15 @@ function useCreateArtifactItems(
   const designEnabled = useOptionalFlag("design.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [busy, setBusy] = useState(false);
+  const [itemBusy, setBusy] = useState(false);
   const [docsGateOpen, setDocsGateOpen] = useState(false);
-  const [pendingFolderConfirm, setPendingFolderConfirm] =
-    useState<PendingFolderConfirm | null>(null);
+  const {
+    createDesign,
+    busy: designBusy,
+    pendingFolderConfirm,
+    setPendingFolderConfirm,
+  } = useCreateDesign(props);
+  const busy = itemBusy || designBusy;
   const canCreateArtifacts = props.canCreateArtifacts !== false;
 
   const createDoc = useCallback(async () => {
@@ -379,77 +496,6 @@ function useCreateArtifactItems(
     }
   }, [busy, navigate, props.folderId, props.spaceId, qc]);
 
-  const createDesign = useCallback(async () => {
-    if (props.onCreateDesign) {
-      await props.onCreateDesign();
-      return;
-    }
-    if (busy) return;
-    setBusy(true);
-    try {
-      const made = await api.send(
-        "POST",
-        DESIGN_CREATE_PATH,
-        {
-          requestId: crypto.randomUUID(),
-          title: "Untitled design",
-          template: "blank",
-          ...(props.spaceId ? { spaceId: props.spaceId } : {}),
-        },
-        DesignCreateResultSchema,
-      );
-      let fileError: unknown = null;
-      if (props.folderId) {
-        try {
-          const filed = await fileCreatedArtifactInFolder(
-            made.id,
-            props.folderId,
-          );
-          if (filed.status === "needs_confirm") {
-            void qc.invalidateQueries({ queryKey: ["artifacts"] });
-            setPendingFolderConfirm({
-              artifactId: made.id,
-              title: "Untitled design",
-              folderId: props.folderId,
-              folderName: props.folderName,
-              preview: filed.preview,
-            });
-            return;
-          }
-        } catch (err) {
-          fileError = err;
-        }
-      }
-      void qc.invalidateQueries({ queryKey: ["artifacts"] });
-      if (props.folderId) {
-        void qc.invalidateQueries({ queryKey: fk.all });
-        void qc.invalidateQueries({ queryKey: qk.artifact(made.id) });
-        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
-      }
-      await navigate({ to: `/a/${made.id}` } as never);
-      if (fileError) {
-        toast({
-          title: "Created design canvas, but couldn't file it into the folder.",
-          description: folderPreviewError(fileError).message,
-          tone: "warning",
-        });
-      } else {
-        toast({
-          title: "Created design canvas.",
-          tone: "neutral",
-        });
-      }
-    } catch (e) {
-      toast({
-        title: "Couldn't create the design.",
-        description: e instanceof Error ? e.message : undefined,
-        tone: "danger",
-      });
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, navigate, props, qc]);
-
   const primaryItems = useMemo<MenuItemDef[]>(() => {
     if (!canCreateArtifacts) return [];
     const list: MenuItemDef[] = [];
@@ -487,9 +533,11 @@ function useCreateArtifactItems(
         id: "design",
         group: "primary",
         iconClass: "design",
-        icon: <DesignSvg />,
-        name: "Design",
+        icon: <Palette className="size-4" aria-hidden="true" />,
+        name: "New design",
+        tooltipName: "Design",
         hint: "Mockup or visual canvas",
+        badge: <DesignBetaPill />,
         onSelect: () => {
           onSelectClose();
           void createDesign();
@@ -553,7 +601,7 @@ function useCreateArtifactItems(
   ]);
 
   const tooltipTitle = useMemo(() => {
-    const names = primaryItems.map((it) => it.name);
+    const names = primaryItems.map((it) => it.tooltipName ?? it.name);
     if (names.length === 0) return "Create new artifact";
     return `New ${names.join(", ")}...`;
   }, [primaryItems]);
@@ -656,6 +704,7 @@ function CreateArtifactMenuList({
           </>
         )}
       </span>
+      {item.badge}
     </button>
   );
 

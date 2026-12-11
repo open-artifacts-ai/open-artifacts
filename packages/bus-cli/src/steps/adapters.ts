@@ -240,6 +240,8 @@ export type AdapterDeps = {
   openBrowser?: (url: string) => Promise<boolean>;
   /** Explicit user request to authorize T3 Code via interactive OAuth (for threads above approval-required). */
   t3codeOauth?: boolean;
+  /** #4299: prints a line in the terminal (T3 Code's OAuth steps, before the browser opens). */
+  print?: (line: string) => void;
   /**
    * HOME or the bus home is not the account's (a throwaway HOME, a review harness):
    * `opencode service restart` would hit the account-wide service, so it is never run.
@@ -1885,6 +1887,7 @@ const install: Record<Harness, Step> = {
       fetch: deps.fetch,
       openBrowser: deps.openBrowser,
       ...(deps.t3codeOauth ? { preferOAuth: true } : {}),
+      ...(deps.print ? { print: deps.print } : {}),
     });
     notes.push(...r.notes);
     if (!r.ok) {

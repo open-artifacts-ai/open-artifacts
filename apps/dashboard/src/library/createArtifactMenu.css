@@ -10,6 +10,8 @@
   --oa-t-slides-bg: #fff7ed;
   --oa-t-design-fg: #9333ea;
   --oa-t-design-bg: #faf5ff;
+  --oa-beta: #6533b8;
+  --oa-beta-soft: #f2ebfe;
   --oa-t-util-fg: #475569;
   --oa-t-util-bg: #f1f5f9;
   --oa-cm-shadow:
@@ -24,6 +26,8 @@
     --oa-t-slides-bg: #3b1e0f;
     --oa-t-design-fg: #c084fc;
     --oa-t-design-bg: #2e1945;
+    --oa-beta: #c7a6ff;
+    --oa-beta-soft: #2b2142;
     --oa-t-util-fg: #94a3b8;
     --oa-t-util-bg: #252a32;
     --oa-cm-shadow:
@@ -38,6 +42,8 @@
   --oa-t-slides-bg: #3b1e0f;
   --oa-t-design-fg: #c084fc;
   --oa-t-design-bg: #2e1945;
+  --oa-beta: #c7a6ff;
+  --oa-beta-soft: #2b2142;
   --oa-t-util-fg: #94a3b8;
   --oa-t-util-bg: #252a32;
   --oa-cm-shadow:
@@ -259,4 +265,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Quiet right-aligned Beta pill on "New design" (Design of Record r46pc5wLrD73YuFX). */
+.oa-beta-pill {
+  margin-left: auto;
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: var(--oa-beta-soft);
+  color: var(--oa-beta);
 }
