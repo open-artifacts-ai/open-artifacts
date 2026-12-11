@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.439.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.438.0...v0.439.0) (2026-12-11)
+
+
+### Features
+
+* **docs:** Images in Docs storage, upload API, and TipTap image node behind docs.images ([#4400](https://github.com/open-artifacts-ai/open-artifacts/issues/4400) slice 1) ([#4414](https://github.com/open-artifacts-ai/open-artifacts/issues/4414)) ([95a09f7](https://github.com/open-artifacts-ai/open-artifacts/commit/95a09f74a4b248c50f1a5c69b3c141f4a72110ed))
+
 ## [0.438.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.437.0...v0.438.0) (2026-12-11)
 
 
