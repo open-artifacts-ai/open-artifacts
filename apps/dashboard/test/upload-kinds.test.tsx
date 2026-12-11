@@ -24,7 +24,10 @@ it("an empty library lists what upload opens, for someone who can upload", async
   server.use(empty);
   mount("/");
   expect(await screen.findByText("No artifacts yet")).toBeVisible();
-  expect(screen.getByText(KINDS)).toBeVisible();
+  // The drag overlay (#4332: always mounted, hidden) repeats the kinds line.
+  expect(
+    screen.getByText(KINDS, { ignore: "script, style, .up-drop *" }),
+  ).toBeVisible();
 });
 
 it("a guest's empty Shared with me doesn't", async () => {

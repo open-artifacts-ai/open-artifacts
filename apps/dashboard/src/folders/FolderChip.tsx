@@ -156,7 +156,7 @@ export function FolderChip({
   };
 
   const handleDragOver = (e: DragEvent<HTMLLIElement>) => {
-    if (!dnd.enabled || !dnd.isDragging()) return;
+    if (!dnd.enabled || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const res = dnd.validateDrop(dropInfo);
@@ -178,7 +178,7 @@ export function FolderChip({
   };
 
   const handleDrop = (e: DragEvent<HTMLLIElement>) => {
-    if (!dnd.enabled || !dnd.isDragging()) return;
+    if (!dnd.enabled || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     setDropState(null);

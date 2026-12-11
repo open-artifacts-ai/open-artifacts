@@ -45,6 +45,7 @@ import { toast } from "../layout/toast";
 import "../library/dndContextMenu.css";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
+import { isExternalFileDrag, OA_ARTIFACTS_MIME } from "../upload/fileDrag";
 import {
   folderPreviewError,
   hasAccessChanges,
@@ -531,6 +532,13 @@ type FolderDndContextValue = {
   dragging: DragPayload | null;
   /** Synchronous check whether a drag is currently in flight (safe even on the same tick as dragstart). */
   isDragging: () => boolean;
+  /**
+   * #4332: whether a drop target should claim this drag event: an artifact
+   * drag is in flight and the event is not an external file drag. A file from
+   * the OS is never claimed, even if a lost dragend left `dragging` set, so it
+   * reaches the upload DropZone instead of moving stale artifacts.
+   */
+  ownsDrag: (e: { dataTransfer?: DataTransfer | null }) => boolean;
   /** Target folder id (or "__root__") that just received a drop (for brief success highlight). */
   lastSuccessTargetKey: string | null;
   /** Begin dragging one or more artifacts. */
@@ -549,6 +557,7 @@ const NOOP_CTX: FolderDndContextValue = {
   enabled: false,
   dragging: null,
   isDragging: () => false,
+  ownsDrag: () => false,
   lastSuccessTargetKey: null,
   startDrag: () => {},
   endDrag: () => {},
@@ -640,11 +649,18 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       setDragging(null);
       setGhostPos(null);
     };
+    // #4332: an OS file drag means any artifact drag is over, even if its
+    // dragend went to a source node that was replaced mid-drag.
+    const onDocDragEnter = (e: globalThis.DragEvent) => {
+      if (isExternalFileDrag(e)) onDocDragEnd();
+    };
     document.addEventListener("dragover", onDocDragOver, true);
     document.addEventListener("dragend", onDocDragEnd, true);
+    document.addEventListener("dragenter", onDocDragEnter, true);
     return () => {
       document.removeEventListener("dragover", onDocDragOver, true);
       document.removeEventListener("dragend", onDocDragEnd, true);
+      document.removeEventListener("dragenter", onDocDragEnter, true);
     };
   }, [dragging]);
 
@@ -1137,10 +1153,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       if (e.dataTransfer) {
         e.dataTransfer.effectAllowed = "move";
         const ids = payload.items.map((i) => i.id);
-        e.dataTransfer.setData(
-          "application/x-oa-artifacts",
-          JSON.stringify(ids),
-        );
+        e.dataTransfer.setData(OA_ARTIFACTS_MIME, JSON.stringify(ids));
         e.dataTransfer.setData("text/plain", ids.join(","));
         const blank = getTransparentDragImage();
         if (blank && typeof e.dataTransfer.setDragImage === "function") {
@@ -1314,12 +1327,18 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
   };
 
   const isDragging = useCallback(() => draggingRef.current !== null, []);
+  const ownsDrag = useCallback(
+    (e: { dataTransfer?: DataTransfer | null }) =>
+      draggingRef.current !== null && !isExternalFileDrag(e),
+    [],
+  );
 
   const value = useMemo<FolderDndContextValue>(
     () => ({
       enabled,
       dragging,
       isDragging,
+      ownsDrag,
       lastSuccessTargetKey,
       startDrag,
       endDrag,
@@ -1331,6 +1350,7 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
       enabled,
       dragging,
       isDragging,
+      ownsDrag,
       lastSuccessTargetKey,
       startDrag,
       endDrag,

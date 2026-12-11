@@ -92,7 +92,7 @@ function BreadcrumbDropLink({
   }
   const activeDrop = dnd.dragging ? dropState : null;
   const handleDragOver = (e: DragEvent<HTMLSpanElement>) => {
-    if (!dnd.isDragging()) return;
+    if (!dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const res = dnd.validateDrop(dropInfo);
@@ -112,7 +112,7 @@ function BreadcrumbDropLink({
     setDropState(null);
   };
   const handleDrop = (e: DragEvent<HTMLSpanElement>) => {
-    if (!dnd.isDragging()) return;
+    if (!dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     setDropState(null);

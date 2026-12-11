@@ -122,7 +122,7 @@ function SpaceLink({
   const activeDrop = dnd.enabled && dnd.dragging ? dropState : null;
 
   const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
-    if (!dnd.enabled || !dnd.isDragging()) return;
+    if (!dnd.enabled || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const res = dnd.validateDrop(dropInfo);
@@ -153,7 +153,7 @@ function SpaceLink({
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
-    if (!dnd.enabled || !dnd.isDragging()) return;
+    if (!dnd.enabled || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     setDropState(null);

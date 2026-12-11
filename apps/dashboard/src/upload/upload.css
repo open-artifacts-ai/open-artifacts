@@ -11,6 +11,10 @@
   padding: 24px;
   background: var(--oa-scrim);
 }
+/* #4332: the overlay stays mounted through a drag; `hidden` must win over grid. */
+.up-drop[hidden] {
+  display: none;
+}
 .up-zone {
   width: min(560px, 100%);
   display: flex;
