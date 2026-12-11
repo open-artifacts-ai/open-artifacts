@@ -56,6 +56,7 @@ const WAY_ORDER: readonly LoginWay[] = [
   "google_workspace",
   "google_after_code",
   "email_code",
+  "access",
 ];
 
 /**
@@ -67,6 +68,9 @@ export function waysOf(r: Reach): LoginWay[] {
   else if (r.googleUncertain) ways.add("google_workspace");
   if (r.googleAfterCode) ways.add("google_after_code");
   if (r.methods.includes("email")) ways.add("email_code");
+  // #4256: Access is a way in too, so an Access-only install doesn't answer
+  // [] (can't log in) for an address its sign-in admits.
+  if (r.methods.includes("access")) ways.add("access");
   return WAY_ORDER.filter((w) => ways.has(w));
 }
 

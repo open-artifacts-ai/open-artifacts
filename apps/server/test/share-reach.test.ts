@@ -151,6 +151,30 @@ describe("share recipient reach (review item 37)", () => {
     expect(PRE_3633_RECIPIENT.safeParse(s.recipient).success).toBe(true);
   });
 
+  // #4256: an Access install admits a share's address as a guest, so its
+  // reach names access, not [] (the panel read [] as "can't log in").
+  it("Access-only: a new address's reach is access, no flag; a removed member's is []", async () => {
+    const { share } = await setup(direct, {
+      AUTH_PROVIDERS: "access",
+      EMAIL: undefined,
+    });
+    const s = await share(uniq("acs", "other.com"));
+    expect(s.reach).toEqual({ ways: ["access"] });
+    expect(s.signInMethods).toEqual(["access"]);
+    expect(s.recipient).toBeUndefined();
+    const gone = uniq("acsgone", "a.com");
+    await login(gone, "member");
+    await env.DB.prepare("update users set status = 'removed' where email = ?")
+      .bind(gone)
+      .run();
+    const r = await share(gone);
+    expect(r.reach).toEqual({ ways: [] });
+    expect(r.recipient).toMatchObject({
+      canSignIn: false,
+      reason: "no_sign_in_method",
+    });
+  });
+
   it("hosted, in-domain member: no flag", async () => {
     const { share } = await setup(direct, HOSTED);
     const email = uniq("mem", "a.com");
