@@ -4794,11 +4794,20 @@ async function checkCrossReplace(
 const CROSS_REPLACE_PREAUTH = Symbol("cross-replace-preauth");
 
 /**
+ * #4333: only memory-always-on.ts passes this, to roll back the confirmation
+ * card it failed to finish posting. No MCP tool or route can: a caller's
+ * withdraw of that card is refused 403 in the store.
+ */
+export const MEMORY_PROPOSAL_ROLLBACK = Symbol("memory-proposal-rollback");
+
+/**
  * Withdraws the ask on `commentId`: its asker only (the asking agent, or the
  * person it acts for), while it has no decision. It stays in the thread, takes
  * no picks (409 withdrawn), and leaves the asks index and the inbox. Nobody is
  * told. Idempotent; a repeat that names `replacedBy` finishes a cross-page
- * replace. 403 for a guest.
+ * replace. 403 for a guest. 403 on the server's memory confirmation card
+ * (#4333), unless `rollback` is MEMORY_PROPOSAL_ROLLBACK: the server itself
+ * withdrawing the card it failed to finish posting.
  */
 export async function withdrawAsk(
   env: Env,
@@ -4809,6 +4818,7 @@ export async function withdrawAsk(
   viewer: CommentViewer,
   replacedBy?: ReplacesRef,
   preAuth?: typeof CROSS_REPLACE_PREAUTH,
+  rollback?: typeof MEMORY_PROPOSAL_ROLLBACK,
 ): Promise<Comment> {
   if (who.kind !== "user") throw new ApiError("forbidden", WITHDRAW_FORBIDDEN);
   if (preAuth !== CROSS_REPLACE_PREAUTH) {
@@ -4835,6 +4845,9 @@ export async function withdrawAsk(
       by: actorOf(who),
       rate: rateKeyOf(who),
       ...(replacedBy ? { replacedBy } : {}),
+      ...(rollback === MEMORY_PROPOSAL_ROLLBACK
+        ? { memoryProposalRollback: true }
+        : {}),
     }),
   );
   if (out.changed) {

@@ -283,13 +283,17 @@ describe("memory guard route classification (#1218)", () => {
       "PUT /api/v1/artifacts/:id/ask-slots/:key": comments,
       "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
         comments,
+      "POST /api/v1/artifacts/:id/comments": comments,
+      "POST /api/v1/artifacts/:id/comments/:threadId/replies": comments,
       "POST /api/v1/uploads": uploads,
       "PUT /api/v1/sites/:host": sites,
     };
     const withBody = Object.entries(MEMORY_GUARD_ROUTES)
       .filter(
         ([, e]) =>
-          "targets" in e && e.targets.some((t) => t.startsWith("body.")),
+          "targets" in e &&
+          (e.targets.some((t) => t.startsWith("body.")) ||
+            Boolean(e.thread?.slot?.startsWith("body."))),
       )
       .map(([k]) => k);
     // A new body-target route must be added to SOURCE, and so be checked here.
@@ -390,6 +394,38 @@ describe("memoryTargets (#1218)", () => {
         params: { id: "A1" },
       }),
     ).toEqual([]);
+  });
+  it("a thread write that places its ask in a slot guards the thread page, like place_ask", () => {
+    for (const ask of [{ slot: "k" }, { slot: "k", replaces: "c1" }])
+      expect(
+        memoryTargets("tool", "add_comment", { input: { id: "A1", ask } }),
+      ).toEqual(["A1"]);
+    // An empty or non-string slot names no slot.
+    for (const slot of ["", null, 3])
+      expect(
+        memoryTargets("tool", "add_comment", {
+          input: { id: "A1", ask: { slot } },
+        }),
+      ).toEqual([]);
+    for (const route of [
+      "POST /api/v1/artifacts/:id/comments",
+      "POST /api/v1/artifacts/:id/comments/:threadId/replies",
+    ]) {
+      expect(
+        memoryTargets("route", route, {
+          params: { id: "A1" },
+          body: { ask: { slot: "k" } },
+        }),
+        route,
+      ).toEqual(["A1"]);
+      expect(
+        memoryTargets("route", route, {
+          params: { id: "A1" },
+          body: { ask: {} },
+        }),
+        route,
+      ).toEqual([]);
+    }
   });
   it("tool with an optional id left out names nothing", () => {
     expect(

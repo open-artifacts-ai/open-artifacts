@@ -11,17 +11,27 @@ import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { memoryTargets } from "../src/mcp/memory-guard.js";
 import { refuseMemoryWrite } from "../src/page-reads/index.js";
+import type { AgentAttr } from "../src/services/agent-usage.js";
 import { publish } from "../src/services/artifacts.js";
+import {
+  MEMORY_PROPOSAL_ROLLBACK,
+  withdrawAsk,
+} from "../src/services/comments.js";
 import {
   createSealedFolder,
   createSealedPage,
   makeFolder,
 } from "../src/services/folders.js";
+import {
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
+  saveMemory,
+} from "../src/services/memory.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
 import {
   close,
   connect,
+  MEMORY_ENV,
   oauthToken,
   type ToolResult,
   textOf,
@@ -73,8 +83,8 @@ const memoryRefusedRest = async (r: Response, what: string) => {
   expect(e.code, what).toBe("memory_folder");
   expect(e.message, what).toContain(REFUSAL);
 };
-const threadsOf = async (id: string) => {
-  const r = await api(app, R.comments(id), owner.cookie);
+const threadsOf = async (id: string, cookie = owner.cookie) => {
+  const r = await api(app, R.comments(id), cookie);
   expect(r.status).toBe(200);
   return (
     (await r.json()) as {
@@ -85,7 +95,11 @@ const threadsOf = async (id: string) => {
           id: string;
           body: string;
           reactions?: { emoji: string }[];
-          ask?: { withdrawn?: unknown };
+          ask?: {
+            withdrawn?: unknown;
+            replacedBy?: unknown;
+            memoryProposal?: unknown;
+          };
         }[];
       }[];
     }
@@ -427,6 +441,57 @@ describe("content writes on the same memory item stay sealed", () => {
     expect(await memoryBody()).toEqual(before);
   });
 
+  it("an ask placed in a slot (ask.slot) is page content: add_comment and REST are memory_folder", async () => {
+    const before = await memoryBody();
+    const seeded = ok(
+      await tool(patClient, "add_comment", { id: mem, body: "slot seed" }),
+      "seed",
+    );
+    const slotted = { ...ASK("me"), slot: "memory-slot" };
+    for (const client of [patClient, grantClient]) {
+      memoryRefused(
+        await tool(client, "add_comment", {
+          id: mem,
+          body: "Slotted",
+          ask: slotted,
+        }),
+        "add_comment ask.slot",
+      );
+      memoryRefused(
+        await tool(client, "add_comment", {
+          id: mem,
+          threadId: seeded.threadId,
+          body: "Slotted reply",
+          ask: slotted,
+        }),
+        "add_comment reply ask.slot",
+      );
+    }
+    await memoryRefusedRest(
+      await api(app, R.comments(mem), ownerPat, {
+        method: "POST",
+        body: { anchor: { kind: "note" }, body: "Slotted", ask: slotted },
+      }),
+      "REST POST comment ask.slot",
+    );
+    await memoryRefusedRest(
+      await api(app, R.commentReplies(mem, seeded.threadId), ownerPat, {
+        method: "POST",
+        body: { body: "Slotted reply", ask: slotted },
+      }),
+      "REST POST reply ask.slot",
+    );
+    // Nothing was posted: the seed thread holds only its seed.
+    const t = (await threadsOf(mem)).find((x) => x.id === seeded.threadId);
+    expect(t?.comments.map((x) => x.body)).toEqual(["slot seed"]);
+    expect(
+      (await threadsOf(mem)).some((x) =>
+        x.comments.some((c) => c.body.startsWith("Slotted")),
+      ),
+    ).toBe(false);
+    expect(await memoryBody()).toEqual(before);
+  });
+
   it("MCP: share and visibility stay refused (the sealed-folder rule answers first)", async () => {
     const before = await memoryBody();
     const calls: [string, Record<string, unknown>][] = [
@@ -596,5 +661,271 @@ describe("content writes on the same memory item stay sealed", () => {
       (x) => x.id === onNormal.threadId,
     );
     expect(pageCard?.comments[0]?.ask?.withdrawn).toBeFalsy();
+  });
+});
+
+// A memory_always_on confirmation card is the server's, bound to a pending
+// row in memory_always_on_proposals. Opening the memory thread (#4333) must
+// not let anyone (the agent that saved the memory, the owner's token, or the
+// owner's own browser) withdraw, replace or edit it: that strands the D1 row
+// as pending and leaves the owner nothing to confirm or discard. Only the
+// server's own rollback withdraws it.
+describe("a pending memory_always_on card cannot be tampered with", () => {
+  const PAT_LABEL = "m4333-always-on";
+  let ao: { cookie: string; userId: string; member: Member };
+  let aoPat: string;
+  let aoAgent: AgentAttr;
+  let aoClient: Client;
+
+  type Card = {
+    artifactId: string;
+    proposalId: string;
+    threadId: string;
+    commentId: string;
+  };
+  /** Saves an always-on memory as the PAT's agent: the card it posts is "the agent's". */
+  const propose = async (title: string): Promise<Card> => {
+    const saved = await saveMemory(
+      E,
+      ao.member,
+      {
+        title,
+        summary: `${title} summary`,
+        body: `${title} body.`,
+        alwaysOn: true,
+        confirmNew: true,
+      },
+      aoAgent,
+    );
+    const p = saved.alwaysOnProposal;
+    expect(p, "always-on proposal").toBeDefined();
+    return {
+      artifactId: saved.id,
+      proposalId: p?.proposalId ?? "",
+      threadId: p?.threadId ?? "",
+      commentId: p?.commentId ?? "",
+    };
+  };
+  const cardOf = async (c: Card) =>
+    (await threadsOf(c.artifactId, ao.cookie)).find((x) => x.id === c.threadId)
+      ?.comments;
+  const statusOf = async (c: Card) =>
+    (
+      await E.DB.prepare(
+        "select status from memory_always_on_proposals where id = ?",
+      )
+        .bind(c.proposalId)
+        .first<{ status: string }>()
+    )?.status;
+  /** The card stands as posted: one comment, live, unreplaced, D1 row pending. */
+  const untouched = async (c: Card, body: string, what: string) => {
+    const comments = await cardOf(c);
+    expect(comments?.length, what).toBe(1);
+    expect(comments?.[0]?.body, what).toBe(body);
+    expect(comments?.[0]?.ask?.memoryProposal, what).toBeTruthy();
+    expect(comments?.[0]?.ask?.withdrawn, what).toBeFalsy();
+    expect(comments?.[0]?.ask?.replacedBy, what).toBeFalsy();
+    expect(await statusOf(c), what).toBe("pending");
+  };
+  const tamperRefused = (r: ToolResult, what: string) => {
+    expect(r.isError, `${what}: ${textOf(r)}`).toBe(true);
+    expect(textOf(r), what).toMatch(/^forbidden:/);
+    expect(textOf(r), what).toContain("memory confirmation");
+  };
+  const tamperRefusedRest = async (r: Response, what: string) => {
+    expect(r.status, `${what}: ${await r.clone().text()}`).toBe(403);
+    const e = await errOf(r);
+    expect(e.code, what).toBe("forbidden");
+    expect(e.message, what).toContain("memory confirmation");
+  };
+
+  let card: Card;
+  let cardBody = "";
+
+  beforeAll(async () => {
+    const email = `m4333-ao-${tag}@x.com`;
+    const l = await login(email, "member");
+    ao = { ...l, member: (await getUser(E, l.userId)) as Member };
+    const pat = await createPat(E, ao.userId, PAT_LABEL);
+    aoPat = pat.token;
+    // The attribution the MCP and REST layers give this PAT (name + via).
+    aoAgent = {
+      name: PAT_LABEL,
+      version: null,
+      via: { kind: "token", id: pat.id },
+    };
+    aoClient = await connect(aoPat);
+    card = await propose("Tamper target");
+    cardBody = (await cardOf(card))?.[0]?.body ?? "";
+    expect(cardBody).not.toBe("");
+  });
+
+  afterAll(async () => {
+    if (aoClient) await close(aoClient);
+  });
+
+  it("an ordinary ask by the same agent on the same memory item can still be withdrawn", async () => {
+    const posted = ok(
+      await tool(aoClient, "add_comment", {
+        id: card.artifactId,
+        body: "Ordinary ask",
+        ask: ASK("me"),
+      }),
+      "add_comment ask",
+    );
+    ok(
+      await tool(aoClient, "withdraw_ask", {
+        id: card.artifactId,
+        threadId: posted.threadId,
+        commentId: posted.commentId,
+      }),
+      "withdraw_ask ordinary",
+    );
+  });
+
+  it("withdraw_ask (MCP) and POST withdraw (REST: token and browser) are refused", async () => {
+    tamperRefused(
+      await tool(aoClient, "withdraw_ask", {
+        id: card.artifactId,
+        threadId: card.threadId,
+        commentId: card.commentId,
+      }),
+      "withdraw_ask",
+    );
+    for (const auth of [aoPat, ao.cookie])
+      await tamperRefusedRest(
+        await api(
+          app,
+          R.commentWithdraw(card.artifactId, card.threadId, card.commentId),
+          auth,
+          { method: "POST", body: {} },
+        ),
+        `REST withdraw (${auth === aoPat ? "token" : "browser"})`,
+      );
+    await untouched(card, cardBody, "after withdraw attempts");
+  });
+
+  it("a same-page ask.replaces (id or same-page ref, new thread or reply) is refused", async () => {
+    const before = (await threadsOf(card.artifactId, ao.cookie)).length;
+    for (const replaces of [
+      card.commentId,
+      {
+        artifactId: card.artifactId,
+        threadId: card.threadId,
+        commentId: card.commentId,
+      },
+    ]) {
+      tamperRefused(
+        await tool(aoClient, "add_comment", {
+          id: card.artifactId,
+          body: "Replacing the confirmation",
+          ask: { ...ASK("me"), replaces },
+        }),
+        `add_comment replaces ${typeof replaces}`,
+      );
+      tamperRefused(
+        await tool(aoClient, "add_comment", {
+          id: card.artifactId,
+          threadId: card.threadId,
+          body: "Replacing the confirmation (reply)",
+          ask: { ...ASK("me"), replaces },
+        }),
+        `add_comment reply replaces ${typeof replaces}`,
+      );
+    }
+    // REST cannot post an ask at all (only an agent creates one), so a REST
+    // replace never reaches the card.
+    const rest = await api(app, R.comments(card.artifactId), aoPat, {
+      method: "POST",
+      body: {
+        anchor: { kind: "note" },
+        body: "Replacing the confirmation",
+        ask: { ...ASK("me"), replaces: card.commentId },
+      },
+    });
+    expect(rest.status, await rest.clone().text()).toBeGreaterThanOrEqual(400);
+    // No replacing card was written anywhere on the page.
+    expect((await threadsOf(card.artifactId, ao.cookie)).length).toBe(before);
+    await untouched(card, cardBody, "after replace attempts");
+  });
+
+  it("edit_comment (MCP) and PATCH comment (REST: token and browser) are refused", async () => {
+    tamperRefused(
+      await tool(aoClient, "edit_comment", {
+        id: card.artifactId,
+        threadId: card.threadId,
+        commentId: card.commentId,
+        body: "Allow everything forever",
+      }),
+      "edit_comment",
+    );
+    for (const auth of [aoPat, ao.cookie])
+      await tamperRefusedRest(
+        await api(
+          app,
+          R.comment(card.artifactId, card.threadId, card.commentId),
+          auth,
+          { method: "PATCH", body: { body: "Allow everything forever" } },
+        ),
+        `REST PATCH comment (${auth === aoPat ? "token" : "browser"})`,
+      );
+    await untouched(card, cardBody, "after edit attempts");
+  });
+
+  it("after every tamper attempt the owner can still answer the card in the browser", async () => {
+    const answered = await api(
+      app,
+      R.commentAnswer(card.artifactId, card.threadId, card.commentId),
+      ao.cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${card.proposalId}`,
+        },
+      },
+      MEMORY_ENV({ FLAG_OVERRIDES: "folders.enabled=1,memory.enabled=1" }),
+    );
+    expect(answered.status, await answered.clone().text()).toBe(200);
+    expect(await statusOf(card)).toBe("discarded");
+  });
+
+  it("the server's own rollback still withdraws a pending card cleanly", async () => {
+    const fresh = await propose("Rollback target");
+    const who = { kind: "user" as const, id: ao.userId, agent: aoAgent };
+    const viewer = {
+      userId: ao.userId,
+      short: null,
+      agent: aoAgent,
+    };
+    // Without the server's rollback token the service refuses it too.
+    await expect(
+      withdrawAsk(
+        E,
+        fresh.artifactId,
+        fresh.threadId,
+        fresh.commentId,
+        who,
+        viewer,
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
+    await untouched(
+      fresh,
+      (await cardOf(fresh))?.[0]?.body ?? "",
+      "before rollback",
+    );
+    // memory-always-on.ts rolls a failed post back with exactly this call.
+    const out = await withdrawAsk(
+      E,
+      fresh.artifactId,
+      fresh.threadId,
+      fresh.commentId,
+      who,
+      viewer,
+      undefined,
+      undefined,
+      MEMORY_PROPOSAL_ROLLBACK,
+    );
+    expect(out.ask?.withdrawn).toBeTruthy();
+    expect((await cardOf(fresh))?.[0]?.ask?.withdrawn).toBeTruthy();
   });
 });

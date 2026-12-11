@@ -407,7 +407,8 @@ export const enforcePolicy = (
         const needsBody =
           entry.targets.some((x) => x.startsWith("body.")) ||
           Boolean(entry.folderPaths?.some((x) => x.startsWith("body."))) ||
-          Boolean(entry.spaceField?.startsWith("body."));
+          Boolean(entry.spaceField?.startsWith("body.")) ||
+          Boolean(entry.thread?.slot?.startsWith("body."));
         if (needsBody) {
           const cap =
             key === "POST /api/v1/artifacts" ? PUBLISH_BODY_MAX : JSON_BODY_MAX;
