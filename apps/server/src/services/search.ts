@@ -30,6 +30,7 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  attachmentFilterSql,
   folderRefsBatch,
   folderSubtreeSql,
   seedPageSearch,
@@ -49,6 +50,7 @@ import {
   spaceCols,
   toSummary,
 } from "./artifacts.js";
+import { isAttachmentsEnabled } from "./attachments.js";
 import { isPageChatEnabled } from "./chat.js";
 import { isDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
@@ -576,6 +578,8 @@ export function searchQuery(
           designEnabled,
         ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
+        // #4363: attachment-only pages only on request (search() gates it).
+        attachmentFilterSql(filters.includeAttachments),
       ),
     )
     .orderBy(
@@ -624,6 +628,13 @@ export async function search(
   if (!m && (q.trim() || !hasSearchCriteria({ ...opts, q, spaceId, agentVia })))
     throw bad("q has no searchable words", "q");
   const offset = cursor === undefined ? 0 : decodeOffset(cursor);
+  // #4363: attachment-only pages match only on request, and only while
+  // artifacts.attachments is on (off, the filter keeps them out).
+  if (
+    opts?.includeAttachments === true &&
+    !(await isAttachmentsEnabled(env, caller))
+  )
+    opts = { ...opts, includeAttachments: false };
   const { isFoldersEnabled } = await import("./folders.js");
   const foldersOn = await isFoldersEnabled(env, caller);
   if (opts?.folderId !== undefined) {

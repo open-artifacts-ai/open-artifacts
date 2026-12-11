@@ -116,6 +116,7 @@ import {
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
+import { isAttachmentsEnabled } from "./attachments.js";
 import { audit, dropAuditOfPage, userActor } from "./audit.js";
 import {
   chatAgentName,
@@ -1324,6 +1325,13 @@ export async function list(
   if (qIn.format === "design" && !designOn)
     throw new ApiError("not_found", "Design is not enabled on this instance.");
   let q = qIn;
+  // #4363: attachment-only pages are listed only on request, and only while
+  // artifacts.attachments is on (off, the filter keeps them out).
+  if (
+    q.includeAttachments === true &&
+    !(await isAttachmentsEnabled(env, caller))
+  )
+    q = { ...q, includeAttachments: false };
   if (q.folderId !== undefined) {
     // #1499: off (the runtime flag) it is the same 404 as a folder that does
     // not exist. The HTTP route and MCP tool gate earlier; this is the last line.

@@ -13,6 +13,7 @@ import type { Caller } from "../auth/authz.js";
 import { artifacts, spaces, userArtifactPins, users } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { attachmentFilterSql } from "./attachments.js";
 import { listFilterSql } from "./authz-sql.js";
 import { pageDb } from "./db.js";
 import { inheritedGrantExistsSql } from "./grants.js";
@@ -243,6 +244,10 @@ export function listWhereConditions(
     listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
     // #1218: agents and tokens never list memory items (server-set, not input).
     opts?.excludeMemory ? notSealedPageSql() : undefined,
+    // #4363: attachment-only pages stay out of the Library and folder grids
+    // unless asked for (services/artifacts.ts list keeps it off while the
+    // flag is off).
+    attachmentFilterSql(q.includeAttachments),
   ];
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).

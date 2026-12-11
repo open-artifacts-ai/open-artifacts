@@ -179,6 +179,12 @@ export type CanCtx = {
   /** Viewer-only first thumbnail: via a share or team access, and none stored yet. */
   firstThumbnail?: boolean;
   /**
+   * #4363: the level was inherited through an attachment's parent (authz.ts
+   * Access.inherited): reads only (READ), never comments, data writes,
+   * copies, edits or sharing. Absent for every other access.
+   */
+  inheritedRead?: boolean;
+  /**
    * Hosted billing's lock on this instance (billing/plan.ts PlanLock.mode),
    * absent or null when none: shared-space artifacts are read-only, and so
    * are the team actions on personal ones (move, transfer); while
@@ -512,6 +518,8 @@ export function can(
   const capped = ctx.cap != null;
   const full = !capped && (level === "manager" || level === "owner");
   if (READ.has(action)) return true;
+  // #4363: a read inherited through an attachment's parent: reads only.
+  if (ctx.inheritedRead === true) return false;
   switch (action) {
     case "anonId":
       return ctx.anonymous === true && ctx.dataWriters === "viewers";

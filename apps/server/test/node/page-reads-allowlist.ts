@@ -49,7 +49,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "READ [93f88c3f3100] const READ: ReadonlySet<PolicyAction> = new Set<Polic...": 1,
       "sealedRefuses [7f1bc9588d69] export const sealedRefuses = ( level: AccessLevel | n...": 3,
       'PolicyAction [391b6e41ed8d] export type PolicyAction = | "view" | "versions" | "v...': 1,
-      "can [3416939a2358] export function can( level: AccessLevel | null, actio...": 1,
+      "can [5fcf4bd8ed71] export function can( level: AccessLevel | null, actio...": 1,
       'planRefuses [0283a4e796f2] if ( !ctx.plan || READ.has(action) || action === "pre...': 1,
       "planRefuses [a6e37ac400a7] export function planRefuses(action: PolicyAction, ctx...": 1,
     },
@@ -59,8 +59,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
-      "ROUTE_POLICY [bc254c9635cf] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
-      "TOOL_POLICY [b142dcd1cede] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
+      "ROUTE_POLICY [6bc14c780ef9] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "TOOL_POLICY [2d818f54f19a] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
   "billing/caps.ts": {
@@ -276,7 +276,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [a34db184e5a8] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [a4270c9f0b6e] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [01d425496a8b] if (!cross && !slotted) threadPage = page;": 2,
       'memoryTargets [1de5293ef431] return typeof v === "string" && v !== "" ? v : undefi...': 3,
@@ -335,8 +335,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [8221a9dc6c46] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [dc3498afe6da] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [ccdb71ea4e71] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [124ae8ec5043] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [0e2bf8d91e9f] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [2927d3a5ea21] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -414,7 +414,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [88d9a4307cbf] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
-      'TOOL_DEFS [97a69fc14e26] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
+      'TOOL_DEFS [f27571d56667] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
       "toolConfig [3df257cf3810] return { title: d.annotations.title, description: des...": 4,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
       "toolConfig [fd6f2236bba6] export const toolConfig = <N extends ToolName>( name:...": 1,

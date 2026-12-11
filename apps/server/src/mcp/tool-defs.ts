@@ -10,6 +10,7 @@ import {
   ArtifactDataQueryInputSchema,
   ArtifactDataSetInputSchema,
   ArtifactDataUpdateInputSchema,
+  AttachArtifactToolInputSchema,
   BUS_ROLE_PROPOSAL_TTL_MS,
   BusRoleProposeInputSchema,
   CreateFolderInputSchema,
@@ -20,6 +21,7 @@ import {
   DesignElementIdSchema,
   DesignInspectSchema,
   DesignUndoSchema,
+  DetachArtifactToolInputSchema,
   DownloadPdfToolInputSchema,
   EditCommentInputSchema,
   EditDocInputSchema,
@@ -70,6 +72,7 @@ import { z } from "zod";
 const INLINE = `${LIMITS.inlineBytes / 1024} KB`;
 /** A well-formed artifact id for the examples. */
 const ID = "7Hq2mXc9KpR4tWbZ";
+const ID2 = "3Fz8LmQ2RnV6xYcD";
 
 const REQUEST = "83e46036-71e6-4ea7-8ef9-5ff40c53620a";
 
@@ -186,7 +189,35 @@ export const TOOL_DEFS = [
       idempotentHint: false,
       openWorldHint: false,
     },
-    description: `Open Artifacts: Get a signed URL to PUT one file from disk (any size up to 25 MB; the way to publish a file you already have, without reading it into your context; do not read or print the file first), then publish_artifact with \`id\` = the returned artifactId and \`files: { "<path>": { uploadId } }\`. \`size\` (bytes) is optional: leave it out and the server measures the file at PUT; give it and the PUT must match it exactly. Omit artifactId to reserve a new artifact id; reuse it for the artifact's other uploads. Optional \`sha256\` is the 64-character hex SHA-256 of the exact bytes to PUT; R2 verifies it and preserves a content hash on every plan.`,
+    description: `Open Artifacts: Get a signed URL to PUT one file from disk (any size up to 25 MB; the way to publish a file you already have, without reading it into your context; do not read or print the file first), then publish_artifact with \`id\` = the returned artifactId and \`files: { "<path>": { uploadId } }\`. \`size\` (bytes) is optional: leave it out and the server measures the file at PUT; give it and the PUT must match it exactly. Omit artifactId to reserve a new artifact id; reuse it for the artifact's other uploads. Optional \`sha256\` is the 64-character hex SHA-256 of the exact bytes to PUT; R2 verifies it and preserves a content hash on every plan. Optional \`attachTo\` (with \`label\`, no artifactId) attaches the new artifact to one you can edit: it stays out of the Library, and readers of that artifact can read it.`,
+  },
+  {
+    name: "attach_artifact",
+    inputSchema: AttachArtifactToolInputSchema,
+    example: { parentId: ID, artifactId: ID2, label: "Signed contract" },
+    annotations: {
+      title: "Attach Artifact",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Open Artifacts: Attach an existing artifact you can read to one you can edit, with an optional label. Attaching never changes who can open an existing artifact. Attaching again updates the label. To attach a new file, call create_upload with attachTo instead. Not available on every instance.",
+  },
+  {
+    name: "detach_artifact",
+    inputSchema: DetachArtifactToolInputSchema,
+    example: { parentId: ID, artifactId: ID2 },
+    annotations: {
+      title: "Detach Artifact",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    description:
+      "Open Artifacts: Remove an attachment from an artifact you can edit. Only the link goes: the attached artifact stays, and readers of the parent lose the access they had through it. Not available on every instance.",
   },
   {
     name: "get_artifact",
