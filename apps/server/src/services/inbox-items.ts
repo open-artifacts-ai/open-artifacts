@@ -42,7 +42,7 @@ import { pushOn } from "./web-push.js";
  * the list can hold.
  */
 const SHOWN_KINDS_SQL = sql.raw(
-  SHOWN_INBOX_KINDS.map((k) => `'${k}'`).join(", "),
+  SHOWN_INBOX_KINDS.map((k: string) => `'${k}'`).join(", "),
 );
 
 /** Person-mention Needs-you items one sender may cause per day (#2770). */
@@ -624,6 +624,8 @@ export type InboxOpts = {
   skipBus?: boolean;
   /** Return only unread updates (`read_at IS NULL`) for the bell popover. */
   unreadOnly?: boolean;
+  /** #4378: when 'everything', reply+share items are promoted to Needs you at read time. */
+  interrupt?: "everything" | "mentions" | "none";
 };
 /** The sealed-page filter for the artifacts table, when asked for. */
 export const unsealed = (opts?: InboxOpts) =>
@@ -641,6 +643,11 @@ const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
     eq(inboxItems.level, level),
+    // #4378: when interrupt === 'everything', reply+share rows are promoted
+    // into Needs you via page-reads and excluded from Updates.
+    level === "update" && opts?.interrupt === "everything"
+      ? sql`kind not in ('reply', 'share')`
+      : undefined,
     sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
@@ -824,11 +831,19 @@ export async function markRead(
   return n;
 }
 
-/** Marks all my updates read. A mention (Needs you) clears only when it is read by id. */
-export async function markAllRead(env: Env, userId: string): Promise<number> {
+/** Marks all my updates read. Needs-you items (mentions, and promoted replies/shares under 'everything') clear only when read by id. */
+export async function markAllRead(
+  env: Env,
+  userId: string,
+  opts?: { interrupt?: "everything" | "mentions" | "none" },
+): Promise<number> {
+  const filter =
+    opts?.interrupt === "everything"
+      ? " and kind not in ('reply', 'share')"
+      : "";
   const r = await stmt(
     env.DB,
-    "update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null",
+    `update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null${filter}`,
   )
     .bind(Date.now(), userId)
     .run();

@@ -120,6 +120,7 @@ export {
   type InboxDecisionActorHint,
   type InboxMentionRef,
   clearInboxLaterKeys,
+  countPromotedInboxItems,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
   markArtifactInboxUpdatesRead,
@@ -129,6 +130,7 @@ export {
   readInboxMentionRefs,
   readInboxUnreadUpdatesPage,
   readInboxUpdateRows,
+  readPromotedInboxItems,
   readVisibleFoldersForPages,
 } from "./inbox-search.js";
 export {
