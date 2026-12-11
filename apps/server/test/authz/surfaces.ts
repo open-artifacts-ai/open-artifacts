@@ -3907,6 +3907,11 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /auth/callback/github",
   "GET /auth/login/apple",
   "POST /auth/callback/apple",
+  // #4270: Desktop OAuth/PKCE consent and single-use code exchange (gated by Quonfig desktop.app;
+  // handlers enforce session, CSRF, PKCE S256, and tokens.create/canConnect; desktop-auth.4270.test.ts covers each).
+  "GET /auth/desktop/authorize",
+  "POST /auth/desktop/authorize",
+  "POST /auth/desktop/token",
   "POST /auth/code/request",
   "POST /auth/code/verify",
   "GET /auth/code/link",

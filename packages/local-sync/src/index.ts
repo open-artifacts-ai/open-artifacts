@@ -1,10 +1,25 @@
 export {
+  ATOMIC_TEMP_PREFIX,
+  DEFAULT_ATOMIC_MAX_FILE_BYTES,
+  type DeleteLocalFileSafeResult,
+  deleteLocalFileSafe,
+  LocalConcurrentEditError,
+  type WriteLocalFileAtomicOptions,
+  type WriteLocalFileAtomicResult,
+  writeLocalFileAtomic,
+} from "./atomic-write.ts";
+export {
   buildConflictCopyName,
   decideSyncAction,
   type SyncActionInput,
   type SyncDecision,
   writeConflictCopySafe,
 } from "./conflict-policy.ts";
+export {
+  createHttpRemoteSyncClient,
+  DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
+  type HttpRemoteSyncClientOptions,
+} from "./remote-client.ts";
 export {
   assertContainedLocalFile,
   type ContainedFileInfo,
@@ -32,6 +47,35 @@ export {
   type SyncedFolderRecord,
   type SyncStateStore,
 } from "./state-store.ts";
+export {
+  createFolderSyncEngine,
+  type FolderSyncEngine,
+  type FolderSyncEngineOptions,
+  type FolderSyncPassResult,
+  type FolderSyncSnapshot,
+  type FolderSyncStatus,
+  isOfflineSyncError,
+  OfflineSyncError,
+  type RemoteArtifactContent,
+  type RemoteArtifactEntry,
+  type RemotePublishResult,
+  type RemoteSyncClient,
+  type RemoteVersionMeta,
+  type SyncFolderOnceOptions,
+  syncFolderOnce,
+  VersionConflictError,
+} from "./sync-engine.ts";
+export {
+  DEFAULT_WATCH_DEBOUNCE_MS,
+  DEFAULT_WATCH_POLL_INTERVAL_MS,
+  type FolderWatchHandle,
+  type NativeWatcherLike,
+  type WatchBatchEvent,
+  type WatcherMode,
+  type WatchFn,
+  type WatchFolderOptions,
+  watchWithFallback,
+} from "./watcher.ts";
 export {
   type ApplyMarkdownOptions,
   type ApplyMarkdownResult,

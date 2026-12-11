@@ -2272,3 +2272,25 @@ export const inlineEditSupersededKeys = sqliteTable(
   },
   (t) => [index("inline_edit_superseded_keys_at_idx").on(t.supersededAt)],
 );
+
+/** #4270: Single-use SHA-256-hashed consent handles & PKCE S256 authorization codes for Open Artifacts Desktop. */
+export const desktopAuthCodes = sqliteTable(
+  "desktop_auth_codes",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    kind: text("kind").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    redirectUri: text("redirect_uri").notNull(),
+    codeChallenge: text("code_challenge").notNull(),
+    state: text("state").notNull(),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("desktop_auth_codes_expires").on(t.expiresAt),
+    index("desktop_auth_codes_user").on(t.userId),
+    check("desktop_auth_codes_kind_check", inList("kind", ["consent", "code"])),
+  ],
+);

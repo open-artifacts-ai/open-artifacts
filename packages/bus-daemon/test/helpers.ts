@@ -195,6 +195,8 @@ export async function daemonHarness(
         mkdtempSync(join(tmpdir(), "ob-cm-")),
         ".claude.json",
       ),
+      // #4299: never the machine's real T3 Code server or a real process's env.
+      underT3Code: () => false,
       ...over.claude,
     },
     // Never a real `opencode` or the real presence files.

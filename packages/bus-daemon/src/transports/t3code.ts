@@ -74,7 +74,9 @@ function rememberDelivered(cache: Set<string>, msgId: string): void {
  * 3. Calls `t3_thread_send({ threadId, message, mode: "auto", clientRequestId: msg_id })`
  *    at `${origin}/mcp`, waking idle threads or steering/queuing into busy threads
  *    idempotently by `clientRequestId`.
- * 4. Holds mail (`queued`) on missing/revoked token or invalid runtime, marks closed
+ * 4. Refuses mail (`denied`) the thread's runtime mode is above the token's
+ *    ceiling (`runtime_mode_escalation_denied`): it can never be delivered as is.
+ * 5. Holds mail (`queued`) on missing/revoked token or invalid runtime, marks closed
  *    by liveness when the T3 server PID is gone, and marks closed by delivery when
  *    T3 Code reports the thread no longer exists.
  */
@@ -162,10 +164,13 @@ export function createT3CodeTransport(
 
     switch (res.kind) {
       case "runtime_mode_escalation_denied":
+        // #4299: final, not held. The thread runs in a mode above what
+        // oa-bus was granted, so every retry would be refused the same way;
+        // the sender gets a refused receipt instead of "Queued" forever.
         deps.log?.(
-          `t3code: delivery to ${agent.ref} refused (runtime_mode_escalation_denied): token runtimeModeCeiling is below the thread's runtime mode; run 'oa-bus install --t3code-oauth' interactively (or authorize via T3 Code OAuth connect-agent) to grant a higher ceiling`,
+          `t3code: delivery to ${agent.ref} refused (runtime_mode_escalation_denied): the thread runs in a higher runtime mode than oa-bus's T3 Code token allows. Run 'oa-bus install --t3code-oauth' and pick Full access, then send again.`,
         );
-        return { ok: false, reason: "queued" };
+        return { ok: false, reason: "closed", cause: "denied" };
       case "unauthorized":
         deps.log?.(
           `t3code: bearer token rejected for ${agent.ref} (${errSummary}); run 'oa-bus install' to re-issue`,

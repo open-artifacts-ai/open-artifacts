@@ -31,6 +31,7 @@ describe("runtime flag registry (#3947)", () => {
       "library.dnd_context_menu",
       "memory.enabled",
       "analytics.mcp_tracking",
+      "desktop.app",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -132,6 +133,13 @@ describe("runtime flag registry (#3947)", () => {
   });
   it("RuntimeFlagsSchema defaults analytics.mcp_tracking to false when omitted (deploy skew)", () => {
     const { "analytics.mcp_tracking": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
+  it("RuntimeFlagsSchema defaults desktop.app to false when omitted (deploy skew)", () => {
+    const { "desktop.app": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
     expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
       DEFAULT_RUNTIME_FLAGS,

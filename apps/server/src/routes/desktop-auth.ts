@@ -1,0 +1,462 @@
+import { AUTH, DESKTOP_APP_FLAG, newId, newPat } from "@oa/shared";
+import type { Context } from "hono";
+import { canConnect } from "../auth/agents.js";
+import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
+import { runtimeFlags } from "../flags/index.js";
+import { readCapped } from "../http/body.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
+import {
+  checkFormCsrf,
+  formCsrf,
+  messagePage,
+  pageResponse,
+  sessionUser,
+} from "../http/pages.js";
+import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
+import { fillTemplate } from "../mcp/template.js";
+import { ipKey } from "../runtime/routes.js";
+import { audit, userActor } from "../services/audit.js";
+import { getSettings } from "../services/members.js";
+import { getUser } from "../services/users.js";
+import { b64urlEncode, sameKey, sha256Hex } from "../util/crypto.js";
+import { utf8Decoder, utf8Encoder } from "../util/text.js";
+import type { AppType } from "./index.js";
+
+export const DESKTOP_AUTHORIZE_PATH = "/auth/desktop/authorize";
+export const DESKTOP_TOKEN_PATH = "/auth/desktop/token";
+
+const CLIENT_NAME = "Open Artifacts Desktop";
+const TOKEN_LABEL = "Open Artifacts Desktop";
+const CONSENT_SCOPE = "desktop-oauth";
+const CONSENT_TTL_MS = 5 * 60 * 1000;
+const CODE_TTL_MS = 2 * 60 * 1000;
+const MAX_FORM_BYTES = 8 * 1024;
+const MAX_TOKEN_BODY_BYTES = 4 * 1024;
+const MAX_ACTIVE_TOKENS = 50;
+const MIN_LOOPBACK_PORT = 1024;
+const MAX_LOOPBACK_PORT = 65535;
+const CODE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+const STATE_RE = /^[A-Za-z0-9._~-]{16,128}$/;
+const CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
+const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in redirect_uri
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const CONSENT_RL_PREFIX = "desktop:consent:u:";
+const TOKEN_RL_PREFIX = "desktop:token:ip:";
+
+interface ValidatedRedirect {
+  readonly href: string;
+  readonly redirectHost: string;
+}
+
+/**
+ * Strictly validates Desktop OAuth redirect URIs:
+ * - `http://127.0.0.1:<1024..65535>/auth/callback` (no credentials/query/hash)
+ * - `open-artifacts://auth/callback` (exact, no port/credentials/query/hash)
+ */
+export function validateDesktopRedirectUri(
+  raw: string | undefined,
+): ValidatedRedirect | null {
+  if (!raw || CONTROL_CHAR_RE.test(raw)) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.username || url.password || url.search || url.hash) return null;
+
+  if (url.protocol === "open-artifacts:") {
+    if (url.hostname !== "auth" || url.pathname !== "/callback" || url.port) {
+      return null;
+    }
+    return {
+      href: "open-artifacts://auth/callback",
+      redirectHost: "open-artifacts://auth/callback",
+    };
+  }
+
+  if (url.protocol === "http:") {
+    if (url.hostname !== "127.0.0.1" || url.pathname !== "/auth/callback") {
+      return null;
+    }
+    const port = Number(url.port);
+    if (
+      !Number.isInteger(port) ||
+      port < MIN_LOOPBACK_PORT ||
+      port > MAX_LOOPBACK_PORT
+    ) {
+      return null;
+    }
+    return {
+      href: `http://127.0.0.1:${port}/auth/callback`,
+      redirectHost: `127.0.0.1:${port}`,
+    };
+  }
+
+  return null;
+}
+
+function redirectNoStore(location: string): Response {
+  return new Response(null, {
+    status: 302,
+    headers: {
+      location,
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function tokenJson(status: number, body: Record<string, unknown>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      pragma: "no-cache",
+    },
+  });
+}
+
+function randomToken(): string {
+  return b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+async function s256Challenge(verifier: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    utf8Encoder.encode(verifier),
+  );
+  return b64urlEncode(new Uint8Array(digest));
+}
+
+function canAuthorizeDesktop(
+  user: NonNullable<ReturnType<typeof sessionUser>>,
+): boolean {
+  const who = callerOf(user);
+  return (
+    orgCan(user, "tokens.create", {
+      cap: capOfCaller(who),
+      suspended: suspendedMember(user),
+    }) && canConnect(user)
+  );
+}
+
+interface DesktopAuthRow {
+  user_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  state: string;
+}
+
+/**
+ * Mounts `/auth/desktop/authorize` (GET/POST) and `/auth/desktop/token` (POST).
+ * All routes are gated fail-closed by Quonfig flag `desktop.app` via `ROUTE_POLICY`.
+ * Reuses `CONSENT_TEMPLATE` verbatim (DoR: `design/screens/oauth-consent.html`, Task D4).
+ */
+export function mountDesktopAuth(app: AppType): void {
+  app.get(DESKTOP_AUTHORIZE_PATH, async (c: Context<AppEnv>) => {
+    const responseType = c.req.query("response_type");
+    const codeChallengeMethod = c.req.query("code_challenge_method");
+    const codeChallenge = c.req.query("code_challenge") ?? "";
+    const state = c.req.query("state") ?? "";
+    const redirect = validateDesktopRedirectUri(c.req.query("redirect_uri"));
+
+    if (
+      responseType !== "code" ||
+      codeChallengeMethod !== "S256" ||
+      !CODE_CHALLENGE_RE.test(codeChallenge) ||
+      !STATE_RE.test(state) ||
+      !redirect
+    ) {
+      return messagePage(
+        `Can't connect ${CLIENT_NAME}`,
+        "Invalid sign-in parameters. Start signing in again from Open Artifacts Desktop.",
+        400,
+      );
+    }
+
+    const url = new URL(c.req.url);
+    const here = `${url.pathname}${url.search}`;
+    const loginUrl = `${AUTH.login}?next=${encodeURIComponent(here)}`;
+    const user = sessionUser(c);
+    if (!user) {
+      return redirectNoStore(loginUrl);
+    }
+
+    if (!canAuthorizeDesktop(user)) {
+      return messagePage(
+        `Can't connect ${CLIENT_NAME}`,
+        "Ask an admin of this workspace for member access, then try connecting again.",
+        403,
+      );
+    }
+
+    const rl = c.env.RL_ANON;
+    if (
+      rl &&
+      !(await rl.limit({ key: `${CONSENT_RL_PREFIX}${user.id}` })).success
+    ) {
+      return messagePage(
+        "Too many requests",
+        "Wait a minute, then start signing in again from Open Artifacts Desktop.",
+        429,
+      );
+    }
+
+    const now = Date.now();
+    const handle = randomToken();
+    const handleHash = await sha256Hex(handle);
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        "delete from desktop_auth_codes where expires_at <= ?",
+      ).bind(now),
+      c.env.DB.prepare(
+        `insert into desktop_auth_codes
+          (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at)
+         values (?1, 'consent', ?2, ?3, ?4, ?5, ?6, ?7)`,
+      ).bind(
+        handleHash,
+        user.id,
+        redirect.href,
+        codeChallenge,
+        state,
+        now,
+        now + CONSENT_TTL_MS,
+      ),
+    ]);
+
+    const [csrfToken, settings] = await Promise.all([
+      formCsrf(c.env, CONSENT_SCOPE, user.id, handle),
+      getSettings(c.env),
+    ]);
+
+    // Verbatim reuse of CONSENT_TEMPLATE (DoR: design/screens/oauth-consent.html, Task D4).
+    const page = fillTemplate(CONSENT_TEMPLATE, {
+      client_name: CLIENT_NAME,
+      redirect_host: redirect.redirectHost,
+      user_email: user.email,
+      instance_name: settings.name,
+      instance_host: c.env.APP_HOST,
+      form_action: DESKTOP_AUTHORIZE_PATH,
+      csrf_token: csrfToken,
+      request_id: handle,
+      switch_url: loginUrl,
+    });
+    return pageResponse(page, 200);
+  });
+
+  app.post(DESKTOP_AUTHORIZE_PATH, async (c: Context<AppEnv>) => {
+    if (c.req.header("sec-fetch-site") === "cross-site") {
+      return messagePage(
+        `Can't connect ${CLIENT_NAME}`,
+        "Cross-site request.",
+        403,
+      );
+    }
+
+    const user = sessionUser(c);
+    if (!user) {
+      return messagePage(
+        "Logged out",
+        "Your session ended. Start signing in again from Open Artifacts Desktop.",
+        401,
+      );
+    }
+
+    let rawBody: Uint8Array;
+    try {
+      rawBody = await readCapped(c, MAX_FORM_BYTES);
+    } catch {
+      return messagePage(`Can't connect ${CLIENT_NAME}`, "Invalid form.", 400);
+    }
+
+    const params = new URLSearchParams(utf8Decoder.decode(rawBody));
+    const handle = params.get("request") ?? "";
+    const csrf = params.get("csrf") ?? "";
+    const decision = params.get("decision") ?? "";
+
+    if (
+      !handle ||
+      !(await checkFormCsrf(c.env, CONSENT_SCOPE, user.id, handle, csrf))
+    ) {
+      return messagePage(
+        "This page expired",
+        "Start signing in again from Open Artifacts Desktop.",
+        403,
+      );
+    }
+
+    const now = Date.now();
+    const handleHash = await sha256Hex(handle);
+    const pending = await c.env.DB.prepare(
+      `delete from desktop_auth_codes
+       where token_hash = ?1 and kind = 'consent' and user_id = ?2 and expires_at > ?3
+       returning user_id, redirect_uri, code_challenge, state`,
+    )
+      .bind(handleHash, user.id, now)
+      .first<DesktopAuthRow>();
+
+    if (!pending) {
+      return messagePage(
+        "This page expired",
+        "Start signing in again from Open Artifacts Desktop.",
+        403,
+      );
+    }
+
+    if (decision !== "approve") {
+      return redirectNoStore(
+        `${pending.redirect_uri}?error=access_denied&state=${encodeURIComponent(pending.state)}`,
+      );
+    }
+
+    const freshUser = await getUser(c.env, user.id);
+    if (!freshUser) {
+      return messagePage(
+        "Logged out",
+        "Your session ended. Start signing in again from Open Artifacts Desktop.",
+        401,
+      );
+    }
+    if (!canAuthorizeDesktop(freshUser)) {
+      return messagePage(
+        `Can't connect ${CLIENT_NAME}`,
+        "Ask an admin of this workspace for member access, then try connecting again.",
+        403,
+      );
+    }
+
+    const code = randomToken();
+    const codeHash = await sha256Hex(code);
+    await c.env.DB.prepare(
+      `insert into desktop_auth_codes
+        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at)
+       values (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7)`,
+    )
+      .bind(
+        codeHash,
+        freshUser.id,
+        pending.redirect_uri,
+        pending.code_challenge,
+        pending.state,
+        now,
+        now + CODE_TTL_MS,
+      )
+      .run();
+
+    return redirectNoStore(
+      `${pending.redirect_uri}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(pending.state)}`,
+    );
+  });
+
+  app.post(DESKTOP_TOKEN_PATH, async (c: Context<AppEnv>) => {
+    const rl = c.env.RL_ANON;
+    const ip = ipKey(c.req.header("cf-connecting-ip") ?? "") ?? "unknown";
+    if (rl && !(await rl.limit({ key: `${TOKEN_RL_PREFIX}${ip}` })).success) {
+      return tokenJson(429, { error: "temporarily_unavailable" });
+    }
+
+    let rawBody: Uint8Array;
+    try {
+      rawBody = await readCapped(c, MAX_TOKEN_BODY_BYTES);
+    } catch {
+      return tokenJson(400, { error: "invalid_request" });
+    }
+
+    const params = new URLSearchParams(utf8Decoder.decode(rawBody));
+    const grantType = params.get("grant_type");
+    const code = params.get("code") ?? "";
+    const codeVerifier = params.get("code_verifier") ?? "";
+    const redirect = validateDesktopRedirectUri(
+      params.get("redirect_uri") ?? undefined,
+    );
+
+    if (
+      grantType !== "authorization_code" ||
+      !CODE_RE.test(code) ||
+      !VERIFIER_RE.test(codeVerifier) ||
+      !redirect
+    ) {
+      return tokenJson(400, { error: "invalid_request" });
+    }
+
+    const now = Date.now();
+    const codeHash = await sha256Hex(code);
+
+    // Atomically consume the single-use code BEFORE checking verifier/redirect
+    // so any failed attempt burns the code and blocks brute-force or replay.
+    const row = await c.env.DB.prepare(
+      `delete from desktop_auth_codes
+       where token_hash = ?1 and kind = 'code' and expires_at > ?2
+       returning user_id, redirect_uri, code_challenge, state`,
+    )
+      .bind(codeHash, now)
+      .first<DesktopAuthRow>();
+
+    if (!row) {
+      return tokenJson(400, { error: "invalid_grant" });
+    }
+
+    const computedChallenge = await s256Challenge(codeVerifier);
+    const challengeMatches = await sameKey(
+      computedChallenge,
+      row.code_challenge,
+    );
+    if (row.redirect_uri !== redirect.href || !challengeMatches) {
+      return tokenJson(400, { error: "invalid_grant" });
+    }
+
+    const user = await getUser(c.env, row.user_id);
+    if (!user || !canAuthorizeDesktop(user)) {
+      return tokenJson(403, { error: "access_denied" });
+    }
+
+    const flags = await runtimeFlags(c.env, user, execCtx(c));
+    if (flags[DESKTOP_APP_FLAG] !== true) {
+      return tokenJson(404, { error: "not_found" });
+    }
+
+    const tokenId = newId();
+    const pat = newPat();
+    const patHash = await sha256Hex(pat);
+    const [insertRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `insert into tokens (id, user_id, label, token_hash, created_at, scope)
+         select ?1, ?2, ?3, ?4, ?5, 'full'
+         where (select count(*) from tokens where user_id = ?2 and revoked_at is null) < ?6
+           and exists (select 1 from users where id = ?2 and status = 'active')`,
+      ).bind(tokenId, user.id, TOKEN_LABEL, patHash, now, MAX_ACTIVE_TOKENS),
+      audit(
+        c.env,
+        "token.create",
+        { type: "token", id: tokenId },
+        userActor(user.id),
+        {
+          detail: { label: TOKEN_LABEL, scope: "full" },
+          when: { sql: "changes() > 0", args: [] },
+        },
+      ),
+    ]);
+
+    if (!insertRes || insertRes.meta.changes === 0) {
+      const stillActive = await getUser(c.env, user.id);
+      if (!stillActive) {
+        return tokenJson(403, { error: "access_denied" });
+      }
+      return tokenJson(409, {
+        error: "token_limit_reached",
+        error_description: `At most ${MAX_ACTIVE_TOKENS} active tokens; revoke one in Settings first.`,
+      });
+    }
+
+    return tokenJson(200, {
+      token_type: "Bearer",
+      session_token: pat,
+      access_token: pat,
+      token_id: tokenId,
+    });
+  });
+}

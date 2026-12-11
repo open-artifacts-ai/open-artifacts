@@ -1071,13 +1071,17 @@ export type AccessChangePreview = z.infer<typeof AccessChangePreviewSchema>;
  *   its own domain;
  * - google_after_code: a personal Google account works after a one-time
  *   code to the address, first login only;
- * - email_code: an email code alone.
+ * - email_code: an email code alone;
+ * - access: Cloudflare Access admits them (an Access install lets in an
+ *   active row, or a share's address as a guest; who passes the Access
+ *   policy is the operator's call) (#4256).
  */
 export const LoginWaySchema = z.enum([
   "google",
   "google_workspace",
   "google_after_code",
   "email_code",
+  "access",
 ]);
 export type LoginWay = z.infer<typeof LoginWaySchema>;
 
