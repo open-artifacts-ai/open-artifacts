@@ -91,8 +91,9 @@ it("search carries spaceId", async () => {
 it("off the library, ?space= belongs to the page: it's never cleared (the header search mounts everywhere)", async () => {
   // /settings/spaces?space=<id> names a space the admin may have no role in.
   const router = mountHosted("/settings/profile?space=SpCliNpQrSt4uVwX");
-  // /me has answered once the sidebar's Spaces section shows.
-  await screen.findByRole("navigation", { name: "Spaces" });
+  // /me has answered once the sidebar's Team folders section shows
+  // (folders.enabled is GA, so the rail names spaces Team folders).
+  await screen.findByRole("navigation", { name: "Team folders" });
   expect(router.state.location.search).toEqual({ space: "SpCliNpQrSt4uVwX" });
   // The header search isn't scoped there either.
   expect(
@@ -168,8 +169,9 @@ it("without a space name the notice says this space", async () => {
   ).toBeVisible();
 });
 
-it("other errors keep Couldn't load the library", async () => {
+it("other errors keep Couldn't load Library", async () => {
   mountHosted(`/?space=${ENG}`, true, undefined, [serverError]);
-  expect(await screen.findByText("Couldn't load the library.")).toBeVisible();
+  // library.header_v2 is GA: its error state (LibraryErrorV2).
+  expect(await screen.findByText("Couldn't load Library")).toBeVisible();
   expect(screen.queryByText(/You no longer have access/)).toBeNull();
 });

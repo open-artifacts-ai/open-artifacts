@@ -11,7 +11,11 @@ import {
 } from "@oa/shared";
 import { describe, expect, it, vi } from "vitest";
 import { createPat } from "../src/auth/pat.js";
-import { type FlagCache, resetFlagsMemoryCache } from "../src/flags/index.js";
+import {
+  type FlagCache,
+  offlineFlags,
+  resetFlagsMemoryCache,
+} from "../src/flags/index.js";
 import {
   coreFormatHabits,
   docFormatLine,
@@ -128,6 +132,10 @@ function toolSections(md: string): Map<string, string> {
   return out;
 }
 
+// GA flags that change what the skill advertises default on; "all off" must
+// set their kill-switch explicitly.
+const GA_SKILL_OFF = "folders.enabled=false,docs.suggesting_and_ask_bar=false";
+
 describe("skill.md drift", () => {
   it("enforces terse chat, Open Artifacts page-for-detail, and 140-char non-user output", async () => {
     const core = await skill();
@@ -221,7 +229,7 @@ describe("skill.md drift", () => {
         APP_HOST: string;
       } & Parameters<typeof busOn>[0];
       const { plan, docBytes } = dataLimits(e);
-      const features = formatFeaturesOf(e as never, {});
+      const features = formatFeaturesOf(e as never, offlineFlags(e as never));
       const v: Record<string, string> = {
         ...planText(plan, docBytes),
         origin: skillOrigin(e.APP_HOST),
@@ -280,7 +288,7 @@ describe("skill.md drift", () => {
       // The skill documents the exact tool set tools/list offers in both
       // folders.enabled=false and folders.enabled=true so clients never hit a
       // tools/list vs /skill/tools.md refetch loop.
-      const offEnv = E({ FEATURES, FLAG_OVERRIDES: "" });
+      const offEnv = E({ FEATURES, FLAG_OVERRIDES: GA_SKILL_OFF });
       const cOff = await connect(pat, { env: offEnv });
       const { tools: offTools } = await cOff.listTools();
       await cOff.close();
@@ -977,8 +985,18 @@ describe("GET /skill.md", () => {
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
     expect(r.headers.get("set-cookie")).toBeNull();
     const etag = r.headers.get("etag");
-    // Spaces off (the default test env): the no-spaces template's hash.
-    expect(etag).toBe(`"${VERSION}-free-nospaces-${SKILL_HASH_NO_SPACES}"`);
+    // Spaces off (the default test env) with GA folders on: a flag-aware
+    // ETag, distinct from the bare no-spaces template hash, which is what
+    // the kill-switched (all flags off) skill still serves.
+    const base = `"${VERSION}-free-nospaces-${SKILL_HASH_NO_SPACES}"`;
+    expect(etag).toMatch(new RegExp(`^"${VERSION}-free-nospaces-[0-9a-f]+"$`));
+    expect(etag).not.toBe(base);
+    const off = await get(
+      `${APP}/skill.md`,
+      {},
+      E({ FLAG_OVERRIDES: GA_SKILL_OFF }),
+    );
+    expect(off.headers.get("etag")).toBe(base);
     const nm = await get(`${APP}/skill.md`, {
       headers: { "if-none-match": etag ?? "" },
     });
@@ -1040,7 +1058,13 @@ describe("GET /skill.md", () => {
     const rt = await c.readResource({ uri: RUNTIME_DOC_URI });
     const rtBody = (rt.contents[0] as { text?: string }).text;
     expect(rtBody).toBe(
-      RUNTIME_DOC("free", "http://app.localhost/skill.md", undefined, false),
+      RUNTIME_DOC(
+        "free",
+        "http://app.localhost/skill.md",
+        undefined,
+        false,
+        formatFeaturesOf(E() as never, offlineFlags(E() as never)),
+      ),
     );
     await c.close();
   });
@@ -1355,7 +1379,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const offEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const core = await skill(offEnv);
     const files = await skillPart("files", offEnv);
@@ -1389,11 +1413,15 @@ describe("flag-aware format selection & collaboration habits", () => {
   });
 
   it("slides.enabled ON: advertises Native Slides without advertising disabled Docs or Folders, with distinct ETag", async () => {
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const slidesEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "slides.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
     const core = await skill(slidesEnv);
     const files = await skillPart("files", slidesEnv);
@@ -1454,11 +1482,15 @@ describe("flag-aware format selection & collaboration habits", () => {
   });
 
   it("folders.enabled ON: advertises folderId and suggest_folder without advertising disabled Slides or Docs", async () => {
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const foldersEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "folders.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
     const core = await skill(foldersEnv);
     const files = await skillPart("files", foldersEnv);
@@ -1481,12 +1513,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     const docsOnlyEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const docsSuggestEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.suggesting_and_ask_bar`,
     });
 
     const coreNoSuggest = await skill(docsOnlyEnv);
@@ -1515,7 +1547,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const suggestWithoutDocs = E({
       PLAN: "free",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.suggesting_and_ask_bar`,
     });
     const coreClosed = await skill(suggestWithoutDocs);
     const filesClosed = await skillPart("files", suggestWithoutDocs);
@@ -1531,7 +1563,11 @@ describe("flag-aware format selection & collaboration habits", () => {
     );
     const pat = (await createPat(env, u.userId, "flags")).token;
 
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const cOff = await connect(pat, { env: offEnv });
     try {
       const insOff = cOff.getInstructions() ?? "";
@@ -1595,7 +1631,11 @@ describe("flag-aware format selection & collaboration habits", () => {
   });
 
   it("/skill/tools.md gates slides docs, folder tools, and edit_doc suggest: true strictly on their flags", async () => {
-    const offEnv = E({ PLAN: "paid", DOCS_PREVIEW: "", FLAG_OVERRIDES: "" });
+    const offEnv = E({
+      PLAN: "paid",
+      DOCS_PREVIEW: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
+    });
     const toolsOff = await skillPart("tools", offEnv);
     const offMap = toolSections(toolsOff);
 
@@ -1632,7 +1672,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const slidesEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "slides.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},slides.enabled`,
     });
     const toolsSlides = await skillPart("tools", slidesEnv);
     const slidesMap = toolSections(toolsSlides);
@@ -1658,7 +1698,7 @@ describe("flag-aware format selection & collaboration habits", () => {
     const foldersEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "",
-      FLAG_OVERRIDES: "folders.enabled",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},folders.enabled`,
     });
     const toolsFolders = await skillPart("tools", foldersEnv);
     const foldersMap = toolSections(toolsFolders);
@@ -1684,12 +1724,12 @@ describe("flag-aware format selection & collaboration habits", () => {
     const docsOnlyEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "",
+      FLAG_OVERRIDES: GA_SKILL_OFF,
     });
     const docsSuggestEnv = E({
       PLAN: "paid",
       DOCS_PREVIEW: "1",
-      FLAG_OVERRIDES: "docs.suggesting_and_ask_bar",
+      FLAG_OVERRIDES: `${GA_SKILL_OFF},docs.suggesting_and_ask_bar`,
     });
     const editOff = toolSections(await skillPart("tools", docsOnlyEnv)).get(
       "edit_doc",
@@ -1820,7 +1860,7 @@ describe("flag-aware format selection & collaboration habits", () => {
       [
         "all-off",
         "",
-        "",
+        GA_SKILL_OFF,
         { docs: false, docSuggest: false, slides: false, folders: false },
       ],
       [

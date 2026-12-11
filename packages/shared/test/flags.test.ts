@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_RUNTIME_FLAGS,
+  GA_RUNTIME_FLAGS,
   isRuntimeFlagKey,
   parseFlagOverrides,
   RUNTIME_FLAGS,
@@ -8,7 +9,7 @@ import {
 } from "../src/flags.js";
 
 describe("runtime flag registry (#3947)", () => {
-  it("names every runtime flag and compiles every default off", () => {
+  it("names every runtime flag, compiles GA flags on and every other flag off", () => {
     expect(RUNTIME_FLAGS).toEqual([
       "design.enabled",
       "slides.enabled",
@@ -34,8 +35,30 @@ describe("runtime flag registry (#3947)", () => {
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
     );
+    expect([...GA_RUNTIME_FLAGS].sort()).toEqual(
+      [
+        "artifacts.pdf_export",
+        "asks.phase2",
+        "comments.ask_cards_v2",
+        "docs.suggesting_and_ask_bar",
+        "folders.enabled",
+        "inbox.search_v2",
+        "library.header_v2",
+      ].sort(),
+    );
+    const ga = new Set<string>(GA_RUNTIME_FLAGS);
     for (const key of RUNTIME_FLAGS)
-      expect(DEFAULT_RUNTIME_FLAGS[key], key).toBe(false);
+      expect(DEFAULT_RUNTIME_FLAGS[key], key).toBe(ga.has(key));
+  });
+
+  it("keeps every GA flag a kill-switch: FLAG_OVERRIDES=<key>=false parses to off", () => {
+    for (const key of GA_RUNTIME_FLAGS) {
+      const merged = {
+        ...DEFAULT_RUNTIME_FLAGS,
+        ...parseFlagOverrides(`${key}=false`),
+      };
+      expect(merged[key], key).toBe(false);
+    }
   });
 
   it("isRuntimeFlagKey accepts only runtime flag keys", () => {
@@ -89,24 +112,31 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.inline_edit": _omittedInlineEdit,
       ...olderServerFlags
     } = DEFAULT_RUNTIME_FLAGS;
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
-      DEFAULT_RUNTIME_FLAGS,
-    );
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
+      ...DEFAULT_RUNTIME_FLAGS,
+      "slides.enabled": false,
+      "inbox.search_v2": false,
+      "artifacts.inline_edit": false,
+    });
   });
 
   it("RuntimeFlagsSchema defaults docs.suggesting_and_ask_bar to false when omitted (deploy skew)", () => {
     const { "docs.suggesting_and_ask_bar": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
-      DEFAULT_RUNTIME_FLAGS,
-    );
+    // An older server without the key lacks the feature: off, even for a GA flag.
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
+      ...DEFAULT_RUNTIME_FLAGS,
+      "docs.suggesting_and_ask_bar": false,
+    });
   });
   it("RuntimeFlagsSchema defaults library.header_v2 to false when omitted (deploy skew)", () => {
     const { "library.header_v2": _omitted, ...olderServerFlags } =
       DEFAULT_RUNTIME_FLAGS;
-    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
-      DEFAULT_RUNTIME_FLAGS,
-    );
+    // An older server without the key lacks the feature: off, even for a GA flag.
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual({
+      ...DEFAULT_RUNTIME_FLAGS,
+      "library.header_v2": false,
+    });
   });
   it("RuntimeFlagsSchema defaults library.dnd_context_menu to false when omitted (deploy skew)", () => {
     const { "library.dnd_context_menu": _omitted, ...olderServerFlags } =

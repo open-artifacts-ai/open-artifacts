@@ -31,7 +31,7 @@ function useMePassiveQuery() {
 
 /**
  * A runtime rollout flag, as /me reports it, falling back to the compiled
- * default (all off) before /me loads, on an older server, or when rendered
+ * default (GA flags on, the rest off) before /me loads, on an older server, or when rendered
  * outside a QueryClientProvider (e.g. standalone component unit tests). A
  * passive observer: it reads whatever useMe fetched and never fetches itself,
  * so mounting it doesn't refetch a failed (anonymous) /me. PR #3947.

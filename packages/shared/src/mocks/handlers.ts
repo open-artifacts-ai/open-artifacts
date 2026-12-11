@@ -264,7 +264,7 @@ export type MockOptions = {
   github?: GithubMockOptions;
   /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
   flags?: Partial<RuntimeFlags> & Record<string, boolean>;
-  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is true). */
+  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is passed true; folders are GA, but demo data stays opt-in). */
   seedFolders?: boolean;
   /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
   esigning?: boolean | EsigningMockOptions;
@@ -1119,7 +1119,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     needle: string,
   ): SearchHit => {
     const base = withShareCount(a, req);
-    const refs = opts.flags?.["folders.enabled"]
+    const refs = me.flags["folders.enabled"]
       ? folders.folderRefsFor(a.id)
       : null;
     return {
@@ -1927,7 +1927,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             dataWriters: a.dataWriters,
           });
         const refs =
-          !isAnon(request) && opts.flags?.["folders.enabled"]
+          !isAnon(request) && me.flags["folders.enabled"]
             ? folders.folderRefsFor(a.id)
             : null;
         return HttpResponse.json({
@@ -2312,7 +2312,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           (x, y) =>
             y.deletedAt.localeCompare(x.deletedAt) || y.id.localeCompare(x.id),
         );
-      const foldersOn = Boolean(opts.flags?.["folders.enabled"]);
+      const foldersOn = Boolean(me.flags["folders.enabled"]);
       const trashedFolders = foldersOn
         ? folders.trashedFolders(spaceId)
         : undefined;

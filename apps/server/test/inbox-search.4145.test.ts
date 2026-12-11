@@ -42,6 +42,8 @@ const E_ON = {
   ...E,
   FLAG_OVERRIDES: "inbox.search_v2=true,folders.enabled=true",
 } as Env;
+// Kill-switch: inbox.search_v2 is GA (default on), so off must be explicit.
+const E_OFF = { ...E, FLAG_OVERRIDES: "inbox.search_v2=false" } as Env;
 const tag = newId().slice(0, 6).toLowerCase();
 
 type U = { cookie: string; userId: string; member: Member; email: string };
@@ -456,16 +458,18 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
   });
 
   it("fails closed with 404 on /search and /facets when inbox.search_v2 is OFF, leaving /me/inbox unchanged", async () => {
-    expect((await searchApi(alice.cookie, { q: "is:unread" }, E)).status).toBe(
-      404,
-    );
-    expect((await searchApi(null, {}, E)).status).toBe(404);
-    expect((await facetsApi(alice.cookie, { kind: "page" }, E)).status).toBe(
-      404,
-    );
-    expect((await facetsApi(null, { kind: "page" }, E)).status).toBe(404);
+    expect(
+      (await searchApi(alice.cookie, { q: "is:unread" }, E_OFF)).status,
+    ).toBe(404);
+    expect((await searchApi(null, {}, E_OFF)).status).toBe(404);
+    expect(
+      (await facetsApi(alice.cookie, { kind: "page" }, E_OFF)).status,
+    ).toBe(404);
+    expect((await facetsApi(null, { kind: "page" }, E_OFF)).status).toBe(404);
     // Existing /me/inbox stays untouched
-    expect((await api(app, R.meInbox, alice.cookie, {}, E)).status).toBe(200);
+    expect((await api(app, R.meInbox, alice.cookie, {}, E_OFF)).status).toBe(
+      200,
+    );
   });
 
   it("requires authentication when inbox.search_v2 is ON and rejects invalid params cleanly", async () => {

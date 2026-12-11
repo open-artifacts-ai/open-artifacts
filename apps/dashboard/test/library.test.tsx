@@ -2,7 +2,7 @@ import type { ArtifactSummary, OAuthClient, Token } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   arts,
   calls,
@@ -16,9 +16,35 @@ import {
 
 installHarness();
 
+// This file covers the legacy Library header (kill-switch: library.header_v2
+// off); the v2 header is covered in library-header-v2.test.tsx.
+const legacyFlags = { ...fixtures.me.flags, "library.header_v2": false };
+beforeEach(() => {
+  server.use(
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json({ ...fixtures.me, flags: legacyFlags }),
+    ),
+  );
+});
+
 const link = (name: string) => screen.findByRole("link", { name });
 
 describe("Library", () => {
+  it("a load error shows the legacy Couldn't load the library alert", async () => {
+    server.use(
+      http.get("*/api/v1/artifacts", () =>
+        HttpResponse.json(
+          { error: { code: "internal", message: "boom" } },
+          { status: 500 },
+        ),
+      ),
+    );
+    mount("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Couldn't load the library.",
+    );
+  });
+
   it("renders one card per artifact", async () => {
     mount("/");
     for (const a of arts)
@@ -91,9 +117,10 @@ describe("Library", () => {
     fireEvent.keyDown(menu, { key: "ArrowDown" });
     await screen.findByRole("menuitem", { name: "Share…" });
     expect(screen.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    // folders.enabled is on by default (GA), so owned rows offer a move.
     expect(
-      screen.queryByRole("menuitem", { name: "Move to folder…" }),
-    ).toBeNull();
+      screen.getByRole("menuitem", { name: "Move to folder…" }),
+    ).toBeVisible();
     fireEvent.click(screen.getByRole("menuitem", { name: "Share…" }));
     await screen.findByRole("combobox", { name: "Invite role" });
     expect(router.state.location.search).toMatchObject({
@@ -250,7 +277,7 @@ describe("Library", () => {
       http.get("*/api/v1/me", () =>
         HttpResponse.json({
           ...fixtures.me,
-          flags: { ...fixtures.me.flags, "slides.enabled": true },
+          flags: { ...legacyFlags, "slides.enabled": true },
         }),
       ),
     );

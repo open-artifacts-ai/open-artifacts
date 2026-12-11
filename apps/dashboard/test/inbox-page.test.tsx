@@ -63,11 +63,19 @@ const sampleInbox = (): Inbox => ({
   counts: { needsYou: 2, unreadUpdates: 1 },
 });
 
+/** This file covers the legacy Inbox page: the kill-switch path with
+    inbox.search_v2 off (on, SearchableInbox replaces it; see
+    inbox-search-ui.test.tsx). */
+const legacyMe = () => {
+  const me = structuredClone(fixtures.me);
+  return { ...me, flags: { ...me.flags, "inbox.search_v2": false } };
+};
+
 const withInbox = (data: Inbox = sampleInbox()) => {
   server.use(
     http.get(`*${R.me}`, () =>
       HttpResponse.json({
-        ...structuredClone(fixtures.me),
+        ...legacyMe(),
         inbox: data.counts,
       }),
     ),
@@ -76,7 +84,7 @@ const withInbox = (data: Inbox = sampleInbox()) => {
 };
 
 describe("Inbox page (#3017)", () => {
-  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Agents (#3534)", async () => {
+  it("orders sidebar primary nav as Library, Inbox (with Needs you count), Decisions, Agents (#3534)", async () => {
     const data = sampleInbox();
     server.use(
       http.get(`*${R.me}`, () =>
@@ -93,14 +101,17 @@ describe("Inbox page (#3017)", () => {
     await screen.findByRole("link", { name: /Inbox/ });
     const primary = screen.getByRole("navigation", { name: "Primary" });
     const links = within(primary).getAllByRole("link");
-    expect(links).toHaveLength(3);
+    expect(links).toHaveLength(4);
     expect(links[0]).toHaveAttribute("href", "/");
     expect(links[0]).toHaveTextContent("Library");
     expect(links[1]).toHaveAttribute("href", "/inbox");
     expect(links[1]).toHaveTextContent("Inbox");
     expect(links[1]).toHaveTextContent("2");
-    expect(links[2]).toHaveAttribute("href", "/agents");
-    expect(links[2]).toHaveTextContent("Agents");
+    // asks.phase2 (GA) adds Decisions after Inbox.
+    expect(links[2]).toHaveAttribute("href", "/decisions");
+    expect(links[2]).toHaveTextContent("Decisions");
+    expect(links[3]).toHaveAttribute("href", "/agents");
+    expect(links[3]).toHaveTextContent("Agents");
   });
 
   it("renders Needs you, Updates, and Decisions tabs with no answer buttons", async () => {
@@ -232,7 +243,7 @@ describe("Inbox page (#3017)", () => {
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...structuredClone(fixtures.me),
+          ...legacyMe(),
           inbox: inboxData.counts,
         }),
       ),
@@ -340,7 +351,7 @@ describe("Inbox page (#3017)", () => {
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...structuredClone(fixtures.me),
+          ...legacyMe(),
           inbox: inboxData.counts,
         }),
       ),

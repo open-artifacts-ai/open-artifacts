@@ -14,7 +14,7 @@ const drag = (type: string, types = ["Files"]) =>
 describe("library drop zone", () => {
   it("shows the overlay for file drags only, survives nested enter/leave, Esc cancels", async () => {
     mount("/");
-    await screen.findByRole("button", { name: "Upload files" });
+    await screen.findByTestId("upload-files");
     drag("dragenter", ["text/plain"]);
     expect(screen.queryByText(/Drop files/)).toBeNull();
     drag("dragenter");

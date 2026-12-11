@@ -36,7 +36,7 @@ import { hasAccessChanges } from "../folders/accessSummary";
 import { api } from "./client";
 import { qk } from "./queries";
 import { shouldRetry } from "./queryClient";
-import { useFlag } from "./useFlag";
+import { useFlagState } from "./useFlag";
 
 const FolderPageSchema = PageSchema(FolderSchema);
 const TrashFolderResultSchema = z.object({ pages: z.number().int() });
@@ -101,7 +101,10 @@ const withQuery = (
  */
 function useFolderQueryGate() {
   const qc = useQueryClient();
-  const foldersEnabled = useFlag("folders.enabled");
+  // No folder request until /me says on, and none on 401/error: the flag's
+  // compiled default is on (GA), so useFlag's pre-/me fallback would fire
+  // folder calls on a kill-switched install before /me lands.
+  const foldersEnabled = useFlagState("folders.enabled") === true;
   const foldersEnabledRef = useRef(foldersEnabled);
   foldersEnabledRef.current = foldersEnabled;
   const prevFoldersEnabledRef = useRef(foldersEnabled);

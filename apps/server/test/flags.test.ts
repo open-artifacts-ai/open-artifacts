@@ -52,10 +52,11 @@ const user = {
   email: "owner@example.com",
 };
 
+// A rollout flag (compiled default off), so "fails closed" reads as false.
 const snap = (folders: boolean): FlagSnapshot => ({
   configs: [
     {
-      key: "folders.enabled",
+      key: "agents.consolidated_view",
       type: "feature_flag",
       valueType: "bool",
       default: {
@@ -104,7 +105,8 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     }) as unknown as typeof fetch;
     const out = await runtimeFlags(
       E({
-        FLAG_OVERRIDES: "folders.enabled=true, comments.ask_cards_v2",
+        // A GA kill-switch (=false) and a bare key that turns a rollout flag on.
+        FLAG_OVERRIDES: "folders.enabled=false, agents.consolidated_view",
         FEATURES: "page_chat",
       }),
       user,
@@ -116,20 +118,20 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "design.enabled": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
-      "folders.enabled": true,
+      "folders.enabled": false,
       "comments.page_chat": true,
       "comments.ask_cards_v2": true,
-      "agents.consolidated_view": false,
+      "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
-      "artifacts.pdf_export": false,
+      "artifacts.pdf_export": true,
       "artifacts.streams": false,
-      "asks.phase2": false,
+      "asks.phase2": true,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": false,
-      "inbox.search_v2": false,
+      "docs.suggesting_and_ask_bar": true,
+      "inbox.search_v2": true,
       "artifacts.inline_edit": false,
-      "library.header_v2": false,
+      "library.header_v2": true,
       "library.dnd_context_menu": false,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
@@ -287,7 +289,7 @@ describe("online evaluation", () => {
       "https://primary.quonfig.com/api/v2/configs",
       "https://secondary.quonfig.com/api/v2/configs",
     ]);
-    expect(out["folders.enabled"]).toBe(true);
+    expect(out["agents.consolidated_view"]).toBe(true);
   });
 
   it("fails closed to compiled defaults on malformed envelopes", async () => {
@@ -359,7 +361,7 @@ describe("caching and stale-while-revalidate", () => {
         now,
       },
     );
-    expect(out["folders.enabled"]).toBe(true);
+    expect(out["agents.consolidated_view"]).toBe(true);
     expect(calls).toBe(0);
   });
 
@@ -391,7 +393,7 @@ describe("caching and stale-while-revalidate", () => {
         now,
       },
     );
-    expect(first["folders.enabled"]).toBe(true);
+    expect(first["agents.consolidated_view"]).toBe(true);
     // The cold-path cache write is waitUntil'd too (#3948); await and clear it
     // so the stale-read step below sees only its own refresh.
     expect(pending.length).toBe(1);
@@ -412,7 +414,7 @@ describe("caching and stale-while-revalidate", () => {
       },
     );
     // The stale value is served immediately, and a refresh was scheduled.
-    expect(stale["folders.enabled"]).toBe(true);
+    expect(stale["agents.consolidated_view"]).toBe(true);
     expect(pending.length).toBe(1);
     await pending[0];
 
@@ -427,7 +429,7 @@ describe("caching and stale-while-revalidate", () => {
         now,
       },
     );
-    expect(fresh["folders.enabled"]).toBe(false);
+    expect(fresh["agents.consolidated_view"]).toBe(false);
   });
 
   it("allowStale: false serves fresh TTL cache, awaits refresh when expired, and fails closed if refresh fails", async () => {
@@ -458,7 +460,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache, now, allowStale: false },
     );
-    expect(first["folders.enabled"]).toBe(true);
+    expect(first["agents.consolidated_view"]).toBe(true);
     expect(calls).toBe(1);
     await Promise.all(pending.splice(0));
 
@@ -470,7 +472,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache, now, allowStale: false },
     );
-    expect(withinTtl["folders.enabled"]).toBe(true);
+    expect(withinTtl["agents.consolidated_view"]).toBe(true);
     expect(calls).toBe(1);
 
     // Past TTL and upstream flipped to false: MUST await refresh and NEVER serve stale true.
@@ -482,7 +484,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache, now, allowStale: false },
     );
-    expect(afterFlip["folders.enabled"]).toBe(false);
+    expect(afterFlip["agents.consolidated_view"]).toBe(false);
     expect(calls).toBe(2);
     await Promise.all(pending.splice(0));
 
@@ -495,7 +497,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache: fakeCache(), now, allowStale: false },
     );
-    expect(seeded["folders.enabled"]).toBe(true);
+    expect(seeded["agents.consolidated_view"]).toBe(true);
     await Promise.all(pending.splice(0));
 
     t = 65_000;
@@ -506,7 +508,7 @@ describe("caching and stale-while-revalidate", () => {
       ctx,
       { fetchImpl, cache: fakeCache(), now, allowStale: false },
     );
-    expect(failClosed["folders.enabled"]).toBe(false);
+    expect(failClosed["agents.consolidated_view"]).toBe(false);
   });
 
   it("cachedRuntimeFlags never fetches over HTTP on cold or expired caches and serves fresh memory/edge cache", async () => {
@@ -552,7 +554,7 @@ describe("caching and stale-while-revalidate", () => {
         user,
         { cache, now },
       );
-      expect(fromEdge["folders.enabled"]).toBe(true);
+      expect(fromEdge["agents.consolidated_view"]).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Within TTL -> served from memory cache even with an empty edge cache.
@@ -562,7 +564,7 @@ describe("caching and stale-while-revalidate", () => {
         user,
         { cache: fakeCache(), now },
       );
-      expect(fromMem["folders.enabled"]).toBe(true);
+      expect(fromMem["agents.consolidated_view"]).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
 
       // Past 30s TTL -> fails closed to offlineFlags with zero fetches (no SWR).
@@ -572,7 +574,7 @@ describe("caching and stale-while-revalidate", () => {
         user,
         { cache, now },
       );
-      expect(expired["folders.enabled"]).toBe(false);
+      expect(expired["agents.consolidated_view"]).toBe(false);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
@@ -636,14 +638,14 @@ describe("cache key isolation (#3948)", () => {
       undefined,
       { fetchImpl, cache },
     );
-    expect(a["folders.enabled"]).toBe(true);
+    expect(a["agents.consolidated_view"]).toBe(true);
     const b = await runtimeFlags(
       E({ QUONFIG_SDK_KEY: keyB }),
       user,
       undefined,
       { fetchImpl, cache },
     );
-    expect(b["folders.enabled"]).toBe(false);
+    expect(b["agents.consolidated_view"]).toBe(false);
     // Back to A: still its own snapshot, no collision with B.
     const a2 = await runtimeFlags(
       E({ QUONFIG_SDK_KEY: keyA }),
@@ -651,7 +653,7 @@ describe("cache key isolation (#3948)", () => {
       undefined,
       { fetchImpl, cache },
     );
-    expect(a2["folders.enabled"]).toBe(true);
+    expect(a2["agents.consolidated_view"]).toBe(true);
   });
 });
 
@@ -704,7 +706,7 @@ describe("GET /api/v1/me flags payload", () => {
       E({
         ENVIRONMENT: "dev",
         FEATURES: "page_chat",
-        FLAG_OVERRIDES: "folders.enabled",
+        FLAG_OVERRIDES: "agents.consolidated_view, comments.ask_cards_v2=false",
       }),
     );
     expect(r.status).toBe(200);
@@ -717,17 +719,17 @@ describe("GET /api/v1/me flags payload", () => {
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": false,
-      "agents.consolidated_view": false,
+      "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
-      "artifacts.pdf_export": false,
+      "artifacts.pdf_export": true,
       "artifacts.streams": false,
-      "asks.phase2": false,
+      "asks.phase2": true,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": false,
-      "inbox.search_v2": false,
+      "docs.suggesting_and_ask_bar": true,
+      "inbox.search_v2": true,
       "artifacts.inline_edit": false,
-      "library.header_v2": false,
+      "library.header_v2": true,
       "library.dnd_context_menu": false,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
@@ -749,7 +751,7 @@ describe("evaluateSnapshot reachability", () => {
       undefined,
       buildFlagContexts(E({}), user),
     );
-    expect(flags["folders.enabled"]).toBe(true);
+    expect(flags["agents.consolidated_view"]).toBe(true);
     expect(flags satisfies RuntimeFlags).toBeTruthy();
   });
 });

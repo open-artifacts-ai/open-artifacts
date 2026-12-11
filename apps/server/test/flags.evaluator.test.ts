@@ -56,26 +56,26 @@ const ctx = (
 });
 
 describe("evaluateSnapshot (#3947)", () => {
-  it("keeps the compiled default when a key is absent", () => {
+  it("keeps the compiled default when a key is absent (GA flags on, the rest off)", () => {
     const out = evaluateSnapshot({ configs: [] }, undefined, ctx());
     expect(out).toEqual({
       "design.enabled": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
-      "folders.enabled": false,
+      "folders.enabled": true,
       "comments.page_chat": false,
-      "comments.ask_cards_v2": false,
+      "comments.ask_cards_v2": true,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
-      "artifacts.pdf_export": false,
+      "artifacts.pdf_export": true,
       "artifacts.streams": false,
-      "asks.phase2": false,
+      "asks.phase2": true,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
-      "docs.suggesting_and_ask_bar": false,
-      "inbox.search_v2": false,
+      "docs.suggesting_and_ask_bar": true,
+      "inbox.search_v2": true,
       "artifacts.inline_edit": false,
-      "library.header_v2": false,
+      "library.header_v2": true,
       "library.dnd_context_menu": false,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
@@ -85,39 +85,39 @@ describe("evaluateSnapshot (#3947)", () => {
   it("applies the first matching rule top-to-bottom", () => {
     const snapshot = {
       configs: [
-        config("folders.enabled", [
+        config("agents.consolidated_view", [
           rule(bool(true), [oneOf("user.role", ["owner"])]),
           rule(bool(false), [oneOf("user.role", ["owner"])]),
         ]),
       ],
     };
     expect(
-      evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
+      evaluateSnapshot(snapshot, undefined, ctx())["agents.consolidated_view"],
     ).toBe(true);
   });
 
   it("matches install.key and user.key", () => {
     const snapshot = {
       configs: [
-        config("folders.enabled", [
+        config("agents.consolidated_view", [
           rule(bool(true), [oneOf("install.key", ["install-1"])]),
         ]),
-        config("comments.ask_cards_v2", [
+        config("auth.readonly_tokens", [
           rule(bool(true), [oneOf("user.key", ["user-1"])]),
         ]),
       ],
     };
     const out = evaluateSnapshot(snapshot, undefined, ctx());
-    expect(out["folders.enabled"]).toBe(true);
-    expect(out["comments.ask_cards_v2"]).toBe(true);
+    expect(out["agents.consolidated_view"]).toBe(true);
+    expect(out["auth.readonly_tokens"]).toBe(true);
     // A different install/user falls through to the default (off).
     const other = evaluateSnapshot(
       snapshot,
       undefined,
       ctx({ install: { key: "other" }, user: { key: "other" } }),
     );
-    expect(other["folders.enabled"]).toBe(false);
-    expect(other["comments.ask_cards_v2"]).toBe(false);
+    expect(other["agents.consolidated_view"]).toBe(false);
+    expect(other["auth.readonly_tokens"]).toBe(false);
   });
 
   it("matches user attributes (role, email domain) and install attributes", () => {
@@ -126,7 +126,7 @@ describe("evaluateSnapshot (#3947)", () => {
         config("agents.consolidated_view", [
           rule(bool(true), [oneOf("user.role", ["owner", "admin"])]),
         ]),
-        config("folders.enabled", [
+        config("artifacts.streams", [
           rule(bool(true), [
             oneOf("user.emailDomain", ["example.com"]),
             oneOf("install.environment", ["production"]),
@@ -136,14 +136,14 @@ describe("evaluateSnapshot (#3947)", () => {
     };
     const out = evaluateSnapshot(snapshot, undefined, ctx());
     expect(out["agents.consolidated_view"]).toBe(true);
-    expect(out["folders.enabled"]).toBe(true);
+    expect(out["artifacts.streams"]).toBe(true);
     const member = evaluateSnapshot(
       snapshot,
       undefined,
       ctx({ user: { role: "member" } }),
     );
     expect(member["agents.consolidated_view"]).toBe(false);
-    expect(member["folders.enabled"]).toBe(true);
+    expect(member["artifacts.streams"]).toBe(true);
   });
 
   it("is a deterministic percentage rollout (hash of config key + property)", () => {
@@ -195,17 +195,17 @@ describe("evaluateSnapshot (#3947)", () => {
       },
     });
     const snapshot = {
-      configs: [withFallback("folders.enabled")],
+      configs: [withFallback("agents.consolidated_view")],
     };
     expect(
       evaluateSnapshot(snapshot, undefined, ctx({ user: { role: "member" } }))[
-        "folders.enabled"
+        "agents.consolidated_view"
       ],
     ).toBe(true);
     // No catch-all: the default (off) holds.
     const noFallback = {
       configs: [
-        config("folders.enabled", [
+        config("agents.consolidated_view", [
           rule(bool(true), [oneOf("user.role", ["admin"])]),
         ]),
       ],
@@ -215,27 +215,29 @@ describe("evaluateSnapshot (#3947)", () => {
         noFallback,
         undefined,
         ctx({ user: { role: "member" } }),
-      )["folders.enabled"],
+      )["agents.consolidated_view"],
     ).toBe(false);
   });
 
   it("prefers the matching environment block, then the default rules", () => {
     const snapshot = {
       configs: [
-        config("folders.enabled", [rule(bool(false), [])], {
+        config("agents.consolidated_view", [rule(bool(false), [])], {
           id: "staging",
           rules: [rule(bool(true), [])],
         }),
       ],
     };
     expect(
-      evaluateSnapshot(snapshot, "staging", ctx())["folders.enabled"],
+      evaluateSnapshot(snapshot, "staging", ctx())["agents.consolidated_view"],
     ).toBe(true);
     expect(
-      evaluateSnapshot(snapshot, "production", ctx())["folders.enabled"],
+      evaluateSnapshot(snapshot, "production", ctx())[
+        "agents.consolidated_view"
+      ],
     ).toBe(false);
     expect(
-      evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
+      evaluateSnapshot(snapshot, undefined, ctx())["agents.consolidated_view"],
     ).toBe(false);
   });
 
@@ -243,7 +245,7 @@ describe("evaluateSnapshot (#3947)", () => {
     const snapshot = {
       configs: [
         {
-          key: "folders.enabled",
+          key: "agents.consolidated_view",
           default: {
             rules: [{ criteria: [], value: { type: "string", value: "true" } }],
           },
@@ -251,8 +253,54 @@ describe("evaluateSnapshot (#3947)", () => {
       ],
     };
     expect(
+      evaluateSnapshot(snapshot, undefined, ctx())["agents.consolidated_view"],
+    ).toBe(false);
+  });
+});
+
+describe("GA flags keep their Quonfig kill-switch", () => {
+  const GA = [
+    "folders.enabled",
+    "comments.ask_cards_v2",
+    "asks.phase2",
+    "library.header_v2",
+    "inbox.search_v2",
+    "docs.suggesting_and_ask_bar",
+    "artifacts.pdf_export",
+  ] as const;
+
+  it("an explicit false rule turns each GA flag off; absent keys stay on", () => {
+    for (const key of GA) {
+      const killed = evaluateSnapshot(
+        { configs: [config(key, [rule(bool(false), [])])] },
+        undefined,
+        ctx(),
+      );
+      expect(killed[key], key).toBe(false);
+      expect(
+        evaluateSnapshot({ configs: [] }, undefined, ctx())[key],
+        key,
+      ).toBe(true);
+    }
+  });
+
+  it("a targeted kill-switch only turns the GA flag off where it matches", () => {
+    const snapshot = {
+      configs: [
+        config("folders.enabled", [
+          rule(bool(false), [oneOf("install.key", ["install-1"])]),
+        ]),
+      ],
+    };
+    expect(
       evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
     ).toBe(false);
+    // No rule matches elsewhere: the compiled GA default (on) holds.
+    expect(
+      evaluateSnapshot(snapshot, undefined, ctx({ install: { key: "other" } }))[
+        "folders.enabled"
+      ],
+    ).toBe(true);
   });
 });
 
@@ -275,15 +323,17 @@ describe("segments (#3948)", () => {
     const snapshot = {
       configs: [
         seg("owners", [rule(bool(true), [oneOf("user.role", ["owner"])])]),
-        config("folders.enabled", [rule(bool(true), [inSeg("owners")])]),
+        config("agents.consolidated_view", [
+          rule(bool(true), [inSeg("owners")]),
+        ]),
       ],
     };
     expect(
-      evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
+      evaluateSnapshot(snapshot, undefined, ctx())["agents.consolidated_view"],
     ).toBe(true);
     expect(
       evaluateSnapshot(snapshot, undefined, ctx({ user: { role: "member" } }))[
-        "folders.enabled"
+        "agents.consolidated_view"
       ],
     ).toBe(false);
   });
@@ -292,17 +342,19 @@ describe("segments (#3948)", () => {
     const snapshot = {
       configs: [
         seg("owners", [rule(bool(true), [oneOf("user.role", ["owner"])])]),
-        config("folders.enabled", [rule(bool(true), [notInSeg("owners")])]),
+        config("agents.consolidated_view", [
+          rule(bool(true), [notInSeg("owners")]),
+        ]),
       ],
     };
     // The owner is inside "owners", so NOT_IN_SEG does not match.
     expect(
-      evaluateSnapshot(snapshot, undefined, ctx())["folders.enabled"],
+      evaluateSnapshot(snapshot, undefined, ctx())["agents.consolidated_view"],
     ).toBe(false);
     // A member is outside "owners", so NOT_IN_SEG matches.
     expect(
       evaluateSnapshot(snapshot, undefined, ctx({ user: { role: "member" } }))[
-        "folders.enabled"
+        "agents.consolidated_view"
       ],
     ).toBe(true);
   });
@@ -310,13 +362,13 @@ describe("segments (#3948)", () => {
   it("a missing segment fails closed (false) for IN_SEG and NOT_IN_SEG", () => {
     const snapshot = {
       configs: [
-        config("folders.enabled", [rule(bool(true), [inSeg("nope")])]),
-        config("comments.ask_cards_v2", [rule(bool(true), [notInSeg("nope")])]),
+        config("agents.consolidated_view", [rule(bool(true), [inSeg("nope")])]),
+        config("auth.readonly_tokens", [rule(bool(true), [notInSeg("nope")])]),
       ],
     };
     const out = evaluateSnapshot(snapshot, undefined, ctx());
-    expect(out["folders.enabled"]).toBe(false);
-    expect(out["comments.ask_cards_v2"]).toBe(false);
+    expect(out["agents.consolidated_view"]).toBe(false);
+    expect(out["auth.readonly_tokens"]).toBe(false);
   });
 
   it("a cyclic segment fails closed (false) for IN_SEG and NOT_IN_SEG", () => {
@@ -324,12 +376,12 @@ describe("segments (#3948)", () => {
       configs: [
         seg("a", [rule(bool(true), [inSeg("b")])]),
         seg("b", [rule(bool(true), [inSeg("a")])]),
-        config("folders.enabled", [rule(bool(true), [inSeg("a")])]),
-        config("comments.ask_cards_v2", [rule(bool(true), [notInSeg("a")])]),
+        config("agents.consolidated_view", [rule(bool(true), [inSeg("a")])]),
+        config("auth.readonly_tokens", [rule(bool(true), [notInSeg("a")])]),
       ],
     };
     const out = evaluateSnapshot(snapshot, undefined, ctx());
-    expect(out["folders.enabled"]).toBe(false);
-    expect(out["comments.ask_cards_v2"]).toBe(false);
+    expect(out["agents.consolidated_view"]).toBe(false);
+    expect(out["auth.readonly_tokens"]).toBe(false);
   });
 });

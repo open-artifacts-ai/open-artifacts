@@ -1,4 +1,10 @@
-import { DEFAULT_RUNTIME_FLAGS, type Me, R } from "@oa/shared";
+import {
+  DEFAULT_RUNTIME_FLAGS,
+  GA_RUNTIME_FLAGS,
+  type Me,
+  R,
+  RUNTIME_FLAGS,
+} from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
@@ -17,11 +23,16 @@ afterEach(() => {
 });
 
 describe("useFlag (#3947)", () => {
-  it("defaults to the compiled default (off) before /me loads", () => {
+  it("defaults to the compiled default (GA flags on, the rest off) before /me loads", () => {
+    const ga = new Set<string>(GA_RUNTIME_FLAGS);
+    for (const key of RUNTIME_FLAGS) {
+      const { result } = renderHook(() => useFlag(key), { wrapper });
+      expect(result.current, key).toBe(ga.has(key));
+    }
     const { result } = renderHook(() => useFlag("folders.enabled"), {
       wrapper,
     });
-    expect(result.current).toBe(false);
+    expect(result.current).toBe(true);
     const { result: chat } = renderHook(() => useFlag("comments.page_chat"), {
       wrapper,
     });
@@ -31,16 +42,21 @@ describe("useFlag (#3947)", () => {
   it("reads me.flags", () => {
     lastClient.setQueryData<Me>(qk.me, {
       ...fixtures.me,
-      flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+      flags: {
+        ...DEFAULT_RUNTIME_FLAGS,
+        // kill-switch: a GA flag set off in Quonfig.
+        "folders.enabled": false,
+        "comments.page_chat": true,
+      },
     });
     const { result } = renderHook(() => useFlag("folders.enabled"), {
       wrapper,
     });
-    expect(result.current).toBe(true);
+    expect(result.current).toBe(false);
     const { result: chat } = renderHook(() => useFlag("comments.page_chat"), {
       wrapper,
     });
-    expect(chat.current).toBe(false);
+    expect(chat.current).toBe(true);
   });
 
   it("falls back per key when a flag is missing from me.flags", () => {
@@ -57,6 +73,11 @@ describe("useFlag (#3947)", () => {
       wrapper,
     });
     expect(result.current).toBe(false);
+    // A missing GA flag falls back on.
+    const { result: ga } = renderHook(() => useFlag("asks.phase2"), {
+      wrapper,
+    });
+    expect(ga.current).toBe(true);
   });
 });
 

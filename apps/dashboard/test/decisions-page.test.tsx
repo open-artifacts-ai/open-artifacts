@@ -130,9 +130,14 @@ describe("filterDecisions unit tests (#2456 Phase 2)", () => {
 });
 
 describe("Decisions sidebar item & page (#2456 Phase 2)", () => {
-  it("hides Decisions sidebar link and fails closed on /decisions when asks.phase2 is false", async () => {
+  it("kill-switch: hides Decisions sidebar link and fails closed on /decisions when asks.phase2 is false", async () => {
     let fetched = false;
     server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
       http.get(`*${R.meDecisions}`, () => {
         fetched = true;
         return HttpResponse.json({ items: [] });

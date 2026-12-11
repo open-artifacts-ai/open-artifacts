@@ -42,6 +42,8 @@ const E_ON = {
   ...E,
   FLAG_OVERRIDES: "inbox.search_v2=true",
 } as Env;
+// Kill-switch: inbox.search_v2 is GA (default on), so off must be explicit.
+const E_OFF = { ...E, FLAG_OVERRIDES: "inbox.search_v2=false" } as Env;
 const tag = newId().slice(0, 6).toLowerCase();
 
 type U = {
@@ -155,14 +157,16 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
           p.path,
           auth,
           { method: p.method, ...(p.body ? { body: p.body } : {}) },
-          E,
+          E_OFF,
         );
         expect(res.status, `${p.method} ${p.path} (auth=${!!auth})`).toBe(404);
       }
     }
 
     // Existing /api/v1/me/inbox stays untouched.
-    expect((await api(app, R.meInbox, alice.cookie, {}, E)).status).toBe(200);
+    expect((await api(app, R.meInbox, alice.cookie, {}, E_OFF)).status).toBe(
+      200,
+    );
   });
 
   // ------------------------------------------------ Authn, CSRF, PAT, Guest
