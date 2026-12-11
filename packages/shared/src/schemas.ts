@@ -545,8 +545,62 @@ export const ArtifactSummarySchema = z.object({
   alwaysOn: z.boolean().optional(),
   /** #3846: character count of a memory item's rule text (used for always-on display). */
   chars: z.number().int().min(0).optional(),
+  /**
+   * #3929: the caller pinned this page (Library pins). Present on list,
+   * folder, search and detail reads for a signed-in caller while
+   * `library.pins` is on; absent while it is off or for a signed-out caller.
+   */
+  pinned: z.boolean().optional(),
+  /** #3929: when the caller pinned it (ISO), null when not pinned; present exactly when `pinned` is. */
+  pinnedAt: z.string().nullable().optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
+
+/** #3929: the most pages one person may pin in one folder, or at the Library root. */
+export const MAX_PINS_PER_FOLDER = 10;
+
+/** #3929: the 409 pin_limit_reached message. */
+export const PIN_LIMIT_MESSAGE =
+  "You can pin up to 10 items per folder. Unpin one first to add another.";
+
+/** #3929: POST / DELETE R.artifactPin result. */
+export const ArtifactPinSchema = z.object({
+  id: z.string(),
+  pinned: z.boolean(),
+  /** ISO time of the pin; null when unpinned. */
+  pinnedAt: z.string().nullable(),
+});
+export type ArtifactPin = z.infer<typeof ArtifactPinSchema>;
+
+/** #3929: 409 pin_limit_reached details. `folderId` null is the Library root. */
+export const PinLimitDetailsSchema = z.object({
+  folderId: z.string().nullable(),
+  limit: z.number().int(),
+});
+export type PinLimitDetails = z.infer<typeof PinLimitDetailsSchema>;
+
+/**
+ * #3929: the folder value for the Library root in GET R.artifacts
+ * `?pinned=true&folderId=root` (pages in no folder).
+ */
+export const PINNED_ROOT = "root" as const;
+
+/**
+ * #3929: GET R.artifacts `?pinned=true` (404 while `library.pins` is off):
+ * the caller's pinned pages they can still read (live, not archived), most
+ * recently pinned first. `folderId` narrows to one folder's pins (404 for a
+ * folder the caller cannot open) or, with PINNED_ROOT, the Library root's.
+ * Any other list filter is a 400 with `?pinned=true`.
+ */
+export const PinnedListQuerySchema = z
+  .object({
+    pinned: z.literal("true"),
+    folderId: z.string().optional(),
+    cursor: z.string().optional(),
+    limit: z.coerce.number().int().min(1).max(100).default(25),
+  })
+  .strict();
+export type PinnedListQuery = z.infer<typeof PinnedListQuerySchema>;
 
 /**
  * PATCH R.artifact / set_visibility result. `warning`: set when the result is

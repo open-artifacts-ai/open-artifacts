@@ -129,6 +129,8 @@ export const ERROR_CODES = [
   // E-signing (#4005).
   "human_session_required",
   "esigning_unavailable",
+  // Library pins (#3929).
+  "pin_limit_reached",
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -334,6 +336,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   human_session_required: 403,
   /** E-signing (#4005): signing keys are not configured for this environment. */
   esigning_unavailable: 503,
+  /** Library pins (#3929): MAX_PINS_PER_FOLDER pins already in this folder (or the Library root); details PinLimitDetails. */
+  pin_limit_reached: 409,
 };
 
 /**

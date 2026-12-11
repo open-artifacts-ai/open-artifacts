@@ -232,7 +232,9 @@ export type SurfaceAction =
   /** Not artifact-scoped: any caller who reaches the surface at all. */
   | "reach"
   /** #1499: a folder write in the caller's own My Artifacts (the owner's right): a session the cap leaves writable. */
-  | "folder.write";
+  | "folder.write"
+  /** #3929: pin a page for oneself: any page that shows in the caller's lists (as "list"), capped callers included. */
+  | "pin";
 
 const READS: readonly SurfaceAction[] = [
   "view",
@@ -294,7 +296,7 @@ export function expected(
   if (action === "trash") return yes(a.deleted && writer && isFull(level));
   if (a.deleted) return yes(action === "undelete" && writer && isFull(level));
   if (level === null) return "deny";
-  if (action === "list")
+  if (action === "list" || action === "pin")
     return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
   if (READS.includes(action)) return "allow";
   // #4201: a pure Viewer share without inherited comment access cannot read
@@ -362,6 +364,8 @@ export const CAPPED_WRITES: readonly string[] = [
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
   "POST /api/v1/artifacts/:id/pdf",
+  "POST /api/v1/artifacts/:id/pin",
+  "DELETE /api/v1/artifacts/:id/pin",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",
   "DELETE /api/v1/bus/machines/:id",

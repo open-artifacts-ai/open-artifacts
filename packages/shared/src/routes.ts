@@ -170,6 +170,18 @@ export const R = {
   artifactPdf: (id: string) => `${A}/${seg(id)}/pdf`,
   /** GET (?token=&v=&format=&landscape=) -> application/pdf (#3996): capability-scoped PDF download (503 `not_configured` when browser rendering is unconfigured). */
   artifactPdfDownload: (id: string) => `${A}/${seg(id)}/pdf/download`,
+  /**
+   * #3929 Library pins (404 while `library.pins` is off). POST -> ArtifactPin:
+   * pins a page the caller can read for the caller only; idempotent (a page
+   * already pinned answers its pin, never the cap). 404 for a page the caller
+   * cannot read or one in the trash; 409 conflict `{ reason: "archived" }` for
+   * an archived page; 409 pin_limit_reached past MAX_PINS_PER_FOLDER pins in
+   * the page's folder (or the Library root). DELETE -> ArtifactPin `{ pinned:
+   * false, pinnedAt: null }`: unpins, idempotent, even after access is gone.
+   * Both need a person in a browser: 403 human_session_required for a PAT, an
+   * OAuth grant or any Authorization header (agents never change pins).
+   */
+  artifactPin: (id: string) => `${A}/${seg(id)}/pin`,
   /** GET -> AskSlot[]; the asks this viewer may see in the page's slots (#2426 B, #2536). */
   askSlots: (id: string) => `${A}/${seg(id)}/ask-slots`,
   /** PUT PlaceAskBody / DELETE (#2536): place or remove an ask in a page's [data-oa-ask] slot. */

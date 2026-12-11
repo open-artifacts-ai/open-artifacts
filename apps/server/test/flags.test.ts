@@ -138,6 +138,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
+      "library.pins": false,
     });
   });
 });
@@ -739,6 +740,7 @@ describe("GET /api/v1/me flags payload", () => {
       "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
+      "library.pins": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

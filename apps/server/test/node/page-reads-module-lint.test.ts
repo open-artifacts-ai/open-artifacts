@@ -210,6 +210,7 @@ const API = [
   "parseStoredSources",
   "persistInlineEditFromRoom",
   "pickRestoreSlug",
+  "pinPage",
   "projectFolder",
   "projectFolderNames",
   "publicOgForPage",
