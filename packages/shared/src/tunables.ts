@@ -76,6 +76,20 @@ export const TUNABLES: Record<string, Tunable> = {
         ? undefined
         : 'expected "kv", "dual", or "d1" (or empty to clear)',
   },
+  // #4367: FLAG_OVERRIDES kept across deploys so a dashboard-set value
+  // survives oa:setup --upgrade. Format: comma-separated key or key=value.
+  FLAG_OVERRIDES: {
+    check: (v) => {
+      for (const part of v.split(",")) {
+        const item = part.trim();
+        if (!item) continue;
+        const eq = item.indexOf("=");
+        const key = (eq === -1 ? item : item.slice(0, eq)).trim();
+        if (!/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)*$/i.test(key))
+          return `invalid key ${JSON.stringify(key)}: expected dotted flag names like design.enabled`;
+      }
+    },
+  },
 };
 
 /** The canonical form of a valid value: EMBED_ORIGINS gets lowercase hosts, no :443, no duplicates. */
