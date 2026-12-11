@@ -42,21 +42,24 @@ export function BacklinkBar({ artifact }: { artifact: ArtifactSummary }) {
             data-promote-btn=""
             disabled={patch.isPending}
             onClick={() =>
-              patch.mutate({ attachmentOnly: false } as never, {
-                onSuccess: () =>
-                  toast({
-                    title: "Now visible in Library",
-                    tone: "success",
-                  }),
-                onError: (e: unknown) =>
-                  toast({
-                    title:
-                      e instanceof ApiClientError
-                        ? e.message
-                        : "Couldn't promote",
-                    tone: "danger",
-                  }),
-              })
+              patch.mutate(
+                { attachmentOnly: false },
+                {
+                  onSuccess: () =>
+                    toast({
+                      title: "Now visible in Library",
+                      tone: "success",
+                    }),
+                  onError: (e: unknown) =>
+                    toast({
+                      title:
+                        e instanceof ApiClientError
+                          ? e.message
+                          : "Couldn't promote",
+                      tone: "danger",
+                    }),
+                },
+              )
             }
           >
             <Eye className="mr-1 size-3" aria-hidden />

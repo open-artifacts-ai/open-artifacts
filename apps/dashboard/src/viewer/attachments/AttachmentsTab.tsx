@@ -14,16 +14,18 @@ import {
   Input,
 } from "@oa/ui/shadcn";
 import { Link as LinkIcon, Paperclip, Search, Upload, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, useRef, useState } from "react";
 import { ApiClientError } from "../../api/client";
 import { useSearch } from "../../api/queries";
 import { useCan } from "../../auth/permissions";
 import { toast } from "../../layout/toast";
+import { AppLink } from "../../library/AppLink";
 import { TXT } from "../ui";
 import {
   useAttachArtifact,
   useAttachments,
   useDetachArtifact,
+  useUploadAttachment,
 } from "./useAttachments";
 
 function formatLabel(format: Format): string {
@@ -75,17 +77,17 @@ function AttachmentRow({
         className="group rounded-lg border border-border bg-secondary/50 p-2.5 hover:border-border-strong"
       >
         <div className="flex items-start gap-2.5">
-          <span className="flex size-[30px] flex-none items-center justify-center rounded-[7px] bg-accent/10 text-[9.5px] font-bold text-accent-foreground">
+          <span className="flex size-[30px] flex-none items-center justify-center rounded-[7px] bg-[var(--oa-accent-soft)] text-[9.5px] font-bold text-[var(--oa-accent-fg)]">
             <FormatIcon format={item.format} size={16} decorative />
           </span>
           <div className="min-w-0 flex-1">
-            <a
+            <AppLink
               href={viewerPath(item.artifactId)}
               data-attachment-title=""
               className="block truncate text-[12.5px] font-semibold text-foreground hover:underline"
             >
               {item.title}
-            </a>
+            </AppLink>
             <span className="block text-[11px] text-muted-foreground">
               {formatLabel(item.format)}
               {item.attachmentOnly ? " · Uploaded here" : " · Linked artifact"}
@@ -103,7 +105,7 @@ function AttachmentRow({
             className={`rounded-full border px-1.5 py-px text-[10.5px] font-semibold ${
               item.attachmentOnly
                 ? "border-border bg-background text-muted-foreground"
-                : "border-transparent bg-accent/10 text-accent-foreground"
+                : "border-transparent bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
             }`}
           >
             {item.attachmentOnly ? "Hidden from Library" : "In Library"}
@@ -265,37 +267,104 @@ function AttachExistingPicker({
 export function AttachmentsTab({ artifact }: { artifact: ArtifactSummary }) {
   const can = useCan(artifact);
   const attachments = useAttachments(artifact.id);
+  const upload = useUploadAttachment(artifact.id);
   const items = attachments.data?.items ?? [];
   const [showPicker, setShowPicker] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachedIds = new Set(items.map((i) => i.artifactId));
+
+  const uploadFile = (file: File) => {
+    upload.mutate(file, {
+      onSuccess: () =>
+        toast({ title: `Attached "${file.name}"`, tone: "success" }),
+      onError: (e: unknown) =>
+        toast({
+          title:
+            e instanceof ApiClientError || e instanceof Error
+              ? e.message
+              : "Couldn't upload attachment",
+          tone: "danger",
+        }),
+    });
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (file) uploadFile(file);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!can.edit) return;
+    e.preventDefault();
+    setDragOver(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (!can.edit) return;
+    const file = e.dataTransfer?.files?.[0];
+    if (file) uploadFile(file);
+  };
 
   return (
     <div data-attachments-tab="" className="flex flex-col gap-3 px-4 pt-2 pb-4">
       {can.edit && (
-        <div className="grid grid-cols-2 gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-[30px] text-xs"
-            data-upload-btn=""
-            onClick={() => fileInputRef.current?.click()}
+        <>
+          <div className="grid grid-cols-2 gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-[30px] text-xs"
+              data-upload-btn=""
+              disabled={upload.isPending}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload className="mr-1.5 size-3.5" />
+              {upload.isPending ? "Uploading…" : "Upload file"}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-[30px] text-xs"
+              data-link-existing-btn=""
+              onClick={() => setShowPicker(!showPicker)}
+            >
+              <LinkIcon className="mr-1.5 size-3.5" />
+              Link existing
+            </Button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              data-upload-input=""
+              className="hidden"
+              onChange={handleFileChange}
+            />
+          </div>
+          <section
+            aria-label="Drop file to attach"
+            data-attachment-drop-cue=""
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className={`rounded-lg border border-dashed px-2.5 py-2 text-center text-[11.5px] transition-colors ${
+              dragOver
+                ? "border-[var(--oa-accent)] bg-[var(--oa-accent-soft)] text-[var(--oa-accent-fg)]"
+                : "border-border bg-secondary/40 text-muted-foreground"
+            }`}
           >
-            <Upload className="mr-1.5 size-3.5" />
-            Upload file
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-[30px] text-xs"
-            data-link-existing-btn=""
-            onClick={() => setShowPicker(!showPicker)}
-          >
-            <LinkIcon className="mr-1.5 size-3.5" />
-            Link existing
-          </Button>
-          <input ref={fileInputRef} type="file" className="hidden" />
-        </div>
+            {upload.isPending
+              ? "Uploading attachment…"
+              : "Drop a file here to upload & attach"}
+          </section>
+        </>
       )}
 
       {showPicker && can.edit && (

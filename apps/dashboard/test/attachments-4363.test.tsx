@@ -15,6 +15,7 @@ import {
 } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { api } from "../src/api/client";
 import { calls, installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -675,6 +676,77 @@ describe("artifacts.attachments flag ON (#4363)", () => {
       });
       expect(screen.getByText("Restricted attachment")).toBeTruthy();
       expect(screen.getByText("Confidential")).toBeTruthy();
+    });
+  });
+
+  describe("Upload file flow", () => {
+    it("uploads a selected file via signed upload with attachTo and publishes", async () => {
+      withFlag(true);
+      serveEmptyAttachments(LANDING.id);
+      let uploadCreateBody: Record<string, unknown> | null = null;
+      let publishBody: Record<string, unknown> | null = null;
+      const putSpy = vi.spyOn(api, "putRaw").mockResolvedValue(undefined);
+      server.use(
+        http.post("*/api/v1/uploads", async ({ request }) => {
+          uploadCreateBody = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            {
+              uploadId: "up-4363",
+              artifactId: "new-att-id",
+              url: "http://localhost/api/v1/uploads/up-4363?sig=s&exp=1",
+              expiresAt: "2026-12-12T00:00:00.000Z",
+            },
+            { status: 201 },
+          );
+        }),
+        http.post("*/api/v1/artifacts", async ({ request }) => {
+          publishBody = (await request.json()) as Record<string, unknown>;
+          return HttpResponse.json(
+            {
+              id: "new-att-id",
+              version: 1,
+              url: "http://localhost/a/new-att-id",
+              visibility: "private",
+            },
+            { status: 201 },
+          );
+        }),
+      );
+      try {
+        mount(`${viewerPath(LANDING.id)}?panel=open&tab=attachments`);
+        const panel = await screen.findByRole(
+          "complementary",
+          { name: "Side panel" },
+          { timeout: FIRST_LOAD_MS },
+        );
+        const input = panel.querySelector(
+          "[data-upload-input]",
+        ) as HTMLInputElement;
+        expect(input).toBeTruthy();
+        const file = new File(["# Contract\n"], "contract.md", {
+          type: "text/markdown",
+        });
+        fireEvent.change(input, { target: { files: [file] } });
+        await waitFor(() => {
+          expect(uploadCreateBody).toMatchObject({
+            attachTo: LANDING.id,
+            path: "contract.md",
+          });
+          expect(putSpy).toHaveBeenCalledWith(
+            "http://localhost/api/v1/uploads/up-4363?sig=s&exp=1",
+            file,
+            "text/markdown; charset=utf-8",
+          );
+          expect(publishBody).toMatchObject({
+            id: "new-att-id",
+            title: "contract",
+            entry: "contract.md",
+            files: { "contract.md": { uploadId: "up-4363" } },
+          });
+        });
+      } finally {
+        putSpy.mockRestore();
+      }
     });
   });
 });
