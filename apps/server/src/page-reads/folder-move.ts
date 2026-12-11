@@ -40,11 +40,11 @@ import {
   verifyEffectStmts,
 } from "./confirm-effect.js";
 import { type FolderAccess, type FolderRow, folderLevel } from "./folders.js";
-import { clearMemoryAlwaysOnStmts } from "./memory.js";
 import {
   type FolderLifecycleRow,
   MAX_FOLDER_DEPTH,
 } from "./folders-lifecycle.js";
+import { clearMemoryAlwaysOnStmts } from "./memory.js";
 
 /**
  * #1499 slice 1, PR 4: Same-space folder move (`POST /api/v1/folders/:id/move`)

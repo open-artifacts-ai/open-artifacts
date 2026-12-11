@@ -15,7 +15,13 @@ import {
   Lock,
   Trash2,
 } from "lucide-react";
-import { type DragEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../api/client";
 import { fk, moveArtifactFolderRequest } from "../api/folders";
 import { LoadError } from "../layout/LoadError";
@@ -118,7 +124,7 @@ function MemoryItemRow({
   });
 
   const deleteMut = useMutation({
-    mutationFn: () => api.delete(R.artifact(p.id)),
+    mutationFn: () => api.send("DELETE", R.artifact(p.id), undefined),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
@@ -300,7 +306,8 @@ function MemoryItemRow({
               onClick={() => {
                 setMenuOpen(false);
                 moveMut.mutate(parentFolderId, {
-                  onSuccess: () => onMoved(p, parentFolderId, "Global memories"),
+                  onSuccess: () =>
+                    onMoved(p, parentFolderId, "Global memories"),
                 });
               }}
             >
