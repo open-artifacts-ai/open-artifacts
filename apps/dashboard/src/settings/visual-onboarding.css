@@ -381,7 +381,8 @@
 }
 
 .vo-cd-composer code {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   font-size: 12px;
   line-height: 1.45;
   color: var(--cd-text);
