@@ -53,8 +53,6 @@ export async function pinPage(
 ): Promise<PinResult> {
   if (caller.kind !== "user") return { kind: "not_found" };
   const me = caller.user.id;
-  const existing = await ownPin(env, me, artifactId);
-  if (existing !== null) return { kind: "pinned", pinnedAt: existing };
   const db = pageDb(env);
   const page = await db
     .select({ folderId: artifacts.folderId, archived: artifacts.archived })
@@ -69,6 +67,8 @@ export async function pinPage(
     .get();
   if (!page) return { kind: "not_found" };
   if (page.archived === 1) return { kind: "archived" };
+  const existing = await ownPin(env, me, artifactId);
+  if (existing !== null) return { kind: "pinned", pinnedAt: existing };
   const folderId = page.folderId ?? null;
   const inFolder = folderId
     ? eq(artifacts.folderId, folderId)

@@ -529,4 +529,24 @@ describe("library.pins on", () => {
     expect(r.status).toBe(401);
     expect(ids(await pinnedList(gus))).toEqual([]);
   });
+
+  it("refuses re-pinning a previously pinned page once archived (409 archived)", async () => {
+    const u = await person("repin-arch");
+    const id = await page(u, "pin-then-archive");
+    await pinOk(u, id);
+    expect(
+      (
+        await api(
+          app,
+          R.artifact(id),
+          u.cookie,
+          { method: "PATCH", body: { archived: true } },
+          ON,
+        )
+      ).status,
+    ).toBe(200);
+    const again = await pinReq(u.cookie, id, "POST");
+    expect(again.status).toBe(409);
+    expect((await errOf(again)).details).toEqual({ reason: "archived" });
+  });
 });
