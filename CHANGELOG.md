@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.427.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.426.0...v0.427.0) (2026-12-11)
+
+
+### Features
+
+* **inbox:** fold Global Decisions into Inbox tab and remove standalone Decisions nav ([#4358](https://github.com/open-artifacts-ai/open-artifacts/issues/4358)) ([#4360](https://github.com/open-artifacts-ai/open-artifacts/issues/4360)) ([16b7c16](https://github.com/open-artifacts-ai/open-artifacts/commit/16b7c16aaaf1319fc705491ccd515801f84ebfe6))
+
 ## [0.426.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.425.0...v0.426.0) (2026-12-11)
 
 
