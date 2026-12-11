@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.429.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.428.0...v0.429.0) (2026-12-11)
+
+
+### Features
+
+* **library:** Needs my answer filter in Filter popover across Library, folders and Search ([#4339](https://github.com/open-artifacts-ai/open-artifacts/issues/4339)) ([#4366](https://github.com/open-artifacts-ai/open-artifacts/issues/4366)) ([43d55f3](https://github.com/open-artifacts-ai/open-artifacts/commit/43d55f31da9056a6cd831443571cabfd15f940b5))
+
 ## [0.428.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.427.0...v0.428.0) (2026-12-11)
 
 
