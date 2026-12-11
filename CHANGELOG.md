@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.436.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.0...v0.436.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **inbox:** polish bundle — stale ask waitingSince, dead Done, Approvals clarity, spinner, URL sync, Snooze ([#4389](https://github.com/open-artifacts-ai/open-artifacts/issues/4389)) ([#4417](https://github.com/open-artifacts-ai/open-artifacts/issues/4417)) ([48668f8](https://github.com/open-artifacts-ai/open-artifacts/commit/48668f8facf798282d4ebb276b0a321883683e18))
+
 ## [0.436.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.435.0...v0.436.0) (2026-12-11)
 
 
