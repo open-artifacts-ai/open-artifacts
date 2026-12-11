@@ -79,6 +79,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "library.dnd_context_menu": false,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
+      "desktop.app": false,
     });
   });
 
