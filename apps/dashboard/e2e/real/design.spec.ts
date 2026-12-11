@@ -3349,10 +3349,10 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
     .getByLabel("Height", { exact: true })
     .inputValue();
   for (const [name, value] of [
-    ["Width", "360"],
-    ["Height", "820"],
     ["X", "120"],
     ["Y", "72"],
+    ["Width", "360"],
+    ["Height", "820"],
   ]) {
     await tabTo(page.getByLabel(name, { exact: true }));
     await page.keyboard.press("ControlOrMeta+a");

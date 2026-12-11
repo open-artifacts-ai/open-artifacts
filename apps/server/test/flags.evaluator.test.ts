@@ -83,6 +83,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "desktop.app": false,
       "desktop.local_sync": false,
       "library.pins": false,
+      "artifacts.attachments": false,
     });
   });
 

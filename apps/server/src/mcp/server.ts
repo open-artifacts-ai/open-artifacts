@@ -46,6 +46,7 @@ import {
   skillUrl,
 } from "./skill.js";
 import { registerArtifactTools } from "./tools/artifacts.js";
+import { registerAttachmentTools } from "./tools/attachments.js";
 import { registerBusTools } from "./tools/bus.js";
 import { registerChatTools } from "./tools/chat.js";
 import { registerCommentTools } from "./tools/comments.js";
@@ -224,6 +225,7 @@ export function createServer(ctx: McpContext): McpServer {
   enforceToolPolicy(server, t);
   enforceReadOnlyToolScope(server, ctx.tokenScope);
   registerArtifactTools(server, t);
+  registerAttachmentTools(server, t);
   registerEsigningTools(server, t);
   registerDataTools(server, t);
   registerChatTools(server, t);
