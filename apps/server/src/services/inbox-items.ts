@@ -642,20 +642,12 @@ const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
         ),
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
-    // #4378: when interrupt === 'everything', reply+share items stored as
-    // 'update' are promoted into Needs you at read time and excluded from
-    // Updates, with no migration. Otherwise each level reads its own rows.
-    level === "needs_you" && opts?.interrupt === "everything"
-      ? or(
-          eq(inboxItems.level, "needs_you"),
-          and(eq(inboxItems.level, "update"), sql`kind in ('reply', 'share')`),
-        )
-      : level === "update" && opts?.interrupt === "everything"
-        ? and(
-            eq(inboxItems.level, "update"),
-            sql`kind not in ('reply', 'share')`,
-          )
-        : eq(inboxItems.level, level),
+    eq(inboxItems.level, level),
+    // #4378: when interrupt === 'everything', reply+share rows are promoted
+    // into Needs you via page-reads and excluded from Updates.
+    level === "update" && opts?.interrupt === "everything"
+      ? sql`kind not in ('reply', 'share')`
+      : undefined,
     sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
@@ -804,38 +796,6 @@ export async function mentionsOfMe(
     .limit(200)) as ItemRow[];
 }
 
-/**
- * #4378: unread reply+share items stored as 'update' that are dynamically
- * promoted into Needs you when interrupt === 'everything'. Oldest first,
- * capped at 200.
- */
-export async function promotedItems(
-  env: Env,
-  caller: Me,
-  opts?: InboxOpts,
-): Promise<ItemRow[]> {
-  return (await getDb(env)
-    .select(cols)
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .where(
-      and(
-        or(
-          and(sql`kind = 'share'`, listFilterSql(caller, "all")),
-          listFilterSql(caller, "all", false, undefined, undefined, true),
-        ),
-        unsealed(opts),
-        eq(inboxItems.userId, caller.user.id),
-        eq(inboxItems.level, "update"),
-        isNull(inboxItems.readAt),
-        sql`kind in ('reply', 'share')`,
-        sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
-      ),
-    )
-    .orderBy(inboxItems.createdAt, inboxItems.id)
-    .limit(200)) as ItemRow[];
-}
-
 /** Marks my items read by id; others' ids, asks and unknown ids match nothing. Returns how many changed. */
 export async function markRead(
   env: Env,
@@ -877,10 +837,15 @@ export async function markAllRead(
   userId: string,
   opts?: { interrupt?: "everything" | "mentions" | "none" },
 ): Promise<number> {
-  const sqlStr =
+  const filter =
     opts?.interrupt === "everything"
-      ? "update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null and kind not in ('reply', 'share')"
-      : "update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null";
-  const r = await stmt(env.DB, sqlStr).bind(Date.now(), userId).run();
+      ? " and kind not in ('reply', 'share')"
+      : "";
+  const r = await stmt(
+    env.DB,
+    `update inbox_items set read_at = ? where user_id = ? and level = 'update' and read_at is null${filter}`,
+  )
+    .bind(Date.now(), userId)
+    .run();
   return r.meta.changes ?? 0;
 }

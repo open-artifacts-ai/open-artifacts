@@ -1,6 +1,6 @@
 import type { CommentAuthor, Inbox, InboxItem } from "@oa/shared";
 import { roleCardPath, roleCardText, viewerPath } from "@oa/shared";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { canConnect } from "../auth/agents.js";
 import { type Caller, capOfCaller, listFilterSql } from "../auth/authz.js";
 import { capsReads, isGuestRole } from "../auth/policy.js";
@@ -12,8 +12,10 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
+  countPromotedInboxItems,
   type RequestCaller,
   readInboxUnreadUpdatesPage,
+  readPromotedInboxItems,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -32,7 +34,6 @@ import {
   type InboxOpts,
   type ItemRow,
   mentionsOfMe,
-  promotedItems,
   unreadUpdateCount,
   unsealed,
   updatesPage,
@@ -157,28 +158,14 @@ export async function needsYouCount(
     );
   // #4378: when interrupt === 'everything', count unread reply+share items
   // stored as 'update' that are dynamically promoted into Needs you.
-  let promoted = 0;
-  if (enriched.interrupt === "everything") {
-    const p = await getDb(env)
-      .select({ n: sql<number>`count(*)` })
-      .from(inboxItems)
-      .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-      .where(
-        and(
-          or(
-            and(sql`kind = 'share'`, listFilterSql(caller, "all")),
-            listFilterSql(caller, "all", false, undefined, undefined, true),
-          ),
-          unsealed(opts),
-          eq(inboxItems.userId, caller.user.id),
-          eq(inboxItems.level, "update"),
-          isNull(inboxItems.readAt),
-          sql`kind in ('reply', 'share')`,
-          sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
-        ),
-      );
-    promoted = p[0]?.n ?? 0;
-  }
+  const promoted =
+    enriched.interrupt === "everything"
+      ? await countPromotedInboxItems(
+          env,
+          caller as Extract<RequestCaller, { kind: "user" }>,
+          enriched,
+        )
+      : 0;
   const machines = (
     await machineUpdateNotices(env, caller.user.id, now)
   ).filter((row) => (away.get(machineItemId(row)) ?? 0) <= now);
@@ -555,7 +542,11 @@ export async function inboxOf(
     }),
     // #4378: when interrupt === 'everything', promote unread reply+share items.
     prefs.interrupt === "everything"
-      ? promotedItems(env, caller, opts).catch((e) => {
+      ? readPromotedInboxItems(
+          env,
+          caller as Extract<RequestCaller, { kind: "user" }>,
+          enriched,
+        ).catch((e) => {
           logWarn("inbox_promoted_failed", e);
           return [] as ItemRow[];
         })

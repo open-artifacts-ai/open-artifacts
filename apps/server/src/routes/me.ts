@@ -131,14 +131,15 @@ async function toMe(
   // #2512: the header badge, from one indexed query (no bus lookups). A
   // failure leaves it out: /me still answers.
   const memoryOpts = { excludeMemory: !interactiveSession(c) };
-  if (who0.kind === "user") {
+  const whoReq = requestCaller(c);
+  if (whoReq.kind === "user") {
     try {
       // #4378: read prefs once for both counts so promotion is consistent.
-      const prefs = await getPrefs(c.env, who0.user.id);
+      const prefs = await getPrefs(c.env, whoReq.user.id);
       const enriched = { ...memoryOpts, interrupt: prefs.interrupt } as const;
       me.inbox = {
-        needsYou: await needsYouCount(c.env, who0, enriched),
-        unreadUpdates: await unreadUpdateCount(c.env, who0, enriched),
+        needsYou: await needsYouCount(c.env, whoReq, enriched),
+        unreadUpdates: await unreadUpdateCount(c.env, whoReq, enriched),
       };
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
