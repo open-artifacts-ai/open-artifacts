@@ -192,6 +192,37 @@ export async function findMemoryAlwaysOnProposalByCard(
     .first<MemoryAlwaysOnProposalRow>();
 }
 
+/** The Ask card a superseded always-on proposal was bound to (#4354). */
+export type MemoryAlwaysOnCardRef = {
+  proposalId: string;
+  userId: string;
+  askArtifactId: string;
+  threadId: string;
+  commentId: string;
+};
+
+/**
+ * #4354: the proposals on `artifactId` that one write rejected: every writer
+ * that supersedes pending proposals (an edit through save_memory, a new
+ * proposal, a dashboard rename or restore, forget) stamps `decided_at` with its
+ * own batch time, so this finds exactly the cards that write left stale.
+ */
+export async function listRejectedMemoryAlwaysOnCards(
+  env: Env,
+  artifactId: string,
+  decidedAt: number,
+): Promise<MemoryAlwaysOnCardRef[]> {
+  const res = await env.DB.prepare(
+    `select id as proposalId, user_id as userId, ask_artifact_id as askArtifactId,
+            thread_id as threadId, comment_id as commentId
+       from memory_always_on_proposals
+      where artifact_id = ?1 and status = 'rejected' and decided_at = ?2`,
+  )
+    .bind(artifactId, decidedAt)
+    .all<MemoryAlwaysOnCardRef>();
+  return res.results ?? [];
+}
+
 /**
  * Atomically confirms a pending always-on proposal, turning `memory_meta.always_on = 1`
  * and binding `always_on_version = proposal.version` and `always_on_title = proposal.title`

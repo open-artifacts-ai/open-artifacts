@@ -1350,6 +1350,11 @@ export async function publishNative(
   if (opts.beforeStatements?.length && opts.onBeforeResults && res) {
     opts.onBeforeResults(res.slice(0, opts.beforeStatements.length));
   }
+  // #4354: an edit of a memory item outside save_memory rejected its pending
+  // always-on proposals in the batch (`clearMemoryAlwaysOnStmts` at `now`);
+  // withdraw their Ask cards too. save_memory (`afterStatements`) does its own.
+  if (sealedPage && !create && !opts.afterStatements)
+    await withdrawStaleMemoryCards(env, id, now);
   if (create) {
     if (await isSlugUrlsEnabled(env, user, ctx)) {
       await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
@@ -1720,6 +1725,8 @@ export async function restoreVersionWithOpts(
     }
     throw sealed ? memoryShapeRefusal() : notFound();
   }
+  // #4354: the restore rejected the item's pending always-on proposals.
+  if (sealed) await withdrawStaleMemoryCards(env, id, now);
   // #1292: a restore is a new version, so followers hear `changed`.
   await later(
     ctx,
@@ -1747,4 +1754,19 @@ export async function publishOrdinary(
   opts: { noCreator?: boolean; sealedFolderId?: string } = {},
 ): Promise<PublishResult> {
   return await publishNative(env, user, input, agent, ctx, mode, opts);
+}
+
+/**
+ * #4354: withdraws the Ask cards of the memory always-on proposals a write on
+ * `artifactId` rejected at `decidedAt`. Never throws.
+ */
+async function withdrawStaleMemoryCards(
+  env: Env,
+  artifactId: string,
+  decidedAt: number,
+): Promise<void> {
+  const { withdrawRejectedMemoryAlwaysOnCards } = await import(
+    "../services/memory-always-on.js"
+  );
+  await withdrawRejectedMemoryAlwaysOnCards(env, artifactId, decidedAt);
 }

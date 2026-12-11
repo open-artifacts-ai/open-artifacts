@@ -1497,6 +1497,28 @@ export function commentError(
   }
 }
 
+/** Copy when the item a memory Always-on card proposed changed after it was posted. */
+const MEMORY_ITEM_CHANGED =
+  "This item changed after the ask was posted. Reload to see the latest version.";
+const MEMORY_FULL_FALLBACK =
+  "Always-on memory is over its limit. Trim an Always-on rule or raise the limit in Settings > Experimental.";
+
+/**
+ * #4354: the copy for a refused pick on a memory Always-on confirmation card:
+ * the item moved to a new version (version_conflict), Always-on memory is over
+ * its limit (memory_full), or the proposal expired or was already decided (a
+ * `conflict` whose message names the memory). Null for anything else, so a
+ * plain closed ask keeps its own copy.
+ */
+function memoryAnswerConflict(e: unknown): string | null {
+  if (!(e instanceof ApiClientError)) return null;
+  const message = e.message.trim();
+  if (e.code === "version_conflict") return MEMORY_ITEM_CHANGED;
+  if (e.code === "memory_full") return message || MEMORY_FULL_FALLBACK;
+  if (e.code === "conflict" && /\bmemory\b/i.test(message)) return message;
+  return null;
+}
+
 /** Copy for a failed answer: 403 not asked, 409 closed, 400 unknown option. */
 export function answerError(e: unknown, ctx?: ErrorContext): string {
   if (e instanceof ApiClientError && isBillingDown(e.code))
@@ -1516,6 +1538,10 @@ export function answerError(e: unknown, ctx?: ErrorContext): string {
     return "You can't decide this any more: you can't edit this page. The person who asked can take it back.";
   if (status === 403)
     return "Only the people this ask is addressed to can answer.";
+  // #4354: a memory Always-on card's 409s say why; only a plain closed or
+  // withdrawn ask gets the generic copy.
+  const memory = memoryAnswerConflict(e);
+  if (memory) return memory;
   if (status === 409)
     return "The agent already closed this ask, so it can't be changed.";
   if (status === 400)

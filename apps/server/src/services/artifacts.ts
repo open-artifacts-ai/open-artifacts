@@ -1970,6 +1970,14 @@ export async function patch(
     if (p.slug === undefined && p.title !== undefined && p.title !== a.title)
       await ensureSlugOnRename(env, user, a.ownerId, id, a.slug, p.title, ctx);
     invalidateAskSlotsCache(id);
+    // #4354: a memory item's rename rejected its pending always-on proposals
+    // (`clearMemoryAlwaysOnOnRename` at `patchNow`); withdraw their Ask cards.
+    if (access.sealed && p.title !== undefined && p.title !== a.title) {
+      const { withdrawRejectedMemoryAlwaysOnCards } = await import(
+        "./memory-always-on.js"
+      );
+      await withdrawRejectedMemoryAlwaysOnCards(env, id, patchNow);
+    }
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
   if (typeof p.chatAgent === "string")
