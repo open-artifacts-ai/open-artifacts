@@ -54,6 +54,7 @@ import {
   readActorMovePreviews,
   readableTitles,
   readCommentThreads,
+  readLinkedAgentOverrideRow,
   recheck,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
@@ -2634,18 +2635,7 @@ async function pagePublisher(
   // #4286: an explicit linked_agent override takes precedence over the
   // version's natural publisher. linked_agent_updated_at non-null with
   // linked_agent_identity null is an explicit unlink.
-  const override = await stmt(
-    env.DB,
-    `select linked_agent_identity as identity, linked_agent_user_id as userId,
-     linked_agent_updated_at as updatedAt
-     from artifacts where id = ? and deleted_at is null`,
-  )
-    .bind(a.id)
-    .first<{
-      identity: string | null;
-      userId: string | null;
-      updatedAt: number | null;
-    }>();
+  const override = await readLinkedAgentOverrideRow(env, a.id);
   if (override?.updatedAt != null) {
     if (!override.identity) return null;
     return resolveLinkedAgent(env, a, who, override.identity, override.userId);
@@ -2830,18 +2820,7 @@ export async function linkedAgentOverride(
   artifactId: string,
   viewerId: string,
 ): Promise<PageAgent | null | undefined> {
-  const row = await stmt(
-    env.DB,
-    `select linked_agent_identity as identity, linked_agent_user_id as userId,
-     linked_agent_updated_at as updatedAt
-     from artifacts where id = ? and deleted_at is null`,
-  )
-    .bind(artifactId)
-    .first<{
-      identity: string | null;
-      userId: string | null;
-      updatedAt: number | null;
-    }>();
+  const row = await readLinkedAgentOverrideRow(env, artifactId);
   if (!row?.updatedAt) return undefined;
   if (!row.identity) return null;
   // There's an identity; resolve it to a PageAgent the same way pageAgentFor does.

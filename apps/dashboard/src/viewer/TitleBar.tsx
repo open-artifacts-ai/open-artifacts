@@ -532,7 +532,8 @@ export function TitleBar({
   const canDelete = authed && can.delete;
   const canEdit = authed && can.edit && !titleReadOnly;
   const relinkFlag = useFlag("artifacts.relink_agent");
-  const canRelink = authed && can.edit && relinkFlag;
+  const canRelink =
+    authed && !outsider && can.edit && !isMemoryLocked && relinkFlag;
   const titleEditing = canEdit && editingTitle;
   useEffect(() => {
     if (!canEdit) setEditingTitle(false);

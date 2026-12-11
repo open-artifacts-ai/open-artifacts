@@ -1,9 +1,8 @@
 import type { Member } from "@oa/shared";
 import { isId, type RelinkAgentBody } from "@oa/shared";
-import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { audit, userActor } from "./audit.js";
+import { writeLinkedAgentOverride } from "../page-reads/index.js";
 import { agentIdentityOf } from "./bus.js";
 import { agentRoster } from "./comment-agents.js";
 
@@ -18,23 +17,15 @@ export async function relinkAgent(
   const now = Date.now();
 
   if (body.agentKey === null) {
-    const stmts = [
-      stmt(
-        env.DB,
-        `update artifacts set linked_agent_identity = null,
-         linked_agent_user_id = null,
-         linked_agent_updated_at = ?
-         where id = ? and deleted_at is null`,
-      ).bind(now, artifactId),
-      audit(
-        env,
-        "artifact.agent_relinked",
-        { type: "artifact", id: artifactId },
-        userActor(user.id),
-        { detail: { agent: null } },
-      ),
-    ];
-    await env.DB.batch(stmts);
+    await writeLinkedAgentOverride(
+      env,
+      artifactId,
+      null,
+      null,
+      now,
+      user.id,
+      null,
+    );
     return;
   }
 
@@ -57,21 +48,13 @@ export async function relinkAgent(
       : {}),
   });
 
-  const stmts = [
-    stmt(
-      env.DB,
-      `update artifacts set linked_agent_identity = ?,
-       linked_agent_user_id = ?,
-       linked_agent_updated_at = ?
-       where id = ? and deleted_at is null`,
-    ).bind(identityJson, user.id, now, artifactId),
-    audit(
-      env,
-      "artifact.agent_relinked",
-      { type: "artifact", id: artifactId },
-      userActor(user.id),
-      { detail: { agent: target.address.name } },
-    ),
-  ];
-  await env.DB.batch(stmts);
+  await writeLinkedAgentOverride(
+    env,
+    artifactId,
+    identityJson,
+    user.id,
+    now,
+    user.id,
+    target.address.name,
+  );
 }

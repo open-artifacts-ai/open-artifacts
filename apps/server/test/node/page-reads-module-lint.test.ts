@@ -229,6 +229,7 @@ const API = [
   "readInboxMentionRefs",
   "readInboxUnreadUpdatesPage",
   "readInboxUpdateRows",
+  "readLinkedAgentOverrideRow",
   "readMemoryAlwaysOnDiscardState",
   "readPresenterNotes",
   "readVersionSnapshotForSigning",
@@ -284,6 +285,7 @@ const API = [
   "memoryFolderMeta",
   "widenBounds",
   "withMemoryShapeGuard",
+  "writeLinkedAgentOverride",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */
