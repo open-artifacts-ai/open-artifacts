@@ -247,6 +247,8 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/artifacts/:id/attachments/:attachedId": {
     targets: ["param.id", "param.attachedId"],
   },
+  // #4286: relinking the linked agent override on an artifact; never on a sealed memory item.
+  "PUT /api/v1/artifacts/:id/linked-agent": { targets: ID },
   "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },

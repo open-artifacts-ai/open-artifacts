@@ -195,6 +195,13 @@ export const R = {
   /** #4363 DELETE -> 204: detaches (the link only; the attached page stays). Idempotent; needs edit on the page. */
   artifactAttachment: (id: string, attachedId: string) =>
     `${A}/${seg(id)}/attachments/${seg(attachedId)}`,
+  /**
+   * #4286: PUT { agentKey: string | null } -> 204: relink (or unlink) the
+   * page's linked agent without publishing a new version. 404 while
+   * `artifacts.relink_agent` is off. Owner or editor only (403); the agent
+   * must belong to the caller's own hub (400).
+   */
+  artifactLinkedAgent: (id: string) => `${A}/${seg(id)}/linked-agent`,
   /** GET -> AskSlot[]; the asks this viewer may see in the page's slots (#2426 B, #2536). */
   askSlots: (id: string) => `${A}/${seg(id)}/ask-slots`,
   /** PUT PlaceAskBody / DELETE (#2536): place or remove an ask in a page's [data-oa-ask] slot. */

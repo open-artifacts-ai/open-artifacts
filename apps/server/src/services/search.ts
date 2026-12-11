@@ -521,6 +521,7 @@ export function searchQuery(
   } = {},
   slidesEnabled = true,
   designEnabled = true,
+  nowMs = Date.now(),
 ) {
   const email = normalizeEmail(caller.user.email);
   // Ties on bm25 break newest first (updatedAt), then by id.
@@ -587,7 +588,9 @@ export function searchQuery(
     )
     .orderBy(
       ...(m && filters.sort !== "updated"
-        ? [sql`bm25(${artifactSearch}, 0, 10, 5, 1)`]
+        ? [
+            sql`bm25(${artifactSearch}, 0, 10, 5, 1) * (1.0 + 2.0 / (1.0 + MAX(0.0, (${nowMs} - ${sql.raw('"updated_at"')}) / 604800000.0)))`,
+          ]
         : []),
       desc(artifacts.updatedAt),
       artifacts.id,

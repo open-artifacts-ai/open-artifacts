@@ -440,6 +440,12 @@ export const artifacts = sqliteTable(
      * folder grids until promoted (0); readers of a live parent read it.
      */
     attachmentOnly: integer("attachment_only").notNull().default(0),
+    /** #4286: JSON {identityId, namespace, name, kind} of the explicitly linked agent override. */
+    linkedAgentIdentity: text("linked_agent_identity"),
+    /** #4286: user id of the person whose agent is explicitly linked. */
+    linkedAgentUserId: text("linked_agent_user_id"),
+    /** #4286: timestamp (ms) when the explicit link was set or cleared. */
+    linkedAgentUpdatedAt: integer("linked_agent_updated_at"),
   },
   (t) => [
     // Partial indexes only (#248): every index entry is a billed D1 row write,
