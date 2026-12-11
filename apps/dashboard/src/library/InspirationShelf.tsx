@@ -9,6 +9,7 @@ import { copyText } from "../settings/ui";
 import { ExampleCard } from "./ExampleCard";
 import { FirstRunQuest } from "./FirstRunQuest";
 import {
+  buildExampleHtml,
   EXAMPLES_BY_ROLE,
   type ExampleDef,
   INITIAL_QUEST_STATE,
@@ -100,7 +101,7 @@ export function InspirationShelf({
           {
             format: "html",
             title: ex.title,
-            content: `<h1>${ex.title}</h1><p>${ex.desc}</p><p><em>This is an interactive example template from Open Artifacts. Edit it to make it yours.</em></p>`,
+            content: buildExampleHtml(ex),
           },
           PublishResultSchema,
         );

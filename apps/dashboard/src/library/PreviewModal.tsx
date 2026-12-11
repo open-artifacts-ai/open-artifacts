@@ -1,72 +1,22 @@
-import { useEffect, useRef } from "react";
-import type { ExampleDef } from "./inspirationData";
+import { useEffect, useMemo, useRef } from "react";
+import { buildExampleHtml, type ExampleDef } from "./inspirationData";
 
 function PreviewContent({ example }: { example: ExampleDef }) {
-  const content: Record<string, { emoji: string; body: string }> = {
-    checklist: {
-      emoji: "☑️",
-      body: "Interactive checklist with live checkboxes, owner filters, and a team decision poll. Try checking items off and voting.",
-    },
-    doc: {
-      emoji: "📝",
-      body: "Collaborative document with real-time editing, Suggesting mode, highlight-to-comment, and inline agent mentions.",
-    },
-    slides: {
-      emoji: "📊",
-      body: "Presentation slides with crisp visuals, speaker notes, Presenter Mode, and slide-level team comments.",
-    },
-    calc: {
-      emoji: "🧮",
-      body: "Interactive calculator with live sliders, instant chart updates, and 1-click PDF export.",
-    },
-  };
-  const c = content[example.thumb] ?? content.checklist;
+  const srcDoc = useMemo(() => buildExampleHtml(example), [example]);
   return (
-    <div
+    <iframe
+      title={`Live preview: ${example.title}`}
+      srcDoc={srcDoc}
+      sandbox="allow-scripts"
       style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        gap: 16,
-        padding: "40px 24px",
-        textAlign: "center",
+        width: "100%",
+        height: "100%",
+        minHeight: 420,
+        border: 0,
+        display: "block",
+        background: "var(--oa-bg, var(--oa-surface))",
       }}
-    >
-      <span style={{ fontSize: 48 }} aria-hidden="true">
-        {c.emoji}
-      </span>
-      <h3
-        style={{
-          margin: 0,
-          fontSize: 18,
-          fontWeight: 650,
-          color: "var(--oa-text)",
-        }}
-      >
-        {example.title}
-      </h3>
-      <p
-        style={{
-          margin: 0,
-          fontSize: 13.5,
-          color: "var(--oa-text-2)",
-          maxWidth: 480,
-          lineHeight: 1.55,
-        }}
-      >
-        {c.body}
-      </p>
-      <p
-        style={{
-          margin: 0,
-          fontSize: 12,
-          color: "var(--oa-text-muted)",
-          fontStyle: "italic",
-        }}
-      >
-        Copy this template to your Library to interact with the full version.
-      </p>
-    </div>
+    />
   );
 }
 

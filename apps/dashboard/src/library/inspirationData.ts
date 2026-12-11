@@ -373,3 +373,98 @@ export const INITIAL_QUEST_STATE: QuestState = {
   share: false,
   dismissed: false,
 };
+
+function escHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+/**
+ * Builds a rich, standalone light+dark interactive HTML template when a user
+ * clicks "Copy to my Library" on an Inspiration Shelf example (#4424).
+ */
+export function buildExampleHtml(ex: ExampleDef): string {
+  const title = escHtml(ex.title);
+  const desc = escHtml(ex.desc);
+  const format = escHtml(ex.format);
+  let body = "";
+  let script = "";
+
+  if (ex.thumb === "checklist") {
+    body = `<div class="card">
+      <div class="row-head"><strong>Launch readiness</strong><span id="prog" class="pill">1 / 4 complete</span></div>
+      <label class="chk"><input type="checkbox" checked><span>Finalize scope &amp; owners</span></label>
+      <label class="chk"><input type="checkbox"><span>Run QA &amp; accessibility pass</span></label>
+      <label class="chk"><input type="checkbox"><span>Publish customer changelog</span></label>
+      <label class="chk"><input type="checkbox"><span>Share final link with stakeholders</span></label>
+    </div>`;
+    script = `const boxes=[...document.querySelectorAll('input[type="checkbox"]')];
+      const prog=document.getElementById('prog');
+      const sync=()=>{prog.textContent=boxes.filter(b=>b.checked).length+' / '+boxes.length+' complete';};
+      boxes.forEach(b=>b.addEventListener('change',sync));`;
+  } else if (ex.thumb === "calc") {
+    body = `<div class="card">
+      <label class="fld"><span>Team seats: <strong id="sv">25</strong></span><input id="seats" type="range" min="5" max="200" step="5" value="25"></label>
+      <label class="fld"><span>Hours saved / seat / mo: <strong id="hv">6</strong>h</span><input id="hrs" type="range" min="1" max="20" value="6"></label>
+      <div class="kpi"><span class="muted">Estimated monthly value</span><strong id="out">$11,250</strong></div>
+    </div>`;
+    script = `const s=document.getElementById('seats'),h=document.getElementById('hrs');
+      const sv=document.getElementById('sv'),hv=document.getElementById('hv'),out=document.getElementById('out');
+      const calc=()=>{sv.textContent=s.value;hv.textContent=h.value;out.textContent='$'+(Number(s.value)*Number(h.value)*75).toLocaleString();};
+      s.addEventListener('input',calc);h.addEventListener('input',calc);`;
+  } else if (ex.thumb === "slides") {
+    body = `<div class="card">
+      <div id="slide" class="slide"><h2>1. Executive Summary</h2><p>${desc}</p></div>
+      <div class="nav"><button type="button" id="prev">← Previous</button><span id="idx" class="muted">Slide 1 of 3</span><button type="button" id="next">Next →</button></div>
+    </div>`;
+    script = `const slides=[
+      {h:'1. Executive Summary',p:${JSON.stringify(ex.desc)}},
+      {h:'2. Key Metrics & Highlights',p:'Track live milestones, adoption trends, and owner updates in one shareable deck.'},
+      {h:'3. Next Steps & Decisions',p:'Highlight any line to comment or mention your AI assistant to revise slides in seconds.'}
+    ];let i=0;const el=document.getElementById('slide'),idx=document.getElementById('idx');
+    const draw=()=>{el.innerHTML='<h2>'+slides[i].h+'</h2><p>'+slides[i].p+'</p>';idx.textContent='Slide '+(i+1)+' of '+slides.length;};
+    document.getElementById('prev').onclick=()=>{i=(i+slides.length-1)%slides.length;draw();};
+    document.getElementById('next').onclick=()=>{i=(i+1)%slides.length;draw();};`;
+  } else {
+    body = `<div class="card">
+      <h2>Overview</h2><p>${desc}</p>
+      <h2>Goals &amp; Decisions</h2>
+      <ul><li>Align stakeholders around one living, versioned link.</li><li>Highlight any sentence to leave threaded feedback.</li><li>Ask your AI assistant to update sections while keeping v1 → v2 history.</li></ul>
+    </div>`;
+  }
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title}</title>
+<style>
+  :root{color-scheme:light dark;--bg:#f8f9fb;--fg:#111318;--muted:#5b6472;--card:#fff;--border:#e2e6ee;--accent:#2563eb;}
+  @media(prefers-color-scheme:dark){:root{--bg:#0f1117;--fg:#f1f3f7;--muted:#9aa3b2;--card:#171a22;--border:#262b36;--accent:#60a5fa;}}
+  body{margin:0;padding:32px 20px;font:15px/1.6 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);}
+  main{max-width:720px;margin:0 auto;}
+  .badge{display:inline-block;font-size:12px;font-weight:600;padding:2px 10px;border-radius:999px;border:1px solid var(--border);color:var(--muted);margin-bottom:8px;}
+  h1{margin:0 0 6px;font-size:26px;line-height:1.25;} .lead{margin:0 0 20px;color:var(--muted);}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px;}
+  .row-head,.nav{display:flex;align-items:center;justify-content:space-between;gap:10px;}
+  .pill{font-size:12px;font-weight:600;color:var(--accent);}
+  .chk{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;}
+  .fld{display:flex;flex-direction:column;gap:6px;} .kpi{display:flex;justify-content:space-between;align-items:baseline;padding-top:10px;border-top:1px solid var(--border);}
+  .kpi strong{font-size:24px;color:var(--accent);} .muted{color:var(--muted);font-size:13px;}
+  .slide{min-height:140px;} button{padding:6px 12px;border-radius:8px;border:1px solid var(--border);background:var(--card);color:var(--fg);cursor:pointer;}
+</style>
+</head>
+<body>
+<main>
+  <span class="badge">${format} · Open Artifacts Template</span>
+  <h1>${title}</h1>
+  <p class="lead">${desc}</p>
+  ${body}
+</main>
+${script ? `<script>${script}</script>` : ""}
+</body>
+</html>`;
+}

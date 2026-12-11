@@ -7,6 +7,7 @@ import { api } from "../api/client";
 import { toast } from "../layout/toast";
 import { ExampleCard } from "./ExampleCard";
 import {
+  buildExampleHtml,
   EXAMPLES_BY_ROLE,
   type ExampleDef,
   PROMPTS_BY_ROLE,
@@ -51,7 +52,7 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
           {
             format: "html",
             title: ex.title,
-            content: `<h1>${ex.title}</h1><p>${ex.desc}</p><p><em>This is an interactive example template from Open Artifacts. Edit it to make it yours.</em></p>`,
+            content: buildExampleHtml(ex),
           },
           PublishResultSchema,
         );
