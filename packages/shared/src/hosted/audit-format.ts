@@ -130,6 +130,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "site.upsert": "security",
   "site.delete": "security",
   "settings.change": "security",
+  "settings.early_access_updated": "security",
   "features.change": "security",
 
   // Plan
@@ -873,6 +874,7 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     return "Changed workspace settings";
   },
   "features.change": () => "Changed enabled workspace features",
+  "settings.early_access_updated": () => "Updated Early Access features",
 
   // Plan
   "plan.change": (e) => {
