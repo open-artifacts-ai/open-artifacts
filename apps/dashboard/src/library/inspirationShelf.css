@@ -21,9 +21,12 @@
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text-2);
-  font: 500 12px/1 var(--oa-font-sans);
+  font: 500 12px / 1 var(--oa-font-sans);
   cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s;
   display: inline-flex;
   align-items: center;
 }
@@ -89,7 +92,9 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
 }
 
 .ex-card:hover {
@@ -324,7 +329,9 @@
   text-align: center;
   font-size: 12px;
   color: var(--oa-text-muted);
-  transition: border-color 0.15s, background 0.15s;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
   cursor: pointer;
 }
 
@@ -632,7 +639,10 @@
   border: 1px solid var(--oa-border);
   background: var(--oa-surface);
   color: var(--oa-text-2);
-  transition: background 0.12s, border-color 0.12s, color 0.12s;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s;
   font-family: var(--oa-font-sans);
 }
 
