@@ -22,7 +22,11 @@
       "!packages/bus-adapter-hermes/fixtures",
       "!packages/bus-cli/test/fixtures/claude-2.1.322",
       "!.release-please-manifest.json",
-      "!CHANGELOG.md"
+      "!CHANGELOG.md",
+      "!apps/desktop/.cache",
+      "!apps/desktop/release",
+      "!apps/desktop/resources/runtime",
+      "!apps/desktop/resources/assets"
     ]
   },
   "overrides": [

@@ -237,5 +237,27 @@ describe("main-process Desktop IPC router", () => {
       id: "t1",
       url: "https://team.internal.example/a/doc1",
     });
+
+    // Real Electron WebFrameMain shape: no `isMainFrame` boolean, uses `parent === null` + `sender.mainFrame`.
+    const realMainFrame = { url: "app://desktop/index.html", parent: null };
+    const realSubFrame = {
+      url: "app://desktop/index.html",
+      parent: realMainFrame,
+    };
+    const senderWithMainFrame = Object.assign(expectedSender, {
+      mainFrame: realMainFrame,
+    });
+    await expect(
+      handlers.get("app:status")?.(
+        { sender: senderWithMainFrame, senderFrame: realMainFrame },
+        {},
+      ),
+    ).resolves.toEqual({});
+    await expect(
+      handlers.get("app:status")?.(
+        { sender: senderWithMainFrame, senderFrame: realSubFrame },
+        {},
+      ),
+    ).rejects.toThrow(IpcValidationError);
   });
 });

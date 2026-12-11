@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Minimal Hardened Runtime entitlements for V8/Chromium JIT (no App Sandbox). -->
+  <!-- Explicitly NO camera, microphone, contacts, calendar, unsigned-executable-memory, or Full Disk Access entitlements. -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+</dict>
+</plist>

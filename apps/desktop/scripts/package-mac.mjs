@@ -1,0 +1,395 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { ensureElectronBinary } from "./ensure-electron.mjs";
+import { stageBusRuntime } from "./stage-bus.mjs";
+
+const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
+const DESKTOP_ROOT = dirname(SCRIPTS_DIR);
+const REPO_ROOT = dirname(dirname(DESKTOP_ROOT));
+
+export const MAC_BUNDLE_ID = "com.openartifacts.desktop";
+export const MAC_APP_NAME = "Open Artifacts";
+export const MAC_PROTOCOL_SCHEME = "open-artifacts";
+
+export function resolveDesktopVersion(desktopRoot = DESKTOP_ROOT) {
+  const candidates = [
+    join(desktopRoot, "package.json"),
+    join(dirname(dirname(desktopRoot)), "package.json"),
+  ];
+  for (const p of candidates) {
+    if (!existsSync(p)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(p, "utf8"));
+      if (
+        typeof parsed.version === "string" &&
+        parsed.version.trim() &&
+        parsed.version !== "0.0.0"
+      ) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return "0.1.0";
+}
+
+export function buildPackagedAppPackageJson(version) {
+  return {
+    name: "open-artifacts-desktop",
+    version,
+    private: true,
+    type: "module",
+    main: "./dist/main/electron-main.mjs",
+  };
+}
+
+export function sha256File(filePath) {
+  const hash = createHash("sha256");
+  hash.update(readFileSync(filePath));
+  return hash.digest("hex");
+}
+
+function plistReplaceString(plistPath, key, value) {
+  execFileSync(
+    "/usr/bin/plutil",
+    ["-replace", key, "-string", value, plistPath],
+    { stdio: "pipe" },
+  );
+}
+
+function configureInfoPlist(plistPath, version) {
+  plistReplaceString(plistPath, "CFBundleName", MAC_APP_NAME);
+  plistReplaceString(plistPath, "CFBundleDisplayName", MAC_APP_NAME);
+  plistReplaceString(plistPath, "CFBundleExecutable", MAC_APP_NAME);
+  plistReplaceString(plistPath, "CFBundleIdentifier", MAC_BUNDLE_ID);
+  plistReplaceString(plistPath, "CFBundleIconFile", "icon.icns");
+  plistReplaceString(plistPath, "CFBundleVersion", version);
+  plistReplaceString(plistPath, "CFBundleShortVersionString", version);
+  plistReplaceString(plistPath, "LSMinimumSystemVersion", "13.0");
+
+  const urlTypesJson = JSON.stringify([
+    {
+      CFBundleURLName: MAC_APP_NAME,
+      CFBundleURLSchemes: [MAC_PROTOCOL_SCHEME],
+    },
+  ]);
+  execFileSync(
+    "/usr/bin/plutil",
+    ["-replace", "CFBundleURLTypes", "-json", urlTypesJson, plistPath],
+    { stdio: "pipe" },
+  );
+  execFileSync("/usr/bin/plutil", ["-lint", plistPath], { stdio: "pipe" });
+}
+
+function buildIcnsFromPng(pngPath, icnsOutPath, tmpRoot) {
+  const iconsetDir = join(tmpRoot, "OpenArtifacts.iconset");
+  rmSync(iconsetDir, { recursive: true, force: true });
+  mkdirSync(iconsetDir, { recursive: true });
+  const specs = [
+    ["icon_16x16.png", 16],
+    ["icon_16x16@2x.png", 32],
+    ["icon_32x32.png", 32],
+    ["icon_32x32@2x.png", 64],
+    ["icon_128x128.png", 128],
+    ["icon_128x128@2x.png", 256],
+    ["icon_256x256.png", 256],
+    ["icon_256x256@2x.png", 512],
+    ["icon_512x512.png", 512],
+    ["icon_512x512@2x.png", 1024],
+  ];
+  try {
+    for (const [filename, px] of specs) {
+      execFileSync(
+        "/usr/bin/sips",
+        [
+          "-z",
+          String(px),
+          String(px),
+          pngPath,
+          "--out",
+          join(iconsetDir, filename),
+        ],
+        { stdio: "pipe" },
+      );
+    }
+    execFileSync(
+      "/usr/bin/iconutil",
+      ["-c", "icns", iconsetDir, "-o", icnsOutPath],
+      { stdio: "inherit" },
+    );
+  } finally {
+    rmSync(iconsetDir, { recursive: true, force: true });
+  }
+}
+
+function signTarget(targetPath, identity, entitlementsPath) {
+  const args = ["--force"];
+  if (identity) {
+    args.push("--options", "runtime", "--timestamp");
+    if (entitlementsPath) {
+      args.push("--entitlements", entitlementsPath);
+    }
+    args.push("--sign", identity, targetPath);
+  } else {
+    args.push("--sign", "-", targetPath);
+  }
+  execFileSync("/usr/bin/codesign", args, { stdio: "inherit" });
+}
+
+/**
+ * Signs nested frameworks, dylibs, and helper apps inside-out before signing the outer
+ * `.app` bundle (avoiding Apple's deprecated `codesign --deep` for Developer ID signing).
+ */
+function signMacAppBundle(appBundlePath, identity, entitlementsPath) {
+  const frameworksDir = join(appBundlePath, "Contents", "Frameworks");
+  if (existsSync(frameworksDir)) {
+    const entries = readdirSync(frameworksDir);
+    // 1. Sign nested frameworks' internal libraries/helpers, then each .framework.
+    for (const entry of entries) {
+      if (!entry.endsWith(".framework")) continue;
+      const fwPath = join(frameworksDir, entry);
+      const versionsA = join(fwPath, "Versions", "A");
+      const helpersDir = join(versionsA, "Helpers");
+      if (existsSync(helpersDir)) {
+        for (const helper of readdirSync(helpersDir)) {
+          signTarget(join(helpersDir, helper), identity, entitlementsPath);
+        }
+      }
+      const libsDir = join(versionsA, "Libraries");
+      if (existsSync(libsDir)) {
+        for (const lib of readdirSync(libsDir)) {
+          if (lib.endsWith(".dylib")) {
+            signTarget(join(libsDir, lib), identity, null);
+          }
+        }
+      }
+      signTarget(fwPath, identity, entitlementsPath);
+    }
+    // 2. Sign standalone .dylibs and Electron Helper .app bundles.
+    for (const entry of entries) {
+      if (entry.endsWith(".dylib")) {
+        signTarget(join(frameworksDir, entry), identity, null);
+      } else if (entry.endsWith(".app")) {
+        signTarget(join(frameworksDir, entry), identity, entitlementsPath);
+      }
+    }
+  }
+  // 3. Sign the outer Open Artifacts.app bundle last.
+  signTarget(appBundlePath, identity, entitlementsPath);
+}
+
+function ensureBuiltDist(desktopRoot) {
+  const mainEntry = join(desktopRoot, "dist", "main", "electron-main.mjs");
+  const preloadEntry = join(desktopRoot, "dist", "preload", "entry.cjs");
+  const rendererHtml = join(desktopRoot, "dist", "renderer", "index.html");
+  if (
+    existsSync(mainEntry) &&
+    existsSync(preloadEntry) &&
+    existsSync(rendererHtml)
+  ) {
+    return;
+  }
+  execFileSync("pnpm", ["--filter", "@oa/desktop...", "run", "build"], {
+    cwd: REPO_ROOT,
+    stdio: "inherit",
+  });
+}
+
+export async function packageMacApp(opts = {}) {
+  if (process.platform !== "darwin") {
+    throw new Error("package-mac.mjs must be run on macOS (darwin)");
+  }
+  const arch = opts.arch ?? (process.arch === "x64" ? "x64" : "arm64");
+  const target = `darwin-${arch}`;
+  const desktopRoot = opts.desktopRoot ?? DESKTOP_ROOT;
+  const version = opts.version ?? resolveDesktopVersion(desktopRoot);
+
+  ensureBuiltDist(desktopRoot);
+  stageBusRuntime({ resourcesDir: join(desktopRoot, "resources") });
+  const electron = await ensureElectronBinary({ target });
+  if (electron.skipped) {
+    throw new Error(
+      "Cannot package macOS app when ELECTRON_SKIP_BINARY_DOWNLOAD=1 and no cached Electron binary exists",
+    );
+  }
+
+  const releaseDir = join(desktopRoot, "release", `mac-${arch}`);
+  rmSync(releaseDir, { recursive: true, force: true });
+  mkdirSync(releaseDir, { recursive: true });
+
+  const appBundlePath = join(releaseDir, `${MAC_APP_NAME}.app`);
+  const srcElectronApp = join(electron.dir, "Electron.app");
+  execFileSync("/usr/bin/ditto", [srcElectronApp, appBundlePath], {
+    stdio: "inherit",
+  });
+
+  // Rename executable Electron -> Open Artifacts.
+  const macOsDir = join(appBundlePath, "Contents", "MacOS");
+  renameSync(join(macOsDir, "Electron"), join(macOsDir, MAC_APP_NAME));
+
+  // Build .icns icon and configure Info.plist.
+  const bundleResourcesDir = join(appBundlePath, "Contents", "Resources");
+  rmSync(join(bundleResourcesDir, "default_app.asar"), { force: true });
+  rmSync(join(bundleResourcesDir, "electron.icns"), { force: true });
+  const iconPngPath = join(desktopRoot, "packaging", "icons", "icon.png");
+  if (existsSync(iconPngPath)) {
+    buildIcnsFromPng(
+      iconPngPath,
+      join(bundleResourcesDir, "icon.icns"),
+      releaseDir,
+    );
+  }
+  configureInfoPlist(join(appBundlePath, "Contents", "Info.plist"), version);
+
+  // Stage self-contained app/ bundle (zero node_modules required).
+  const appDir = join(bundleResourcesDir, "app");
+  mkdirSync(join(appDir, "dist", "main"), { recursive: true });
+  mkdirSync(join(appDir, "dist", "preload"), { recursive: true });
+  writeFileSync(
+    join(appDir, "package.json"),
+    `${JSON.stringify(buildPackagedAppPackageJson(version), null, 2)}\n`,
+    "utf8",
+  );
+  copyFileSync(
+    join(desktopRoot, "dist", "main", "electron-main.mjs"),
+    join(appDir, "dist", "main", "electron-main.mjs"),
+  );
+  copyFileSync(
+    join(desktopRoot, "dist", "preload", "entry.cjs"),
+    join(appDir, "dist", "preload", "entry.cjs"),
+  );
+  cpSync(
+    join(desktopRoot, "dist", "renderer"),
+    join(appDir, "dist", "renderer"),
+    { recursive: true },
+  );
+
+  // Stage bundled oa-bus runtime, assets, and tray icons into Contents/Resources/.
+  cpSync(
+    join(desktopRoot, "resources", "runtime"),
+    join(bundleResourcesDir, "runtime"),
+    { recursive: true },
+  );
+  if (existsSync(join(desktopRoot, "resources", "assets"))) {
+    cpSync(
+      join(desktopRoot, "resources", "assets"),
+      join(bundleResourcesDir, "assets"),
+      { recursive: true },
+    );
+  }
+  if (existsSync(join(desktopRoot, "resources", "icons"))) {
+    cpSync(
+      join(desktopRoot, "resources", "icons"),
+      join(bundleResourcesDir, "icons"),
+      { recursive: true },
+    );
+  }
+
+  // Env-gated Developer ID signing (inside-out, no deprecated `--deep`) or ad-hoc local signing.
+  // Note: Electron fuses (EnableNodeOptionsEnvironmentVariable=false, EnableNodeCliInspectArguments=false,
+  // OnlyLoadAppFromAsar=true, keeping RunAsNode=true per Q2) will be applied before signed release distribution.
+  const identity = process.env.APPLE_SIGNING_IDENTITY?.trim() || "";
+  const entitlementsPath = join(
+    desktopRoot,
+    "packaging",
+    "entitlements.mac.plist",
+  );
+  signMacAppBundle(appBundlePath, identity, entitlementsPath);
+  execFileSync(
+    "/usr/bin/codesign",
+    ["--verify", "--deep", "--strict", appBundlePath],
+    { stdio: "inherit" },
+  );
+
+  // Create compressed .dmg with /Applications symlink.
+  const dmgName = `Open-Artifacts-${version}-mac-${arch}.dmg`;
+  const dmgPath = join(releaseDir, dmgName);
+  const dmgStageDir = join(releaseDir, ".dmg-stage");
+  rmSync(dmgStageDir, { recursive: true, force: true });
+  mkdirSync(dmgStageDir, { recursive: true });
+  try {
+    execFileSync(
+      "/usr/bin/ditto",
+      [appBundlePath, join(dmgStageDir, `${MAC_APP_NAME}.app`)],
+      { stdio: "inherit" },
+    );
+    symlinkSync("/Applications", join(dmgStageDir, "Applications"));
+    execFileSync(
+      "/usr/bin/hdiutil",
+      [
+        "create",
+        "-volname",
+        MAC_APP_NAME,
+        "-srcfolder",
+        dmgStageDir,
+        "-ov",
+        "-format",
+        "UDZO",
+        dmgPath,
+      ],
+      { stdio: "inherit" },
+    );
+  } finally {
+    rmSync(dmgStageDir, { recursive: true, force: true });
+  }
+
+  const notaryProfile = process.env.APPLE_NOTARY_KEYCHAIN_PROFILE?.trim();
+  if (identity && notaryProfile) {
+    execFileSync(
+      "/usr/bin/xcrun",
+      [
+        "notarytool",
+        "submit",
+        dmgPath,
+        "--keychain-profile",
+        notaryProfile,
+        "--wait",
+      ],
+      { stdio: "inherit" },
+    );
+    execFileSync("/usr/bin/xcrun", ["stapler", "staple", dmgPath], {
+      stdio: "inherit",
+    });
+  }
+
+  const dmgSha256 = sha256File(dmgPath);
+  const shaPath = `${dmgPath}.sha256`;
+  writeFileSync(shaPath, `${dmgSha256}  ${dmgName}\n`, "utf8");
+
+  return {
+    version,
+    arch,
+    appBundlePath,
+    dmgPath,
+    shaPath,
+    dmgSha256,
+    signed: Boolean(identity),
+  };
+}
+
+const isEntrypoint =
+  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isEntrypoint) {
+  const archIdx = process.argv.indexOf("--arch");
+  const arch = archIdx !== -1 ? process.argv[archIdx + 1] : undefined;
+  const result = await packageMacApp({ arch });
+  console.log(
+    `[package-mac] Built ${result.appBundlePath} and ${result.dmgPath} (sha256=${result.dmgSha256}, signed=${result.signed})`,
+  );
+}

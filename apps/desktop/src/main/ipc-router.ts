@@ -3,15 +3,20 @@ import {
   type ConnectorId,
   DESKTOP_IPC_CHANNELS,
   type DesktopIpcChannel,
-  type IpcSenderFrame,
   IpcValidationError,
   validateIpcRequest,
 } from "@oa/desktop-core";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
 
+export interface IpcSenderFrameLike {
+  readonly url: string;
+  readonly isMainFrame?: boolean;
+  readonly parent?: unknown;
+}
+
 export interface IpcInvokeEvent {
   readonly sender?: unknown;
-  readonly senderFrame: IpcSenderFrame | null | undefined;
+  readonly senderFrame: IpcSenderFrameLike | null | undefined;
 }
 
 export interface IpcMainAdapter {
@@ -238,14 +243,29 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       if (!event?.senderFrame) {
         throw new IpcValidationError(channel, "Missing IPC senderFrame");
       }
+      const frame = event.senderFrame;
+      const senderMainFrame =
+        event.sender &&
+        typeof event.sender === "object" &&
+        "mainFrame" in event.sender
+          ? (event.sender as { mainFrame?: unknown }).mainFrame
+          : undefined;
+      const isMainFrame =
+        typeof frame.isMainFrame === "boolean"
+          ? frame.isMainFrame
+          : senderMainFrame !== undefined
+            ? frame === senderMainFrame && frame.parent === null
+            : "parent" in frame
+              ? frame.parent === null
+              : false;
       const allowedOrigins =
         typeof opts.allowedInstanceOrigins === "function"
           ? opts.allowedInstanceOrigins()
           : opts.allowedInstanceOrigins;
       const validated = validateIpcRequest(channel, payload, {
         sender: {
-          url: event.senderFrame.url,
-          isMainFrame: event.senderFrame.isMainFrame,
+          url: frame.url,
+          isMainFrame,
         },
         allowedInstanceOrigins: allowedOrigins,
         allowDevHttp: opts.allowDevHttp,

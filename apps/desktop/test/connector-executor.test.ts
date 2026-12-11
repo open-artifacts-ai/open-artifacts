@@ -9,8 +9,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { CorruptConfigError, PlaintextSecretError } from "@oa/desktop-core";
+import { dirname, join } from "node:path";
+import {
+  CorruptConfigError,
+  PlaintextSecretError,
+  resolveConnectorConfigPath,
+} from "@oa/desktop-core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   connectConnector,
@@ -130,9 +134,12 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       '# [mcp_servers.open-artifacts]\nmodel = "o4-mini"\n',
     );
 
+    const testPlatform: NodeJS.Platform =
+      process.platform === "win32" ? "win32" : "darwin";
+    const appData = join(home, "AppData", "Roaming");
     const detected = detectConnectors({
-      platform: "darwin",
-      env: { homeDir: home },
+      platform: testPlatform,
+      env: { homeDir: home, appData },
       installedAppPaths: new Set([
         "/Applications/Claude.app",
         "/Applications/Visual Studio Code.app",
@@ -144,13 +151,19 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     expect(byId.get("cursor")?.status).toBe("not_installed");
     expect(byId.get("codex")?.detected).toBe(true);
     expect(byId.get("codex")?.status).toBe("not_installed");
-    expect(byId.get("claude-desktop")?.detected).toBe(true);
-    expect(byId.get("vscode")?.detected).toBe(true);
+    if (testPlatform === "darwin") {
+      expect(byId.get("claude-desktop")?.detected).toBe(true);
+      expect(byId.get("vscode")?.detected).toBe(true);
+    }
     expect(byId.get("chatgpt")?.status).toBe("remote_only");
   });
 
   it("writes Claude Desktop (restart_needed), VS Code JSONC, and Codex TOML configs atomically and returns manualSnippet on failure", async () => {
     const home = makeTempDir();
+    const testPlatform: NodeJS.Platform =
+      process.platform === "win32" ? "win32" : "darwin";
+    const appData = join(home, "AppData", "Roaming");
+    const hostEnv = { homeDir: home, appData };
     const mcpEntry = {
       command: "/Applications/OpenArtifacts/OpenArtifacts",
       args: ["/resources/runtime/oa-bus.mjs", "mcp", "stdio"],
@@ -159,47 +172,45 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
 
     // 1. Claude Desktop -> restart_needed after backup-first atomic write + probe pass.
     const claudeRes = await connectConnector("claude-desktop", {
-      platform: "darwin",
-      env: { homeDir: home },
+      platform: testPlatform,
+      env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({ ok: true }),
     });
     expect(claudeRes.ok).toBe(true);
     expect(claudeRes.status).toBe("restart_needed");
-    const claudePath = join(
-      home,
-      "Library",
-      "Application Support",
-      "Claude",
-      "claude_desktop_config.json",
+    const claudePath = resolveConnectorConfigPath(
+      "claude-desktop",
+      testPlatform,
+      hostEnv,
     );
-    expect(existsSync(claudePath)).toBe(true);
+    expect(claudePath).not.toBeNull();
+    expect(existsSync(claudePath as string)).toBe(true);
     expect(
-      JSON.parse(readFileSync(claudePath, "utf8")).mcpServers,
+      JSON.parse(readFileSync(claudePath as string, "utf8")).mcpServers,
     ).toHaveProperty("open-artifacts");
 
     // 2. VS Code JSONC -> connected after probe pass.
-    const vscodeDir = join(
-      home,
-      "Library",
-      "Application Support",
-      "Code",
-      "User",
-    );
+    const vscodePath = resolveConnectorConfigPath(
+      "vscode",
+      testPlatform,
+      hostEnv,
+    ) as string;
+    const vscodeDir = dirname(vscodePath);
     mkdirSync(vscodeDir, { recursive: true });
     writeFileSync(
-      join(vscodeDir, "mcp.json"),
+      vscodePath,
       `{\n  // Existing user config\n  "servers": { "docs": { "url": "https://docs.example.com/mcp", }, },\n}\n`,
     );
     const vscodeRes = await connectConnector("vscode", {
-      platform: "darwin",
-      env: { homeDir: home },
+      platform: testPlatform,
+      env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({ ok: true }),
     });
     expect(vscodeRes.ok).toBe(true);
     expect(vscodeRes.status).toBe("connected");
-    const vscodeRaw = readFileSync(join(vscodeDir, "mcp.json"), "utf8");
+    const vscodeRaw = readFileSync(vscodePath, "utf8");
     expect(vscodeRaw).toContain("// Existing user config");
     expect(vscodeRaw).toContain('"open-artifacts"');
 
@@ -210,8 +221,8 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       "# Keep Codex comment\nfeatures = { fast = true }\n",
     );
     const codexRes = await connectConnector("codex", {
-      platform: "darwin",
-      env: { homeDir: home },
+      platform: testPlatform,
+      env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({ ok: true }),
     });
@@ -226,19 +237,27 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     const victim = join(home, "victim.txt");
     writeFileSync(victim, "safe");
     mkdirSync(join(home, ".cursor"), { recursive: true });
-    symlinkSync(victim, join(home, ".cursor", "mcp.json"));
-    const symRes = await connectConnector("cursor", {
-      platform: "darwin",
-      env: { homeDir: home },
-      entry: mcpEntry,
-      verifyHandshake: async () => ({ ok: true }),
-    });
-    expect(symRes.ok).toBe(false);
-    expect(symRes.status).toBe("failed");
-    if (!symRes.ok) {
-      expect(symRes.manualSnippet).toContain("open-artifacts");
+    let createdSymlink = false;
+    try {
+      symlinkSync(victim, join(home, ".cursor", "mcp.json"));
+      createdSymlink = true;
+    } catch {
+      // Non-privileged Windows environments without Developer Mode may disallow file symlinks.
     }
-    expect(readFileSync(victim, "utf8")).toBe("safe");
+    if (createdSymlink) {
+      const symRes = await connectConnector("cursor", {
+        platform: testPlatform,
+        env: hostEnv,
+        entry: mcpEntry,
+        verifyHandshake: async () => ({ ok: true }),
+      });
+      expect(symRes.ok).toBe(false);
+      expect(symRes.status).toBe("failed");
+      if (!symRes.ok) {
+        expect(symRes.manualSnippet).toContain("open-artifacts");
+      }
+      expect(readFileSync(victim, "utf8")).toBe("safe");
+    }
 
     // 5. Failed live handshake rolls back newly created file (deletes it) and prevents false-positive connected state.
     const antigravityPath = join(
@@ -248,8 +267,8 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       "mcp_config.json",
     );
     const probeFail = await connectConnector("antigravity", {
-      platform: "darwin",
-      env: { homeDir: home },
+      platform: testPlatform,
+      env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({
         ok: false,
@@ -269,8 +288,8 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       '{\n  // Keep existing Claude Code config\n  "mcpServers": {}\n}\n';
     writeFileSync(claudeCodePath, originalClaudeCode);
     const probeFailExisting = await connectConnector("claude-code", {
-      platform: "darwin",
-      env: { homeDir: home },
+      platform: testPlatform,
+      env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({
         ok: false,

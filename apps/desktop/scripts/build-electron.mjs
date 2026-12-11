@@ -5,10 +5,15 @@ import { build } from "vite";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // 1. Build Electron main process ESM bundle (`dist/main/electron-main.mjs`).
+// Bundle all workspace & npm dependencies (`ssr.noExternal: true`) so the packaged
+// `.app` / Windows directory runs standalone without shipping `node_modules/`.
 await build({
   root: ROOT,
   configFile: false,
   logLevel: "warn",
+  ssr: {
+    noExternal: true,
+  },
   build: {
     outDir: join(ROOT, "dist/main"),
     emptyOutDir: true,

@@ -2156,6 +2156,13 @@ describe("release cadence", () => {
       others[f] = x.on.pull_request?.paths;
     }
     expect(others).toEqual({
+      "desktop.yml": [
+        "apps/desktop/**",
+        "packages/desktop-core/**",
+        "packages/local-sync/**",
+        "packages/bus-cli/**",
+        ".github/workflows/desktop.yml",
+      ],
       "landing-preview.yml": ["apps/landing/**"],
     });
   });

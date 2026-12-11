@@ -304,4 +304,42 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
       "https://example.com/link-after-window",
     ]);
   });
+
+  it("navigates the pinned Home tab to an allowed server URL and rejects disallowed origins", () => {
+    const createdViews: FakeView[] = [];
+    const allowed = ["https://open-artifacts.app"];
+
+    const mgr = createTabManager({
+      homeUrl: "https://open-artifacts.app/",
+      allowedInstanceOrigins: () => allowed,
+      openExternal: () => {},
+      createView: (prefs) => {
+        const v = new FakeView(prefs);
+        createdViews.push(v);
+        return v;
+      },
+    });
+
+    const tab = mgr.openTab("https://open-artifacts.app/a/one", "One");
+    expect(mgr.getTabBarSnapshot().activeTabId).toBe(tab.id);
+
+    // Reject disallowed origin.
+    expect(() => mgr.navigateHome("https://evil.example.com/")).toThrow(
+      /Disallowed tab URL origin/,
+    );
+
+    // Once allowed origins include the custom server, navigateHome updates Home view & activates it.
+    allowed.push("https://artifacts.leourbina.com");
+    const updated = mgr.navigateHome("https://artifacts.leourbina.com/");
+    expect(updated.id).toBe("tab_home");
+    expect(updated.url).toBe("https://artifacts.leourbina.com/");
+    expect(mgr.getTabBarSnapshot().homeTab.url).toBe(
+      "https://artifacts.leourbina.com/",
+    );
+    expect(mgr.getTabBarSnapshot().activeTabId).toBe("tab_home");
+    expect(createdViews[0]?.loadedUrls).toEqual([
+      "https://open-artifacts.app/",
+      "https://artifacts.leourbina.com/",
+    ]);
+  });
 });

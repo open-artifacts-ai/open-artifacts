@@ -287,16 +287,22 @@ export function createDesktopRuntime(
     }
   >();
 
-  let currentInstanceOrigin = normalizeInstanceOrigin(opts.homeUrl, {
+  const defaultOrigin = normalizeInstanceOrigin(opts.homeUrl, {
     allowDevHttp: opts.allowDevHttp,
   });
+  let currentInstanceOrigin = defaultOrigin;
+  let initialHomeUrl = opts.homeUrl;
 
   const persistedOrigin = opts.instanceConfigStore?.getInstanceOrigin();
   if (persistedOrigin) {
     try {
-      currentInstanceOrigin = normalizeInstanceOrigin(persistedOrigin, {
+      const normalizedPersisted = normalizeInstanceOrigin(persistedOrigin, {
         allowDevHttp: opts.allowDevHttp,
       });
+      currentInstanceOrigin = normalizedPersisted;
+      if (normalizedPersisted !== defaultOrigin) {
+        initialHomeUrl = `${normalizedPersisted}/`;
+      }
     } catch {
       // Ignore corrupt persisted origin fail-closed.
     }
@@ -542,7 +548,7 @@ export function createDesktopRuntime(
   };
 
   const tabManager = createTabManager({
-    homeUrl: opts.homeUrl,
+    homeUrl: initialHomeUrl,
     allowedInstanceOrigins: getAllowedInstanceOrigins,
     allowDevHttp: opts.allowDevHttp,
     localPreviewOrigin: opts.localPreviewOrigin,
@@ -562,6 +568,7 @@ export function createDesktopRuntime(
 
   const origOpenTab = tabManager.openTab.bind(tabManager);
   const origOpenLocalPreview = tabManager.openLocalPreview.bind(tabManager);
+  const origNavigateHome = tabManager.navigateHome.bind(tabManager);
   const origActivateTab = tabManager.activateTab.bind(tabManager);
   const origCloseTab = tabManager.closeTab.bind(tabManager);
 
@@ -582,6 +589,11 @@ export function createDesktopRuntime(
         viewsByTabId.set(summary.id, pendingView);
         pendingView = null;
       }
+      syncBoundsAndVisibility();
+      return summary;
+    },
+    navigateHome(url: string) {
+      const summary = origNavigateHome(url);
       syncBoundsAndVisibility();
       return summary;
     },
@@ -783,6 +795,7 @@ export function createDesktopRuntime(
         opts.tokenStore.set(tokenKey, encrypted);
         currentInstanceOrigin = nextOrigin;
         opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
+        wrappedTabManager.navigateHome(`${currentInstanceOrigin}/`);
         ensureFlagPollTimer();
         notifyStateChanged();
         void startOrRefreshLiveSync();

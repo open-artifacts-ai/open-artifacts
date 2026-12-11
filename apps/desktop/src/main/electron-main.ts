@@ -22,6 +22,7 @@ import { connectConnector, detectConnectors } from "./connector-executor.ts";
 import {
   createDesktopRuntime,
   type DesktopRuntime,
+  type DesktopTrayHost,
   type HostWebContentsViewAdapter,
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
@@ -47,11 +48,30 @@ export interface ElectronSessionLike {
   setPermissionCheckHandler?(handler: () => boolean): void;
 }
 
+export interface ElectronNativeImageLike {
+  isEmpty?(): boolean;
+  setTemplateImage?(option: boolean): void;
+}
+
+export interface ElectronTrayLike {
+  setToolTip(tip: string): void;
+  setContextMenu(menu: unknown): void;
+  destroy(): void;
+  on?(event: string, listener: (...args: unknown[]) => void): void;
+}
+
 export interface ElectronModuleLike {
   app: {
+    isPackaged?: boolean;
     requestSingleInstanceLock?(): boolean;
+    setAsDefaultProtocolClient?(
+      protocol: string,
+      path?: string,
+      args?: string[],
+    ): boolean;
     whenReady(): Promise<void>;
     getPath(name: "userData" | "home"): string;
+    setPath?(name: "userData", value: string): void;
     quit(): void;
     exit(code?: number): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
@@ -123,7 +143,10 @@ export interface ElectronModuleLike {
       listener: (
         event: {
           sender?: unknown;
-          senderFrame: { url: string; isMainFrame: boolean } | null | undefined;
+          senderFrame:
+            | { url: string; isMainFrame?: boolean; parent?: unknown }
+            | null
+            | undefined;
         },
         payload: unknown,
       ) => Promise<unknown>,
@@ -144,6 +167,16 @@ export interface ElectronModuleLike {
     openExternal(url: string): Promise<void>;
     showItemInFolder(fullPath: string): void;
   };
+  Tray?: new (image: unknown) => ElectronTrayLike;
+  Menu?: {
+    buildFromTemplate(
+      template: ReadonlyArray<Record<string, unknown>>,
+    ): unknown;
+  };
+  nativeImage?: {
+    createFromPath(path: string): ElectronNativeImageLike;
+    createEmpty?(): ElectronNativeImageLike;
+  };
 }
 
 export interface BootElectronDesktopOptions {
@@ -152,6 +185,9 @@ export interface BootElectronDesktopOptions {
   ) => Promise<ExchangeDesktopAuthCodeResult>;
   readonly rendererDistDir?: string;
   readonly preloadEntryPath?: string;
+  readonly resourcesDir?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly createBusSupervisorFn?: typeof createBusSupervisor;
 }
 
 /**
@@ -194,6 +230,7 @@ export function createFileTokenStore(tokenDir: string): EncryptedTokenStore {
 
 export function createFileInstanceConfigStore(
   configPath: string,
+  opts: { allowDevHttp?: boolean } = {},
 ): InstanceConfigStore {
   mkdirSync(dirname(configPath), { recursive: true, mode: 0o700 });
   return {
@@ -204,13 +241,17 @@ export function createFileInstanceConfigStore(
           instanceOrigin?: unknown;
         };
         if (typeof parsed.instanceOrigin !== "string") return null;
-        return normalizeInstanceOrigin(parsed.instanceOrigin);
+        return normalizeInstanceOrigin(parsed.instanceOrigin, {
+          allowDevHttp: opts.allowDevHttp,
+        });
       } catch {
         return null;
       }
     },
     setInstanceOrigin(origin: string) {
-      const normalized = normalizeInstanceOrigin(origin);
+      const normalized = normalizeInstanceOrigin(origin, {
+        allowDevHttp: opts.allowDevHttp,
+      });
       writeFileSync(
         configPath,
         JSON.stringify({ instanceOrigin: normalized }),
@@ -270,9 +311,30 @@ export async function bootElectronDesktop(
     dialog,
     safeStorage,
     shell,
+    Tray,
+    Menu,
+    nativeImage,
   } = electron;
 
+  const platform = opts.platform ?? process.platform;
+  const isPackaged = app.isPackaged === true;
+  // Packaged builds hard-enforce HTTPS-only and ignore all dev/E2E env overrides.
+  const allowDevHttp =
+    !isPackaged && process.env.OA_DESKTOP_ALLOW_DEV_HTTP === "1";
+  const disableSingleInstance =
+    !isPackaged && process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE === "1";
+  const skipBus = !isPackaged && process.env.OA_DESKTOP_SKIP_BUS === "1";
+  const localPreviewOrigin =
+    !isPackaged && process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN
+      ? process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN
+      : undefined;
+
+  if (!isPackaged && process.env.OA_DESKTOP_USER_DATA_DIR) {
+    app.setPath?.("userData", process.env.OA_DESKTOP_USER_DATA_DIR);
+  }
+
   if (
+    !disableSingleInstance &&
     typeof app.requestSingleInstanceLock === "function" &&
     !app.requestSingleInstanceLock()
   ) {
@@ -292,6 +354,10 @@ export async function bootElectronDesktop(
   });
 
   await app.whenReady();
+
+  if (isPackaged) {
+    app.setAsDefaultProtocolClient?.(DEEP_LINK_SCHEME.replace(/:$/, ""));
+  }
 
   const here = dirname(fileURLToPath(import.meta.url));
   const rendererDistDir = opts.rendererDistDir ?? join(here, "../renderer");
@@ -313,7 +379,7 @@ export async function bootElectronDesktop(
     minWidth: 390,
     minHeight: 540,
     frame: false,
-    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "hidden",
+    titleBarStyle: platform === "darwin" ? "hiddenInset" : "hidden",
     webPreferences: webPreferencesForZone("chrome", {
       preloadPath: preloadEntryPath,
     }),
@@ -337,27 +403,110 @@ export async function bootElectronDesktop(
     }
   });
 
+  const devResourcesDir = join(here, "../../resources");
+  const processResourcesPath = (
+    process as NodeJS.Process & { resourcesPath?: string }
+  ).resourcesPath;
   const resourcesDir =
-    (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath ??
-    join(here, "../../resources");
-  const busEntry = join(resourcesDir, "runtime", "oa-bus.cjs");
-  const busSupervisor = existsSync(busEntry)
-    ? createBusSupervisor({
-        execPath: process.execPath,
-        resourcesDir,
-        busHome: join(userDataDir, "oa-bus"),
-      })
+    opts.resourcesDir ??
+    (isPackaged
+      ? (processResourcesPath ?? "")
+      : existsSync(devResourcesDir)
+        ? devResourcesDir
+        : (processResourcesPath ?? devResourcesDir));
+
+  const busEntryRelPath = "runtime/oa-bus.mjs";
+  const busEntry = resourcesDir ? join(resourcesDir, busEntryRelPath) : "";
+  const buildBusSupervisor = opts.createBusSupervisorFn ?? createBusSupervisor;
+  const busSupervisor =
+    !skipBus && busEntry && existsSync(busEntry)
+      ? buildBusSupervisor({
+          execPath: process.execPath,
+          resourcesDir,
+          entryRelPath: busEntryRelPath,
+          busHome: join(userDataDir, "oa-bus"),
+          args: ["daemon"],
+        })
+      : undefined;
+
+  let resolvedHomeUrl = DEFAULT_HOME_URL;
+  const rawHomeOverride = !isPackaged
+    ? process.env.OA_DESKTOP_HOME_URL
     : undefined;
+  if (rawHomeOverride) {
+    try {
+      const normalized = normalizeInstanceOrigin(rawHomeOverride, {
+        allowDevHttp,
+      });
+      resolvedHomeUrl = `${normalized}/`;
+    } catch {
+      // Fail closed to default HTTPS home URL if override is invalid.
+    }
+  }
+  const initialAllowedOrigins = [
+    ...new Set([
+      new URL(DEFAULT_HOME_URL).origin,
+      new URL(resolvedHomeUrl).origin,
+    ]),
+  ];
+
+  let runtimeRef: DesktopRuntime | null = null;
+  let tray: ElectronTrayLike | null = null;
+  let trayDestroyed = false;
+  let trayHost: DesktopTrayHost | undefined;
+
+  if (Tray && Menu && nativeImage) {
+    const iconName =
+      platform === "darwin" ? "tray-iconTemplate.png" : "tray-icon.png";
+    const iconPath = resourcesDir ? join(resourcesDir, "icons", iconName) : "";
+    const image =
+      iconPath && existsSync(iconPath)
+        ? nativeImage.createFromPath(iconPath)
+        : (nativeImage.createEmpty?.() ?? nativeImage.createFromPath(iconPath));
+    if (platform === "darwin") {
+      image.setTemplateImage?.(true);
+    }
+    tray = new Tray(image);
+    tray.setToolTip("Open Artifacts");
+    trayHost = {
+      updateMenu: (items) => {
+        if (!tray || trayDestroyed) return;
+        const template = items.map((item) => {
+          if (item.type === "separator") {
+            return { type: "separator" as const };
+          }
+          const entry: Record<string, unknown> = {
+            type: "normal",
+            label: item.label ?? "",
+            enabled: item.enabled !== false,
+          };
+          if (item.sublabel) entry.sublabel = item.sublabel;
+          if (item.accelerator) entry.accelerator = item.accelerator;
+          if (item.enabled !== false) {
+            entry.click = () => {
+              void runtimeRef?.handleTrayAction(item.id).catch(() => {});
+            };
+          }
+          return entry;
+        });
+        tray.setContextMenu(Menu.buildFromTemplate(template));
+      },
+    };
+  }
 
   const exchangeAuthCode = opts.exchangeAuthCode ?? exchangeDesktopAuthCode;
   const instanceConfigStore = createFileInstanceConfigStore(
     join(userDataDir, "instance-origin.json"),
+    { allowDevHttp },
   );
   let quitting = false;
 
   const runtime = createDesktopRuntime({
-    homeUrl: DEFAULT_HOME_URL,
-    allowedInstanceOrigins: [new URL(DEFAULT_HOME_URL).origin],
+    homeUrl: resolvedHomeUrl,
+    allowedInstanceOrigins: initialAllowedOrigins,
+    allowDevHttp,
+    localPreviewOrigin,
+    platform,
     syncDbPath: join(userDataDir, "local-sync.sqlite"),
     ipcMain,
     expectedSender: mainWindow.webContents,
@@ -383,7 +532,7 @@ export async function bootElectronDesktop(
       mainWindow.contentView.addChildView(view);
       return {
         loadURL: (url) => {
-          void view.webContents.loadURL(url);
+          void view.webContents.loadURL(url).catch(() => {});
         },
         onWillNavigate: (handler) => {
           view.webContents.on("will-navigate", (e, url) =>
@@ -450,10 +599,12 @@ export async function bootElectronDesktop(
         return { ok: true };
       },
     },
+    trayHost,
     busSupervisor,
     signInRunner: async (origin) => {
       const session = await startLoopbackOAuthSession({
         instanceOrigin: origin,
+        allowDevHttp,
       });
       let resolveDeepLink:
         | ((value: ReturnType<typeof handleDeepLinkCallback>) => void)
@@ -481,6 +632,7 @@ export async function bootElectronDesktop(
         }
         return await exchangeAuthCode({
           instanceOrigin: origin,
+          allowDevHttp,
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
@@ -512,6 +664,8 @@ export async function bootElectronDesktop(
     },
   });
 
+  runtimeRef = runtime;
+
   mainWindow.on("resize", () => runtime.handleWindowResize());
   mainWindow.on("close", (e) => {
     if (quitting) return;
@@ -527,6 +681,10 @@ export async function bootElectronDesktop(
     void runtime.handleCloseAttempt();
   });
   app.on("will-quit", () => {
+    if (tray && !trayDestroyed) {
+      trayDestroyed = true;
+      tray.destroy();
+    }
     runtime.stop();
   });
 
