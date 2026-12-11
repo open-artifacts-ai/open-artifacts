@@ -61,6 +61,7 @@ import { isEmbed, isFullPath } from "../embed";
 import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
 import {

@@ -216,7 +216,19 @@ function MemoryRoute() {
   const sealed = topQ.data?.pages
     .flatMap((p) => p.items)
     .find((f) => f.kind === "sealed");
-  if (topQ.isPending) return null;
+  if (topQ.isPending)
+    return (
+      <div className="mx-auto max-w-[960px] p-6" aria-busy="true">
+        <div
+          className="oa-ft-shimmer-line"
+          style={{ width: 160, height: 22 }}
+        />
+        <div
+          className="oa-ft-shimmer-line mt-4"
+          style={{ width: "60%", height: 14 }}
+        />
+      </div>
+    );
   if (sealed) return <FolderView key={sealed.id} folderId={sealed.id} />;
   return <MemoryOnboarding />;
 }
