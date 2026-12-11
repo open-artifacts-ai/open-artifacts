@@ -631,7 +631,12 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     readRoom.destroy();
   });
 
-  it.each(["after-sync", "before-hello", "before-sync"] as const)(
+  it.each([
+    "after-sync",
+    "before-hello",
+    "before-sync",
+    "reconnect-sync",
+  ] as const)(
     "waits for the storage ACK on a hydrated update arriving %s",
     async (order) => {
       let releaseRead!: () => void;
@@ -664,15 +669,18 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
         role: "edit",
         updateAcks: true,
       });
-      if (order === "after-sync") {
+      if (order === "after-sync" || order === "reconnect-sync") {
         provider.connect(false);
         provider.frame(hello);
         provider.completeSync();
+        if (order === "reconnect-sync") provider.disconnect();
       }
       releaseRead();
       await vi.advanceTimersByTimeAsync(0);
       expect(room.ydoc.getText("t").toString()).toBe("Offline draft");
-      if (order !== "after-sync") {
+      if (order === "reconnect-sync") {
+        provider.connect();
+      } else if (order !== "after-sync") {
         provider.connect(false);
         if (order === "before-hello") {
           provider.completeSync();
