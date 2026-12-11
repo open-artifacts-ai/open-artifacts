@@ -105,11 +105,11 @@ export async function memberDistinctId(
     .join("");
 }
 
-/** Sends one already-built PostHog capture payload; never throws. */
+/** Sends one already-built payload; callers retain transport errors. */
 async function postCapture(
   env: Env,
   payload: Record<string, unknown>,
-): Promise<void> {
+): Promise<boolean> {
   const res = await fetch(captureUrl(env), {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -117,6 +117,7 @@ async function postCapture(
     body: JSON.stringify(payload),
   });
   if (!res.ok) logWarn("analytics_send_failed", { code: `http_${res.status}` });
+  return res.ok;
 }
 
 /**
@@ -137,7 +138,7 @@ export async function sendActivation(
     const distinctId = await memberDistinctId(env, userId);
     const plan = (await readPlan(env, now).catch(() => null))?.tier ?? null;
     const when = new Date(at ?? now).toISOString();
-    await postCapture(env, {
+    const sent = await postCapture(env, {
       api_key: env.POSTHOG_KEY?.trim(),
       event,
       distinct_id: distinctId,
@@ -151,10 +152,7 @@ export async function sendActivation(
         $geoip_disable: true,
       },
     });
-    if (!res.ok) {
-      maintenanceFailed();
-      logWarn("analytics_send_failed", { code: `http_${res.status}` });
-    }
+    if (!sent) maintenanceFailed();
   } catch (e) {
     maintenanceFailed();
     logWarn("analytics_send_failed", {
