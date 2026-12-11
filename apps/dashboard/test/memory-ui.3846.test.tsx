@@ -6,6 +6,7 @@ import {
   DEFAULT_RUNTIME_FLAGS,
   type FolderDetail,
   MCP_PATH,
+  MEMORY_LIMITS,
   MEMORY_MCP_PATH,
   type OAuthClient,
   R,
@@ -98,17 +99,17 @@ function makeSealedRoot(overrides: Partial<FolderDetail> = {}): FolderDetail {
       scope: "global",
       alwaysOnCount: 4,
       alwaysOnChars: 920,
-      alwaysOnLimit: 1500,
+      alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
       itemCount: 14,
       itemLimit: 100,
       bytes: 6349,
-      bytesLimit: 25600,
+      bytesLimit: MEMORY_LIMITS.globalBytes,
       subfolders: {
         [MEMORY_PROJ_ID]: {
           itemCount: 28,
           itemLimit: 100,
           bytes: 11674,
-          bytesLimit: 25600,
+          bytesLimit: MEMORY_LIMITS.globalBytes,
           projectKey: "github.com/open-artifacts-ai/open-artifacts",
         },
       },
@@ -151,11 +152,11 @@ function makeSealedProject(
       scope: "project",
       alwaysOnCount: 0,
       alwaysOnChars: 0,
-      alwaysOnLimit: 1500,
+      alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
       itemCount: 28,
       itemLimit: 100,
       bytes: 11674,
-      bytesLimit: 25600,
+      bytesLimit: MEMORY_LIMITS.globalBytes,
       projectKey: "github.com/open-artifacts-ai/open-artifacts",
     },
     ...overrides,
@@ -476,7 +477,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     expect(document.querySelector(`a[href="/f/${MEMORY_PROJ_ID}"]`)).toBeNull();
   });
 
-  it("when memory.enabled=true, renders sealed Memory folder banner, 1,500-char always-on meter, Always-on blue badges + char counts, project subfolders, and accessible locked Share popover (focus + Escape)", async () => {
+  it("when memory.enabled=true, renders sealed Memory folder banner, 100,000-char always-on meter, Always-on blue badges + char counts, project subfolders, and no Share button", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     const baseRoot = makeSealedRoot();
     const root = makeSealedRoot({
@@ -512,12 +513,15 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       screen.getByText("Private to you, never shared"),
     ).toBeInTheDocument();
     expect(screen.getByText("Always-on rules")).toBeInTheDocument();
-    expect(screen.getByText("920 / 1,500 chars")).toBeInTheDocument();
+    expect(screen.getByText("920 / 100,000 chars")).toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", { name: "Always-on memory characters" }),
+    ).toHaveAttribute("aria-valuemax", String(MEMORY_LIMITS.alwaysOnChars));
     expect(
       screen.getByText("4 rules loaded at every session start"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("14 / 100 items · 6.2 / 25 KB"),
+      screen.getByText("14 / 100 items · 6.2 / 256 KB"),
     ).toBeInTheDocument();
 
     // Project subfolder row with Sealed badge, mono key, and counts
@@ -560,40 +564,21 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     expect(within(row3).queryByText("Always-on")).toBeNull();
     expect(within(row3).queryByText(/1,420 chars/)).toBeNull();
 
-    // Locked Share popover opens, moves focus into dialog Close button, closes on Escape & returns focus to Share
+    // Memory is private and never shareable: the header has no Share
+    // button and no locked Share popover, only the private badge.
+    const header = document.querySelector<HTMLElement>(
+      "[data-memory-folder] [data-folder-header]",
+    ) as HTMLElement;
+    expect(header).not.toBeNull();
+    expect(within(header).queryByRole("button", { name: /share/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
+    expect(document.querySelector("[data-memory-share-btn]")).toBeNull();
     expect(
       screen.queryByRole("dialog", { name: "Memory sharing locked" }),
     ).toBeNull();
-    const shareBtn = screen.getByRole("button", { name: "Share" });
-    shareBtn.focus();
-    fireEvent.click(shareBtn);
-    const pop = await screen.findByRole("dialog", {
-      name: "Memory sharing locked",
-    });
-    expect(pop).toHaveAttribute("tabindex", "-1");
-    const closeBtn = within(pop).getByRole("button", { name: "Close" });
-    expect(document.activeElement).toBe(closeBtn);
     expect(
-      within(pop).getByText(/sealed to your account/i),
+      within(header).getByText("Private to you, never shared"),
     ).toBeInTheDocument();
-    expect(within(pop).queryByRole("textbox")).toBeNull();
-
-    fireEvent.keyDown(document, { key: "Escape" });
-    expect(
-      screen.queryByRole("dialog", { name: "Memory sharing locked" }),
-    ).toBeNull();
-    expect(document.activeElement).toBe(shareBtn);
-
-    // Re-open and close via Close button also returns focus to Share button
-    fireEvent.click(shareBtn);
-    const pop2 = await screen.findByRole("dialog", {
-      name: "Memory sharing locked",
-    });
-    fireEvent.click(within(pop2).getByRole("button", { name: "Close" }));
-    expect(
-      screen.queryByRole("dialog", { name: "Memory sharing locked" }),
-    ).toBeNull();
-    expect(document.activeElement).toBe(shareBtn);
 
     // Sidebar rail shows lock icon for sealed folder
     await waitFor(() => {
@@ -608,11 +593,11 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
         scope: "project",
         alwaysOnCount: 0,
         alwaysOnChars: 0,
-        alwaysOnLimit: 1500,
+        alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
         itemCount: 100,
         itemLimit: 100,
         bytes: 25190,
-        bytesLimit: 25600,
+        bytesLimit: MEMORY_LIMITS.globalBytes,
         projectKey: "github.com/open-artifacts-ai/open-artifacts",
       },
     });
@@ -644,11 +629,11 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
         scope: "global",
         alwaysOnCount: 0,
         alwaysOnChars: 0,
-        alwaysOnLimit: 1500,
+        alwaysOnLimit: MEMORY_LIMITS.alwaysOnChars,
         itemCount: 0,
         itemLimit: 100,
         bytes: 0,
-        bytesLimit: 25600,
+        bytesLimit: MEMORY_LIMITS.globalBytes,
         subfolders: {},
       },
     });
@@ -856,20 +841,22 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     expect(dupExplicit.discard).toBeUndefined();
   });
 
-  it("blocks Add to Always-on cleanly when adding rule would exceed 1,500 chars", () => {
+  it("blocks Add to Always-on cleanly when adding rule would exceed the 100,000-char limit", () => {
+    const MAX = MEMORY_LIMITS.alwaysOnChars;
+    expect(MAX).toBe(100_000);
     render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
-        ruleText="Very long rule that pushes over the 1,500-char cap."
+        ruleText="Very long rule that pushes over the always-on cap."
         ruleChars={98}
-        currentAlwaysOnChars={1460}
+        currentAlwaysOnChars={MAX - 40}
       />,
     );
     const alwaysBtn = screen.getByRole("button", { name: /Add to Always-on/i });
     expect(alwaysBtn).toBeDisabled();
-    // 1,460 + 1 newline separator + 98 = 1,559 -> exceeds 1,500 by 59 chars.
+    // 99,960 + 1 newline separator + 98 = 100,059 -> exceeds 100,000 by 59 chars.
     expect(
-      screen.getByText(/Exceeds the 1,500-char limit by 59 chars/),
+      screen.getByText(/Exceeds the 100,000-char limit by 59 chars/),
     ).toBeInTheDocument();
     const regularBtn = screen.getByRole("button", {
       name: /^Save as regular memory/i,
@@ -878,12 +865,13 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
   });
 
   it("Codex v6 Finding 6: projected always-on char total includes the +1 newline separator iff currentAlwaysOnChars > 0", () => {
-    // When currentAlwaysOnChars === 0, no newline separator is added: 0 + 1,500 = 1,500 (fits).
+    const MAX = MEMORY_LIMITS.alwaysOnChars;
+    // When currentAlwaysOnChars === 0, no newline separator is added: 0 + 100,000 = 100,000 (fits).
     const first = render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
         ruleText="First always-on rule."
-        ruleChars={1500}
+        ruleChars={MAX}
         currentAlwaysOnChars={0}
       />,
     );
@@ -893,18 +881,18 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
       }),
     ).not.toBeDisabled();
     expect(
-      within(first.container).getByText(/0 → 1,500 \/ 1,500 chars/),
+      within(first.container).getByText(/0 → 100,000 \/ 100,000 chars/),
     ).toBeInTheDocument();
     first.unmount();
 
     // When currentAlwaysOnChars > 0, joining rules with "\n" adds +1 char:
-    // 1,000 + 1 + 500 = 1,501 -> exceeds 1,500 by 1 char (blocked!).
+    // 80,000 + 1 + 20,000 = 100,001 -> exceeds 100,000 by 1 char (blocked!).
     const boundaryOver = render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
         ruleText="Boundary over by 1."
-        ruleChars={500}
-        currentAlwaysOnChars={1000}
+        ruleChars={20_000}
+        currentAlwaysOnChars={80_000}
       />,
     );
     expect(
@@ -914,21 +902,23 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     ).toBeDisabled();
     expect(
       within(boundaryOver.container).getByText(
-        /Exceeds the 1,500-char limit by 1 chars/,
+        /Exceeds the 100,000-char limit by 1 chars/,
       ),
     ).toBeInTheDocument();
     expect(
-      within(boundaryOver.container).getByText(/1,000 → 1,501 \/ 1,500 chars/),
+      within(boundaryOver.container).getByText(
+        /80,000 → 100,001 \/ 100,000 chars/,
+      ),
     ).toBeInTheDocument();
     boundaryOver.unmount();
 
-    // 1,000 + 1 + 499 = 1,500 -> fits exact limit (enabled!).
+    // 80,000 + 1 + 19,999 = 100,000 -> fits exact limit (enabled!).
     const boundaryFit = render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
         ruleText="Boundary exact fit."
-        ruleChars={499}
-        currentAlwaysOnChars={1000}
+        ruleChars={19_999}
+        currentAlwaysOnChars={80_000}
       />,
     );
     expect(
@@ -937,7 +927,9 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
       }),
     ).not.toBeDisabled();
     expect(
-      within(boundaryFit.container).getByText(/1,000 → 1,500 \/ 1,500 chars/),
+      within(boundaryFit.container).getByText(
+        /80,000 → 100,000 \/ 100,000 chars/,
+      ),
     ).toBeInTheDocument();
     boundaryFit.unmount();
   });

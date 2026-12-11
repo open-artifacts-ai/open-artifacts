@@ -9,15 +9,22 @@ import { IdSchema } from "./schemas.js";
 
 // ------------------------------------------------------------- project key
 
+/**
+ * The one source of every memory size cap (Leo's 2026-12-11 directive: a
+ * 100,000-character always-on budget, about 25,000 tokens at 4 characters
+ * per token). Every limit
+ * shown, checked or stored (UI meters, ask cards, tool errors, the D1
+ * `memory_scope_cap` CHECK) derives from these values.
+ */
 export const MEMORY_LIMITS = {
-  /** Characters (not bytes) of the always-on block. */
-  alwaysOnChars: 1500,
-  /** UTF-8 bytes of one item. */
-  itemBytes: 4096,
-  /** UTF-8 bytes of all items in one project. */
-  projectBytes: 25600,
-  /** UTF-8 bytes of all global items. */
-  globalBytes: 25600,
+  /** Characters (not bytes) of the always-on block: 100,000 (~25,000 tokens). */
+  alwaysOnChars: 100_000,
+  /** UTF-8 bytes of one item (16 KB). */
+  itemBytes: 16_384,
+  /** UTF-8 bytes of all items in one project (256 KB). */
+  projectBytes: 262_144,
+  /** UTF-8 bytes of all global items (256 KB). */
+  globalBytes: 262_144,
   /** Maximum items in one memory scope (global or one project; Leo's Dec 5 pick). */
   scopeItems: 100,
   titleMax: 80,

@@ -37,6 +37,7 @@ import {
   type AlwaysOnProposalChoice,
   MemoryAlwaysOnAskCard,
 } from "../../folders/MemoryAlwaysOnAskCard";
+import { useLiveAlwaysOnBudget } from "../../folders/useLiveAlwaysOnBudget";
 import { firstName } from "../../foryou/held";
 import { AskWaiting, askWaitingSince } from "../../foryou/waiting";
 import { AppLink } from "../../library/AppLink";
@@ -1488,6 +1489,20 @@ export function AskBlock({
     setChanging(false);
     setShowUnpicked(false);
   }, [picked]);
+  // #4335: an open always-on memory proposal measures against the live Global
+  // Always-on budget (the Memory root's folder detail), not the chars stored
+  // when the card was made.
+  const memoryLive = useLiveAlwaysOnBudget(
+    artifactId,
+    Boolean(
+      memoryEnabled &&
+        ask?.memoryProposal &&
+        isAlwaysOnMemoryAsk(ask) &&
+        !ask.closed &&
+        !ask.withdrawn &&
+        !ask.replacedBy,
+    ),
+  );
   if (!ask) return null;
   // #2511: a withdrawn card (or one a newer card replaced) has no buttons and takes no picks.
   if (ask.withdrawn || ask.replacedBy) {
@@ -1738,6 +1753,8 @@ export function AskBlock({
         ruleChars={proposal.ruleChars}
         currentAlwaysOnChars={proposal.currentAlwaysOnChars}
         maxAlwaysOnChars={proposal.maxAlwaysOnChars}
+        liveAlwaysOnChars={memoryLive.live?.currentAlwaysOnChars}
+        liveMaxAlwaysOnChars={memoryLive.live?.maxAlwaysOnChars}
         initialPick={initialPick}
         disabled={!canAnswerProposal}
         sending={answer.isPending || isSendingAnswer(ask.answer)}
@@ -1758,6 +1775,9 @@ export function AskBlock({
           } catch (e) {
             throw new Error(answerError(e, errCtxRef.current));
           }
+          // #4335: a decision changes Global Always-on memory; refetch the
+          // live budget so every other open proposal card recomputes now.
+          void memoryLive.invalidate();
         }}
       />
     );

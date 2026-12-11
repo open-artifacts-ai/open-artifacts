@@ -5,6 +5,7 @@ import {
   DesignCommitSchema,
   type LoadMemoryOutput,
   MEMORY_FLAG,
+  MEMORY_LIMITS,
   type Member,
   type MemoryReadOutput,
   type MemorySearchOutput,
@@ -703,14 +704,29 @@ describe("#1218 Bitter-Lesson L0/L1/L2: provenance sources, TTL, always-on confi
       body: "v2 body",
     });
 
-    // Always-on single item > 1500 chars refused (never truncated).
+    // A 1,600-char always-on rule (over the old 1,500 cap) now fits the
+    // 100,000-char always-on budget and proposes a confirm card.
+    const midAo = asResult(
+      await c.callTool({
+        name: "save_memory",
+        arguments: {
+          title: "Long always-on",
+          summary: "fits the 25k-token L0 budget",
+          body: "x".repeat(1600),
+          alwaysOn: true,
+        },
+      }),
+    );
+    expect(midAo.isError).toBeFalsy();
+
+    // Always-on single item past the 16 KB item cap refused (never truncated).
     const tooLongAo = asResult(
       await c.callTool({
         name: "save_memory",
         arguments: {
           title: "Huge always-on",
-          summary: "too big for L0",
-          body: "x".repeat(1600),
+          summary: "too big for one item",
+          body: "x".repeat(MEMORY_LIMITS.itemBytes + 1),
           alwaysOn: true,
         },
       }),
@@ -1964,7 +1980,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     ).toBe(0);
   });
 
-  it("Finding 10 & 12: bounded indexed version-message query (PK seek, no full scan) and complete /memory/mcp instructions <= 1,500 chars", async () => {
+  it("Finding 10 & 12: bounded indexed version-message query (PK seek, no full scan) and complete /memory/mcp instructions <= MEMORY_INSTRUCTIONS_MAX_CHARS", async () => {
     const u = await login(`m-f10-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
     const { token: pat } = await createPat(env, u.userId, "f10-pat");
@@ -2049,7 +2065,7 @@ describe("security & contract regressions (PR #4228 findings 1-12)", () => {
     );
     expect(planText).not.toMatch(/SCAN versions\b/i);
 
-    // Finding 12: confirm multiple large L0 rules and verify complete /memory/mcp instructions <= 1,500 chars!
+    // Finding 12: confirm multiple large L0 rules and verify complete /memory/mcp instructions <= MEMORY_INSTRUCTIONS_MAX_CHARS!
     for (let i = 1; i <= 2; i++) {
       const s = asResult(
         await c.callTool({
@@ -3654,13 +3670,48 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
     expect(revokedDuringSearch).toBe(true);
   });
 
-  it("Codex v3 Finding 7: concurrent always-on confirmations enforce the 1,500-char L0 budget atomically inside SQL", async () => {
+  it("Codex v3 Finding 7: concurrent always-on confirmations enforce the MEMORY_LIMITS.alwaysOnChars L0 budget atomically inside SQL", async () => {
     const u = await login(`m-v3-f7-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
-    // Each rule is ~809 chars (fits individually inside 1,500-char rules budget,
-    // but A + "\n" + B = 1,619 > 1,500 chars and MUST NOT both become always_on = 1!).
-    const bodyA = "A".repeat(800);
-    const bodyB = "B".repeat(800);
+    // One 16 KB item can't fill the 100,000-char budget, so five confirmed
+    // 16,000-char filler rules take 80,004 chars first. Then each 12,009-char
+    // rule fits alone (92,014), but A + "\n" + B = 104,024 > 100,000 and they
+    // MUST NOT both become always_on = 1!
+    const fillerIds: string[] = [];
+    for (const [i, word] of [
+      "Kilo",
+      "Lima",
+      "Mike",
+      "November",
+      "Oscar",
+    ].entries()) {
+      const filler = await saveMemory(
+        memEnv(),
+        member,
+        {
+          title: `Filler${word}`,
+          summary: `filler ${word.toLowerCase()}`,
+          body: word[0]?.repeat(16_000 - `- Filler${word}: `.length) ?? "",
+          alwaysOn: true,
+          confirmNew: true,
+        },
+        null,
+      );
+      const fp = await findMemoryAlwaysOnProposalByCard(
+        memEnv(),
+        filler.alwaysOnProposal?.artifactId as string,
+        filler.alwaysOnProposal?.threadId as string,
+        filler.alwaysOnProposal?.commentId as string,
+      );
+      const done = await confirmMemoryAlwaysOnProposal(
+        memEnv(),
+        fp as NonNullable<typeof fp>,
+      );
+      expect(done.demotedIds, `filler ${i}`).toEqual([]);
+      fillerIds.push(filler.id);
+    }
+    const bodyA = "A".repeat(12_000);
+    const bodyB = "B".repeat(12_000);
     const savedA = await saveMemory(
       memEnv(),
       member,
@@ -3738,7 +3789,14 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
         always_on: number;
         always_on_chars: number;
       }>();
-    expect(activeRows.results.map((r) => r.artifact_id)).toEqual([savedA.id]);
+    expect(activeRows.results.map((r) => r.artifact_id).sort()).toEqual(
+      [...fillerIds, savedA.id].sort(),
+    );
+    expect(
+      activeRows.results.reduce((n, r) => n + r.always_on_chars, 0) +
+        activeRows.results.length -
+        1,
+    ).toBeLessThanOrEqual(MEMORY_LIMITS.alwaysOnChars);
     const propBState = await env.DB.prepare(
       `select status from memory_always_on_proposals where id = ?1`,
     )
@@ -4940,18 +4998,47 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     const u = await login(`m-v5-f6-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
 
-    // 1. Confirm an active live 1,000-char always-on rule.
+    // 1. Fill the 100,000-char budget to 95,018 chars with five confirmed
+    //    16,000-char filler rules and one live 15,013-char rule.
+    const keptIds: string[] = [];
+    for (const word of ["Papa", "Quebec", "Romeo", "Sierra", "Tango"]) {
+      const filler = await saveMemory(
+        memEnv(),
+        member,
+        {
+          title: `Filler${word}`,
+          summary: `filler ${word.toLowerCase()}`,
+          body: word[0]?.repeat(16_000 - `- Filler${word}: `.length) ?? "",
+          alwaysOn: true,
+          confirmNew: true,
+        },
+        null,
+      );
+      const fp = await findMemoryAlwaysOnProposalByCard(
+        memEnv(),
+        filler.alwaysOnProposal?.artifactId as string,
+        filler.alwaysOnProposal?.threadId as string,
+        filler.alwaysOnProposal?.commentId as string,
+      );
+      await confirmMemoryAlwaysOnProposal(
+        memEnv(),
+        fp as NonNullable<typeof fp>,
+      );
+      keptIds.push(filler.id);
+    }
     const liveRule = await saveMemory(
       memEnv(),
       member,
       {
         title: "Live Rule",
         summary: "must not be demoted",
-        body: "L".repeat(980),
+        body: "L".repeat(15_000),
         alwaysOn: true,
+        confirmNew: true,
       },
       null,
     );
+    keptIds.push(liveRule.id);
     const liveProp = await findMemoryAlwaysOnProposalByCard(
       memEnv(),
       liveRule.alwaysOnProposal?.artifactId as string,
@@ -4961,15 +5048,15 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     if (!liveProp) throw new Error("expected liveProp");
     await confirmMemoryAlwaysOnProposal(memEnv(), liveProp);
 
-    // 2. Save a 400-char candidate rule with TTL (fits now so proposal is created, then let's expand it or expire it).
-    //    Use a second 600-char rule that WOULD demote Live Rule (993 + 1 + 610 = 1604 > 1500) if confirmed!
+    // 2. Save a candidate rule with TTL that WOULD demote a live rule if
+    //    confirmed (95,018 + 1 + 5,017 = 100,036 > 100,000).
     const cand = await saveMemoryCore(
       memEnv(),
       member,
       {
         title: "Expiring Cand",
         summary: "expiring soon",
-        body: "E".repeat(590),
+        body: "E".repeat(5_000),
         ttl: 3600,
         confirmNew: true,
       },
@@ -5034,71 +5121,94 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
         .bind(member.id)
         .all<{ id: string; alwaysOn: number }>()
     ).results;
-    expect(rows.find((r) => r.id === liveRule.id)?.alwaysOn).toBe(1);
+    for (const id of keptIds)
+      expect(rows.find((r) => r.id === id)?.alwaysOn, id).toBe(1);
     expect(rows.find((r) => r.id === cand.output.id)?.alwaysOn).toBe(0);
   });
 
-  it("Codex v5 Finding 7: 1,500-char always-on rule budget is 100% consistent across save_memory, ask card, confirmation, folder meter, and /memory/mcp instructions", async () => {
+  it("Codex v5 Finding 7: MEMORY_LIMITS.alwaysOnChars (100,000-char) always-on rule budget is 100% consistent across save_memory, ask card, confirmation, folder meter, and /memory/mcp instructions", async () => {
     const u = await login(`m-v5-f7-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
     const { token: pat } = await createPat(env, u.userId, "v5-f7-pat");
+    const MAX = MEMORY_LIMITS.alwaysOnChars;
+    expect(MAX).toBe(100_000);
 
-    // Exact 1,500-char rule: "- Exact: " (9 chars) + 1,491 chars = 1,500 chars!
-    const exactBody = "X".repeat(1500 - "- Exact: ".length);
-    const saved = await saveMemory(
-      memEnv(),
-      member,
-      {
-        title: "Exact",
-        summary: "exact 1500-char always-on rule",
-        body: exactBody,
-        alwaysOn: true,
-      },
-      null,
-    );
-    const prop = saved.alwaysOnProposal;
-    if (!prop) throw new Error("expected proposal");
-
-    const confirmRes = await api(
-      app,
-      `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`,
-      u.cookie,
-      {
-        method: "POST",
-        body: {
-          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+    // One item is at most 16 KB, so an exact 100,000-char block takes seven
+    // rules: six 16,000-char lines and one 3,994-char line, joined by six
+    // newlines (96,000 + 3,994 + 6 = 100,000).
+    const words = [
+      "Exact",
+      "Fixed",
+      "Level",
+      "Margin",
+      "Notch",
+      "Oval",
+      "Pitch",
+    ];
+    const lineLens = [16_000, 16_000, 16_000, 16_000, 16_000, 16_000, 3_994];
+    expect(lineLens.reduce((a, b) => a + b, 0) + lineLens.length - 1).toBe(MAX);
+    const lines: string[] = [];
+    for (const [i, word] of words.entries()) {
+      const head = `- ${word}: `;
+      const body = word[0]?.repeat((lineLens[i] as number) - head.length) ?? "";
+      lines.push(`${head}${body}`);
+      const saved = await saveMemory(
+        memEnv(),
+        member,
+        {
+          title: word,
+          summary: `exact budget rule ${i + 1}`,
+          body,
+          alwaysOn: true,
+          confirmNew: true,
         },
-      },
-      memEnv(),
-    );
-    expect(confirmRes.status).toBe(200);
+        null,
+      );
+      const prop = saved.alwaysOnProposal;
+      if (!prop) throw new Error("expected proposal");
+      const confirmRes = await api(
+        app,
+        `/api/v1/artifacts/${prop.artifactId}/comments/${prop.threadId}/comments/${prop.commentId}/answer`,
+        u.cookie,
+        {
+          method: "POST",
+          body: {
+            optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${prop.proposalId}`,
+          },
+        },
+        memEnv(),
+      );
+      expect(confirmRes.status, `confirm ${word}`).toBe(200);
+    }
 
-    // Loaded faithfully in /memory/mcp initialize instructions!
+    // Loaded faithfully in /memory/mcp initialize instructions, exactly at the budget.
     const c = await connect(pat, { url: MEMORY_URL, env: memEnv() });
     try {
       const ins = c.getInstructions() ?? "";
-      expect(ins).toContain(`- Exact: ${exactBody}`);
-      expect(ins.length).toBeLessThanOrEqual(MEMORY_INSTRUCTIONS_MAX_CHARS);
+      for (const line of lines) expect(ins).toContain(line);
+      expect(ins.length).toBe(MEMORY_INSTRUCTIONS_MAX_CHARS);
     } finally {
       await close(c);
     }
 
-    // 1,501-char rule is rejected cleanly with too_large!
-    const overBody = "Y".repeat(1501 - "- Over: ".length);
+    // One more rule would pass the 100,000-char budget: refused, never truncated.
     await expect(
       saveMemory(
         memEnv(),
         member,
         {
           title: "Over",
-          summary: "1501 chars",
-          body: overBody,
+          summary: "one past the budget",
+          body: "Y",
           alwaysOn: true,
           confirmNew: true,
         },
         null,
       ),
-    ).rejects.toMatchObject({ code: "too_large", details: { limit: 1500 } });
+    ).rejects.toMatchObject({
+      code: "memory_full",
+      details: { limit: MAX },
+    });
   });
 
   it("Codex v5 Finding 8: save_memory enforces the 100-item per-scope limit alongside the byte cap and rejects the 101st item cleanly with memory_full", async () => {
@@ -5126,7 +5236,7 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
       .first<{ folderId: string }>();
     if (!pf) throw new Error("expected project folder");
 
-    // Seed 99 tiny live memory items directly into the same sealed folder (total = 100 items, << 25,600 bytes!).
+    // Seed 99 tiny live memory items directly into the same sealed folder (total = 100 items, << the 256 KB byte cap!).
     const now = Date.now();
     const manifest = JSON.stringify([
       {

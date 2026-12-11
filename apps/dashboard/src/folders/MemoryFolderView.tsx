@@ -11,12 +11,10 @@ import {
   Folder as FolderIcon,
   Lock,
 } from "lucide-react";
-import { useRef, useState } from "react";
 import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { PAGE } from "../library/ui";
-import { MemoryLockedShare } from "./MemoryLockedShare";
 import "./memoryUi.css";
 
 function formatKb(bytes: number): string {
@@ -61,9 +59,6 @@ export function MemoryFolderView({
   isFetchingNextPage: boolean;
   onLoadMore: () => void;
 }) {
-  const [shareOpen, setShareOpen] = useState(false);
-  const shareBtnRef = useRef<HTMLButtonElement>(null);
-
   const meta = folder.memory;
   const scope =
     meta?.scope ?? (folder.parentId === null ? "global" : "project");
@@ -150,7 +145,8 @@ export function MemoryFolderView({
           })}
         </nav>
 
-        {/* Sealed Memory header bar */}
+        {/* Sealed Memory header bar. No Share button: Memory is private to its
+            owner and never shareable, and the badge already says so. */}
         <div className="oa-mem-folder-bar" data-folder-header="">
           <div className="oa-mem-folder-title-wrap">
             <FolderIcon
@@ -166,27 +162,7 @@ export function MemoryFolderView({
               Private to you, never shared
             </span>
           </div>
-          <button
-            ref={shareBtnRef}
-            type="button"
-            className="oa-mem-btn"
-            aria-expanded={shareOpen}
-            data-memory-share-btn=""
-            onClick={() => setShareOpen((v) => !v)}
-          >
-            <Lock className="size-[13px] flex-none" aria-hidden="true" />
-            Share
-          </button>
         </div>
-
-        {/* Locked Share popover */}
-        {shareOpen && (
-          <MemoryLockedShare
-            variant="folder"
-            returnFocusTo={shareBtnRef}
-            onClose={() => setShareOpen(false)}
-          />
-        )}
 
         {/* Capacity / Always-on meter */}
         {scope === "global" ? (

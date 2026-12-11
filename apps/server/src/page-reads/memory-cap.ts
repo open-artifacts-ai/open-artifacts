@@ -21,6 +21,16 @@ export const scopeFullRefusal = (what: string): ApiError =>
   );
 
 /**
+ * The scope byte cap the memory_scope_cap CHECK enforces (one number for both
+ * scopes, so global and project must agree). An item count past the limit
+ * reports one byte more, which the CHECK then refuses.
+ */
+export const SCOPE_CAP_BYTES = Math.max(
+  MEMORY_LIMITS.globalBytes,
+  MEMORY_LIMITS.projectBytes,
+);
+
+/**
  * The two statements that keep a sealed scope's byte total honest, appended
  * AFTER the write statements of one batch: make the scope row, then recompute
  * its bytes from the folder's live rows. They find the folder from the page's
@@ -45,7 +55,7 @@ export const scopeCapStatements = (
       .prepare(
         `update memory_scopes set bytes = coalesce((
            select case
-             when count(*) > ${MEMORY_LIMITS.scopeItems} then ${MEMORY_LIMITS.globalBytes + 1}
+             when count(*) > ${MEMORY_LIMITS.scopeItems} then ${SCOPE_CAP_BYTES + 1}
              else coalesce(sum(length(cast(a.title as blob)) + length(cast(coalesce(a.description, '') as blob))
                + coalesce((select sum(json_extract(e.value, '$.size')) from json_each(v.manifest) e
                             where json_extract(e.value, '$.path') = 'memory.md'), 0)), 0)
