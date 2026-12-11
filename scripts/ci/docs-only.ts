@@ -41,8 +41,9 @@ try {
   process.exit(1);
 }
 
+// AGENTS.md is intentionally excluded: apps/server/test/node/agents.doc.test.ts
+// checks its contents, so edits to it must run the test suite.
 const ROOT_DOCS = new Set([
-  "AGENTS.md",
   "CLAUDE.md",
   "CODE_OF_CONDUCT.md",
   "CONTRIBUTING.md",
@@ -66,6 +67,8 @@ for (let i = 0; i < raw.length && raw[i] !== ""; ) {
   count++;
   if (status.startsWith("R") || status.startsWith("C")) {
     const second = raw[i++] as string;
+    if (status.startsWith("R") && ROOT_DOCS.has(first))
+      fail(first, "root doc renamed");
     if (!isDocPath(first) || !isDocPath(second))
       fail(second, `renamed or copied from ${first}`);
     continue;
