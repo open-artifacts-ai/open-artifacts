@@ -115,6 +115,8 @@ export async function listShares(
       ustatus: users.status,
       rm: users.restrictedManual,
       rs: users.restrictedSync,
+      uname: users.displayName,
+      uhandle: users.handle,
     })
     .from(shares)
     .leftJoin(users, eq(users.email, shares.email))
@@ -152,6 +154,9 @@ export async function listShares(
         })
           ? r.uid
           : null,
+      // #4281: display name and @handle for known users.
+      name: r.uname ?? null,
+      handle: r.uhandle ?? null,
     })),
   );
   return directShares;
