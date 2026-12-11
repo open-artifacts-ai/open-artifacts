@@ -333,7 +333,7 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
   await page
     .locator('[data-library-header-v2] [data-create-artifact-trigger="header"]')
     .click();
-  await page.locator('[data-create-artifact-item="design"]').click();
+  await page.locator('[data-create-item="design"]').click();
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   const id = new URL(page.url()).pathname.split("/")[2];
   const client = new Client({ name: "Design authoring", version: "1.0.0" });
@@ -1328,7 +1328,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
   await page
     .locator('[data-library-header-v2] [data-create-artifact-trigger="header"]')
     .click();
-  const start = page.locator('[data-create-artifact-item="design"]');
+  const start = page.locator('[data-create-item="design"]');
   await expect(start.locator("svg.lucide-palette")).toBeVisible();
   const shot = process.env.OA_DESIGN_SCREENSHOTS;
   await start.click();
@@ -1846,7 +1846,7 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     const hide = page.getByRole("button", { name: "Hide", exact: true });
     if (await hide.isVisible()) await hide.click();
     const tile = page.getByRole("article").filter({
-      has: page.getByRole("link", { name: "Release Canvas", exact: true }),
+      has: page.locator(`a[href="${viewerPath(id)}"]`),
     });
     await expect(
       tile.getByRole("img", { name: "Design", exact: true }),
@@ -3267,7 +3267,7 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
       '[data-library-header-v2] [data-create-artifact-trigger="header"]',
     ),
   );
-  await activate(page.locator('[data-create-artifact-item="design"]'));
+  await activate(page.locator('[data-create-item="design"]'));
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   await activate(
     page.getByRole("button", { name: "Artboard and container", exact: true }),
@@ -3848,7 +3848,7 @@ test("authors add and rename pages while recovering a failed save on desktop", a
   await page
     .locator('[data-library-header-v2] [data-create-artifact-trigger="header"]')
     .click();
-  await page.locator('[data-create-artifact-item="design"]').click();
+  await page.locator('[data-create-item="design"]').click();
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   const id = new URL(page.url()).pathname.split("/")[2];
   const navigation = page.getByRole("navigation", { name: "Design pages" });
