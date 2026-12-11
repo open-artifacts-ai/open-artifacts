@@ -23,6 +23,8 @@ function setDesktopViewport() {
 function enableFlags(dnd: boolean) {
   server.use(
     ...createHandlers({
+      // #4372: the root lists unfiled pages; keep the demo pages there.
+      fileDemoPages: false,
       flags: {
         ...DEFAULT_RUNTIME_FLAGS,
         "folders.enabled": true,
