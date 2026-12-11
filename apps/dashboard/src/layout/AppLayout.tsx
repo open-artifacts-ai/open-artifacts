@@ -61,6 +61,7 @@ import { isEmbed, isFullPath } from "../embed";
 import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import { useMemoryPendingCount } from "./useMemoryPendingCount";
 import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
@@ -612,6 +613,7 @@ function Link({
   icon,
   label,
   count,
+  countLabel,
   attention,
   rootDropSpaceId,
   action,
@@ -621,6 +623,8 @@ function Link({
   icon: ReactNode;
   label: string;
   count?: number;
+  /** Names what `count` counts (e.g. "pending approval"); read out and shown as a tooltip. */
+  countLabel?: string;
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
   /** When set and DnD is enabled, allows dropping artifacts here to move them to the root of that space. */
@@ -710,7 +714,11 @@ function Link({
           )}
           {!activeDrop && count !== undefined && count > 0 && (
             <span
-              data-inbox-count=""
+              data-inbox-count={countLabel ? undefined : ""}
+              data-nav-count={countLabel ? "" : undefined}
+              role={countLabel ? "img" : undefined}
+              aria-label={countLabel ? `${count} ${countLabel}` : undefined}
+              title={countLabel ? `${count} ${countLabel}` : undefined}
               className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
             >
               {count}
@@ -768,6 +776,7 @@ function Sidebar({
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
+  const memoryPending = useMemoryPendingCount(memoryEnabled);
   const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
   return (
     <ShSidebar variant="inset">
@@ -862,6 +871,8 @@ function Sidebar({
                         active={on("/memory")}
                         icon={I.memory}
                         label="Memory"
+                        count={memoryPending}
+                        countLabel="pending approval"
                       />
                     )}
                   </>

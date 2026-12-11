@@ -395,9 +395,10 @@ export function UploadDialog({
           />
         )}
         {progress && (
-          <p role="status" className="up-progress">
-            Uploaded {progress.done} of {progress.total}
-          </p>
+          <UploadProgress
+            progress={progress}
+            name={paths[Math.min(progress.done, progress.total - 1)]}
+          />
         )}
         {error && (
           <p role="alert" className="up-error">
@@ -406,5 +407,49 @@ export function UploadDialog({
         )}
       </form>
     </Modal>
+  );
+}
+
+/** #4442: active-tense progress: calm spinner, copy and a bar (shimmer or fill). */
+export function UploadProgress({
+  progress,
+  name,
+}: {
+  progress: Progress;
+  name: string | undefined;
+}) {
+  const { done, total } = progress;
+  const single = total <= 1;
+  const file = name ? (name.split("/").pop() ?? name) : undefined;
+  const indeterminate = single || done === 0;
+  const pct = Math.min(100, Math.round((done / Math.max(1, total)) * 100));
+  return (
+    <div className="up-progress" role="status" data-up-progress="">
+      <div className="up-progress-row">
+        <span className="up-spinner" aria-hidden="true" />
+        <div className="up-progress-text">
+          <span className="up-progress-title">
+            {single
+              ? `Uploading ${file ?? "file"}…`
+              : `Uploading ${Math.min(done + 1, total)} of ${total}…`}
+          </span>
+          {!single && file && (
+            <span className="up-progress-file" data-up-progress-file="">
+              {file}
+            </span>
+          )}
+        </div>
+      </div>
+      <div
+        className={`up-bar${indeterminate ? " up-bar-indeterminate" : ""}`}
+        data-up-bar={indeterminate ? "indeterminate" : "determinate"}
+        aria-hidden="true"
+      >
+        <span
+          className="up-bar-fill"
+          style={indeterminate ? undefined : { width: `${pct}%` }}
+        />
+      </div>
+    </div>
   );
 }

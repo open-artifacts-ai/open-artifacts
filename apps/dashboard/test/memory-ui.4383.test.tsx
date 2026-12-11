@@ -497,3 +497,165 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
     );
   });
 });
+
+describe("Memory drag pill and rail badge (#4441, #4383)", () => {
+  const page = (id: string, title: string): ArtifactSummary => ({
+    ...BASE_ARTIFACT,
+    id,
+    title,
+    visibility: "private",
+    currentVersion: 1,
+    folderSealed: true,
+    alwaysOn: false,
+    chars: 100,
+    can: baseCan,
+  });
+  const dragPage = page("MemArt0000000020", "Terseness rule");
+
+  function serve(root: FolderDetail, items: ArtifactSummary[]) {
+    server.use(
+      http.get("*/api/v1/folders", () =>
+        HttpResponse.json({ items: [root], nextCursor: null }),
+      ),
+      http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}`, () =>
+        HttpResponse.json(root),
+      ),
+      http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}/children`, () =>
+        HttpResponse.json({
+          folders: [makeSealedProject()],
+          items,
+          nextCursor: null,
+        }),
+      ),
+    );
+  }
+
+  const mkTransfer = () => ({
+    setData: vi.fn(),
+    setDragImage: vi.fn(),
+    types: ["application/x-memory-item"],
+    effectAllowed: "",
+    dropEffect: "",
+  });
+
+  it("dragging a memory shows the floating pill, dims the source row and rings the hovered project", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serve(makeSealedRoot(), [dragPage]);
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    const row = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-memory-item="${dragPage.id}"]`,
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    const grip = within(row).getByTitle("Drag to move to a project");
+    const dataTransfer = mkTransfer();
+    expect(document.querySelector("[data-drag-ghost]")).toBeNull();
+    fireEvent.dragStart(grip, { dataTransfer });
+    // The native ghost of the grip is replaced by a blank image.
+    expect(dataTransfer.setDragImage).toHaveBeenCalledTimes(1);
+    expect(row).toHaveAttribute("data-memory-dragging", "true");
+    const pill = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-drag-ghost]");
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(pill).toHaveClass("oa-dnd-ghost");
+    expect(pill).toHaveTextContent("Terseness rule");
+
+    const projRow = document.querySelector<HTMLElement>(
+      `[data-folder-row="${MEMORY_PROJ_ID}"]`,
+    ) as HTMLElement;
+    expect(projRow).not.toHaveClass("oa-mem-drop-target");
+    fireEvent.dragOver(projRow, { dataTransfer });
+    expect(projRow).toHaveClass("oa-mem-drop-target");
+    expect(
+      within(projRow).getByText("Drop to move to open-artifacts"),
+    ).toBeInTheDocument();
+    fireEvent.dragLeave(projRow);
+    expect(projRow).not.toHaveClass("oa-mem-drop-target");
+
+    fireEvent.dragEnd(grip);
+    await waitFor(() =>
+      expect(document.querySelector("[data-drag-ghost]")).toBeNull(),
+    );
+    expect(row).not.toHaveAttribute("data-memory-dragging");
+  });
+
+  it("a project view shows a Global drop zone while dragging and highlights it on hover", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    const proj = makeSealedProject();
+    server.use(
+      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}`, () =>
+        HttpResponse.json(proj),
+      ),
+      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}/children`, () =>
+        HttpResponse.json({ folders: [], items: [dragPage], nextCursor: null }),
+      ),
+    );
+    mount(`/f/${MEMORY_PROJ_ID}`);
+    const grip = await screen.findByTitle(
+      "Drag to Memory in sidebar for Global",
+    );
+    expect(document.querySelector("[data-memory-global-drop]")).toBeNull();
+    const dataTransfer = mkTransfer();
+    fireEvent.dragStart(grip, { dataTransfer });
+    const zone = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        "[data-memory-global-drop]",
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(zone).not.toHaveClass("oa-mem-drop-target");
+    fireEvent.dragOver(zone, { dataTransfer });
+    expect(zone).toHaveClass("oa-mem-drop-target");
+    expect(zone).toHaveTextContent("Drop to move to Global memories");
+  });
+
+  const pendingRoot = (n: number) =>
+    makeSealedRoot({
+      memory: {
+        // biome-ignore lint/style/noNonNullAssertion: makeSealedRoot always sets memory
+        ...makeSealedRoot().memory!,
+        items: Object.fromEntries(
+          Array.from({ length: n }, (_, i) => [
+            `MemArtPend00000${i}`,
+            { alwaysOnPending: true },
+          ]),
+        ),
+      },
+    });
+  const railBadge = () =>
+    document.querySelector<HTMLElement>(
+      'nav a[href="/memory"] [data-nav-count]',
+    );
+
+  it("shows the pending count on the Memory rail item when asks wait on the owner", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serve(pendingRoot(2), [dragPage]);
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    await waitFor(() => expect(railBadge()).not.toBeNull());
+    expect(railBadge()).toHaveTextContent("2");
+    expect(railBadge()).toHaveAttribute("aria-label", "2 pending approval");
+  });
+
+  it("hides the badge when nothing is pending", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serve(pendingRoot(0), [dragPage]);
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Memory" });
+    expect(document.querySelector('nav a[href="/memory"]')).not.toBeNull();
+    expect(railBadge()).toBeNull();
+  });
+
+  it("hides the badge and the nav item when memory.enabled is off", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": false });
+    serve(pendingRoot(2), [dragPage]);
+    mount("/");
+    await screen.findByRole("navigation", { name: "Primary" });
+    expect(document.querySelector('nav a[href="/memory"]')).toBeNull();
+    expect(railBadge()).toBeNull();
+  });
+});

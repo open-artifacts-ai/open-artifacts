@@ -22,13 +22,16 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { api } from "../api/client";
 import { fk, moveArtifactFolderRequest } from "../api/folders";
 import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { PAGE } from "../library/ui";
+import "../library/dndContextMenu.css";
 import "./memoryUi.css";
+import { getTransparentDragImage } from "./FolderDndContext";
 
 function formatKb(bytes: number): string {
   const kb = bytes / 1024;
@@ -62,6 +65,13 @@ type MemoryItemProps = {
     destName: string,
   ) => void;
   onDeleted: (item: ArtifactSummary) => void;
+  /** #4441: id of the memory being dragged, to dim its source row. */
+  draggingId?: string | null;
+  onItemDragStart?: (
+    item: ArtifactSummary,
+    pos: { x: number; y: number },
+  ) => void;
+  onItemDragEnd?: () => void;
 };
 
 function MemoryItemRow({
@@ -73,6 +83,9 @@ function MemoryItemRow({
   subfolders,
   onMoved,
   onDeleted,
+  draggingId,
+  onItemDragStart,
+  onItemDragEnd,
 }: MemoryItemProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -137,13 +150,26 @@ function MemoryItemRow({
       e.dataTransfer.setData("text/plain", p.id);
       e.dataTransfer.setData("application/x-memory-item", p.id);
       e.dataTransfer.effectAllowed = "move";
+      // #4441: hide the native ghost of the grip; the floating pill replaces it.
+      const blank = getTransparentDragImage();
+      if (blank && typeof e.dataTransfer.setDragImage === "function") {
+        e.dataTransfer.setDragImage(blank, 0, 0);
+      }
+      const rect = e.currentTarget.getBoundingClientRect();
+      onItemDragStart?.(
+        p,
+        e.clientX > 0 || e.clientY > 0
+          ? { x: e.clientX, y: e.clientY }
+          : { x: rect.left + 16, y: rect.top + 16 },
+      );
     },
-    [p.id],
+    [p, onItemDragStart],
   );
 
   return (
     <li
-      className={`oa-mem-item-row-grid${isPending ? " oa-mem-row-pending" : ""}`}
+      className={`oa-mem-item-row-grid${isPending ? " oa-mem-row-pending" : ""}${draggingId === p.id ? " oa-mem-row-dragging" : ""}`}
+      data-memory-dragging={draggingId === p.id ? "true" : undefined}
       data-memory-item={p.id}
       data-memory-always-on={isAlwaysOn ? "true" : undefined}
       data-memory-pending={isPending ? "true" : undefined}
@@ -159,6 +185,7 @@ function MemoryItemRow({
           }
           draggable
           onDragStart={handleDragStart}
+          onDragEnd={onItemDragEnd}
           tabIndex={0}
         >
           <GripVertical size={13} aria-hidden="true" />
@@ -411,6 +438,43 @@ export function MemoryFolderView({
     dest: string;
   } | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  // #4441: the memory being dragged and the cursor, for the floating pill.
+  const [memDrag, setMemDrag] = useState<ArtifactSummary | null>(null);
+  const [ghostPos, setGhostPos] = useState<{ x: number; y: number } | null>(
+    null,
+  );
+  const handleItemDragStart = useCallback(
+    (item: ArtifactSummary, pos: { x: number; y: number }) => {
+      setMemDrag(item);
+      setGhostPos(pos);
+    },
+    [],
+  );
+  const handleItemDragEnd = useCallback(() => {
+    setMemDrag(null);
+    setGhostPos(null);
+    setDropTargetId(null);
+  }, []);
+  useEffect(() => {
+    if (!memDrag) return;
+    const onOver = (e: globalThis.DragEvent) => {
+      if (e.clientX > 0 || e.clientY > 0)
+        setGhostPos({ x: e.clientX, y: e.clientY });
+    };
+    const onEnd = () => {
+      setMemDrag(null);
+      setGhostPos(null);
+      setDropTargetId(null);
+    };
+    document.addEventListener("dragover", onOver, true);
+    document.addEventListener("dragend", onEnd, true);
+    document.addEventListener("drop", onEnd, true);
+    return () => {
+      document.removeEventListener("dragover", onOver, true);
+      document.removeEventListener("dragend", onEnd, true);
+      document.removeEventListener("drop", onEnd, true);
+    };
+  }, [memDrag]);
 
   const handleMoved = useCallback(
     (item: ArtifactSummary, _destFolderId: string, destName: string) => {
@@ -759,6 +823,32 @@ export function MemoryFolderView({
           </p>
         )}
 
+        {/* #4441: Global drop zone, shown while a project memory is dragged. */}
+        {isOwner && memDrag && scope === "project" && folder.parentId && (
+          <div
+            className={`oa-mem-global-zone${dropTargetId === folder.parentId ? " oa-mem-drop-target" : ""}`}
+            data-memory-global-drop=""
+            onDragOver={(e) =>
+              handleDragOver(
+                e as unknown as DragEvent,
+                folder.parentId as string,
+              )
+            }
+            onDragLeave={handleDragLeave}
+            onDrop={(e) =>
+              handleDrop(
+                e as unknown as DragEvent,
+                folder.parentId as string,
+                "Global memories",
+              )
+            }
+          >
+            {dropTargetId === folder.parentId
+              ? "Drop to move to Global memories"
+              : "Drag here to move to Global memories"}
+          </div>
+        )}
+
         {/* Memory items list */}
         {sortedPages.length > 0 && (
           <>
@@ -795,12 +885,40 @@ export function MemoryFolderView({
                     subfolders={subfolders}
                     onMoved={handleMoved}
                     onDeleted={handleDeleted}
+                    draggingId={memDrag?.id ?? null}
+                    onItemDragStart={handleItemDragStart}
+                    onItemDragEnd={handleItemDragEnd}
                   />
                 );
               })}
             </ul>
           </>
         )}
+
+        {memDrag &&
+          ghostPos &&
+          typeof document !== "undefined" &&
+          createPortal(
+            <div
+              className="oa-dnd-ghost"
+              data-drag-ghost=""
+              aria-hidden="true"
+              style={{
+                left: Math.min(
+                  ghostPos.x + 14,
+                  Math.max(8, window.innerWidth - 270),
+                ),
+                top: Math.min(
+                  ghostPos.y + 14,
+                  Math.max(8, window.innerHeight - 48),
+                ),
+              }}
+            >
+              <FileText size={14} aria-hidden="true" />
+              <span className="oa-dnd-ghost-txt">{memDrag.title}</span>
+            </div>,
+            document.body,
+          )}
 
         {/* Toast after move */}
         {toast && (

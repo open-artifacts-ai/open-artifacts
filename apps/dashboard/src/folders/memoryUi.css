@@ -787,6 +787,7 @@
 .oa-mem-item-row.oa-mem-drop-target {
   background: var(--oa-accent-soft);
   box-shadow: inset 0 0 0 2px var(--oa-accent);
+  border-radius: 9px;
 }
 
 /* #4383 Drag banner */
@@ -858,4 +859,29 @@
     display: inline-flex;
     margin-top: 6px;
   }
+}
+
+/* #4441: source row dims while its memory is dragged (matches Library dragging source). */
+.oa-mem-row-dragging {
+  opacity: 0.42;
+  background: var(--oa-sunken);
+}
+
+/* #4441: Global drop zone shown in a project view while dragging. */
+.oa-mem-global-zone {
+  margin: 8px 0 4px;
+  padding: 12px 14px;
+  border: 1.5px dashed var(--oa-border-strong);
+  border-radius: 9px;
+  color: var(--oa-text-2);
+  font-size: 12.5px;
+  font-weight: 550;
+  text-align: center;
+}
+.oa-mem-global-zone.oa-mem-drop-target {
+  border-style: solid;
+  border-color: var(--oa-accent);
+  background: var(--oa-accent-soft);
+  color: var(--oa-text);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--oa-accent) 20%, transparent);
 }
