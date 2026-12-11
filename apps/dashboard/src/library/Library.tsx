@@ -416,7 +416,9 @@ export function Library({ scope }: { scope: Scope }) {
     (scope === "all" || scope === "mine");
   const topFoldersQ = useTopFolders(space?.id, { enabled: showTopFolders });
   const topFolders = showTopFolders
-    ? (topFoldersQ.data?.pages.flatMap((p) => p.items) ?? [])
+    ? (topFoldersQ.data?.pages.flatMap((p) => p.items) ?? []).filter(
+        (f) => f.kind !== "sealed",
+      )
     : [];
   const uploadSpace = useUploadSpace(space?.id);
   const noAgents = me.status === "authed" && !canConnectAgents(me.me);
