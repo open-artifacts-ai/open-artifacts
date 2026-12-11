@@ -15,6 +15,7 @@ import type {
 } from "@oa/shared";
 import { PRESENCE_PALETTE_SIZE, viewerPath } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import { CheckCheck, Clock, Minus, ShieldCheck } from "lucide-react";
 import {
   type ReactNode,
@@ -32,6 +33,7 @@ import {
   useTakeBackAsk,
   useWithdrawAsk,
 } from "../../api/comments";
+import { fk } from "../../api/folders";
 import { useFlag } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
 import {
@@ -1556,6 +1558,7 @@ export function AskBlock({
   // #4335: an open always-on memory proposal measures against the live Global
   // Always-on budget (the Memory root's folder detail), not the chars stored
   // when the card was made.
+  const qcAsk = useQueryClient();
   const memoryLive = useLiveAlwaysOnBudget(
     artifactId,
     Boolean(
@@ -1842,6 +1845,8 @@ export function AskBlock({
           // #4335: a decision changes Global Always-on memory; refetch the
           // live budget so every other open proposal card recomputes now.
           void memoryLive.invalidate();
+          // #4383: the Memory rail badge reads the sealed folder detail.
+          void qcAsk.invalidateQueries({ queryKey: fk.all });
         }}
       />
     );

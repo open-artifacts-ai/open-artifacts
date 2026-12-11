@@ -22,7 +22,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { api } from "../api/client";
 import { fk, moveArtifactFolderRequest } from "../api/folders";
 import { LoadError } from "../layout/LoadError";
@@ -31,6 +30,7 @@ import { relativeTime } from "../library/time";
 import { PAGE } from "../library/ui";
 import "../library/dndContextMenu.css";
 import "./memoryUi.css";
+import { DragGhostPill } from "./DragGhostPill";
 import { getTransparentDragImage } from "./FolderDndContext";
 
 function formatKb(bytes: number): string {
@@ -181,7 +181,7 @@ function MemoryItemRow({
           title={
             scope === "global"
               ? "Drag to move to a project"
-              : "Drag to Memory in sidebar for Global"
+              : "Drag to Global memories"
           }
           draggable
           onDragStart={handleDragStart}
@@ -455,6 +455,19 @@ export function MemoryFolderView({
     setGhostPos(null);
     setDropTargetId(null);
   }, []);
+  // The banner and the Global zone change the layout around the source row.
+  // Chrome and Safari cancel a drag whose DOM shifts during dragstart, so they
+  // mount on the next frame, after the drag has started.
+  const [dragUiReady, setDragUiReady] = useState(false);
+  const dragActive = memDrag !== null;
+  useEffect(() => {
+    if (!dragActive) {
+      setDragUiReady(false);
+      return;
+    }
+    const id = requestAnimationFrame(() => setDragUiReady(true));
+    return () => cancelAnimationFrame(id);
+  }, [dragActive]);
   useEffect(() => {
     if (!memDrag) return;
     const onOver = (e: globalThis.DragEvent) => {
@@ -468,11 +481,9 @@ export function MemoryFolderView({
     };
     document.addEventListener("dragover", onOver, true);
     document.addEventListener("dragend", onEnd, true);
-    document.addEventListener("drop", onEnd, true);
     return () => {
       document.removeEventListener("dragover", onOver, true);
       document.removeEventListener("dragend", onEnd, true);
-      document.removeEventListener("drop", onEnd, true);
     };
   }, [memDrag]);
 
@@ -514,6 +525,10 @@ export function MemoryFolderView({
     (e: DragEvent, folderId: string, folderName: string) => {
       e.preventDefault();
       setDropTargetId(null);
+      // Clear here (after the drop is dispatched), never from a document drop
+      // listener: that would unmount the zone before React sees the drop.
+      setMemDrag(null);
+      setGhostPos(null);
       const artifactId = e.dataTransfer.getData("application/x-memory-item");
       if (!artifactId) return;
       const item = pages.find((p) => p.id === artifactId);
@@ -696,6 +711,22 @@ export function MemoryFolderView({
           </div>
         )}
 
+        {/* #4441 State 2: drag banner (DoR gpKtJnQuMzsioG8k). */}
+        {isOwner && memDrag && dragUiReady && (
+          <div
+            className="oa-mem-drag-banner"
+            role="status"
+            data-memory-drag-banner=""
+          >
+            <b>Dragging: {memDrag.title}</b>{" "}
+            <span>
+              {scope === "global"
+                ? "→ drop on a project below to narrow its scope"
+                : "→ drop on Global memories below to widen its scope"}
+            </span>
+          </div>
+        )}
+
         {/* Error / loading / empty states */}
         {childrenError && (
           <LoadError
@@ -824,31 +855,35 @@ export function MemoryFolderView({
         )}
 
         {/* #4441: Global drop zone, shown while a project memory is dragged. */}
-        {isOwner && memDrag && scope === "project" && folder.parentId && (
-          // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only drop target; the keyboard path is the ••• menu's Move to Global memories.
-          <div
-            className={`oa-mem-global-zone${dropTargetId === folder.parentId ? " oa-mem-drop-target" : ""}`}
-            data-memory-global-drop=""
-            onDragOver={(e) =>
-              handleDragOver(
-                e as unknown as DragEvent,
-                folder.parentId as string,
-              )
-            }
-            onDragLeave={handleDragLeave}
-            onDrop={(e) =>
-              handleDrop(
-                e as unknown as DragEvent,
-                folder.parentId as string,
-                "Global memories",
-              )
-            }
-          >
-            {dropTargetId === folder.parentId
-              ? "Drop to move to Global memories"
-              : "Drag here to move to Global memories"}
-          </div>
-        )}
+        {isOwner &&
+          memDrag &&
+          dragUiReady &&
+          scope === "project" &&
+          folder.parentId && (
+            // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only drop target; the keyboard path is the ••• menu's Move to Global memories.
+            <div
+              className={`oa-mem-global-zone${dropTargetId === folder.parentId ? " oa-mem-drop-target" : ""}`}
+              data-memory-global-drop=""
+              onDragOver={(e) =>
+                handleDragOver(
+                  e as unknown as DragEvent,
+                  folder.parentId as string,
+                )
+              }
+              onDragLeave={handleDragLeave}
+              onDrop={(e) =>
+                handleDrop(
+                  e as unknown as DragEvent,
+                  folder.parentId as string,
+                  "Global memories",
+                )
+              }
+            >
+              {dropTargetId === folder.parentId
+                ? "Drop to move to Global memories"
+                : "Drag here to move to Global memories"}
+            </div>
+          )}
 
         {/* Memory items list */}
         {sortedPages.length > 0 && (
@@ -896,30 +931,13 @@ export function MemoryFolderView({
           </>
         )}
 
-        {memDrag &&
-          ghostPos &&
-          typeof document !== "undefined" &&
-          createPortal(
-            <div
-              className="oa-dnd-ghost"
-              data-drag-ghost=""
-              aria-hidden="true"
-              style={{
-                left: Math.min(
-                  ghostPos.x + 14,
-                  Math.max(8, window.innerWidth - 270),
-                ),
-                top: Math.min(
-                  ghostPos.y + 14,
-                  Math.max(8, window.innerHeight - 48),
-                ),
-              }}
-            >
-              <FileText size={14} aria-hidden="true" />
-              <span className="oa-dnd-ghost-txt">{memDrag.title}</span>
-            </div>,
-            document.body,
-          )}
+        {memDrag && ghostPos && (
+          <DragGhostPill
+            pos={ghostPos}
+            format={memDrag.format}
+            title={memDrag.title}
+          />
+        )}
 
         {/* Toast after move */}
         {toast && (

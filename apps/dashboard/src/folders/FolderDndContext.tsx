@@ -28,7 +28,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 import { z } from "zod";
 import { ApiClientError, api } from "../api/client";
 import {
@@ -42,6 +41,7 @@ import { useFlag } from "../api/useFlag";
 import { useHosted } from "../auth/permissions";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
+import { DragGhostPill } from "./DragGhostPill";
 import "../library/dndContextMenu.css";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
@@ -1365,39 +1365,18 @@ export function FolderDndProvider({ children }: { children: ReactNode }) {
     return sp ? sharedSpaceName(sp.name) : "Space";
   };
 
-  const ghostPortal =
-    enabled &&
-    dragging &&
-    ghostPos &&
-    typeof document !== "undefined" &&
-    createPortal(
-      <div
-        className="oa-dnd-ghost"
-        data-drag-ghost=""
-        aria-hidden="true"
-        style={{
-          left: Math.min(ghostPos.x + 14, Math.max(8, window.innerWidth - 270)),
-          top: Math.min(ghostPos.y + 14, Math.max(8, window.innerHeight - 48)),
-        }}
-      >
-        <FormatIcon
-          format={dragging.items[0]?.format ?? "html"}
-          size={14}
-          decorative
-        />
-        <span className="oa-dnd-ghost-txt">
-          {dragging.items.length > 1
-            ? `Move ${dragging.items.length} pages`
-            : dragging.items[0]?.title}
-        </span>
-        {dragging.items.length > 1 && (
-          <span className="oa-dnd-ghost-cnt" data-drag-ghost-count="">
-            {dragging.items.length}
-          </span>
-        )}
-      </div>,
-      document.body,
-    );
+  const ghostPortal = enabled && dragging && ghostPos && (
+    <DragGhostPill
+      pos={ghostPos}
+      format={dragging.items[0]?.format ?? "html"}
+      title={
+        dragging.items.length > 1
+          ? `Move ${dragging.items.length} pages`
+          : (dragging.items[0]?.title ?? "")
+      }
+      count={dragging.items.length}
+    />
+  );
 
   return (
     <FolderDndCtx.Provider value={value}>
