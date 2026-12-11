@@ -2,6 +2,7 @@ import {
   DESKTOP_APP_FLAG,
   type ENV_FEATURE_FLAGS,
   INLINE_EDIT_FLAG,
+  LABS_EARLY_ACCESS_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
 } from "@oa/shared";
@@ -46,7 +47,17 @@ export type Policy =
       /** Quonfig runtime flag(s) required for this route (404 when any is off, before authz). */
       runtimeFlag?: RequiredRuntimeFlags;
     }
-  | { org: OrgAction; offWhen?: EnvFlag; runtimeFlag?: RequiredRuntimeFlags }
+  | {
+      org: OrgAction;
+      offWhen?: EnvFlag;
+      runtimeFlag?: RequiredRuntimeFlags;
+      /**
+       * A signed-in caller the org rule refuses gets this 403 instead of 404:
+       * for a settings page every member knows exists but only Owners and
+       * Admins may use (Settings -> Early Access, #4308).
+       */
+      refuse?: "admins_only";
+    }
   | { user: string; runtimeFlag?: RequiredRuntimeFlags }
   | { public: string; runtimeFlag?: RequiredRuntimeFlags }
   | { signed: string; runtimeFlag?: RequiredRuntimeFlags };
@@ -393,6 +404,18 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "PUT /api/v1/members/:id/restricted": { org: "restricted.member" },
   "DELETE /api/v1/members/:id/restricted": { org: "restricted.member" },
   "PATCH /api/v1/settings": { org: "settings.manage" },
+  // #4308: Settings -> Early Access. Owner or admin (403 admins_only for
+  // members and guests); 404 for everyone while labs.early_access is off.
+  "GET /api/v1/settings/early-access": {
+    org: "settings.manage",
+    runtimeFlag: LABS_EARLY_ACCESS_FLAG,
+    refuse: "admins_only",
+  },
+  "PATCH /api/v1/settings/early-access": {
+    org: "settings.manage",
+    runtimeFlag: LABS_EARLY_ACCESS_FLAG,
+    refuse: "admins_only",
+  },
   "GET /api/v1/artifacts": { user: "list, filtered by listFilterSql" },
   "GET /api/v1/trash": {
     user: "trash, filtered by listTrash: own personal plus managed shared spaces",

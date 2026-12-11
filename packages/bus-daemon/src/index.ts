@@ -12,6 +12,7 @@ import {
   AGY_DEFAULT_NAME,
   claudeSessionsDir,
   isAgy,
+  parseT3CodeAgentRef,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
 import {
@@ -102,6 +103,7 @@ import {
   isAgyWatcher,
   isSocketOpenCodeHello,
   procStartOf,
+  runsUnderT3Code,
   t3codeRefusalKey,
 } from "./attest.ts";
 import {
@@ -229,7 +231,15 @@ import {
   readFreeHandSession,
   readFreeHandWebJson,
 } from "./liveness/freehand.ts";
-import { inspectT3CodeRuntime, t3codeHome } from "./liveness/t3code.ts";
+import {
+  inspectT3CodeRuntime,
+  inspectT3CodeToken,
+  readT3CodeThread,
+  T3CODE_READ_TIMEOUT_MS,
+  type T3CodeServerRuntime,
+  t3codeHome,
+  verifyT3CodeTokenForRuntime,
+} from "./liveness/t3code.ts";
 import {
   gitRecordRoot,
   type Namespace,
@@ -373,6 +383,8 @@ export * from "./update/updater.ts";
 export { type VerifiedRelease, verifyRelease } from "./update/verify.ts";
 
 const NOTICE_RETRY_MS = 30_000;
+/** #4299: least time between two title reads of one T3 Code thread. */
+const T3CODE_TITLE_POLL_MS = 10_000;
 /** How long a `switching` report waits for the hub's answer before the switch is held. */
 const SWITCH_ACK_MS = 5000;
 /** How often queued update reports are sent. */
@@ -590,6 +602,12 @@ export type DaemonDeps = {
     discover?: boolean;
     /** #2806: the bus home a session's process was started for (procBusHome). */
     homeOf?: (pid: number) => string | null | undefined;
+    /**
+     * #4299: whether a session's process runs inside T3 Code (its thread is
+     * a `t3code` agent, so the scan must not add a `claude-code` twin).
+     * Default: runsUnderT3Code, asked once per process.
+     */
+    underT3Code?: (pid: number) => boolean;
   };
   opencode?: {
     /** TUI presence files; default ~/.oa-bus/opencode-tui. */
@@ -626,6 +644,10 @@ export type DaemonDeps = {
     procEnv?: (pid: number) => Record<string, string> | null;
     /** Seam for reading caller process working directory. */
     procCwd?: (pid: number) => string | null;
+    /** #4299: least ms between two `t3_thread_read` title checks of one thread; default 10 s. */
+    titlePollMs?: number;
+    /** Test seam: called when one thread's title check settles. */
+    onTitlePolled?: (ref: string) => void;
   };
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
@@ -1407,6 +1429,44 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   /** #2806: adopt unseen sessions from the scan (the default home only). */
   const discoverClaude = cl.discover ?? isDefaultHome();
   const claudeHomeOf = cl.homeOf ?? procBusHome;
+  /**
+   * #4299: Claude Code inside T3 Code still writes a session file, but the
+   * thread is already the `t3code` agent. Asked once per process (pid and
+   * start time), and only while a T3 Code server is running.
+   */
+  const underT3Seen = new Map<string, boolean>();
+  const claudeUnderT3 =
+    cl.underT3Code ??
+    ((pid: number): boolean => {
+      const t3 = inspectT3CodeRuntime(deps.t3code?.t3codeHome ?? t3codeHome(), {
+        ...deps.t3code,
+        isRunning: deps.t3code?.isRunning ?? isRunning,
+      });
+      if (t3.state !== "ok") return false;
+      return runsUnderT3Code(pid, {
+        ...(deps.t3code?.procEnv ? { procEnv: deps.t3code.procEnv } : {}),
+        ...(deps.t3code?.ancestors ? { ancestors: deps.t3code.ancestors } : {}),
+        t3ServerPid: t3.runtime.pid,
+      });
+    });
+  const sessionUnderT3 = (pid: number, procStart: string): boolean => {
+    const key = `${pid}:${procStart}`;
+    const seen = underT3Seen.get(key);
+    if (seen !== undefined) return seen;
+    let under = false;
+    try {
+      under = claudeUnderT3(pid);
+    } catch {
+      under = false;
+    }
+    // Only a positive answer is final: a T3 server that starts later can
+    // still claim the process on a later tick.
+    if (under) {
+      if (underT3Seen.size >= 1024) underT3Seen.clear();
+      underT3Seen.set(key, true);
+    }
+    return under;
+  };
   const claudeSessions = {
     dir: cl.sessionsDir ?? claudeSessionsDir(),
     procStart: cachedProcStart(cl.procStart ?? claudeProcStartOf, running),
@@ -2310,6 +2370,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         rec.kind === "codex" ||
         rec.kind === "antigravity" ||
         rec.kind === "cyberstrike" ||
+        // #4299: a T3 Code thread renamed in T3 is renamed on the bus.
+        rec.kind === "t3code" ||
         (rec.kind === "opencode" && socketOpenCodeRefs.has(rec.ref))
       ) ||
       !rec.live ||
@@ -3187,6 +3249,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         const h = claudeHomeOf(s.pid);
         if (typeof h === "string" && h !== home()) continue;
       }
+      // #4299: a Claude session T3 Code runs is its thread's `t3code` agent;
+      // a `claude-code` twin would take the thread's name and its mail.
+      if (!prev && sessionUnderT3(s.pid, s.procStart)) continue;
       // Admitted before its session file existed: learn the process start
       // now (live or already closed by a tick that could not see the file),
       // so a later /clear in this process is recognised (#1295).
@@ -5140,7 +5205,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           }
           if (prev.kind === "t3code" && check.title) {
             const fitted = fitName(check.title, 64);
-            if (fitted) renameFromAdapter(prev, fitted, false);
+            if (fitted)
+              renameFromAdapter(prev, fitted, check.titleChosen === true);
           }
           return {
             bus_name: prev.busName,
@@ -5208,10 +5274,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               ? agyChosenName !== undefined
               : hello.kind === "claude-code"
                 ? hello.name_chosen === true
-                : hello.kind === "pi" &&
-                  (hello.name_chosen === true ||
-                    (prev?.nameChosen === true &&
-                      prev.proposedName === proposedName));
+                : hello.kind === "t3code"
+                  ? t3Title !== undefined && check.titleChosen === true
+                  : hello.kind === "pi" &&
+                    (hello.name_chosen === true ||
+                      (prev?.nameChosen === true &&
+                        prev.proposedName === proposedName));
         // /clear (#1295): this new session runs in the process of a live
         // one whose session file is gone; it takes over that address.
         const files =
@@ -7346,12 +7414,64 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (closed) announceSessions();
   };
 
+  /** #4299: when each T3 Code thread's title was last read, and reads in flight. */
+  const t3TitleReadAt = new Map<string, number>();
+  const t3TitleReading = new Set<string>();
+  const t3TitlePollMs = deps.t3code?.titlePollMs ?? T3CODE_TITLE_POLL_MS;
+  /**
+   * #4299: T3 Code renames a thread (a person's rename, or its generated
+   * title) without telling the bus. Re-read each live thread's title, at
+   * most once per t3TitlePollMs, and carry a change to its `t3code` agent.
+   */
+  const pollT3Titles = (runtime: T3CodeServerRuntime, t3Home: string) => {
+    const tokenInfo = inspectT3CodeToken(deps.t3code?.busHome ?? home());
+    if (tokenInfo.state !== "ok") return;
+    if (!verifyT3CodeTokenForRuntime(tokenInfo.record, runtime, t3Home).ok)
+      return;
+    const now = Date.now();
+    for (const a of agents.all()) {
+      if (a.kind !== "t3code" || !a.live || t3TitleReading.has(a.ref)) continue;
+      const last = t3TitleReadAt.get(a.ref);
+      if (last !== undefined && now - last < t3TitlePollMs) continue;
+      const threadId = parseT3CodeAgentRef(a.ref);
+      if (!threadId) continue;
+      t3TitleReadAt.set(a.ref, now);
+      t3TitleReading.add(a.ref);
+      readT3CodeThread({
+        runtime,
+        expectedOrigin: tokenInfo.record.origin,
+        token: tokenInfo.record.token,
+        threadId,
+        timeoutMs: deps.t3code?.readTimeoutMs ?? T3CODE_READ_TIMEOUT_MS,
+        fetch: deps.t3code?.fetch,
+      })
+        .then((read) => {
+          if (!read.ok || !a.live || agents.byRef(a.ref) !== a) return;
+          const fitted = read.thread.title
+            ? fitName(read.thread.title, 64)
+            : "";
+          if (fitted)
+            renameFromAdapter(a, fitted, read.thread.titleRenamed === true);
+        })
+        .catch((e: unknown) => {
+          log(
+            `t3code title read failed for ${a.ref}: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        })
+        .finally(() => {
+          t3TitleReading.delete(a.ref);
+          deps.t3code?.onTitlePolled?.(a.ref);
+        });
+    }
+  };
+
   const syncT3Code = () => {
     const t3Running = deps.t3code?.isRunning ?? isRunning;
-    const t3Runtime = inspectT3CodeRuntime(
-      deps.t3code?.t3codeHome ?? t3codeHome(),
-      { ...deps.t3code, isRunning: t3Running },
-    );
+    const t3Home = deps.t3code?.t3codeHome ?? t3codeHome();
+    const t3Runtime = inspectT3CodeRuntime(t3Home, {
+      ...deps.t3code,
+      isRunning: t3Running,
+    });
     let closed = false;
     for (const a of agents.all()) {
       if (a.kind !== "t3code" || !a.live) continue;
@@ -7363,10 +7483,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       if (!gone) continue;
       a.live = false;
       a.closedBy = "liveness";
+      t3TitleReadAt.delete(a.ref);
       closed = true;
       ev("agent_leave", agentFields(a, "process_gone"));
     }
     if (closed) announceSessions();
+    if (t3Runtime.state === "ok") pollT3Titles(t3Runtime.runtime, t3Home);
   };
 
   const sync = () => {

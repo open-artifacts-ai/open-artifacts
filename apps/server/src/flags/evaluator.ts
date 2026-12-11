@@ -464,6 +464,66 @@ const evaluateConfig = (
 };
 
 /**
+ * The Quonfig config key of a runtime flag's emergency kill switch (#4308):
+ * a boolean config `kill.<flagKey>` (e.g. `kill.slides.manual_edit`). When it
+ * evaluates `true` for the request's contexts, the flag is forced off even
+ * for workspaces that opted in from Settings -> Early Access.
+ *
+ * Why a separate config: a flag's own value cannot say "killed". A beta flag
+ * not yet rolled out globally is normally a default rule `ALWAYS_TRUE ->
+ * false`, which looks exactly like an explicit `false`; reading that as a
+ * kill would block every workspace's self-enrollment. So the flag's own
+ * `false` only means "not rolled out here", and a kill is always explicit.
+ * Targeting rules on the kill config work as on any flag (one install, one
+ * environment, everyone).
+ */
+export const KILL_SWITCH_PREFIX = "kill." as const;
+export const killSwitchKey = (key: RuntimeFlagKey): string =>
+  `${KILL_SWITCH_PREFIX}${key}`;
+
+/**
+ * What a snapshot says about each flag, before any compiled default:
+ * `values` holds only the flags whose rules matched (true or false), and
+ * `killed` the flags whose `kill.<key>` config evaluates `true`.
+ */
+export type SnapshotEvaluation = {
+  values: Partial<RuntimeFlags>;
+  killed: ReadonlySet<RuntimeFlagKey>;
+};
+
+/** Evaluate every runtime flag and kill switch, keeping "no rule matched" apart. */
+export function evaluateSnapshotDetailed(
+  snapshot: FlagSnapshot,
+  envId: string | undefined,
+  contexts: FlagContexts,
+): SnapshotEvaluation {
+  const values: Partial<RuntimeFlags> = {};
+  const killed = new Set<RuntimeFlagKey>();
+  for (const key of Object.keys(DEFAULT_RUNTIME_FLAGS) as RuntimeFlagKey[]) {
+    const config = snapshot.configs.find((c) => c.key === key);
+    if (config) {
+      const value = evaluateConfig(
+        config,
+        envId,
+        contexts,
+        snapshot,
+        new Set(),
+      );
+      if (value !== undefined) values[key] = value;
+    }
+    const kill = snapshot.configs.find(
+      (c) => c.key === killSwitchKey(key) && c.type !== "segment",
+    );
+    if (
+      kill &&
+      evaluateConfig(kill, envId, contexts, snapshot, new Set()) === true
+    )
+      killed.add(key);
+  }
+  return { values, killed };
+}
+
+/**
  * Evaluate every runtime flag against a snapshot. A key absent from the
  * snapshot, or whose rules match nothing, keeps its compiled default (GA
  * flags on, the rest off). Pure and synchronous: no network, no cache, no timers.
@@ -473,12 +533,6 @@ export function evaluateSnapshot(
   envId: string | undefined,
   contexts: FlagContexts,
 ): RuntimeFlags {
-  const out: RuntimeFlags = { ...DEFAULT_RUNTIME_FLAGS };
-  for (const key of Object.keys(DEFAULT_RUNTIME_FLAGS) as RuntimeFlagKey[]) {
-    const config = snapshot.configs.find((c) => c.key === key);
-    if (!config) continue;
-    const value = evaluateConfig(config, envId, contexts, snapshot, new Set());
-    if (value !== undefined) out[key] = value;
-  }
-  return out;
+  const { values } = evaluateSnapshotDetailed(snapshot, envId, contexts);
+  return { ...DEFAULT_RUNTIME_FLAGS, ...values };
 }

@@ -18,6 +18,8 @@ import {
   type T3CodeServerRuntime,
   type T3CodeTokenCeiling,
   type T3CodeTokenInspect,
+  t3codeModeAboveCeiling,
+  t3codeTokenAccess,
   verifyT3CodeTokenForRuntime,
   verifyT3CodeTokenHome,
   writeT3CodeToken,
@@ -73,6 +75,8 @@ export type T3CodeInstallDeps = Pick<
   oauthTimeoutMs?: number;
   /** Skip CLI token issuance and explicitly authorize via interactive T3 Code MCP OAuth. */
   preferOAuth?: boolean;
+  /** #4299: prints a line in the terminal (the OAuth steps, before the browser opens). */
+  print?: (line: string) => void;
 };
 
 export type T3CodeInstallResult = {
@@ -88,10 +92,33 @@ export type T3CodeInstallResult = {
 
 const ALLOWLISTED_LEGACY_T3_SUBJECTS = new Set(["cli-issued-session"]);
 const ALLOWLISTED_T3_CEILINGS = new Set([
+  "read-only",
   "approval-required",
   "auto-accept-edits",
+  "auto",
   "full-access",
 ]);
+
+/**
+ * #4299: what to do on T3 Code's sign-in page, printed before the browser
+ * opens so nobody waits on it without knowing where the code comes from or
+ * which access to pick.
+ */
+export function t3codeOAuthSteps(url: string, timeoutMs: number): string[] {
+  const secs = Math.max(1, Math.round(timeoutMs / 1000));
+  return [
+    "Authorize oa-bus in T3 Code. Your browser opens T3 Code's sign-in page:",
+    "  1. In T3 Code, open Settings → Sharing & access (or run `t3 auth pairing create`) and copy a Sign-in code.",
+    "  2. Paste it into the browser page.",
+    '  3. Under "What it may do", pick Full access (or Auto, if your threads run in Auto), then click Approve.',
+    "  Read only lets oa-bus see threads but never deliver messages to them.",
+    `  If the browser does not open, go to: ${url}`,
+    `  Waiting up to ${secs} s for your approval…`,
+  ];
+}
+
+const FIX_ACCESS = (busCmd: string) =>
+  `Run '${busCmd} install --t3code-oauth' and pick Full access on T3 Code's sign-in page.`;
 
 /**
  * Formats a safe wrong-subject diagnostic for terminal output. Never echoes
@@ -119,11 +146,25 @@ export function formatT3CodeCeilingWarning(
   ceiling: T3CodeTokenCeiling,
   source: "cli" | "oauth",
   busCmd = "oa-bus",
+  /** #4299: threads above the ceiling, when T3 named every thread's mode. */
+  above?: { count: number; total: number },
 ): string | null {
   if (ceiling.state !== "limited") return null;
   const safeCeiling = ALLOWLISTED_T3_CEILINGS.has(ceiling.ceiling)
     ? ceiling.ceiling
     : null;
+  // #4299: every thread T3 listed runs at or below the ceiling: nothing to fix.
+  if (above !== undefined && above.count === 0 && safeCeiling !== "read-only")
+    return null;
+  if (safeCeiling === "read-only") {
+    return `T3 Code token is read only: oa-bus can list and read threads but cannot deliver messages to any of them (runtime_mode_escalation_denied). ${FIX_ACCESS(busCmd)}`;
+  }
+  if (above !== undefined && safeCeiling !== null) {
+    return `T3 Code token is capped at '${safeCeiling}', below ${above.count} of ${above.total} T3 Code thread${above.total === 1 ? "" : "s"}: messages to ${above.count === 1 ? "it" : "them"} are refused (runtime_mode_escalation_denied). ${FIX_ACCESS(busCmd)}`;
+  }
+  if (safeCeiling === "auto") {
+    return `T3 Code token is capped at 'auto': messages to full-access threads (T3 Code's default) are refused (runtime_mode_escalation_denied). ${FIX_ACCESS(busCmd)}`;
+  }
   if (safeCeiling === "approval-required") {
     const why =
       source === "cli" || ceiling.inferredFromCli
@@ -199,7 +240,7 @@ function pinnedFetchUrl(
 }
 
 type OAuthFallbackOutcome =
-  | { ok: true; token: string }
+  | { ok: true; token: string; scope?: string }
   | { ok: false; reason: "headless" | "unsupported" | "failed" };
 
 /**
@@ -217,6 +258,7 @@ async function tryMcpOAuthFallback(opts: {
   fetchFn: typeof fetch;
   openBrowser?: (url: string) => Promise<boolean>;
   oauthTimeoutMs?: number;
+  print?: (line: string) => void;
 }): Promise<OAuthFallbackOutcome> {
   const { runtime, fetchFn, openBrowser } = opts;
   if (!openBrowser) {
@@ -457,6 +499,9 @@ async function tryMcpOAuthFallback(opts: {
     authUrl.searchParams.set("state", state);
     authUrl.searchParams.set("resource", runtime.mcpUrl);
 
+    // #4299: say what the page will ask before it opens.
+    for (const line of t3codeOAuthSteps(authUrl.toString(), timeoutMs))
+      opts.print?.(line);
     const opened = await openBrowser(authUrl.toString()).catch(() => false);
     if (!opened) {
       return { ok: false, reason: "headless" };
@@ -511,7 +556,14 @@ async function tryMcpOAuthFallback(opts: {
       > | null;
       if (typeof tokBody?.access_token === "string") {
         const parsed = parseCliToken(tokBody.access_token);
-        if (parsed) return { ok: true, token: parsed };
+        if (parsed)
+          return {
+            ok: true,
+            token: parsed,
+            ...(typeof tokBody.scope === "string"
+              ? { scope: tokBody.scope }
+              : {}),
+          };
       }
       return { ok: false, reason: "failed" };
     } finally {
@@ -571,6 +623,7 @@ export async function installT3Code(
           const ceiling = inspectT3CodeTokenCeiling(
             existing.record.token,
             existing.record.source,
+            existing.record.access,
           );
           const ceilingWarn = formatT3CodeCeilingWarning(
             ceiling,
@@ -603,6 +656,7 @@ export async function installT3Code(
             const ceiling = inspectT3CodeTokenCeiling(
               existing.record.token,
               existing.record.source,
+              existing.record.access,
             );
             const ceilingWarn = formatT3CodeCeilingWarning(
               ceiling,
@@ -757,6 +811,7 @@ export async function installT3Code(
       fetchFn: deps.fetch ?? fetch,
       openBrowser: deps.openBrowser,
       oauthTimeoutMs: deps.oauthTimeoutMs,
+      ...(deps.print ? { print: deps.print } : {}),
     });
     if (oauthRes.ok) {
       const oauthEnv = inspectT3CodeTokenEnvelope(oauthRes.token);
@@ -773,14 +828,21 @@ export async function installT3Code(
           ],
         };
       }
+      // #4299: keep what T3 granted, so doctor reports it as it is.
+      const access = t3codeTokenAccess(oauthRes.token, oauthRes.scope);
       writeT3CodeToken(busDir, {
         token: oauthRes.token,
         origin: runtime.runtime.origin,
         t3Home,
         label: "oa-bus",
         source: "oauth",
+        ...(access ? { access } : {}),
       });
-      const ceiling = inspectT3CodeTokenCeiling(oauthRes.token, "oauth");
+      const ceiling = inspectT3CodeTokenCeiling(
+        oauthRes.token,
+        "oauth",
+        access,
+      );
       const ceilingWarn = formatT3CodeCeilingWarning(ceiling, "oauth");
       return {
         ok: true,
@@ -890,7 +952,15 @@ export type T3CodeDoctorReport = {
   tokenCeiling?: T3CodeTokenCeiling;
   runtime: T3CodeRuntimeInspect;
   mcpAuth?:
-    | { state: "ok"; threadCount: number }
+    | {
+        state: "ok";
+        threadCount: number;
+        /**
+         * #4299: threads whose runtime mode is above the token's ceiling,
+         * when the ceiling is limited and T3 named every thread's mode.
+         */
+        aboveCeiling?: number;
+      }
     | {
         state: "unauthorized";
         message: string;
@@ -940,6 +1010,7 @@ export async function inspectT3Code(deps: {
     tokenCeiling = inspectT3CodeTokenCeiling(
       token.record.token,
       token.record.source,
+      token.record.access,
     );
     const tokenEnv = inspectT3CodeTokenEnvelope(token.record.token);
     const homeCheck = verifyT3CodeTokenHome(token.record, t3Home);
@@ -981,7 +1052,24 @@ export async function inspectT3Code(deps: {
           fetch: toT3Fetch(deps.fetch),
         });
         if (listed.ok) {
-          mcpAuth = { state: "ok", threadCount: listed.threads.length };
+          const ceilingNow = tokenCeiling;
+          const verdicts =
+            ceilingNow?.state === "limited"
+              ? listed.threads.map((t) =>
+                  t.runtimeMode === undefined
+                    ? null
+                    : t3codeModeAboveCeiling(t.runtimeMode, ceilingNow.ceiling),
+                )
+              : [];
+          const known =
+            verdicts.length > 0 && verdicts.every((v) => v !== null);
+          mcpAuth = {
+            state: "ok",
+            threadCount: listed.threads.length,
+            ...(known
+              ? { aboveCeiling: verdicts.filter((v) => v === true).length }
+              : {}),
+          };
         } else if (listed.kind === "unauthorized") {
           mcpAuth = {
             state: "unauthorized",

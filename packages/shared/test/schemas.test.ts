@@ -455,6 +455,7 @@ describe("fix round 3", () => {
       expect(parsedSkew.data.flags["slides.manual_edit"]).toBe(false);
       expect(parsedSkew.data.flags["analytics.mcp_tracking"]).toBe(false);
       expect(parsedSkew.data.flags["desktop.app"]).toBe(false);
+      expect(parsedSkew.data.flags["desktop.local_sync"]).toBe(false);
     }
   });
 });

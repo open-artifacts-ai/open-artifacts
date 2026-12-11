@@ -3100,7 +3100,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
     });
     expect(read.ok).toBe(true);
 
-    // 2. t3_thread_send fails with runtime_mode_escalation_denied -> held (queued), clear remediation logged, no token leak
+    // 2. t3_thread_send fails with runtime_mode_escalation_denied -> refused (#4299: never "Queued" forever), clear remediation logged, no token leak
     const logs: string[] = [];
     const deliver = createT3CodeTransport({
       t3codeHome: t3Home,
@@ -3115,9 +3115,10 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       makeAgent("t3code:thr-full-access"),
       makeMail({ msg_id: "m-rtc-denied" }),
     );
-    expect(outcome).toEqual({ ok: false, reason: "queued" });
+    expect(outcome).toEqual({ ok: false, reason: "closed", cause: "denied" });
     expect(logs.join("\n")).toContain("runtime_mode_escalation_denied");
     expect(logs.join("\n")).toContain("--t3code-oauth");
+    expect(logs.join("\n")).toContain("Full access");
     expect(logs.join("\n")).not.toContain(cliToken);
   });
 
@@ -3370,6 +3371,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       kind: "session",
       sub: " mcp-client ",
       runtimeModeCeiling: null,
+      scopes: null,
     });
 
     // 2. Opaque token vs malformed 2-segment / dotted tokens (including 1-char/short/invalid-padding sigs and incomplete payloads)
@@ -3406,6 +3408,7 @@ describe("T3 Code mock-HTTP MCP attestation & delivery", () => {
       kind: "session",
       sub: "mcp-client",
       runtimeModeCeiling: null,
+      scopes: null,
     });
 
     // 3. inspectT3CodeToken accepts opaque stored token and rejects malformed 2-segment stored envelope

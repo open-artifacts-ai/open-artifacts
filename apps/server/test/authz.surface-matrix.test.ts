@@ -250,15 +250,18 @@ describe("coverage (derived from the router and the registries)", () => {
     },
   );
   it("ORG_SURFACES rules match ROUTE_POLICY", () => {
-    // offWhen and runtimeFlag (feature-off 404s, T19 / #3947) are not access rules.
+    // offWhen and runtimeFlag (feature-off 404s, T19 / #3947) are not access
+    // rules, and refuse (#4308) only changes the refusal's status.
     for (const s of ORG_SURFACES) {
       const {
         offWhen: _,
         runtimeFlag: _rf,
+        refuse: _refuse,
         ...p
       } = ROUTE_POLICY[s.route] as {
         offWhen?: string;
         runtimeFlag?: string | readonly string[];
+        refuse?: string;
       };
       expect(p, s.route).toEqual(
         "user" in s.rule ? { user: expect.any(String) } : s.rule,

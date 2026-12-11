@@ -88,7 +88,32 @@ export type T3CodeTokenRecord = {
   label?: string;
   issued_at: string;
   source: "cli" | "oauth";
+  /**
+   * #4299: the access T3 granted at sign-in (`read-only` or a runtime mode),
+   * when known: from the token's signed claims, or the OAuth `scope` for an
+   * opaque token.
+   */
+  access?: T3CodeAccess;
 };
+
+/** What a T3 Code MCP token may do: read only, or send up to a runtime mode. */
+export type T3CodeAccess =
+  | "read-only"
+  | "approval-required"
+  | "auto-accept-edits"
+  | "auto"
+  | "full-access";
+
+const T3CODE_ACCESS_LEVELS: readonly string[] = [
+  "read-only",
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+];
+
+export const isT3CodeAccess = (v: unknown): v is T3CodeAccess =>
+  typeof v === "string" && T3CODE_ACCESS_LEVELS.includes(v);
 
 export type T3CodeTokenInspect =
   | { state: "ok"; record: T3CodeTokenRecord; path: string }
@@ -99,7 +124,14 @@ export type T3CodeTokenInspect =
 export type T3CodeThreadInfo = {
   threadId: string;
   title?: string;
+  /** The thread's own worktree (`worktreePath`); absent for a project-root thread. */
   cwd?: string;
+  /** The T3 project the thread belongs to; a project-root thread runs in its `workspaceRoot`. */
+  projectId?: string;
+  /** T3 marks a title a person (or a naming launch) set, not a generated one. */
+  titleRenamed?: boolean;
+  /** The thread's runtime mode (`approval-required` … `full-access`), when T3 names one. */
+  runtimeMode?: string;
   provider?: string;
   status?: string;
 };
@@ -111,9 +143,38 @@ export type T3CodeTokenEnvelope =
       sub: string;
       /** Exact `rtc` / `runtimeModeCeiling` claim when present, else `null`. */
       runtimeModeCeiling: string | null;
+      /** The signed `scopes` claim when present (T3 grants `orchestration:operate` to all but read-only). */
+      scopes: string[] | null;
     }
   | { kind: "opaque" }
   | { kind: "malformed" };
+
+/**
+ * T3 Code's runtime modes, least to most access (`RUNTIME_MODE_RANK` in T3).
+ * A send to a thread whose mode ranks above the token's ceiling is refused
+ * with `runtime_mode_escalation_denied`.
+ */
+export const T3CODE_RUNTIME_MODES = [
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+] as const;
+
+/**
+ * Whether a thread in `mode` is above `ceiling` (a token ceiling, or
+ * `read-only`, which can send to no thread). Null when either is unknown.
+ */
+export function t3codeModeAboveCeiling(
+  mode: string,
+  ceiling: string,
+): boolean | null {
+  const m = (T3CODE_RUNTIME_MODES as readonly string[]).indexOf(mode);
+  if (m === -1) return null;
+  if (ceiling === "read-only") return true;
+  const c = (T3CODE_RUNTIME_MODES as readonly string[]).indexOf(ceiling);
+  return c === -1 ? null : m > c;
+}
 
 export type T3CodeTokenCeiling =
   | { state: "full"; ceiling: "full-access" }
@@ -1040,6 +1101,7 @@ export function inspectT3CodeToken(
     typeof obj.label === "string" && obj.label.trim() !== ""
       ? obj.label.trim().slice(0, 128)
       : undefined;
+  const access = isT3CodeAccess(obj.access) ? obj.access : undefined;
 
   return {
     state: "ok",
@@ -1052,6 +1114,7 @@ export function inspectT3CodeToken(
       ...(label ? { label } : {}),
       issued_at: issuedAt,
       source,
+      ...(access ? { access } : {}),
     },
   };
 }
@@ -1186,6 +1249,11 @@ export function inspectT3CodeTokenEnvelope(token: string): T3CodeTokenEnvelope {
         return { kind: "malformed" };
       }
     }
+    const scopes =
+      Array.isArray(obj.scopes) &&
+      obj.scopes.every((x): x is string => typeof x === "string")
+        ? (obj.scopes as string[])
+        : null;
     const rawRtc =
       typeof obj.rtc === "string"
         ? obj.rtc
@@ -1198,6 +1266,7 @@ export function inspectT3CodeTokenEnvelope(token: string): T3CodeTokenEnvelope {
       kind: "session",
       sub: obj.sub,
       runtimeModeCeiling: rawRtc,
+      scopes,
     };
   } catch {
     return { kind: "malformed" };
@@ -1223,9 +1292,16 @@ export function t3codeTokenSubject(token: string): string | null {
 export function inspectT3CodeTokenCeiling(
   token: string,
   source: "cli" | "oauth",
+  /** #4299: the access recorded at sign-in; read only for an opaque token, whose claims cannot be read. */
+  recorded?: T3CodeAccess,
 ): T3CodeTokenCeiling {
   const env = inspectT3CodeTokenEnvelope(token);
   if (env.kind === "session") {
+    // #4299: T3 gives a token without `orchestration:operate` read-only
+    // access, whatever its ceiling claim: it can list and read, never send.
+    if (env.scopes !== null && !env.scopes.includes("orchestration:operate")) {
+      return { state: "limited", ceiling: "read-only", inferredFromCli: false };
+    }
     if (env.runtimeModeCeiling === "full-access") {
       return { state: "full", ceiling: "full-access" };
     }
@@ -1242,6 +1318,11 @@ export function inspectT3CodeTokenCeiling(
       inferredFromCli: source === "cli",
     };
   }
+  if (env.kind === "opaque" && recorded !== undefined) {
+    return recorded === "full-access"
+      ? { state: "full", ceiling: "full-access" }
+      : { state: "limited", ceiling: recorded, inferredFromCli: false };
+  }
   if (env.kind === "opaque" && source === "cli") {
     return {
       state: "limited",
@@ -1250,6 +1331,37 @@ export function inspectT3CodeTokenCeiling(
     };
   }
   return { state: "unknown" };
+}
+
+/**
+ * #4299: the access a freshly issued token carries: its signed claims when it
+ * is a T3 session envelope, else the OAuth response's `scope` (T3 grants
+ * `orchestration:operate` to all but read-only, and `settings:write` plus
+ * `source-control:write` only to full access). Undefined when unknown.
+ */
+export function t3codeTokenAccess(
+  token: string,
+  oauthScope?: string,
+): T3CodeAccess | undefined {
+  const env = inspectT3CodeTokenEnvelope(token);
+  if (env.kind === "session") {
+    if (env.scopes !== null && !env.scopes.includes("orchestration:operate"))
+      return "read-only";
+    if (env.runtimeModeCeiling !== null)
+      return isT3CodeAccess(env.runtimeModeCeiling)
+        ? env.runtimeModeCeiling
+        : undefined;
+    return env.scopes !== null ? "approval-required" : undefined;
+  }
+  if (env.kind !== "opaque" || oauthScope === undefined) return undefined;
+  const scopes = oauthScope.split(/\s+/).filter(Boolean);
+  if (!scopes.includes("orchestration:operate")) return "read-only";
+  if (
+    scopes.includes("settings:write") &&
+    scopes.includes("source-control:write")
+  )
+    return "full-access";
+  return undefined;
 }
 
 /** Returns the validated `0600` T3 Code bearer token string, or `null`. */
@@ -1271,6 +1383,7 @@ export function writeT3CodeToken(
     label?: string;
     source: "cli" | "oauth";
     issuedAt?: string;
+    access?: T3CodeAccess;
   },
 ): string {
   const trimmed = input.token.trim();
@@ -1309,6 +1422,7 @@ export function writeT3CodeToken(
     ...(input.label ? { label: input.label.slice(0, 128) } : {}),
     issued_at: input.issuedAt ?? new Date().toISOString(),
     source: input.source,
+    ...(input.access ? { access: input.access } : {}),
   };
   const tmp = join(
     busHome,
@@ -2399,11 +2513,16 @@ export function extractT3CodeThreadInfo(raw: unknown): T3CodeThreadInfo | null {
       ? str((obj.modelSelection as Record<string, unknown>).provider)
       : undefined);
   const status = str(obj.status) ?? str(obj.state);
+  const projectId = str(obj.projectId);
+  const runtimeMode = str(obj.runtimeMode);
 
   return {
     threadId,
     ...(title ? { title } : {}),
     ...(cwd ? { cwd } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(obj.titleRenamed === true ? { titleRenamed: true } : {}),
+    ...(runtimeMode ? { runtimeMode } : {}),
     ...(provider ? { provider } : {}),
     ...(status ? { status } : {}),
   };
@@ -2531,15 +2650,16 @@ export function extractT3CodeProjectInfo(
   };
 }
 
-/** Calls `t3_project_list({})` on the local T3 Code MCP server. */
+/** Calls `t3_project_list({})` on the local T3 Code MCP server (one page; `cursor` asks for a later one). */
 export async function listT3CodeProjects(opts: {
   runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
   expectedOrigin?: string;
   token: string;
   timeoutMs?: number;
   fetch?: T3CodeFetch;
+  cursor?: number;
 }): Promise<
-  | { ok: true; projects: T3CodeProjectInfo[] }
+  | { ok: true; projects: T3CodeProjectInfo[]; nextCursor?: number }
   | {
       ok: false;
       kind: Extract<T3CodeMcpResult, { ok: false }>["kind"];
@@ -2555,7 +2675,7 @@ export async function listT3CodeProjects(opts: {
     expectedOrigin: opts.expectedOrigin,
     token: opts.token,
     name: "t3_project_list",
-    arguments: {},
+    arguments: opts.cursor === undefined ? {} : { cursor: opts.cursor },
     timeoutMs: opts.timeoutMs ?? T3CODE_READ_TIMEOUT_MS,
     fetch: opts.fetch,
   });
@@ -2587,7 +2707,84 @@ export async function listT3CodeProjects(opts: {
     }
     projects.push(info);
   }
-  return { ok: true, projects };
+  const next =
+    res.data && typeof res.data === "object" && !Array.isArray(res.data)
+      ? (res.data as { nextCursor?: unknown }).nextCursor
+      : undefined;
+  return {
+    ok: true,
+    projects,
+    ...(typeof next === "number" && Number.isSafeInteger(next) && next >= 0
+      ? { nextCursor: next }
+      : {}),
+  };
+}
+
+/** Most `t3_project_list` pages read to find one project. */
+const MAX_T3_PROJECT_PAGES = 20;
+
+/**
+ * #4299: the folder a T3 Code thread works in. A worktree thread names its
+ * own `worktreePath`; a project-root thread has `worktreePath: null` and runs
+ * in its project's `workspaceRoot`, read from `t3_project_list`. Fails closed
+ * when neither is known, so the caller never falls back to the folder the
+ * MCP process happened to start in (such as `~/.claude`).
+ */
+export async function resolveT3CodeThreadWorkspace(opts: {
+  runtime: Pick<T3CodeServerRuntime, "origin" | "port" | "connectOrigin">;
+  expectedOrigin?: string;
+  token: string;
+  thread: T3CodeThreadInfo;
+  timeoutMs?: number;
+  fetch?: T3CodeFetch;
+}): Promise<
+  | { ok: true; cwd: string; source: "worktree" | "project" }
+  | {
+      ok: false;
+      kind: Extract<T3CodeMcpResult, { ok: false }>["kind"] | "no_workspace";
+      message: string;
+    }
+> {
+  if (opts.thread.cwd) {
+    return { ok: true, cwd: opts.thread.cwd, source: "worktree" };
+  }
+  const projectId = opts.thread.projectId;
+  if (!projectId) {
+    return {
+      ok: false,
+      kind: "no_workspace",
+      message: "t3_thread_read named neither a worktreePath nor a projectId",
+    };
+  }
+  let cursor: number | undefined;
+  for (let page = 0; page < MAX_T3_PROJECT_PAGES; page++) {
+    const listed = await listT3CodeProjects({
+      runtime: opts.runtime,
+      expectedOrigin: opts.expectedOrigin,
+      token: opts.token,
+      timeoutMs: opts.timeoutMs,
+      fetch: opts.fetch,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    if (!listed.ok) return listed;
+    const found = listed.projects.find((p) => p.projectId === projectId);
+    if (found) {
+      return found.cwd
+        ? { ok: true, cwd: found.cwd, source: "project" }
+        : {
+            ok: false,
+            kind: "no_workspace",
+            message: "the thread's T3 Code project has no workspaceRoot",
+          };
+    }
+    if (listed.nextCursor === undefined || listed.nextCursor === cursor) break;
+    cursor = listed.nextCursor;
+  }
+  return {
+    ok: false,
+    kind: "no_workspace",
+    message: "the thread's T3 Code project was not in t3_project_list",
+  };
 }
 
 /**

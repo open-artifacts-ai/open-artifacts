@@ -57,6 +57,8 @@ import {
   suffixName,
   utf8Bytes,
   WAITING_PERMISSION_HEADER,
+  WORKING_STATUS_TTL_MS,
+  workingExpired,
 } from "@oa/bus-protocol";
 import {
   type AwayRoleAction,
@@ -2996,7 +2998,7 @@ function roster(
           : {}),
         // The key is omitted, never null, if a row's machine has no label.
         ...(label === undefined ? {} : { machine_label: label }),
-        ...statusWire(r),
+        ...statusWire(r, now),
         ...waitingWire(r, withWaitingPermission),
         ...(former === undefined ? {} : { former_names: former }),
       };
@@ -3165,7 +3167,7 @@ const AGENT_DTO_COLS = `a.session_name as sessionName, a.id, a.namespace, a.name
   a.identity_id as identityId,
   a.machine_id as machineId, a.native_ref as nativeRef, a.global, a.live,
   a.updated_at as updatedAt, a.session_started_at as sessionStartedAt, m.label as machineLabel, a.status,
-  a.status_label as statusLabel, a.status_at as statusAt, a.away_since as awaySince,
+  a.status_label as statusLabel, a.status_at as statusAt, a.status_seen_at as statusSeenAt, a.away_since as awaySince,
   a.waiting_kind as waitingKind, a.waiting_label as waitingLabel, a.waiting_since as waitingSince,
   a.name_chosen as nameChosen, a.takeover_route = a.name as privateSessionName,
   exists (select 1 from roles ro where ro.org_id = a.org_id and ro.agent_id = a.id) as roleHolder,
@@ -3252,7 +3254,7 @@ function agentList(
       on = machineOnline(ctx, r.machineId);
       online.set(r.machineId, on);
     }
-    return agentDto(r, on);
+    return agentDto(r, on, now);
   });
   // A bad stored row is skipped, never allowed to break the whole list.
   return validAgents(dtos);
@@ -6985,7 +6987,9 @@ export class BusHub extends DurableObject<Env> {
    * live on a connected, unrevoked machine (so an unacked notice is waiting
    * for the agent's current step, not an away/offline session), plus when they
    * started working (`since`, ms) if `status = 'working'`. At most
-   * NAMES_OF_MAX per category. Worker only.
+   * NAMES_OF_MAX per category. Worker only. #4138: a `working` status past
+   * WORKING_STATUS_TTL_MS since its last refresh gives no `since`, so a
+   * notice never shows a stale "busy for 4 hr".
    */
   async busyOf(query: {
     identities?: string[];
@@ -7014,10 +7018,21 @@ export class BusHub extends DurableObject<Env> {
       }
       return on;
     };
-    const sinceOf = (status: string | null, statusAt: number | null) =>
+    const now = this.#now();
+    const sinceOf = (
+      status: string | null,
+      statusAt: number | null,
+      seenAt: number | null,
+    ) =>
       status === "working" &&
       statusAt !== null &&
-      Number.isFinite(Number(statusAt))
+      Number.isFinite(Number(statusAt)) &&
+      !workingExpired(
+        status,
+        Number(statusAt),
+        seenAt === null ? null : Number(seenAt),
+        now,
+      )
         ? Number(statusAt)
         : undefined;
     const merge = (
@@ -7044,8 +7059,9 @@ export class BusHub extends DurableObject<Env> {
           machineId: string;
           status: string | null;
           statusAt: number | null;
+          seenAt: number | null;
         }>(
-          `select a.identity_id as id, a.machine_id as machineId, a.status, a.status_at as statusAt
+          `select a.identity_id as id, a.machine_id as machineId, a.status, a.status_at as statusAt, a.status_seen_at as seenAt
              from agents a join machines m on m.id = a.machine_id
             where a.org_id = ? and a.live = 1 and m.revoked_at is null
               and a.identity_id in (${identityIds.map(() => "?").join(",")})`,
@@ -7055,7 +7071,7 @@ export class BusHub extends DurableObject<Env> {
         .toArray();
       for (const r of rows) {
         if (!isOnline(r.machineId)) continue;
-        merge(idMap, r.id, sinceOf(r.status, r.statusAt));
+        merge(idMap, r.id, sinceOf(r.status, r.statusAt, r.seenAt));
       }
     }
 
@@ -7067,8 +7083,9 @@ export class BusHub extends DurableObject<Env> {
           machineId: string;
           status: string | null;
           statusAt: number | null;
+          seenAt: number | null;
         }>(
-          `select ro.id as id, a.machine_id as machineId, a.status, a.status_at as statusAt
+          `select ro.id as id, a.machine_id as machineId, a.status, a.status_at as statusAt, a.status_seen_at as seenAt
              from roles ro
              join agents a on a.id = ro.agent_id
              join machines m on m.id = a.machine_id
@@ -7081,7 +7098,7 @@ export class BusHub extends DurableObject<Env> {
         .toArray();
       for (const r of rows) {
         if (!isOnline(r.machineId)) continue;
-        merge(roleMap, r.id, sinceOf(r.status, r.statusAt));
+        merge(roleMap, r.id, sinceOf(r.status, r.statusAt, r.seenAt));
       }
     }
 
@@ -7093,8 +7110,9 @@ export class BusHub extends DurableObject<Env> {
           machineId: string;
           status: string | null;
           statusAt: number | null;
+          seenAt: number | null;
         }>(
-          `select lower(a.name) as lname, a.machine_id as machineId, a.status, a.status_at as statusAt
+          `select lower(a.name) as lname, a.machine_id as machineId, a.status, a.status_at as statusAt, a.status_seen_at as seenAt
              from agents a join machines m on m.id = a.machine_id
             where a.org_id = ? and a.live = 1 and m.revoked_at is null
               and lower(a.name) in (${names.map(() => "?").join(",")})`,
@@ -7104,7 +7122,7 @@ export class BusHub extends DurableObject<Env> {
         .toArray();
       for (const r of rows) {
         if (!isOnline(r.machineId)) continue;
-        merge(nameMap, r.lname, sinceOf(r.status, r.statusAt));
+        merge(nameMap, r.lname, sinceOf(r.status, r.statusAt, r.seenAt));
       }
     }
 
@@ -10451,12 +10469,15 @@ export class BusHub extends DurableObject<Env> {
     sql.exec("delete from mail where id = ?", f.msg_id);
   }
 
-  /** #3539: recipient daemon accepted the mail into an active turn queue; notify a capable sender without settling. */
+  /**
+   * #3539: recipient daemon accepted the mail into an active turn queue; notify a capable sender without settling.
+   * #4138: an active turn is live activity, so it refreshes the recipient's unexpired `working` status (the TTL).
+   */
   #deliverQueued(f: DeliverQueuedFrame, machineId: string): void {
     const sql = this.ctx.storage.sql;
-    const r = one<{ fromAgent: string }>(
+    const r = one<{ fromAgent: string; toAgent: string }>(
       sql,
-      `select r.from_agent as fromAgent from receipts r join agents a on a.id = r.to_agent
+      `select r.from_agent as fromAgent, r.to_agent as toAgent from receipts r join agents a on a.id = r.to_agent
        where r.id = ? and r.org_id = ? and a.machine_id = ?
          and r.state = 'pending'
          and r.rowid > a.session_start_rowid
@@ -10467,6 +10488,15 @@ export class BusHub extends DurableObject<Env> {
       ...GONE_DRAIN_BINDS,
     );
     if (!r) return;
+    const now = this.#now();
+    sql.exec(
+      `update agents set status_seen_at = ? where id = ? and live = 1 and status = 'working'
+         and coalesce(status_seen_at, status_at) + ? > ?`,
+      now,
+      r.toAgent,
+      WORKING_STATUS_TTL_MS,
+      now,
+    );
     const m = one<{ machineId: string }>(
       sql,
       "select machine_id as machineId from agents where id = ?",

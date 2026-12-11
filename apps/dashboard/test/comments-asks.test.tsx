@@ -7345,7 +7345,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
 describe("mentionMenuPos (#3426)", () => {
   it("opens below on desktop when room below is ample", () => {
     const pos = mentionMenuPos(
-      { top: 120, bottom: 186, right: 1260 },
+      { top: 120, bottom: 186, left: 900 },
       { innerWidth: 1280, innerHeight: 820 },
     );
     expect(pos.top).toBe(190);
@@ -7356,7 +7356,7 @@ describe("mentionMenuPos (#3426)", () => {
 
   it("anchors bottom to composer top when opening above on a scrolled phone sheet", () => {
     const pos = mentionMenuPos(
-      { top: 597, bottom: 663, right: 360 },
+      { top: 597, bottom: 663, left: 16 },
       { innerWidth: 390, innerHeight: 664 },
     );
     expect(pos.top).toBeUndefined();
@@ -7369,7 +7369,7 @@ describe("mentionMenuPos (#3426)", () => {
 
   it("respects visualViewport height and offsetTop when the mobile keyboard is open", () => {
     const pos = mentionMenuPos(
-      { top: 338, bottom: 404, right: 360 },
+      { top: 338, bottom: 404, left: 16 },
       {
         innerWidth: 390,
         innerHeight: 664,
@@ -7389,7 +7389,7 @@ describe("mentionMenuPos (#3426)", () => {
 
   it("clamps maxHeight above the keyboard when opening below near the top", () => {
     const pos = mentionMenuPos(
-      { top: 100, bottom: 166, right: 360 },
+      { top: 100, bottom: 166, left: 16 },
       {
         innerWidth: 390,
         innerHeight: 664,
@@ -7403,6 +7403,106 @@ describe("mentionMenuPos (#3426)", () => {
     expect(pos.top).toBe(170);
     expect(pos.bottom).toBeUndefined();
     expect((pos.top ?? 0) + pos.maxHeight).toBeLessThanOrEqual(332);
+  });
+});
+
+describe("mentionMenuPos horizontal alignment (#4309)", () => {
+  const inside = (
+    pos: { left: number; width: number },
+    vvLeft: number,
+    vvRight: number,
+  ) => {
+    expect(pos.left).toBeGreaterThanOrEqual(vvLeft + 12);
+    expect(pos.left + pos.width).toBeLessThanOrEqual(vvRight - 12);
+  };
+
+  it("left-aligns to the composer on a wide composer, not anchor.right - width", () => {
+    // 700px composer from x=200 to x=900 on a 1280px desktop.
+    const pos = mentionMenuPos(
+      { top: 120, bottom: 186, left: 200 },
+      { innerWidth: 1280, innerHeight: 820 },
+    );
+    expect(pos.width).toBe(400);
+    expect(pos.left).toBe(200);
+    expect(pos.left).not.toBe(900 - 400);
+    inside(pos, 0, 1280);
+  });
+
+  it("left-aligns on a 650px composer flush with the viewport's left padding", () => {
+    const pos = mentionMenuPos(
+      { top: 120, bottom: 186, left: 24 },
+      { innerWidth: 1024, innerHeight: 820 },
+    );
+    expect(pos.left).toBe(24);
+    inside(pos, 0, 1024);
+  });
+
+  it("clamps left on a narrow right-docked rail near vvRight", () => {
+    // ~360px rail docked right: composer spans x=908..1268 on a 1280px desktop.
+    const pos = mentionMenuPos(
+      { top: 300, bottom: 366, left: 908 },
+      { innerWidth: 1280, innerHeight: 820 },
+    );
+    expect(pos.width).toBe(400);
+    expect(pos.left).toBe(1280 - 400 - 12);
+    inside(pos, 0, 1280);
+  });
+
+  it("never goes past vvLeft + 12 when the anchor sits left of the visible area", () => {
+    const pos = mentionMenuPos(
+      { top: 120, bottom: 186, left: -40 },
+      { innerWidth: 1280, innerHeight: 820 },
+    );
+    expect(pos.left).toBe(12);
+    inside(pos, 0, 1280);
+  });
+
+  it("fills a 390px phone between the 12px paddings", () => {
+    const pos = mentionMenuPos(
+      { top: 400, bottom: 466, left: 16 },
+      { innerWidth: 390, innerHeight: 664 },
+    );
+    expect(pos.width).toBe(366);
+    expect(pos.left).toBe(12);
+    inside(pos, 0, 390);
+  });
+
+  it("follows the iOS visualViewport when pinch-zoom pans and shrinks it", () => {
+    // Zoomed in: visible area is x=100..300 (vvWidth 200), y=150..450.
+    const pos = mentionMenuPos(
+      { top: 260, bottom: 326, left: 40 },
+      {
+        innerWidth: 390,
+        innerHeight: 664,
+        vvTop: 150,
+        vvLeft: 100,
+        vvWidth: 200,
+        vvHeight: 300,
+      },
+    );
+    expect(pos.width).toBe(176);
+    expect(pos.left).toBe(112);
+    inside(pos, 100, 300);
+    // Below is 450 - 330 - 8 = 112 < 220, above is 260 - 4 - 158 = 98 -> below
+    expect(pos.top).toBe(330);
+    expect((pos.top ?? 0) + pos.maxHeight).toBeLessThanOrEqual(450 - 8);
+  });
+
+  it("clamps a right-side anchor inside a panned visualViewport on a 390px phone", () => {
+    const pos = mentionMenuPos(
+      { top: 200, bottom: 266, left: 380 },
+      {
+        innerWidth: 390,
+        innerHeight: 664,
+        vvTop: 60,
+        vvLeft: 30,
+        vvWidth: 300,
+        vvHeight: 420,
+      },
+    );
+    expect(pos.width).toBe(276);
+    expect(pos.left).toBe(330 - 276 - 12);
+    inside(pos, 30, 330);
   });
 });
 

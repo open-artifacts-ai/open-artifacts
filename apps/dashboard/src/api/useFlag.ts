@@ -18,7 +18,7 @@ import { qk } from "./queries";
 
 const EMPTY_CLIENT = new QueryClient();
 
-function useMePassiveQuery() {
+export function useMePassiveQuery() {
   const client = useContext(QueryClientContext) ?? EMPTY_CLIENT;
   return useQuery<Me>(
     {
