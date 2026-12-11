@@ -27,6 +27,8 @@ export type LibraryFilters = {
   asks?: "for_me";
   /** #4163: server-side paginated ordering. */
   sort?: ListSort;
+  /** #4372: only pages in no folder (the unfiltered Library root). */
+  unfiled?: boolean;
 };
 
 const ArtifactPage = PageSchema(ArtifactSummarySchema);
@@ -65,6 +67,7 @@ export const useLibraryQuery = (
       if (f.audience) p.set("audience", f.audience);
       if (f.asks) p.set("asks", f.asks);
       if (f.sort && f.sort !== "updated") p.set("sort", f.sort);
+      if (f.unfiled) p.set("unfiled", "true");
       if (pageParam) p.set("cursor", pageParam);
       return api.get(`${R.artifacts}?${p}`, ArtifactPage, signal);
     },

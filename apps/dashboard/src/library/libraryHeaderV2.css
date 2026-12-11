@@ -1086,3 +1086,91 @@
     font-size: max(16px, 1rem);
   }
 }
+
+/* #4372: calm "Everything is organized in your folders" Library root state
+   (Design of Record NMA6WY4FvwqGdMzC). */
+.libv2-organized-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 32px 20px;
+  border-radius: 12px;
+  border: 1px dashed var(--oa-border);
+  background: var(--oa-surface);
+}
+
+.libv2-organized-ic {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--oa-success-soft);
+  color: var(--oa-success-fg);
+  display: grid;
+  place-items: center;
+  margin-bottom: 10px;
+}
+
+.libv2-organized-title {
+  margin: 0 0 5px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+
+.libv2-organized-desc {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--oa-text-muted);
+  max-width: 44ch;
+  line-height: 1.45;
+}
+
+.libv2-organized-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.libv2-organized-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.libv2-organized-btn:hover {
+  background: var(--oa-sunken);
+  color: var(--oa-text);
+}
+
+.libv2-organized-btn:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+
+.libv2-kbd-inline {
+  font-family: var(--oa-font-mono);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--oa-sunken);
+  border: 1px solid var(--oa-divider);
+  color: var(--oa-text-muted);
+}
+
+@media (max-width: 640px) {
+  .libv2-organized-empty {
+    padding: 26px 16px;
+  }
+}

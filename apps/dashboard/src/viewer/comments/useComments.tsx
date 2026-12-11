@@ -113,6 +113,8 @@ export type CommentsApi = {
   mode: "select" | "pin";
   /** The reader turned Pin on themselves (not the default an image opens in). */
   pinChosen: boolean;
+  /** #4375: image artifacts lock into pin mode — no Select/Pin toggle. */
+  imageAlwaysPin: boolean;
   setMode: (m: "select" | "pin") => void;
   /** Viewing a pinned older version: the composer says so. */
   older: boolean;
@@ -429,13 +431,18 @@ export function useCommentsController({
   const mayComment = canComment(artifact, authed, readOnly);
   // #1657: an image opens in Pin mode and a pdf in Select (spec 6); the
   // reader's choice, once made, holds for this view.
+  // #4375: images are always-on pin — the toggle is hidden and pin mode
+  // cannot be left, so `wantPin` is ignored for images.
   const [wantPin, setWantPin] = useState<boolean | null>(null);
   const pinFormat = requestedFormat;
-  const pins = wantPin ?? pinFormat === "image";
+  const imageAlwaysPin = pinFormat === "image";
+  const pins = imageAlwaysPin ? true : (wantPin ?? false);
   // #1698: a pin mode the reader turned on is theirs to keep and to leave with
   // Esc; the one an image opens in is only a default, so Esc goes on to close
   // what it was aimed at (full screen, the phone sheet).
-  const pinChosen = wantPin === true;
+  // #4375: for images, pin mode is always-on and not "chosen" (Esc does not
+  // leave it), so the reader never sees the Select/Pin toggle.
+  const pinChosen = !imageAlwaysPin && wantPin === true;
   const chosenRef = useRef(pinChosen);
   chosenRef.current = pinChosen;
   // Pin mode only where pins are offered and the viewer can comment.
@@ -580,6 +587,8 @@ export function useCommentsController({
   );
   const mayRef = useRef(mayComment);
   mayRef.current = mayComment;
+  const pinFormatRef = useRef(pinFormat);
+  pinFormatRef.current = pinFormat;
   const draftRef = useRef<Draft>(null);
   draftRef.current = draft;
   const surface = useRef(openSurface);
@@ -674,7 +683,9 @@ export function useCommentsController({
       setPinAt(at ?? null);
       // #1698: a chosen pin mode holds for the view, so the next pin is one
       // click away; the default an image opens in falls back to Select.
-      if (!chosenRef.current) setWantPin(false);
+      // #4375: images are always-on pin — never fall back to Select.
+      if (!chosenRef.current && pinFormatRef.current !== "image")
+        setWantPin(false);
       // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
       if (!(at && besideRef.current)) surface.current();
     },
@@ -813,6 +824,7 @@ export function useCommentsController({
       contentHash,
       mode,
       pinChosen,
+      imageAlwaysPin,
       setMode: (m) => setWantPin(m === "pin"),
       older,
       open: openCount,
@@ -942,6 +954,7 @@ export function useCommentsController({
       contentHash,
       mode,
       pinChosen,
+      imageAlwaysPin,
       onSelect,
       onPositions,
       onOpen,

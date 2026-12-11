@@ -296,6 +296,11 @@ export type MockOptions = {
   flags?: Partial<RuntimeFlags> & Record<string, boolean>;
   /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is passed true; folders are GA, but demo data stays opt-in). */
   seedFolders?: boolean;
+  /**
+   * #4372: file the first two personal pages into the demo folders (default
+   * true). False keeps them at the Library root (which lists unfiled pages).
+   */
+  fileDemoPages?: boolean;
   /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
   esigning?: boolean | EsigningMockOptions;
   /**
@@ -1237,6 +1242,10 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       // #1535 / #4339: open asks addressed to the caller.
       ((q.get("asks") !== "for_me" && q.get("filter") !== "needs_answer") ||
         commentMock.asksForYou(a.id) > 0) &&
+      // #4372: unfiled=true is the Library root: pages in no folder.
+      (q.get("unfiled") !== "true" ||
+        q.get("folderId") !== null ||
+        folders.folderIdOf(a.id) === null) &&
       (!needle ||
         a.title.toLowerCase().includes(needle) ||
         (a.description ?? "").toLowerCase().includes(needle))
@@ -1340,6 +1349,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   if (opts.seedFolders ?? Boolean(opts.flags?.["folders.enabled"])) {
     folders.seedDemo(
       (me.spaces ?? []).filter((s) => s.kind === "shared").map((s) => s.id),
+      { filePages: opts.fileDemoPages ?? true },
     );
   }
 

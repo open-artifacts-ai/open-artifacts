@@ -18,6 +18,7 @@ import {
   TabsList,
   TabsTrigger,
 } from "@oa/ui/shadcn";
+import { FolderCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
@@ -770,6 +771,39 @@ export function LibraryEmptyMatchV2({
       >
         Clear filters
       </button>
+    </div>
+  );
+}
+
+/**
+ * #4372 (Design of Record NMA6WY4FvwqGdMzC): the unfiltered Library root with
+ * folders but no unfiled pages. Sits below the Folders strip.
+ */
+export function LibraryOrganizedEmpty({ onSearch }: { onSearch: () => void }) {
+  return (
+    <div className="libv2-organized-empty" data-library-organized-empty="">
+      <div className="libv2-organized-ic">
+        <FolderCheck size={20} strokeWidth={1.9} aria-hidden="true" />
+      </div>
+      <h3 className="libv2-organized-title">
+        Everything is organized in your folders
+      </h3>
+      <p className="libv2-organized-desc">
+        Unfiled artifacts added to Library root appear here. Open a folder above
+        or search across all folders anytime.
+      </p>
+      <div className="libv2-organized-actions">
+        <button
+          type="button"
+          className="libv2-organized-btn"
+          onClick={onSearch}
+        >
+          Search all artifacts{" "}
+          <span className="libv2-kbd-inline" aria-hidden="true">
+            /
+          </span>
+        </button>
+      </div>
     </div>
   );
 }

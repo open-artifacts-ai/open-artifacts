@@ -140,6 +140,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "desktop.local_sync": false,
       "library.pins": false,
       "artifacts.attachments": false,
+      "share.panel_v2": false,
       "artifacts.relink_agent": false,
     });
   });
@@ -744,6 +745,7 @@ describe("GET /api/v1/me flags payload", () => {
       "desktop.local_sync": false,
       "library.pins": false,
       "artifacts.attachments": false,
+      "share.panel_v2": false,
       "artifacts.relink_agent": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.

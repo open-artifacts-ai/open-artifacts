@@ -905,6 +905,9 @@ export function createFolderMock(d: FolderMockDeps) {
     /** Files a new page in a folder. */
     file: (artifactId: string, folderId: string) =>
       pageFolder.set(artifactId, folderId),
+    /** #4372: the page's folder id (the server's `folder_id`), else null. */
+    folderIdOf: (artifactId: string): string | null =>
+      pageFolder.get(artifactId) ?? null,
     /** Binds the handlers' page decoration and list filter (once they exist). */
     bind: (r: FolderPageRules) => {
       rules = r;
@@ -1063,7 +1066,10 @@ export function createFolderMock(d: FolderMockDeps) {
       );
     },
     /** Seeds realistic folders, subfolders, filed pages, inherited shares, and a trashed folder for mock mode. */
-    seedDemo: (sharedSpaceIds: string[] = []) => {
+    seedDemo: (
+      sharedSpaceIds: string[] = [],
+      seed: { filePages?: boolean } = {},
+    ) => {
       if (folders.length > 0) return;
       const now = iso();
       const personalId = d.meId();
@@ -1135,8 +1141,10 @@ export function createFolderMock(d: FolderMockDeps) {
           !d.hidden(a.id) &&
           (a.space === undefined || a.space.id === personalId),
       );
-      if (livePersonal[0]) pageFolder.set(livePersonal[0].id, q4.id);
-      if (livePersonal[1]) pageFolder.set(livePersonal[1].id, specs.id);
+      if (seed.filePages !== false) {
+        if (livePersonal[0]) pageFolder.set(livePersonal[0].id, q4.id);
+        if (livePersonal[1]) pageFolder.set(livePersonal[1].id, specs.id);
+      }
       // Optional shared space folder when hosted spaces are active.
       const firstShared = sharedSpaceIds[0];
       if (firstShared && d.space(firstShared)) {

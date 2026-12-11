@@ -74,6 +74,10 @@ export type AskSlotRect = {
   y: number;
   width: number;
   height: number;
+  /** #4373: px occluded at top by a sticky/fixed bar inside the iframe. */
+  clipTop?: number;
+  /** #4373: px occluded at bottom by a sticky/fixed bar inside the iframe. */
+  clipBottom?: number;
 };
 export type ReportedAskSlot = Extract<
   ArtifactToShell,

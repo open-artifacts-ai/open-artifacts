@@ -219,6 +219,8 @@ test.describe("library.dnd_context_menu ON: Desktop 1280px", () => {
           .filter({ hasText: /Undid move/i })
           .first(),
       ).toBeVisible();
+      // #4372: moving hid the card from unfiled Library root; wait for Undo to restore it.
+      await expect(page.locator(cardSel)).toBeVisible();
 
       // 2. Drag onto shared folder (Q4 Launch, shared with bob@example.com) -> AccessPreviewBox modal!
       await dispatchDragPhase(

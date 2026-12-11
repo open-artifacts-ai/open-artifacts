@@ -2,6 +2,7 @@
 // - OA draws the card over `[data-oa-ask]` (never inside the iframe) with home
 //   page title, "See it in context" link, placer note, and decided state
 // - unreadable/unknown slots omitted by the server collapse to 0px (no placeholder)
+// #4373: sticky/fixed bars inside the iframe clip overlaid ask cards
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage } from "node:http";
@@ -931,4 +932,96 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
     proxy.closeAllConnections();
     await new Promise<void>((resolve) => proxy.close(() => resolve()));
   }
+});
+
+test("sticky header inside iframe clips the overlaid ask card (#4373)", async ({
+  page,
+}) => {
+  const manifest = JSON.parse(
+    readFileSync(join(DIST, "runtime.manifest.json"), "utf8"),
+  );
+  const schemas = manifest["src/schemas.ts"].file as string;
+  const html = `<!doctype html><meta name="oa-format" content="html"><body style="margin:0;min-height:300vh;font:16px system-ui">
+    <header style="position:sticky;top:0;height:60px;background:#333;z-index:10">Nav</header>
+    <div style="padding:24px">
+      <div data-oa-ask="clipped-slot" style="margin:0 0 16px"></div>
+      <p style="height:2000px">Long content</p>
+    </div>
+    <script>window.__nonce=new URLSearchParams(location.hash.slice(1)).get("oa")</script>
+    <script src="/_oa/runtime.js"></script>
+    <script>import("/_oa/${schemas}").then(()=>queueMicrotask(()=>parent.postMessage({oa:1,type:"hello",protocol:${PROTOCOL_VERSION},kind:"html",nonce:window.__nonce},"*")))</script>
+  </body>`;
+
+  await page.context().route("https://content.example.com/**", async (r) => {
+    const u = new URL(r.request().url());
+    if (u.pathname.startsWith("/_oa/")) {
+      const name = u.pathname.endsWith("/runtime.js")
+        ? manifest["src/index.ts"].file
+        : u.pathname.split("/").pop();
+      return r.fulfill({
+        contentType: "text/javascript",
+        body: readFileSync(join(DIST, name ?? ""), "utf8"),
+      });
+    }
+    return r.fulfill({ contentType: "text/html", body: html });
+  });
+
+  await page.addInitScript(
+    ({ id, homeId }) => {
+      const real = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = new Request(input, init).url;
+        if (url.includes(`/api/v1/artifacts/${id}/ask-slots`))
+          return Response.json([
+            {
+              key: "clipped-slot",
+              home: { artifactId: homeId, title: "Clip test" },
+              threadId: "t-clip-1",
+              commentId: "c-clip-1",
+              author: { kind: "agent", name: "Bot", me: false },
+              ask: {
+                question: "Approve?",
+                options: [
+                  { id: "y", label: "Yes" },
+                  { id: "n", label: "No" },
+                ],
+                to: [{ kind: "user", id: "me", name: "Me", me: true }],
+                closed: false,
+              },
+            },
+          ]);
+        return real(input, init);
+      };
+    },
+    { id: ID, homeId: HOME_ID },
+  );
+
+  await page.goto(`/a/${ID}?mock=agents`);
+  const card = page.locator('[data-ask-slot="clipped-slot"]');
+  await expect(card).toBeVisible();
+
+  const frame = page.frameLocator("iframe.oa-vframe");
+  const slot = frame.locator('[data-oa-ask="clipped-slot"]');
+  await expect(slot).toHaveAttribute("data-oa-ask-sized", /^[1-9]\d*$/);
+
+  // Scroll the iframe so the ask slot moves behind the sticky header
+  await card.hover();
+  await page.mouse.wheel(0, 200);
+  await expect
+    .poll(() => slot.evaluate(() => window.scrollY))
+    .toBeGreaterThan(50);
+
+  // The card should now have a clip-path that trims from the top
+  await expect
+    .poll(() =>
+      card.evaluate((el) => {
+        const cp = el.style.clipPath;
+        if (!cp?.startsWith("inset(")) return null;
+        const top = Number.parseFloat(
+          cp.match(/inset\(([0-9.]+)px/)?.[1] ?? "0",
+        );
+        return top > 0 ? top : null;
+      }),
+    )
+    .not.toBeNull();
 });
