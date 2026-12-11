@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.422.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.2...v0.422.0) (2026-12-11)
+
+
+### Features
+
+* **settings:** Settings &gt; Experimental page and Early Access toggles ([#4308](https://github.com/open-artifacts-ai/open-artifacts/issues/4308)) ([#4341](https://github.com/open-artifacts-ai/open-artifacts/issues/4341)) ([7a8a36b](https://github.com/open-artifacts-ai/open-artifacts/commit/7a8a36bfc04ac26bcb9d974404a9a70cec5fa4fd))
+
 ## [0.421.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.1...v0.421.2) (2026-12-11)
 
 
