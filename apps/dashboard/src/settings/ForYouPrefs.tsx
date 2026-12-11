@@ -369,8 +369,9 @@ function DeviceBanner({
                 Send a test
               </Button>
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
+                className="text-[var(--oa-text-muted)] hover:text-[var(--oa-text)]"
                 disabled={patch.isPending}
                 onClick={turnItOff}
               >
