@@ -1396,4 +1396,212 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       vi.useRealTimers();
     }
   });
+
+  it("keeps running sync engine and offline state intact on transient flag fetch errors/503, stops on 401, and leaves zero timers after sign-out and stop", async () => {
+    const dataDir = makeTempDir("oa-desktop-tristate-");
+    const syncFolder = join(dataDir, "tristate-sync");
+    mkdirSync(syncFolder, { recursive: true });
+    writeFileSync(join(syncFolder, "note.md"), "# Tri-state\n", "utf8");
+
+    const ipcHandlers = new Map<
+      string,
+      (event: IpcInvokeEvent, payload?: unknown) => Promise<unknown> | unknown
+    >();
+    const encryptedStore = new Map<string, Buffer>([
+      ["session_token", Buffer.from("enc:tok_tri", "utf8")],
+    ]);
+    const watcherClosers: Array<ReturnType<typeof vi.fn>> = [];
+    let flagMode: "on" | "503" | "throw" | "401" = "on";
+    let remoteOffline = false;
+    const published: string[] = [];
+
+    const remoteClient: RemoteSyncClient = {
+      async listRemoteFiles() {
+        if (remoteOffline) throw new OfflineSyncError("Network unreachable");
+        return [];
+      },
+      async fetchRemoteContent({ artifactId }) {
+        if (remoteOffline) throw new OfflineSyncError("Network unreachable");
+        return {
+          artifactId,
+          version: 1,
+          contentHash: "deadbeef",
+          bytes: Buffer.from("# Remote\n", "utf8"),
+        };
+      },
+      async publishFile({ relPath }) {
+        if (remoteOffline) throw new OfflineSyncError("Network unreachable");
+        published.push(relPath);
+        return {
+          artifactId: `art_${published.length}`,
+          version: 1,
+          contentHash: "cafebabe",
+        };
+      },
+    };
+
+    const fetchFn = vi.fn(async () => {
+      if (flagMode === "throw") {
+        throw new TypeError("fetch failed");
+      }
+      if (flagMode === "503") {
+        return new Response("Service Unavailable", { status: 503 });
+      }
+      if (flagMode === "401") {
+        return new Response("Unauthorized", { status: 401 });
+      }
+      return new Response(
+        JSON.stringify({ flags: { "desktop.local_sync": true } }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    });
+
+    vi.useFakeTimers();
+    const runtime = createDesktopRuntime({
+      homeUrl: "https://open-artifacts.app/",
+      allowedInstanceOrigins: ["https://open-artifacts.app"],
+      syncDbPath: join(dataDir, "tristate.sqlite"),
+      platform: "darwin",
+      ipcMain: {
+        handle(channel, handler) {
+          ipcHandlers.set(channel, handler);
+        },
+      },
+      windowHost: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        focus: vi.fn(),
+        getContentBounds: () => ({ width: 1200, height: 800 }),
+        sendToChrome: vi.fn(),
+      },
+      createView: (): HostWebContentsViewAdapter => ({
+        loadURL: vi.fn(),
+        onWillNavigate: () => {},
+        onWillRedirect: () => {},
+        onWillFrameNavigate: () => {},
+        setWindowOpenHandler: () => {},
+        setBounds: vi.fn(),
+        setVisible: vi.fn(),
+        destroy: vi.fn(),
+      }),
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      },
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+      },
+      tokenStore: {
+        get: (k) => encryptedStore.get(k) ?? null,
+        set: (k, v) => encryptedStore.set(k, v),
+        delete: (k) => encryptedStore.delete(k),
+      },
+      shell: {
+        openExternal: vi.fn(),
+        showItemInFolder: vi.fn(),
+      },
+      appHost: {
+        quitNow: vi.fn(),
+        restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      signInRunner: async (origin) => ({
+        sessionToken: "tok_tri",
+        instanceOrigin: origin,
+      }),
+      detectConnectorsFn: async () => [],
+      connectConnectorFn: async (id) => ({
+        ok: true,
+        id,
+        status: "connected",
+        configPath: null,
+        changed: true,
+      }),
+      remoteSyncClient: remoteClient,
+      fetchFn: fetchFn as unknown as typeof fetch,
+      syncEngineOptions: {
+        remotePollIntervalMs: 0,
+        baseRetryMs: 600_000,
+        maxRetryMs: 600_000,
+        watchFn: (): NativeWatcherLike => {
+          const close = vi.fn();
+          watcherClosers.push(close);
+          return { close, on: vi.fn() };
+        },
+      },
+    });
+
+    try {
+      runtime.syncStore.addFolder({
+        folderId: "fld_tri",
+        instanceOrigin: "https://open-artifacts.app",
+        rootPath: syncFolder,
+        displayName: "tristate-sync",
+      });
+
+      runtime.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(watcherClosers).toHaveLength(1);
+      expect(published).toEqual(["note.md"]);
+
+      const getOffline = async (): Promise<boolean> => {
+        const res = (await ipcHandlers.get("app:status")?.(VALID_EVENT, {})) as
+          | { offline: boolean }
+          | undefined;
+        return res?.offline ?? false;
+      };
+
+      // Laptop goes offline -> both remote sync AND flag fetch fail with 503.
+      // Retry MUST NOT tear down the running engine and MUST still run syncNow -> offline === true.
+      remoteOffline = true;
+      flagMode = "503";
+      await ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+        folderId: "fld_tri",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(watcherClosers[0]?.mock.calls.length).toBe(0);
+      expect(await getOffline()).toBe(true);
+
+      // Periodic poll hits 503, then network throw -> watcher stays open and offline stays true.
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(watcherClosers[0]?.mock.calls.length).toBe(0);
+      expect(await getOffline()).toBe(true);
+
+      flagMode = "throw";
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(watcherClosers[0]?.mock.calls.length).toBe(0);
+      expect(await getOffline()).toBe(true);
+
+      // Explicit HTTP 401 on periodic poll tears down the running engine cleanly.
+      flagMode = "401";
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(watcherClosers[0]?.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+      // Re-sign in -> timer active; sign-out -> zero timers remaining.
+      flagMode = "on";
+      remoteOffline = false;
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://open-artifacts.app",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      await ipcHandlers.get("auth:sign-out")?.(VALID_EVENT, {});
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Re-sign in -> timer active; stop() -> zero timers remaining.
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://open-artifacts.app",
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      runtime.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      runtime.stop();
+      vi.useRealTimers();
+    }
+  });
 });

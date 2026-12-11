@@ -181,11 +181,13 @@ const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync";
 const FLAG_FETCH_TIMEOUT_MS = 10_000;
 export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
 
+type LocalSyncFlagState = "on" | "off" | "unknown";
+
 async function fetchDesktopLocalSyncFlag(
   instanceOrigin: string,
   token: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean> {
+): Promise<LocalSyncFlagState> {
   const controller = new AbortController();
   const timer = setTimeout(
     () => controller.abort("timeout"),
@@ -201,13 +203,14 @@ async function fetchDesktopLocalSyncFlag(
       redirect: "error",
       signal: controller.signal,
     });
-    if (!res.ok) return false;
+    if (res.status === 401 || res.status === 403) return "off";
+    if (!res.ok) return "unknown";
     const body = (await res.json()) as {
       flags?: Record<string, unknown>;
     };
-    return body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true;
+    return body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off";
   } catch {
-    return false;
+    return "unknown";
   } finally {
     clearTimeout(timer);
   }
@@ -382,18 +385,20 @@ export function createDesktopRuntime(
   const resolveLocalSyncEnabled = async (
     origin: string,
     token: string,
-  ): Promise<boolean> => {
+  ): Promise<LocalSyncFlagState> => {
     if (opts.localSyncEnabled !== undefined) {
-      return opts.localSyncEnabled;
+      return opts.localSyncEnabled ? "on" : "off";
     }
     if (opts.resolveLocalSyncEnabled) {
       try {
-        return await opts.resolveLocalSyncEnabled({
+        return (await opts.resolveLocalSyncEnabled({
           instanceOrigin: origin,
           token,
-        });
+        }))
+          ? "on"
+          : "off";
       } catch {
-        return false;
+        return "unknown";
       }
     }
     return fetchDesktopLocalSyncFlag(origin, token, opts.fetchFn);
@@ -410,7 +415,7 @@ export function createDesktopRuntime(
 
     const origin = currentInstanceOrigin;
     const checkGen = ++flagCheckGeneration;
-    const enabled = await resolveLocalSyncEnabled(origin, token);
+    const flagState = await resolveLocalSyncEnabled(origin, token);
     if (
       stopped ||
       checkGen !== flagCheckGeneration ||
@@ -421,10 +426,29 @@ export function createDesktopRuntime(
     const retryIds = [...pendingRetryFolderIds];
     pendingRetryFolderIds.clear();
 
-    if (!enabled) {
+    if (flagState === "off") {
       if (liveSyncEngine) {
         stopLiveSync();
         notifyStateChanged();
+      }
+      return;
+    }
+
+    if (flagState === "unknown") {
+      // Fail closed on cold start (never start a new engine on unknown),
+      // but preserve an already-running engine & offline indicator during transient outages.
+      if (!liveSyncEngine || liveSyncActiveOrigin !== origin) {
+        return;
+      }
+      for (const fid of retryIds) {
+        const rec = syncStore.getFolder(origin, fid);
+        if (rec && !rec.paused) {
+          if (liveSyncEngine.getSnapshot(fid)) {
+            void liveSyncEngine.syncNow(fid);
+          } else {
+            void liveSyncEngine.startFolder(fid);
+          }
+        }
       }
       return;
     }
