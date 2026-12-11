@@ -58,11 +58,8 @@ describe("Library: asks for you (kill-switch: library.header_v2 off)", () => {
       const reqs = calls("GET");
       server.use(
         http.get(`*${R.artifacts}`, ({ request }) => {
-          const filter = new URL(request.url).searchParams.get("filter");
-          return page(
-            filter === "needs_answer" ? [waiting] : [waiting, ...rest],
-            null,
-          );
+          const asks = new URL(request.url).searchParams.get("asks");
+          return page(asks === "for_me" ? [waiting] : [waiting, ...rest], null);
         }),
       );
       const router = mount("/");
@@ -79,11 +76,9 @@ describe("Library: asks for you (kill-switch: library.header_v2 off)", () => {
       await waitFor(() => expect(btn).toHaveAttribute("aria-pressed", "true"));
       expect(router.state.location.pathname).toBe("/");
       expect(router.state.location.search).toMatchObject({
-        filter: "needs_answer",
+        asks: "for_me",
       });
-      expect(reqs.some((u) => u.search.get("filter") === "needs_answer")).toBe(
-        true,
-      );
+      expect(reqs.some((u) => u.search.get("asks") === "for_me")).toBe(true);
       const main = within(screen.getByRole("main"));
       await waitFor(() =>
         expect(main.queryByText(rest[0]?.title ?? "")).toBeNull(),

@@ -113,7 +113,10 @@ const library = (path: string, scope: Scope) =>
         ...(via.success && { agentVia: via.data }),
         ...(str(s.space) && { space: str(s.space) }),
         ...(audience.success && { audience: audience.data }),
-        ...(s.filter === "needs_answer" && { filter: s.filter }),
+        // #4339: ?asks=for_me; the older ?filter=needs_answer reads as it.
+        ...((s.asks === "for_me" || s.filter === "needs_answer") && {
+          asks: "for_me" as const,
+        }),
         ...(sort && { sort }),
         ...(view && { view }),
       };
@@ -209,6 +212,8 @@ const folder = createRoute({
     const view = parseLibraryView(s.view);
     return {
       ...(view && { view }),
+      // #4339: "Needs my answer" at every folder depth.
+      ...(s.asks === "for_me" && { asks: "for_me" as const }),
     };
   },
   component: FolderRoute,
@@ -270,6 +275,8 @@ const search = createRoute({
     updatedSince: str(s.updatedSince),
     updatedBefore: str(s.updatedBefore),
     sort: SearchQuerySchema.shape.sort.safeParse(s.sort).data,
+    // #4339: "Needs my answer".
+    asks: s.asks === "for_me" ? ("for_me" as const) : undefined,
     ...(str(s.space) && { space: str(s.space) }),
     ...(str(s.folderId) && { folderId: str(s.folderId) }),
   }),

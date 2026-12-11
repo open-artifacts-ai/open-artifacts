@@ -190,7 +190,7 @@ describe("a guest's home", () => {
 });
 
 describe("the guest home, filters (Design, #2590)", () => {
-  it("the guest home has no agent filter and no Needs your answer", async () => {
+  it("the guest home has no agent filter and no Needs my answer", async () => {
     asGuest(null);
     mount("/shared");
     await screen.findByRole(
@@ -206,6 +206,6 @@ describe("the guest home, filters (Design, #2590)", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Search agents" })).toBeNull();
     expect(screen.queryByRole("group", { name: "Agents" })).toBeNull();
-    expect(screen.queryByText("Needs your answer")).toBeNull();
+    expect(screen.queryByText("Needs my answer")).toBeNull();
   });
 });

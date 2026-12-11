@@ -1234,6 +1234,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       (q.get("madeByAgent") !== "true" || !!a.lastAgent) &&
       (!q.get("agent") || a.lastAgent?.name === q.get("agent")) &&
       (!via || fromConnection(a, via)) &&
+      // #1535 / #4339: open asks addressed to the caller.
+      ((q.get("asks") !== "for_me" && q.get("filter") !== "needs_answer") ||
+        commentMock.asksForYou(a.id) > 0) &&
       (!needle ||
         a.title.toLowerCase().includes(needle) ||
         (a.description ?? "").toLowerCase().includes(needle))
@@ -1253,6 +1256,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     return { ...out, shareCount: shares[a.id]?.length ?? 0 };
   };
+  /** The list's `asksForYou` count, on folder children and search hits too. */
+  const withAsks = <T extends ArtifactSummary>(a: T): T => {
+    const asksForYou = commentMock.asksForYou(a.id);
+    return asksForYou > 0 ? { ...a, asksForYou } : a;
+  };
   const mark = (text: string, needle: string) => {
     const i = text.toLowerCase().indexOf(needle.toLowerCase());
     return i < 0
@@ -1264,7 +1272,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     req: Request,
     needle: string,
   ): SearchHit => {
-    const base = withShareCount(a, req);
+    const base = withAsks(withShareCount(a, req));
     const refs = me.flags["folders.enabled"]
       ? folders.folderRefsFor(a.id)
       : null;
@@ -1326,7 +1334,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     });
   // #1499: a folder's pages are filtered and decorated as the flat list's items.
   folders.bind({
-    decorate: withShareCount,
+    decorate: (a, req) => withAsks(withShareCount(a, req)),
     filter: (a, q) => Boolean(matches(a, withScope(q, "all"))),
   });
   if (opts.seedFolders ?? Boolean(opts.flags?.["folders.enabled"])) {
@@ -1995,15 +2003,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         .filter((a) => !h?.hidden(a.id))
         .filter((a) => (inSpace ? inSpace(a.space) : matches(a, q)))
         .filter((a) => !inSpace || matches(a, withScope(q, "all")))
-        .filter(
-          (a) =>
-            p.data.filter === undefined || commentMock.asksForYou(a.id) > 0,
-        )
-        .map((a) => {
-          const asksForYou = commentMock.asksForYou(a.id);
-          const item = withShareCount(a, request);
-          return asksForYou > 0 ? { ...item, asksForYou } : item;
-        });
+        .map((a) => withAsks(withShareCount(a, request)));
       if (p.data.sort === "created") {
         rows.sort(
           (a, b) =>

@@ -118,6 +118,7 @@ export {
   readVisibleFoldersForPages,
 } from "./inbox-search.js";
 export {
+  asksForMeSql,
   compareTitleCursor,
   encodeListCursor,
   type ListCursorRow,
@@ -126,6 +127,7 @@ export {
   type PinnedScope,
   runListBatches,
   type TitleCursorRow,
+  wantsAsksForMe,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
 export { type PinResult, pinPage } from "./pins.js";

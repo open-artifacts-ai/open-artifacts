@@ -30,6 +30,7 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  asksForMeSql,
   folderRefsBatch,
   folderSubtreeSql,
   seedPageSearch,
@@ -576,6 +577,8 @@ export function searchQuery(
           designEnabled,
         ),
         filters.excludeMemory ? notSealedPageSql() : undefined,
+        // #4339: only pages with an open ask for the caller.
+        ...(filters.asks === "for_me" ? asksForMeSql(caller) : []),
       ),
     )
     .orderBy(

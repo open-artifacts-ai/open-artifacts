@@ -137,6 +137,11 @@
 .sf-sortmenu {
   width: 320px;
 }
+/* #4339: the Filter popover holds the "Needs my answer" Attention section. */
+.sf-asksmenu {
+  width: min(256px, calc(100vw - 28px));
+  padding: 12px;
+}
 .sf-opt {
   display: flex;
   width: 100%;

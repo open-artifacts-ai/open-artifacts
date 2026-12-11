@@ -381,7 +381,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     expect(within(pop).getByRole("button", { name: "Team" })).toBeVisible();
   });
 
-  it("syncs Filter popover selections (Format, Visibility, Needs your answer) to URL & active chips", async () => {
+  it("syncs Filter popover selections (Format, Visibility, Needs my answer) to URL & active chips", async () => {
     withHeaderV2();
     const router = mount("/");
     const firstTitle = arts[0]?.title ?? "";
@@ -390,16 +390,18 @@ describe("Library header v2 flag ON (#4163)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Filter/ }));
     const pop = await screen.findByLabelText("Filter Library");
 
-    // Pick HTML format + Only me visibility + Needs your answer toggle.
+    // Pick HTML format + Only me visibility + Needs my answer toggle.
     fireEvent.click(within(pop).getByRole("button", { name: "HTML" }));
     fireEvent.click(within(pop).getByRole("button", { name: "Only me" }));
-    fireEvent.click(within(pop).getByLabelText(/Needs your answer/));
+    fireEvent.click(
+      within(pop).getByRole("button", { name: /Needs my answer/ }),
+    );
 
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
         format: "html",
         audience: "only_me",
-        filter: "needs_answer",
+        asks: "for_me",
       });
     });
 
@@ -410,7 +412,7 @@ describe("Library header v2 flag ON (#4163)", () => {
     const strip = screen.getByRole("region", { name: "Active filters" });
     expect(strip).toHaveTextContent("Format: HTML");
     expect(strip).toHaveTextContent("Visibility: Only me");
-    expect(strip).toHaveTextContent("Needs your answer");
+    expect(strip).toHaveTextContent("Needs my answer");
 
     // Remove individual chip -> URL updates immediately.
     fireEvent.click(
@@ -429,7 +431,7 @@ describe("Library header v2 flag ON (#4163)", () => {
       expect(document.querySelector("[data-active-filter-chips]")).toBeNull();
       expect(document.querySelector("[data-filter-count]")).toBeNull();
       expect(router.state.location.search).not.toHaveProperty("audience");
-      expect(router.state.location.search).not.toHaveProperty("filter");
+      expect(router.state.location.search).not.toHaveProperty("asks");
     });
   });
 
