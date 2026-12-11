@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.438.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.437.0...v0.438.0) (2026-12-11)
+
+
+### Features
+
+* **attachments:** Document Attachments Studio UI — right-panel tab, upload/link, backlinks & share notice ([#4363](https://github.com/open-artifacts-ai/open-artifacts/issues/4363)) ([#4429](https://github.com/open-artifacts-ai/open-artifacts/issues/4429)) ([a4507b4](https://github.com/open-artifacts-ai/open-artifacts/commit/a4507b47dffdb6cde37293e3bf51f567b12a3997))
+
+
+### Bug Fixes
+
+* **desktop:** mint interactive web session cookie on desktop OAuth exchange ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4428](https://github.com/open-artifacts-ai/open-artifacts/issues/4428)) ([7254728](https://github.com/open-artifacts-ai/open-artifacts/commit/7254728d37d8c7e3c9c8d435c59b22506d4cf75f))
+
+## [0.437.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.1...v0.437.0) (2026-12-11)
+
+
+### Features
+
+* **flags:** graduate library.dnd_context_menu to GA ([#4403](https://github.com/open-artifacts-ai/open-artifacts/issues/4403)) ([bc13249](https://github.com/open-artifacts-ai/open-artifacts/commit/bc13249a59c6772293efe0219a2bfc1b0fea55ac))
+
 ## [0.436.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.0...v0.436.1) (2026-12-11)
 
 

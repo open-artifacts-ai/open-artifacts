@@ -55,7 +55,8 @@ export interface DesktopIpcHandlers {
   readonly auth: {
     startSignIn(instanceOrigin: string): Promise<unknown>;
     getInstanceOrigin(): string | null;
-    onSignOut?(): void;
+    getSavedInstanceOrigin?(): string | null;
+    onSignOut?(): Promise<void> | void;
   };
   readonly connectors: {
     detect(): Promise<unknown>;
@@ -129,7 +130,7 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         );
       case "auth:sign-out":
         opts.tokenStore.delete(tokenKey);
-        opts.auth.onSignOut?.();
+        await opts.auth.onSignOut?.();
         return { ok: true };
       case "auth:status": {
         const encrypted = opts.tokenStore.get(tokenKey);
@@ -143,7 +144,9 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         }
         return {
           signedIn,
-          instanceOrigin: signedIn ? opts.auth.getInstanceOrigin() : null,
+          instanceOrigin: signedIn
+            ? opts.auth.getInstanceOrigin()
+            : (opts.auth.getSavedInstanceOrigin?.() ?? null),
         };
       }
       case "connectors:detect":
