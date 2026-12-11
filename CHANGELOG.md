@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.419.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.418.0...v0.419.0) (2026-12-11)
+
+
+### Features
+
+* **server:** add /auth/desktop/* OAuth/PKCE sign-in endpoints behind Quonfig desktop.app ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4306](https://github.com/open-artifacts-ai/open-artifacts/issues/4306)) ([6064e3f](https://github.com/open-artifacts-ai/open-artifacts/commit/6064e3f692678be49f3886830c57b3a0ebde4c05))
+
+
+### Bug Fixes
+
+* **members:** count Access-reachable invitees on Access-only installs ([#4256](https://github.com/open-artifacts-ai/open-artifacts/issues/4256)) ([#4312](https://github.com/open-artifacts-ai/open-artifacts/issues/4312)) ([cf02211](https://github.com/open-artifacts-ai/open-artifacts/commit/cf0221147d7c3437d74d234d95aa4dc07dbc4786))
+
 ## [0.418.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.417.0...v0.418.0) (2026-12-11)
 
 
