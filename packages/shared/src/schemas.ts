@@ -139,6 +139,8 @@ export const UserRefSchema = z.object({
   id: z.string(),
   email: z.string().nullable(),
   name: z.string().nullable(),
+  /** #4281: the owner's @handle, when set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type UserRef = z.infer<typeof UserRefSchema>;
 
@@ -873,7 +875,15 @@ const restListQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
 ) =>
   listQueryObject(format, limit)
     // Keep agentVia last in the published schema key order.
-    .extend({ asks: AsksFilterSchema.optional(), ...listAgentVia })
+    .extend({
+      asks: AsksFilterSchema.optional(),
+      /**
+       * #4372: only pages in no folder (the Library root). Ignored with
+       * `folderId`. REST only: the MCP tool keeps its cross-folder list.
+       */
+      unfiled: z.union([z.boolean(), z.stringbool()]).optional(),
+      ...listAgentVia,
+    })
     .refine(...spaceScopeNeedsId);
 const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
 const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
@@ -955,6 +965,10 @@ export const ShareSchema = z.object({
   viewOnly: z.boolean().optional(),
   /** #2577: the user id when the address belongs to an existing team member (never an outsider or guest); null otherwise. Absent from older servers. */
   memberId: z.string().nullable().optional(),
+  /** #4281: display name when the address belongs to a known user. Absent from older servers. */
+  name: z.string().nullable().optional(),
+  /** #4281: @handle when the address belongs to a known user with a handle set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type Share = z.infer<typeof ShareSchema>;
 
@@ -971,6 +985,10 @@ export const InheritedShareSchema = z.object({
   role: ShareRoleSchema,
   createdAt: z.string(),
   from: z.object({ id: z.string(), name: z.string() }).optional(),
+  /** #4281: display name when the address belongs to a known user. Absent from older servers. */
+  name: z.string().nullable().optional(),
+  /** #4281: @handle when the address belongs to a known user with a handle set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type InheritedShare = z.infer<typeof InheritedShareSchema>;
 

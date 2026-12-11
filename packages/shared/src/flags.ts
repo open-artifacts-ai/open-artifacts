@@ -57,6 +57,9 @@ import { z } from "zod";
  * the attachment routes 404, `attachTo` and the attach tools are refused,
  * no attachment fields are returned and no read access is inherited from an
  * attachment's parent (fail closed).
+ * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
+ * with names, handles and guest tooltips, compact role dropdowns, plain-English
+ * interactive page permissions, and a sticky Copy link footer.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -90,6 +93,8 @@ export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 export const LIBRARY_PINS_FLAG = "library.pins" as const;
 /** Runtime flag key for document attachments on artifacts (#4363). */
 export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
+/** Runtime flag key for redesigned Share panel (#4281). */
+export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -117,6 +122,7 @@ export const RUNTIME_FLAGS = [
   DESKTOP_LOCAL_SYNC_FLAG,
   LIBRARY_PINS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
+  SHARE_PANEL_V2_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -172,6 +178,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
   [LIBRARY_PINS_FLAG]: false,
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
+  [SHARE_PANEL_V2_FLAG]: false,
 };
 
 /**
@@ -206,6 +213,7 @@ export const RuntimeFlagsSchema = z.object({
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
+  [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -376,6 +384,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
+  [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

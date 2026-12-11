@@ -601,7 +601,13 @@ export const agentViaSql = (caller: Caller, via: string) => {
 
 /** Anonymous callers never see member emails (not even as a name fallback). */
 export function redact(
-  u: { id: string; email: string; name: string; displayName: string | null },
+  u: {
+    id: string;
+    email: string;
+    name: string;
+    displayName: string | null;
+    handle?: string | null;
+  },
   caller: Caller,
 ): UserRef {
   return toUserRef(u, caller.kind === "user");
@@ -609,7 +615,7 @@ export function redact(
 
 async function ownerRef(env: Env, ownerId: string, caller: Caller) {
   const u = await env.DB.prepare(
-    "select id, email, name, display_name as displayName from users where id = ?",
+    "select id, email, name, display_name as displayName, handle from users where id = ?",
   )
     .bind(ownerId)
     .first<{
@@ -617,6 +623,7 @@ async function ownerRef(env: Env, ownerId: string, caller: Caller) {
       email: string;
       name: string;
       displayName: string | null;
+      handle: string | null;
     }>();
   if (!u) throw notFound();
   return redact(u, caller);
