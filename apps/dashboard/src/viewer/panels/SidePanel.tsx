@@ -11,9 +11,11 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@oa/ui/shadcn";
-import { X } from "lucide-react";
+import { Paperclip, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { TabStrip } from "../../layout/TabStrip";
+import { AttachmentsTab } from "../attachments/AttachmentsTab";
+import { useAttachments } from "../attachments/useAttachments";
 import { useCommentsApi } from "../comments/useComments";
 import { useWide } from "../comments/useWide";
 import { useDocSuggestions } from "../doc/DocSuggestionsContext";
@@ -28,6 +30,7 @@ export const PANEL_TABS = [
   "properties",
   "share",
   "details",
+  "attachments",
 ] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 export const isPanelTab = (t: unknown): t is PanelTab =>
@@ -39,6 +42,7 @@ const LABELS: Record<PanelTab, string> = {
   share: "Share",
   details: "Details",
   comments: "Comments",
+  attachments: "Attachments",
 };
 
 /** Focus moved in on open is programmatic, so :focus-visible may not match. */
@@ -60,6 +64,7 @@ export function SidePanel({
   properties,
   commentsCount,
   usedCaps,
+  attachmentsEnabled = false,
 }: {
   /** The Comments tab's body; without it the tab is not offered. */
   comments?: ReactNode;
@@ -77,6 +82,8 @@ export function SidePanel({
   onTab: (t: PanelTab) => void;
   onClose: () => void;
   returnFocus?: () => HTMLElement | null | undefined;
+  /** #4363: show the Attachments tab (gated on artifacts.attachments flag). */
+  attachmentsEnabled?: boolean;
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
@@ -85,10 +92,17 @@ export function SidePanel({
     docSuggestions !== null &&
     (docSuggestions.suggestions.length > 0 ||
       docSuggestions.resolvedSuggestions.length > 0);
+  const attachmentsQuery = useAttachments(
+    artifact.id,
+    attachmentsEnabled && authed,
+  );
+  const attachmentsCount = attachmentsQuery.data?.items.length ?? 0;
   const tabs = PANEL_TABS.filter((t) =>
     t === "comments"
       ? comments !== undefined
-      : authed && (t !== "properties" || properties !== undefined),
+      : t === "attachments"
+        ? attachmentsEnabled && authed
+        : authed && (t !== "properties" || properties !== undefined),
   );
   // #2381: Decisions joins the row after Comments under 960px (wider, the comments body has its own tabs).
   const wide = useWide();
@@ -222,15 +236,19 @@ export function SidePanel({
                       aria-label={
                         v === "comments" && commentsCount
                           ? `Comments, ${commentsCount} open`
-                          : undefined
+                          : v === "attachments" && attachmentsCount
+                            ? `Attachments, ${attachmentsCount}`
+                            : undefined
                       }
                     >
+                      {v === "attachments" && (
+                        <Paperclip className="mr-1 inline size-3" aria-hidden />
+                      )}
                       {v === "chat"
                         ? "Chat"
                         : v === "decisions"
                           ? "Decisions"
                           : LABELS[t]}
-                      {/* A space: the visible "Comments 3" is inside the name "Comments, 3 open". */}
                       {v === "comments" && !!commentsCount && " "}
                       {v === "comments" && !!commentsCount && (
                         <span
@@ -246,6 +264,14 @@ export function SidePanel({
                           className="ml-1 font-normal text-muted-foreground"
                         >
                           {cmt.decisions.length}
+                        </span>
+                      )}
+                      {v === "attachments" && attachmentsCount > 0 && (
+                        <span
+                          data-attachments-count=""
+                          className="ml-1 font-normal text-muted-foreground"
+                        >
+                          {attachmentsCount}
                         </span>
                       )}
                     </TabsTrigger>
@@ -302,6 +328,13 @@ export function SidePanel({
               </ScrollArea>
             </TabsContent>
           ))}
+        {attachmentsEnabled && authed && (
+          <TabsContent value="attachments" className="min-h-0">
+            <ScrollArea className="h-full [&>[data-slot=scroll-area-viewport]>div]:!block">
+              <AttachmentsTab artifact={artifact} />
+            </ScrollArea>
+          </TabsContent>
+        )}
       </Tabs>
     </aside>
   );
