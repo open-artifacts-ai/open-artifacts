@@ -1,6 +1,7 @@
-// Visual Onboarding Instructions (Design of Record v3: yjckoAdbUV3WXQaU).
-// Shared realistic Claude Desktop </> chrome, 4-tab app picker, and copyable
-// first prompt for Owner GetStarted, MemberGetStarted, and Settings > Connections.
+// Visual Onboarding Instructions (Design of Record v4: yjckoAdbUV3WXQaU).
+// Theme-adaptive Claude Desktop UI: warm alabaster in Light, warm charcoal in
+// Dark. Shared across Owner GetStarted, MemberGetStarted, and Settings >
+// Connections. Replaces the v3 forced-dark strip with real Claude Desktop chrome.
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useFrozen } from "../auth/permissions";
 import { toast } from "../layout/toast";
@@ -12,6 +13,24 @@ export const FIRST_CHAT_PROMPT =
 
 export const CONNECTOR_DOCS_URL =
   "https://open-artifacts.com/docs/claude-and-chatgpt/";
+
+/** Claude Desktop terracotta sparkle brand mark (matches the real app icon). */
+function IconClaudeSpark({ size = 15 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      style={{ flexShrink: 0 }}
+    >
+      <path
+        fill="#D97757"
+        d="M12 2.5 13.7 9l5.8-3.3-3.3 5.8L22.5 13l-6.3 1.7 3.3 5.8-5.8-3.3L12 23.5l-1.7-6.3-5.8 3.3 3.3-5.8L1.5 13l6.3-1.7-3.3-5.8 5.8 3.3z"
+      />
+    </svg>
+  );
+}
 
 function IconSidebar() {
   return (
@@ -40,7 +59,7 @@ function IconSidebar() {
 
 function IconChevL() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+    <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
       <path
         fill="none"
         stroke="currentColor"
@@ -55,7 +74,7 @@ function IconChevL() {
 
 function IconChevR() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+    <svg width="11" height="11" viewBox="0 0 16 16" aria-hidden="true">
       <path
         fill="none"
         stroke="currentColor"
@@ -188,7 +207,29 @@ function IconLayers() {
   );
 }
 
-/** Realistic 2-icon Claude Desktop [Chat bubbles | </>] mode switcher with green ring on </>. */
+function IconClock() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+      <circle
+        cx="8"
+        cy="8"
+        r="5.5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+      />
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        d="M8 5v3.2l2 1.2"
+      />
+    </svg>
+  );
+}
+
+/** Realistic 2-icon Claude Desktop [Chat bubbles | </>] mode switcher with terracotta ring on </>. */
 export function ClaudeDesktopModeToggle() {
   return (
     <div
@@ -207,26 +248,23 @@ export function ClaudeDesktopModeToggle() {
   );
 }
 
-/** Compact dark inline strip matching current macOS Claude Desktop chrome. */
+/** Theme-adaptive compact Claude Desktop strip with sparkle brand, [Chat | </>] toggle, and step text. */
 export function ClaudeDesktopMiniStrip({
   text,
-  showTrafficLights = true,
   trailing,
 }: {
   text: ReactNode;
+  /** No longer used: traffic lights are removed in v4. */
   showTrafficLights?: boolean;
   trailing?: ReactNode;
 }) {
   return (
     <div className="vo-mini-cd-strip" data-cd-strip="">
       <div className="vo-mini-cd-left">
-        {showTrafficLights && (
-          <div className="vo-mac-lights" aria-hidden="true">
-            <i className="vo-r" />
-            <i className="vo-y" />
-            <i className="vo-g" />
-          </div>
-        )}
+        <span className="vo-mini-cd-brand">
+          <IconClaudeSpark />
+          Claude Desktop
+        </span>
         <ClaudeDesktopModeToggle />
         <span className="vo-mini-cd-text">{text}</span>
       </div>
@@ -235,7 +273,7 @@ export function ClaudeDesktopMiniStrip({
   );
 }
 
-/** Realistic 2-step Claude Desktop window preview (v3 top-aligned </> callout + Code composer). */
+/** Theme-adaptive 2-step Claude Desktop window preview (v4: sparkle greeting canvas + rounded composer). */
 export function ClaudeDesktopTwoStep({ prompt }: { prompt: string }) {
   return (
     <div className="vo-cd-grid" data-cd-twostep="">
@@ -245,7 +283,7 @@ export function ClaudeDesktopTwoStep({ prompt }: { prompt: string }) {
             1
           </span>
           <span>
-            In Claude Desktop, click the <code>&lt;/&gt;</code> icon at top-left
+            In Claude Desktop, click <code>&lt;/&gt;</code> at top-left
           </span>
         </div>
         <div className="vo-cd-win">
@@ -280,19 +318,28 @@ export function ClaudeDesktopTwoStep({ prompt }: { prompt: string }) {
                 <IconLayers />
                 Artifacts
               </span>
+              <span>
+                <IconClock />
+                Scheduled
+              </span>
             </div>
           </div>
           <div className="vo-cd-main-pane">
-            <span className="vo-cd-callout-pill vo-ok">
-              ← Click &lt;/&gt; (Code) here
-            </span>
-            <span className="vo-cd-callout-pill vo-no">
-              Not the speech-bubble Chat icon
-            </span>
-            <span className="vo-cd-subtext">
-              Switching to <strong>&lt;/&gt;</strong> unlocks full setup and
-              live @comment replies.
-            </span>
+            <div className="vo-cd-pointer-row">
+              <span className="vo-cd-pointer-tag">
+                ← Click &lt;/&gt; (Code)
+              </span>
+            </div>
+            <div className="vo-cd-greeting">
+              <IconClaudeSpark size={22} />
+              <div className="vo-cd-greeting-title">
+                What are we building today?
+              </div>
+              <div className="vo-cd-greeting-sub">
+                Use <strong>&lt;/&gt;</strong> (not the Chat bubbles icon) for
+                one-line setup and live @replies.
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -303,20 +350,25 @@ export function ClaudeDesktopTwoStep({ prompt }: { prompt: string }) {
             2
           </span>
           <span>
-            Click <strong>+ New</strong>, pick any folder, and paste
+            Click <strong>+ New</strong>, pick any folder, and send
           </span>
         </div>
         <div className="vo-cd-code-pane">
           <div className="vo-cd-composer">
             <code>{prompt}</code>
             <div className="vo-cd-comp-foot">
-              <span className="vo-cd-folder-chip">
-                <IconFolder />
-                Folder: Documents ▾
-              </span>
-              <span className="vo-cd-send-btn" aria-hidden="true">
-                ↑
-              </span>
+              <div className="vo-cd-comp-left">
+                <span className="vo-cd-folder-chip">
+                  <IconFolder />
+                  Documents ▾
+                </span>
+              </div>
+              <div style={{ display: "inline-flex", alignItems: "center" }}>
+                <span className="vo-cd-model-label">Sonnet</span>
+                <span className="vo-cd-send-btn" aria-hidden="true">
+                  ↑
+                </span>
+              </div>
             </div>
           </div>
           <span className="vo-cd-subtext">
@@ -474,8 +526,8 @@ const APP_TABS: readonly {
 ];
 
 /**
- * The approved 4-tab Visual Onboarding picker (Design of Record v3: yjckoAdbUV3WXQaU).
- * Tab 1 shows the realistic Claude Desktop </> chrome + toggleable 2-step window preview;
+ * The approved 4-tab Visual Onboarding picker (Design of Record v4: yjckoAdbUV3WXQaU).
+ * Tab 1 shows the theme-adaptive Claude Desktop </> chrome + toggleable 2-step window preview;
  * Tabs 2 & 3 give plain-English instructions + /mcp URL + copyable first prompt with zero jargon;
  * Tab 4 gives the 1-line setup prompt for coding agents.
  */
@@ -558,15 +610,9 @@ export function VisualAppPicker({
           <ClaudeDesktopMiniStrip
             text={
               <>
-                Click <strong>&lt;/&gt; (Code)</strong> at top-left of Claude
-                Desktop, not Chat
+                Switch to <strong>&lt;/&gt; (Code)</strong> at top-left, pick
+                any folder (like <strong>Documents</strong>), and paste:
               </>
-            }
-            trailing={
-              <span className="vo-cd-folder-chip">
-                <IconFolder />
-                2. Pick any folder (e.g. Documents)
-              </span>
             }
           />
           {showVisual && <ClaudeDesktopTwoStep prompt={setupLine} />}

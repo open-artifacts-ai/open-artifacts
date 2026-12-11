@@ -1,19 +1,69 @@
-/* Visual Onboarding Instructions (Design of Record v3: yjckoAdbUV3WXQaU).
-   Ported directly from the approved v3 mock styles for Claude Desktop </> chrome,
-   4-tab app picker, copy boxes, and responsive 390px adaptation. */
+/* Visual Onboarding Instructions (Design of Record v4: yjckoAdbUV3WXQaU).
+   Theme-adaptive Claude Desktop UI: warm alabaster in Light mode, warm charcoal
+   in Dark mode. Ported from the locked v4 mock. */
 
 :root {
   --vo-ok-border: #9ad7b0;
+
+  /* Claude Desktop theme-adaptive tokens (Light: Warm Alabaster) */
+  --cd-canvas: #faf9f5;
+  --cd-sidebar: #f3f1ea;
+  --cd-card: #ffffff;
+  --cd-elevated: #eae7de;
+  --cd-border: #e3e0d6;
+  --cd-border-strong: #d0ccc0;
+  --cd-text: #1f1e1b;
+  --cd-text-2: #5b584f;
+  --cd-text-muted: #848075;
+  --cd-toggle-bg: #e9e6dc;
+  --cd-toggle-active: #ffffff;
+  --cd-terracotta: #d97757;
+  --cd-terracotta-soft: #faece6;
+  --cd-terracotta-border: #e6b39f;
+  --cd-shadow: 0 2px 10px rgba(31, 30, 27, 0.05);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --vo-ok-border: #2b6442;
+
+    /* Claude Desktop Dark: Warm Charcoal */
+    --cd-canvas: #21211f;
+    --cd-sidebar: #1b1b19;
+    --cd-card: #2b2b28;
+    --cd-elevated: #343430;
+    --cd-border: #363632;
+    --cd-border-strong: #4a4a44;
+    --cd-text: #f0efe9;
+    --cd-text-2: #b8b6ad;
+    --cd-text-muted: #8b8980;
+    --cd-toggle-bg: #2a2a27;
+    --cd-toggle-active: #3d3d39;
+    --cd-terracotta: #e08263;
+    --cd-terracotta-soft: #3a261e;
+    --cd-terracotta-border: #7a4938;
+    --cd-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   }
 }
 
 :root[data-theme="dark"] {
   --vo-ok-border: #2b6442;
+
+  --cd-canvas: #21211f;
+  --cd-sidebar: #1b1b19;
+  --cd-card: #2b2b28;
+  --cd-elevated: #343430;
+  --cd-border: #363632;
+  --cd-border-strong: #4a4a44;
+  --cd-text: #f0efe9;
+  --cd-text-2: #b8b6ad;
+  --cd-text-muted: #8b8980;
+  --cd-toggle-bg: #2a2a27;
+  --cd-toggle-active: #3d3d39;
+  --cd-terracotta: #e08263;
+  --cd-terracotta-soft: #3a261e;
+  --cd-terracotta-border: #7a4938;
+  --cd-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
 }
 
 /* Pills */
@@ -71,7 +121,7 @@
   border: 1px solid var(--oa-divider);
 }
 
-/* Realistic Claude Desktop macOS Window Frame */
+/* Theme-Adaptive Realistic Claude Desktop macOS Window Frame */
 .vo-cd-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -79,19 +129,20 @@
 }
 
 .vo-shot-card {
-  border: 1px solid var(--oa-border);
-  border-radius: 9px;
+  border: 1px solid var(--cd-border);
+  border-radius: 10px;
   overflow: hidden;
-  background: var(--oa-surface);
+  background: var(--cd-canvas);
   display: flex;
   flex-direction: column;
   min-width: 0;
+  box-shadow: var(--cd-shadow);
 }
 
 .vo-shot-hd {
-  padding: 8px 11px;
+  padding: 8px 12px;
   border-bottom: 1px solid var(--oa-divider);
-  background: var(--oa-surface-2);
+  background: var(--oa-surface);
   font-size: 12px;
   font-weight: 600;
   color: var(--oa-text);
@@ -107,11 +158,11 @@
 }
 
 .vo-step-badge {
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--oa-accent);
-  color: var(--oa-accent-text);
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
   font-size: 11px;
   font-weight: 700;
   display: inline-grid;
@@ -120,19 +171,19 @@
 }
 
 .vo-cd-win {
-  background: #181817;
-  color: #ecebe7;
+  background: var(--cd-canvas);
+  color: var(--cd-text);
   font-family:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   display: grid;
-  grid-template-columns: minmax(0, 224px) minmax(0, 1fr);
-  min-height: 178px;
+  grid-template-columns: minmax(0, 212px) minmax(0, 1fr);
+  min-height: 196px;
   flex: 1;
 }
 
 .vo-cd-side {
-  background: #1f1f1d;
-  border-right: 1px solid #2e2e2b;
+  background: var(--cd-sidebar);
+  border-right: 1px solid var(--cd-border);
   padding: 10px 10px 12px;
   display: grid;
   gap: 9px;
@@ -143,7 +194,7 @@
 .vo-cd-topbar {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -176,8 +227,8 @@
 .vo-cd-nav-icons {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: #8e8d87;
+  gap: 4px;
+  color: var(--cd-text-muted);
   flex: none;
 }
 
@@ -185,8 +236,8 @@
   margin-left: auto;
   display: inline-flex;
   align-items: center;
-  background: #2a2a28;
-  border: 1px solid #3c3c38;
+  background: var(--cd-toggle-bg);
+  border: 1px solid var(--cd-border-strong);
   border-radius: 8px;
   padding: 2px;
   gap: 2px;
@@ -199,24 +250,24 @@
 
 .vo-cd-mode-btn {
   width: 28px;
-  height: 24px;
+  height: 22px;
   border-radius: 6px;
   display: grid;
   place-items: center;
-  color: #9b9a94;
+  color: var(--cd-text-muted);
   position: relative;
 }
 
 .vo-cd-mode-btn.vo-dim {
-  opacity: 0.42;
+  opacity: 0.55;
 }
 
 .vo-cd-mode-btn.vo-active-code {
-  background: #3a3a37;
-  color: #ffffff;
+  background: var(--cd-toggle-active);
+  color: var(--cd-text);
   box-shadow:
-    0 0 0 2px #22c55e,
-    0 0 12px rgba(34, 197, 94, 0.45);
+    0 1px 2px rgba(0, 0, 0, 0.1),
+    0 0 0 2px var(--cd-terracotta);
 }
 
 .vo-cd-new-btn {
@@ -226,18 +277,18 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 7px;
-  background: #3a3a37;
-  color: #ecebe7;
+  background: var(--cd-elevated);
+  color: var(--cd-text);
   font-size: 12px;
   font-weight: 500;
 }
 
 .vo-cd-side-links {
   display: grid;
-  gap: 5px;
-  padding: 0 4px;
+  gap: 6px;
+  padding: 0 5px;
   font-size: 11.5px;
-  color: #b8b7b1;
+  color: var(--cd-text-2);
 }
 
 .vo-cd-side-links span {
@@ -246,76 +297,94 @@
   gap: 7px;
 }
 
+.vo-cd-side-links svg {
+  color: var(--cd-text-muted);
+}
+
+/* Theme-adaptive main pane with centered greeting */
 .vo-cd-main-pane {
-  padding: 10px 12px 12px;
-  display: grid;
-  align-content: start;
-  gap: 9px;
-  background: #161615;
+  padding: 14px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--cd-canvas);
   min-width: 0;
 }
 
-.vo-cd-callout-pill {
+.vo-cd-pointer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.vo-cd-pointer-tag {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 9px;
-  border-radius: 7px;
-  font-size: 11px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--cd-terracotta-soft);
+  border: 1px solid var(--cd-terracotta-border);
+  color: var(--cd-terracotta);
+  font-size: 11.5px;
   font-weight: 600;
-  width: fit-content;
-  line-height: 1;
+  line-height: 1.2;
 }
 
-.vo-cd-callout-pill.vo-ok {
-  height: 30px;
-  background: #123321;
-  color: #4ade80;
-  border: 1px solid #22c55e;
+.vo-cd-greeting {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 8px 4px;
 }
 
-.vo-cd-callout-pill.vo-no {
-  padding: 5px 9px;
-  background: #341a18;
-  color: #fca5a5;
-  border: 1px solid #7f1d1d;
+.vo-cd-greeting-title {
+  font-family: Georgia, "Iowan Old Style", "Times New Roman", serif;
+  font-size: 14.5px;
+  font-weight: 400;
+  color: var(--cd-text);
+  letter-spacing: -0.01em;
 }
 
-.vo-cd-subtext {
+.vo-cd-greeting-sub {
   font-size: 11px;
-  color: #9b9a94;
+  color: var(--cd-text-muted);
   line-height: 1.4;
+  max-width: 210px;
 }
 
-.vo-cd-subtext strong {
-  color: #ecebe7;
-}
-
-/* Step 2 Claude Desktop Code Composer */
+/* Step 2 Theme-Adaptive Claude Desktop Code Composer */
 .vo-cd-code-pane {
-  background: #181817;
-  color: #ecebe7;
-  padding: 12px;
+  background: var(--cd-canvas);
+  color: var(--cd-text);
+  padding: 16px 14px;
   flex: 1;
-  display: grid;
-  align-content: center;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
   gap: 10px;
   min-width: 0;
 }
 
 .vo-cd-composer {
-  background: #232321;
-  border: 1px solid #3c3c38;
-  border-radius: 10px;
-  padding: 10px 11px;
+  background: var(--cd-card);
+  border: 1px solid var(--cd-border-strong);
+  border-radius: 13px;
+  padding: 11px 12px 10px;
   display: grid;
-  gap: 9px;
+  gap: 10px;
+  box-shadow: var(--cd-shadow);
 }
 
 .vo-cd-composer code {
-  color: #f2f1ed;
-  font-family: var(--oa-font-mono);
-  font-size: 11.5px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--cd-text);
   display: block;
   overflow-wrap: anywhere;
 }
@@ -326,7 +395,14 @@
   justify-content: space-between;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid #333330;
+  border-top: 1px solid var(--cd-border);
+  flex-wrap: wrap;
+}
+
+.vo-cd-comp-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -335,19 +411,26 @@
   align-items: center;
   gap: 5px;
   padding: 3px 8px;
-  border-radius: 6px;
-  background: #1d2b4f;
-  color: #93c5fd;
-  border: 1px solid #3b82f6;
+  border-radius: 7px;
+  background: var(--cd-elevated);
+  color: var(--cd-text);
+  border: 1px solid var(--cd-terracotta-border);
+  box-shadow: 0 0 0 1px var(--cd-terracotta-soft);
   font-size: 11px;
   font-weight: 600;
+}
+
+.vo-cd-model-label {
+  font-size: 11px;
+  color: var(--cd-text-muted);
+  margin-right: 4px;
 }
 
 .vo-cd-send-btn {
   width: 24px;
   height: 24px;
-  border-radius: 6px;
-  background: #d97757;
+  border-radius: 7px;
+  background: var(--cd-terracotta);
   color: #ffffff;
   display: grid;
   place-items: center;
@@ -355,37 +438,58 @@
   font-size: 12px;
 }
 
-/* Compact Inline Strip */
+.vo-cd-subtext {
+  font-size: 11.5px;
+  color: var(--cd-text-muted);
+  text-align: center;
+}
+
+.vo-cd-subtext strong {
+  color: var(--cd-text);
+}
+
+/* Theme-Adaptive Compact Inline MiniStrip */
 .vo-mini-cd-strip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: #1f1f1d;
-  border: 1px solid #353531;
-  color: #ecebe7;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--cd-canvas);
+  border: 1px solid var(--cd-border-strong);
+  color: var(--cd-text);
+  box-shadow: var(--cd-shadow);
   min-width: 0;
 }
 
 .vo-mini-cd-left {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   flex-wrap: wrap;
   min-width: 0;
 }
 
+.vo-mini-cd-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cd-text);
+  flex: none;
+}
+
 .vo-mini-cd-text {
   font-size: 12px;
-  color: #e5e4df;
+  color: var(--cd-text-2);
   line-height: 1.4;
 }
 
 .vo-mini-cd-text strong {
-  color: #ffffff;
+  color: var(--cd-text);
 }
 
 /* App Picker Tabs & Panel */
@@ -595,7 +699,7 @@
   }
   .vo-cd-side {
     border-right: 0;
-    border-bottom: 1px solid #2e2e2b;
+    border-bottom: 1px solid var(--cd-border);
   }
 }
 
@@ -620,6 +724,6 @@
   }
   .vo-cd-mode-btn {
     width: 24px;
-    height: 21px;
+    height: 20px;
   }
 }
