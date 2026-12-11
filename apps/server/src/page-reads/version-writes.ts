@@ -320,6 +320,9 @@ export function allocateVersion(
     "updated_at = ?",
     "last_agent_name = ?",
     "last_agent_version = ?",
+    "linked_agent_identity = null",
+    "linked_agent_user_id = null",
+    "linked_agent_updated_at = null",
   ];
   const vals: unknown[] = [
     a.now,
@@ -434,6 +437,22 @@ type DesignWrite = {
  * still unconsumed, evaluated before the consume statement), so a lost race
  * writes nothing: 404 if the artifact is gone, 409 if an upload was used.
  */
+/** Same files by path, size, type and content digest (digest-less entries never match). */
+function sameContent(a: ManifestEntry[], b: ManifestEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  const old = new Map(a.map((e) => [e.path, e]));
+  return b.every((e) => {
+    const o = old.get(e.path);
+    return (
+      o !== undefined &&
+      e.digest !== undefined &&
+      o.digest === e.digest &&
+      o.size === e.size &&
+      o.contentType === e.contentType
+    );
+  });
+}
+
 export async function publishNative(
   env: Env,
   user: Member,
@@ -592,12 +611,31 @@ export async function publishNative(
         { path: "importKey", reason: "import_key_trashed", id: hit.id },
       );
     if (hit) {
-      if (input.id !== undefined && input.id !== hit.id)
-        throw new ApiError(
-          "conflict",
-          `importKey already belongs to ${hit.id}. Publish with id ${hit.id} (create_upload with artifactId ${hit.id} for uploads) to add a version, or use another importKey.`,
-          { path: "importKey", reason: "import_key_taken", id: hit.id },
-        );
+      if (input.id !== undefined && input.id !== hit.id) {
+        // A fresh create_upload reservation of this owner (no page yet) with
+        // a held key lands as a new version of the key's artifact: its
+        // uploads move there, so the chunks are not sent again.
+        const res = await db
+          .prepare(
+            `select 1 from reserved_artifacts r where r.id = ? and r.user_id = ?
+               and not exists (select 1 from artifacts a where a.id = r.id)`,
+          )
+          .bind(input.id, user.id)
+          .first();
+        if (res)
+          await db
+            .prepare(
+              "update uploads set artifact_id = ? where artifact_id = ? and user_id = ? and consumed = 0",
+            )
+            .bind(hit.id, input.id, user.id)
+            .run();
+        else
+          throw new ApiError(
+            "conflict",
+            `importKey already belongs to ${hit.id}. Publish with id ${hit.id} (create_upload with artifactId ${hit.id} for uploads) to add a version, or use another importKey.`,
+            { path: "importKey", reason: "import_key_taken", id: hit.id },
+          );
+      }
       importHit = hit.id;
       input = { ...input, id: hit.id };
       mode = "any";
@@ -971,6 +1009,31 @@ export async function publishNative(
     presenterNotes: input.presenterNotes,
   });
   mark();
+  // #4263: an importKey re-publish of byte-identical content (same entry,
+  // format and per-file digests, no title or visibility change) writes no
+  // version: the existing one is the answer, so a rerun adds none.
+  if (importHit !== null && !create && !design && uploadIds.length === 0) {
+    const cur = await db
+      .prepare(
+        `select v.entry, v.manifest, ${VERSION_FORMAT_STORAGE}
+         from versions v join artifacts a on a.id = v.artifact_id
+         where v.artifact_id = ? and v.version = ?`,
+      )
+      .bind(id, seen)
+      .first<{ entry: string; manifest: string } & VersionFormatStorage>();
+    const same =
+      cur !== null &&
+      (input.title === undefined || input.title === prevTitle) &&
+      (input.visibility === undefined ||
+        input.visibility === prior.visibility) &&
+      cur.entry === plan.entry &&
+      decodeVersionFormat(cur) === plan.format &&
+      sameContent(JSON.parse(cur.manifest) as ManifestEntry[], manifest);
+    if (same) {
+      if (written.length) await later(ctx, env.FILES.delete(written));
+      return { id, version: seen, url: appOrigin(env) + viewerPath(id) };
+    }
+  }
   // The inline content is in R2 now: drop the plan's copies so they don't
   // stay reachable through the D1 batch and enqueue awaits below.
   plan.files.length = 0;

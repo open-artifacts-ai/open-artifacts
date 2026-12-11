@@ -6,6 +6,7 @@ import {
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
   REACT_RUNTIME_FLAG,
+  RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
 } from "@oa/shared";
@@ -472,6 +473,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`DELETE ${ARTS}/attachments/:attachedId`]: art("publish", {
     ...signedIn,
     runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  // #4286 Relink agent (404 while artifacts.relink_agent is off; owner/editor only).
+  [`PUT ${ARTS}/linked-agent`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: RELINK_AGENT_FLAG,
   }),
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.

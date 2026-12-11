@@ -99,6 +99,10 @@ Inline `content` and `files` are capped at {LIMIT_INLINE} in total. Send anythin
 
 An upload is used once. One that's never published is deleted by the daily cleanup once it's older than {LIMIT_UPLOAD_TTL}.
 
+### No shell: `append_upload_chunk`
+
+When your client cannot run `curl -T` (no shell or no network access), send the file through MCP in pieces. Reserve it with `create_upload` as above, then call `append_upload_chunk` with `uploadId`, `index` 0, 1, 2 and so on, and `data` (base64, or plain text with `encoding: "utf8"`). A chunk is at most 96 KiB once decoded. Send them in order with no repeats; a repeated or skipped `index` is refused with the index to send next. Set `final: true` on the last chunk: the server joins the parts, and you publish with `files: { "<path>": { "uploadId": "…" } }` exactly as for a PUT. Not available on every instance (it needs the `artifacts.react_runtime` feature).
+
 On Workers Free, an MCP request larger than {LIMIT_MCP_BODY_FREE} is refused before it's read, with a message pointing to `create_upload` (Workers Paid allows {LIMIT_MCP_BODY_PAID}). This also affects live-page data written with `artifact_data_set` or `artifact_data_update`. JSON escaping can double a quote- or backslash-heavy document, so one close to the {LIMIT_DATA_DOC_FREE} data-document limit can push the MCP request over {LIMIT_MCP_BODY_FREE}, even though the REST API accepts the same document.
 
 ## Search freshness

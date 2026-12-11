@@ -238,6 +238,7 @@ const API = [
   "readInboxMentionRefs",
   "readInboxUnreadUpdatesPage",
   "readInboxUpdateRows",
+  "readLinkedAgentOverrideRow",
   "readPromotedInboxItems",
   "readMemoryAlwaysOnDiscardState",
   "readPresenterNotes",
@@ -303,6 +304,7 @@ const API = [
   "loadChunkUpload",
   "purgeUploadChunks",
   "putChunk",
+  "writeLinkedAgentOverride",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */

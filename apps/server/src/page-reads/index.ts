@@ -158,6 +158,11 @@ export {
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
 export { type PinResult, pinPage } from "./pins.js";
+export {
+  type LinkedAgentOverrideRow,
+  readLinkedAgentOverrideRow,
+  writeLinkedAgentOverride,
+} from "./relink-agent.js";
 export { recheck } from "./guard.js";
 export {
   authorizePage,

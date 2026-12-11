@@ -15,6 +15,7 @@ import {
   type InboxSearchQuery,
   type InboxSearchResponse,
   type InboxSearchScope,
+  type InboxSearchSort,
   matchesDateBounds,
   normalizeInboxHarness,
   type ParsedInboxQuery,
@@ -1604,6 +1605,26 @@ function compareDesc(a: InboxSearchItem, b: InboxSearchItem): number {
   return a.id.localeCompare(b.id);
 }
 
+function compareAsc(a: InboxSearchItem, b: InboxSearchItem): number {
+  if (a.createdAt !== b.createdAt) {
+    return a.createdAt.localeCompare(b.createdAt);
+  }
+  return a.id.localeCompare(b.id);
+}
+
+function compareUnreadFirst(a: InboxSearchItem, b: InboxSearchItem): number {
+  const aUnread = a.readAt === null ? 0 : 1;
+  const bUnread = b.readAt === null ? 0 : 1;
+  if (aUnread !== bUnread) return aUnread - bUnread;
+  return compareDesc(a, b);
+}
+
+function comparePriority(a: InboxSearchItem, b: InboxSearchItem): number {
+  const ur = urgencyRank(a.urgency) - urgencyRank(b.urgency);
+  if (ur !== 0) return ur;
+  return compareDesc(a, b);
+}
+
 /**
  * Predicts the EXACT subset of guaranteed-surviving (non-`decision_decided`)
  * items that can land in `[offset, offset + limit)` under `group=page` across
@@ -1809,7 +1830,7 @@ function predictPageGroupedPhase2Candidates(
 export async function searchInbox(
   env: Env,
   caller: MeCaller,
-  query: InboxSearchQuery,
+  query: Omit<InboxSearchQuery, "sort"> & { sort?: InboxSearchSort },
   opts: SearchOpts = {},
   nowMs = Date.now(),
 ): Promise<InboxSearchResponse> {
@@ -1963,9 +1984,22 @@ export async function searchInbox(
     opts.onThreadLoader?.("after_phase1", loader);
 
     // 3. Evaluate complete structural filters now that decision DO fields are set.
-    const structurallyMatched = withHydratedDecisions.filter((c) =>
+    let structurallyMatched = withHydratedDecisions.filter((c) =>
       matchesInboxStructuralFilters(c, parsed, nowMs),
     );
+
+    // #4389: Updates tab defaults to unread-only unless the user explicitly
+    // asks for read/done items via is:read, is:done, or -is:unread.
+    if (query.scope === "updates") {
+      const hasExplicitReadFilter =
+        parsed.filters.is.some((v) => v === "read" || v === "done") ||
+        parsed.filters.notIs.includes("unread");
+      if (!hasExplicitReadFilter) {
+        structurallyMatched = structurallyMatched.filter(
+          (c) => c.item.readAt === null,
+        );
+      }
+    }
 
     let matchedCandidates: CandidateItem[];
     if (outsider && hasTextFilters) {
@@ -1994,6 +2028,22 @@ export async function searchInbox(
     }
 
     let splitMeta: InboxSearchResponse["splitLiveAway"];
+    const sortMode: InboxSearchSort = query.sort ?? "newest";
+
+    const itemComparator = (sort: InboxSearchSort) => {
+      switch (sort) {
+        case "oldest":
+          return compareAsc;
+        case "priority":
+          return comparePriority;
+        case "unread":
+          return compareUnreadFirst;
+        default:
+          return compareDesc;
+      }
+    };
+    const cmp = itemComparator(sortMode);
+
     if (query.scope === "needs_you") {
       const enabled = query.splitLiveAway ?? true;
       let liveCount = 0;
@@ -2014,12 +2064,10 @@ export async function searchInbox(
         if (enabled && a.item.liveBucket !== b.item.liveBucket) {
           return a.item.liveBucket === "live" ? -1 : 1;
         }
-        const ur = urgencyRank(a.item.urgency) - urgencyRank(b.item.urgency);
-        if (ur !== 0) return ur;
-        return compareDesc(a.item, b.item);
+        return cmp(a.item, b.item);
       });
     } else {
-      matchedCandidates.sort((a, b) => compareDesc(a.item, b.item));
+      matchedCandidates.sort((a, b) => cmp(a.item, b.item));
     }
 
     const total = matchedCandidates.length;
@@ -2120,6 +2168,7 @@ export async function searchInbox(
       hasMore: offset + pageItems.length < total,
       scope: query.scope,
       group: query.group,
+      sort: sortMode,
       parsed,
       ...(splitMeta ? { splitLiveAway: splitMeta } : {}),
     };

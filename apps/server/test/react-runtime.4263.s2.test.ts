@@ -18,6 +18,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { purgeUploadChunks } from "../src/page-reads/index.js";
 import { appendUploadChunk } from "../src/services/upload-chunks.js";
 import { putUpload, sweepUploads } from "../src/services/uploads.js";
 import { getUser } from "../src/services/users.js";
@@ -502,22 +503,17 @@ describe("importKey", () => {
     const a = (await (await publish(alice, { importKey: key }, ON)).json()) as {
       id: string;
     };
-    // A reservation (create_upload) for a different artifact cannot take the key.
-    const other = await create(alice, { path: "x.md" });
-    const clash = await publish(
-      alice,
-      { id: other.artifactId, importKey: key },
-      ON,
-    );
+    // An existing page that is not the key's artifact cannot take the key.
+    const plain = (await (await publish(alice, {}, ON)).json()) as {
+      id: string;
+    };
+    const clash = await publish(alice, { id: plain.id, importKey: key }, ON);
     expect(clash.status).toBe(409);
     expect((await errOf(clash)).details).toMatchObject({
       reason: "import_key_taken",
       id: a.id,
     });
     // An existing artifact with no key does not take one by publishing (MCP, which versions by id).
-    const plain = (await (await publish(alice, {}, ON)).json()) as {
-      id: string;
-    };
     const pat = (await createPat(env as never, alice.userId, "rr3")).token;
     const c = await connect(pat, { env: ON });
     try {
@@ -590,5 +586,103 @@ describe("importKey", () => {
         .bind(key, dup.id)
         .run(),
     ).rejects.toThrow(/UNIQUE/);
+  });
+
+  it("a fresh reservation with a held key lands as a new version of the key's artifact, with its uploads", async () => {
+    const key = `claude:${tag}:reimport`;
+    const first = (await (
+      await publish(alice, { importKey: key }, ON)
+    ).json()) as { id: string; version: number };
+    const up = await create(alice, { path: "index.html" });
+    const user = await memberOf(alice);
+    await appendUploadChunk(ON, user, {
+      uploadId: up.uploadId,
+      index: 0,
+      data: b64("<p>second</p>"),
+      encoding: "base64",
+      final: true,
+    });
+    const r = await publish(
+      alice,
+      {
+        id: up.artifactId,
+        importKey: key,
+        format: undefined,
+        content: undefined,
+        entry: "index.html",
+        files: { "index.html": { uploadId: up.uploadId } },
+      },
+      ON,
+    );
+    expect(r.status, await r.clone().text()).toBe(201);
+    const out = (await r.json()) as { id: string; version: number };
+    expect(out.id).toBe(first.id);
+    expect(out.version).toBe(first.version + 1);
+    expect((await row(up.uploadId))?.consumed).toBe(1);
+    const reserved = await env.DB.prepare(
+      "select count(*) n from artifacts where id = ?",
+    )
+      .bind(up.artifactId)
+      .first<{ n: number }>();
+    expect(reserved?.n).toBe(up.artifactId === first.id ? 1 : 0);
+  });
+
+  it("byte-identical content under a held key writes no new version", async () => {
+    const key = `claude:${tag}:same`;
+    const first = (await (
+      await publish(alice, { importKey: key, content: "same bytes" }, ON)
+    ).json()) as { id: string; version: number };
+    const again = await publish(
+      alice,
+      { importKey: key, content: "same bytes" },
+      ON,
+    );
+    expect(again.status, await again.clone().text()).toBe(201);
+    expect(await again.json()).toMatchObject({
+      id: first.id,
+      version: first.version,
+    });
+    const count = async () =>
+      (
+        await env.DB.prepare(
+          "select count(*) n from versions where artifact_id = ?",
+        )
+          .bind(first.id)
+          .first<{ n: number }>()
+      )?.n;
+    expect(await count()).toBe(first.version);
+    const changed = (await (
+      await publish(alice, { importKey: key, content: "other bytes" }, ON)
+    ).json()) as { version: number };
+    expect(changed.version).toBe(first.version + 1);
+    expect(await count()).toBe(first.version + 1);
+  });
+});
+
+describe("chunk storage (#4263 review)", () => {
+  it("purgeUploadChunks deletes part objects in batches of at most 1000 keys", async () => {
+    const id = (await create(alice, { path: "p.bin" })).uploadId;
+    const n = 2300;
+    const stmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < n; i++)
+      stmts.push(
+        env.DB.prepare(
+          "insert into upload_chunks (upload_id, idx, r2_key, size, created_at) values (?, ?, ?, 1, 0)",
+        ).bind(id, i, `${id}.parts/${i}`),
+      );
+    for (let i = 0; i < stmts.length; i += 90)
+      await env.DB.batch(stmts.slice(i, i + 90));
+    const sizes: number[] = [];
+    const spied = {
+      ...(env as object),
+      FILES: {
+        delete: async (k: string | string[]) => {
+          sizes.push(Array.isArray(k) ? k.length : 1);
+        },
+      },
+    } as unknown as Env;
+    await purgeUploadChunks(spied, [id]);
+    expect(sizes).toEqual([1000, 1000, 300]);
+    expect(await chunkRows(id)).toBe(0);
   });
 });

@@ -45,6 +45,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.attachments",
       "share.panel_v2",
       "artifacts.react_runtime",
+      "artifacts.relink_agent",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

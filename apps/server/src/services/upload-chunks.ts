@@ -5,6 +5,7 @@ import {
   type UploadChunkResult,
 } from "@oa/shared";
 import { callerOf } from "../auth/authz.js";
+import { requireFreeStorage } from "../billing/caps.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import {
@@ -76,6 +77,9 @@ export async function appendUploadChunk(
   if (!upload || upload.createdAt + LIMITS.uploadUrlTtlSec * 1000 <= now)
     throw notFound();
   if (upload.receivedAt !== null) throw new ApiError("conflict", ALREADY);
+  // Unsized: the running total against the free storage cap, as the unsized PUT does.
+  if (upload.size === 0)
+    await requireFreeStorage(env, upload.chunkBytes + bytes.length);
   const cap = upload.size > 0 ? upload.size : LIMITS.fileBytes;
   const r = await putChunk(
     env,

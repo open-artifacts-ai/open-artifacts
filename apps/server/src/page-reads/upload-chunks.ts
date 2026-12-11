@@ -13,6 +13,8 @@ export type ChunkUpload = {
   size: number;
   createdAt: number;
   receivedAt: number | null;
+  /** Bytes of the chunks stored so far. */
+  chunkBytes: number;
 };
 
 /** The upload `uploadId` of `userId`, unconsumed; null for any other (404). */
@@ -22,7 +24,7 @@ export async function loadChunkUpload(
   uploadId: string,
 ): Promise<ChunkUpload | null> {
   const row = await env.DB.prepare(
-    "select r2_key, size, created_at, received_at from uploads where id = ? and user_id = ? and consumed = 0",
+    "select r2_key, size, created_at, received_at, (select coalesce(sum(size), 0) from upload_chunks where upload_id = uploads.id) as chunk_bytes from uploads where id = ? and user_id = ? and consumed = 0",
   )
     .bind(uploadId, userId)
     .first<{
@@ -30,6 +32,7 @@ export async function loadChunkUpload(
       size: number;
       created_at: number;
       received_at: number | null;
+      chunk_bytes: number;
     }>();
   return row
     ? {
@@ -37,6 +40,7 @@ export async function loadChunkUpload(
         size: row.size,
         createdAt: row.created_at,
         receivedAt: row.received_at,
+        chunkBytes: row.chunk_bytes,
       }
     : null;
 }
@@ -143,6 +147,8 @@ export async function dropChunk(
   await env.FILES.delete(part).catch(() => {});
 }
 
+const R2_DELETE_BATCH = 1000;
+
 /** Deletes the part objects and rows of these uploads (the sweep; a joined upload). */
 export async function purgeUploadChunks(
   env: Env,
@@ -155,7 +161,10 @@ export async function purgeUploadChunks(
   )
     .bind(ids)
     .all<{ r2_key: string }>();
-  if (results.length) await env.FILES.delete(results.map((r) => r.r2_key));
+  // R2 deletes at most 1000 keys per call.
+  const keys = results.map((r) => r.r2_key);
+  for (let i = 0; i < keys.length; i += R2_DELETE_BATCH)
+    await env.FILES.delete(keys.slice(i, i + R2_DELETE_BATCH));
   await env.DB.prepare(
     "delete from upload_chunks where upload_id in (select value from json_each(?))",
   )

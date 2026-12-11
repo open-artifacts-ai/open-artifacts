@@ -86,6 +86,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.attachments": false,
       "share.panel_v2": false,
       "artifacts.react_runtime": false,
+      "artifacts.relink_agent": false,
     });
   });
 
