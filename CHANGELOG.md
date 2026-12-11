@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.431.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.0...v0.431.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **viewer:** clip in-page Ask card overlays behind sticky/fixed bars ([#4373](https://github.com/open-artifacts-ai/open-artifacts/issues/4373)) ([#4392](https://github.com/open-artifacts-ai/open-artifacts/issues/4392)) ([41f45b3](https://github.com/open-artifacts-ai/open-artifacts/commit/41f45b3535475102a3ccc097b749d70f6e1186ba))
+
 ## [0.431.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.430.0...v0.431.0) (2026-12-11)
 
 
