@@ -130,6 +130,7 @@ export const NO_REFERRER: ReadonlySet<string> = new Set([
   AUTH.callbackMicrosoft,
   AUTH.callbackGithub,
   AUTH.callbackApple,
+  "/auth/desktop/authorize", // #4270: carries code_challenge, state, redirect_uri
   // The silent sign-in ticket (#2026) can ride this URL: never a Referer.
   AUTH.loginGoogle,
   R.directoryCallback,

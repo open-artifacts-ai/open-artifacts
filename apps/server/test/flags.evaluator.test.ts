@@ -80,6 +80,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
       "labs.early_access": false,
+      "desktop.app": false,
     });
   });
 

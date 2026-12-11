@@ -41,6 +41,7 @@ import { z } from "zod";
  * `labs.early_access`: workspace self-enrollment in curated beta features
  * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
  * stored workspace opt-ins are ignored (fail closed).
+ * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
@@ -65,6 +66,8 @@ export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 /** Runtime flag key for workspace Early Access self-enrollment (#4308). */
 export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
+/** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*, #4270). */
+export const DESKTOP_APP_FLAG = "desktop.app" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -88,6 +91,7 @@ export const RUNTIME_FLAGS = [
   MEMORY_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
   LABS_EARLY_ACCESS_FLAG,
+  DESKTOP_APP_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -121,6 +125,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
+  [DESKTOP_APP_FLAG]: false,
 };
 
 /**
@@ -150,6 +155,7 @@ export const RuntimeFlagsSchema = z.object({
   [MEMORY_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
   [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
+  [DESKTOP_APP_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -316,6 +322,7 @@ export const RUNTIME_FLAG_CATALOG: {
   },
   [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
   [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
+  [DESKTOP_APP_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

@@ -1,4 +1,5 @@
 import {
+  DESKTOP_APP_FLAG,
   type ENV_FEATURE_FLAGS,
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
@@ -106,6 +107,20 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /auth/callback/github": { public: "sign-in callback (GitHub)" },
   "GET /auth/login/apple": { public: "sign-in start (Apple)" },
   "POST /auth/callback/apple": { public: "sign-in callback (Apple form_post)" },
+  // #4270: Open Artifacts Desktop system-browser OAuth/PKCE sign-in (gated behind Quonfig desktop.app).
+  "GET /auth/desktop/authorize": {
+    public:
+      "desktop OAuth/PKCE consent page; redirects to sign-in, checks session",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
+  "POST /auth/desktop/authorize": {
+    public: "desktop OAuth/PKCE consent decision; checks session and CSRF",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
+  "POST /auth/desktop/token": {
+    public: "desktop OAuth/PKCE single-use code exchange; PKCE S256 verified",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
   // Emailed codes: no session yet; the login guard (X-OA-Request, JSON,
   // same-origin) and the pending code cookie carry the protection.
   "POST /auth/code/request": { public: "code request; login guard, Turnstile" },
