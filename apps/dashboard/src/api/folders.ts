@@ -27,6 +27,7 @@ import {
 import {
   useInfiniteQuery,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -71,6 +72,8 @@ export const fk = {
   detail: (id: string) => ["folders", "detail", id] as const,
   childrenAll: ["folders", "children"] as const,
   children: (id: string) => ["folders", "children", id] as const,
+  /** #4329: all subfolders of a folder (every page), for the upload Folder picker. */
+  pickerChildren: (id: string) => ["folders", "picker", id] as const,
   shares: (id: string) => ["folders", "shares", id] as const,
   inheritedShares: (id: string) =>
     ["folders", "shares", id, "inherited"] as const,
@@ -207,6 +210,115 @@ export function useFolderChildren(
       ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
+}
+
+/** One row of the upload dialog's Folder picker (#4329). */
+export type FolderPickerOption = {
+  id: string;
+  name: string;
+  /** 0 for a top-level folder. */
+  indent: number;
+  /** "Parent / Child" names from the top, for the row's tooltip. */
+  path: string;
+};
+
+/** Folders the picker expands; past this, deeper folders are not listed. */
+export const FOLDER_PICKER_MAX = 200;
+
+/** Children per request when listing a folder's subfolders. */
+const PICKER_CHILDREN_PAGE = 100;
+
+/**
+ * #4329: every non-sealed folder of a space, depth first (each folder followed
+ * by its subfolders, by name), for the upload dialog's Folder picker. Built
+ * from the top-level list and each folder's children, as they arrive; a sealed
+ * Memory folder takes no uploads, so it and what is under it are left out.
+ * `pending` is the top-level list's state: children fill in after it.
+ */
+export function useFolderPickerOptions(
+  spaceId: string | undefined,
+  opts: { enabled?: boolean } = {},
+) {
+  const qc = useQueryClient();
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && (opts.enabled ?? true);
+  const topQ = useTopFolders(spaceId, { enabled });
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = topQ;
+  useEffect(() => {
+    if (enabled && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [enabled, hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  const live = (list: Folder[]) => list.filter((f) => f.kind !== "sealed");
+  const top = live(topQ.data?.pages.flatMap((p) => p.items) ?? []);
+  // Breadth first, so the cap cuts the deepest folders, not whole branches.
+  // Each answer re-renders this hook, which then queues the next level.
+  const kidsOf = new Map<string, Folder[]>();
+  const expand: string[] = [];
+  const queue = top.map((f) => f.id);
+  // A folder reached twice (a duplicate across pages) is expanded once.
+  const queued = new Set(queue);
+  while (queue.length > 0 && expand.length < FOLDER_PICKER_MAX) {
+    const id = queue.shift() as string;
+    expand.push(id);
+    const kids = qc.getQueryData<Folder[]>(fk.pickerChildren(id));
+    if (!kids) continue;
+    kidsOf.set(id, live(kids));
+    for (const k of live(kids)) {
+      if (queued.has(k.id)) continue;
+      queued.add(k.id);
+      queue.push(k.id);
+    }
+  }
+  useQueries({
+    queries: expand.map((id) => ({
+      enabled,
+      retry,
+      queryKey: fk.pickerChildren(id),
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        guard(async () => {
+          // Children come folders first, then pages. A page that is not
+          // all folders means the folders ran out: never page through the
+          // artifacts that follow.
+          const all: Folder[] = [];
+          let cursor: string | undefined;
+          for (;;) {
+            const page = await api.get(
+              withQuery(R.folderChildren(id), {
+                cursor,
+                limit: PICKER_CHILDREN_PAGE,
+              }),
+              FolderChildrenSchema,
+              signal,
+            );
+            all.push(...page.folders);
+            const moreFolders =
+              page.folders.length === PICKER_CHILDREN_PAGE &&
+              page.items.length === 0;
+            cursor = page.nextCursor ?? undefined;
+            if (!cursor || !moreFolders) return all;
+          }
+        }),
+    })),
+  });
+
+  const options: FolderPickerOption[] = [];
+  const seen = new Set<string>();
+  const walk = (list: Folder[], indent: number, parent: string) => {
+    for (const f of list) {
+      if (seen.has(f.id)) continue;
+      seen.add(f.id);
+      const path = parent ? `${parent} / ${f.name}` : f.name;
+      options.push({ id: f.id, name: f.name, indent, path });
+      walk(kidsOf.get(f.id) ?? [], indent + 1, path);
+    }
+  };
+  walk(top, 0, "");
+
+  return {
+    options,
+    pending: enabled && topQ.isPending,
+    isError: topQ.isError,
+  };
 }
 
 /** Direct shares on a folder. */
