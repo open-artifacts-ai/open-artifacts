@@ -102,23 +102,25 @@ li[data-folder-chip].oa-dnd-chip-invalid {
 
 /* Left-rail FolderTree & SpaceSwitcher drop states */
 .oa-dnd-tree-row {
-  border: 1.5px solid transparent;
+  outline: 1.5px solid transparent;
+  outline-offset: -1.5px;
   border-radius: 6px;
   transition:
     background-color var(--oa-duration-fast) var(--oa-ease),
-    border-color var(--oa-duration-fast) var(--oa-ease);
+    outline-color var(--oa-duration-fast) var(--oa-ease);
 }
 
 .oa-dnd-tree-row.oa-dnd-tree-over {
   background: var(--oa-accent-soft);
   color: var(--oa-accent-fg);
-  border-color: var(--oa-accent);
+  outline-color: var(--oa-accent);
 }
 
 .oa-dnd-tree-row.oa-dnd-tree-invalid {
   background: var(--oa-sunken);
   color: var(--oa-text-muted);
-  border: 1.5px dashed var(--oa-border-strong);
+  outline: 1.5px dashed var(--oa-border-strong);
+  outline-offset: -1.5px;
   cursor: not-allowed;
 }
 

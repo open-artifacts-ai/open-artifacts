@@ -18,7 +18,11 @@ installHarness();
 
 // This file covers the legacy Library header (kill-switch: library.header_v2
 // off); the v2 header is covered in library-header-v2.test.tsx.
-const legacyFlags = { ...fixtures.me.flags, "library.header_v2": false };
+const legacyFlags = {
+  ...fixtures.me.flags,
+  "library.header_v2": false,
+  "library.dnd_context_menu": false,
+};
 beforeEach(() => {
   server.use(
     http.get("*/api/v1/me", () =>
