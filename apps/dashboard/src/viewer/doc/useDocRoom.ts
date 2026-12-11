@@ -583,6 +583,20 @@ export function createDocRoom(
   let persistence: OfflineDocPersistenceHandle | null = null;
   let boundUserId: string | null = null;
   let pendingHydratedDiff: Uint8Array | null = null;
+  // Cache replay is dirty until its ordered storage ACK. A sync exchange
+  // after reconnect is not an acknowledgment of the interrupted send.
+  let unacknowledgedHydratedDiff: Uint8Array | null = null;
+  let hydratedAckPosition = 0;
+  const sendHydratedDiff = (diff: Uint8Array) => {
+    if (updateAcks) {
+      awaitingAcks++;
+      hydratedAckPosition = awaitingAcks;
+      unacknowledgedHydratedDiff = unacknowledgedHydratedDiff
+        ? Y.mergeUpdates([unacknowledgedHydratedDiff, diff])
+        : diff;
+    }
+    sendUpdate?.(diff, null);
+  };
   const purgeOfflineCache = () => {
     void persistence?.purge();
   };
@@ -619,10 +633,9 @@ export function createDocRoom(
         }
         unsent = true;
         if (connected && role !== null) {
-          if (updateAcks) awaitingAcks++;
-          sendUpdate?.(diff, null);
+          sendHydratedDiff(diff);
           if (synced) {
-            unsent = false;
+            unsent = unacknowledgedHydratedDiff !== null;
             draining = true;
             clearTimeout(drainTimer);
             drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
@@ -849,10 +862,9 @@ export function createDocRoom(
             if (pendingHydratedDiff && connected && !ended) {
               const queued = pendingHydratedDiff;
               pendingHydratedDiff = null;
-              if (updateAcks) awaitingAcks++;
-              sendUpdate?.(queued, null);
+              sendHydratedDiff(queued);
               if (synced) {
-                unsent = false;
+                unsent = unacknowledgedHydratedDiff !== null;
                 draining = true;
                 clearTimeout(drainTimer);
                 drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
@@ -889,6 +901,10 @@ export function createDocRoom(
         }
         if (frame.type === "update_ack") {
           awaitingAcks = Math.max(0, awaitingAcks - 1);
+          if (hydratedAckPosition > 0 && --hydratedAckPosition === 0) {
+            unacknowledgedHydratedDiff = null;
+            unsent = pendingHydratedDiff !== null;
+          }
           publish();
         }
         if (frame.type === "saved" && typeof frame.version === "number") {
@@ -938,7 +954,13 @@ export function createDocRoom(
         ) {
           error = typeof frame.code === "string" ? frame.code : "error";
           fullFromHello = false;
-          if (error === DOC_TOO_LARGE_CODE) awaitingAcks = 0;
+          if (error === DOC_TOO_LARGE_CODE) {
+            awaitingAcks = 0;
+            hydratedAckPosition = 0;
+            if (unacknowledgedHydratedDiff || pendingHydratedDiff) unsent = false;
+            unacknowledgedHydratedDiff = null;
+            pendingHydratedDiff = null;
+          }
           publish();
           // The rejected edit is still in this Y.Doc: ask for a fresh room
           // (once). The editor is read-only meanwhile and after.
@@ -969,6 +991,14 @@ export function createDocRoom(
       connected = false;
       sawDisconnect = true;
       awaitingAcks = 0;
+      hydratedAckPosition = 0;
+      if (unacknowledgedHydratedDiff) {
+        pendingHydratedDiff = pendingHydratedDiff
+          ? Y.mergeUpdates([pendingHydratedDiff, unacknowledgedHydratedDiff])
+          : unacknowledgedHydratedDiff;
+        unacknowledgedHydratedDiff = null;
+        unsent = true;
+      }
       synced = false;
     }
     watchSocket();
@@ -989,13 +1019,13 @@ export function createDocRoom(
         ) {
           const queued = pendingHydratedDiff;
           pendingHydratedDiff = null;
-          if (updateAcks) awaitingAcks++;
-          sendUpdate?.(queued, null);
+          sendHydratedDiff(queued);
           draining = true;
           clearTimeout(drainTimer);
           drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
         }
-        unsent = pendingHydratedDiff !== null;
+        unsent =
+          pendingHydratedDiff !== null || unacknowledgedHydratedDiff !== null;
       } else if (!hadEdit) {
         pendingHydratedDiff = null;
         unsent = false;
@@ -1093,6 +1123,7 @@ export function createDocRoom(
       persistence?.destroy(discard);
       persistence = null;
       pendingHydratedDiff = null;
+      unacknowledgedHydratedDiff = null;
       provider.destroy();
       ydoc.destroy();
     },
