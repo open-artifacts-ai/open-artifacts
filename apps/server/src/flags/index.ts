@@ -1,9 +1,14 @@
 import {
+  betaCatalogEntry,
   DEFAULT_RUNTIME_FLAGS,
+  flagRequires,
+  LABS_EARLY_ACCESS_FLAG,
+  type LabsPrefs,
   type Member,
   parseFeatures,
   parseFlagOverrides,
   planOf,
+  RUNTIME_FLAGS,
   type RuntimeFlagKey,
   type RuntimeFlags,
 } from "@oa/shared";
@@ -11,10 +16,12 @@ import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { logError } from "../log.js";
 import {
-  evaluateSnapshot,
+  evaluateSnapshotDetailed,
   type FlagContexts,
   type FlagSnapshot,
+  type SnapshotEvaluation,
 } from "./evaluator.js";
+import { readLabsPrefs } from "./labs.js";
 
 /**
  * The Workers-safe Quonfig evaluator (#3947). Quonfig's Node SDK imports
@@ -30,6 +37,20 @@ import {
  * calls are made; evaluation is DEFAULT_RUNTIME_FLAGS + FLAG_OVERRIDES +
  * the legacy FEATURES=page_chat. Any fetch/parse failure fails closed to the
  * same compiled result and never 500s a request.
+ *
+ * Unified precedence (#4308), the same with and without Quonfig:
+ *   1. FLAG_OVERRIDES (and the legacy FEATURES=page_chat) always win.
+ *   2. Hosted: a Quonfig kill switch (`kill.<flagKey>` evaluating true,
+ *      evaluator.ts) forces the flag off.
+ *   3. Quonfig's own value for the flag when its rules matched, else the
+ *      compiled default. `true` here is on (GA default or rollout).
+ *   4. Workspace Early Access (`labs_flags`, labs.ts), only while
+ *      `labs.early_access` is on and only for `beta` catalog flags: on when
+ *      listed in `enabled`, or `autoEnroll` and not in `disabled`, and every
+ *      flag it `requires` resolves on. Otherwise off.
+ * A Quonfig `false` is "not rolled out here", never a kill, so it does not
+ * block self-enrollment. Runtime flags are rollout switches only: billing
+ * (TIER_FEATURES) and authz are checked separately and never read these.
  */
 
 const TTL_MS = 30_000;
@@ -150,9 +171,109 @@ export function finalizeFlags(env: Env, evaluated: RuntimeFlags): RuntimeFlags {
   return out;
 }
 
-/** The compiled result with no network: defaults + overrides + legacy chat. */
-export function offlineFlags(env: Env): RuntimeFlags {
-  return finalizeFlags(env, { ...DEFAULT_RUNTIME_FLAGS });
+/** Which layer decided a flag (resolveFlagsDetailed). */
+export type FlagSource =
+  | "operator" // FLAG_OVERRIDES or FEATURES=page_chat
+  | "kill" // a Quonfig kill switch
+  | "rollout" // Quonfig's own rules said true
+  | "default" // the compiled default is on (GA)
+  | "workspace" // the workspace's Early Access opt-in
+  | "off"; // nothing turned it on
+
+export type ResolvedFlags = {
+  flags: RuntimeFlags;
+  source: Record<RuntimeFlagKey, FlagSource>;
+};
+
+type Layered = { value: boolean; source: FlagSource };
+
+/**
+ * The unified precedence (see the header) over one Quonfig evaluation
+ * (undefined: offline, no QUONFIG_SDK_KEY) and the workspace's prefs (null:
+ * none, or not read). Pure and synchronous.
+ */
+export function resolveFlagsDetailed(
+  env: Env,
+  quonfig: SnapshotEvaluation | undefined,
+  prefs: LabsPrefs | null,
+): ResolvedFlags {
+  const overrides = parseFlagOverrides(env.FLAG_OVERRIDES);
+  const legacyChat = legacyPageChatOn(env);
+  const base = (key: RuntimeFlagKey): Layered => {
+    if (key === "comments.page_chat" && legacyChat)
+      return { value: true, source: "operator" };
+    const forced = overrides[key];
+    if (forced !== undefined) return { value: forced, source: "operator" };
+    if (quonfig?.killed.has(key)) return { value: false, source: "kill" };
+    const q = quonfig?.values[key];
+    if (q === true) return { value: true, source: "rollout" };
+    if (q === undefined && DEFAULT_RUNTIME_FLAGS[key])
+      return { value: true, source: "default" };
+    return { value: false, source: "off" };
+  };
+
+  // Workspace opt-ins apply only while Early Access itself is on (an
+  // internal flag, so the workspace layer never decides it).
+  const labs = base(LABS_EARLY_ACCESS_FLAG).value ? prefs : null;
+  const memo = new Map<RuntimeFlagKey, Layered>();
+  const resolving = new Set<RuntimeFlagKey>();
+  const resolve = (key: RuntimeFlagKey): Layered => {
+    const known = memo.get(key);
+    if (known) return known;
+    let out = base(key);
+    if (
+      out.source === "off" &&
+      labs &&
+      betaCatalogEntry(key) &&
+      !resolving.has(key) &&
+      (labs.enabled.includes(key) ||
+        (labs.autoEnroll && !labs.disabled.includes(key)))
+    ) {
+      resolving.add(key);
+      // A dependent is on only when everything it requires is on.
+      if (flagRequires(key).every((parent) => resolve(parent).value))
+        out = { value: true, source: "workspace" };
+      resolving.delete(key);
+    }
+    memo.set(key, out);
+    return out;
+  };
+
+  const flags = { ...DEFAULT_RUNTIME_FLAGS };
+  const source = {} as Record<RuntimeFlagKey, FlagSource>;
+  for (const key of RUNTIME_FLAGS) {
+    const r = resolve(key);
+    flags[key] = r.value;
+    source[key] = r.source;
+  }
+  return { flags, source };
+}
+
+/**
+ * The result with no network: defaults + overrides + legacy chat, plus the
+ * workspace's Early Access opt-ins when `prefs` is given (self-hosted).
+ */
+export function offlineFlags(
+  env: Env,
+  prefs: LabsPrefs | null = null,
+): RuntimeFlags {
+  return resolveFlagsDetailed(env, undefined, prefs).flags;
+}
+
+/**
+ * Apply the workspace layer: reads `labs_flags` (cached) only when
+ * `labs.early_access` is on before it, so an install with Early Access off
+ * pays no D1 read.
+ */
+async function withWorkspace(
+  env: Env,
+  quonfig: SnapshotEvaluation | undefined,
+  now?: () => number,
+): Promise<ResolvedFlags> {
+  const before = resolveFlagsDetailed(env, quonfig, null);
+  if (!before.flags[LABS_EARLY_ACCESS_FLAG]) return before;
+  const prefs = await readLabsPrefs(env, { now });
+  return resolveFlagsDetailed(env, quonfig, prefs);
 }
 
 /** Parse the /api/v2/configs envelope; undefined when it is not one. */
@@ -291,18 +412,16 @@ export function resetFlagsMemoryCache(): void {
   memory.clear();
 }
 
+/** What the snapshot says for this user (flags and kill switches). */
 function evaluateForUser(
   env: Env,
   user: FlagUser,
   snapshot: FlagSnapshot,
-): RuntimeFlags {
-  return finalizeFlags(
-    env,
-    evaluateSnapshot(
-      snapshot,
-      env.QUONFIG_ENV ?? snapshot.environment,
-      buildFlagContexts(env, user),
-    ),
+): SnapshotEvaluation {
+  return evaluateSnapshotDetailed(
+    snapshot,
+    env.QUONFIG_ENV ?? snapshot.environment,
+    buildFlagContexts(env, user),
   );
 }
 
@@ -317,39 +436,45 @@ export async function cachedRuntimeFlags(
   user: FlagUser,
   opts: Pick<RuntimeFlagOptions, "cache" | "now"> = {},
 ): Promise<RuntimeFlags> {
-  if (!env.QUONFIG_SDK_KEY) return offlineFlags(env);
+  if (!env.QUONFIG_SDK_KEY)
+    return (await withWorkspace(env, undefined, opts.now)).flags;
 
   const now = opts.now ?? (() => Date.now());
   const digest = await cacheDigest(env);
 
   const mem = memory.get(digest);
   if (mem && now() - mem.at < TTL_MS)
-    return evaluateForUser(env, user, mem.snapshot);
+    return (
+      await withWorkspace(env, evaluateForUser(env, user, mem.snapshot), now)
+    ).flags;
 
   const cached = await readCache(opts.cache ?? defaultCache(), digest);
   if (cached && now() - cached.at < TTL_MS) {
     remember(digest, cached);
-    return evaluateForUser(env, user, cached.snapshot);
+    return (
+      await withWorkspace(env, evaluateForUser(env, user, cached.snapshot), now)
+    ).flags;
   }
 
+  // Cold: no kill switch is known, so no workspace opt-in applies either.
   return offlineFlags(env);
 }
 
 /**
- * The evaluated runtime flags for this request. Cached, fail-safe, offline
- * by default. Never throws: every path returns a compiled flag set.
+ * The current Quonfig evaluation for this user: `undefined` offline (no
+ * QUONFIG_SDK_KEY), `null` when Quonfig is unreachable or malformed.
  */
-export async function runtimeFlags(
+async function quonfigFor(
   env: Env,
   user: FlagUser,
-  ctx?: Pick<ExecutionContext, "waitUntil">,
-  opts: RuntimeFlagOptions = {},
-): Promise<RuntimeFlags> {
-  if (!env.QUONFIG_SDK_KEY) return offlineFlags(env);
+  ctx: Pick<ExecutionContext, "waitUntil"> | undefined,
+  opts: RuntimeFlagOptions,
+): Promise<SnapshotEvaluation | undefined | null> {
+  if (!env.QUONFIG_SDK_KEY) return undefined;
 
   const now = opts.now ?? (() => Date.now());
   const digest = await cacheDigest(env);
-  const evaluate = (snapshot: FlagSnapshot): RuntimeFlags =>
+  const evaluate = (snapshot: FlagSnapshot): SnapshotEvaluation =>
     evaluateForUser(env, user, snapshot);
 
   const allowStale = opts.allowStale !== false;
@@ -387,6 +512,35 @@ export async function runtimeFlags(
     else void write;
     return evaluate(snapshot);
   }
-  // Unreachable or malformed: fail closed to compiled defaults.
-  return offlineFlags(env);
+  return null;
+}
+
+/**
+ * The evaluated runtime flags for this request, with which layer decided
+ * each one (Settings -> Early Access shows it). Never throws.
+ */
+export async function runtimeFlagsDetailed(
+  env: Env,
+  user: FlagUser,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts: RuntimeFlagOptions = {},
+): Promise<ResolvedFlags> {
+  const quonfig = await quonfigFor(env, user, ctx, opts);
+  // Unreachable or malformed: fail closed to compiled defaults. No kill
+  // switch is known, so no workspace opt-in applies either.
+  if (quonfig === null) return resolveFlagsDetailed(env, undefined, null);
+  return withWorkspace(env, quonfig, opts.now);
+}
+
+/**
+ * The evaluated runtime flags for this request. Cached, fail-safe, offline
+ * by default. Never throws: every path returns a compiled flag set.
+ */
+export async function runtimeFlags(
+  env: Env,
+  user: FlagUser,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts: RuntimeFlagOptions = {},
+): Promise<RuntimeFlags> {
+  return (await runtimeFlagsDetailed(env, user, ctx, opts)).flags;
 }

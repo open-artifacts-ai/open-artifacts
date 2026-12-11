@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  betaCatalogEntry,
   DEFAULT_RUNTIME_FLAGS,
+  EarlyAccessPatchSchema,
+  earlyAccessFlagKeys,
+  flagRequires,
   isRuntimeFlagKey,
   parseFlagOverrides,
+  RUNTIME_FLAG_CATALOG,
   RUNTIME_FLAGS,
+  type RuntimeFlagKey,
   RuntimeFlagsSchema,
+  runtimeFlagTier,
 } from "../src/flags.js";
 
 describe("runtime flag registry (#3947)", () => {
@@ -31,6 +38,7 @@ describe("runtime flag registry (#3947)", () => {
       "library.dnd_context_menu",
       "memory.enabled",
       "analytics.mcp_tracking",
+      "labs.early_access",
       "desktop.app",
       "desktop.local_sync",
     ]);
@@ -199,5 +207,118 @@ describe("parseFlagOverrides", () => {
     expect(parseFlagOverrides("folders.enabled=")).toEqual({
       "folders.enabled": true,
     });
+  });
+});
+
+describe("Early Access catalog (#4308)", () => {
+  it("places every runtime flag, and nothing else", () => {
+    expect(Object.keys(RUNTIME_FLAG_CATALOG).sort()).toEqual(
+      [...RUNTIME_FLAGS].sort(),
+    );
+  });
+
+  it("keeps rollout plumbing, retired and WIP flags internal", () => {
+    for (const key of [
+      "docs.enabled",
+      "analytics.mcp_tracking",
+      "comments.page_chat",
+      "labs.early_access",
+      "comments.ask_cards_v2",
+      "agents.consolidated_view",
+      "auth.readonly_tokens",
+      "asks.phase2",
+      "library.header_v2",
+      "library.dnd_context_menu",
+    ] as const)
+      expect(RUNTIME_FLAG_CATALOG[key].tier, key).toBe("internal");
+  });
+
+  it("offers the curated user-facing features as beta", () => {
+    expect(earlyAccessFlagKeys()).toEqual([
+      "design.enabled",
+      "slides.enabled",
+      "slides.manual_edit",
+      "folders.enabled",
+      "artifacts.pdf_export",
+      "artifacts.streams",
+      "artifacts.slug_urls",
+      "artifacts.esigning",
+      "docs.suggesting_and_ask_bar",
+      "inbox.search_v2",
+      "artifacts.inline_edit",
+      "memory.enabled",
+    ]);
+  });
+
+  it("gives every beta flag a plain title, one sentence and a stage", () => {
+    for (const key of RUNTIME_FLAGS) {
+      const entry = RUNTIME_FLAG_CATALOG[key];
+      if (entry.tier !== "beta") continue;
+      expect(entry.title.trim().length, key).toBeGreaterThan(0);
+      expect(entry.title.length, key).toBeLessThanOrEqual(40);
+      expect(entry.description, key).toMatch(/^[A-Z].*\.$/);
+      // One sentence: a single full stop, at the end.
+      expect(entry.description.split(". ").length, key).toBe(1);
+      expect(["beta", "preview"], key).toContain(entry.stage);
+    }
+  });
+
+  it("marks ga exactly the flags compiled on", () => {
+    for (const key of RUNTIME_FLAGS)
+      if (RUNTIME_FLAG_CATALOG[key].tier === "ga")
+        expect(DEFAULT_RUNTIME_FLAGS[key], key).toBe(true);
+  });
+
+  it("graduates a beta flag out of Early Access once compiled on", () => {
+    const key = "slides.enabled";
+    expect(runtimeFlagTier(key)).toBe("beta");
+    const saved = DEFAULT_RUNTIME_FLAGS[key];
+    try {
+      (DEFAULT_RUNTIME_FLAGS as Record<string, boolean>)[key] = true;
+      expect(runtimeFlagTier(key)).toBe("ga");
+      expect(betaCatalogEntry(key)).toBeNull();
+      expect(earlyAccessFlagKeys()).not.toContain(key);
+    } finally {
+      (DEFAULT_RUNTIME_FLAGS as Record<string, boolean>)[key] = saved;
+    }
+  });
+
+  it("has slides.manual_edit require slides.enabled", () => {
+    expect(flagRequires("slides.manual_edit")).toEqual(["slides.enabled"]);
+  });
+
+  it("only requires existing beta flags, with no cycles", () => {
+    for (const key of RUNTIME_FLAGS) {
+      for (const parent of flagRequires(key)) {
+        expect(isRuntimeFlagKey(parent), `${key} -> ${parent}`).toBe(true);
+        expect(RUNTIME_FLAG_CATALOG[parent].tier, `${key} -> ${parent}`).toBe(
+          "beta",
+        );
+      }
+    }
+    const state = new Map<RuntimeFlagKey, "visiting" | "done">();
+    const visit = (key: RuntimeFlagKey, path: RuntimeFlagKey[]) => {
+      if (state.get(key) === "done") return;
+      if (state.get(key) === "visiting")
+        throw new Error(`requires cycle: ${[...path, key].join(" -> ")}`);
+      state.set(key, "visiting");
+      for (const parent of flagRequires(key)) visit(parent, [...path, key]);
+      state.set(key, "done");
+    };
+    for (const key of RUNTIME_FLAGS) expect(() => visit(key, [])).not.toThrow();
+  });
+
+  it("refuses a patch with fields it does not know", () => {
+    expect(EarlyAccessPatchSchema.safeParse({ probe: 1 }).success).toBe(false);
+    expect(
+      EarlyAccessPatchSchema.safeParse({
+        autoEnroll: true,
+        flags: { "slides.enabled": true },
+      }).success,
+    ).toBe(true);
+    expect(
+      EarlyAccessPatchSchema.safeParse({ flags: { "slides.enabled": "yes" } })
+        .success,
+    ).toBe(false);
   });
 });
