@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.421.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.0...v0.421.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **library:** suppress native drag ghost under the DnD pill ([#4328](https://github.com/open-artifacts-ai/open-artifacts/issues/4328)) ([#4330](https://github.com/open-artifacts-ai/open-artifacts/issues/4330)) ([40d520d](https://github.com/open-artifacts-ai/open-artifacts/commit/40d520d6f4c3e5ab2195aacad067edc55417643a))
+* **memory:** one header and the real agent face on the always-on memory ask card ([#4331](https://github.com/open-artifacts-ai/open-artifacts/issues/4331)) ([#4334](https://github.com/open-artifacts-ai/open-artifacts/issues/4334)) ([db54df2](https://github.com/open-artifacts-ai/open-artifacts/commit/db54df22397b092f694860ab50d53fe30f689f9f))
+
 ## [0.421.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.420.0...v0.421.0) (2026-12-11)
 
 
