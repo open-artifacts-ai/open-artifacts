@@ -104,6 +104,12 @@ try {
   if (!result.chromeUrl.startsWith("app://desktop/")) {
     throw new Error(`Unexpected chrome URL: ${result.chromeUrl}`);
   }
+  if (
+    !result.homeUrl.startsWith("https://") ||
+    result.homeUrl.includes("attacker.example.com")
+  ) {
+    throw new Error(`Unexpected packaged home URL: ${result.homeUrl}`);
+  }
   if (!result.httpRejected) {
     throw new Error("Packaged app failed to reject http://127.0.0.1 tab");
   }

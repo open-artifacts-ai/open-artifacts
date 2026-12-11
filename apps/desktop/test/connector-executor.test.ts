@@ -134,9 +134,11 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       '# [mcp_servers.open-artifacts]\nmodel = "o4-mini"\n',
     );
 
+    const testPlatform: NodeJS.Platform =
+      process.platform === "win32" ? "win32" : "darwin";
     const appData = join(home, "AppData", "Roaming");
     const detected = detectConnectors({
-      platform: process.platform,
+      platform: testPlatform,
       env: { homeDir: home, appData },
       installedAppPaths: new Set([
         "/Applications/Claude.app",
@@ -149,7 +151,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     expect(byId.get("cursor")?.status).toBe("not_installed");
     expect(byId.get("codex")?.detected).toBe(true);
     expect(byId.get("codex")?.status).toBe("not_installed");
-    if (process.platform === "darwin") {
+    if (testPlatform === "darwin") {
       expect(byId.get("claude-desktop")?.detected).toBe(true);
       expect(byId.get("vscode")?.detected).toBe(true);
     }
@@ -158,6 +160,8 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
 
   it("writes Claude Desktop (restart_needed), VS Code JSONC, and Codex TOML configs atomically and returns manualSnippet on failure", async () => {
     const home = makeTempDir();
+    const testPlatform: NodeJS.Platform =
+      process.platform === "win32" ? "win32" : "darwin";
     const appData = join(home, "AppData", "Roaming");
     const hostEnv = { homeDir: home, appData };
     const mcpEntry = {
@@ -168,7 +172,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
 
     // 1. Claude Desktop -> restart_needed after backup-first atomic write + probe pass.
     const claudeRes = await connectConnector("claude-desktop", {
-      platform: process.platform,
+      platform: testPlatform,
       env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({ ok: true }),
@@ -177,7 +181,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     expect(claudeRes.status).toBe("restart_needed");
     const claudePath = resolveConnectorConfigPath(
       "claude-desktop",
-      process.platform,
+      testPlatform,
       hostEnv,
     );
     expect(claudePath).not.toBeNull();
@@ -189,7 +193,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     // 2. VS Code JSONC -> connected after probe pass.
     const vscodePath = resolveConnectorConfigPath(
       "vscode",
-      process.platform,
+      testPlatform,
       hostEnv,
     ) as string;
     const vscodeDir = dirname(vscodePath);
@@ -199,7 +203,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       `{\n  // Existing user config\n  "servers": { "docs": { "url": "https://docs.example.com/mcp", }, },\n}\n`,
     );
     const vscodeRes = await connectConnector("vscode", {
-      platform: process.platform,
+      platform: testPlatform,
       env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({ ok: true }),
@@ -217,7 +221,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       "# Keep Codex comment\nfeatures = { fast = true }\n",
     );
     const codexRes = await connectConnector("codex", {
-      platform: process.platform,
+      platform: testPlatform,
       env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({ ok: true }),
@@ -242,7 +246,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     }
     if (createdSymlink) {
       const symRes = await connectConnector("cursor", {
-        platform: process.platform,
+        platform: testPlatform,
         env: hostEnv,
         entry: mcpEntry,
         verifyHandshake: async () => ({ ok: true }),
@@ -263,7 +267,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       "mcp_config.json",
     );
     const probeFail = await connectConnector("antigravity", {
-      platform: process.platform,
+      platform: testPlatform,
       env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({
@@ -284,7 +288,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       '{\n  // Keep existing Claude Code config\n  "mcpServers": {}\n}\n';
     writeFileSync(claudeCodePath, originalClaudeCode);
     const probeFailExisting = await connectConnector("claude-code", {
-      platform: process.platform,
+      platform: testPlatform,
       env: hostEnv,
       entry: mcpEntry,
       verifyHandshake: async () => ({
