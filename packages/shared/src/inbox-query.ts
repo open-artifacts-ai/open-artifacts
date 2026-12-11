@@ -967,6 +967,15 @@ export type InboxSearchScope = z.infer<typeof InboxSearchScopeSchema>;
 export const InboxSearchGroupSchema = z.enum(["date", "page"]);
 export type InboxSearchGroup = z.infer<typeof InboxSearchGroupSchema>;
 
+export const INBOX_SEARCH_SORT_VALUES = [
+  "newest",
+  "oldest",
+  "priority",
+  "unread",
+] as const;
+export const InboxSearchSortSchema = z.enum(INBOX_SEARCH_SORT_VALUES);
+export type InboxSearchSort = z.infer<typeof InboxSearchSortSchema>;
+
 export const InboxFacetKindSchema = z.enum(["page", "folder", "from"]);
 export type InboxFacetKind = z.infer<typeof InboxFacetKindSchema>;
 
@@ -987,6 +996,7 @@ export const InboxSearchQuerySchema = z.object({
   q: z.string().default(""),
   scope: InboxSearchScopeSchema.default("all"),
   group: InboxSearchGroupSchema.default("date"),
+  sort: InboxSearchSortSchema.default("newest"),
   page: QueryInt(1, 1, INBOX_SEARCH_MAX_PAGE),
   limit: QueryInt(INBOX_SEARCH_DEFAULT_LIMIT, 1, INBOX_SEARCH_MAX_LIMIT),
   splitLiveAway: QueryOptionalBool,
@@ -1060,6 +1070,7 @@ export const InboxSearchResponseSchema = z.object({
   hasMore: z.boolean(),
   scope: InboxSearchScopeSchema,
   group: InboxSearchGroupSchema,
+  sort: InboxSearchSortSchema.optional(),
   parsed: ParsedInboxQuerySchema,
   splitLiveAway: InboxSplitLiveAwaySchema.optional(),
 });

@@ -7,6 +7,8 @@ import {
   InboxSearchGroupSchema,
   type InboxSearchScope,
   InboxSearchScopeSchema,
+  type InboxSearchSort,
+  InboxSearchSortSchema,
   parseInboxQuery,
 } from "@oa/shared";
 import type { InboxTab } from "./InboxPage";
@@ -16,6 +18,7 @@ export type InboxUrlSearch = {
   q?: string;
   scope?: InboxSearchScope;
   group?: InboxSearchGroup;
+  sort?: InboxSearchSort;
   page?: number;
 };
 
@@ -23,6 +26,7 @@ export type InboxSearchState = {
   q: string;
   scope: InboxSearchScope;
   group: InboxSearchGroup;
+  sort: InboxSearchSort;
   page: number;
 };
 
@@ -111,17 +115,17 @@ export function resolveInboxSearchState(
   const group: InboxSearchGroup = groupParsed.success
     ? groupParsed.data
     : "date";
+  const sortParsed = InboxSearchSortSchema.safeParse(search.sort);
+  const sort: InboxSearchSort = sortParsed.success ? sortParsed.data : "newest";
   const page = normalizePageParam(search.page) ?? 1;
   const q = typeof search.q === "string" ? search.q : "";
-  return { q, scope, group, page };
+  return { q, scope, group, sort, page };
 }
 
 export function toInboxUrlSearch(
   state: InboxSearchState,
 ): Record<string, string | number> {
   const out: Record<string, string | number> = {};
-  // #4358: the Decisions tab's address is /inbox?tab=decisions (the target of
-  // the old /decisions route), not ?scope=decisions.
   if (state.scope === "decisions") out.tab = "decisions";
   const trimmedQ = state.q.trim();
   if (trimmedQ) out.q = trimmedQ;
@@ -129,6 +133,7 @@ export function toInboxUrlSearch(
     out.scope = state.scope;
   }
   if (state.group !== "date") out.group = state.group;
+  if (state.sort !== "newest") out.sort = state.sort;
   if (state.page > 1) out.page = state.page;
   return out;
 }

@@ -121,14 +121,38 @@ describe("waitingSince (the rule)", () => {
   it("the later of the hub's start and the ask's time; a bad time keeps the hub's", () => {
     const asked = "2026-11-18T10:00:00.000Z";
     const t = Date.parse(asked);
-    expect(waitingSince(t - 6 * 86_400_000, asked)).toBe(t);
-    expect(waitingSince(t + 60_000, asked)).toBe(t + 60_000);
-    expect(waitingSince(5, "not a date")).toBe(5);
-    expect(waitingSince(undefined, asked)).toBeUndefined();
-    // A non-finite hub time is no wait, whatever the ask's time.
+    const now = t + 3 * 86_400_000;
+    expect(waitingSince(t - 6 * 86_400_000, asked, now)).toBe(t);
+    expect(waitingSince(t + 60_000, asked, now)).toBe(t + 60_000);
+    expect(waitingSince(5, "not a date", 100)).toBe(5);
+    expect(waitingSince(undefined, asked, now)).toBeUndefined();
     for (const bad of [Number.NaN, Infinity, -Infinity])
       for (const at of [asked, "not a date"])
-        expect(waitingSince(bad, at)).toBeUndefined();
+        expect(waitingSince(bad, at, now)).toBeUndefined();
+  });
+
+  it("returns undefined for asks older than INBOX_STALE_DAYS (#4377)", () => {
+    const DAY = 86_400_000;
+    const now = Date.parse("2026-12-11T12:00:00.000Z");
+    const freshAsked = "2026-12-10T12:00:00.000Z";
+    const staleAsked = "2026-12-01T00:00:00.000Z";
+    const hubTime = Date.parse(freshAsked) - 2 * DAY;
+    const staleHubTime = Date.parse(staleAsked) - DAY;
+
+    // Fresh: 1 day old
+    expect(waitingSince(hubTime, freshAsked, now)).toBe(Date.parse(freshAsked));
+
+    // Exactly 7 days: not stale (> not >=)
+    const boundary = "2026-12-04T12:00:00.000Z";
+    const bMs = Date.parse(boundary);
+    expect(waitingSince(bMs, boundary, now)).toBe(bMs);
+
+    // 7 days + 1 ms: stale
+    const justPast = new Date(bMs - 1).toISOString();
+    expect(waitingSince(bMs - 1, justPast, now)).toBeUndefined();
+
+    // 10+ days old: stale
+    expect(waitingSince(staleHubTime, staleAsked, now)).toBeUndefined();
   });
 });
 

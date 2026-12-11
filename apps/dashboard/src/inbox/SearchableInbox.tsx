@@ -3,6 +3,7 @@ import {
   INBOX_SAVED_FILTER_NAME_MAX,
   INBOX_SAVED_FILTERS_MAX,
   INBOX_SEARCH_DEFAULT_LIMIT,
+  INBOX_SEARCH_SORT_VALUES,
   type InboxBulkBody,
   type InboxFacetItem,
   type InboxSavedFilter,
@@ -12,11 +13,13 @@ import {
   type InboxSearchItem,
   type InboxSearchPageGroup,
   type InboxSearchScope,
+  type InboxSearchSort,
   parseInboxQuery,
 } from "@oa/shared";
 import { Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import {
+  ArrowDownUp,
   BellOff,
   Bookmark,
   Bot,
@@ -93,6 +96,36 @@ import {
   writePinnedSavedFilterIds,
 } from "./searchModel";
 import "./searchable-inbox.css";
+
+const SORT_OPTIONS: readonly {
+  value: InboxSearchSort;
+  label: string;
+  sublabel: string;
+  isDefault: boolean;
+}[] = INBOX_SEARCH_SORT_VALUES.map((v) => ({
+  value: v,
+  label:
+    v === "newest"
+      ? "Newest first"
+      : v === "oldest"
+        ? "Oldest first"
+        : v === "priority"
+          ? "Priority"
+          : "Unread first",
+  sublabel:
+    v === "newest"
+      ? "Most recent items on top"
+      : v === "oldest"
+        ? "Oldest items on top"
+        : v === "priority"
+          ? "Urgency then recency"
+          : "Unread items on top",
+  isDefault: v === "newest",
+}));
+
+function sortLabel(sort: InboxSearchSort): string {
+  return SORT_OPTIONS.find((o) => o.value === sort)?.label ?? "Newest first";
+}
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -410,7 +443,12 @@ function InboxRow({
               <span className="oa-ib-pill oa-ib-pill-warn">{waitText(ms)}</span>
             )}
             {item.urgency === "approval" && (
-              <span className="oa-ib-pill oa-ib-pill-danger">Approval</span>
+              <span
+                className="oa-ib-pill oa-ib-pill-danger"
+                title="This ask requires your explicit approval before the agent can proceed"
+              >
+                Approval
+              </span>
             )}
             {item.snoozed && (
               <span className="oa-ib-pill oa-ib-pill-muted">Snoozed</span>
@@ -578,6 +616,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const [acActiveIdx, setAcActiveIdx] = useState(0);
   const [savedOpen, setSavedOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
   const [awayOpen, setAwayOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
     () => new Set(),
@@ -610,6 +649,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const openSaveFormBtnRef = useRef<HTMLButtonElement>(null);
   const editFilterBtnRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const shortcutsWrapRef = useRef<HTMLDivElement>(null);
+  const sortWrapRef = useRef<HTMLDivElement>(null);
   const filterNameInputRef = useRef<HTMLInputElement>(null);
   const snoozeFirstItemRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef<Map<string, HTMLLIElement>>(new Map());
@@ -693,6 +733,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         q: next.q !== undefined ? next.q : state.q,
         scope: next.scope !== undefined ? next.scope : state.scope,
         group: next.group !== undefined ? next.group : state.group,
+        sort: next.sort !== undefined ? next.sort : state.sort,
         page: next.page !== undefined ? next.page : state.page,
       };
       void navigate({
@@ -701,7 +742,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         replace: opts?.replace ?? false,
       });
     },
-    [navigate, state.group, state.page, state.q, state.scope],
+    [navigate, state.group, state.sort, state.page, state.q, state.scope],
   );
 
   // Debounce free-form typing into URL + search API so rapid typing stays crisp.
@@ -718,6 +759,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       q: state.q,
       scope: state.scope,
       group: state.group,
+      sort: state.sort,
       page: state.page,
       limit: INBOX_SEARCH_DEFAULT_LIMIT,
     },
@@ -945,6 +987,22 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [shortcutsOpen]);
 
+  // Close Sort popover on outside pointer down.
+  useEffect(() => {
+    if (!sortOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        sortWrapRef.current &&
+        e.target instanceof Node &&
+        !sortWrapRef.current.contains(e.target)
+      ) {
+        setSortOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [sortOpen]);
+
   // Focus inline Save filter form on open, and restore focus to its opener button on Escape/Cancel.
   useEffect(() => {
     if (filterDialog !== null) {
@@ -1038,6 +1096,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   ]);
 
   const isPlaceholder = searchQuery.isPlaceholderData;
+  const isRefetching = searchQuery.isFetching && !searchQuery.isPending;
   const triageDisabled = bulkTriage.isPending || isPlaceholder;
 
   // Reset focused row & selection when query/scope/page/group changes so stale IDs are never triaged.
@@ -1864,10 +1923,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     setAcOpen(false);
     setSavedOpen(false);
     setShortcutsOpen(false);
+    setSortOpen(false);
     setSnoozeTarget(null);
     setActiveFilterId(null);
     setQueryFromRaw("");
-    commitState({ scope, q: "", page: 1 });
+    commitState({ scope, q: "", page: 1, sort: "newest" });
   };
 
   const handleSelectPreset = (presetId: string) => {
@@ -1886,6 +1946,12 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     if (group === state.group) return;
     setExpandedGroups(new Set());
     commitState({ group, page: 1 });
+  };
+
+  const handleSortChange = (sort: InboxSearchSort) => {
+    setSortOpen(false);
+    if (sort === state.sort) return;
+    commitState({ sort, page: 1 });
   };
 
   const handleClearQuery = () => {
@@ -2346,6 +2412,69 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             </button>
           </div>
 
+          <div className="oa-ib-sort-wrap" ref={sortWrapRef}>
+            <button
+              type="button"
+              className={`oa-ib-sort-trigger${state.sort !== "newest" ? " accent" : ""}`}
+              data-inbox-sort-trigger=""
+              aria-haspopup="listbox"
+              aria-expanded={sortOpen}
+              onClick={() => {
+                setAcOpen(false);
+                setSavedOpen(false);
+                setShortcutsOpen(false);
+                setSnoozeTarget(null);
+                setSortOpen((o) => !o);
+              }}
+            >
+              <ArrowDownUp size={13} aria-hidden="true" />
+              <span className="oa-ib-sort-label">
+                Sort: {sortLabel(state.sort)}
+              </span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </button>
+            {sortOpen && (
+              <div
+                role="listbox"
+                aria-label="Sort order"
+                data-inbox-sort-menu=""
+                className="oa-ib-sort-menu"
+              >
+                {SORT_OPTIONS.map((opt) => {
+                  const active = state.sort === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      data-inbox-sort-option={opt.value}
+                      className={`oa-ib-sort-item${active ? " active" : ""}`}
+                      onClick={() => handleSortChange(opt.value)}
+                    >
+                      <span className="oa-ib-sort-check">
+                        {active ? "✓" : ""}
+                      </span>
+                      <span className="oa-ib-sort-opt-body">
+                        <span className="oa-ib-sort-opt-label">
+                          {opt.label}
+                          {opt.isDefault && (
+                            <span className="oa-ib-sort-default-badge">
+                              Default
+                            </span>
+                          )}
+                        </span>
+                        <span className="oa-ib-sort-opt-sub">
+                          {opt.sublabel}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
             <button
               type="button"
@@ -2359,6 +2488,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 setAcOpen(false);
                 setSavedOpen(false);
                 setSnoozeTarget(null);
+                setSortOpen(false);
                 setShortcutsOpen((o) => !o);
               }}
             >
@@ -3094,6 +3224,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               ) : (
                 <span>
                   Showing {startIdx}-{endIdx} of {total}
+                  {state.sort !== "newest" &&
+                    ` · sorted by ${sortLabel(state.sort)}`}
                   {splitMeta?.enabled
                     ? ` · ${splitMeta.liveCount} live, ${splitMeta.awayCount} away`
                     : ""}
@@ -3240,7 +3372,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         </div>
 
         {/* Results Stream inside Single Flat Box */}
-        <div className="oa-ib-stream-host" data-inbox-stream="">
+        <div
+          className={`oa-ib-stream-host${isRefetching ? " oa-ib-loading" : ""}`}
+          data-inbox-stream=""
+          aria-busy={isRefetching || undefined}
+        >
           {searchQuery.isError ? (
             <div role="alert" data-inbox-error="" className="oa-ib-state-body">
               <p>Couldn't load Inbox.</p>

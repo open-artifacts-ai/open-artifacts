@@ -1,9 +1,12 @@
 // "◷ waiting" (#2512, #2761): an open ask is waiting on its person when the
 // asking agent is the person's own and is blocked on the bus right now. One
 // rule for the inbox, the page's ask card and the Library card.
+import { INBOX_STALE_DAYS } from "@oa/shared";
 import type { Env } from "../env.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { agentsWaitingOn } from "./bus.js";
+
+const STALE_MS = INBOX_STALE_DAYS * 24 * 60 * 60 * 1000;
 
 /**
  * When the wait on an ask began: the later of the agent's blocked time (the
@@ -11,14 +14,19 @@ import { agentsWaitingOn } from "./bus.js";
  * it was asked. A bad `askedAt` leaves the hub's time. Undefined: not waiting
  * (also when the hub's time is not a finite number: callers print it as an
  * ISO date, which throws on NaN or Infinity).
+ *
+ * Returns undefined for asks older than INBOX_STALE_DAYS (#4377).
  */
 export function waitingSince(
   began: number | undefined,
   askedAt: string,
+  nowMs?: number,
 ): number | undefined {
   if (began === undefined || !Number.isFinite(began)) return undefined;
   const askedMs = Date.parse(askedAt);
   const since = Number.isNaN(askedMs) ? began : Math.max(began, askedMs);
+  const now = nowMs ?? Date.now();
+  if (now - since > STALE_MS) return undefined;
   return since;
 }
 

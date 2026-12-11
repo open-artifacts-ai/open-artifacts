@@ -17,6 +17,7 @@ import {
   type InboxSearchResponse,
   InboxSearchResponseSchema,
   type InboxSearchScope,
+  type InboxSearchSort,
   R,
 } from "@oa/shared";
 import {
@@ -35,6 +36,7 @@ export type InboxSearchParams = {
   q: string;
   scope: InboxSearchScope;
   group: InboxSearchGroup;
+  sort?: InboxSearchSort;
   page: number;
   limit?: number;
   splitLiveAway?: boolean;
@@ -62,6 +64,7 @@ export function buildInboxSearchUrl(params: InboxSearchParams): string {
   if (params.q) sp.set("q", params.q);
   sp.set("scope", params.scope);
   sp.set("group", params.group);
+  if (params.sort && params.sort !== "newest") sp.set("sort", params.sort);
   sp.set("page", String(params.page));
   sp.set("limit", String(params.limit ?? INBOX_SEARCH_DEFAULT_LIMIT));
   if (params.splitLiveAway !== undefined) {
