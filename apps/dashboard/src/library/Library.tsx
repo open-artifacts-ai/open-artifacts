@@ -552,7 +552,7 @@ export function Library({ scope }: { scope: Scope }) {
       {q.isSuccess &&
         items.length === 0 &&
         topFolders.length === 0 &&
-        (headerV2 && asks ? (
+        (headerV2 && asks && !format && !agent && !agentVia && !audience ? (
           <NeedsMyAnswerEmpty
             where={spaceName ?? "Library"}
             onClear={() => setAsks(undefined)}
@@ -855,9 +855,9 @@ export function Library({ scope }: { scope: Scope }) {
             via={agentVia === undefined ? undefined : { label: viaName ?? "" }}
             asks={asks}
             needsCount={
-              asks && !q.isSuccess
-                ? undefined
-                : needsCount(items, Boolean(q.hasNextPage))
+              q.isSuccess
+                ? needsCount(items, Boolean(q.hasNextPage))
+                : undefined
             }
             sort={sort}
             view={view}
