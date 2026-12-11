@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.423.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.422.0...v0.423.0) (2026-12-11)
+
+
+### Features
+
+* **upload:** replace Message field with Folder picker in Create artifact dialog ([#4329](https://github.com/open-artifacts-ai/open-artifacts/issues/4329)) ([#4337](https://github.com/open-artifacts-ai/open-artifacts/issues/4337)) ([31ac844](https://github.com/open-artifacts-ai/open-artifacts/commit/31ac844a83559a23afd00d53ff26dead433a5dfd))
+
 ## [0.422.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.2...v0.422.0) (2026-12-11)
 
 
