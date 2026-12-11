@@ -80,14 +80,23 @@ export const TUNABLES: Record<string, Tunable> = {
   // survives oa:setup --upgrade. Format: comma-separated key or key=value.
   FLAG_OVERRIDES: {
     check: (v) => {
+      let count = 0;
       for (const part of v.split(",")) {
         const item = part.trim();
         if (!item) continue;
+        count++;
         const eq = item.indexOf("=");
         const key = (eq === -1 ? item : item.slice(0, eq)).trim();
         if (!/^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9_]*)*$/i.test(key))
           return `invalid key ${JSON.stringify(key)}: expected dotted flag names like design.enabled`;
+        if (eq !== -1) {
+          const val = item.slice(eq + 1).trim();
+          if (val !== "" && !/^(1|0|true|false|on|off|yes|no)$/i.test(val))
+            return `invalid value ${JSON.stringify(val)} for ${key}: expected true/false (or 1/0, on/off, yes/no)`;
+        }
       }
+      if (count === 0)
+        return "expected comma-separated flag names like labs.early_access";
     },
   },
 };

@@ -1085,7 +1085,7 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
 
   it("rejects values with no recognized runtime flag keys", () => {
     expect(err("FLAG_OVERRIDES", "not.a.real.flag=true")).toMatch(
-      /no recognized runtime flag/,
+      /unknown runtime flag key/,
     );
   });
 
@@ -1229,5 +1229,17 @@ describe("FLAG_OVERRIDES tunable (#4367)", () => {
     expect(r.values.FLAG_OVERRIDES).toBe("design.enabled=true");
     expect(r.ignoredSaved).toContain("FLAG_OVERRIDES");
     expect(r.kept).toEqual(["FLAG_OVERRIDES=design.enabled=true"]);
+  });
+
+  it("rejects comma-only, invalid boolean value, and partially unknown keys", () => {
+    expect(() => parseVarFlags(["FLAG_OVERRIDES=,,,"])).toThrow(
+      /expected comma-separated/,
+    );
+    expect(() =>
+      parseVarFlags(["FLAG_OVERRIDES=design.enabled=maybe"]),
+    ).toThrow(/expected true\/false/);
+    expect(() =>
+      parseVarFlags(["FLAG_OVERRIDES=design.enabled=true,typo.flag=true"]),
+    ).toThrow(/unknown runtime flag key\(s\): typo\.flag/);
   });
 });
