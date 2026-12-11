@@ -13,6 +13,7 @@ import { mountStreams } from "../streams/routes.js";
 import { mountAdmin } from "./admin.js";
 import { mountAgentRequests } from "./agent-requests.js";
 import { mountArtifacts } from "./artifacts.js";
+import { mountAttachments } from "./attachments.js";
 import { mountAudit } from "./audit.js";
 import { mountAuth } from "./auth.js";
 import { mountBilling } from "./billing.js";
@@ -68,6 +69,7 @@ export function mountRoutes(app: AppType): void {
   mountGithub(app);
   mountArtifacts(app);
   mountPins(app);
+  mountAttachments(app);
   mountEsigning(app);
   mountFolders(app);
   mountUploads(app);

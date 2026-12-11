@@ -1403,6 +1403,38 @@ export const SURFACES: readonly Surface[] = [
       badRequest,
     ),
   ),
+  // #4363: a page's attachments (gated by artifacts.attachments). The list
+  // reads like the page; attaching and detaching edit it. Attaching the page
+  // to itself stops at 400 bad_request after the access check; detaching a
+  // page that isn't attached is a 204 that changes nothing.
+  rest(
+    "attachments list",
+    "view",
+    [`GET ${ARTS}/attachments`],
+    read((id) => `${A(id)}/attachments`, 200),
+  ),
+  rest(
+    "attachment attach",
+    "publish",
+    [`POST ${ARTS}/attachments`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/attachments`,
+      (id) => ({ body: { artifactId: id } }),
+      badRequest,
+    ),
+  ),
+  rest(
+    "attachment detach",
+    "publish",
+    [`DELETE ${ARTS}/attachments/:attachedId`],
+    exact(
+      "DELETE",
+      (id) => `${A(id)}/attachments/${SOME_ID}`,
+      () => ({}),
+      status(204),
+    ),
+  ),
   rest(
     "comments post",
     "comments.write",
@@ -2109,6 +2141,21 @@ export const SURFACES: readonly Surface[] = [
     "remove_ask_slot",
     "publish",
     tool("remove_ask_slot", (id) => ({ id, key: "probe-none" })),
+  ),
+  // #4363: attach or detach over MCP (edit on the parent, the service checks).
+  mcp(
+    "attach_artifact",
+    "publish",
+    tool(
+      "attach_artifact",
+      (id) => ({ parentId: id, artifactId: id }),
+      (o) => o.isError && /^bad_request: A page can't be attached/.test(o.text),
+    ),
+  ),
+  mcp(
+    "detach_artifact",
+    "publish",
+    tool("detach_artifact", (id) => ({ parentId: id, artifactId: SOME_ID })),
   ),
   mcp(
     "list_user_decisions",

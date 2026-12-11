@@ -160,6 +160,10 @@ export const CTX_FIELD_SOURCE = {
   inheritedCommentAccess: "row",
   sealed: "row",
   firstThumbnail: "row",
+  // #4363: never set in the vector: the read an attachment inherits from its
+  // parent is decided per page (auth/authz.ts loadAccess), and no list or
+  // search row is ever reached through it, so the vector reads it as absent.
+  inheritedRead: "request",
 } as const satisfies Record<keyof CanCtx, "request" | "row">;
 
 /**

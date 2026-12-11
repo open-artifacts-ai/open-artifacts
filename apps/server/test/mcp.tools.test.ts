@@ -1462,6 +1462,7 @@ describe("MCP tool annotations (#4216)", () => {
       "artifact_data_delete",
       "request_signatures",
       "withdraw_signature_request",
+      "detach_artifact",
     ]);
     const expectedOpenWorld = new Set([
       ...GITHUB_TOOLS,
@@ -1485,6 +1486,8 @@ describe("MCP tool annotations (#4216)", () => {
       "remove_ask_slot",
       "unshare_artifact",
       "withdraw_signature_request",
+      "attach_artifact",
+      "detach_artifact",
     ]);
 
     for (const t of tools) {

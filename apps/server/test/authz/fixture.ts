@@ -106,10 +106,10 @@ const STAGING_SETTINGS: Partial<Env> = {
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
   FEATURES: "spaces,sync_google,content_revocation,page_chat",
-  // #1499, #3488, #3526, #3929, #3996, #4005, #4142, #4143, #4145, #4308: runtime-flagged surfaces are off in production;
+  // #1499, #3488, #3526, #3929, #3996, #4363, #4005, #4142, #4143, #4145, #4308: runtime-flagged surfaces are off in production;
   // the authz matrix proves every route's policy with the flags on.
   FLAG_OVERRIDES:
-    "folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true,library.pins=true",
+    "folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true,library.pins=true,artifacts.attachments=true",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,

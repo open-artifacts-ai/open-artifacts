@@ -142,6 +142,9 @@ const CTX = {
   inheritedCommentAccess: "derived (visibility, caller, space rank)",
   sealed: BOOLS,
   firstThumbnail: BOOLS,
+  // #4363: per-page only (authz.ts inheritedAccess), never a list row.
+  inheritedRead:
+    "derived (an attachment's inherited read, never in the vector)",
   plan: PLANS.map(([p]) => p),
   suspended: BOOLS,
 } satisfies { [K in keyof CanCtx]-?: unknown };
