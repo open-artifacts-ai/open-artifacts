@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.426.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.425.0...v0.426.0) (2026-12-11)
+
+
+### Features
+
+* **desktop:** Electron packaging, macOS .app/.dmg, Windows config, native tray & live Electron E2E ([#4355](https://github.com/open-artifacts-ai/open-artifacts/issues/4355)) ([905b7a8](https://github.com/open-artifacts-ai/open-artifacts/commit/905b7a82c7a01a6fc620c26e21ac7b5b086aecfb))
+
+
+### Bug Fixes
+
+* **memory:** withdraw stale Always-on confirmation cards; clear 409 copy on memory asks ([#4354](https://github.com/open-artifacts-ai/open-artifacts/issues/4354)) ([#4356](https://github.com/open-artifacts-ai/open-artifacts/issues/4356)) ([8913020](https://github.com/open-artifacts-ai/open-artifacts/commit/8913020dfb3043d1f5506f08e08be8507f982c93))
+
 ## [0.425.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.424.0...v0.425.0) (2026-12-11)
 
 
