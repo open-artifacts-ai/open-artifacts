@@ -486,17 +486,20 @@ for (const scheme of ["light", "dark"] as const) {
     await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
     await expect(page.locator(".lib-row").first()).toBeVisible();
 
-    // Switch back to Grid inside folder with header_v2 ON.
+    // Switch back to Grid inside folder with header_v2 ON (#4382: LibraryToolbarV2 View layout toggle).
     await page.goto(
       "/f/FldQ4Launch00001?hosted=solo&flags=folders.enabled,library.header_v2",
     );
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
-    await expect(listBtn).toHaveAttribute("aria-pressed", "true");
-    await gridBtn.click();
+    const v2Layout = page.getByRole("group", { name: "View layout" });
+    const v2GridBtn = v2Layout.getByRole("button", { name: "Grid view" });
+    const v2ListBtn = v2Layout.getByRole("button", { name: "List view" });
+    await expect(v2ListBtn).toHaveAttribute("aria-pressed", "true");
+    await v2GridBtn.click();
     await expect(page).toHaveURL(/view=grid/);
-    await expect(gridBtn).toHaveAttribute("aria-pressed", "true");
+    await expect(v2GridBtn).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".lib-card").first()).toBeVisible();
     expect(
       await page.evaluate(() => localStorage.getItem("oa.library.view")),
@@ -552,7 +555,9 @@ for (const scheme of ["light", "dark"] as const) {
 
     // Mobile 390px: Grid default (full-width single column) and List switched, compact icon toggle beside + New, 0px overflow.
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto(
+      "/f/FldQ4Launch00001?flags=folders.enabled,library.header_v2=false",
+    );
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
