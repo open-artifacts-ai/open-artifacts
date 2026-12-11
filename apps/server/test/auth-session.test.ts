@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import { AUTH } from "@oa/shared";
+import { AUTH, R } from "@oa/shared";
 import type { Hono } from "hono";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
@@ -14,10 +14,13 @@ import {
 import type { OidcProvider } from "../src/auth/providers/types.js";
 import { mw } from "../src/auth/route-policy.js";
 import {
+  REVOKED_SESSION_SWEEP_BATCH,
   readSession,
   sessionCookie,
   sessionCookieName,
+  sessionGenerationValid,
   signSession,
+  sweepRevokedSessions,
 } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
 import { type AppVariables, session } from "../src/http/middleware.js";
@@ -32,7 +35,10 @@ it("provider-off ends only its sessions and re-enabling requires a fresh session
   const { setProviderEnabled } = await import(
     "../src/auth/provider-sessions.js"
   );
-  const e = direct();
+  const e = direct({
+    APPLE_CLIENT_ID: "com.example.oa",
+    APPLE_CLIENT_SECRET: "apple-secret",
+  });
   await setProviderEnabled(e, "apple", true, { kind: "user", id: UID });
   const apple = await signSession(e, UID, now, { provider: "apple", epoch: 0 });
   const google = await signSession(e, UID, now, {
@@ -52,6 +58,39 @@ it("provider-off ends only its sessions and re-enabling requires a fresh session
       now,
     ),
   ).toBeTruthy();
+});
+
+it("removing a link-only provider secret fails closed in readSession and sessionGenerationValid even when listed in AUTH_PROVIDERS", async () => {
+  await env.DB.prepare(
+    "delete from settings where key = 'auth.provider-generation.github'",
+  ).run();
+  const configured = direct({
+    AUTH_PROVIDERS: "google,email,github",
+    GITHUB_CLIENT_ID: "gh-cid",
+    GITHUB_CLIENT_SECRET: "gh-secret",
+  });
+  const token = await signSession(configured, UID, now, {
+    provider: "github",
+    epoch: 0,
+  });
+  const parsed = await readSession(configured, token, now);
+  expect(parsed).toMatchObject({ uid: UID, p: "github", g: "env" });
+
+  const secretRemoved = direct({
+    AUTH_PROVIDERS: "google,email,github",
+    GITHUB_CLIENT_ID: "gh-cid",
+    GITHUB_CLIENT_SECRET: undefined,
+  });
+  expect(await readSession(secretRemoved, token, now)).toBeNull();
+  expect(
+    await sessionGenerationValid(
+      secretRemoved,
+      parsed as NonNullable<typeof parsed>,
+    ),
+  ).toBe(false);
+  await expect(
+    signSession(secretRemoved, UID, now, { provider: "github", epoch: 0 }),
+  ).rejects.toThrow("Sign-in method is disabled");
 });
 const WEEK = 7 * 86400_000;
 const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
@@ -102,9 +141,9 @@ describe("session payload", () => {
       provider: "access",
       epoch: 0,
     });
-    expect(await readSession(env, v, now + 1)).toEqual({
+    expect(await readSession(env, v, now + 1)).toMatchObject({
       uid: UID,
-      exp: now + WEEK,
+      exp: now + 30 * 86400_000,
       iat: now,
       p: "access",
       e: 0,
@@ -118,7 +157,7 @@ describe("session payload", () => {
       epoch: 3,
       maxAgeS: 86400,
     });
-    expect(await readSession(env, v, now + 1)).toEqual({
+    expect(await readSession(env, v, now + 1)).toMatchObject({
       uid: UID,
       exp: now + 86400_000,
       iat: now,
@@ -140,7 +179,7 @@ describe("session payload", () => {
 
   it("legacy raw-secret cookies read until LEGACY_KEY_UNTIL, then not", async () => {
     const old = await legacySign({ uid: UID, exp: LEGACY_KEY_UNTIL + WEEK });
-    expect(await readSession(env, old, LEGACY_KEY_UNTIL - 1)).toEqual({
+    expect(await readSession(env, old, LEGACY_KEY_UNTIL - 1)).toMatchObject({
       uid: UID,
       exp: LEGACY_KEY_UNTIL + WEEK,
       iat: LEGACY_KEY_UNTIL,
@@ -150,13 +189,15 @@ describe("session payload", () => {
     expect(await readSession(env, old, LEGACY_KEY_UNTIL)).toBeNull();
   });
 
-  it("rejects validly signed payloads with a bad provider, tenant or epoch", async () => {
+  it("rejects validly signed payloads with a bad provider, tenant, epoch or sid", async () => {
     for (const extra of [
       { p: "saml" },
       { t: 5 },
       { e: -1 },
       { e: 1.5 },
       { e: "1" },
+      { sid: "" },
+      { sid: 123 },
     ])
       expect(
         await readSession(
@@ -169,7 +210,7 @@ describe("session payload", () => {
 
   it("sessionCookie takes Max-Age as a parameter", () => {
     expect(sessionCookie("v", env, 86400)).toContain("Max-Age=86400");
-    expect(sessionCookie("v", env)).toContain("Max-Age=604800");
+    expect(sessionCookie("v", env)).toContain("Max-Age=2592000");
   });
 });
 
@@ -237,6 +278,326 @@ describe("session middleware", () => {
     });
     expect((await who(v, trial())).user).toBe(userId);
     expect((await who(v, direct())).user).toBeNull();
+  });
+});
+
+describe("rolling browser sessions", () => {
+  const app = createApp();
+  const day = 86_400_000;
+  const call = (path: string, value: string, method = "GET", csrf = true) =>
+    app.fetch(
+      new Request(`http://app.localhost${path}`, {
+        method,
+        headers: {
+          cookie: `${SESSION}=${value}`,
+          ...(csrf ? { "x-oa-request": "1" } : {}),
+        },
+      }),
+      env,
+      ctx,
+    );
+  const refreshed = (res: Response) =>
+    res.headers
+      .getSetCookie()
+      .find((line) => line.startsWith(`${SESSION}=`))
+      ?.split(";")[0]
+      ?.slice(SESSION.length + 1);
+
+  afterEach(() => vi.useRealTimers());
+
+  it.each(["current", "seven-day legacy"])(
+    "logout revokes every copy of a %s session, including its renewal",
+    async (format) => {
+      const { userId } = await login(`rolling-${format.split(" ")[0]}@x.com`);
+      const start = Date.now();
+      vi.useFakeTimers({ now: start, toFake: ["Date"] });
+      const claims = { provider: "google", epoch: 0, authAt: start } as const;
+      const first =
+        format === "current"
+          ? await signSession(env, userId, start, claims)
+          : await derivedSign({
+              uid: userId,
+              exp: start + WEEK,
+              iat: start,
+              a: start,
+              p: "google",
+              e: 0,
+            });
+      const other = await signSession(env, userId, start, claims);
+      vi.setSystemTime(start + day - 1);
+      expect(refreshed(await call(R.me, first))).toBeUndefined();
+      vi.setSystemTime(start + day);
+      const res = await call(R.me, first);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        auth: { expiresAt: new Date(start + 31 * day).toISOString() },
+      });
+      expect(res.headers.get("cache-control")).toContain("no-store");
+      const renewed = refreshed(res);
+      expect(renewed).toBeTruthy();
+      if (!renewed) throw new Error("Missing session cookie");
+      expect(await readSession(env, renewed)).toMatchObject({
+        sid: (await readSession(env, first))?.sid,
+        iat: start,
+        a: start,
+        renewedAt: start + day,
+        exp: start + 31 * day,
+      });
+      expect(refreshed(await call(R.me, renewed))).toBeUndefined();
+      expect((await call(AUTH.logout, first, "POST", false)).status).toBe(403);
+      expect((await call(R.me, first)).status).toBe(200);
+      const logout = await call(AUTH.logout, first, "POST");
+      expect(logout.status).toBe(204);
+      expect(logout.headers.getSetCookie()).toHaveLength(1);
+      for (const value of [first, renewed]) {
+        expect((await call(R.me, value)).status).toBe(401);
+        expect((await call(R.artifacts, value)).status).toBe(401);
+      }
+      expect((await call(R.me, other)).status).toBe(200);
+    },
+  );
+
+  it.each(["suspend", "bump epoch"])(
+    "refuses renewal after %s",
+    async (change) => {
+      const { userId } = await login(
+        change === "suspend" ? "suspend@x.com" : "bump@x.com",
+      );
+      const start = Date.now();
+      vi.useFakeTimers({ now: start, toFake: ["Date"] });
+      const first = await signSession(env, userId, start, {
+        provider: "google",
+        epoch: 0,
+      });
+      vi.setSystemTime(start + day);
+      const renewed = refreshed(await call(R.me, first));
+      if (!renewed) throw new Error("Missing session cookie");
+      if (change === "suspend") {
+        await env.DB.prepare(
+          "update users set status = 'suspended' where id = ?",
+        )
+          .bind(userId)
+          .run();
+      } else {
+        await env.DB.prepare(
+          "update users set session_epoch = session_epoch + 1 where id = ?",
+        )
+          .bind(userId)
+          .run();
+      }
+      vi.setSystemTime(start + 2 * day);
+      const denied = await call(R.me, renewed);
+      expect(denied.status).toBe(401);
+      expect(refreshed(denied)).toBeUndefined();
+    },
+  );
+
+  it("renews past the original expiry, expires after inactivity, and respects fixed TTLs", async () => {
+    const { userId } = await login("idle@x.com");
+    const start = Date.now();
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    const options = { provider: "google", epoch: 0 } as const;
+    const first = await signSession(env, userId, start, options);
+    const fixed = await signSession(env, userId, start, {
+      ...options,
+      maxAgeS: 86400,
+    });
+    vi.setSystemTime(start + day);
+    expect((await call(R.me, fixed)).status).toBe(401);
+    vi.setSystemTime(start + 29 * day);
+    const renewed = refreshed(await call(R.me, first));
+    if (!renewed) throw new Error("Missing session cookie");
+    vi.setSystemTime(start + 30 * day);
+    expect((await call(R.me, first)).status).toBe(401);
+    expect((await call(R.me, renewed)).status).toBe(200);
+    vi.setSystemTime(start + 59 * day);
+    expect((await call(R.me, renewed)).status).toBe(401);
+  });
+
+  it("fails closed with 5xx when D1 revoked_sessions lookup fails", async () => {
+    const { userId } = await login("revoked-db-fail@x.com");
+    const cookie = await signSession(env, userId, Date.now(), {
+      provider: "google",
+      epoch: 0,
+    });
+    const failingDb = new Proxy(env.DB, {
+      get(target, prop, receiver) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            if (sql.includes("revoked_sessions")) {
+              throw new Error("D1 revoked_sessions lookup unavailable");
+            }
+            return target.prepare(sql);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const failingEnv = { ...env, DB: failingDb } as Env;
+    await expect(readSession(failingEnv, cookie)).rejects.toThrow(
+      "D1 revoked_sessions lookup unavailable",
+    );
+    const res = await app.fetch(
+      new Request(`http://app.localhost${R.me}`, {
+        headers: { cookie: `${SESSION}=${cookie}` },
+      }),
+      failingEnv,
+      ctx,
+    );
+    expect(res.status).toBe(500);
+  });
+
+  it("24h directory sync cap still blocks a renewed rolling session whose original iat > 24h", async () => {
+    const { userId } = await login("sync-cap-rolling@x.com");
+    const start = Date.now();
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    await env.DB.prepare(
+      "insert into identities (provider, subject, tenant, user_id, created_at, directory_bound) values ('google', ?, 'x.com', ?, ?, 1)",
+    )
+      .bind(`sub-${userId}`, userId, start)
+      .run();
+    const first = await signSession(env, userId, start, {
+      provider: "google",
+      epoch: 0,
+    });
+    vi.setSystemTime(start + day);
+    const ok = await call(R.me, first);
+    expect(ok.status).toBe(200);
+    const renewed = refreshed(ok);
+    if (!renewed) throw new Error("Missing renewed session cookie");
+    expect(await readSession(env, renewed, start + day)).toMatchObject({
+      iat: start,
+      renewedAt: start + day,
+      exp: start + 31 * day,
+    });
+    const upsertState =
+      "insert into directory_state (key, value) values (?, ?) on conflict(key) do update set value = excluded.value";
+    try {
+      await env.DB.batch([
+        env.DB.prepare(upsertState).bind("sync.state", "backoff"),
+        env.DB.prepare(upsertState).bind(
+          "sync.health",
+          JSON.stringify({
+            state: "backoff",
+            unhealthySince: start + day - 2 * 3600_000,
+            lastSuccessAt: start + day - 3 * 3600_000,
+          }),
+        ),
+      ]);
+      vi.setSystemTime(start + day + 1);
+      const capped = await call(R.me, renewed);
+      expect(capped.status).toBe(401);
+      expect(refreshed(capped)).toBeUndefined();
+      // A freshly issued session (iat within 24h) is still admitted.
+      const fresh = await signSession(env, userId, start + day + 1, {
+        provider: "google",
+        epoch: 0,
+      });
+      expect((await call(R.me, fresh)).status).toBe(200);
+    } finally {
+      await env.DB.prepare(
+        "delete from directory_state where key in ('sync.state', 'sync.health')",
+      ).run();
+    }
+  });
+
+  it("bounds expired revoked_sessions cleanup on logout and cron and short-circuits replayed logouts", async () => {
+    const { userId } = await login("bounded-cleanup@x.com");
+    const start = Date.now();
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    const count = async (sql: string, ...args: unknown[]) =>
+      (
+        await env.DB.prepare(sql)
+          .bind(...args)
+          .first<{ n: number }>()
+      )?.n ?? 0;
+    try {
+      await env.DB.prepare("delete from revoked_sessions").run();
+      await env.DB.batch([
+        env.DB.prepare(
+          "insert into revoked_sessions (sid, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < 150) select 'exp-logout-' || x, ? from i",
+        ).bind(start - 1000),
+        env.DB.prepare(
+          "insert into revoked_sessions (sid, expires_at) values ('live-keep', ?)",
+        ).bind(start + 10 * day),
+      ]);
+      const first = await signSession(env, userId, start, {
+        provider: "google",
+        epoch: 0,
+      });
+      const firstSid = (await readSession(env, first, start))?.sid;
+      if (!firstSid) throw new Error("Missing sid");
+
+      const firstLogout = await call(AUTH.logout, first, "POST");
+      expect(firstLogout.status).toBe(204);
+      // Bounded cleanup deletes at most 100 expired rows per logout.
+      expect(
+        await count(
+          "select count(*) as n from revoked_sessions where sid like 'exp-logout-%'",
+        ),
+      ).toBe(50);
+      expect(
+        await count(
+          "select count(*) as n from revoked_sessions where sid = 'live-keep'",
+        ),
+      ).toBe(1);
+      const initialRow = await env.DB.prepare(
+        "select expires_at from revoked_sessions where sid = ?",
+      )
+        .bind(firstSid)
+        .first<{ expires_at: number }>();
+      expect(initialRow?.expires_at).toBe(start + 30 * day);
+
+      // Replaying an already-logged-out cookie short-circuits: does not extend
+      // expires_at and does not trigger another cleanup write.
+      vi.setSystemTime(start + 5 * day);
+      const replayLogout = await call(AUTH.logout, first, "POST");
+      expect(replayLogout.status).toBe(204);
+      const afterReplay = await env.DB.prepare(
+        "select expires_at from revoked_sessions where sid = ?",
+      )
+        .bind(firstSid)
+        .first<{ expires_at: number }>();
+      expect(afterReplay?.expires_at).toBe(start + 30 * day);
+      expect(
+        await count(
+          "select count(*) as n from revoked_sessions where sid like 'exp-logout-%'",
+        ),
+      ).toBe(50);
+
+      // Daily cron sweep deletes expired rows in bounded batches.
+      const extraExpired = REVOKED_SESSION_SWEEP_BATCH + 50;
+      await env.DB.prepare(
+        "insert into revoked_sessions (sid, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select 'exp-cron-' || x, ? from i",
+      )
+        .bind(extraExpired, start)
+        .run();
+      const firstSweep = await sweepRevokedSessions(env, start + 5 * day);
+      expect(firstSweep).toBe(REVOKED_SESSION_SWEEP_BATCH);
+      expect(
+        await count(
+          "select count(*) as n from revoked_sessions where expires_at <= ?",
+          start + 5 * day,
+        ),
+      ).toBe(100);
+      const secondSweep = await sweepRevokedSessions(env, start + 5 * day);
+      expect(secondSweep).toBe(100);
+      expect(
+        await count(
+          "select count(*) as n from revoked_sessions where expires_at <= ?",
+          start + 5 * day,
+        ),
+      ).toBe(0);
+      expect(
+        await count(
+          "select count(*) as n from revoked_sessions where sid in ('live-keep', ?)",
+          firstSid,
+        ),
+      ).toBe(2);
+    } finally {
+      await env.DB.prepare("delete from revoked_sessions").run();
+    }
   });
 });
 

@@ -15,6 +15,7 @@ import * as schema from "./schema.js";
 const PAGE_LINKED = [
   "artifacts",
   "versions",
+  "designRequests",
   "versionContributors",
   "shares",
   "legacyViewerComments",

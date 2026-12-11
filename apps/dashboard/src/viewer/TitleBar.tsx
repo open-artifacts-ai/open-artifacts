@@ -1,4 +1,10 @@
-import { type ArtifactSummary, AUTH, R, viewerPath } from "@oa/shared";
+import {
+  type ArtifactSummary,
+  AUTH,
+  PdfExportResultSchema,
+  R,
+  viewerPath,
+} from "@oa/shared";
 import { FormatIcon } from "@oa/ui";
 import {
   Badge,
@@ -20,11 +26,13 @@ import {
   ArrowLeft,
   ChevronDown,
   Folder as FolderIcon,
+  Lock,
   Maximize2,
   MessageSquare,
   MessageSquarePlus,
 } from "lucide-react";
 import {
+  type FocusEventHandler,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -33,7 +41,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ApiClientError } from "../api/client";
+import { ApiClientError, api } from "../api/client";
 import {
   qk,
   useDeleteArtifact,
@@ -51,6 +59,8 @@ import { ConfirmDialog } from "../settings/ConfirmDialog";
 import { sharedSpaceName } from "../spaces/label";
 import { CopyDialog } from "./CopyDialog";
 import { useNarrow, usePhone } from "./comments/surfaces";
+import { clearFresh } from "./doc/fresh";
+import { PenIcon } from "./InlineEditBanner";
 import { VersionsDot } from "./LiveChip";
 import {
   PublisherLine,
@@ -82,6 +92,21 @@ const between = {
   },
   get: () => window.matchMedia?.(BETWEEN).matches ?? false,
 };
+/**
+ * #4250: matches Tailwind v4 `max-[768px]` (`@media (width < 768px)`) so inline
+ * title rename collapses secondary pills and uses full-row width on the exact
+ * same predicate (including fractional zoom widths such as 767.2px) with zero
+ * boundary gap against `min-[768px]` (`@media (width >= 768px)`).
+ */
+export const COMPACT_EDIT_QUERY = "(width < 768px)";
+const compactEditStore = {
+  subscribe: (cb: () => void) => {
+    const m = window.matchMedia?.(COMPACT_EDIT_QUERY);
+    m?.addEventListener?.("change", cb);
+    return () => m?.removeEventListener?.("change", cb);
+  },
+  get: () => window.matchMedia?.(COMPACT_EDIT_QUERY).matches ?? false,
+};
 /** Stages the one-row bar gives way in (#2503): Comments to its icon, then the visibility chip, then the pill's "for you". */
 export const BAR_STAGES = 3;
 
@@ -100,21 +125,21 @@ export const BAR_STAGES = 3;
 const shortfall = (el: HTMLElement) => {
   const over = el.scrollWidth - el.clientWidth;
   const h1 = el.querySelector("h1");
-  // #2756: a doc's title is in the doc; this h1 takes no room to be cut.
-  if (h1?.hasAttribute("data-in-doc")) return Math.max(0, over);
   const text = (h1?.querySelector("button") ?? h1) as HTMLElement | null;
   const node = text?.firstChild;
   let cut = 0;
   if (text && node?.nodeType === Node.TEXT_NODE) {
     const r = document.createRange();
-    r.setStart(node, 0);
-    r.setEnd(node, Math.min(TITLE_FLOOR, node.textContent?.length ?? 0));
-    const em = Number.parseFloat(getComputedStyle(text).fontSize) || 16;
-    const floor = Math.min(
-      text.scrollWidth,
-      r.getBoundingClientRect().width + 0.8 * em,
-    );
-    cut = Math.ceil(floor - text.clientWidth);
+    if (typeof r.getBoundingClientRect === "function") {
+      r.setStart(node, 0);
+      r.setEnd(node, Math.min(TITLE_FLOOR, node.textContent?.length ?? 0));
+      const em = Number.parseFloat(getComputedStyle(text).fontSize) || 16;
+      const floor = Math.min(
+        text.scrollWidth,
+        r.getBoundingClientRect().width + 0.8 * em,
+      );
+      cut = Math.ceil(floor - text.clientWidth);
+    }
   }
   return Math.max(0, over, cut);
 };
@@ -176,72 +201,177 @@ export function useBarStage(
 /** The page h1: Design's 20/600. */
 const H1 =
   "min-w-0 truncate text-[length:var(--oa-text-xl)] leading-tight font-semibold";
+/** #4268: full-title tooltip sizing so even a 200-char title wraps cleanly inside the viewport. */
+const TITLE_TIP_CLASS = "max-w-[min(480px,calc(100vw-32px))] break-words";
+/** #4250: while editing, drop truncate (overflow: hidden) so focus ring and borders never clip, and keep a 180px floor so the input never shrinks under sibling pills. */
+const H1_EDITING =
+  "flex min-w-[180px] flex-1 max-w-[480px] items-center py-0.5 text-[length:var(--oa-text-xl)] leading-tight font-semibold";
 
-function EditableTitle({ artifact }: { artifact: ArtifactSummary }) {
+function TitleTooltip({
+  title,
+  editable = false,
+  onFocus,
+  children,
+}: {
+  title: string;
+  editable?: boolean;
+  onFocus?: FocusEventHandler<HTMLButtonElement>;
+  children: ReactNode;
+}) {
+  return (
+    <TooltipProvider delayDuration={400} disableHoverableContent>
+      <Tooltip>
+        <TooltipTrigger asChild onFocus={onFocus}>
+          {children}
+        </TooltipTrigger>
+        <TooltipContent
+          side="bottom"
+          align="start"
+          collisionPadding={8}
+          className={TITLE_TIP_CLASS}
+        >
+          <span className="block">{title}</span>
+          {editable && (
+            <span className="mt-0.5 block text-[11px] opacity-75">
+              Click to rename
+            </span>
+          )}
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
+function EditableTitle({
+  artifact,
+  editing,
+  onEditingChange,
+  fresh = false,
+  onFreshEnter,
+}: {
+  artifact: ArtifactSummary;
+  editing: boolean;
+  onEditingChange: (editing: boolean) => void;
+  fresh?: boolean;
+  onFreshEnter?: () => void;
+}) {
   const patch = usePatchArtifact(artifact.id);
-  const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(fresh ? artifact.title : "");
   const done = useRef(false);
+  const dirty = useRef(false);
+  const openedTitle = useRef(fresh ? artifact.title : "");
+  const fromFresh = useRef(fresh);
   const button = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   // Enter/Escape return focus to the title; a blur elsewhere keeps it there.
   const refocus = useRef(false);
+  // Suppress focus-triggered tooltip while programmatically refocusing after rename (#4268).
+  const suppressFocusTip = useRef(false);
+  // A fresh doc opens with its TitleBar title focused and selected, ready to type over.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mount only for a fresh doc.
+  useEffect(() => {
+    if (!fresh) return;
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
   useEffect(() => {
     if (!editing && refocus.current) {
       refocus.current = false;
-      button.current?.focus();
+      suppressFocusTip.current = true;
+      try {
+        button.current?.focus();
+      } finally {
+        suppressFocusTip.current = false;
+      }
     }
   }, [editing]);
 
   const finish = (save: boolean, keyboard = false) => {
     if (done.current) return;
     done.current = true;
-    refocus.current = keyboard;
-    setEditing(false);
+    const wasDirty = dirty.current;
+    dirty.current = false;
+    const wasFresh = fromFresh.current;
+    fromFresh.current = false;
+    if (wasFresh) clearFresh(artifact.id);
+    const moveToBody = wasFresh && keyboard && save && Boolean(onFreshEnter);
+    refocus.current = keyboard && !moveToBody;
+    onEditingChange(false);
+    const opened = openedTitle.current.trim().slice(0, TITLE_MAX);
     const title = draft.trim().slice(0, TITLE_MAX);
-    if (!save || !title || title === artifact.title) return;
-    patch.mutate(
-      { title },
-      {
-        onError: (e) =>
-          toast({
-            title: e instanceof ApiClientError ? e.message : "Couldn't rename",
-            tone: "danger",
-          }),
-      },
-    );
+    if (
+      save &&
+      wasDirty &&
+      title &&
+      title !== opened &&
+      title !== artifact.title
+    ) {
+      patch.mutate(
+        { title },
+        {
+          onError: (e) =>
+            toast({
+              title:
+                e instanceof ApiClientError ? e.message : "Couldn't rename",
+              tone: "danger",
+            }),
+        },
+      );
+    }
+    if (moveToBody) onFreshEnter?.();
   };
 
   if (!editing)
     return (
       <h1 className={H1}>
-        <button
-          ref={button}
-          type="button"
-          className="max-w-full cursor-text truncate border-0 bg-transparent p-0 [font:inherit] underline-offset-[3px] hover:underline hover:decoration-dotted focus-visible:rounded-sm focus-visible:underline focus-visible:decoration-dotted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
-          title="Rename"
-          onClick={() => {
-            done.current = false;
-            setDraft(artifact.title);
-            setEditing(true);
+        <TitleTooltip
+          title={artifact.title}
+          editable
+          onFocus={(e) => {
+            if (suppressFocusTip.current) e.preventDefault();
           }}
         >
-          {artifact.title}
-        </button>
+          <button
+            ref={button}
+            type="button"
+            data-rename-title=""
+            className="block max-w-full cursor-text truncate border-0 bg-transparent p-0 [font:inherit] underline-offset-[3px] hover:underline hover:decoration-dotted focus-visible:rounded-sm focus-visible:underline focus-visible:decoration-dotted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
+            onClick={() => {
+              done.current = false;
+              dirty.current = false;
+              openedTitle.current = artifact.title;
+              setDraft(artifact.title);
+              onEditingChange(true);
+            }}
+          >
+            {artifact.title}
+          </button>
+        </TitleTooltip>
       </h1>
     );
   return (
-    <h1 className={H1}>
+    <h1 className={H1_EDITING}>
       <Input
-        className="oa-vt-input h-8 w-[min(480px,60vw)] text-[length:var(--oa-text-lg)]"
+        ref={inputRef}
+        className="oa-vt-input h-8 w-full max-w-[480px] min-w-0 text-[length:var(--oa-text-lg)]"
         aria-label="Title"
         value={draft}
         maxLength={TITLE_MAX}
         autoFocus
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          dirty.current = true;
+          setDraft(e.target.value);
+        }}
         onBlur={() => finish(true)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") finish(true, true);
-          else if (e.key === "Escape") finish(false, true);
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            finish(true, true);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            finish(false, true);
+          }
         }}
       />
     </h1>
@@ -279,14 +409,27 @@ export function TitleBar({
   live,
   newer = false,
   gone = false,
-  titleInDoc = false,
+  titleReadOnly = false,
+  freshTitle = false,
+  onFreshTitleEnter,
   comments,
   asks,
   org = "",
   outsider = false,
+  properties,
   meId = null,
   onRequestSignatures,
+  docMode,
+  inlineEdit,
 }: {
+  /** #4143: Pen icon toggle for direct in-place HTML & Markdown editing (flag + ACL gated). */
+  inlineEdit?: {
+    active: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+  };
+  /** #4142: Docs Editing / Suggesting / Viewing mode pill (flag-gated). */
+  docMode?: ReactNode;
   /** #4005: opens the host-chrome Request Signatures dialog when `artifacts.esigning` is on. */
   onRequestSignatures?: () => void;
   /** #2610: the signed-in viewer's id ("your agent"); null signed out. */
@@ -309,6 +452,7 @@ export function TitleBar({
     /** #1732: text is selected; the button comments on it. */
     selecting?: boolean;
   };
+  properties?: { open: boolean; onClick: () => void };
   artifact: ArtifactSummary;
   version: number;
   explicitVersion: boolean;
@@ -325,8 +469,12 @@ export function TitleBar({
   newer?: boolean;
   /** Deleted or no access: Full screen, Versions and Share are disabled. */
   gone?: boolean;
-  /** #2756: the doc editor shows the title itself, so the bar does not repeat it. */
-  titleInDoc?: boolean;
+  /** Suppress inline title renaming (e.g. when a doc room reports View only). */
+  titleReadOnly?: boolean;
+  /** Fresh doc created via New doc: open inline title rename focused & selected. */
+  freshTitle?: boolean;
+  /** Called on Enter after renaming a fresh doc, to move focus to the doc body. */
+  onFreshTitleEnter?: () => void;
 }) {
   const narrow = useNarrow();
   const phone = usePhone();
@@ -339,27 +487,18 @@ export function TitleBar({
     between.get,
     () => false,
   );
+  const compactEdit = useSyncExternalStore(
+    compactEditStore.subscribe,
+    compactEditStore.get,
+    () => false,
+  );
   // #2622: on a phone the asks are the Comments button itself (gold, with the count).
   const waiting = !!comments && !!asks && asks.count > 0;
   const goldComments =
     phone && waiting && !asks.inPanel && !comments?.selecting;
   const pill = waiting && !asks.inPanel && !phone;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
-  const stage = useBarStage(
-    bar,
-    inBetween,
-    [
-      artifact.title,
-      artifact.visibility,
-      org,
-      pill ? asks.count : "",
-      comments?.open,
-      comments?.selecting,
-      version,
-      !!live,
-      authed,
-    ].join("|"),
-  );
+  const [editingTitle, setEditingTitle] = useState(freshTitle);
   const qc = useQueryClient();
   const del = useDeleteArtifact(artifact.id);
   const offerUndo = useOfferUndo();
@@ -386,9 +525,20 @@ export function TitleBar({
   const canCreate =
     authed && !outsider && hosted.cap === null && !hosted.soloPaused;
   const can = useCan(artifact);
-  const canShare = authed && !outsider && (can.share || can.setVisibility);
+  const memoryEnabled = useFlag("memory.enabled");
+  const isMemoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const canShare =
+    authed && !outsider && (can.share || can.setVisibility || isMemoryLocked);
   const canDelete = authed && can.delete;
-  const canEdit = authed && can.edit;
+  const canEdit = authed && can.edit && !titleReadOnly;
+  const titleEditing = canEdit && editingTitle;
+  useEffect(() => {
+    if (!canEdit) setEditingTitle(false);
+  }, [canEdit]);
+  // #4250: at width < 768px (matching Tailwind v4 `max-[768px]`),
+  // temporarily hide secondary inline pills in the title row while editing so
+  // the rename input gets comfortable full-row width with zero boundary gap.
+  const hideCompactPills = (phone || compactEdit) && titleEditing;
   // Live data the caller can't change: guests and contractors (D10), and
   // viewers of an editors-only artifact on any install (review item 28).
   const viewOnly = artifact.capabilities.db && !can.dataWrite;
@@ -431,6 +581,7 @@ export function TitleBar({
     pictureOnly,
     [
       artifact.title,
+      foldersEnabled ? (artifact.folder?.name ?? "") : "",
       artifact.visibility,
       org,
       version,
@@ -438,6 +589,36 @@ export function TitleBar({
       pill ? asks.count : "",
       comments?.open,
       !!live,
+      !!properties,
+      !!docMode,
+      !!inlineEdit,
+      titleEditing,
+      authed,
+    ].join("|"),
+  );
+  // #2503, #4268: on the single-row bar (> 600px, not editing), step down
+  // secondary labels if the bar overflows or squeezes the title below TITLE_FLOOR.
+  // On wide desktop (>= 960px), wait until PublisherLine has collapsed to its
+  // avatar first so publisher metadata gives way before right-hand controls.
+  const barStageActive =
+    !phone && !titleEditing && (inBetween || !publisher || pStage === 3);
+  const stage = useBarStage(
+    bar,
+    barStageActive,
+    [
+      artifact.title,
+      foldersEnabled ? (artifact.folder?.name ?? "") : "",
+      artifact.visibility,
+      org,
+      pill ? asks.count : "",
+      comments?.open,
+      comments?.selecting,
+      version,
+      !!live,
+      !!properties,
+      !!docMode,
+      !!inlineEdit,
+      editingTitle,
       authed,
     ].join("|"),
   );
@@ -457,10 +638,12 @@ export function TitleBar({
       : v1
         ? { person: v1.createdBy, createdAt: v1.createdAt }
         : { person: artifact.owner, createdAt: artifact.createdAt };
+  const slidesOn = useFlag("slides.enabled");
   const entry = info?.entry;
-  const iconFormat =
+  const rawFormat =
     info?.format ??
     (version === artifact.currentVersion ? artifact.format : undefined);
+  const iconFormat = rawFormat === "slides" && !slidesOn ? "html" : rawFormat;
   const deleting = useRef(false);
   const deleted = useRef(false);
   // Dropped only once the viewer has unmounted, so nothing refetches the 404.
@@ -489,6 +672,51 @@ export function TitleBar({
     authed && !outsider ? { kind: "page", id: artifact.id } : null,
     artifact.title,
   );
+  // #3996: server-side PDF export, gated behind Quonfig flag `artifacts.pdf_export`.
+  const pdfExportEnabled =
+    useFlag("artifacts.pdf_export") && artifact.format !== "design";
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const downloadPdf = async () => {
+    if (downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const result = await api.send(
+        "POST",
+        R.artifactPdf(artifact.id),
+        { version },
+        PdfExportResultSchema,
+      );
+      const res = await fetch(result.url);
+      if (!res.ok) {
+        let msg = "Could not export PDF.";
+        try {
+          const err = (await res.json()) as {
+            error?: { code?: string; message?: string };
+          };
+          if (err?.error?.code === "not_configured")
+            msg = "PDF export is not configured on this instance.";
+          else if (err?.error?.message) msg = err.error.message;
+        } catch {
+          // non-JSON error body
+        }
+        toast({ title: msg, tone: "danger" });
+        return;
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = `${artifact.title?.trim() || `${artifact.id}-v${version}`}.pdf`;
+      a.click();
+      URL.revokeObjectURL(blobUrl);
+    } catch (e) {
+      const msg =
+        e instanceof ApiClientError ? e.message : "Could not export PDF.";
+      toast({ title: msg, tone: "danger" });
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
   const items: (
     | "separator"
     | {
@@ -499,11 +727,23 @@ export function TitleBar({
       }
   )[] = [
     { label: "Print / Save as PDF", disabled: gone, onSelect: onPrint },
+    ...(pdfExportEnabled
+      ? [
+          {
+            label: downloadingPdf ? "Exporting PDF…" : "Download PDF",
+            disabled: gone || downloadingPdf,
+            onSelect: () => void downloadPdf(),
+          },
+        ]
+      : []),
     {
       label: "Copy link",
       onSelect: () =>
         void navigator.clipboard
-          ?.writeText(location.origin + viewerPath(artifact.id))
+          ?.writeText(
+            location.origin +
+              (artifact.format === "design" ? next : viewerPath(artifact.id)),
+          )
           .then(
             () => toast({ title: "Link copied", tone: "success" }),
             () => {},
@@ -574,15 +814,23 @@ export function TitleBar({
   ];
 
   return (
-    // #2486: between phones and wide windows the title and the buttons share one line; the title truncates.
+    // #2486, #4268: above phones (> 600px, when not inline-renaming) the title
+    // and the right-hand actions share one single row; left shrinks cleanly and
+    // the title truncates with ellipsis while right stays flex-none.
     <div
       ref={bar}
-      data-bar-stage={inBetween ? stage : undefined}
-      className="oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2 [@media(width>600px)_and_(width<960px)]:flex-nowrap"
+      data-bar-stage={barStageActive ? stage : undefined}
+      className={[
+        "oa-vt flex flex-wrap items-center gap-[10px] border-0 border-b border-border bg-card px-5 py-[10px] max-[600px]:gap-y-[6px] max-[600px]:px-4 max-[600px]:py-2",
+        titleEditing ? "" : "[@media(width>600px)]:flex-nowrap",
+      ]
+        .filter(Boolean)
+        .join(" ")}
     >
       <div
         ref={left}
-        className="flex min-w-0 items-center gap-2 max-[600px]:flex-[1_1_100%]"
+        data-editing-title={titleEditing ? "" : undefined}
+        className={`flex items-center gap-2 ${titleEditing ? "min-w-0 max-[768px]:flex-[1_1_100%] min-[768px]:min-w-auto min-[768px]:flex-1" : "min-w-0 max-[600px]:flex-[1_1_100%] [@media(width>600px)]:flex-1"}`}
       >
         {phone && !outsider && (
           <ShButton
@@ -596,30 +844,43 @@ export function TitleBar({
             <ArrowLeft aria-hidden="true" className="size-4" />
           </ShButton>
         )}
-        {iconFormat && <FormatIcon format={iconFormat} />}
-        {titleInDoc ? (
-          // #2756: the doc shows (and edits) its title in the page; the bar
-          // keeps the h1 for screen readers and the page's name.
-          <h1 className="sr-only" data-in-doc="">
-            {artifact.title}
-          </h1>
-        ) : canEdit ? (
-          <EditableTitle artifact={artifact} />
+        {iconFormat && (
+          <FormatIcon
+            format={iconFormat}
+            decorative={iconFormat === "slides"}
+          />
+        )}
+        {!hideCompactPills && iconFormat === "slides" && (
+          <span className="oa-muted shrink-0">Slides</span>
+        )}
+        {canEdit ? (
+          <EditableTitle
+            artifact={artifact}
+            editing={titleEditing}
+            onEditingChange={setEditingTitle}
+            fresh={freshTitle}
+            onFreshEnter={onFreshTitleEnter}
+          />
         ) : opensSheet ? (
           <h1 className={H1}>
-            <button
-              type="button"
-              data-title-opens-sheet=""
-              onClick={() => setSheet(true)}
-              className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-inherit outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
-            >
-              {artifact.title}
-            </button>
+            <TitleTooltip title={artifact.title}>
+              <button
+                type="button"
+                data-title-opens-sheet=""
+                onClick={() => setSheet(true)}
+                className="block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-inherit outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+              >
+                {artifact.title}
+              </button>
+            </TitleTooltip>
           </h1>
         ) : (
-          <h1 className={H1}>{artifact.title}</h1>
+          <TitleTooltip title={artifact.title}>
+            <h1 className={H1}>{artifact.title}</h1>
+          </TitleTooltip>
         )}
-        {foldersEnabled &&
+        {!hideCompactPills &&
+          foldersEnabled &&
           authed &&
           artifact.folder &&
           (() => {
@@ -671,64 +932,66 @@ export function TitleBar({
               </button>
             );
           })()}
-        {opensSheet ? (
-          <button
-            type="button"
-            data-chip-opens-sheet=""
-            onClick={() => setSheet(true)}
-            className="flex-none cursor-pointer rounded-sm border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
-          >
+        {!hideCompactPills &&
+          (opensSheet ? (
+            <button
+              type="button"
+              data-chip-opens-sheet=""
+              onClick={() => setSheet(true)}
+              className="flex-none cursor-pointer rounded-sm border-0 bg-transparent p-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--oa-focus)]"
+            >
+              <VisibilityBadge
+                visibility={artifact.visibility}
+                iconOnly={stage >= 2 || phone}
+                org={org}
+              />
+            </button>
+          ) : (
             <VisibilityBadge
               visibility={artifact.visibility}
               iconOnly={stage >= 2 || phone}
               org={org}
             />
-          </button>
-        ) : (
-          <VisibilityBadge
-            visibility={artifact.visibility}
-            iconOnly={stage >= 2 || phone}
-            org={org}
-          />
-        )}
+          ))}
         {/* #2932: one access label. A signed-in person sees their access named
             (Viewer, Commenter, Editor…), in a space or on a page shared with
             them; the owner off a space sees none. "View only" is only for a
             visitor with no role to name (a link visitor) who can't write data.
             The data note rides on the label as a tooltip. */}
-        {(() => {
-          const named =
-            authed && (!!artifact.space || artifact.access !== "owner");
-          if (!named && !viewOnly) return null;
-          const label = named ? ownAccessLabel(artifact) : "View only";
-          return viewOnly ? (
-            <TooltipProvider>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Badge
-                    variant="secondary"
-                    tabIndex={0}
-                    data-access-label=""
-                    className="h-[18px] rounded-sm px-[6px] py-0 text-[length:var(--oa-text-xs)] max-[600px]:max-w-[30vw] max-[600px]:truncate"
-                  >
-                    {label}
-                  </Badge>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" collisionPadding={8}>
-                  You can view this, but you can't change its data.
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          ) : (
-            <span
-              data-access-label=""
-              className="shrink-0 text-[length:var(--oa-text-sm)] text-muted-foreground max-[600px]:max-w-[30vw] max-[600px]:truncate max-[600px]:text-[length:var(--oa-text-xs)]"
-            >
-              {label}
-            </span>
-          );
-        })()}
-        {publisher && (
+        {!hideCompactPills &&
+          (() => {
+            const named =
+              authed && (!!artifact.space || artifact.access !== "owner");
+            if (!named && !viewOnly) return null;
+            const label = named ? ownAccessLabel(artifact) : "View only";
+            return viewOnly ? (
+              <TooltipProvider>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Badge
+                      variant="secondary"
+                      tabIndex={0}
+                      data-access-label=""
+                      className="h-[18px] rounded-sm px-[6px] py-0 text-[length:var(--oa-text-xs)] max-[600px]:max-w-[30vw] max-[600px]:truncate"
+                    >
+                      {label}
+                    </Badge>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" collisionPadding={8}>
+                    You can view this, but you can't change its data.
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            ) : (
+              <span
+                data-access-label=""
+                className="shrink-0 text-[length:var(--oa-text-sm)] text-muted-foreground max-[600px]:max-w-[30vw] max-[600px]:truncate max-[600px]:text-[length:var(--oa-text-xs)]"
+              >
+                {label}
+              </span>
+            );
+          })()}
+        {!hideCompactPills && publisher && (
           <PublisherLine
             p={publisher}
             first={firstPublisher}
@@ -745,11 +1008,15 @@ export function TitleBar({
             }}
           />
         )}
+        {!hideCompactPills && phone && docMode && (
+          <div className="ml-auto flex flex-none items-center">{docMode}</div>
+        )}
       </div>
       <div
         ref={right}
-        className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:flex-nowrap max-[600px]:gap-[6px] [@media(width>600px)_and_(width<960px)]:flex-none [@media(width>600px)_and_(width<960px)]:flex-nowrap"
+        className="ml-auto flex min-w-0 flex-nowrap items-center justify-end gap-2 max-[600px]:flex-[1_1_100%] max-[600px]:gap-[6px] [@media(width>600px)]:flex-none"
       >
+        {!phone && docMode}
         {pill && (
           <ShButton
             variant="outline"
@@ -813,7 +1080,15 @@ export function TitleBar({
               )
             ) : (
               // #2503: the first to give way in a tight bar: the icon and count alone; the name stays "Comments, 3 open".
-              <span className={stage >= 1 ? "sr-only" : undefined}>
+              <span
+                className={
+                  stage >= 1
+                    ? "sr-only"
+                    : properties
+                      ? "max-[600px]:sr-only"
+                      : "max-[365px]:sr-only"
+                }
+              >
                 {comments.chatOnly ? "Chat" : "Comments"}
               </span>
             )}{" "}
@@ -863,7 +1138,42 @@ export function TitleBar({
             {newer && !gone && <VersionsDot />}
           </ShButton>
         )}
+        {properties && (
+          <ShButton
+            variant="outline"
+            size="xs"
+            className={BARP}
+            aria-expanded={properties.open}
+            disabled={gone}
+            onClick={properties.onClick}
+          >
+            Properties
+          </ShButton>
+        )}
         {live}
+        {inlineEdit && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <ShButton
+                  variant="outline"
+                  size="xs"
+                  data-inline-edit-pen=""
+                  aria-label="Edit artifact"
+                  aria-pressed={inlineEdit.active}
+                  disabled={gone || inlineEdit.disabled}
+                  className={`${BARP} oa-ie-pen size-8 px-0`}
+                  onClick={inlineEdit.onToggle}
+                >
+                  <PenIcon className="size-3.5" />
+                </ShButton>
+              </TooltipTrigger>
+              <TooltipContent>
+                {inlineEdit.active ? "Finish editing" : "Edit artifact"}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
         {/* On phones it moves into the ••• menu, which only logged-in
             viewers have. */}
         {gone ? (
@@ -892,10 +1202,15 @@ export function TitleBar({
         {canShare && (
           <ShButton
             size="xs"
+            variant={isMemoryLocked ? "outline" : "default"}
             className={BARP}
             disabled={gone}
+            data-memory-share-locked-btn={isMemoryLocked ? "" : undefined}
             onClick={onShare}
           >
+            {isMemoryLocked && (
+              <Lock className="size-3 flex-none" aria-hidden="true" />
+            )}
             Share
           </ShButton>
         )}

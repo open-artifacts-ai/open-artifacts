@@ -13,7 +13,8 @@
     "./codex-proxy": "./src/codex-proxy-main.ts",
     "./artifacts-proxy": "./src/artifacts-proxy-main.ts",
     "./antigravity": "./src/antigravity-main.ts",
-    "./freehand": "./src/freehand-main.ts"
+    "./freehand": "./src/freehand-main.ts",
+    "./t3code": "./src/t3code-main.ts"
   },
   "scripts": {
     "test": "vitest run",

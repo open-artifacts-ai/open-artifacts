@@ -17,6 +17,7 @@ import {
 } from "../comments.js";
 import type { ErrorCode } from "../errors.js";
 import { newId } from "../ids.js";
+import { COMMENT_STATUS_CHANGED_HEADER } from "../protocol.js";
 import type { ArtifactSummary } from "../schemas.js";
 
 /** The agents the mock lists for every artifact (R.artifactAgents). */
@@ -137,6 +138,8 @@ type Deps = {
   /** Every write answers 429 with this Retry-After (seconds). */
   rateLimit?: number;
   guestShare?: "viewer" | "commenter";
+  /** #4201: mirrors policy.ts comments.read; returns false to deny reads/writes as 404. */
+  mayRead?: (a: ArtifactSummary) => boolean;
   /** The hash of a version's content, which the server stamps on a pin (#1490). */
   contentHash?: (id: string, version: number) => string | null | undefined;
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
@@ -200,6 +203,7 @@ export function createCommentMock({
   emit,
   rateLimit,
   guestShare,
+  mayRead,
   contentHash,
   seedAsk,
   seedOptionPicture,
@@ -2159,6 +2163,7 @@ export function createCommentMock({
     const a = art(id);
     if (!a) return err("not_found", "Not found");
     if (a.comments === false) return err("comments_off", "Comments are off");
+    if (mayRead && !mayRead(a)) return err("not_found", "Not found");
     if (write && guestShare === "viewer") return err("not_found", "Not found");
     if (write && rateLimit !== undefined)
       return HttpResponse.json(
@@ -2635,12 +2640,15 @@ export function createCommentMock({
       } | null;
       if (j?.status !== "open" && j?.status !== "resolved")
         return err("bad_request", "Invalid status");
+      const changed = t.status !== j.status;
       t.status = j.status;
       t.resolvedBy = j.status === "resolved" ? mine() : null;
       t.resolvedAt = j.status === "resolved" ? iso() : null;
       closeAsks(t);
       emit(String(params.id), open(String(params.id)));
-      return HttpResponse.json(t);
+      return HttpResponse.json(t, {
+        headers: { [COMMENT_STATUS_CHANGED_HEADER]: changed ? "1" : "0" },
+      });
     }),
     http.patch(one, async ({ params, request }) => {
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);

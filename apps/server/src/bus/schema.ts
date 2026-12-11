@@ -1,3 +1,5 @@
+import { AWAY_RETAIN_MS, MAILBOX_RETAIN_MS } from "@oa/bus-protocol";
+
 /**
  * The BusHub's whole database (#1291), ported from OpenBus 0.63.0. One DO per
  * member; every row still carries org_id, always OWNER_ORG_ID (bus/hub.ts),
@@ -20,7 +22,8 @@
  * when the receipt left pending (retention of never-told receipts keys on it).
  *
  * #3933: the hub's single org id (bus/hub.ts OWNER_ORG_ID, defined here so
- * this module stays import-free and hub.ts can import it without a cycle).
+ * this module imports nothing from the server and hub.ts can import it
+ * without a cycle).
  */
 const OWNER_ORG_ID = "owner";
 
@@ -727,8 +730,8 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     sql.exec("alter table machines add column disconnected_at integer");
   // #1295: when the agent's session closed into `away` (epoch ms; a reaped
   // agent uses its machine's disconnected_at), null while open or after a
-  // revoke. Its pending mail expires at away_since + MAILBOX_RETAIN_MS at
-  // the latest. Add-only.
+  // revoke. Its pending mail expires at away_since + AWAY_RETAIN_MS at
+  // the latest (#4280, capAwayRetention). Add-only.
   if (!agentCols.has("takeover_role_id")) {
     sql.exec("alter table agents add column takeover_role_id text");
     sql.exec("alter table agents add column takeover_route text");
@@ -983,6 +986,71 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
       );
     }
   }
+  capAwayRetention(sql, now);
+}
+
+/**
+ * #4280: an away reservation and its pending mail now last AWAY_RETAIN_MS
+ * (1 h) from away_since, down from MAILBOX_RETAIN_MS (7 d). Rows written
+ * under the old rule are cut to the new end on the wake that deploys this:
+ * every away agent gone for over an hour then stops reserving its name at
+ * once (every reader checks expires_at > now), and #armOnWake arms the
+ * alarm, whose sweeps purge the rows and expire the mail, each sender told.
+ *
+ * One time: a meta marker (AWAY_RETAIN_DONE), written after the three
+ * updates in the same wake once the hub holds any agent or name, so later
+ * wakes skip the scan of live agents' pending mail, and every unexpired row
+ * is checked (an agent gone 6 d 23 h has an old end within the hour, too). Rerunning it is harmless: each
+ * update only lowers an end to away_since + 1 h. An away row whose agent
+ * has no away_since (reopened, or purged) ends 1 h after its old base.
+ */
+const AWAY_RETAIN_DONE = "away_retain_1h_done";
+function capAwayRetention(sql: SqlStorage, now: number): void {
+  if (
+    sql
+      .exec<{ x: number }>(
+        "select 1 as x from meta where org_id = ? and key = ?",
+        OWNER_ORG_ID,
+        AWAY_RETAIN_DONE,
+      )
+      .toArray().length > 0
+  )
+    return;
+  const since = (col: string) =>
+    `(select a.away_since from agents a where a.id = ${col} and a.live = 0)`;
+  sql.exec(
+    `update former_names set expires_at = coalesce(${since("former_names.agent_id")} + ?1, expires_at - ?2 + ?1)
+      where kind = 'away' and expires_at > ?3
+        and expires_at > coalesce(${since("former_names.agent_id")} + ?1, expires_at - ?2 + ?1)`,
+    AWAY_RETAIN_MS,
+    MAILBOX_RETAIN_MS,
+    now,
+  );
+  sql.exec(
+    `update receipts set expires_at = ${since("receipts.to_agent")} + ?1
+      where state = 'pending' and expires_at > ?2
+        and expires_at > ${since("receipts.to_agent")} + ?1`,
+    AWAY_RETAIN_MS,
+    now,
+  );
+  sql.exec(
+    `update mail set expires_at = ${since("mail.to_agent")} + ?1
+      where expires_at > ?2 and expires_at > ${since("mail.to_agent")} + ?1`,
+    AWAY_RETAIN_MS,
+    now,
+  );
+  // An empty hub (new, or just erased) has nothing to cut and stays empty;
+  // the scan runs again, on empty tables, until it holds anything.
+  if (
+    sql
+      .exec("select 1 from agents union all select 1 from former_names limit 1")
+      .toArray().length > 0
+  )
+    sql.exec(
+      "insert or ignore into meta (org_id, key, value) values (?, ?, '1')",
+      OWNER_ORG_ID,
+      AWAY_RETAIN_DONE,
+    );
 }
 
 /**

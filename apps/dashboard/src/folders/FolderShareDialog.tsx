@@ -18,6 +18,7 @@ import {
 } from "@oa/ui/shadcn";
 import { Lock } from "lucide-react";
 import { type FormEvent, useId, useState } from "react";
+import { outsideSharingOff } from "../api/errorCopy";
 import {
   isAccessChangePreview,
   useDeleteFolderShare,
@@ -26,12 +27,15 @@ import {
   usePutFolderShare,
 } from "../api/folders";
 import { useFlag } from "../api/useFlag";
+import { useMe } from "../auth/useMe";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { UserAvatar } from "../layout/UserAvatar";
+import { AppLink } from "../library/AppLink";
 import { parseEmail } from "../viewer/panels/Share";
 import { shareRoles } from "../viewer/panels/shareRoles";
 import { AccessPreviewBox, folderPreviewError } from "./accessSummary";
+import { MemoryLockedShare } from "./MemoryLockedShare";
 
 type PendingShare = {
   email: string;
@@ -48,7 +52,7 @@ export function FolderShareDialog({
   folder,
   onClose,
 }: {
-  folder: Pick<Folder, "id" | "name">;
+  folder: Pick<Folder, "id" | "name"> & { kind?: Folder["kind"] };
   onClose: () => void;
 }) {
   const emailId = useId();
@@ -58,11 +62,19 @@ export function FolderShareDialog({
   const [error, setError] = useState<{
     stale: boolean;
     message: string;
+    /** Where to fix it, when the viewer can (outside sharing off, #4272). */
+    link?: { label: string; to: string } | null;
   } | null>(null);
+  const meState = useMe();
+  const me = meState.status === "authed" ? meState.me : null;
 
   const foldersEnabled = useFlag("folders.enabled");
-  const directQ = useFolderShares(folder.id);
-  const inheritedQ = useFolderInheritedShares(folder.id);
+  const memoryEnabled = useFlag("memory.enabled");
+  const memoryLocked = memoryEnabled && folder.kind === "sealed";
+  const directQ = useFolderShares(folder.id, { enabled: !memoryLocked });
+  const inheritedQ = useFolderInheritedShares(folder.id, {
+    enabled: !memoryLocked,
+  });
   const putShare = usePutFolderShare(folder.id);
   const delShare = useDeleteFolderShare(folder.id);
   const busy = putShare.isPending || delShare.isPending;
@@ -87,6 +99,11 @@ export function FolderShareDialog({
       setEmail("");
       toast({ title: `Shared with ${res.email}.`, tone: "success" });
     } catch (err) {
+      const off = outsideSharingOff(err, me);
+      if (off) {
+        setError({ stale: false, message: off.text, link: off.link });
+        return;
+      }
       const info = folderPreviewError(err);
       setError({ stale: info.stale, message: info.message });
     }
@@ -120,6 +137,25 @@ export function FolderShareDialog({
   const loadError =
     directQ.isError || (inheritedQ.isError && !inheritedQ.isFetchNextPageError);
   if (!foldersEnabled) return null;
+
+  if (memoryLocked) {
+    return (
+      <Modal
+        onClose={onClose}
+        title={`Share "${folder.name}"`}
+        sheetOnPhone
+        footer={
+          <Button type="button" variant="outline" onClick={onClose}>
+            Done
+          </Button>
+        }
+      >
+        <div className="p-1">
+          <MemoryLockedShare flat variant="folder" />
+        </div>
+      </Modal>
+    );
+  }
 
   return (
     <Modal
@@ -386,6 +422,31 @@ export function FolderShareDialog({
             className="m-0 text-[length:var(--oa-text-sm)] text-[var(--oa-danger)]"
           >
             {error.message}
+            {error.link && (
+              <>
+                {" "}
+                <AppLink
+                  href={error.link.to}
+                  className="underline"
+                  onClick={(e) => {
+                    // A plain click navigates in place, so close the dialog:
+                    // opened from the Library or sidebar tree it would stay
+                    // up over Settings. A new-tab click leaves it open.
+                    if (
+                      !e.defaultPrevented &&
+                      e.button === 0 &&
+                      !e.metaKey &&
+                      !e.ctrlKey &&
+                      !e.shiftKey &&
+                      !e.altKey
+                    )
+                      onClose();
+                  }}
+                >
+                  {error.link.label}
+                </AppLink>
+              </>
+            )}
           </p>
         )}
       </div>

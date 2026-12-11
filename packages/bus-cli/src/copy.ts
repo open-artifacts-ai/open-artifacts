@@ -1,5 +1,10 @@
 import { displayKind, type StatusFields, statusSaysText } from "@oa/bus-ipc";
-import { type AgentKind, BUS_CMD, BUS_ROUTES } from "@oa/bus-protocol";
+import {
+  type AgentKind,
+  BUS_CMD,
+  BUS_ROUTES,
+  verifiedInstallHint,
+} from "@oa/bus-protocol";
 import type { Isolation } from "./context.ts";
 import { box, glyph, paint, type Style, type Tone } from "./term.ts";
 
@@ -22,7 +27,8 @@ export type HarnessName =
   | "hermes"
   | "openclaw"
   | "antigravity"
-  | "freehand";
+  | "freehand"
+  | "t3code";
 export const HARNESS_LABEL: Record<HarnessName, string> = {
   claude: "Claude Code",
   opencode: "OpenCode",
@@ -34,6 +40,7 @@ export const HARNESS_LABEL: Record<HarnessName, string> = {
   openclaw: "OpenClaw",
   antigravity: "Antigravity",
   freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** The dashboard's labels for AGENT_KINDS. */
 export const KIND_LABEL: Record<AgentKind, string> = {
@@ -47,6 +54,7 @@ export const KIND_LABEL: Record<AgentKind, string> = {
   codex: "Codex",
   antigravity: "Antigravity",
   freehand: "FreeHand",
+  t3code: "T3 Code",
 };
 /** A known kind's label; any other kind shows as its own token (C26h). */
 export const kindLabel = (kind: string): string =>
@@ -338,7 +346,7 @@ export function copy(
       done("OpenCode service not running; it loads the plugin when it starts"),
     daemonRunning: (
       pid: number,
-      service?: "launchd" | "systemd",
+      service?: "launchd" | "systemd" | "task-scheduler",
       fallback?: boolean,
     ) =>
       fallback && !service
@@ -354,7 +362,9 @@ export function copy(
               done(
                 service === "launchd"
                   ? "Daemon running as a launchd service"
-                  : "Daemon running as a systemd user service",
+                  : service === "task-scheduler"
+                    ? "Daemon running as a Windows Task Scheduler task"
+                    : "Daemon running as a systemd user service",
                 `pid ${pid}`,
               ),
             ]
@@ -455,9 +465,13 @@ export function copy(
       fail(`The instance reports a problem: ${displayKind(problem)}`),
       next("Ask the instance's admin to check it."),
     ],
-    daemonTimeout: (seconds: number) => [
+    daemonTimeout: (seconds: number, retryOrigin?: string) => [
       fail(`The daemon did not start within ${seconds} seconds.`),
-      next(`Run ${bus} doctor to see why.`),
+      next(
+        retryOrigin !== undefined
+          ? `Re-run ${verifiedInstallHint(retryOrigin || undefined)} to retry or inspect the install.`
+          : `Run ${bus} doctor to see why.`,
+      ),
     ],
     // The process is up but has not answered yet (a busy machine, #2358).
     daemonStarting: () => [
@@ -541,13 +555,21 @@ export function copy(
       p("muted", `Check this machine anytime with ${bus} status.`),
 
     // 3, 4, 6
-    denied: () => [
+    denied: (retryOrigin?: string) => [
       fail("This machine was not approved."),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
-    expired: (code: string) => [
+    expired: (code: string, retryOrigin?: string) => [
       fail(`Code ${code} expired after 10 minutes.`),
-      next(`Run ${bus} again to get a new code.`),
+      next(
+        retryOrigin
+          ? `Re-run ${verifiedInstallHint(retryOrigin)} to get a new code.`
+          : `Run ${bus} again to get a new code.`,
+      ),
     ],
     unreachable: (
       host: string,
@@ -628,11 +650,12 @@ export function copy(
       "                                  turn the rules the bus sends to sessions on or off, or show them",
       "               --menubar | --no-menubar",
       "                                  turn the macOS menu-bar icon on or off",
-      "               --no-service       skip the launchd or systemd step",
+      "               --no-service       skip the launchd, systemd, or Task Scheduler step",
       "               --alongside        with --home <dir>: set up a separate bus next to your main one,",
       "                                  and leave every harness setting alone. To use a second",
       "                                  instance with your main bus, run add <address>, then use in a folder",
       "               --no-open          do not open a browser for approval",
+      "               --t3code-oauth     authorize T3 Code via interactive OAuth (for full-access threads)",
       "               --json             the result as one JSON line on stdout",
       "               --yes, -y          answer yes where install asks",
       "  login        --instance <url>, --no-open",
@@ -790,6 +813,24 @@ export function copy(
       namespace: string,
       source: "config" | "git" | "dir" | "cwd",
     ) => `Namespace ${namespace} (from ${sourceText(source)})`,
+    /** doctor (#3783): checkout drift against local origin/main. */
+    checkoutBehind: (behind: number, branch?: string) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const commits = `${behind} commit${behind === 1 ? "" : "s"}`;
+      return [
+        warn(`Checkout is ${commits} behind origin/main (${where})`),
+        next(
+          branch === "main"
+            ? "Run git merge --ff-only origin/main on a clean tree to catch up."
+            : "Update or rebase against origin/main when ready.",
+        ),
+      ];
+    },
+    checkoutUpToDate: (branch?: string, ahead = 0) => {
+      const where = branch ? `on ${clip(branch, 20)}` : "detached HEAD";
+      const extra = ahead > 0 ? `, ${ahead} ahead` : "";
+      return done(`Checkout is up to date with origin/main (${where}${extra})`);
+    },
     /** A refused or noted config file (#1527): the reason, then the exact fix. Paths arrive already shortened. */
     configFile: (f: {
       file: string;
@@ -1197,11 +1238,13 @@ export function copy(
       ),
 
     // 9, 10. uninstall
-    serviceRemoved: (kind: "launchd" | "systemd") =>
+    serviceRemoved: (kind: "launchd" | "systemd" | "task-scheduler") =>
       done(
         kind === "launchd"
           ? "Stopped and removed the launchd service"
-          : "Stopped and removed the systemd user service",
+          : kind === "task-scheduler"
+            ? "Stopped and removed the Windows Task Scheduler task"
+            : "Stopped and removed the systemd user service",
       ),
     noService: () => done("No service to remove"),
     daemonStopped: () => done("Stopped the daemon"),
@@ -1504,7 +1547,7 @@ export function copy(
     ],
     startBadApp: (given: string) =>
       fail(
-        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), or OpenCode (4).`,
+        `Unknown app "${given}". Choose Claude Code (1), Codex (2), Pi (3), OpenCode (4), or T3 Code (5).`,
       ),
     startMissingFields: () =>
       fail("Enter a role name, folder and first message."),

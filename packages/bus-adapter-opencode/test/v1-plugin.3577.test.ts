@@ -22,6 +22,7 @@ import {
   OPENCODE_V1_ORIGIN_FILE,
   OPENCODE_V1_PLUGIN,
   readV1Origin,
+  readV1Origins,
   V1_TOOL_ARGS,
   V1_TOOL_NAMES,
   type V1Bus,
@@ -70,6 +71,7 @@ function makeFakeClient(
         ADAPTER_CAPS.follow,
         ADAPTER_CAPS.reach,
         ADAPTER_CAPS.link,
+        ADAPTER_CAPS.linkOrigin,
       ],
     },
     get state() {
@@ -558,6 +560,7 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
     expect(fake.requests).toContainEqual({
       type: "link_proof",
       hash: expectedHash,
+      origin: "https://artifacts.example.com",
     });
 
     // OA MCP tool gets proof injected IN PLACE on the args object.
@@ -600,6 +603,12 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
       const dir = mkdtempSync(join(tmpdir(), "oa-v1-proxy-"));
       temps.push(dir);
       const origin = "https://artifacts.example.com";
+      const main = "https://main.example";
+      writeFileSync(
+        join(dir, OPENCODE_V1_ORIGIN_FILE),
+        JSON.stringify({ origin: main, origins: [main, origin] }),
+      );
+      expect(readV1Origins(dir)).toEqual([main, origin]);
       const command = [
         join(dir, "bin", "node"),
         join(dir, "bin", "dist", "index.js"),
@@ -608,6 +617,7 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
         origin,
       ];
       const config: Record<string, unknown> = {
+        main: { type: "local", command: [...command.slice(0, -1), main] },
         oa: { type: "local", command },
       };
       const { sdk } = makeFakeSdk(
@@ -615,14 +625,22 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
         { mcpConfig: config },
       );
       const fake = makeFakeClient({
-        linkBound: true,
+        onRequest: async (frame) =>
+          frame.type === "link_proof"
+            ? {
+                v: 1,
+                id: "1",
+                type: "link_proofed",
+                bound: frame.origin === origin,
+              }
+            : { v: 1, id: "1", type: "habits", rules: null },
         caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
       });
       let bus: V1Bus | undefined;
       const plugin = createOaBusPlugin({
         kind,
         connect: async () => fake.client,
-        busDeps: { busHome: dir, mcpOrigin: () => origin },
+        busDeps: { busHome: dir, mcpOrigin: () => readV1Origins(dir) },
         onBus: (b) => {
           bus = b;
         },
@@ -638,15 +656,25 @@ describe("OpenCode v1 / CyberStrike shared plugin (#3577)", () => {
         await vi.waitFor(() =>
           expect(bus?.box("ses")?.proof?.origin).toBe(origin),
         );
-        const call = async () => {
+        const call = async (server = "oa") => {
           const args: Record<string, unknown> = {};
           await hooks["tool.execute.before"](
-            { tool: "oa_list_artifacts", sessionID: "ses", callID: "call" },
+            {
+              tool: `${server}_list_artifacts`,
+              sessionID: "ses",
+              callID: "call",
+            },
             { args },
           );
           return args[LINK_PROOF_ARG];
         };
-        expect(await call()).toEqual(expect.any(String));
+        expect(
+          fake.requests
+            .filter((f) => f.type === "link_proof")
+            .map((f) => f.origin),
+        ).toEqual([main, origin]);
+        expect(await call()).toEqual({ origin, proof: expect.any(String) });
+        expect(await call("main")).toBeUndefined();
         config.oa = { type: "local", command, environment: { PATH: "/other" } };
         expect(await call()).toBeUndefined();
         config.oa = {

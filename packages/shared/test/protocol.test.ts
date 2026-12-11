@@ -80,6 +80,33 @@ describe("parseArtifactMessage", () => {
 });
 
 describe("parseShellMessage", () => {
+  it("accepts bounded wheel deltas only from the shell", () => {
+    const wheel = {
+      oa: 1,
+      type: "ask.slotWheel",
+      key: "launch",
+      instance: 1,
+      deltaX: -0.5,
+      deltaY: 10_000,
+      deltaMode: 0,
+    };
+    expect(parseShellMessage(wheel)).toEqual(wheel);
+    expect(parseArtifactMessage(wheel)).toBeNull();
+    for (const invalid of [
+      { deltaX: NaN },
+      { deltaX: -10_001 },
+      { deltaY: Infinity },
+      { deltaY: "3" },
+      { deltaMode: 0.5 },
+      { deltaMode: 3 },
+      { instance: 0 },
+      { key: "#bad" },
+      { question: "private" },
+    ]) {
+      expect(parseShellMessage({ ...wheel, ...invalid })).toBeNull();
+    }
+  });
+
   it("parses welcome/result/event", () => {
     expect(
       parseShellMessage({

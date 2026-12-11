@@ -25,13 +25,14 @@ import {
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { Lock } from "lucide-react";
 import { useId, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { useAuthProviders } from "../../api/auth";
 import { ApiClientError } from "../../api/client";
 import type { ShareRecipient } from "../../api/contract";
-import { errorCopy } from "../../api/errorCopy";
+import { errorCopy, outsideSharingOff } from "../../api/errorCopy";
 import { useArtifactInheritedShares } from "../../api/folders";
 import {
   qk,
@@ -52,6 +53,7 @@ import {
   useSignInDomains,
 } from "../../auth/reach";
 import { useMe } from "../../auth/useMe";
+import { MemoryLockedShare } from "../../folders/MemoryLockedShare";
 import { endDate, firstName } from "../../foryou/held";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
 import { CopyLink } from "../../layout/CopyLink";
@@ -269,8 +271,13 @@ export function Share({
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
   const foldersEnabled = useFlag("folders.enabled");
-  const shares = useShares(id, people);
-  const inheritedShares = useArtifactInheritedShares(id, people);
+  const memoryEnabled = useFlag("memory.enabled");
+  const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
+  const shares = useShares(id, people && !memoryLocked);
+  const inheritedShares = useArtifactInheritedShares(
+    id,
+    people && !memoryLocked,
+  );
   const inheritedRows =
     foldersEnabled && people
       ? (inheritedShares.data?.pages.flatMap((p) => p.inherited) ?? [])
@@ -321,6 +328,27 @@ export function Share({
   const domains = useSignInDomains();
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
+  const navigate = useNavigate();
+  /** A refused share or role change. Outside sharing off (#4272) says where
+      it's turned on, with a link for the owner who can. */
+  const failShare = (x: unknown, title: string) => {
+    const off = outsideSharingOff(x, me);
+    if (!off) return fail(x, title);
+    const link = off.link;
+    toast({
+      title,
+      description: off.text,
+      tone: "danger",
+      ...(link
+        ? {
+            action: {
+              label: link.label,
+              onClick: () => void navigate({ to: link.to } as never),
+            },
+          }
+        : {}),
+    });
+  };
   const install = me?.instance.name ?? "";
   const sends = emailEnabled(me);
   const domainList = useSignInDomainList();
@@ -479,7 +507,7 @@ export function Share({
               role: r.role,
             });
           },
-          onError: (x) => fail(x, "Couldn't share"),
+          onError: (x) => failShare(x, "Couldn't share"),
         },
       ),
     );
@@ -511,6 +539,14 @@ export function Share({
       .writeText(link)
       .then(() => toast({ title: "Link copied", tone: "success" }), failed);
   };
+
+  if (memoryLocked) {
+    return (
+      <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">
+        <MemoryLockedShare flat variant="page" />
+      </div>
+    );
+  }
 
   return (
     <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">
@@ -797,7 +833,7 @@ export function Share({
                 onChange={(r) =>
                   put.mutate(
                     { email: s.email, role: r },
-                    { onError: (x) => fail(x, "Couldn't change role") },
+                    { onError: (x) => failShare(x, "Couldn't change role") },
                   )
                 }
                 onRemove={() =>

@@ -12,11 +12,13 @@ export class Hub {
   clients: FakeClient[] = [];
   down = false;
   /** What the daemon's welcome lists in `caps` (#1856: `link` takes a link_proof). */
-  welcomeCaps: string[] | undefined = ["link"];
+  welcomeCaps: string[] | undefined = ["link", "link_origin"];
   /** How the daemon answers a link_proof: bound, not bound, or an error frame. */
   proofAnswer: "bound" | "unbound" | "error" | "hang" = "bound";
   /** Every link_proof the daemon got: which root's link, and the hash. */
-  proofs: { ref: string; hash: string; client: FakeClient }[] = [];
+  boundOrigin?: string;
+  proofs: { ref: string; hash: string; origin?: string; client: FakeClient }[] =
+    [];
   /** How the daemon answers `habits`: a string, null (opted out), "error", or "hang". */
   habitsAnswer: string | null | "error" | "hang" = "bus habits rules";
   /** Count of `habits` requests received by the fake daemon. */
@@ -94,11 +96,12 @@ export class FakeClient {
     this.hub.acks.push(id);
     this.hub.unacked.delete(id);
   }
-  async request(f: { type: string; hash?: string }) {
+  async request(f: { type: string; hash?: string; origin?: string }) {
     if (f.type === "link_proof") {
       this.hub.proofs.push({
         ref: this.ref,
         hash: String(f.hash),
+        origin: f.origin,
         client: this,
       });
       if (this.hold)
@@ -106,7 +109,12 @@ export class FakeClient {
       if (this.hub.proofAnswer === "hang") return new Promise<never>(() => {});
       if (this.hub.proofAnswer === "error")
         return { type: "error", code: "bad_frame", message: "no" };
-      return { type: "link_proofed", bound: this.hub.proofAnswer === "bound" };
+      return {
+        type: "link_proofed",
+        bound:
+          this.hub.proofAnswer === "bound" &&
+          (!this.hub.boundOrigin || f.origin === this.hub.boundOrigin),
+      };
     }
     if (f.type === "habits") {
       this.hub.habitsRequests++;

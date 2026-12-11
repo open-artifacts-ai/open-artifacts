@@ -2,7 +2,12 @@
 // Members. The name and version are the agent's own claims (tagged), where it
 // runs and where it was approved are ours; nothing says "verified".
 
-import type { BusAgent, OAuthClient } from "@oa/shared";
+import {
+  type BusAgent,
+  isMemoryResource,
+  type OAuthClient,
+  resourceEndpointPath,
+} from "@oa/shared";
 import { avatarHue } from "@oa/ui";
 import {
   Button,
@@ -13,14 +18,17 @@ import {
   DropdownMenuTrigger,
   Input,
 } from "@oa/ui/shadcn";
+import { Lock } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   useLabelOAuthClient,
   useToggleOAuthClientGithubReads,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useFrozen } from "../auth/permissions";
 import { AppMark, appName, MachineIcon } from "../bus/AgentApp";
 import { parseNamespace } from "../bus/namespaces";
+import "../folders/memoryUi.css";
 import { useMuteToggle } from "../foryou/muteToggle";
 import { initials } from "../layout/UserAvatar";
 import { AppLink } from "../library/AppLink";
@@ -43,6 +51,7 @@ export function grantProduct(clientName: string): string | undefined {
   if (/openclaw/.test(n)) return "OpenClaw";
   if (/antigravity|\bagy\b/.test(n)) return "Antigravity";
   if (/freehand/.test(n)) return "FreeHand";
+  if (/t3\s*code|\bt3code\b/.test(n)) return "T3 Code";
   return undefined;
 }
 
@@ -209,6 +218,9 @@ export function AgentRow({
   liveAgents?: readonly BusAgent[];
 }) {
   const frozen = useFrozen();
+  const memoryEnabled = useFlag("memory.enabled");
+  const isMemory = memoryEnabled && isMemoryResource(c.resource);
+  const endpoint = resourceEndpointPath(c.resource);
   const mute = useMuteToggle(
     {
       kind: "agent",
@@ -329,7 +341,12 @@ export function AgentRow({
     );
 
   return (
-    <li className={ROW}>
+    <li
+      className={ROW}
+      data-conn-scope={
+        memoryEnabled ? (isMemory ? "memory" : "main") : undefined
+      }
+    >
       <Face c={c} />
       <div className="grid min-w-0 flex-1 gap-[2px] text-[length:var(--oa-text-sm)]">
         <ReportedLine>
@@ -348,6 +365,23 @@ export function AgentRow({
               {reported}
             </b>
           )}
+          {memoryEnabled &&
+            (isMemory ? (
+              <span
+                className="oa-mem-badge oa-mem-badge-memory"
+                data-connection-badge="memory"
+              >
+                <Lock aria-hidden="true" />
+                Memory
+              </span>
+            ) : (
+              <span
+                className="oa-mem-badge oa-mem-badge-main"
+                data-connection-badge="main"
+              >
+                Main
+              </span>
+            ))}
           {mute.muted && (
             // #2921: the state is a tag; the menu item is the action.
             <span
@@ -360,11 +394,22 @@ export function AgentRow({
         </ReportedLine>
         {old ? (
           <span className={`${muted} italic`}>
+            {memoryEnabled && (
+              <>
+                <span className="font-mono not-italic">{endpoint}</span> ·{" "}
+              </>
+            )}
             Connected {day.format(new Date(c.createdAt))}, before these details
             were recorded.
           </span>
         ) : (
           <span className={muted}>
+            {memoryEnabled && (
+              <>
+                <span className="font-mono">{endpoint}</span>
+                {" · "}
+              </>
+            )}
             {[
               c.redirectKind === "computer" && "Runs on a computer",
               c.redirectKind === "hosted" && c.redirectHost && (
@@ -390,11 +435,15 @@ export function AgentRow({
           {c.lastUsedAt
             ? `Last used ${relativeTime(c.lastUsedAt)}`
             : "Never used"}
-          {versions > 0 &&
-            ` · ${versions} ${versions === 1 ? "version" : "versions"} published`}
+          {isMemory
+            ? " · Personal memory only (no workspace publish)"
+            : versions > 0 &&
+              ` · ${versions} ${versions === 1 ? "version" : "versions"} published`}
         </span>
-        {liveAgents !== undefined && <RunningAgents agents={liveAgents} />}
-        {canToggleGithubReads && (
+        {!isMemory && liveAgents !== undefined && (
+          <RunningAgents agents={liveAgents} />
+        )}
+        {!isMemory && canToggleGithubReads && (
           <div className="mt-1 grid gap-[2px]">
             <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
               <Switch
@@ -463,7 +512,7 @@ export function AgentRow({
                 Rename label
               </DropdownMenuItem>
             )}
-            {versions > 0 && (
+            {!isMemory && versions > 0 && (
               <DropdownMenuItem asChild>
                 {/* This connection only (#589), not every agent with its name. */}
                 <AppLink
@@ -480,7 +529,7 @@ export function AgentRow({
               </DropdownMenuItem>
             )}
             {((canLabel && c.label) ||
-              versions > 0 ||
+              (!isMemory && versions > 0) ||
               (mute.available && mute.loaded)) && <DropdownMenuSeparator />}
             <DropdownMenuItem
               variant="destructive"

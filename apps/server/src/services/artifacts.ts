@@ -1,3 +1,15 @@
+import {
+  allocateVersion,
+  listSortSpec,
+  listWhereConditions,
+  PIN_CHAT,
+  PIN_CHAT_SQL,
+  runListBatches,
+  slidesFilterConditions,
+} from "../page-reads/index.js";
+
+export { allocateVersion } from "../page-reads/index.js";
+
 import { normalizeEmail } from "@oa/auth-core";
 import {
   type AccessLevel,
@@ -7,15 +19,11 @@ import {
   type ArtifactSummary,
   artifactCan,
   commentsSettingOf,
-  type DataWriters,
-  type DocSave,
   dataWritersWarning,
-  type Format,
   isId,
   LIMITS,
   type ListQuery,
   type Member,
-  newId,
   type Page,
   type PublishInput,
   type PublishResult,
@@ -23,12 +31,11 @@ import {
   resolveDataWriters,
   type ShareRole,
   type UserRef,
-  VERSIONS_PAGE_SIZE,
   type VersionInfo,
   VisibilitySchema,
   viewerPath,
 } from "@oa/shared";
-import { and, desc, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, type SQL, sql } from "drizzle-orm";
 import {
   type ArtifactRow,
   accessCtx,
@@ -42,9 +49,7 @@ import {
   firstThumbnailEligible,
   inheritedCommentAccess,
   levelSql,
-  listFilterSql,
   planOfMember,
-  publishTarget,
   refuseSealedVisibility,
   roleRankQuery,
   roleRankSql,
@@ -56,7 +61,6 @@ import type { FolderAccess } from "../auth/folders.js";
 import {
   commenterPathSql,
   distinctGranteeCountSql,
-  inheritedGrantExistsSql,
   mergedShareRoleSql,
 } from "../auth/grants.js";
 import {
@@ -67,16 +71,9 @@ import {
   dataWritersOf,
   isGuestRole,
 } from "../auth/policy.js";
-import { notSealedPageSql, sealedKindRaw, sealedRaw } from "../auth/sealed.js";
-import { requireFreeStorage } from "../billing/caps.js";
-import { creatorStmt } from "../billing/creators.js";
+import { sealedRaw } from "../auth/sealed.js";
 import { featuresOf } from "../billing/features.js";
-import {
-  isViewOnly,
-  planError,
-  refuseViewOnly,
-  requireTeamPlan,
-} from "../billing/plan.js";
+import { isViewOnly, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
 import { artifacts, shares, spaces, users } from "../db/schema.js";
 import type { Env } from "../env.js";
@@ -87,17 +84,19 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  authorizePage,
+  clearMemoryAlwaysOnOnRename,
   inTrashedFolder,
   isScopeCap,
+  pageVersions,
+  type RequestCaller,
   scopeCapStatements,
   scopeFullRefusal,
   sharedByName,
-  withMemoryShapeGuard,
 } from "../page-reads/index.js";
 import { runtimeStub, type VersionEvent } from "../runtime/do.js";
 import { closeRuntimeSockets } from "../runtime/revoke.js";
 import {
-  agentFor,
   isPrivateAgent,
   knownProduct,
   linkedAgentName,
@@ -113,13 +112,7 @@ import {
   NAMES_OWNERS_MAX,
   ownerScopedKey,
 } from "./agent-faces.js";
-import {
-  type AgentAttr,
-  countVersionStmt,
-  lateVersion,
-  viaKey,
-} from "./agent-usage.js";
-import { noteMemberFirst } from "./analytics.js";
+import { type AgentAttr, viaKey } from "./agent-usage.js";
 import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { audit, dropAuditOfPage, userActor } from "./audit.js";
@@ -130,18 +123,8 @@ import {
   pageChatOn,
   resolveChatBinding,
 } from "./chat.js";
-import { restoreDocVersion } from "./doc-edit.js";
-import {
-  apiFormat,
-  docPlanInput,
-  docsNeedPaid,
-  docsUnavailable,
-  notConvertible,
-  refuseDocSettings,
-  useEditDoc,
-} from "./doc-format.js";
-import { docCreationOpen } from "./doc-switch.js";
-import { docsAvailable } from "./docs-available.js";
+import { isDesignEnabled } from "./design-enabled.js";
+import { apiFormat, refuseDocSettings } from "./doc-format.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { notifyChanged } from "./follows.js";
 import {
@@ -149,73 +132,28 @@ import {
   maintenanceUnit,
   maintenanceUnitLimit,
 } from "./maintenance-budget.js";
-import {
-  type ManifestEntry,
-  materialize,
-  type Plan,
-  planEdits,
-  planFiles,
-} from "./manifest.js";
-import { getSettings } from "./members.js";
+import type { ManifestEntry } from "./manifest.js";
+import { refuseMemoryCaps } from "./memory-shape.js";
 import { ftsFilter, seedSearchStmt, syncTitleStmt } from "./search.js";
+import { isSlidesEnabled } from "./slides.js";
 import {
-  assignArtifactSlug,
   clearSlugRedirectIfLiveStmt,
+  ensureSlugOnRename,
   isSlugUniqueConflict,
   isSlugUrlsEnabled,
   MAX_SLUG_ATTEMPTS,
   pickRestoreSlug,
+  setArtifactSlug,
   withSlugMetadata,
 } from "./slugs.js";
-import { requireSpaces } from "./spaces.js";
 import { serverThumbnails, writeThumbnail } from "./thumbs.js";
-import { effectiveName, shownEffectiveName, toUserRef } from "./users.js";
+import { effectiveName, toUserRef } from "./users.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
-/** #3828: marks the chat column to be pinned in SQL (coalesce(chat, comments)). */
-const PIN_CHAT = Symbol("pin-chat");
-/**
- * The pin itself, run in the same UPDATE as the comments change: only a chat
- * still unset on a page whose STORED comments are on (an on-to-off change)
- * takes its effective value (on). An off-to-off update leaves chat unset, so
- * it keeps following comments. SET reads the row's old values.
- */
-const PIN_CHAT_SQL =
-  "chat = case when chat is null and comments = 1 then 1 else chat end";
 const CAPS = { db: false, viewer: false, storage: false };
 
 /** The one file of a memory page (#1218): its only file, its entry. */
 export const MEMORY_FILE = "memory.md";
-
-const memoryShapeRefusal = () =>
-  new ApiError(
-    "memory_folder",
-    "A memory page is one memory.md file, markdown only, with no live data, viewer or storage. Write one markdown memory.md file and leave capabilities off.",
-  );
-
-/** A write to a sealed page: exactly one memory.md, markdown, entry memory.md. */
-function refuseMemoryShape(v: {
-  format: string;
-  entry: string;
-  paths: readonly string[];
-}): void {
-  if (
-    v.format !== "markdown" ||
-    v.entry !== MEMORY_FILE ||
-    v.paths.length !== 1 ||
-    v.paths[0] !== MEMORY_FILE
-  )
-    throw memoryShapeRefusal();
-}
-
-/** A sealed page's capabilities stay off: any of db, viewer, storage turned on is refused. */
-function refuseMemoryCaps(caps: Record<string, unknown> | undefined): void {
-  if (
-    caps &&
-    (caps.db === true || caps.viewer === true || caps.storage === true)
-  )
-    throw memoryShapeRefusal();
-}
 
 /** #1292: never rejects, so it can share a hand-off with the index job. */
 const changedNotices = (
@@ -315,694 +253,7 @@ export function versionEvent(
  * - `any` (MCP): either, by whether the id names an existing artifact.
  */
 export type PublishMode = "create" | "version" | "any";
-
-/** 400 for a create-mode id that is neither reserved for the caller nor theirs to publish to. */
-const notReserved = () =>
-  new ApiError(
-    "bad_request",
-    "No artifact you can publish to has this id, and it was not reserved for you. Leave id out to create a new artifact, or call create_upload without artifactId to reserve one.",
-    { path: "id", reason: "not_reserved" },
-  );
-
-/**
- * Creates an artifact or adds a version (editor+; sharing fields owner-only).
- * Everything happens in one D1 batch (a transaction). The version number comes
- * from `UPDATE … current_version + 1 … RETURNING` and the versions
- * `INSERT … SELECT` reads it, so concurrent publishes never collide. Every
- * statement carries the same guard (artifact live, and all n listed uploads
- * still unconsumed, evaluated before the consume statement), so a lost race
- * writes nothing: 404 if the artifact is gone, 409 if an upload was used.
- */
-export async function publish(
-  env: Env,
-  user: Member,
-  input: PublishInput,
-  agent: AgentAttr | null,
-  ctx?: Ctx,
-  mode: PublishMode = "any",
-  /** `noCreator`: the page is not the person's own work (the seeded Welcome), so no creator row is written. */
-  opts: {
-    noCreator?: boolean;
-    /**
-     * #1499: a create into this sealed folder (createSealedPage only; no API
-     * input reaches it). The insert re-checks that the folder is live, sealed
-     * and in the page's space.
-     */
-    sealedFolderId?: string;
-  } = {},
-): Promise<PublishResult> {
-  // #1499: `folderId`, `folderPath` or `autoFile` on a create (or a stale
-  // use_move on an existing id) is the folders surface. Off (the runtime flag)
-  // it is the same 404 as a folder that does not exist; non-folder publishes
-  // pay no flag lookup.
-  if (
-    input.folderId !== undefined ||
-    input.folderPath !== undefined ||
-    input.autoFile !== undefined
-  ) {
-    const { isFoldersEnabled } = await import("./folders.js");
-    if (!(await isFoldersEnabled(env, callerOf(user), ctx)))
-      throw new ApiError("not_found", "Not found");
-  }
-  if (input.folderId !== undefined && input.folderPath !== undefined) {
-    throw new ApiError(
-      "bad_request",
-      "Pass either folderId or folderPath, not both",
-      { path: "folderPath", reason: "conflict" },
-    );
-  }
-  // Under a suspension nothing becomes public: create and new version alike.
-  refuseSuspendedPublic(user, input.visibility);
-  // An unpaid Solo is view-only: no new artifact and no new version.
-  refuseViewOnly(planOfMember(user));
-  // An edits publish plans from the current version, once it is known; a
-  // doc (#1100) once it is known to be a create.
-  const asDoc = input.format === "doc";
-  if (asDoc && !docsAvailable(env))
-    throw docCreationOpen(env) ? docsNeedPaid() : docsUnavailable();
-  let plan: Plan | null = input.edits || asDoc ? null : planFiles(input);
-  const db = env.DB;
-  const now = Date.now();
-  // Wall ms per step (D1 checks, R2, the batch, the DO calls): hosted
-  // publishes stall at low CPU and the step must be visible. Ids and ms only.
-  const at: number[] = [now];
-  const mark = () => at.push(Date.now());
-  const notFound = () => new ApiError("not_found", "Not found");
-  let id: string;
-  let create = true;
-  let reserved = false;
-  let capabilities = CAPS;
-  /** An existing artifact's sharing before this publish (#681). */
-  let prior: { visibility: string; dataWriters: DataWriters } = {
-    visibility: "",
-    dataWriters: "viewers",
-  };
-  /** The dataWriters this publish writes (#681); undefined: unchanged. */
-  let dataWriters: DataWriters | undefined;
-  /** The artifact's title once this publish lands: the input's, else the stored one (#2015). */
-  let title: string | undefined = input.title;
-  /** Sharing fields changed on an existing artifact: live sockets must reconnect. */
-  let accessChanged = false;
-  /** A visibility change on an existing artifact: audited in the batch. */
-  let visAudit: D1PreparedStatement | null = null;
-  /**
-   * Compare-and-set (#484) when the input sets visibility: the bump only
-   * applies while the row still has the visibility and space it was checked
-   * against (`before`), and every later statement only while it has the new
-   * visibility (`after`), so a stale resend never undoes a concurrent change.
-   */
-  let cas: { before: Guard; after: Guard } | null = null;
-  /** The artifact's current version when read (an existing artifact). */
-  let seen = 0;
-  /** `cas` guards the visibility; it may also carry the version (#1216). */
-  let visCas = false;
-  /** An existing page in a sealed folder: its versions stay one markdown memory.md (#1218). */
-  let sealedPage = false;
-  /** The new artifact's space (create): the caller's personal space by default. */
-  let spaceId = user.id;
-  /** #3997: existing artifact's owner, title and slug before this publish (for rename redirects). */
-  let prevOwnerId = user.id;
-  let prevTitle: string | null = null;
-  let prevSlug: string | null = null;
-  /** #3828: the existing page's chat follows its comments setting (null chat). */
-  let followsComments = false;
-  if (input.id === undefined) {
-    if (mode === "version") throw notFound();
-    id = newId();
-  } else {
-    id = input.id;
-    // spaceId with an existing artifact's id is 400 use_move, in any mode.
-    const exists =
-      mode === "create" &&
-      input.spaceId === undefined &&
-      input.folderId === undefined &&
-      input.folderPath === undefined &&
-      input.autoFile === undefined
-        ? null
-        : await db
-            .prepare("select 1 from artifacts where id = ?")
-            .bind(id)
-            .first();
-    if (exists) {
-      const who = callerOf(user);
-      // Create mode (with spaceId or folderId) answers an artifact the caller
-      // cannot publish to like a missing, unreserved id: no oracle for ids.
-      const access = await authorize(env, who, id, "publish").catch((e) => {
-        if (
-          mode === "create" &&
-          e instanceof ApiError &&
-          e.code === "not_found"
-        )
-          throw notReserved();
-        throw e;
-      });
-      const { level, artifact: a } = access;
-      // A sealed folder's page stays private (memory, #1218).
-      refuseSealedVisibility(access, input.visibility);
-      sealedPage = access.sealed;
-      if (input.spaceId !== undefined)
-        throw new ApiError(
-          "use_move",
-          "spaceId is only for new artifacts. Leave spaceId out to publish a new version, or move the artifact from the dashboard.",
-          { path: "spaceId", reason: "use_move" },
-        );
-      if (
-        input.folderId !== undefined ||
-        input.folderPath !== undefined ||
-        input.autoFile !== undefined
-      )
-        throw new ApiError(
-          "use_move",
-          "folderId is only for a new page. Leave folderId out to publish a new version.",
-          { path: "folderId", reason: "use_move" },
-        );
-      create = false;
-      prevOwnerId = a.ownerId;
-      prevTitle = a.title;
-      prevSlug = a.slug;
-      // #1100: a doc changes through edit_doc; other artifacts never become docs.
-      if (a.doc === 1) throw useEditDoc();
-      if (asDoc) throw notConvertible();
-      title ??= a.title;
-      seen = a.currentVersion;
-      // #3828: a page that follows its comments setting keeps its chat when the
-      // owner turns comments off: pin the effective value in the same update.
-      if (a.chat === null) followsComments = true;
-      const sharing =
-        input.visibility !== undefined ||
-        input.capabilities !== undefined ||
-        input.dataWriters !== undefined ||
-        input.allowAnonymousWrites !== undefined ||
-        input.comments !== undefined ||
-        input.chat !== undefined;
-      if (sharing && !can(level, "visibility", canCtx(who, a)))
-        throw new ApiError("bad_request", "only the owner can change sharing");
-      // #3998: stream hubs are scoped to artifact.ownerId, so only the artifact's
-      // owner (never a shared-space manager) may set or modify capabilities.streams.
-      if (
-        input.capabilities?.streams !== undefined &&
-        !canConfigureStreams(user, a)
-      )
-        throw new ApiError(
-          "forbidden",
-          "only the artifact owner can change stream capabilities",
-        );
-      await refusePublicLinksOff(env, a, input.visibility);
-      if (
-        input.visibility !== undefined ||
-        input.capabilities?.streams !== undefined
-      )
-        cas = {
-          before: [
-            `${
-              input.visibility !== undefined
-                ? ` and visibility = ? and space_id is ?${
-                    input.visibility === "public" && a.visibility !== "public"
-                      ? LINKS_STILL_ON
-                      : ""
-                  }`
-                : ""
-            }${input.capabilities?.streams !== undefined ? " and owner_id = ?" : ""}`,
-            [
-              ...(input.visibility !== undefined
-                ? [a.visibility, a.spaceId]
-                : []),
-              ...(input.capabilities?.streams !== undefined ? [user.id] : []),
-            ],
-          ],
-          after: [
-            `${input.visibility !== undefined ? " and visibility = ? and space_id is ?" : ""}${
-              input.capabilities?.streams !== undefined
-                ? " and owner_id = ?"
-                : ""
-            }`,
-            [
-              ...(input.visibility !== undefined
-                ? [input.visibility, a.spaceId]
-                : []),
-              ...(input.capabilities?.streams !== undefined ? [user.id] : []),
-            ],
-          ],
-        };
-      visCas = cas !== null;
-      capabilities = { ...CAPS, ...(JSON.parse(a.capabilities) as object) };
-      prior = { visibility: a.visibility, dataWriters: dataWritersOf(a) };
-      dataWriters = resolveDataWriters(input, input.visibility ?? a.visibility);
-      if (input.visibility !== undefined && input.visibility !== a.visibility)
-        visAudit = visibilityAudit(env, user, id, a, input.visibility);
-      accessChanged =
-        (input.visibility !== undefined && input.visibility !== a.visibility) ||
-        (input.capabilities !== undefined &&
-          JSON.stringify({ ...capabilities, ...input.capabilities }) !==
-            JSON.stringify(capabilities)) ||
-        (dataWriters !== undefined && dataWriters !== prior.dataWriters);
-    } else {
-      if (mode === "version") throw notFound();
-      const r = await db
-        .prepare(
-          "select 1 from reserved_artifacts where id = ? and user_id = ?",
-        )
-        .bind(id, user.id)
-        .first();
-      if (!r) {
-        if (mode === "create") throw notReserved();
-        throw notFound();
-      }
-      reserved = true;
-    }
-  }
-  // #1216: the version the caller saw; an edits publish takes the one it reads.
-  if (create && (input.expectedVersion !== undefined || input.edits))
-    throw new ApiError(
-      "bad_request",
-      input.edits
-        ? "edits need an existing artifact with a version. Publish the content or files first, then send edits with its id."
-        : "expectedVersion needs an existing artifact. Leave it out when creating, or pass the id of an artifact you have already published.",
-      {
-        path: input.edits ? "edits" : "expectedVersion",
-        reason: "needs_version",
-      },
-    );
-  const expected = input.expectedVersion ?? (input.edits ? seen : undefined);
-  if (expected !== undefined && expected !== seen) throw versionConflict(seen);
-  if (!plan && input.edits) {
-    // page-read-ok: writer writes a version after authorize(publish); the read is its own version number
-    const cur = await db
-      .prepare(
-        `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
-         from versions v join artifacts a on a.id = v.artifact_id
-         where v.artifact_id = ? and v.version = ?`,
-      )
-      .bind(id, seen)
-      .first<{
-        entry: string;
-        manifest: string;
-        language: string | null;
-        format: Format;
-      }>();
-    if (!cur) throw notFound();
-    plan = await planEdits(env, input.edits, cur);
-  }
-  // A new doc: its Markdown as one file (an existing id never gets here).
-  if (!plan && asDoc) plan = planFiles(docPlanInput(input));
-  if (!plan) throw notFound();
-  if (sealedPage) {
-    refuseMemoryShape({
-      format: plan.format,
-      entry: plan.entry,
-      paths: plan.files.map((f) => f.path),
-    });
-    refuseMemoryCaps({ ...capabilities, ...input.capabilities });
-  }
-  if (expected !== undefined)
-    cas = {
-      before: [
-        `${cas?.before[0] ?? ""} and current_version = ?`,
-        [...(cas?.before[1] ?? []), expected],
-      ],
-      // The bump is already applied when the version insert reads it. This
-      // clause can match for a loser (another writer made expected + 1); the
-      // versions primary key (artifact_id, version) is the real backstop: the
-      // duplicate insert fails the whole batch (see staleVersion).
-      after: [
-        `${cas?.after[0] ?? ""} and current_version = ?`,
-        [...(cas?.after[1] ?? []), expected + 1],
-      ],
-    };
-  if (create && input.title === undefined)
-    throw new ApiError(
-      "bad_request",
-      "title is required when creating an artifact. Add a title and publish again.",
-      {
-        path: "title",
-        reason: "missing",
-      },
-    );
-  /** #1499: the folder a create goes in; it fixes the space. */
-  let inFolder: string | null = null;
-  if (create && input.folderId !== undefined && !opts.sealedFolderId) {
-    // 404 without a level on it, 400 folder_space_mismatch, then the add
-    // right, sealed and trash (the insert re-checks all of it).
-    const { folderTarget } = await import("./folders.js");
-    const f = await folderTarget(env, user, input.folderId, input.spaceId);
-    inFolder = f.id;
-    spaceId = f.spaceId;
-  } else if (create && input.folderPath !== undefined && !opts.sealedFolderId) {
-    const { resolveFolderPath } = await import("./folders.js");
-    const f = await resolveFolderPath(
-      env,
-      user,
-      input.folderPath,
-      input.spaceId,
-    );
-    inFolder = f.id;
-    spaceId = f.spaceId;
-  } else if (
-    // A shared space (or the caller's own personal one, by id): 404 when not
-    // theirs to see, 403 space_forbidden when seen but not allowed.
-    create &&
-    input.spaceId !== undefined &&
-    input.spaceId !== user.id
-  ) {
-    spaceId = input.spaceId;
-  }
-  // A shared space (by folder or by id): the spaces feature, the team plan,
-  // the publish right and the public-links toggle, re-checked.
-  if (create && spaceId !== user.id) {
-    requireSpaces(env);
-    requireTeamPlan(planOfMember(user));
-    spaceId = (await publishTarget(env, callerOf(user), spaceId, "create")).id;
-    await refusePublicLinksOff(
-      env,
-      { spaceId, visibility: "" },
-      input.visibility,
-    );
-  }
-  // #1499 Slice 2A: opt-in smart auto-filing into the best matching non-sealed
-  // folder in `spaceId` when no explicit folder was provided. Never files into
-  // sealed folders; gracefully stays at root if no confident match exists.
-  if (
-    create &&
-    inFolder === null &&
-    !opts.sealedFolderId &&
-    input.autoFile === true
-  ) {
-    const { AUTO_FILE_MIN_SCORE, folderTarget, suggestFolders } = await import(
-      "./folders.js"
-    );
-    const res = await suggestFolders(env, callerOf(user), {
-      title,
-      description: input.description,
-      format: input.format,
-      spaceId,
-      limit: 1,
-    });
-    const top = res.suggestions[0];
-    if (top && top.score >= AUTO_FILE_MIN_SCORE) {
-      try {
-        const f = await folderTarget(env, user, top.folder.id, spaceId);
-        inFolder = f.id;
-      } catch {
-        // Leave unfiled at root if folder changed or write authority was refused.
-      }
-    }
-  }
-  const caps = JSON.stringify({ ...capabilities, ...input.capabilities });
-  const visibility =
-    input.visibility ??
-    (create ? (await getSettings(env)).defaultVisibility : undefined);
-  if (create) dataWriters = resolveDataWriters(input, visibility) ?? "viewers";
-  const newComments = commentsSettingOf(input.comments);
-
-  // Hosted billing: a free instance at its storage cap (off until set)
-  // publishes nothing new; restores and renames never land here.
-  await requireFreeStorage(env, 1);
-  mark();
-  const { manifest, written, uploadIds } = await materialize(
-    env,
-    id,
-    user.id,
-    plan,
-    { digest: true },
-  );
-  mark();
-  // The inline content is in R2 now: drop the plan's copies so they don't
-  // stay reachable through the D1 batch and enqueue awaits below.
-  plan.files.length = 0;
-
-  // Uploads guard: all listed uploads still unconsumed (uncorrelated subquery).
-  const n = uploadIds.length;
-  const ids = JSON.stringify(uploadIds);
-  const guard = n
-    ? " and (select count(*) from uploads where id in (select value from json_each(?)) and consumed = 0) = ?"
-    : "";
-  const guardArgs = n ? [ids, n] : [];
-
-  const stmts: D1PreparedStatement[] = [];
-  if (create) {
-    const folderIn = opts.sealedFolderId ?? inFolder;
-    // A public create into a shared space re-checks the space's public-links
-    // toggle in the insert itself, so a racing toggle-off writes nothing.
-    const links =
-      spaceId !== user.id && visibility === "public"
-        ? " and not exists (select 1 from spaces where id = ? and kind = 'shared' and public_links = 0)"
-        : "";
-    // Into a shared space: the caller's role there (editor or manager) is
-    // re-checked in the insert, so a role revoked mid-request writes nothing.
-    const role =
-      spaceId !== user.id
-        ? roleRankQuery(env, callerOf(user), spaceId)
-        : { sql: "", params: [] as unknown[] };
-    stmts.push(
-      db
-        .prepare(
-          `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, created_at, updated_at, folder_id)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
-             role.sql ? ` and ${role.sql} >= 2` : ""
-           }${
-             folderIn
-               ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})`
-               : ""
-           }${guard}`,
-        )
-        .bind(
-          id,
-          user.id,
-          // Every artifact lives in a space (P3 T1): the caller's personal
-          // space, or the shared one publishTarget allowed (T10).
-          spaceId,
-          input.title,
-          input.description ?? null,
-          plan.format,
-          visibility,
-          caps,
-          dataWriters,
-          // Kept in step for one release (#681): a rollback reads it.
-          dataWriters === "viewers" ? 1 : 0,
-          newComments.comments === false ? 0 : 1,
-          // #2080: new artifacts default to signed-in people.
-          newComments.commenters ?? "signed-in",
-          // #3828: null follows the comments setting; true/false is the page's own.
-          input.chat === undefined ? null : input.chat ? 1 : 0,
-          asDoc ? 1 : 0,
-          now,
-          now,
-          folderIn,
-          ...(links ? [spaceId] : []),
-          ...role.params,
-          ...(folderIn ? [folderIn, spaceId] : []),
-          ...guardArgs,
-        ),
-    );
-    if (reserved)
-      stmts.push(
-        db
-          .prepare(
-            `delete from reserved_artifacts where id = ? and user_id = ?
-               and exists (select 1 from artifacts where id = ?)`,
-          )
-          .bind(id, user.id, id),
-      );
-  }
-  const extra: [string, unknown][] = [];
-  if (!create) {
-    const opt: [string, unknown][] = [
-      ["title", input.title],
-      ["description", input.description],
-      ["visibility", input.visibility],
-      ["capabilities", input.capabilities && caps],
-      ["data_writers", dataWriters],
-      [
-        "comments",
-        newComments.comments === undefined
-          ? undefined
-          : newComments.comments
-            ? 1
-            : 0,
-      ],
-      ["comment_access", newComments.commenters],
-      [
-        "chat",
-        input.chat !== undefined
-          ? input.chat
-            ? 1
-            : 0
-          : newComments.comments === false
-            ? followsComments
-              ? PIN_CHAT
-              : undefined
-            : undefined,
-      ],
-      // Kept in step for one release (#681): a rollback reads it.
-      [
-        "allow_anonymous_writes",
-        dataWriters === undefined
-          ? undefined
-          : dataWriters === "viewers"
-            ? 1
-            : 0,
-      ],
-    ];
-    for (const [col, v] of opt) if (v !== undefined) extra.push([col, v]);
-    if (input.description !== undefined) extra.push(["copied_from_id", null]);
-  }
-  const bump = stmts.length;
-  stmts.push(
-    ...allocateVersion(db, {
-      id,
-      now,
-      agent,
-      userId: user.id,
-      format: plan.format,
-      entry: plan.entry,
-      manifest: JSON.stringify(manifest),
-      language: plan.language,
-      message: input.message ?? null,
-      extra,
-      ...withMemoryShapeGuard(
-        sealedPage,
-        plan.format,
-        plan.entry,
-        guard,
-        guardArgs,
-      ),
-      cas,
-    }),
-  );
-  // Title/description searchable now (a new row, or the existing row synced
-  // on rename); the body is indexed asynchronously.
-  if (visAudit) stmts.push(visAudit);
-  // #1218: a sealed memory scope's cap is checked in this same batch.
-  stmts.push(seedSearchStmt(db, id), ...scopeCapStatements(db, id));
-  // Hosted billing: the publisher is this month's creator once the version
-  // row exists (an agent's publish counts for its owner). restoreVersion
-  // never writes one.
-  const creator = opts.noCreator ? null : creatorStmt(env, user.id, id, now);
-  if (creator) stmts.push(creator);
-  if (!create && (input.title !== undefined || input.description !== undefined))
-    stmts.push(syncTitleStmt(env, id));
-  // Last: the guard above still sees every listed upload unconsumed.
-  if (n)
-    stmts.push(
-      db
-        .prepare(
-          `update uploads set consumed = 1
-           where id in (select value from json_each(?)) and consumed = 0
-             and exists (select 1 from artifacts where id = ? and deleted_at is null${cas ? cas.after[0] : ""})${guard}`,
-        )
-        .bind(ids, id, ...(cas ? cas.after[1] : []), ...guardArgs),
-    );
-
-  const cleanup = () =>
-    written.length ? later(ctx, env.FILES.delete(written)) : undefined;
-  let version: number | undefined;
-  try {
-    const res = await db.batch<{ current_version: number }>(stmts);
-    version = res[bump]?.results[0]?.current_version;
-  } catch (e) {
-    await cleanup();
-    const msg = String((e as Error)?.message);
-    // #1218: a version that would push a sealed memory scope past its cap.
-    if (isScopeCap(e)) throw scopeFullRefusal("this version");
-    if (msg.includes("UNIQUE constraint failed: artifacts.id"))
-      throw new ApiError(
-        "conflict",
-        "Artifact already exists. Publish a new version with its id, or leave id out to create a new artifact.",
-      );
-    // A lost compare-and-set whose row already had the new visibility: the
-    // version insert met the other writer's version row.
-    if (cas && msg.includes("UNIQUE constraint failed: versions"))
-      throw expected !== undefined
-        ? await staleVersion(env, id, expected)
-        : changed();
-    throw e;
-  }
-  mark();
-  if (version === undefined) {
-    await cleanup();
-    // A create writes nothing only when its space changed (the public-links
-    // re-check) or an upload was used.
-    if (create)
-      throw n
-        ? new ApiError(
-            "conflict",
-            "An upload was already used. Create a new one with create_upload.",
-          )
-        : changed();
-    if (expected !== undefined) {
-      const row = await db
-        .prepare(
-          "select current_version as v from artifacts where id = ? and deleted_at is null",
-        )
-        .bind(id)
-        .first<{ v: number }>();
-      if (!row) throw notFound();
-      if (row.v !== expected) throw versionConflict(row.v);
-    }
-    const live = await db
-      .prepare("select 1 from artifacts where id = ? and deleted_at is null")
-      .bind(id)
-      .first();
-    // The row's own memory guard stopped it: a capability turned on meanwhile.
-    if (live && sealedPage) throw memoryShapeRefusal();
-    if (live)
-      throw visCas
-        ? changed()
-        : new ApiError(
-            "conflict",
-            "An upload was already used. Create a new one with create_upload.",
-          );
-    throw notFound();
-  }
-  if (create) {
-    if (await isSlugUrlsEnabled(env, user, ctx)) {
-      await assignArtifactSlug(env, user.id, id, input.title ?? "Untitled");
-    }
-  } else if (
-    input.title !== undefined &&
-    input.title !== prevTitle &&
-    (prevSlug || (await isSlugUrlsEnabled(env, user, ctx)))
-  ) {
-    await assignArtifactSlug(env, prevOwnerId, id, input.title, {
-      recordRedirectFrom: prevSlug,
-    });
-  }
-  agent?.[lateVersion]?.settle({ artifactId: id, version });
-  // Access changed: close first (gone "changed"), awaited, so a socket that
-  // may have lost access never sees this version; reconnects get hello.
-  if (accessChanged) await closeRuntimeSockets(env, [id], "access changed");
-  mark();
-  // After the response (waitUntil): the index job, thumbnail job and version
-  // frame. A lost one is recovered by sweepLostIndexJobs. enqueue_ms below is
-  // now only the hand-off; index_enqueue logs the DO call's own wall time.
-  // #1292: in the same hand-off, followers' `changed` notices (a new
-  // artifact has none).
-  await later(
-    ctx,
-    Promise.all([
-      enqueueIndex(env, id, version, true, versionEvent(user, agent, now)),
-      create ? null : changedNotices(env, id, version, user.id),
-    ]),
-  );
-  mark();
-  // #2479: the first page each member publishes (not the seeded Welcome or the
-  // provisioner's self-test, which share its title); a no-op unless analytics is on.
-  if (create) await noteMemberFirst(env, user.id, "first_page_published", ctx);
-  logPublishTiming(env, id, create, at);
-  const warning = dataWritersWarning({
-    visibility: visibility ?? prior.visibility,
-    capabilities: JSON.parse(caps) as { db: boolean },
-    dataWriters: dataWriters ?? prior.dataWriters,
-  });
-  return {
-    id,
-    version,
-    url: appOrigin(env) + viewerPath(id),
-    ...(title === undefined ? {} : { title }),
-    ...(warning ? { warning } : {}),
-  };
-}
+export { publishOrdinary as publish } from "../page-reads/index.js";
 
 /**
  * One line per successful publish: wall ms of the D1 checks, the R2 writes,
@@ -1056,27 +307,11 @@ const versionConflict = (current: number) =>
     { currentVersion: current },
   );
 
-/** The conflict for a lost race on `expected`: reads the version that won. */
-async function staleVersion(
-  env: Env,
-  id: string,
-  expected: number,
-): Promise<ApiError> {
-  const row = await env.DB.prepare(
-    "select current_version as v from artifacts where id = ? and deleted_at is null",
-  )
-    .bind(id)
-    .first<{ v: number }>();
-  return row ? versionConflict(Math.max(row.v, expected)) : notFound();
-}
-
 const changed = () =>
   new ApiError(
     "conflict",
     "The artifact changed while saving. Read it again with get_artifact and publish again.",
   );
-/** An SQL fragment appended to a WHERE, and its arguments. */
-type Guard = [string, unknown[]];
 const bad = (message: string, path?: string) =>
   new ApiError(
     "bad_request",
@@ -1086,112 +321,6 @@ const bad = (message: string, path?: string) =>
 const DAY = 86400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 const asUser = (user: Member): Caller => callerOf(user);
-
-type Alloc = {
-  id: string;
-  now: number;
-  /** Its `via` (grant or token) is stored on the version and counted. */
-  agent: AgentAttr | null;
-  userId: string;
-  /** The new version's format; also becomes the artifact's format. */
-  format: Format;
-  entry: string;
-  /** JSON of ManifestEntry[] */
-  manifest: string;
-  language: string | null;
-  message: string | null;
-  /** Further `col = ?` assignments on the artifact row. */
-  extra?: [string, unknown][];
-  /** Extra guard appended to both WHEREs (e.g. the publish uploads guard). */
-  guard?: string;
-  guardArgs?: unknown[];
-  /** Compare-and-set: `before` on the bump, `after` on the version insert. */
-  cas?: { before: Guard; after: Guard } | null;
-};
-
-/**
- * The race-safe version allocation shared by publish and restore: two
- * statements for one D1 batch. The first bumps `current_version` (RETURNING
- * it; no row → artifact gone), the second inserts the version row reading that
- * same number via INSERT … SELECT, so concurrent writers never collide. With
- * a grant or token behind the agent, a third statement counts the version
- * for it (countVersionStmt: only if the version row was written).
- */
-export function allocateVersion(
-  db: D1Database,
-  a: Alloc,
-): [D1PreparedStatement, D1PreparedStatement, ...D1PreparedStatement[]] {
-  const guard = a.guard ?? "";
-  const guardArgs = a.guardArgs ?? [];
-  const [before, beforeArgs] = a.cas?.before ?? ["", []];
-  const [after, afterArgs] = a.cas?.after ?? ["", []];
-  const sets = [
-    "current_version = current_version + 1",
-    "updated_at = ?",
-    "last_agent_name = ?",
-    "last_agent_version = ?",
-  ];
-  const vals: unknown[] = [
-    a.now,
-    a.agent?.name ?? null,
-    a.agent?.version ?? null,
-  ];
-  const extra: [string, unknown][] = [["format", a.format], ...(a.extra ?? [])];
-  for (const [col, v] of extra) {
-    if (v === PIN_CHAT) {
-      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
-      sets.push(PIN_CHAT_SQL);
-      continue;
-    }
-    sets.push(`${col} = ?`);
-    vals.push(v);
-  }
-  const via = a.agent?.via;
-  return [
-    db
-      .prepare(
-        `update artifacts set ${sets.join(", ")}
-         where id = ? and deleted_at is null${before}${guard} returning current_version`,
-      )
-      .bind(...vals, a.id, ...beforeArgs, ...guardArgs),
-    db
-      .prepare(
-        `insert into versions (artifact_id, version, entry, manifest, language, message,
-           agent_name, agent_version, agent_via, agent_identity, created_by, created_at, format)
-         select id, current_version, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? from artifacts
-         where id = ? and deleted_at is null${after}${guard}`,
-      )
-      .bind(
-        a.entry,
-        a.manifest,
-        a.language,
-        a.message,
-        a.agent?.name ?? null,
-        a.agent?.version ?? null,
-        via ? viaKey(via) : null,
-        a.agent?.identity
-          ? JSON.stringify({
-              identityId: a.agent.identity.identityId,
-              namespace: a.agent.identity.namespace,
-              name: a.agent.identity.name,
-              kind: a.agent.identity.kind,
-            })
-          : a.agent?.[lateVersion]
-            ? JSON.stringify({
-                reason: "timeout",
-                ticket: a.agent[lateVersion].ticket,
-              })
-            : null,
-        a.userId,
-        a.now,
-        a.format,
-        a.id,
-        ...afterArgs,
-        ...guardArgs,
-      ),
-    ...countVersionStmt(db, via, a.userId, a.id, a.now),
-  ];
-}
 
 // ---------------------------------------------------------------- summaries
 
@@ -1206,7 +335,7 @@ export function toSummary(
     id: a.id,
     title: a.title,
     description: a.description,
-    format: apiFormat(a.format, a.doc),
+    format: apiFormat(a.format, a.doc, a.nativeDesign, a.slides),
     visibility: a.visibility as ArtifactSummary["visibility"],
     owner,
     currentVersion: a.currentVersion,
@@ -1678,6 +807,28 @@ function canComment(
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
 }
 
+/** #4201: the route policy's own check for comments.read (comments, asks, and chat share it). */
+function mayReadComments(
+  caller: Caller,
+  level: AccessLevel,
+  visibility: ArtifactSummary["visibility"],
+  shareRole: ShareRole | null,
+  spaceRank: number,
+  commenterPath = shareRole === "commenter",
+): boolean {
+  return can(level, "comments.read", {
+    personal: false,
+    cap: capOfCaller(caller),
+    shareRole,
+    commenterPath,
+    inheritedCommentAccess: inheritedCommentAccess(
+      caller,
+      visibility,
+      spaceRank,
+    ),
+  });
+}
+
 /** The route policy's own check for comments.write (chat and comments share it). */
 function mayWriteComments(
   caller: Caller,
@@ -1799,6 +950,15 @@ export function withSpace<T extends ArtifactSummary>(
     commenterPath,
     sealed,
   });
+  out.can.readComments = mayReadComments(
+    caller,
+    level,
+    out.visibility,
+    shareRole,
+    sp?.rank ?? 0,
+    commenterPath,
+  );
+  if (!out.can.readComments) delete out.asksForYou;
   out.can.comment = canComment(
     caller,
     level,
@@ -1877,6 +1037,14 @@ export function withCan<T extends ArtifactSummary>(
     }),
     move: false,
     transfer: false,
+    readComments: mayReadComments(
+      caller,
+      level,
+      out.visibility,
+      shareRole,
+      spaceRank,
+      commenterPath,
+    ),
     comment: canComment(
       caller,
       level,
@@ -1896,6 +1064,7 @@ export function withCan<T extends ArtifactSummary>(
       pageChat,
     ),
   };
+  if (!out.can.readComments) delete out.asksForYou;
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, true, 0, sealed));
 }
@@ -2010,12 +1179,14 @@ type ArtifactFilters = Pick<
   | "madeByAgent"
 >;
 
-export function artifactFilterConditions(caller: Caller, q: ArtifactFilters) {
+export function artifactFilterConditions(
+  caller: Caller,
+  q: ArtifactFilters,
+  slidesEnabled = true,
+  designEnabled = true,
+) {
   const conds: SQL[] = [];
-  // #1100: a doc is stored as markdown with doc = 1.
-  if (q.format === "doc") conds.push(eq(artifacts.doc, 1));
-  else if (q.format)
-    conds.push(eq(artifacts.format, q.format), eq(artifacts.doc, 0));
+  conds.push(...slidesFilterConditions(q.format, slidesEnabled, designEnabled));
   // #2610: an outsider sees no agent names, so the filter is no yes/no oracle on one: nothing matches, real name or not.
   if (q.agent !== undefined)
     conds.push(
@@ -2069,53 +1240,30 @@ export function listQuery(
   env: Env,
   caller: Caller,
   q: ListQuery,
-  opts?: { excludeMemory?: boolean },
+  opts?: {
+    excludeMemory?: boolean;
+    slidesEnabled?: boolean;
+    designEnabled?: boolean;
+    ids?: readonly string[];
+  },
 ) {
   const db = getDb(env);
   const email =
     caller.kind === "user" ? normalizeEmail(caller.user.email) : null;
-  const conds: (SQL | undefined)[] = [
-    eq(artifacts.archived, q.archived ? 1 : 0),
-    listFilterSql(caller, q.scope, q.includeDeleted, q.spaceId, q.folderId),
-    // #1218: agents and tokens never list memory items (server-set, not input).
-    opts?.excludeMemory ? notSealedPageSql() : undefined,
-  ];
   const me = caller.kind === "user" ? caller.user.id : "";
-  conds.push(...artifactFilterConditions(caller, q));
-  if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
-  // #3292 S4: "Who can see" audience filter chips (disjoint partition).
-  // page-read-ok: fragment the audience chips test existence of a share or folder row inside listQuery's guarded access filter; no words
-  if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
-  else if (q.audience === "public")
-    conds.push(eq(artifacts.visibility, "public"));
-  else if (q.audience === "only_me")
-    conds.push(
-      eq(artifacts.visibility, "private"),
-      eq(artifacts.ownerId, me),
-      sql`coalesce(${spaces.kind}, 'personal') != 'shared'`,
-      sql`not exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id})`,
-      sql`not ${inheritedGrantExistsSql()}`,
-    );
-  else if (q.audience === "shared")
-    conds.push(
-      eq(artifacts.visibility, "private"),
-      sql`(${spaces.kind} = 'shared' or exists (select 1 from shares sc where sc.artifact_id = ${artifacts.id}) or ${inheritedGrantExistsSql()})`,
-    );
-  // #1623: open asks addressed to the caller, from the asks index. The row's
-  // artifact is already in the access filter above, so an ask on one the
-  // caller can't list is never counted or matched.
-  // A deleted artifact (includeDeleted) has no asks for anyone to answer, and one with comments off hides them.
-  // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
-  const asksOf = sql`select 1 from artifact_asks k where k.artifact_id = ${artifacts.id} and k.addressee = ${me} and k.open = 1 and ${artifacts.deletedAt} is null and ${artifacts.comments} = 1`;
-  if (q.filter === "needs_answer") conds.push(sql`exists (${asksOf})`);
-  // Full-text over title/description/body (same sanitizer as search).
-  if (q.q?.trim()) conds.push(ftsFilter(q.q));
-  if (q.cursor !== undefined) {
-    const c = decodeCursor(q.cursor);
-    conds.push(
-      sql`(${artifacts.updatedAt} < ${c.u} or (${artifacts.updatedAt} = ${c.u} and ${artifacts.id} < ${c.i}))`,
-    );
-  }
+  const conds: (SQL | undefined)[] = [
+    ...listWhereConditions(caller, q, opts),
+    ...artifactFilterConditions(
+      caller,
+      q,
+      opts?.slidesEnabled ?? true,
+      opts?.designEnabled ?? true,
+    ),
+    // Full-text over title/description/body (same sanitizer as search).
+    q.q?.trim() ? ftsFilter(q.q) : undefined,
+  ];
+  const { cursorCond, orderBy } = listSortSpec(q.sort, q.cursor, opts?.ids);
+  if (cursorCond) conds.push(cursorCond);
   // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   return db
     .select({
@@ -2144,8 +1292,8 @@ export function listQuery(
       ),
     )
     .where(and(...conds))
-    .orderBy(desc(artifacts.updatedAt), desc(artifacts.id))
-    .limit(q.limit + 1);
+    .orderBy(...orderBy)
+    .limit(opts?.ids ? opts.ids.length : q.limit + 1);
 }
 
 /** Max keyset candidate batches scanned per `?agent=` list request (#3527). */
@@ -2163,6 +1311,14 @@ export async function list(
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
+  const [slidesOn, designOn] = await Promise.all([
+    isSlidesEnabled(env, caller),
+    isDesignEnabled(env, caller),
+  ]);
+  if (qIn.format === "slides" && !slidesOn)
+    throw new ApiError("not_found", "Not found");
+  if (qIn.format === "design" && !designOn)
+    throw new ApiError("not_found", "Design is not enabled on this instance.");
   let q = qIn;
   if (q.folderId !== undefined) {
     // #1499: off (the runtime flag) it is the same 404 as a folder that does
@@ -2194,60 +1350,67 @@ export async function list(
   };
   const entries: ListEntry[] = [];
   let nextCursor: string | null = null;
-  if (q.agent === undefined) {
-    const rows = await listQuery(env, caller, q, {
-      excludeMemory: opts?.excludeMemory,
-    });
-    const page = rows.slice(0, q.limit);
-    const last = page[page.length - 1];
-    // The level comes from SQL (levelSql, decide's twin). Belt and braces with
-    // listFilterSql: a row it denies is dropped, never shown with a guessed
-    // level. The cursor still follows the SQL page.
-    const lastFaces = await lastAgentFaces(
-      env,
-      caller,
-      page.map((r) => r.lastPub),
-    );
-    for (const r of page) {
-      if (!r.level) continue;
-      entries.push({
-        row: r,
-        level: r.level,
-        lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
-      });
-    }
-    nextCursor =
-      rows.length > q.limit && last
-        ? encodeCursor({ u: last.a.updatedAt, i: last.a.id })
-        : null;
-  } else {
-    // #3527: match `?agent=` against the resolved unmasked `shownLastAgent`
-    // (live bus session renames, role intervals, and #1894 normalization) so
-    // every agent name the Library offers returns that agent's pages.
-    const batchLimit = Math.min(
-      Math.max(q.limit * 4, AGENT_SCAN_BATCH_MIN),
-      AGENT_SCAN_BATCH_MAX,
-    );
-    const faces = new Map<string, VersionLiveFace>();
-    const lookedUp = new Set<string>();
-    // #2700: each owner lookup is a D1 read plus a hub call, so one request
-    // reads at most NAMES_OWNERS_MAX owners. A row whose owner would pass that
-    // is never matched on a stale name: the page stops before it and the
-    // cursor resumes there.
-    const hides = hidesAgents(caller);
-    let ownerLookups = 0;
-    let budgetCut = false;
-    let scanCursor = q.cursor;
-    for (let round = 0; round < AGENT_SCAN_ROUNDS; round++) {
-      const raw = await listQuery(
-        env,
-        caller,
-        { ...q, cursor: scanCursor, limit: batchLimit },
-        { excludeMemory: opts?.excludeMemory },
-      );
-      const moreInSql = raw.length > batchLimit;
-      let batch = moreInSql ? raw.slice(0, batchLimit) : raw;
-      if (batch.length === 0) break;
+  const isAgentScan = q.agent !== undefined;
+  const batchLimit = isAgentScan
+    ? Math.min(
+        Math.max(q.limit * 4, AGENT_SCAN_BATCH_MIN),
+        AGENT_SCAN_BATCH_MAX,
+      )
+    : q.limit;
+  const faces = new Map<string, VersionLiveFace>();
+  const lookedUp = new Set<string>();
+  const hides = hidesAgents(caller);
+  let ownerLookups = 0;
+  let scanCursor = q.cursor;
+  const cursorFor = await runListBatches(
+    env,
+    caller,
+    q,
+    [
+      ...artifactFilterConditions(caller, q, slidesOn, designOn),
+      q.q?.trim() ? ftsFilter(q.q) : undefined,
+    ],
+    (batchQ, ids) =>
+      listQuery(env, caller, batchQ, {
+        excludeMemory: opts?.excludeMemory,
+        slidesEnabled: slidesOn,
+        designEnabled: designOn,
+        ids,
+      }),
+    async (rawBatch, moreInSql, round, encodeCursor) => {
+      if (!isAgentScan) {
+        const page = rawBatch.slice(0, q.limit);
+        const last = page[page.length - 1];
+        // The level comes from SQL (levelSql, decide's twin). Belt and braces with
+        // listFilterSql: a row it denies is dropped, never shown with a guessed
+        // level. The cursor still follows the SQL page.
+        const lastFaces = await lastAgentFaces(
+          env,
+          caller,
+          page.map((r) => r.lastPub),
+        );
+        for (const r of page) {
+          if (!r.level) continue;
+          entries.push({
+            row: r,
+            level: r.level,
+            lastAgent: shownLastAgent(r.lastPub, caller, lastFaces),
+          });
+        }
+        nextCursor = moreInSql && last ? encodeCursor(last.a) : null;
+        return { stop: true };
+      }
+
+      // #3527: match `?agent=` against the resolved unmasked `shownLastAgent`
+      // (live bus session renames, role intervals, and #1894 normalization) so
+      // every agent name the Library offers returns that agent's pages.
+      let batch = rawBatch;
+      if (batch.length === 0) return { stop: true };
+      let budgetCut = false;
+      // #2700: each owner lookup is a D1 read plus a hub call, so one request
+      // reads at most NAMES_OWNERS_MAX owners. A row whose owner would pass that
+      // is never matched on a stale name: the page stops before it and the
+      // cursor resumes there.
       if (!hides) {
         const owners = new Set<string>();
         const keys = new Set<string>();
@@ -2278,40 +1441,36 @@ export async function list(
         lookedUp,
       );
       for (const [k, v] of batchFaces) faces.set(k, v);
-      let foundExtra = false;
       for (const r of batch) {
         if (!r.level) continue;
         const la = shownLastAgent(r.lastPub, caller, faces);
-        if (!matchesAgentFilter(r.lastPub, la, q.agent)) continue;
+        if (!matchesAgentFilter(r.lastPub, la, q.agent ?? "")) continue;
         if (entries.length < q.limit) {
           entries.push({ row: r, level: r.level, lastAgent: la });
         } else {
           const lastMatch = entries[entries.length - 1];
-          if (lastMatch)
-            nextCursor = encodeCursor({
-              u: lastMatch.row.a.updatedAt,
-              i: lastMatch.row.a.id,
-            });
-          foundExtra = true;
-          break;
+          if (lastMatch) nextCursor = encodeCursor(lastMatch.row.a);
+          return { stop: true };
         }
       }
-      if (foundExtra) break;
       const batchLast = batch[batch.length - 1];
       if (budgetCut) {
         nextCursor = batchLast
-          ? encodeCursor({ u: batchLast.a.updatedAt, i: batchLast.a.id })
+          ? encodeCursor(batchLast.a)
           : (scanCursor ?? null);
-        break;
+        return { stop: true };
       }
-      if (!moreInSql || !batchLast) break;
-      scanCursor = encodeCursor({
-        u: batchLast.a.updatedAt,
-        i: batchLast.a.id,
-      });
+      if (!moreInSql || !batchLast) return { stop: true };
+      scanCursor = encodeCursor(batchLast.a);
       if (round === AGENT_SCAN_ROUNDS - 1) nextCursor = scanCursor;
-    }
-  }
+      return { stop: false, nextCursor: scanCursor };
+    },
+    {
+      excludeMemory: opts?.excludeMemory,
+      maxRounds: isAgentScan ? AGENT_SCAN_ROUNDS : 1,
+      batchLimit,
+    },
+  );
   const items: ArtifactSummary[] = [];
   const copiedPairs: { row: ArtifactRow; out: ArtifactSummary }[] = [];
   // #3947: resolve the page-chat flag once for every summary in the page.
@@ -2382,7 +1541,7 @@ export async function list(
         items: kept,
         nextCursor: trimmed
           ? lastKept
-            ? encodeCursor({ u: lastKept.updatedAt, i: lastKept.id })
+            ? cursorFor(lastKept)
             : null
           : nextCursor,
       };
@@ -2393,115 +1552,7 @@ export async function list(
 
 // ----------------------------------------------------------------- versions
 
-type VersionRow = {
-  version: number;
-  entry: string;
-  manifest: string;
-  language: string | null;
-  message: string | null;
-  agent_name: string | null;
-  agent_version: string | null;
-  agent_via: string | null;
-  agent_identity: string | null;
-  doc_save: string | null;
-  created_by: string;
-  created_at: number;
-  text_indexed: number;
-  format: Format;
-  email: string;
-  name: string | null;
-  displayName: string | null;
-};
-
-/** A versions page stops once its manifests' cumulative length passes this. */
 export const VERSIONS_PAGE_BYTES = 1024 * 1024;
-
-type DocSaveRaw = {
-  kind: "auto" | "named" | "before_agent" | "restore";
-  by?: {
-    kind: "agent" | "person";
-    name?: string;
-    version?: string | null;
-    via?: string | null;
-    userId?: string | null;
-  };
-};
-
-/** versions.doc_save, or undefined when absent or malformed. */
-function parseDocSave(raw: string | null): DocSaveRaw | undefined {
-  if (!raw) return undefined;
-  try {
-    const o = JSON.parse(raw) as DocSaveRaw;
-    return ["auto", "named", "before_agent", "restore"].includes(o?.kind)
-      ? o
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-type PersonRow = NameCols & { id: string };
-
-/** The users a page's doc saves name, by id. */
-async function docSavePeople(
-  env: Env,
-  saves: DocSaveRaw[],
-): Promise<Map<string, PersonRow>> {
-  const ids = [
-    ...new Set(saves.flatMap((s) => (s.by?.userId ? [s.by.userId] : []))),
-  ];
-  const out = new Map<string, PersonRow>();
-  if (ids.length === 0) return out;
-  const { results } = await env.DB.prepare(
-    `select id, email, name, display_name as displayName from users
-     where id in (${ids.map(() => "?").join(",")})`,
-  )
-    .bind(...ids)
-    .all<PersonRow>();
-  for (const r of results) out.set(r.id, r);
-  return out;
-}
-
-function docSaveField(
-  d: DocSaveRaw | undefined,
-  people: Map<string, PersonRow>,
-  caller: Caller,
-  viewerId: string | null,
-): { docSave?: DocSave } {
-  if (!d) return {};
-  const by = d.by;
-  const u = by?.userId ? people.get(by.userId) : undefined;
-  if (!by || !u) return { docSave: { kind: d.kind } };
-  // #2610: an outsider sees no agent's name, not even as a save's author.
-  if (by.kind === "agent" && hidesAgents(caller))
-    return { docSave: { kind: d.kind } };
-  if (by.kind === "agent")
-    return {
-      docSave: {
-        kind: d.kind,
-        by: agentFor(
-          { name: by.name ?? "Agent", version: by.version ?? null },
-          by.via ?? null,
-          publisherOf(u.id, u),
-          viewerId,
-        ),
-      },
-    };
-  return {
-    docSave: {
-      kind: d.kind,
-      by: redact(
-        {
-          id: u.id,
-          email: u.email,
-          name: u.name ?? "",
-          displayName: u.displayName,
-        },
-        caller,
-      ),
-    },
-  };
-}
 
 /**
  * Viewer+; newest first, keyset `version < before`: at most VERSIONS_PAGE_SIZE,
@@ -2520,7 +1571,7 @@ function docSaveField(
  */
 export async function listVersionsWaiting(
   env: Env,
-  caller: Caller,
+  caller: RequestCaller,
   id: string,
   before: number | undefined,
   waitMs: number,
@@ -2544,107 +1595,15 @@ export async function listVersionsWaiting(
 
 export async function listVersions(
   env: Env,
-  caller: Caller,
+  caller: RequestCaller,
   id: string,
   before?: number,
 ): Promise<VersionInfo[]> {
-  await authorize(env, caller, id, "versions");
-  const { results } = await env.DB.prepare(
-    `with page as (
-       select version, length(manifest) as len from versions
-       where artifact_id = ?1 and version < ?2 order by version desc limit ?3
-     ), cut as (
-       select version, row_number() over w as rn, sum(len) over w as total
-       from page window w as (order by version desc)
-     )
-     select v.version, v.entry, v.manifest, v.language, v.message, v.agent_name,
-       v.agent_version, v.agent_via, v.agent_identity, v.doc_save, v.created_by,
-       v.created_at, v.text_indexed,
-       case when a.doc = 1 then 'doc' else coalesce(v.format, a.format) end as format,
-       u.email, u.name, u.display_name as displayName
-     from cut
-     join versions v on v.artifact_id = ?1 and v.version = cut.version
-     join artifacts a on a.id = v.artifact_id
-     join users u on u.id = v.created_by
-     where cut.rn = 1 or cut.total <= ?4
-     order by v.version desc`,
-  )
-    .bind(
-      id,
-      before ?? Number.MAX_SAFE_INTEGER,
-      VERSIONS_PAGE_SIZE,
-      VERSIONS_PAGE_BYTES,
-    )
-    .all<VersionRow>();
-  const viewerId = caller.kind === "user" ? caller.user.id : null;
-  // #2004 / #2610: signed out, a guest role, or a guest or restricted cap gets no agent or face.
-  const outsider = hidesAgents(caller);
-  const saves = new Map<number, DocSaveRaw>();
-  const faceOwners = new Map<string, Set<string>>();
-  for (const v of results) {
-    const d = parseDocSave(v.doc_save);
-    if (d) saves.set(v.version, d);
-    if (outsider || v.agent_name == null || v.agent_via === SCRUBBED_VIA)
-      continue;
-    const identity = parseVersionIdentity(v.agent_identity);
-    if (!identity) continue;
-    const set = faceOwners.get(v.created_by) ?? new Set<string>();
-    set.add(identity.identityId);
-    faceOwners.set(v.created_by, set);
-  }
-  const [people, faces] = await Promise.all([
-    docSavePeople(env, [...saves.values()]),
-    currentAgentFaces(env, faceOwners),
-  ]);
-  return results.map((v) => {
-    const identity =
-      outsider || v.agent_name == null || v.agent_via === SCRUBBED_VIA
-        ? null
-        : parseVersionIdentity(v.agent_identity);
-    const face = identity
-      ? faces.get(ownerScopedKey(v.created_by, identity.identityId))
-      : undefined;
-    return {
-      version: v.version,
-      message: v.message,
-      ...docSaveField(saves.get(v.version), people, caller, viewerId),
-      // #2610 / #3527: outsiders get null; linked versions resolve their bus/role name + face; unlinked fall back to agentFor.
-      agent: versionAgentRef(
-        {
-          agentName: v.agent_name,
-          agentVersion: v.agent_version,
-          agentVia: v.agent_via,
-          agentIdentity: v.agent_identity,
-          createdAt: v.created_at,
-        },
-        publisherOf(v.created_by, v),
-        viewerId,
-        outsider,
-        { face, markUnlinked: true },
-      ),
-      createdBy: redact(
-        {
-          id: v.created_by,
-          email: v.email,
-          name: v.name ?? "",
-          displayName: v.displayName,
-        },
-        caller,
-      ),
-      createdAt: iso(v.created_at),
-      entry: v.entry,
-      files: (JSON.parse(v.manifest) as ManifestEntry[]).map(
-        ({ path, size, contentType }) => ({ path, size, contentType }),
-      ),
-      language: v.language,
-      textIndexed: v.text_indexed === 1,
-      format: v.format,
-      contentHash:
-        (JSON.parse(v.manifest) as ManifestEntry[]).find(
-          (e) => e.path === v.entry,
-        )?.digest ?? null,
-    };
-  });
+  return pageVersions(
+    env,
+    await authorizePage(env, caller, id, "versions"),
+    before,
+  );
 }
 
 /** Viewer+. The R2 body of one file of one version, with the manifest's content type. */
@@ -2760,91 +1719,10 @@ export async function putThumbnail(
 /**
  * Editor+. Copies version `v`'s manifest/entry/language/format as a new
  * version ("Restored v{v}") via allocateVersion, which also sets the
- * artifact's format to it; restored versions share R2 keys.
+ * artifact's format to it. Native canvases keep the target's rendered files
+ * and publish source with the head's additional element IDs as tombstones.
  */
-export async function restoreVersion(
-  env: Env,
-  user: Member,
-  id: string,
-  v: number,
-  agent: AgentAttr | null,
-  ctx?: Ctx,
-): Promise<PublishResult> {
-  const { artifact, sealed } = await authorize(
-    env,
-    asUser(user),
-    id,
-    "restore",
-  );
-  // #2140: a doc restores through its room (unsaved edits saved, one live
-  // edit, "Restored v{v}"), never as a whole-content rewrite.
-  if (artifact.doc === 1) {
-    // A memory page is never a doc (#1218).
-    if (sealed) throw memoryShapeRefusal();
-    const r = await restoreDocVersion(env, user, agent, id, v);
-    return { id, version: r.version, url: appOrigin(env) + viewerPath(id) };
-  }
-  // page-read-ok: writer copies a version after authorize(restore)
-  const src = await env.DB.prepare(
-    `select v.entry, v.manifest, v.language, coalesce(v.format, a.format) as format
-     from versions v join artifacts a on a.id = v.artifact_id
-     where v.artifact_id = ? and v.version = ?`,
-  )
-    .bind(id, v)
-    .first<{
-      entry: string;
-      manifest: string;
-      language: string | null;
-      format: Format;
-    }>();
-  if (!src) throw notFound();
-  if (sealed) {
-    refuseMemoryShape({
-      format: src.format,
-      entry: src.entry,
-      paths: (JSON.parse(src.manifest) as { path: string }[]).map(
-        (e) => e.path,
-      ),
-    });
-    refuseMemoryCaps(
-      JSON.parse(artifact.capabilities) as Record<string, unknown>,
-    );
-  }
-  const now = Date.now();
-  let res: D1Result<{ current_version: number }>[];
-  try {
-    res = await env.DB.batch<{ current_version: number }>([
-      ...allocateVersion(env.DB, {
-        id,
-        now,
-        agent,
-        userId: user.id,
-        format: src.format,
-        entry: src.entry,
-        manifest: src.manifest,
-        language: src.language,
-        message: `Restored v${v}`,
-        ...withMemoryShapeGuard(sealed, src.format, src.entry),
-      }),
-      seedSearchStmt(env.DB, id),
-      ...scopeCapStatements(env.DB, id),
-    ]);
-  } catch (e) {
-    if (isScopeCap(e)) throw scopeFullRefusal(`restoring v${v}`);
-    throw e;
-  }
-  const version = res[0]?.results[0]?.current_version;
-  if (version === undefined) throw sealed ? memoryShapeRefusal() : notFound();
-  // #1292: a restore is a new version, so followers hear `changed`.
-  await later(
-    ctx,
-    Promise.all([
-      enqueueIndex(env, id, version, true, versionEvent(user, agent, now, v)),
-      changedNotices(env, id, version, user.id),
-    ]),
-  );
-  return { id, version, url: appOrigin(env) + viewerPath(id) };
-}
+export { restorePageVersion as restoreVersion } from "../page-reads/index.js";
 
 // ------------------------------------------------------- patch and delete
 
@@ -3028,8 +1906,18 @@ export async function patch(
     // Kept in step for one release (#681): a rollback reads it.
     set("allow_anonymous_writes = ?", dataWriters === "viewers" ? 1 : 0);
   }
+  // #4296: the slug goes in the same update as every other field, so a
+  // taken slug (the unique index) fails the whole batch and nothing applies.
+  if (p.slug !== undefined) {
+    await refuseSlugUrlsOff(env, user, ctx);
+    set("slug = ?", p.slug);
+  }
+  const slugStmts =
+    p.slug !== undefined ? setArtifactSlug(env, a.ownerId, id, p.slug) : null;
+  const updateAt = slugStmts ? 1 : 0; // the update's index in the batch
   if (sets.length) {
-    set("updated_at = ?", Date.now());
+    const patchNow = Date.now();
+    set("updated_at = ?", patchNow);
     // Compare-and-set on the visibility and space checked above (#484).
     const cas = p.visibility !== undefined;
     const ownerOnly =
@@ -3045,16 +1933,32 @@ export async function patch(
       ...(cas ? [a.visibility, a.spaceId] : []),
       ...(ownerOnly ? [user.id] : []),
     );
-    const batch = [upd];
+    // The slug's redirect row is read from the row before the update moves it.
+    const batch = [
+      ...(slugStmts ? [slugStmts.before] : []),
+      upd,
+      ...(slugStmts?.after ?? []),
+    ];
     if (p.visibility !== undefined && p.visibility !== a.visibility)
       batch.push(visibilityAudit(env, user, id, a, p.visibility));
     if (p.title !== undefined || p.description !== undefined)
-      batch.push(syncTitleStmt(env, id), ...scopeCapStatements(env.DB, id));
+      batch.push(
+        syncTitleStmt(env, id),
+        ...scopeCapStatements(env.DB, id),
+        ...(access.sealed && p.title !== undefined && p.title !== a.title
+          ? clearMemoryAlwaysOnOnRename(env.DB, id, p.title, patchNow)
+          : []),
+      );
     let res: D1Result | undefined;
     try {
-      res = batch.length > 1 ? (await env.DB.batch(batch))[0] : await upd.run();
+      res =
+        batch.length > 1
+          ? (await env.DB.batch(batch))[updateAt]
+          : await upd.run();
     } catch (e) {
       if (isScopeCap(e)) throw scopeFullRefusal("this change");
+      if (p.slug !== undefined && isSlugUniqueConflict(e))
+        throw slugTaken(p.slug);
       throw e;
     }
     if (ownerOnly && !res?.meta.changes) throw changed();
@@ -3066,15 +1970,10 @@ export async function patch(
         .first();
       if (live) throw changed();
     }
-    if (
-      p.title !== undefined &&
-      p.title !== a.title &&
-      (a.slug || (await isSlugUrlsEnabled(env, user, ctx)))
-    ) {
-      await assignArtifactSlug(env, a.ownerId, id, p.title, {
-        recordRedirectFrom: a.slug,
-      });
-    }
+    // #4296: an explicit slug wins; otherwise a title change only gives a
+    // page its first slug (the same rule publish follows).
+    if (p.slug === undefined && p.title !== undefined && p.title !== a.title)
+      await ensureSlugOnRename(env, user, a.ownerId, id, a.slug, p.title, ctx);
     invalidateAskSlotsCache(id);
   }
   // #3824: messages sent while no agent was picked go to the agent just picked.
@@ -3082,13 +1981,39 @@ export async function patch(
     await later(ctx, deliverUnanswered(env, id, user.id, who));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
+    (cs.comments === false && a.comments === 1)
+  ) {
+    await closeRuntimeSockets(env, [id], "access changed");
+  } else if (
     p.capabilities !== undefined ||
     (dataWriters !== undefined && dataWriters !== dataWritersOf(a))
-  )
+  ) {
     await closeRuntimeSockets(env, [id], "access changed", ctx);
+  }
   const out = await getSummary(env, asUser(user), id);
   const warning = dataWritersWarning(out);
   return warning ? { ...out, warning } : out;
+}
+
+const slugTaken = (slug: string) =>
+  new ApiError(
+    "conflict",
+    `You already have a page at /${slug}. Choose another link.`,
+    { path: "slug", reason: "slug_taken" },
+  );
+
+/** #4296: PATCH { slug } runs only with artifacts.slug_urls on. */
+async function refuseSlugUrlsOff(
+  env: Env,
+  user: Member,
+  ctx?: Ctx,
+): Promise<void> {
+  if (!(await isSlugUrlsEnabled(env, user, ctx)))
+    throw new ApiError(
+      "bad_request",
+      "Readable links are off on this install.",
+      { path: "slug", reason: "slug_urls_off" },
+    );
 }
 
 /** True when publish input names an artifact and carries no content or files (#681 D). */
@@ -3202,7 +2127,20 @@ export async function softDelete(
   ctx?: Ctx,
   opts: {
     expectedVersion?: number;
+    expectedTitle?: string;
+    expectedDescription?: string | null;
     reason?: string;
+    /** #3895: atomic SQL predicate (+ optional pre-commit KV check) embedded into the delete UPDATE. */
+    writeGuard?: {
+      sql: string;
+      params: unknown[];
+      beforeCommit?: () => Promise<void>;
+    };
+    /** #1218: extra atomic SQL guard embedded in the delete UPDATE WHERE clause. */
+    whereGuard?: {
+      sql: string;
+      params: unknown[];
+    };
     /**
      * #1218: statements added to the delete's batch, built from this call's
      * stamp. Each must test that the row holds `deleted_at = stamp`, so a
@@ -3211,7 +2149,12 @@ export async function softDelete(
     extraStatements?: (stamp: number) => D1PreparedStatement[];
   } = {},
 ): Promise<void> {
-  const { expectedVersion: ev, reason } = opts;
+  const {
+    expectedVersion: ev,
+    expectedTitle,
+    expectedDescription,
+    reason,
+  } = opts;
   if (ev !== undefined && !(Number.isInteger(ev) && ev > 0))
     throw bad("expectedVersion is a positive whole number.", "expectedVersion");
   if (reason !== undefined && [...reason].length > SOFT_DELETE_REASON_MAX)
@@ -3221,6 +2164,8 @@ export async function softDelete(
     );
   const { artifact: a } = await authorize(env, asUser(user), id, "delete");
   const cas = ev !== undefined;
+  const hasExpectedTitle = expectedTitle !== undefined;
+  const hasExpectedDescription = expectedDescription !== undefined;
   const now = Date.now();
   // The authority the check above relied on: who owns it and which space it
   // is in. A transfer or move changes these without bumping current_version,
@@ -3241,20 +2186,41 @@ export async function softDelete(
     a.spaceId && a.spaceId !== user.id
       ? roleRankQuery(env, callerOf(user), a.spaceId)
       : null;
+  const wg = opts.writeGuard;
+  const extraWhere = opts.whereGuard;
   const can = `${
     role ? ` and ${role.sql} >= 3` : ""
-  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)`;
-  const canArgs = [...(role ? role.params : []), user.id, user.role];
+  } and exists (select 1 from users where id = ? and status = 'active' and role = ? and restricted_manual = 0 and restricted_sync = 0)${
+    wg ? ` and (${wg.sql})` : ""
+  }`;
+  const canArgs = [
+    ...(role ? role.params : []),
+    user.id,
+    user.role,
+    ...(wg ? wg.params : []),
+  ];
   // After the UPDATE, only for the row this call just trashed: deleted_at is
   // this call's stamp and the authority still matches.
   const mine = `id = ? and deleted_at = ? and ${held}`;
   const mineArgs = [id, now, ...heldArgs];
+  if (wg?.beforeCommit) await wg.beforeCommit();
   const res = await env.DB.batch([
     env.DB.prepare(
       `update artifacts set deleted_at = ?, deleted_via = null, purge_attempts = 0, purge_after = null where id = ? and deleted_at is null and ${held}${can}${
         cas ? " and current_version = ?" : ""
-      }`,
-    ).bind(now, id, ...heldArgs, ...canArgs, ...(cas ? [ev] : [])),
+      }${hasExpectedTitle ? " and title = ?" : ""}${
+        hasExpectedDescription ? " and description is ?" : ""
+      }${extraWhere ? ` and (${extraWhere.sql})` : ""}`,
+    ).bind(
+      now,
+      id,
+      ...heldArgs,
+      ...canArgs,
+      ...(cas ? [ev] : []),
+      ...(hasExpectedTitle ? [expectedTitle] : []),
+      ...(hasExpectedDescription ? [expectedDescription] : []),
+      ...(extraWhere ? extraWhere.params : []),
+    ),
     // Only when this call moved it to the trash (#824). Right after the
     // UPDATE: it reads changes().
     audit(
@@ -3279,6 +2245,17 @@ export async function softDelete(
     ...(opts.extraStatements?.(now) ?? []),
   ]);
   if (!res[0]?.meta.changes) {
+    if (wg) {
+      const okGuard = await env.DB.prepare(`select 1 as ok where (${wg.sql})`)
+        .bind(...wg.params)
+        .first<{ ok: number }>();
+      if (!okGuard) {
+        throw new ApiError(
+          "unauthorized",
+          "Your memory write credential or membership is no longer valid.",
+        );
+      }
+    }
     // Nothing changed. Read it back with the same authority pin so a caller
     // who lost authority learns nothing (no currentVersion).
     const row = await env.DB.prepare(
@@ -3286,7 +2263,8 @@ export async function softDelete(
     )
       .bind(id, ...heldArgs, ...canArgs)
       .first<{ v: number }>();
-    if (cas) throw row ? versionConflict(row.v) : notFound();
+    if (cas || hasExpectedTitle || hasExpectedDescription || extraWhere)
+      throw row ? versionConflict(row.v) : notFound();
     // Plain delete: already trashed is a quiet no-op as before; a live row
     // we no longer hold is not_found.
     const live = await env.DB.prepare(
@@ -3421,8 +2399,8 @@ const sweepSql = (kind: "text" | "thumb") =>
    where a.deleted_at is null and a.visibility in (${LIVE_VIS})
      and a.updated_at >= ?1 and a.updated_at < ?2 and ${
        kind === "text"
-         ? "v.text_indexed = 0 and v.index_failed = 0 and coalesce(v.format, a.format) <> 'pdf'"
-         : "v.thumb_failed = 0 and coalesce(v.format, a.format) = 'pdf' and coalesce(a.thumbnail_version, 0) < a.current_version"
+         ? "v.text_indexed = 0 and v.index_failed = 0 and case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end <> 'pdf'"
+         : "v.thumb_failed = 0 and case when v.slides = 1 then 'slides' else coalesce(v.format, a.format) end = 'pdf' and coalesce(a.thumbnail_version, 0) < a.current_version"
      }
    order by a.updated_at limit ?3`;
 

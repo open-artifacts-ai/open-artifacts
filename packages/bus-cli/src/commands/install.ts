@@ -1,5 +1,9 @@
 import { dirname, join } from "node:path";
-import { canonicalHome, daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import {
+  canonicalHome,
+  daemonSocketPath,
+  isNamedPipePath,
+} from "@oa/bus-adapter-claude-code";
 import {
   MIN_OPENCODE_V1_VERSION,
   opencodeVersion,
@@ -8,7 +12,8 @@ import {
 } from "@oa/bus-adapter-opencode";
 import { codexBinFile } from "@oa/bus-daemon";
 import { BUS_CMD, type StatusReply } from "@oa/bus-ipc";
-import { useBusCmd } from "../bus-cmd.ts";
+import { verifiedInstallHint } from "@oa/bus-protocol";
+import { copyFor, installedForm, useBusCmd } from "../bus-cmd.ts";
 import {
   askDaemon,
   type Ctx,
@@ -75,6 +80,8 @@ export type InstallOpts = {
   ssh?: string[];
   /** Test seam for SSH execution. */
   sshExec?: SshExec;
+  /** --t3code-oauth: explicitly authorize T3 Code via interactive OAuth (for threads above approval-required). */
+  t3codeOauth?: boolean;
   /** The result as one JSON line on stdout; the human lines go to stderr. */
   json?: boolean;
 };
@@ -169,9 +176,17 @@ export async function loginStep(
   } catch (e) {
     live.clear();
     if (e instanceof LoginFailed) {
-      if (e.kind === "denied") sayErr(ctx, c.denied());
+      // On Windows (where path-shim.ts skips creating an `oa-bus` PATH shim),
+      // never tell a first-run user to run bare `oa-bus`: point to the
+      // verified install command from `/llms.txt` instead (#4260).
+      const retryOrigin =
+        ctx.platform.startsWith("win32") &&
+        !installedForm(ctx.home, ctx.platform)
+          ? originOf(hub)
+          : undefined;
+      if (e.kind === "denied") sayErr(ctx, c.denied(retryOrigin));
       else if (e.kind === "expired")
-        sayErr(ctx, c.expired(e.detail.userCode ?? ""));
+        sayErr(ctx, c.expired(e.detail.userCode ?? "", retryOrigin));
       else
         sayErr(
           ctx,
@@ -191,6 +206,8 @@ export async function loginStep(
 async function harnessesStep(
   ctx: Ctx,
   hub: string | undefined,
+  noOpen = false,
+  t3codeOauth = false,
 ): Promise<boolean> {
   const c = ctx.copy;
   const hubOrigin = hub ? originOf(hub) : machineOrigin(ctx);
@@ -203,10 +220,18 @@ async function harnessesStep(
     busBin: ctx.service.cli(),
     assets: readAssets(),
     which: ctx.which,
+    ...(ctx.findOnPath ? { findOnPath: ctx.findOnPath } : {}),
     exec: ctx.exec,
+    fetch: ctx.fetch,
+    ...((ctx.stdinIsTTY || t3codeOauth) && !noOpen
+      ? { openBrowser: ctx.openBrowser }
+      : {}),
+    ...(t3codeOauth ? { t3codeOauth: true } : {}),
     codexApp: ctx.codexApp,
     isolated: isolated(ctx),
   });
+  if (out.t3codeAuthFailed) t3codeFailure.set(ctx, out.t3codeAuthFailed);
+  else t3codeFailure.delete(ctx);
   if (out.installed.length > 0) say(ctx, c.configured(out.installed));
   else if (out.skipped.length === 0) say(ctx, c.noHarness());
   if (out.sharedPiFile) say(ctx, c.sharedPiFile());
@@ -294,15 +319,31 @@ async function harnessesStep(
 /** A skill fetch that failed, reported once the remaining steps have run. */
 const skillFailure = new WeakMap<Ctx, string>();
 
+/** A T3 Code auth failure recorded during harnesses setup; independent harnesses and daemon still run. */
+const t3codeFailure = new WeakMap<Ctx, string>();
+
 /** Prints the skill failure and its rerun line, when the harnesses step recorded one. */
 function reportSkillFailure(ctx: Ctx): boolean {
   const url = skillFailure.get(ctx);
   if (!url) return false;
+  const retry =
+    ctx.platform.startsWith("win32") && !installedForm(ctx.home, ctx.platform)
+      ? `Re-run ${verifiedInstallHint(originOf(url))} to write the skill.`
+      : `Rerun ${ctx.busCmd} install to write the skill.`;
   sayErr(ctx, [
     `Could not fetch the skill from ${url}.`,
-    `The bus tools are set up. Rerun ${ctx.busCmd} install to write the skill.`,
+    `The bus tools are set up. ${retry}`,
   ]);
   return true;
+}
+
+/** Prints the T3 Code auth failure on stderr when harnesses setup recorded one. */
+function reportT3CodeFailure(ctx: Ctx): string | undefined {
+  const reason = t3codeFailure.get(ctx);
+  if (!reason) return undefined;
+  t3codeFailure.delete(ctx);
+  sayErr(ctx, [`T3 Code setup failed: ${reason}`]);
+  return reason;
 }
 
 /** The approved machine's hub origin, or undefined when there is no machine. */
@@ -321,9 +362,10 @@ async function skippedLines(ctx: Ctx, h: Harness, reason: string) {
   return ctx.copy.skipped(h, reason);
 }
 
-/** The daemon socket as the user named its home (`~/.oa-bus/daemon.sock`), not canonical. */
+/** The daemon socket as the user named its home (`~/.oa-bus/daemon.sock` or Windows named pipe), not canonical. */
 function shownSocket(ctx: Ctx): string {
   const path = daemonSocketPath(ctx.home);
+  if (isNamedPipePath(path)) return path;
   const real = `${canonicalHome(ctx.home)}/`;
   return tilde(
     ctx,
@@ -442,7 +484,16 @@ async function daemonStep(
   const { st, gone } = await waitForDaemon(ctx);
   if (!st) {
     if (gone) {
-      sayErr(ctx, c.daemonTimeout(DAEMON_WAIT_MS / 1000));
+      const installed = installedForm(ctx.home, ctx.platform);
+      const isWin = ctx.platform.startsWith("win32");
+      const doctorCopy = isWin && installed ? copyFor(ctx, installed) : c;
+      sayErr(
+        ctx,
+        doctorCopy.daemonTimeout(
+          DAEMON_WAIT_MS / 1000,
+          isWin && !installed ? (machineOrigin(ctx) ?? "") : undefined,
+        ),
+      );
       return false;
     }
     // Alive but silent: a busy machine. Not a failure.
@@ -594,14 +645,14 @@ function harnessesStepDef(opts: InstallOpts, bus: string): Step<Ctx> {
       const states = await harnessStates(ctx);
       return Object.values(states).some((st) => BAD.has(st)) ? "todo" : "done";
     },
-    apply: (ctx) => harnessesStep(ctx, opts.hub),
+    apply: (ctx) => harnessesStep(ctx, opts.hub, opts.noOpen, opts.t3codeOauth),
   };
 }
 
 /** #1626: `oa-bus` on PATH. Never fails the install: a note at most. */
-function reportShim(ctx: Ctx): void {
+function reportShim(ctx: Ctx): ReturnType<typeof installShim> | undefined {
   const argv = ctx.service.argv?.();
-  if (!argv || argv.length !== 2) return;
+  if (!argv || argv.length !== 2) return undefined;
   try {
     const r = installShim({
       userHome: ctx.userHome,
@@ -618,10 +669,12 @@ function reportShim(ctx: Ctx): void {
       say(ctx, ctx.copy.shimOtherHome(tilde(ctx, r.path), tilde(ctx, r.home)));
     else if (r.kind === "foreign")
       say(ctx, ctx.copy.shimForeign(tilde(ctx, r.path)));
+    return r;
   } catch (e) {
     say(ctx, [
       `Could not add the oa-bus command: ${e instanceof Error ? e.message : String(e)}`,
     ]);
+    return undefined;
   }
 }
 
@@ -722,14 +775,21 @@ async function installRun(
   });
   if (ok && second) say(ctx, "", c.secondBus(ctx.home));
   else if (ok) {
-    reportShim(ctx);
-    // The shim now exists: what is printed from here on can name oa-bus.
-    useBusCmd(ctx);
+    const shim = reportShim(ctx);
+    // Switch printed hints to `oa-bus` (or the installed node+entry form) only
+    // when a PATH shim or installed binary actually exists (#4260).
+    if (
+      shim?.kind === "installed" ||
+      installedForm(ctx.home, ctx.platform) !== undefined
+    ) {
+      useBusCmd(ctx);
+    }
   }
   const skillFailed = reportSkillFailure(ctx);
+  const t3codeFailed = reportT3CodeFailure(ctx);
   // Print the moved line even if runSteps failed: the files were already changed.
   const removed = preRemoved ? removeOldHabits(ctx, preRemoved) : 0;
-  const code = ok && !skillFailed ? 0 : 1;
+  const code = ok && !skillFailed && !t3codeFailed ? 0 : 1;
   if (json)
     realCtx.stdout.write(
       `${JSON.stringify({
@@ -741,6 +801,7 @@ async function installRun(
                 removed,
               }
             : undefined,
+        ...(t3codeFailed ? { t3code_error: t3codeFailed } : {}),
         question: null,
       })}\n`,
     );

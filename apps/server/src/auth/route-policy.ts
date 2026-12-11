@@ -1,10 +1,14 @@
-import { isId } from "@oa/shared";
+import { AnswerBodySchema, isId, type RuntimeFlagKey } from "@oa/shared";
 import type { Context, MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
 import { featuresOf, planNow } from "../billing/features.js";
 import { isViewOnly, planError, requireTeamPlan } from "../billing/plan.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
-import { JSON_BODY_MAX, readCappedAhead } from "../http/body.js";
+import {
+  JSON_BODY_MAX,
+  PUBLISH_BODY_MAX,
+  readCappedAhead,
+} from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, execCtx, resolveSession } from "../http/middleware.js";
 import {
@@ -12,7 +16,11 @@ import {
   MEMORY_GUARD_TOOLS,
   memoryTargets,
 } from "../mcp/memory-guard.js";
-import { refuseMemoryWrite } from "../page-reads/index.js";
+import {
+  findMemoryAlwaysOnProposalByCard,
+  isDiscardedV1ProposalOption,
+  refuseMemoryWrite,
+} from "../page-reads/index.js";
 import { utf8Decoder } from "../util/text.js";
 import {
   accessLevel,
@@ -85,6 +93,10 @@ function paramAt(c: Context, index: number, name: string): string {
 
 const notFound = () => new ApiError("not_found", "Not found");
 
+const requiredRuntimeFlags = (
+  rf: Policy["runtimeFlag"],
+): readonly RuntimeFlagKey[] => (!rf ? [] : typeof rf === "string" ? [rf] : rf);
+
 /**
  * Whether `who` would pass this artifact rule without the billing plan cap
  * (or is refused only by the plan lock itself). Refusals only: one more
@@ -119,11 +131,20 @@ export async function enforce(
   /** The request is a write (not GET/HEAD): hosted billing's plan 403 applies. */
   write = true,
   ctx?: Pick<ExecutionContext, "waitUntil">,
+  disabledMessage?: string,
+  flagChecked = false,
 ): Promise<void> {
   if (!p) throw notFound();
-  if (p.runtimeFlag) {
+  const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
+  if (reqFlags.length > 0 && !flagChecked) {
     const flags = await runtimeFlags(env, flagUserOf(who), ctx);
-    if (!flags[p.runtimeFlag]) throw notFound();
+    for (const flagKey of reqFlags) {
+      if (flags[flagKey] !== true) {
+        throw disabledMessage
+          ? new ApiError("not_found", disabledMessage)
+          : notFound();
+      }
+    }
   }
   if ("public" in p || "signed" in p) return;
   if ("artifact" in p) {
@@ -253,6 +274,19 @@ export const enforcePolicy = (
     // Registered first, so it reads the session itself when a rule needs a
     // caller (session() later is then a no-op).
     if (!("public" in p || "signed" in p)) await resolveSession(c);
+    const who: Caller =
+      c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
+    // Fail closed with 404 when any required runtime flag is off before checking
+    // auth (401) or read-only token scope (403), so disabled routes are never
+    // exposed to signed-out or token callers (#4143, #4232).
+    const reqFlags = requiredRuntimeFlags(p.runtimeFlag);
+    const flagChecked = reqFlags.length > 0;
+    if (flagChecked) {
+      const flags = await runtimeFlags(c.env, flagUserOf(who), execCtx(c));
+      for (const flagKey of reqFlags) {
+        if (flags[flagKey] !== true) throw notFound();
+      }
+    }
     // #3997: a read-only PAT is strictly limited to READONLY_TOKEN_ROUTES.
     // Enforced unconditionally (even when auth.readonly_tokens is off) so an
     // existing read-only token never escalates to full access.
@@ -270,17 +304,82 @@ export const enforcePolicy = (
     // no-op once the user load above seeded it). The SPA and its assets
     // never read it.
     if (t.path !== "/*") await planNow(c.env);
-    const who: Caller =
-      c.req.header("x-oa-embed") === "1" ? { kind: "anonymous" } : caller(c);
     await withAccessCache(async () => {
-      await enforce(
-        p,
-        who,
-        c.env,
-        () => paramAt(c, t.index, "id"),
-        t.method !== "GET" && t.method !== "HEAD",
-        execCtx(c),
-      );
+      try {
+        await enforce(
+          p,
+          who,
+          c.env,
+          () => paramAt(c, t.index, "id"),
+          t.method !== "GET" && t.method !== "HEAD",
+          execCtx(c),
+          undefined,
+          flagChecked,
+        );
+      } catch (e) {
+        // #1218: retrying an owner v1 always-on discard (`dont_save`) after
+        // the first discard already trashed the draft must complete
+        // idempotently (HTTP 200) instead of 404 when the D1 proposal row
+        // already shows `discarded` for this exact commentId, owner, and optionId.
+        const canRetryDiscardedV1 =
+          e instanceof ApiError &&
+          e.code === "not_found" &&
+          route ===
+            "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/answer" &&
+          who.kind === "user" &&
+          interactiveSession(c);
+        if (!canRetryDiscardedV1) throw e;
+        const candId = paramAt(c, t.index, "id");
+        const candThread = paramAt(c, t.index, "threadId");
+        const candComment = paramAt(c, t.index, "commentId");
+        if (!isId(candId) || !isId(candThread) || !isId(candComment)) throw e;
+        const buf = await readCappedAhead(c, JSON_BODY_MAX);
+        if (!buf) throw e;
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(utf8Decoder.decode(buf));
+        } catch {
+          throw e;
+        }
+        const parsedBody = AnswerBodySchema.safeParse(parsedJson);
+        if (
+          !parsedBody.success ||
+          typeof parsedBody.data.optionId !== "string" ||
+          parsedBody.data.ownWords !== undefined ||
+          parsedBody.data.addToAnswer
+        ) {
+          throw e;
+        }
+        const proposal = await findMemoryAlwaysOnProposalByCard(
+          c.env,
+          candId,
+          candThread,
+          candComment,
+        );
+        if (
+          !isDiscardedV1ProposalOption(
+            proposal,
+            who.user.id,
+            parsedBody.data.optionId,
+          )
+        ) {
+          throw e;
+        }
+        const deletedAccess = await authorize(
+          c.env,
+          who,
+          candId,
+          "comments.write",
+          { allowDeleted: true, prefetch: true },
+        ).catch(() => null);
+        if (
+          !deletedAccess ||
+          !deletedAccess.sealed ||
+          deletedAccess.artifact.deletedAt == null
+        ) {
+          throw e;
+        }
+      }
       // #1218: no token route writes a memory item. A person in the dashboard
       // (interactive session) keeps every session write: new versions,
       // comments, data, storage, ask-slots, doc ops, thumbnails, delete,
@@ -305,8 +404,14 @@ export const enforcePolicy = (
         // (readCapped answers from it); over the cap or not JSON: no body
         // targets, and the handler gives its own 413 or 400.
         let body: Record<string, unknown> | null = null;
-        if (entry.targets.some((x) => x.startsWith("body."))) {
-          const buf = await readCappedAhead(c, JSON_BODY_MAX);
+        const needsBody =
+          entry.targets.some((x) => x.startsWith("body.")) ||
+          Boolean(entry.folderPaths?.some((x) => x.startsWith("body."))) ||
+          Boolean(entry.spaceField?.startsWith("body."));
+        if (needsBody) {
+          const cap =
+            key === "POST /api/v1/artifacts" ? PUBLISH_BODY_MAX : JSON_BODY_MAX;
+          const buf = await readCappedAhead(c, cap);
           if (buf) {
             try {
               const j: unknown = JSON.parse(utf8Decoder.decode(buf));
@@ -320,8 +425,31 @@ export const enforcePolicy = (
           }
         }
         const ids = memoryTargets("route", key, { params, body });
-        if (ids.length)
-          await refuseMemoryWrite(c.env, c.var.user?.id ?? null, ids);
+        const folderPath =
+          entry.folderPaths && body
+            ? {
+                paths: entry.folderPaths
+                  .map((f) =>
+                    f.startsWith("body.") ? body[f.slice(5)] : undefined,
+                  )
+                  .filter(
+                    (v): v is string =>
+                      typeof v === "string" && v.trim() !== "",
+                  ),
+                spaceId:
+                  entry.spaceField?.startsWith("body.") &&
+                  typeof body[entry.spaceField.slice(5)] === "string"
+                    ? (body[entry.spaceField.slice(5)] as string)
+                    : undefined,
+              }
+            : undefined;
+        if (ids.length || folderPath?.paths.length)
+          await refuseMemoryWrite(
+            c.env,
+            c.var.user?.id ?? null,
+            ids,
+            folderPath,
+          );
       }
       await next();
     });
@@ -340,15 +468,43 @@ export async function enforceMcpTool(
 ): Promise<void> {
   if (!p) throw new Error(`MCP tool ${name ?? "?"} has no TOOL_POLICY entry`);
   const id = (args as { id?: unknown } | undefined)?.id;
-  await enforce(p, c, env, () => (typeof id === "string" ? id : ""));
+  await enforce(
+    p,
+    c,
+    env,
+    () => (typeof id === "string" ? id : ""),
+    true,
+    undefined,
+    p.runtimeFlag &&
+      `Feature ${Array.isArray(p.runtimeFlag) ? p.runtimeFlag.join(", ") : p.runtimeFlag} is disabled on this instance.`,
+  );
   // #1218: no general tool writes a memory item. After enforce, so an
   // inaccessible id has already got the uniform 404.
   if (name !== undefined && Object.hasOwn(MEMORY_GUARD_TOOLS, name)) {
-    const ids = memoryTargets("tool", name, {
-      input: (args ?? {}) as Record<string, unknown>,
-    });
-    if (ids.length)
-      await refuseMemoryWrite(env, c.kind === "user" ? c.user.id : null, ids);
+    const input = (args ?? {}) as Record<string, unknown>;
+    const entry = MEMORY_GUARD_TOOLS[name];
+    const ids = memoryTargets("tool", name, { input });
+    const folderPath =
+      entry && "folderPaths" in entry && entry.folderPaths
+        ? {
+            paths: entry.folderPaths
+              .map((f) => input[f])
+              .filter(
+                (v): v is string => typeof v === "string" && v.trim() !== "",
+              ),
+            spaceId:
+              entry.spaceField && typeof input[entry.spaceField] === "string"
+                ? (input[entry.spaceField] as string)
+                : undefined,
+          }
+        : undefined;
+    if (ids.length || folderPath?.paths.length)
+      await refuseMemoryWrite(
+        env,
+        c.kind === "user" ? c.user.id : null,
+        ids,
+        folderPath,
+      );
   }
 }
 

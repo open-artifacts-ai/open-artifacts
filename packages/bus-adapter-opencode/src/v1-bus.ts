@@ -97,10 +97,10 @@ class SessionBox {
   /** #3043: habits rules returned by the daemon, or null when opted out/unavailable. */
   habits: string | null = null;
   /** #1822/#1856: in-memory link proof, set only after daemon confirms bound. */
-  proof?: { client: DaemonClient; value: string; origin?: string };
-  offer?: { client: DaemonClient; value: string; at: number; busy?: boolean };
+  proof?: { client: DaemonClient; value: string; origin: string };
+  offer?: { client: DaemonClient; at: number; busy?: boolean };
   /** #3593: this session's proof value, kept across link flaps; memory only, never logged. */
-  proofValue?: string;
+  proofValues = new Map<string, string>();
   /** #3593: cancels the pending backoff retry. */
   proofCancel?: () => void;
   proofTries = 0;
@@ -124,7 +124,7 @@ export type V1BusDeps = {
   defaultDirectory: string;
   now?: () => number;
   /** Allowed Open Artifacts instance origin for `_oa_agent_proof` injection. */
-  mcpOrigin?: () => string | undefined;
+  mcpOrigin?: () => string | readonly string[] | undefined;
   busHome?: string;
   /** Test seam: 32 random bytes for link proof. */
   random?: () => Buffer;
@@ -257,6 +257,8 @@ export class V1Bus {
           }
           if (!b.deleted) this.scheduleReconnect(b, RECONNECT_MS);
         });
+        // A new connection can belong to a different lane. Verify it before attaching a proof.
+        b.proof = undefined;
         b.client = client;
         b.everLinked = true;
         b.refusals = 0;
@@ -334,15 +336,13 @@ export class V1Bus {
     b.offer = undefined;
     this.disarmProof(b);
     const caps = client.welcome.caps;
-    if (!Array.isArray(caps) || !caps.includes(ADAPTER_CAPS.link)) return;
+    if (
+      !caps?.includes(ADAPTER_CAPS.link) ||
+      !caps.includes(ADAPTER_CAPS.linkOrigin)
+    )
+      return;
     // #3593: the same session re-offers the same value on a new link.
-    if (b.proofValue === undefined) {
-      b.proofValue = (this.deps.random?.() ?? randomBytes(32)).toString(
-        "base64url",
-      );
-    }
-    const value = b.proofValue;
-    b.offer = { client, value, at: this.now() };
+    b.offer = { client, at: this.now() };
     await this.offerProof(b, b.offer);
   }
 
@@ -353,43 +353,52 @@ export class V1Bus {
     if (offer.busy) return;
     offer.busy = true;
     offer.at = this.now();
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const hash = createHash("sha256").update(offer.value).digest("hex");
-      const origin = offer.client.welcome.caps?.includes(
-        ADAPTER_CAPS.linkOrigin,
-      )
-        ? this.deps.mcpOrigin?.()
-        : undefined;
-      const r = await Promise.race([
-        offer.client.request({
-          type: "link_proof",
-          hash,
-          ...(origin ? { origin } : {}),
-        }),
-        new Promise<never>((_, rej) => {
-          timer = setTimeout(
-            () => rej(new Error("slow")),
-            this.deps.proofMs ?? PROOF_MS,
+      for (const origin of this.allowedOrigins()) {
+        if (b.offer !== offer || offer.client.state !== "open") break;
+        let value = b.proofValues.get(origin);
+        if (!value) {
+          value = (this.deps.random?.() ?? randomBytes(32)).toString(
+            "base64url",
           );
-          timer.unref?.();
-        }),
-      ]);
-      if (
-        r.type === "link_proofed" &&
-        r.bound &&
-        offer.client.state === "open" &&
-        b.offer === offer
-      ) {
-        b.proof = {
-          client: offer.client,
-          value: offer.value,
-          ...(origin ? { origin } : {}),
-        };
+          b.proofValues.set(origin, value);
+        }
+        const hash = createHash("sha256").update(value).digest("hex");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const r = await Promise.race([
+            offer.client.request({
+              type: "link_proof",
+              hash,
+              origin,
+            }),
+            new Promise<never>((_, rej) => {
+              timer = setTimeout(
+                () => rej(new Error("slow")),
+                this.deps.proofMs ?? PROOF_MS,
+              );
+              timer.unref?.();
+            }),
+          ]);
+          if (
+            r.type === "link_proofed" &&
+            r.bound &&
+            offer.client.state === "open" &&
+            b.offer === offer
+          ) {
+            b.proof = {
+              client: offer.client,
+              value,
+              origin,
+            };
+            break;
+          }
+        } finally {
+          clearTimeout(timer);
+        }
       }
     } catch {
     } finally {
-      clearTimeout(timer);
       offer.busy = false;
     }
     if (b.offer !== offer) return;
@@ -663,12 +672,8 @@ export class V1Bus {
       ) {
         return;
       }
-      const allowedOrigin = this.deps.mcpOrigin?.();
-      if (!allowedOrigin) return;
-      const transport = await this.instanceMcpTransport(
-        input.tool,
-        allowedOrigin,
-      );
+      const origins = this.allowedOrigins();
+      const transport = await this.instanceMcpTransport(input.tool, origins);
       if (!transport) return;
       const root = await this.resolveRoot(input.sessionID);
       const b = this.boxes.get(root.id);
@@ -682,13 +687,15 @@ export class V1Bus {
       const p = b.proof;
       if (
         !p ||
-        (transport === "local" &&
-          (p.origin !== allowedOrigin ||
-            p.client !== b.client ||
-            p.client.state !== "open"))
+        p.origin !== transport.origin ||
+        (transport.type === "local" &&
+          (p.client !== b.client || p.client.state !== "open"))
       )
         return;
-      (output.args as Record<string, unknown>)[LINK_PROOF_ARG] = p.value;
+      (output.args as Record<string, unknown>)[LINK_PROOF_ARG] =
+        transport.type === "local"
+          ? { origin: transport.origin, proof: p.value }
+          : p.value;
     } catch {}
   }
 
@@ -706,10 +713,15 @@ export class V1Bus {
     } catch {}
   }
 
+  private allowedOrigins(): readonly string[] {
+    const origins = this.deps.mcpOrigin?.();
+    return typeof origins === "string" ? [origins] : (origins ?? []);
+  }
+
   private async instanceMcpTransport(
     toolName: string,
-    allowedOrigin: string,
-  ): Promise<"local" | "remote" | undefined> {
+    origins: readonly string[],
+  ): Promise<{ type: "local" | "remote"; origin: string } | undefined> {
     if (!this.deps.sdk.config?.get) return;
     try {
       const res = await this.deps.sdk.config.get({
@@ -740,12 +752,11 @@ export class V1Bus {
       });
       if (candidates.length !== 1) return;
       const entry = candidates[0]?.[1] as Record<string, unknown>;
-      if (
-        entry.type === "remote" &&
-        typeof entry.url === "string" &&
-        new URL(entry.url).origin === allowedOrigin
-      )
-        return "remote";
+      if (entry.type === "remote" && typeof entry.url === "string") {
+        const origin = new URL(entry.url).origin;
+        if (origins.includes(origin)) return { type: "remote", origin };
+        return;
+      }
       const home = this.deps.busHome;
       if (!home || entry.type !== "local" || !Array.isArray(entry.command))
         return;
@@ -767,12 +778,18 @@ export class V1Bus {
       )
         return;
       // Only the installed proxy, explicitly pinned to this plugin's origin.
-      if (args.pop() !== allowedOrigin || args.pop() !== "--instance") return;
+      const origin = args.pop();
+      if (
+        typeof origin !== "string" ||
+        !origins.includes(origin) ||
+        args.pop() !== "--instance"
+      )
+        return;
       if (
         (args.length === 1 && args[0] === "mcp-artifacts") ||
         (args.length === 2 && args[0] === "mcp" && args[1] === "open-artifacts")
       )
-        return "local";
+        return { type: "local", origin };
     } catch {}
   }
 

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { type Ctx, tilde } from "./context.ts";
 import { copy } from "./copy.ts";
-import { checkAdapters } from "./steps/adapters.ts";
+import { checkAdapters, isAntigravityWired } from "./steps/adapters.ts";
 import { shimState } from "./steps/path-shim.ts";
 import { isDefaultHome } from "./steps/service.ts";
 
@@ -26,18 +26,40 @@ export function busCmd(o: BusCmdOpts): string {
   } catch {
     // fall through
   }
-  return installedForm(o.busHome) ?? BUS_CMD;
+  return installedForm(o.busHome, o.platform) ?? BUS_CMD;
 }
 
 /**
- * Without an `oa-bus` shim on PATH, an installed bus is run by its own files,
- * never by npx (#2543): `<home>/bin/node <home>/bin/dist/index.js`, absolute.
- * undefined when no bus is installed under `home` (a first run, via npx).
+ * Quotes a path as a Windows PowerShell verbatim single-quoted string.
+ * Inside `'...'`, backslashes, `$`, `` ` ``, and double quotes (including
+ * Unicode smart double quotes `\u201C`/`\u201D`/`\u201E`) are completely
+ * literal; only PowerShell's single-quote delimiters (`'` and Unicode
+ * `\u2018`/`\u2019`/`\u201A`/`\u201B`) are doubled to preserve them verbatim.
  */
-export function installedForm(home: string): string | undefined {
-  const node = join(home, "bin", "node");
+const quoteWinPowerShell = (p: string): string =>
+  `'${p.replace(/['\u2018\u2019\u201A\u201B]/g, "$&$&")}'`;
+
+/**
+ * Without an `oa-bus` shim on PATH, an installed bus is run by its own files,
+ * never by npx (#2543): `<home>/bin/node <home>/bin/dist/index.js` (or
+ * `& '<home>\bin\node.exe' '<home>\bin\dist\index.js'` on Windows/PowerShell
+ * so a quoted executable path is valid PowerShell syntax), absolute. undefined
+ * when no bus is installed under `home` (a first run).
+ */
+export function installedForm(
+  home: string,
+  platform: string = process.platform,
+): string | undefined {
+  const isWin = platform.startsWith("win32");
+  const nodeCandidates = isWin
+    ? [join(home, "bin", "node.exe"), join(home, "bin", "node")]
+    : [join(home, "bin", "node")];
+  const node = nodeCandidates.find((p) => existsSync(p));
   const entry = join(home, "bin", "dist", "index.js");
-  if (!existsSync(node) || !existsSync(entry)) return undefined;
+  if (!node || !existsSync(entry)) return undefined;
+  if (isWin) {
+    return `& ${quoteWinPowerShell(node)} ${quoteWinPowerShell(entry)}`;
+  }
   const q = (p: string) => (/[\s"'$`\\]/.test(p) ? JSON.stringify(p) : p);
   return `${q(node)} ${q(entry)}`;
 }
@@ -46,15 +68,24 @@ export function installedForm(home: string): string | undefined {
 export function wiredTo(ctx: Ctx): boolean {
   if (isDefaultHome(ctx.home, ctx.userHome)) return true;
   try {
-    return Object.values(
-      checkAdapters({
-        home: ctx.userHome,
-        busHome: ctx.home,
-        env: ctx.env,
-        which: ctx.which,
-        codexApp: ctx.codexApp,
-      }),
-    ).includes("configured");
+    if (
+      Object.values(
+        checkAdapters({
+          home: ctx.userHome,
+          busHome: ctx.home,
+          env: ctx.env,
+          which: ctx.which,
+          codexApp: ctx.codexApp,
+        }),
+      ).includes("configured")
+    ) {
+      return true;
+    }
+    return isAntigravityWired({
+      home: ctx.userHome,
+      busHome: ctx.home,
+      env: ctx.env,
+    });
   } catch {
     return false;
   }

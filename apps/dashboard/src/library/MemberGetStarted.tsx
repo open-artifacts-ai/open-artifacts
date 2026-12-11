@@ -1,11 +1,11 @@
-// #2632 (member onboarding, slice 1): the Library card for a member (not
-// the owner, not a guest). The same five steps as the owner's, private to
-// them, with "Hide". Hidden isn't done. Words are the design's ("The words
-// on each screen", artifact wcL5Qbdtme52odvV), word for word.
+// #2632 (member onboarding, slice 1) + Visual Onboarding Instructions v3 (yjckoAdbUV3WXQaU):
+// the Library card for a member (not the owner, not a guest), with realistic
+// Claude Desktop </> chrome, plain-English web/mobile chat copy, and a copyable
+// first prompt in Step 2 so web/mobile chat users never stall at 1 of 4.
 import { type SetupStep, setupSteps } from "@oa/shared";
-import { Button, Textarea } from "@oa/ui/shadcn";
+import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   BUS_LINE,
   COMMENT_STEP,
@@ -20,98 +20,138 @@ import {
   useOnboarding,
   useSetOnboarding,
 } from "../api/queries";
-import { useFrozen } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
-import { toast } from "../layout/toast";
-import { AgentSetupBody } from "../settings/AgentSetupCard";
+import { setupPrompt } from "../settings/AgentSetupCard";
+import {
+  ClaudeDesktopMiniStrip,
+  CONNECTOR_DOCS_URL,
+  CopyBox,
+  FIRST_CHAT_PROMPT,
+} from "../settings/VisualOnboarding";
 import { Step, Waiting } from "./steps";
 
 /** The design's words for a member's steps. */
 export const MEMBER_STEPS = {
   connect: "Connect your agent",
-  connectHint: "Paste the line below into your agent.",
+  connectHint:
+    "In Claude Desktop, click </> (Code) at top-left, pick any folder, and paste:",
   name: "Name your agent",
   nameHint:
     "Your agent will suggest a name. It's what you'll type after @ in comments.",
   publish: "Publish your first artifact",
   publishHint:
-    "Your agent publishes one during setup. It's private until you share it.",
+    "Claude Desktop's </> mode publishes a starter page during setup, or ask Claude web / ChatGPT to publish one.",
+  publishChatHint:
+    "Web and mobile chats do not publish automatically when you connect. Paste this into any chat to publish your first page:",
   mention: "Mention your agent",
   mentionHint:
     "Open your first page, type @ in a comment and pick your agent. It replies in the thread.",
   ask: "Answer your agent's ask",
   askHint: "Your first page has a question from your agent. Pick an option.",
   connectorIntro:
-    "Using Claude or ChatGPT in a chat? Add Open Artifacts as a custom connector with this address:",
+    "Using Claude on the web / mobile or ChatGPT? Open Settings → Connectors, add Open Artifacts with this address:",
   connectorNote:
-    "Log in when it asks. Your chat sees new comments and answers only when you ask it to look.",
-  connectorHelp: "How to add a connector",
+    "After signing in, paste the starter prompt above into any chat. Regular chats do not auto-reply to @comments.",
+  connectorHelp: "Step-by-step guide",
   stalled:
     'No reply yet. Your agent may not be listening. Ask it: "Check the bus."',
 } as const;
 
-export const CONNECTOR_DOCS =
-  "https://open-artifacts.com/docs/claude-and-chatgpt/";
+export const CONNECTOR_DOCS = CONNECTOR_DOCS_URL;
 
-/** Step 1's second path, for a member in a Claude or ChatGPT chat: the
-    instance's MCP address to add as a custom connector. */
-export function ConnectorBlock({ url }: { url: string }) {
-  const [copied, setCopied] = useState(false);
-  const frozen = useFrozen();
-  useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(false), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-  const copy = () => {
-    const failed = () =>
-      toast({
-        title: "Couldn't copy",
-        description: "Select it and copy it yourself.",
-        tone: "danger",
-      });
-    if (!navigator.clipboard) return failed();
-    navigator.clipboard.writeText(url).then(() => setCopied(true), failed);
-  };
+/** Step 1's web/mobile chat path: Claude (Web / Mobile Chat) + ChatGPT instructions, /mcp URL, and copyable first prompt. */
+export function ConnectorBlock({ id, url }: { id?: string; url: string }) {
   return (
-    <div
-      data-connector=""
-      className="mt-[var(--oa-space-2)] grid min-w-0 gap-[var(--oa-space-2)] text-left"
-    >
-      <p className="m-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
-        {MEMBER_STEPS.connectorIntro}
-      </p>
-      <Textarea
-        readOnly
-        aria-label="Connector address"
-        rows={1}
+    <div id={id} data-connector="" className="vo-app-panel text-left">
+      <ol>
+        <li>
+          In <strong>Claude (Web / Mobile Chat)</strong>, open{" "}
+          <strong>Settings → Connectors → Add custom connector</strong>. In{" "}
+          <strong>ChatGPT</strong>, open{" "}
+          <strong>
+            Settings → Apps &amp; Connectors → Add custom connector
+          </strong>{" "}
+          (OAuth).
+        </li>
+        <li>
+          Name it <strong>Open Artifacts</strong>, paste the address below,
+          click <strong>Connect</strong>, and sign in:
+        </li>
+      </ol>
+      <CopyBox
         value={url}
-        onFocus={(e) => e.currentTarget.select()}
-        className="min-h-0 resize-none font-mono text-[length:var(--oa-text-xs)] md:text-[length:var(--oa-text-xs)]"
+        fieldLabel="Connector address"
+        buttonText="Copy URL"
+        buttonLabel="Copy connector address"
       />
-      <div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="h-[30px] text-[length:var(--oa-text-sm)]"
-          aria-label={copied ? undefined : "Copy connector address"}
-          disabled={frozen}
-          onClick={copy}
+      <ol start={3}>
+        <li>
+          Then paste this first message in any chat to create your first page:
+        </li>
+      </ol>
+      <CopyBox
+        value={FIRST_CHAT_PROMPT}
+        fieldLabel="First chat prompt"
+        buttonText="Copy prompt"
+        buttonLabel="Copy first prompt"
+      />
+      <p className="vo-note-line">
+        {MEMBER_STEPS.connectorNote}{" "}
+        <a
+          href={CONNECTOR_DOCS}
+          target="_blank"
+          rel="noopener"
+          className="text-[var(--oa-accent-fg)] underline"
         >
-          {copied ? "Copied" : "Copy"}
-        </Button>
-      </div>
-      <p className="m-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
-        {MEMBER_STEPS.connectorNote}
+          {MEMBER_STEPS.connectorHelp}
+        </a>
       </p>
-      <a
-        href={CONNECTOR_DOCS}
-        target="_blank"
-        rel="noopener"
-        className="w-fit text-[length:var(--oa-text-xs)] text-primary underline"
-      >
-        {MEMBER_STEPS.connectorHelp}
-      </a>
+    </div>
+  );
+}
+
+/** Surface 2 (mock-member-getstarted): compact dark </> strip with "Using Claude web / ChatGPT?" toggle + copy box. */
+function MemberConnectStep({
+  setupLine,
+  mcpUrl,
+}: {
+  setupLine: string;
+  mcpUrl: string;
+}) {
+  const [showWebChat, setShowWebChat] = useState(false);
+  const panelId = useId();
+  return (
+    <div className="grid min-w-0 gap-2" data-member-connect="">
+      <ClaudeDesktopMiniStrip
+        showTrafficLights={false}
+        text={
+          <>
+            In Claude Desktop, click <strong>&lt;/&gt; (Code)</strong> at
+            top-left, pick any folder, and paste:
+          </>
+        }
+        trailing={
+          <button
+            type="button"
+            className="vo-pill vo-pill-acc vo-pill-btn"
+            aria-expanded={showWebChat}
+            aria-controls={panelId}
+            onClick={() => setShowWebChat((v) => !v)}
+          >
+            Using Claude web / ChatGPT?
+          </button>
+        }
+      />
+      {showWebChat ? (
+        <ConnectorBlock id={panelId} url={mcpUrl} />
+      ) : (
+        <CopyBox
+          value={setupLine}
+          fieldLabel="Setup prompt"
+          buttonText="Copy"
+          buttonLabel="Copy setup prompt"
+        />
+      )}
     </div>
   );
 }
@@ -121,7 +161,7 @@ const CARD = "rounded-lg border border-border bg-card p-[var(--oa-space-4)]";
 /**
  * The card's slot while R.onboarding loads: the card's own frame and rows,
  * unseen, sized for the common case, a new member whose agent isn't
- * connected yet (step 1 open with the line and Copy). Their card takes the
+ * connected yet (step 1 open with the picker and Copy). Their card takes the
  * slot without a jump; a connected member's card is shorter and only closes
  * the gap.
  */
@@ -145,8 +185,10 @@ function CardSlot({ connectorUrl }: { connectorUrl: string }) {
         </div>
         <ol className="m-0 list-none p-0">
           <Step n={1} state="cur" title={MEMBER_STEPS.connect}>
-            <AgentSetupBody intro={MEMBER_STEPS.connectHint} />
-            <ConnectorBlock url={connectorUrl} />
+            <MemberConnectStep
+              setupLine={setupPrompt()}
+              mcpUrl={connectorUrl}
+            />
             <Waiting>Waiting for your agent…</Waiting>
           </Step>
           {rows.map(([t, h], i) => (
@@ -274,11 +316,17 @@ export function MemberGetStarted() {
       <ol className="m-0 list-none p-0">
         <Step n={no("agent")} state={st("agent")} title={MEMBER_STEPS.connect}>
           {s.connected ? (
-            <p className="m-0">Agent connected</p>
+            <p className="m-0">
+              {s.bus
+                ? "Agent connected"
+                : "Connected via Claude (web / mobile) or ChatGPT."}
+            </p>
           ) : (
             <>
-              <AgentSetupBody intro={MEMBER_STEPS.connectHint} />
-              <ConnectorBlock url={me.instance.mcpUrl} />
+              <MemberConnectStep
+                setupLine={setupPrompt()}
+                mcpUrl={me.instance.mcpUrl}
+              />
               <Waiting>Waiting for your agent…</Waiting>
             </>
           )}
@@ -295,11 +343,23 @@ export function MemberGetStarted() {
           state={st("artifact")}
           title={MEMBER_STEPS.publish}
         >
-          <p className="m-0">
-            {s.published
-              ? `Published: ${o?.firstArtifact?.title ?? "your first artifact"}`
-              : MEMBER_STEPS.publishHint}
-          </p>
+          {s.published ? (
+            <p className="m-0">
+              Published: {o?.firstArtifact?.title ?? "your first artifact"}
+            </p>
+          ) : s.connected && !s.bus ? (
+            <>
+              <p className="m-0">{MEMBER_STEPS.publishChatHint}</p>
+              <CopyBox
+                value={FIRST_CHAT_PROMPT}
+                fieldLabel="First chat prompt"
+                buttonText="Copy prompt"
+                buttonLabel="Copy first prompt"
+              />
+            </>
+          ) : (
+            <p className="m-0">{MEMBER_STEPS.publishHint}</p>
+          )}
         </Step>
         {s.comment && (
           <Step

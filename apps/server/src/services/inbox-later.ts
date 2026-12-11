@@ -30,13 +30,38 @@ export function laterUntil(
   );
 }
 
-/** "tomorrow at 8:00" or "at 14:30": when they will look, on their clock. */
+/**
+ * Human-readable time when the person will look at the snoozed item, on their
+ * clock in `zone`: `"at 14:30"` (same day), `"tomorrow at 8:00"` (next calendar
+ * day), or `"on Mon, Dec 14 at 8:00"` (any later date, adding the year when it
+ * differs from `now`). Appends `" UTC"` when `zone === "UTC"`.
+ */
 export function laterWhen(until: number, now: number, zone = "UTC"): string {
   const u = wall(until, zone);
   const n = wall(now, zone);
   const clock = `${u.h}:${String(u.mi).padStart(2, "0")}`;
+  const tzSuffix = zone === "UTC" ? " UTC" : "";
   const sameDay = u.y === n.y && u.mo === n.mo && u.d === n.d;
-  return `${sameDay ? "" : "tomorrow "}at ${clock}${zone === "UTC" ? " UTC" : ""}`;
+  if (sameDay) {
+    return `at ${clock}${tzSuffix}`;
+  }
+  const tomorrow = new Date(Date.UTC(n.y, n.mo - 1, n.d + 1));
+  const isTomorrow =
+    u.y === tomorrow.getUTCFullYear() &&
+    u.mo === tomorrow.getUTCMonth() + 1 &&
+    u.d === tomorrow.getUTCDate();
+  if (isTomorrow) {
+    return `tomorrow at ${clock}${tzSuffix}`;
+  }
+  const targetDate = new Date(Date.UTC(u.y, u.mo - 1, u.d));
+  const dateLabel = new Intl.DateTimeFormat("en-US", {
+    timeZone: "UTC",
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    ...(u.y !== n.y ? { year: "numeric" } : {}),
+  }).format(targetDate);
+  return `on ${dateLabel} at ${clock}${tzSuffix}`;
 }
 
 /** The person's put-off items: item id -> until (ms). */

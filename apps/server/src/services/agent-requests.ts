@@ -19,6 +19,7 @@ import {
   newId,
 } from "@oa/shared";
 import {
+  accessCtx,
   accessLevel,
   type Caller,
   callerOf,
@@ -26,7 +27,7 @@ import {
   meetsLevel,
   roleRankQuery,
 } from "../auth/authz.js";
-import { isGuestRole } from "../auth/policy.js";
+import { can, isGuestRole } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -103,7 +104,7 @@ async function spaceHasGuest(env: Env, artifactId: string): Promise<boolean> {
     .first());
 }
 
-/** Whether the receiver can still open the page (a removed share or a revoked space seat ends it): their held requests there are theirs no longer to answer. */
+/** Whether the receiver can still read comments on the page (a removed share, downgrade to pure Viewer, comments off, or revoked space seat ends it): their held requests there are theirs no longer to answer (#4201). */
 export async function receiverCanOpen(
   env: Env,
   caller: Caller | string,
@@ -115,7 +116,9 @@ export async function receiverCanOpen(
     if (!u) return false;
     c = callerOf(u);
   } else c = caller;
-  return !!(await accessLevel(env, c, artifactId));
+  const access = await accessLevel(env, c, artifactId);
+  if (!access?.artifact || access.artifact.comments !== 1) return false;
+  return can(access.level, "comments.read", accessCtx(c, access));
 }
 
 /**
@@ -204,6 +207,7 @@ export async function listensTo(
   if (!sender || (await isOutsideMember(env, senderId))) return false;
   const acc = await accessLevel(env, callerOf(sender), artifactId);
   if (!acc || !meetsLevel(acc.level, "editor")) return false;
+  if (!(await receiverCanOpen(env, receiverId, artifactId))) return false;
   return !(await pageIsOpen(env, artifactId));
 }
 
@@ -757,7 +761,7 @@ export async function listHeld(
     `select r.id, r.sender_id, r.artifact_id, r.created_at, r.last_at, r.quiet_until,
             a.title as title, u.name as sender_name, u.display_name as sender_display, u.email as sender_email
        from held_requests r
-       join artifacts a on a.id = r.artifact_id and a.deleted_at is null
+       join artifacts a on a.id = r.artifact_id and a.deleted_at is null and a.comments = 1
        join users u on u.id = r.sender_id
       where r.receiver_id = ?1
         and exists (select 1 from held_request_items i where i.request_id = r.id and i.state = 'held' and i.expires_at > ?2)
@@ -810,6 +814,8 @@ export async function listHeld(
           .catch(() => undefined);
     }
     if (items.length === 0) continue;
+    // Recheck live comments.read after fetching DO words before releasing them (#4201).
+    if (!(await receiverCanOpen(env, receiverId, r.artifact_id))) continue;
     out.push({
       id: r.id,
       sender: {
@@ -873,6 +879,8 @@ export async function allowChallenge(
   now = Date.now(),
 ) {
   const r = await requestOf(env, receiverId, requestId);
+  if (!(await receiverCanOpen(env, receiverId, r.artifact_id)))
+    throw new ApiError("not_found", NO_HELD);
   if (until <= now || until > now + LISTEN_MAX_MS)
     throw new ApiError("bad_request", "`until` is at most a year from now");
   let spaceId: string | undefined;
@@ -899,6 +907,8 @@ export async function notNow(
   now = Date.now(),
 ): Promise<void> {
   const r = await requestOf(env, receiverId, requestId);
+  if (!(await receiverCanOpen(env, receiverId, r.artifact_id)))
+    throw new ApiError("not_found", NO_HELD);
   await env.DB.batch([
     stmt(
       env.DB,
@@ -933,8 +943,8 @@ export async function allow(
   const req = await requestOf(env, receiverId, requestId);
   // How wide the allow is (a grant's reach, not an access level).
   const grant = body.level;
-  // The receiver must still be able to open the page: else the request is
-  // not theirs to answer, and what was held for them is withdrawn.
+  // The receiver must still be able to read comments on the page: else the
+  // request is not theirs to answer, and what was held for them is withdrawn.
   if (!(await receiverCanOpen(env, receiverId, req.artifact_id))) {
     await stmt(
       env.DB,
@@ -994,6 +1004,8 @@ export async function allow(
   for (const row of rows) {
     if (done.has(row.comment_id)) continue;
     done.add(row.comment_id);
+    if (!(await receiverCanOpen(env, receiverId, req.artifact_id)))
+      throw new ApiError("not_found", NO_HELD);
     // page-read-ok: writer the receiver's allow, after receiverCanOpen
     const info = await call(() =>
       stub(env, req.artifact_id).commentsHeldCanon({

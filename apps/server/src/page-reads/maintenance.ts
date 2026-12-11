@@ -1,3 +1,5 @@
+import { sweepRevokedSessions } from "../auth/session.js";
+import { sweepSupersededInlineEditKeys } from "./inline-edit.js";
 import { sweepLoginCodes } from "../auth/codes.js";
 import { withReadBudget, withRetries } from "../db/retry.js";
 import { advanceDisconnectNotice } from "../directory/disconnect-notices.js";
@@ -360,14 +362,16 @@ export async function runMaintenance(
           case "retention": {
             // Full current-main bounds, not idle observations: OAuth5 +
             // audit5 + confirms2 + counters1 + codes1 + email events3 +
-            // GitHub3 + held5 + inbox1 = 26 submitted statements. All writes
+            // GitHub3 + held5 + inbox1 + revoked sessions1 + superseded keys4 = 31 submitted statements. All writes
             // get one try; no nested provider grant/client enumeration here.
-            const result = await maintenanceUnit(env, 26, async (e) => {
+            const result = await maintenanceUnit(env, 31, async (e) => {
               await sweepConfirmEffects(e, request.at);
               await sweepOAuthStore(e, request.at);
               await sweepAuditEvents(e, request.at);
               await sweepEmailCounters(e, request.at);
               await sweepLoginCodes(e, request.at);
+              await sweepRevokedSessions(e, request.at);
+              await sweepSupersededInlineEditKeys(e, request.at);
               await sweepEmailEvents(e, request.at);
               await sweepGithubData(e, request.at);
               await lapseHeld(e, request.at);

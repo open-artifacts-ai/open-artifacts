@@ -37,7 +37,7 @@ import {
 } from "./fake.ts";
 
 function approve(ctx: Fake, mode = 0o600) {
-  mkdirSync(ctx.home, { recursive: true });
+  mkdirSync(ctx.home, { recursive: true, mode: 0o700 });
   const file = join(ctx.home, "machine.json");
   writeFileSync(
     file,
@@ -79,7 +79,7 @@ async function wire(ctx: Fake, which = ALL) {
   await installAdapters({
     home: ctx.userHome,
     busHome: ctx.home,
-    busBin: ["/usr/local/bin/oa-bus"],
+    busBin: [process.execPath],
     assets: { pi: "P", opencodePlugin: "J" },
     which,
     exec: execWith(),
@@ -100,7 +100,7 @@ describe("status and doctor: not running, not responding, reconnecting (#274)", 
     Object.assign(new Error("connect ENOENT"), { code: "ENOENT" });
   const stalled = [
     "[[danger]]×[[/danger]]  Daemon not responding",
-    "   It is running but not answering. Try again, or run npx @open-artifacts/bus doctor.",
+    "   It is running but not answering. Try again, or run oa-bus doctor.",
   ];
 
   it.each([
@@ -781,7 +781,8 @@ describe("doctor: transcript state 8", () => {
     );
     const before = readdirSync(ctx.home);
     vi.mocked(ctx.exec).mockClear();
-    expect(await doctor(ctx)).toBe(0);
+    const code = await doctor(ctx);
+    expect(code, ctx.all().join("\n")).toBe(0);
     // The habits line is the user's choice, not a check: habits.test.ts owns it.
     expect(
       ctx.all().filter((l) => !/^(Habits|Recall|Local MCP proxy):/.test(l)),
@@ -819,13 +820,13 @@ describe("doctor: transcript state 8", () => {
       "oa-bus 0.1.0",
       "",
       "[[danger]]×[[/danger]]  Node 20.9.0 is too old (needs 22 or newer)",
-      "   Install Node 22 or newer, then run npx @open-artifacts/bus doctor again.",
+      "   Install Node 22 or newer, then run oa-bus doctor again.",
       "[[danger]]×[[/danger]]  No credentials at ~/.oa-bus/machine.json",
-      "   Run npx @open-artifacts/bus to approve this machine.",
+      "   Run oa-bus to approve this machine.",
       "[[danger]]×[[/danger]]  Daemon is not running",
-      "   Run npx @open-artifacts/bus to restart it.",
+      "   Run oa-bus to restart it.",
       "[[warning]]![[/warning]]  OpenCode version unknown",
-      "   Run opencode --version to check it, then npx @open-artifacts/bus install again.",
+      "   Run opencode --version to check it, then oa-bus install again.",
       "Habits: on, sent by the bus",
       "",
       "[[muted]]3 failed, 1 warning.[[/muted]]",
@@ -869,7 +870,7 @@ describe("doctor: transcript state 8", () => {
         "[[success]]✓[[/success]]  Codex wired",
         "[[success]]✓[[/success]]  Codex wakes with ~/bin/codex",
         "[[warning]]![[/warning]]  The daemon reads Codex from ~/.codex, this shell from ~/work/codex",
-        "   Run npx @open-artifacts/bus install from this shell to match it.",
+        "   Run oa-bus install from this shell to match it.",
         "[[warning]]![[/warning]]  Codex runs with danger-full-access, so one thread can pose as another",
         "   Set sandbox_mode to workspace-write in ~/work/codex/config.toml.",
       ]),
@@ -919,9 +920,9 @@ describe("doctor: transcript state 8", () => {
     expect(ctx.all()).toEqual(
       expect.arrayContaining([
         "[[danger]]×[[/danger]]  Codex is not wired",
-        "   Run npx @open-artifacts/bus to wire it.",
+        "   Run oa-bus to wire it.",
         "[[warning]]![[/warning]]  No codex binary found, so idle Codex threads are not woken",
-        "   Install the Codex CLI, then run npx @open-artifacts/bus install again.",
+        "   Install the Codex CLI, then run oa-bus install again.",
       ]),
     );
     // No service: nothing to compare the Codex home with.
@@ -948,7 +949,7 @@ describe("doctor: transcript state 8", () => {
     expect(ctx.all()).toEqual(
       expect.arrayContaining([
         "[[danger]]×[[/danger]]  This machine was revoked",
-        "   Run npx @open-artifacts/bus install to approve it again.",
+        "   Run oa-bus install to approve it again.",
         "[[warning]]![[/warning]]  Claude Code ignores messages from other machines",
         "   Set isolatePeerMachines to false in ~/.claude/settings.json.",
       ]),
@@ -970,7 +971,7 @@ describe("doctor: transcript state 8", () => {
     expect(ctx.all()).toEqual(
       expect.arrayContaining([
         "[[warning]]![[/warning]]  Daemon running, but no service will restart it after a reboot.",
-        "   Run npx @open-artifacts/bus install.",
+        "   Run oa-bus install.",
         "[[muted]]1 warning, 3 passed.[[/muted]]",
       ]),
     );
@@ -1450,7 +1451,7 @@ describe("daemon command", () => {
     expect(f.run).not.toHaveBeenCalled();
     expect(ctx.err()).toEqual([
       "[[danger]]×[[/danger]]  This machine was revoked.",
-      "   Run npx @open-artifacts/bus install to approve it again.",
+      "   Run oa-bus install to approve it again.",
     ]);
   });
 
@@ -1466,10 +1467,7 @@ describe("daemon command", () => {
       ).then((code) => ({ code, err: ctx.err() }));
     };
     const lastingErrors = [
-      new StartError(
-        "NOT_LOGGED_IN",
-        "not logged in: run `npx @open-artifacts/bus install`",
-      ),
+      new StartError("NOT_LOGGED_IN", "not logged in: run `oa-bus install`"),
       new StartError(
         "SOCKET_IN_USE",
         "daemon already listening on /x/daemon.sock",
@@ -1506,7 +1504,7 @@ describe("daemon command", () => {
     it("matches the code, never the message", async () => {
       const r = await start(
         { OA_BUS_SERVICE: "1" },
-        new Error("not logged in: run `npx @open-artifacts/bus install`"),
+        new Error("not logged in: run `oa-bus install`"),
       );
       expect(r.code).toBe(1);
     });
@@ -1521,13 +1519,13 @@ describe("daemon command", () => {
     const code = await daemon(
       ctx,
       async () => {
-        throw new Error("not logged in: run `npx @open-artifacts/bus install`");
+        throw new Error("not logged in: run `oa-bus install`");
       },
       new EventEmitter() as never,
     );
     expect(code).toBe(1);
     expect((ctx as Fake).err()[0]).toBe(
-      "[[danger]]×[[/danger]]  not logged in: run `npx @open-artifacts/bus install`",
+      "[[danger]]×[[/danger]]  not logged in: run `oa-bus install`",
     );
   });
 });

@@ -31,8 +31,10 @@ import {
   type Hello,
   type HelloResult,
   habitsOff,
+  isNamedPipePath,
   isWellFormed,
   lateDeliveredText,
+  probeLivePipe,
   receiptText,
   replyGoneText,
   serveDaemon,
@@ -93,12 +95,14 @@ import {
   type Attest,
   agyCommOf,
   attest,
+  attestT3Code,
   claudeProcStartOf,
   commOf,
   freehandSessionLockState,
   isAgyWatcher,
   isSocketOpenCodeHello,
   procStartOf,
+  t3codeRefusalKey,
 } from "./attest.ts";
 import {
   CLAUDE_GUESTS_MAX,
@@ -225,6 +229,7 @@ import {
   readFreeHandSession,
   readFreeHandWebJson,
 } from "./liveness/freehand.ts";
+import { inspectT3CodeRuntime, t3codeHome } from "./liveness/t3code.ts";
 import {
   gitRecordRoot,
   type Namespace,
@@ -294,6 +299,10 @@ import {
   spawnExec,
 } from "./transports/opencode.ts";
 import { PiTransport } from "./transports/pi.ts";
+import {
+  createT3CodeTransport,
+  type T3CodeTransportDeps,
+} from "./transports/t3code.ts";
 import { runningVersion } from "./update/layout.ts";
 import { loginActive } from "./update/login-flag.ts";
 import { parseVersion } from "./update/policy.ts";
@@ -331,6 +340,7 @@ export * from "./instances.ts";
 export * from "./leads/templates.ts";
 export * from "./liveness/claude.ts";
 export * from "./liveness/freehand.ts";
+export * from "./liveness/t3code.ts";
 export * from "./namespace.ts";
 export * from "./namespaces.ts";
 export * from "./outbox.ts";
@@ -349,6 +359,7 @@ export * from "./transports/codex.ts";
 export * from "./transports/freehand.ts";
 export * from "./transports/opencode.ts";
 export * from "./transports/pi.ts";
+export * from "./transports/t3code.ts";
 export { ReleaseError, type ReleaseErrorCode } from "./update/errors.ts";
 export { type FetchedRelease, fetchRelease } from "./update/fetch.ts";
 export * from "./update/layout.ts";
@@ -608,6 +619,14 @@ export type DaemonDeps = {
     /** OS inspection seams for detached `freehand mcp _daemon` verification. */
     persistent?: FreeHandPersistentDeps;
   };
+  t3code?: T3CodeTransportDeps & {
+    /** Seam for walking caller process ancestry during T3 Code attestation. */
+    ancestors?: (pid: number) => number[];
+    /** Seam for reading caller process environment (`T3CODE_THREAD_ID`). */
+    procEnv?: (pid: number) => Record<string, string> | null;
+    /** Seam for reading caller process working directory. */
+    procCwd?: (pid: number) => string | null;
+  };
   /**
    * agy S2: an Antigravity (agy) record lives as long as its agy process, not
    * a connection (its hook says hello once, its MCP server per tool call).
@@ -732,9 +751,10 @@ export type Daemon = {
   syncNow: () => void;
 };
 
-/** A refusal's key: the CODEX_REFUSALS name for its text, else "other". */
+/** A refusal's key: CODEX_REFUSALS or T3 Code refusal key, else "other". */
 export const refusalKey = (reason: string): string =>
   Object.entries(CODEX_REFUSALS).find(([, text]) => text === reason)?.[0] ??
+  t3codeRefusalKey(reason) ??
   "other";
 
 /** The ids an agent event carries: names, refs and namespaces, never content. */
@@ -1377,7 +1397,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
 
   const cl = deps.claude ?? {};
-  const listenPath = deps.socketPath ?? socketPath();
+  let listenPath = deps.socketPath ?? socketPath();
+  let daemonPipeSecret: string | undefined;
   const returnDir = cl.socketsDir ?? claudeReturnDir();
   // Before anything listens: a socket path that cannot work is a lasting failure.
   prepareSocketDir(listenPath, returnDir);
@@ -1579,6 +1600,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   const ag = deps.antigravity ?? {};
   const freehandT = createFreeHandTransport({
     ...(deps.freehand ?? {}),
+    log,
+  });
+  const t3codeT = createT3CodeTransport({
+    ...(deps.t3code ?? {}),
+    busHome: deps.t3code?.busHome ?? home(),
     log,
   });
   const agRunning = ag.isRunning ?? isRunning;
@@ -1944,6 +1970,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   });
   const claude = new ClaudeTransport({
     socketsDir: returnDir,
+    busHome: home(),
+    pipeSecret: () => daemonPipeSecret,
     // A deps.socketsDir is the caller's (tests); ours is re-checked before each bind.
     prepareDir: cl.socketsDir ? undefined : (d) => prepareReturnDir(d),
     heldFile: cl.heldFile ?? join(home(), "claude-held.json"),
@@ -3635,6 +3663,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ? Promise.resolve({ ok: false as const, reason: "queued" as const })
           : agyT.deliver(agent, mail),
       freehand: (agent, mail) => freehandT(agent, mail),
+      t3code: (agent, mail) => t3codeT(agent, mail),
       ...deps.transports,
     },
     onClosed: (a, closedBy) => {
@@ -4262,6 +4291,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
   const server = await serveDaemon({
     path: listenPath,
+    ...(deps.socketPath ? {} : { pipeHome: home() }),
+    ...(process.platform === "win32" && !deps.socketPath
+      ? {
+          probe: (pipePath: string, pipeSecret?: string) =>
+            probeLivePipe(pipePath, pipeSecret, {
+              timeoutMs: 1000,
+              checkOwnerSid: true,
+            }),
+        }
+      : {}),
     // A codex hello proves one call id, so it buys one request: `hello.pid`
     // is a claim (no peer credentials), and a won race must not become a session.
     oneRequest: (h) => h.kind === "codex",
@@ -4476,6 +4515,17 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       );
       return { ok: true };
     },
+    onCancelLaunch: (req) => ({
+      removed: pendingLaunches.cancel({
+        mode: req.mode,
+        kind: req.kind,
+        roleName: req.role_name,
+        cwd: req.cwd,
+        ...(req.replaces_ref !== undefined
+          ? { replacesRef: req.replaces_ref }
+          : {}),
+      }),
+    }),
     // #1822: `oa-bus mcp-proof` names the Claude process it runs under. The pid
     // in the request is the caller's claim, not attested (no peer credentials):
     // any process of this OS user can bind. The owner accepted that. What the
@@ -4831,45 +4881,78 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         ((h) =>
           h.kind === "codex"
             ? codexCheck.attest(h)
-            : attest(h, {
-                // The dir liveness reads: a session is attested where it is seen.
-                sessionsDir: claudeSessions.dir,
-                openSessions: openCodeSessionsFor,
-                ancestors:
-                  h.kind === "freehand"
-                    ? (deps.freehand?.ancestors ?? oc.ancestors)
-                    : oc.ancestors,
-                comm: oc.comm,
-                codex: codexCheck,
-                ...(deps.freehand?.freehandHome !== undefined
-                  ? { freehandHome: deps.freehand.freehandHome }
-                  : {}),
-                ...(deps.freehand?.sessionsDir !== undefined
-                  ? { freehandSessionsDir: deps.freehand.sessionsDir }
-                  : deps.freehand?.freehandHome !== undefined
-                    ? {
-                        freehandSessionsDir: freehandSessionsDir(
-                          deps.freehand.freehandHome,
-                        ),
-                      }
+            : h.kind === "t3code"
+              ? attestT3Code(h, {
+                  t3codeHome: deps.t3code?.t3codeHome,
+                  t3codeBusHome: deps.t3code?.busHome ?? home(),
+                  t3codeFetch: deps.t3code?.fetch,
+                  t3codeReadTimeoutMs: deps.t3code?.readTimeoutMs,
+                  ancestors: deps.t3code?.ancestors ?? oc.ancestors,
+                  codex: codexCheck,
+                  ...(deps.t3code?.isRunning !== undefined
+                    ? { isRunning: deps.t3code.isRunning }
                     : {}),
-                ...(deps.freehand?.isRunning !== undefined
-                  ? { isRunning: deps.freehand.isRunning }
-                  : {}),
-                ...(deps.freehand?.procStart !== undefined
-                  ? { procStart: deps.freehand.procStart }
-                  : {}),
-                ...(deps.freehand?.lockHolder !== undefined
-                  ? { freehandLockHolder: deps.freehand.lockHolder }
-                  : {}),
-                ...(deps.freehand?.lockHolders !== undefined
-                  ? { freehandLockHolders: deps.freehand.lockHolders }
-                  : {}),
-                freehandPersistent: {
-                  busHome: home(),
-                  ...(deps.freehand?.persistent ?? {}),
-                },
-              }))
+                  ...(deps.t3code?.isListeningOnPort !== undefined
+                    ? { t3codeIsListeningOnPort: deps.t3code.isListeningOnPort }
+                    : {}),
+                  ...(deps.t3code?.listeningFamilies !== undefined
+                    ? { t3codeListeningFamilies: deps.t3code.listeningFamilies }
+                    : {}),
+                  ...(deps.t3code?.procStart !== undefined
+                    ? { t3codeProcStart: deps.t3code.procStart }
+                    : {}),
+                  ...(deps.t3code?.procUid !== undefined
+                    ? { t3codeProcUid: deps.t3code.procUid }
+                    : {}),
+                  ...(deps.t3code?.procEnv !== undefined
+                    ? { t3codeProcEnv: deps.t3code.procEnv }
+                    : {}),
+                  ...(deps.t3code?.procCwd !== undefined
+                    ? { t3codeProcCwd: deps.t3code.procCwd }
+                    : {}),
+                  ...(deps.t3code?.platform !== undefined
+                    ? { t3codePlatform: deps.t3code.platform }
+                    : {}),
+                })
+              : attest(h, {
+                  // The dir liveness reads: a session is attested where it is seen.
+                  sessionsDir: claudeSessions.dir,
+                  openSessions: openCodeSessionsFor,
+                  ancestors:
+                    h.kind === "freehand"
+                      ? (deps.freehand?.ancestors ?? oc.ancestors)
+                      : oc.ancestors,
+                  comm: oc.comm,
+                  codex: codexCheck,
+                  ...(deps.freehand?.freehandHome !== undefined
+                    ? { freehandHome: deps.freehand.freehandHome }
+                    : {}),
+                  ...(deps.freehand?.sessionsDir !== undefined
+                    ? { freehandSessionsDir: deps.freehand.sessionsDir }
+                    : deps.freehand?.freehandHome !== undefined
+                      ? {
+                          freehandSessionsDir: freehandSessionsDir(
+                            deps.freehand.freehandHome,
+                          ),
+                        }
+                      : {}),
+                  ...(deps.freehand?.isRunning !== undefined
+                    ? { isRunning: deps.freehand.isRunning }
+                    : {}),
+                  ...(deps.freehand?.procStart !== undefined
+                    ? { procStart: deps.freehand.procStart }
+                    : {}),
+                  ...(deps.freehand?.lockHolder !== undefined
+                    ? { freehandLockHolder: deps.freehand.lockHolder }
+                    : {}),
+                  ...(deps.freehand?.lockHolders !== undefined
+                    ? { freehandLockHolders: deps.freehand.lockHolders }
+                    : {}),
+                  freehandPersistent: {
+                    busHome: home(),
+                    ...(deps.freehand?.persistent ?? {}),
+                  },
+                }))
       )(hello);
       // Codex may wait once for its call to reach the rollout: the rest runs after.
       const admit = (check: Attest): HelloResult | { error: string } => {
@@ -4997,6 +5080,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             }
           }
         }
+        // A T3 Code thread reconnecting after T3 server restart moves to the new server PID.
+        if (
+          prev?.live &&
+          prev.kind === "t3code" &&
+          hello.kind === "t3code" &&
+          prev.pid !== pid
+        ) {
+          const t3Running = deps.t3code?.isRunning ?? isRunning;
+          const t3Runtime = inspectT3CodeRuntime(
+            deps.t3code?.t3codeHome ?? t3codeHome(),
+            { ...deps.t3code, isRunning: t3Running },
+          );
+          if (
+            !t3Running(prev.pid) ||
+            (t3Runtime.state === "ok" && t3Runtime.runtime.pid === pid)
+          ) {
+            prev.pid = pid;
+          }
+        }
         if (prev?.live) {
           if (
             prev.kind !== hello.kind ||
@@ -5035,6 +5137,10 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
             )
               renameFromAdapter(prev, hello.proposed_name, true);
             persistAgy();
+          }
+          if (prev.kind === "t3code" && check.title) {
+            const fitted = fitName(check.title, 64);
+            if (fitted) renameFromAdapter(prev, fitted, false);
           }
           return {
             bus_name: prev.busName,
@@ -5085,8 +5191,16 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
                 ? (prev.sessionName ?? prev.proposedName)
                 : undefined))
             : undefined;
+        const t3Title =
+          hello.kind === "t3code" && check.title
+            ? fitName(check.title, 64) || undefined
+            : undefined;
         const proposedName =
-          codexName ?? agyChosenName ?? hello.proposed_name ?? hello.agent_ref;
+          codexName ??
+          agyChosenName ??
+          t3Title ??
+          hello.proposed_name ??
+          hello.agent_ref;
         const adapterChoseName =
           hello.kind === "codex"
             ? codexNameChosen(prev, codexTitle) || hello.name_chosen === true
@@ -5395,22 +5509,31 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         // #3043: the rules a session is told at start, or none when opted out.
         habits: () =>
           (deps.habitsOff ?? (() => habitsOff(home())))() ? null : BRIEF_RULES,
-        linked: (ref, hash, expectedOrigin) => {
-          // The adapter then adds the argument to its calls: only for a hub
-          // whose /mcp strips it (an older one fails a strict tool schema).
+        linked: (ref, hash, expectedOrigin, instance) => {
+          if (instance !== undefined) {
+            const wantLane = lanes.get(instance);
+            if (!wantLane) return { bound: false, reason: "not_added" };
+            if (wantLane.revoked) return { bound: false, reason: "revoked" };
+          }
           const lane = laneOfRef(ref);
-          if (!lane?.link || !lane.linkArg) return false;
+          const rec = agents.byRef(ref);
+          if (!rec?.live || !lane) return false;
+          if (instance !== undefined && lane.name !== instance) {
+            return { bound: false, reason: "wrong_instance" };
+          }
           // #3995: when the caller specifies the target origin it will send the
           // proof to, refuse to bind unless the agent's lane hub origin matches.
           if (
             expectedOrigin !== undefined &&
             instanceOrigin(lane.cfg.hub) !== expectedOrigin
           ) {
-            return false;
+            return { bound: false, reason: "wrong_instance" };
           }
-          const rec = agents.byRef(ref);
-          if (!rec?.live) return false;
+          // The adapter then adds the argument to its calls: only for a hub
+          // whose /mcp strips it (an older one fails a strict tool schema).
+          if (!lane.link || !lane.linkArg) return false;
           rec.linkHashes = withLinkHash(rec.linkHashes, hash);
+          rec.linkedAt = Date.now();
           persistLinks();
           persistAdapterLinks();
           // #3593: bound only once the hub took it. The hash stays on the
@@ -5592,19 +5715,25 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       announceSessions();
     },
   }).catch(socketInUse);
-  // A cleaner or a hand may remove the socket: adapters would get ENOENT forever.
-  const bound = lstatSync(listenPath);
-  const socketWatch = setInterval(() => {
-    let now: ReturnType<typeof lstatSync> | undefined;
-    try {
-      now = lstatSync(listenPath);
-    } catch {}
-    if (now?.ino === bound.ino && now.dev === bound.dev) return;
-    clearInterval(socketWatch);
-    log(`the daemon socket ${listenPath} was removed or replaced`);
-    deps.onSocketLost?.();
-  }, deps.socketCheckMs ?? 60_000);
-  socketWatch.unref();
+  listenPath = server.path;
+  daemonPipeSecret = server.pipeSecret;
+  // A cleaner or a hand may remove a POSIX socket: adapters would get ENOENT forever.
+  // Windows named pipes are kernel objects with no filesystem entry to stat or watch.
+  let socketWatch: ReturnType<typeof setInterval> | undefined;
+  if (!isNamedPipePath(listenPath) && process.platform !== "win32") {
+    const bound = lstatSync(listenPath);
+    socketWatch = setInterval(() => {
+      let now: ReturnType<typeof lstatSync> | undefined;
+      try {
+        now = lstatSync(listenPath);
+      } catch {}
+      if (now?.ino === bound.ino && now.dev === bound.dev) return;
+      if (socketWatch) clearInterval(socketWatch);
+      log(`the daemon socket ${listenPath} was removed or replaced`);
+      deps.onSocketLost?.();
+    }, deps.socketCheckMs ?? 60_000);
+    socketWatch.unref();
+  }
 
   /**
    * agy S2: each live Antigravity conversation, kept so a restarted daemon
@@ -7217,6 +7346,29 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (closed) announceSessions();
   };
 
+  const syncT3Code = () => {
+    const t3Running = deps.t3code?.isRunning ?? isRunning;
+    const t3Runtime = inspectT3CodeRuntime(
+      deps.t3code?.t3codeHome ?? t3codeHome(),
+      { ...deps.t3code, isRunning: t3Running },
+    );
+    let closed = false;
+    for (const a of agents.all()) {
+      if (a.kind !== "t3code" || !a.live) continue;
+      const gone =
+        t3Runtime.state === "none" ||
+        t3Runtime.state === "dead_pid" ||
+        (t3Runtime.state === "ok" && t3Runtime.runtime.pid !== a.pid) ||
+        !t3Running(a.pid);
+      if (!gone) continue;
+      a.live = false;
+      a.closedBy = "liveness";
+      closed = true;
+      ev("agent_leave", agentFields(a, "process_gone"));
+    }
+    if (closed) announceSessions();
+  };
+
   const sync = () => {
     for (const [what, fn] of [
       ["claude", syncClaude],
@@ -7224,6 +7376,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       ["codex", syncCodex],
       ["antigravity", syncAntigravity],
       ["freehand", syncFreeHand],
+      ["t3code", syncT3Code],
     ] as const) {
       try {
         fn();
@@ -7308,7 +7461,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   }, NOTICE_RETRY_MS);
   retry.unref();
 
-  // After the socket is up, so `npx @open-artifacts/bus install` sees the daemon at once.
+  // After the socket is up, so `oa-bus install` sees the daemon at once.
   const ocVersion = await (
     oc.version ?? (() => opencodeVersion(spawnExec(ocSpawn)))
   )().catch(() => undefined);
@@ -7318,6 +7471,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       `OpenCode ${ocVersion ?? "(version unknown)"} is below ${MIN_PROMPT_ID_VERSION}: a timed-out prompt is never retried`,
     );
   for (const lane of lanes.all()) lane.hub.start();
+  log(`listening on ${listenPath}`);
   ev("daemon_start", { version: deps.version, pid: process.pid });
   // #2552: the self-check after a switch, and the loop (on for a version the instance names).
   const upd = deps.update;
@@ -7330,7 +7484,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         running: runVersion,
         hub: () => hub.open && main.helloed,
         // Socket bound, and every live session announced and answered.
-        local: () => existsSync(listenPath) && main.upIds.size === 0,
+        local: () =>
+          (isNamedPipePath(listenPath) ||
+            process.platform === "win32" ||
+            existsSync(listenPath)) &&
+          main.upIds.size === 0,
         exit: upd.exit,
         log,
         ...(upd.every ? { every: upd.every } : {}),
@@ -7442,7 +7600,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
       selfCheck?.stop();
       updater?.stop();
       if (reportTimer) clearInterval(reportTimer);
-      clearInterval(socketWatch);
+      if (socketWatch) clearInterval(socketWatch);
       clearInterval(watcher);
       clearInterval(retry);
       delivery.stop();

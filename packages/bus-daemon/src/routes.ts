@@ -6,6 +6,7 @@ import {
   type DaemonFrame,
   FOLLOW_DAEMON_BAD_FRAME,
   type Hello,
+  type LinkProofReply,
   type Unframed,
 } from "@oa/bus-ipc";
 import {
@@ -236,7 +237,8 @@ export type RouteCtx = {
     ref: string,
     hash: string,
     expectedOrigin?: string,
-  ) => boolean | Promise<boolean>;
+    instance?: string,
+  ) => boolean | LinkProofReply | Promise<boolean | LinkProofReply>;
   /**
    * #3043: the habits a session is told at start: the one short text the bus
    * pushes, or null when this install opted out. Without it, the bundled text
@@ -421,10 +423,19 @@ export function routeLocal(
           message: "link_proof is not supported on this connection",
         };
       {
-        const bound = ctx.linked(ref, frame.hash, frame.origin);
-        if (typeof bound === "boolean") return { type: "link_proofed", bound };
-        const answer = (ok: boolean) =>
-          reply({ type: "link_proofed", bound: ok, v: 1, id: frame.id });
+        const toProofed = (res: boolean | LinkProofReply) =>
+          typeof res === "boolean"
+            ? { type: "link_proofed" as const, bound: res }
+            : {
+                type: "link_proofed" as const,
+                bound: res.bound,
+                ...(res.reason === undefined ? {} : { reason: res.reason }),
+              };
+        const bound = ctx.linked(ref, frame.hash, frame.origin, frame.instance);
+        if (typeof bound === "boolean" || !("then" in bound))
+          return toProofed(bound);
+        const answer = (res: boolean | LinkProofReply) =>
+          reply({ ...toProofed(res), v: 1, id: frame.id });
         bound.then(answer, () => answer(false));
         return undefined;
       }

@@ -239,6 +239,37 @@ export const planLinks = (
     : [plans];
 };
 
+export const INSTANCE_SETTINGS = "/settings/instance";
+
+/** Who can turn outside sharing on: the owner, uncapped (Settings → Instance's own rule). */
+export const canManageOutsideSharing = (me: Me | null | undefined) =>
+  me?.user.role === "owner" &&
+  (me.auth?.cap ?? null) === null &&
+  me.auth?.readOnly !== true;
+
+/**
+ * A share refused with `outside_sharing_off` (#4272): what to say, and for
+ * someone who can turn it on, a link to Settings → Instance. Null for any
+ * other error. The copy is the dashboard's own, so an older server's wording
+ * never shows.
+ */
+export const outsideSharingOff = (
+  e: unknown,
+  me: Me | null | undefined,
+): { text: string; link: { label: string; to: string } | null } | null => {
+  if (!(e instanceof ApiClientError) || e.code !== "outside_sharing_off")
+    return null;
+  return canManageOutsideSharing(me)
+    ? {
+        text: "Sharing with people outside is off. Turn it on in Settings → Instance.",
+        link: { label: "Open instance settings", to: INSTANCE_SETTINGS },
+      }
+    : {
+        text: "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
+        link: null,
+      };
+};
+
 /** A link to show with the copy: off the Directory page, `directory_sync_off` points there. */
 export const errorLink = (
   e: unknown,

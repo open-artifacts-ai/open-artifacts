@@ -1,12 +1,20 @@
-import { DEFAULT_RUNTIME_FLAGS, type Me } from "@oa/shared";
+import { DEFAULT_RUNTIME_FLAGS, type Me, R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { renderHook } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import type { ReactNode } from "react";
+import { afterEach, describe, expect, it } from "vitest";
 import { qk } from "../src/api/queries";
-import { useFlag } from "../src/api/useFlag";
-import { installHarness, lastClient, wrapper } from "./harness";
+import { useFlag, useFlagState } from "../src/api/useFlag";
+import { setEmbedForTests } from "../src/embed";
+import { installHarness, lastClient, server, wrapper } from "./harness";
 
 installHarness();
+
+afterEach(() => {
+  setEmbedForTests(false);
+});
 
 describe("useFlag (#3947)", () => {
   it("defaults to the compiled default (off) before /me loads", () => {
@@ -49,5 +57,178 @@ describe("useFlag (#3947)", () => {
       wrapper,
     });
     expect(result.current).toBe(false);
+  });
+});
+
+describe("useFlagState (#4189)", () => {
+  const noRetryWrapper = () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+  };
+
+  it("returns null while /me is loading, then resolves to true when enabled", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get(`*${R.me}`, async () => {
+        await gate;
+        return HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+        });
+      }),
+    );
+
+    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+      wrapper: noRetryWrapper(),
+    });
+    expect(result.current).toBeNull();
+
+    release();
+    await waitFor(() => expect(result.current).toBe(true));
+  });
+
+  it("resolves to false when flag is false or missing in /me", async () => {
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": false },
+        }),
+      ),
+    );
+
+    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+      wrapper: noRetryWrapper(),
+    });
+    await waitFor(() => expect(result.current).toBe(false));
+  });
+
+  it("fails closed to false on 401 anonymous", async () => {
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json(
+          { error: { code: "unauthorized", message: "Sign in required" } },
+          { status: 401 },
+        ),
+      ),
+    );
+
+    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+      wrapper: noRetryWrapper(),
+    });
+    await waitFor(() => expect(result.current).toBe(false));
+  });
+
+  it("fails closed to false on 401 break_glass_required", async () => {
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "break_glass_required",
+              message: "Break glass required",
+              details: { fresh: true },
+            },
+          },
+          { status: 401 },
+        ),
+      ),
+    );
+
+    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+      wrapper: noRetryWrapper(),
+    });
+    await waitFor(() => expect(result.current).toBe(false));
+  });
+
+  it("fails closed to false on 500 server error", async () => {
+    server.use(
+      http.get(`*${R.me}`, () =>
+        HttpResponse.json(
+          { error: { code: "internal", message: "Server error" } },
+          { status: 500 },
+        ),
+      ),
+    );
+
+    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+      wrapper: noRetryWrapper(),
+    });
+    await waitFor(() => expect(result.current).toBe(false));
+  });
+
+  it("fails closed to false immediately in embed mode without fetching /me", () => {
+    setEmbedForTests(true);
+    const { result } = renderHook(() => useFlagState("slides.enabled"), {
+      wrapper: noRetryWrapper(),
+    });
+    expect(result.current).toBe(false);
+  });
+
+  it("stays true during in-flight /me refetch and transient retry, then fails closed on settled 500", async () => {
+    let attempt = 0;
+    let markRetryStarted!: () => void;
+    const retryStarted = new Promise<void>((resolve) => {
+      markRetryStarted = resolve;
+    });
+    let releaseRetry!: () => void;
+    const retryGate = new Promise<void>((resolve) => {
+      releaseRetry = resolve;
+    });
+
+    server.use(
+      http.get(`*${R.me}`, async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return HttpResponse.json({
+            ...fixtures.me,
+            flags: { ...DEFAULT_RUNTIME_FLAGS, "folders.enabled": true },
+          });
+        }
+        if (attempt === 2) {
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Transient failure" } },
+            { status: 500 },
+          );
+        }
+        markRetryStarted();
+        await retryGate;
+        return HttpResponse.json(
+          { error: { code: "internal", message: "Persistent failure" } },
+          { status: 500 },
+        );
+      }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: 1, retryDelay: 0 } },
+    });
+    const customWrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+
+    const { result } = renderHook(() => useFlagState("folders.enabled"), {
+      wrapper: customWrapper,
+    });
+    await waitFor(() => expect(result.current).toBe(true));
+
+    // Trigger refetch: attempt 2 fails with 500, attempt 3 hangs while retrying.
+    const refetchPromise = client.refetchQueries({ queryKey: qk.me });
+    await retryStarted;
+
+    // While retry is in flight (error not yet settled), cached flag remains true.
+    expect(result.current).toBe(true);
+
+    // Let retry settle in error -> must fail closed even though q.data is retained.
+    releaseRetry();
+    await refetchPromise;
+    await waitFor(() => expect(result.current).toBe(false));
   });
 });

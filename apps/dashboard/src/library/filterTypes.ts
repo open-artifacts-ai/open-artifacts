@@ -2,7 +2,9 @@ import type { Format, Page } from "@oa/shared";
 
 export const typeLabels = {
   html: "Page",
+  slides: "Slides",
   doc: "Doc",
+  design: "Design",
   pdf: "PDF",
   image: "Image",
   code: "Code",
@@ -29,7 +31,7 @@ export async function readTypePage<T extends { format: Format }>(
   for (;;) {
     const page = await read(cursor);
     const items = page.items.filter((row) =>
-      types.includes(row.format === "markdown" ? "doc" : row.format),
+      types.some((t) => t === (row.format === "markdown" ? "doc" : row.format)),
     );
     if (items.length || !page.nextCursor)
       return { items, nextCursor: page.nextCursor };

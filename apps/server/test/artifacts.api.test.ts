@@ -5,6 +5,8 @@ import {
   type ArtifactSummary,
   ArtifactSummarySchema,
   DATA_WRITERS_WARNING,
+  DESIGN_CREATE_PATH,
+  DesignCommitSchema,
   type Member,
   newId,
   PageSchema,
@@ -12,11 +14,16 @@ import {
   R,
   VersionInfoSchema,
 } from "@oa/shared";
+import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { getDb } from "../src/db/client.js";
-import { shares } from "../src/db/schema.js";
-import { listQuery, publish } from "../src/services/artifacts.js";
+import { artifacts, shares } from "../src/db/schema.js";
+import {
+  list as listArtifacts,
+  listQuery,
+  publish,
+} from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
 
@@ -80,6 +87,56 @@ beforeAll(async () => {
 });
 
 describe("list", () => {
+  it("keeps archived native Designs out of Library and respects direct-share ACLs", async () => {
+    const designEnv = { ...env, FLAG_OVERRIDES: "design.enabled=true" };
+    const created = await api(
+      app,
+      DESIGN_CREATE_PATH,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Archived native Design",
+          template: "blank",
+          requestId: crypto.randomUUID(),
+        },
+      },
+      designEnv,
+    );
+    expect(created.status, await created.clone().text()).toBe(201);
+    const { id } = DesignCommitSchema.parse(await created.json());
+    const path = R.artifact(id);
+    const listIds = async (who: U, qs: string) => {
+      const r = await api(
+        app,
+        qs ? `${R.artifacts}?${qs}` : R.artifacts,
+        who.cookie,
+        {},
+        designEnv,
+      );
+      expect(r.status).toBe(200);
+      return Page.parse(await r.json()).items.map((artifact) => artifact.id);
+    };
+    expect(await listIds(owner, "format=design")).toContain(id);
+    expect(
+      (
+        await api(app, path, owner.cookie, {
+          method: "PATCH",
+          body: { archived: true },
+        })
+      ).status,
+    ).toBe(200);
+    expect(await listIds(owner, "format=design")).not.toContain(id);
+    expect(await listIds(owner, "archived=true&format=design")).toContain(id);
+    expect(await listIds(member, "archived=true&format=design")).not.toContain(
+      id,
+    );
+    expect((await api(app, path, member.cookie)).status).toBe(404);
+    await share(id, editor.email, "viewer");
+    expect((await api(app, path, editor.cookie)).status).toBe(200);
+    expect(await listIds(editor, "format=design")).not.toContain(id);
+  });
+
   it("archives discovery while preserving direct access, sharing, comments and publishing", async () => {
     const title = "Archivecheck" + tag;
     const { id } = await pub(owner, title);
@@ -758,5 +815,236 @@ describe("dataWriters (#681)", () => {
     expect(p.status).toBe(200);
     expect(await canOf(member)).toBe(true);
     expect((await write(member)).status).toBe(200);
+  });
+});
+
+describe("list sort pagination (#4163)", () => {
+  it("paginates sort=created and sort=title cleanly across pages and rejects mismatched cursors", async () => {
+    const sortOwner = await mk("art-sort");
+    const specs = [
+      {
+        title: "Zeta Report",
+        createdAt: 1_700_000_001_000,
+        updatedAt: 1_700_000_050_000,
+      },
+      {
+        title: "alpha Spec",
+        createdAt: 1_700_000_002_000,
+        updatedAt: 1_700_000_040_000,
+      },
+      {
+        title: "Éclair Notes",
+        createdAt: 1_700_000_003_000,
+        updatedAt: 1_700_000_030_000,
+      },
+      {
+        title: "Beta Plan",
+        createdAt: 1_700_000_004_000,
+        updatedAt: 1_700_000_020_000,
+      },
+      {
+        title: "Alpha Brief",
+        createdAt: 1_700_000_005_000,
+        updatedAt: 1_700_000_010_000,
+      },
+    ];
+    const db = getDb(env);
+    for (const spec of specs) {
+      const { id } = await pub(sortOwner, spec.title);
+      await db
+        .update(artifacts)
+        .set({ createdAt: spec.createdAt, updatedAt: spec.updatedAt })
+        .where(eq(artifacts.id, id));
+    }
+
+    const collectAll = async (sort: string) => {
+      const titles: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      let firstCursor: string | null = null;
+      do {
+        const qs = new URLSearchParams({
+          scope: "mine",
+          limit: "2",
+          sort,
+        });
+        if (cursor) qs.set("cursor", cursor);
+        const page = await items(sortOwner, qs.toString());
+        titles.push(...page.items.map((a) => a.title));
+        if (pages === 0) firstCursor = page.nextCursor;
+        cursor = page.nextCursor;
+        pages++;
+      } while (cursor);
+      return { titles, pages, firstCursor };
+    };
+
+    // sort=created: newest createdAt first (opposite of updatedAt here).
+    const byCreated = await collectAll("created");
+    expect(byCreated.pages).toBe(3);
+    expect(byCreated.titles).toEqual([
+      "Alpha Brief",
+      "Beta Plan",
+      "Éclair Notes",
+      "alpha Spec",
+      "Zeta Report",
+    ]);
+
+    // sort=title: case- and diacritic-insensitive ascending title across pages.
+    const byTitle = await collectAll("title");
+    expect(byTitle.pages).toBe(3);
+    expect(byTitle.titles).toEqual([
+      "Alpha Brief",
+      "alpha Spec",
+      "Beta Plan",
+      "Éclair Notes",
+      "Zeta Report",
+    ]);
+
+    // Invalid sort value -> 400.
+    expect((await list(sortOwner, "scope=mine&sort=bogus")).status).toBe(400);
+
+    // Mismatched cursor between sorts -> 400 Invalid cursor.
+    expect(byCreated.firstCursor).toBeTruthy();
+    expect(byTitle.firstCursor).toBeTruthy();
+    const mismatch1 = await list(
+      sortOwner,
+      `scope=mine&sort=title&cursor=${encodeURIComponent(byCreated.firstCursor ?? "")}`,
+    );
+    expect(mismatch1.status).toBe(400);
+    const mismatch2 = await list(
+      sortOwner,
+      `scope=mine&sort=created&cursor=${encodeURIComponent(byTitle.firstCursor ?? "")}`,
+    );
+    expect(mismatch2.status).toBe(400);
+    const mismatch3 = await list(
+      sortOwner,
+      `scope=mine&sort=updated&cursor=${encodeURIComponent(byCreated.firstCursor ?? "")}`,
+    );
+    expect(mismatch3.status).toBe(400);
+  });
+
+  it("sorts accented titles diacritic-insensitively across paginated pages (alpha -> Éclair -> Zeta)", async () => {
+    const owner = await mk("art-sort-accent");
+    await pub(owner, "Zeta");
+    await pub(owner, "Éclair");
+    await pub(owner, "alpha");
+
+    const page1 = await items(owner, "scope=mine&limit=2&sort=title");
+    expect(page1.items.map((a) => a.title)).toEqual(["alpha", "Éclair"]);
+    expect(page1.nextCursor).toBeTruthy();
+
+    const page2 = await items(
+      owner,
+      `scope=mine&limit=2&sort=title&cursor=${encodeURIComponent(page1.nextCursor ?? "")}`,
+    );
+    expect(page2.items.map((a) => a.title)).toEqual(["Zeta"]);
+    expect(page2.nextCursor).toBeNull();
+
+    const combined = [...page1.items, ...page2.items];
+    expect(combined.map((a) => a.title)).toEqual(["alpha", "Éclair", "Zeta"]);
+    expect(new Set(combined.map((a) => a.id)).size).toBe(3);
+  });
+
+  it("emits sort=title cursor from candidate snapshot title so a rename before hydration does not skip Zeta", async () => {
+    const raceOwner = await mk("art-sort-rename");
+    await pub(raceOwner, "Zeta");
+    const eclair = await pub(raceOwner, "Éclair");
+
+    const realDb = env.DB;
+    let sawCandidateQuery = false;
+    let renamed = false;
+    const racingDb = new Proxy(realDb, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (query: string) => {
+            const stmt = target.prepare(query);
+            const isCandidate =
+              query.includes(`"artifacts"."id"`) &&
+              query.includes(`"artifacts"."title"`) &&
+              !query.includes(" in (");
+            const isHydrate =
+              sawCandidateQuery && !renamed && query.includes(" in (");
+            if (isCandidate) sawCandidateQuery = true;
+            if (!isHydrate) return stmt;
+            return new Proxy(stmt, {
+              get(sTarget, sProp) {
+                const v = Reflect.get(sTarget, sProp, sTarget);
+                if (sProp === "bind") {
+                  return (...args: unknown[]) => {
+                    const bound = sTarget.bind(...args);
+                    return new Proxy(bound, {
+                      get(bTarget, bProp) {
+                        const bv = Reflect.get(bTarget, bProp, bTarget);
+                        if (bProp === "all" || bProp === "raw") {
+                          return async (...callArgs: unknown[]) => {
+                            if (!renamed) {
+                              renamed = true;
+                              await realDb
+                                .prepare(
+                                  "UPDATE artifacts SET title = ? WHERE id = ?",
+                                )
+                                .bind("Zulu", eclair.id)
+                                .run();
+                            }
+                            return (
+                              bv as (...a: unknown[]) => Promise<unknown>
+                            ).apply(bTarget, callArgs);
+                          };
+                        }
+                        return typeof bv === "function" ? bv.bind(bTarget) : bv;
+                      },
+                    });
+                  };
+                }
+                return typeof v === "function" ? v.bind(sTarget) : v;
+              },
+            });
+          };
+        }
+        const v = Reflect.get(target, prop, target);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const racingEnv = new Proxy(env, {
+      get(target, prop) {
+        if (prop === "DB") return racingDb;
+        return Reflect.get(target, prop, target);
+      },
+    });
+
+    const page1 = await listArtifacts(
+      racingEnv,
+      {
+        kind: "user",
+        user: raceOwner.member,
+      },
+      {
+        scope: "mine",
+        limit: 1,
+        sort: "title",
+        archived: false,
+        includeDeleted: false,
+      },
+    );
+
+    expect(renamed).toBe(true);
+    expect(page1.items.map((a) => ({ id: a.id, title: a.title }))).toEqual([
+      { id: eclair.id, title: "Zulu" },
+    ]);
+    expect(page1.nextCursor).toBeTruthy();
+
+    const page2 = await items(
+      raceOwner,
+      `scope=mine&limit=1&sort=title&cursor=${encodeURIComponent(page1.nextCursor ?? "")}`,
+    );
+    expect(page2.items.map((a) => a.title)).toEqual(["Zeta"]);
+    expect(page2.nextCursor).toBeTruthy();
+
+    const page3 = await items(
+      raceOwner,
+      `scope=mine&limit=1&sort=title&cursor=${encodeURIComponent(page2.nextCursor ?? "")}`,
+    );
+    expect(page3.items.map((a) => a.title)).toEqual(["Zulu"]);
+    expect(page3.nextCursor).toBeNull();
   });
 });

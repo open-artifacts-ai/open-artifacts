@@ -6,18 +6,38 @@ import {
   realpathSync,
   statSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { endianness } from "node:os";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import {
   ancestorChain,
   claudeProcStartOf,
   claudeSessionsDir,
   isAgy,
   notASession,
+  parseT3CodeAgentRef,
   procStartOf,
   readSessionFile,
 } from "@oa/bus-adapter-claude-code";
-import { ADAPTER_CAPS, type Hello, systemTool } from "@oa/bus-ipc";
 import {
+  ADAPTER_CAPS,
+  type Hello,
+  SPAWNED_SOURCES,
+  splitWindowsCommandLine,
+  systemTool,
+  winAncestorChain,
+  winBasename,
+  winProcessInfo,
+} from "@oa/bus-ipc";
+import { cwdOfPid } from "./agy-procs.ts";
+import {
+  CODEX_REFUSALS,
   type CodexAttestor,
   codexAttestor,
   devParts,
@@ -26,22 +46,36 @@ import {
   lockHoldersLinux,
   parseLsofLockedHolders,
 } from "./codex-attest.ts";
+import { home as defaultBusHome } from "./config.ts";
 import { isRunning } from "./liveness/claude.ts";
 import {
+  defaultFreehandCurrentUid,
   defaultFreehandProcArgv,
   defaultFreehandProcUid,
   type FreeHandPersistentDeps,
+  type FreeHandProcUid,
   freehandHome,
   freehandProcStartOf,
   freehandSessionAlive,
   freehandSessionLockPath,
   freehandSessionsDir,
   freehandUidMatches,
+  linuxProcEnv,
   parseFreehandMcpDaemonArgv,
   readFreeHandSession,
   readFreeHandWebJson,
   verifyFreehandPersistentDaemon,
 } from "./liveness/freehand.ts";
+import {
+  inspectT3CodeRuntime,
+  inspectT3CodeToken,
+  readT3CodeThread,
+  T3CODE_READ_TIMEOUT_MS,
+  type T3CodeFetch,
+  type T3CodeLivenessDeps,
+  t3codeHome,
+  verifyT3CodeTokenForRuntime,
+} from "./liveness/t3code.ts";
 import {
   type AttachDeps,
   attachedTo,
@@ -86,6 +120,32 @@ export type AttestDeps = {
   freehandPersistent?: FreeHandPersistentDeps;
   /** Process liveness seam for tests; defaults to `isRunning`. */
   isRunning?: (pid: number) => boolean;
+  /** Override `$T3CODE_HOME` for T3 Code attestation. */
+  t3codeHome?: string;
+  /** Override `<OA_BUS_HOME>` for reading `t3code-token.json` during T3 Code attestation. */
+  t3codeBusHome?: string;
+  /** HTTP client seam for `t3_thread_read` attestation. */
+  t3codeFetch?: T3CodeFetch;
+  /** Timeout for `t3_thread_read` attestation (ms). */
+  t3codeReadTimeoutMs?: number;
+  /** Verifies that the T3 Code server PID is listening on its declared host/port. */
+  t3codeIsListeningOnPort?: (
+    pid: number,
+    port: number,
+    host?: string,
+  ) => boolean | null;
+  /** Returns verified loopback IPv4/IPv6 listening families for the T3 Code server PID. */
+  t3codeListeningFamilies?: T3CodeLivenessDeps["listeningFamilies"];
+  /** Reads process start time for T3 Code server PID freshness checks. */
+  t3codeProcStart?: (pid: number) => string | null;
+  /** Reads process UID for T3 Code server PID ownership checks. */
+  t3codeProcUid?: (pid: number) => FreeHandProcUid | null;
+  /** Reads caller process environment (`T3CODE_THREAD_ID`) for thread binding. */
+  t3codeProcEnv?: (pid: number) => Record<string, string> | null;
+  /** Reads caller process working directory for workspace binding. */
+  t3codeProcCwd?: (pid: number) => string | null;
+  /** Platform override for T3 Code attestation tests. */
+  t3codePlatform?: NodeJS.Platform;
 };
 
 /**
@@ -93,7 +153,14 @@ export type AttestDeps = {
  * `pid` is the session's process when it is not the adapter (Claude's MCP server).
  */
 export type Attest =
-  | { ok: true; cwd?: string; pid?: number; linkOnly?: true; webHosted?: true }
+  | {
+      ok: true;
+      cwd?: string;
+      pid?: number;
+      title?: string;
+      linkOnly?: true;
+      webHosted?: true;
+    }
   | { ok: false; reason: string };
 
 let defaultCodex: CodexAttestor | undefined;
@@ -137,7 +204,651 @@ export function attest(hello: Hello, deps: AttestDeps = {}): Attest {
       return defaultCodex.attestNow(hello);
     case "freehand":
       return attestFreeHand(hello, deps);
+    case "t3code":
+      return attestT3CodeSync(hello, deps);
   }
+}
+
+const CLOSED_T3_STATUSES = new Set(["deleted", "archived", "closed"]);
+const T3_PS_TIMEOUT_MS = 1500;
+const T3_PS_MAX_BUFFER = 4 * 1024 * 1024;
+const DARWIN_CTL_KERN = 1;
+const DARWIN_KERN_PROCARGS2 = 49;
+const DARWIN_PROCARGS2_MAX_ARGC = 65_536;
+const DARWIN_PROCARGS2_MAX_BYTES = 2 * 1024 * 1024;
+
+const DARWIN_PROCARGS2_JXA = [
+  'ObjC["import"]("Foundation");',
+  'ObjC.bindFunction("sysctl", ["int", ["void *", "unsigned int", "void *", "unsigned long *", "void *", "unsigned long"]]);',
+  "function run(argv) {",
+  '  if (!argv || argv.length < 1) return "";',
+  "  var mib = $.NSData.alloc.initWithBase64EncodedStringOptions(argv[0], 0);",
+  '  if (!mib || Number(mib.length) !== 12) return "";',
+  '  var size = Ref("unsigned long");',
+  "  size[0] = 0;",
+  '  if ($.sysctl(mib.bytes, 3, null, size, null, 0) !== 0) return "";',
+  "  var needed = Number(size[0]);",
+  `  var cap = ${DARWIN_PROCARGS2_MAX_BYTES};`,
+  '  if (!needed || needed <= 0 || needed > cap) return "";',
+  "  var buf = $.NSMutableData.dataWithLength(needed);",
+  '  if (!buf) return "";',
+  "  size[0] = needed;",
+  '  if ($.sysctl(mib.bytes, 3, buf.mutableBytes, size, null, 0) !== 0) return "";',
+  "  var actual = Number(size[0]);",
+  '  if (!actual || actual <= 0 || actual > needed) return "";',
+  "  return ObjC.unwrap(buf.subdataWithRange($.NSMakeRange(0, actual)).base64EncodedStringWithOptions(0));",
+  "}",
+].join("\n");
+
+const DARWIN_ENV_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+
+function unclosedEnvQuote(value: string): '"' | "'" | null {
+  if (value.length === 0) return null;
+  const first = value[0];
+  if (first !== '"' && first !== "'") return null;
+  if (
+    value.length >= 2 &&
+    value.endsWith(first) &&
+    !value.endsWith(`\\${first}`)
+  ) {
+    return null;
+  }
+  return first;
+}
+
+/**
+ * Extracts `T3CODE_THREAD_ID` from macOS `ps eww -p <pid> -o args=` output
+ * by first stripping the exact argv prefix from `ps -ww -p <pid> -o args=`,
+ * then parsing the environment tail along POSIX `^[A-Za-z_][A-Za-z0-9_]*=`
+ * assignment boundaries. Fails closed (`null`) if the argv prefix does not
+ * match, the env tail does not start with a valid assignment, `T3CODE_THREAD_ID`
+ * is ambiguous or immediately adjacent to space-containing continuation text,
+ * or multiple `T3CODE_THREAD_ID=` occurrences appear.
+ *
+ * Note: macOS `ps eww` flattens NUL env separators to spaces (so parsing is
+ * inherently best-effort against adversarial same-UID env values). Within the
+ * same-UID local trust boundary, `attestT3Code` layers server-PID ancestry,
+ * workspace `cwd` binding, explicit `t3_thread_read` thread-ID verification,
+ * and strict `T3CODE_THREAD_ID` matching rather than relying on `ps eww` alone.
+ */
+export function parseDarwinPsEnv(
+  psWithEnv: string,
+  psWithoutEnv: string,
+): Record<string, string> | null {
+  const withEnv = psWithEnv.replace(/\r?\n$/, "");
+  const withoutEnv = psWithoutEnv.replace(/\r?\n$/, "");
+  if (!withoutEnv) return null;
+  if (withEnv === withoutEnv) return {};
+  if (!withEnv.startsWith(`${withoutEnv} `)) return null;
+  const envTail = withEnv.slice(withoutEnv.length + 1);
+  if (!envTail) return null;
+
+  type ParsedEnvEntry = {
+    key: string;
+    value: string;
+    hasSpace: boolean;
+    openQuote: '"' | "'" | null;
+    precededByMultiWord: boolean;
+  };
+
+  const tokens = envTail.split(" ");
+  const entries: ParsedEnvEntry[] = [];
+  for (const token of tokens) {
+    const cur = entries.at(-1);
+    if (cur && cur.openQuote !== null) {
+      cur.value = `${cur.value} ${token}`;
+      cur.hasSpace = true;
+      if (
+        token.endsWith(cur.openQuote) &&
+        !token.endsWith(`\\${cur.openQuote}`)
+      ) {
+        cur.openQuote = null;
+      }
+      continue;
+    }
+    const assign = DARWIN_ENV_ASSIGN_RE.exec(token);
+    if (assign?.[1] !== undefined && assign[2] !== undefined) {
+      entries.push({
+        key: assign[1],
+        value: assign[2],
+        hasSpace: false,
+        openQuote: unclosedEnvQuote(assign[2]),
+        precededByMultiWord: cur?.hasSpace ?? false,
+      });
+      continue;
+    }
+    if (!cur) {
+      // Env tail did not start with a valid POSIX KEY=VALUE assignment
+      // (e.g. argv drift or leading space). Fail closed.
+      return null;
+    }
+    cur.value = `${cur.value} ${token}`;
+    cur.hasSpace = true;
+  }
+
+  const matches = entries.filter((e) => e.key === "T3CODE_THREAD_ID");
+  if (matches.length === 0) return {};
+  if (matches.length > 1) return null;
+  const match = matches[0];
+  if (!match) return {};
+  if (
+    match.hasSpace ||
+    match.precededByMultiWord ||
+    match.openQuote !== null ||
+    /\s/.test(match.value) ||
+    match.value.includes('"') ||
+    match.value.includes("'")
+  ) {
+    return null;
+  }
+  // If another variable's space-containing value also holds a T3CODE_THREAD_ID=
+  // token, fail closed rather than guessing which assignment is real.
+  if (
+    entries.some(
+      (e) =>
+        e !== match && e.hasSpace && /(?:^|\s)T3CODE_THREAD_ID=/.test(e.value),
+    )
+  ) {
+    return null;
+  }
+  return { T3CODE_THREAD_ID: match.value };
+}
+
+/**
+ * Parses a raw macOS `KERN_PROCARGS2` buffer (`sysctl([CTL_KERN=1,
+ * KERN_PROCARGS2=49, pid])`) and extracts ONLY `T3CODE_THREAD_ID`.
+ *
+ * Exact XNU layout:
+ *   - 4-byte signed native-endian `argc` (`0 <= argc <= 65536`)
+ *   - NUL-terminated `exec_path` starting at offset 4 (`buf[execEnd] === 0`)
+ *   - NUL padding up to the pointer-size alignment boundary relative to offset 4:
+ *     `alignedStart = 4 + Math.ceil((execEnd - 4 + 1) / ptrSize) * ptrSize`
+ *   - exactly `argc` NUL-terminated `argv` strings starting at `alignedStart`
+ *     (each may be empty; never skip NUL bytes past `alignedStart`)
+ *   - immediately after `argv[argc - 1]`'s NUL terminator, NUL-terminated
+ *     `KEY=VALUE` `envp` strings. Because XNU `KERN_PROCARGS2` has no `envc`
+ *     count, when `argv+envp` ends on an exact pointer-size boundary, XNU
+ *     trailing `apple[]` startup strings (`ptr_munge=`, `pfz=`, `th_port=`,
+ *     `security_config=`, etc.) can follow immediately with zero NUL gap.
+ *
+ * Restricting extraction to `T3CODE_THREAD_ID` (matching `parseDarwinPsEnv`)
+ * guarantees Apple startup keys never leak into the returned map even on an
+ * exact 8-byte aligned boundary with zero NUL gap. Returns `{}` if absent,
+ * `{ T3CODE_THREAD_ID: value }` if exactly one valid `T3CODE_THREAD_ID`
+ * appears before the first NUL separator, or `null` if the buffer is too
+ * short, `argc` is invalid, padding bytes in `[execEnd, alignedStart)` are
+ * non-zero, `exec_path`/`argv`/`envp` is truncated without a NUL terminator,
+ * any entry before the terminating NUL lacks `=` or has an empty key, or
+ * duplicate `T3CODE_THREAD_ID` keys appear.
+ */
+export function parseDarwinProcargs2(
+  buf: Buffer,
+  endian: "LE" | "BE" = endianness(),
+  ptrSize = 8,
+): Record<string, string> | null {
+  if (buf.length < 8) return null;
+  if (!Number.isSafeInteger(ptrSize) || ptrSize <= 0) return null;
+  const argc = endian === "BE" ? buf.readInt32BE(0) : buf.readInt32LE(0);
+  if (argc < 0 || argc > DARWIN_PROCARGS2_MAX_ARGC) return null;
+
+  // 1. NUL-terminated exec_path starting at offset 4.
+  const execEnd = buf.indexOf(0, 4);
+  if (execEnd === -1) return null;
+
+  // 2. XNU pads exec_path + its NUL terminator with 0x00 bytes ONLY up to the
+  // pointer alignment boundary relative to offset 4. Never skip NULs past
+  // alignedStart because an empty argv[0] begins right at alignedStart.
+  const alignedStart = 4 + Math.ceil((execEnd - 4 + 1) / ptrSize) * ptrSize;
+  if (alignedStart > buf.length) return null;
+  for (let i = execEnd; i < alignedStart; i += 1) {
+    if (buf[i] !== 0) return null;
+  }
+  let offset = alignedStart;
+
+  // 3. Walk exactly argc NUL-terminated argv strings (each may be empty).
+  for (let i = 0; i < argc; i += 1) {
+    if (offset >= buf.length) return null;
+    const end = buf.indexOf(0, offset);
+    if (end === -1) return null;
+    offset = end + 1;
+  }
+
+  // 4. Immediately after argv[argc - 1]'s NUL terminator, walk envp entries
+  // until the first 0x00 separator (or end of buffer), extracting ONLY
+  // T3CODE_THREAD_ID so trailing XNU apple[] keys (e.g. pfz=, ptr_munge=) on
+  // an exact 8-byte aligned boundary with zero NUL gap never leak into env.
+  const env: Record<string, string> = {};
+  let seenT3ThreadId = false;
+  while (offset < buf.length) {
+    if (buf[offset] === 0) break;
+    const end = buf.indexOf(0, offset);
+    if (end === -1) return null;
+    const entry = buf.subarray(offset, end).toString("utf8");
+    offset = end + 1;
+    const eq = entry.indexOf("=");
+    if (eq <= 0) return null;
+    const key = entry.slice(0, eq);
+    if (key === "T3CODE_THREAD_ID") {
+      if (seenT3ThreadId) return null;
+      seenT3ThreadId = true;
+      env.T3CODE_THREAD_ID = entry.slice(eq + 1);
+    }
+  }
+  return env;
+}
+
+/**
+ * Reads an own-UID process's exact NUL-delimited `T3CODE_THREAD_ID` env entry
+ * on macOS via `sysctl([CTL_KERN=1, KERN_PROCARGS2=49, pid])` using stock macOS
+ * `/usr/bin/osascript -l JavaScript`. Passes the 12-byte native-endian Int32
+ * MIB base64-encoded as `argv[0]` (never interpolating `pid` into the script).
+ * Returns `null` on any failure so callers fail closed.
+ */
+export function darwinProcEnv(
+  pid: number,
+  runOsascript?: (args: string[]) => string | null,
+): Record<string, string> | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return null;
+  const mib = Buffer.alloc(12);
+  if (endianness() === "BE") {
+    mib.writeInt32BE(DARWIN_CTL_KERN, 0);
+    mib.writeInt32BE(DARWIN_KERN_PROCARGS2, 4);
+    mib.writeInt32BE(pid, 8);
+  } else {
+    mib.writeInt32LE(DARWIN_CTL_KERN, 0);
+    mib.writeInt32LE(DARWIN_KERN_PROCARGS2, 4);
+    mib.writeInt32LE(pid, 8);
+  }
+  const args = [
+    "-l",
+    "JavaScript",
+    "-e",
+    DARWIN_PROCARGS2_JXA,
+    "--",
+    mib.toString("base64"),
+  ];
+  const execOsascript =
+    runOsascript ??
+    ((argv: string[]): string | null => {
+      try {
+        return execFileSync(systemTool("osascript"), argv, {
+          encoding: "utf8",
+          timeout: T3_PS_TIMEOUT_MS,
+          maxBuffer: T3_PS_MAX_BUFFER,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+      } catch {
+        return null;
+      }
+    });
+  const raw = execOsascript(args);
+  if (raw === null) return null;
+  const b64 = raw.trim();
+  if (!b64 || b64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+    return null;
+  }
+  const buf = Buffer.from(b64, "base64");
+  if (buf.length < 8 || buf.length > DARWIN_PROCARGS2_MAX_BYTES) return null;
+  return parseDarwinProcargs2(buf);
+}
+
+function defaultT3CodeProcEnv(
+  pid: number,
+  platform: NodeJS.Platform,
+): Record<string, string> | null {
+  if (platform === "linux") return linuxProcEnv(pid);
+  if (platform === "darwin") return darwinProcEnv(pid);
+  return null;
+}
+
+function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
+function isSameOrSubdir(candidate: string, root: string): boolean {
+  const canonCandidate = canonicalPath(candidate);
+  const canonRoot = canonicalPath(root);
+  if (canonCandidate === canonRoot) return true;
+  const rel = relative(canonRoot, canonCandidate);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function inspectT3RuntimeForAttest(t3Home: string, deps: AttestDeps) {
+  return inspectT3CodeRuntime(t3Home, {
+    isRunning: deps.isRunning ?? isRunning,
+    ...(deps.t3codeIsListeningOnPort !== undefined
+      ? { isListeningOnPort: deps.t3codeIsListeningOnPort }
+      : {}),
+    ...(deps.t3codeListeningFamilies !== undefined
+      ? { listeningFamilies: deps.t3codeListeningFamilies }
+      : {}),
+    ...(deps.t3codeProcStart !== undefined
+      ? { procStart: deps.t3codeProcStart }
+      : deps.procStart !== undefined
+        ? { procStart: deps.procStart }
+        : {}),
+    ...(deps.t3codeProcUid !== undefined
+      ? { procUid: deps.t3codeProcUid }
+      : {}),
+    ...(deps.t3codePlatform !== undefined
+      ? { platform: deps.t3codePlatform }
+      : {}),
+  });
+}
+
+/** Canonical T3 Code refusal messages logged under stable event keys. */
+export const T3CODE_REFUSALS = {
+  t3code_bad_ref: "T3 Code hello agent_ref must be t3code:<threadId>",
+  t3code_thread_id_mismatch: "T3 Code hello thread_id mismatch",
+  t3code_session_id_mismatch: "T3 Code hello session_id mismatch",
+  t3code_missing_codex_meta:
+    "T3 Code Codex hello is missing Codex identity metadata",
+  t3code_not_running:
+    "T3 Code server is not running (missing server-runtime.json)",
+  t3code_not_running_short: "T3 Code server is not running",
+  t3code_not_descendant:
+    "caller is not a descendant of the T3 Code server process",
+  t3code_env_unreadable:
+    "could not verify caller process T3CODE_THREAD_ID environment",
+  t3code_thread_mismatch:
+    "caller process T3CODE_THREAD_ID does not match claimed T3 Code thread",
+  t3code_token_missing:
+    "T3 Code session token is missing; run 'oa-bus install'",
+  t3code_token_rejected:
+    "T3 Code session token was rejected; run 'oa-bus install'",
+  t3code_thread_not_found: "T3 Code thread was not found",
+  t3code_cwd_mismatch:
+    "caller working directory does not match T3 Code thread workspace",
+  t3code_proc_cwd_mismatch:
+    "caller process cwd does not match T3 Code thread workspace",
+} as const;
+
+/** Maps a T3 Code attestation refusal message to a safe, secret-free event key. */
+export function t3codeRefusalKey(reason: string): string | undefined {
+  for (const [key, text] of Object.entries(T3CODE_REFUSALS)) {
+    if (text === reason) {
+      if (key === "t3code_not_running_short") return "t3code_not_running";
+      if (key === "t3code_proc_cwd_mismatch") return "t3code_cwd_mismatch";
+      return key;
+    }
+  }
+  if (
+    reason ===
+    "t3code-token.json is not bound to a verified T3 Code origin or instance; run 'oa-bus install'"
+  ) {
+    return "t3code_token_unbound";
+  }
+  if (
+    reason ===
+    "t3code-token.json origin does not match running T3 Code server; run 'oa-bus install'"
+  ) {
+    return "t3code_token_origin_mismatch";
+  }
+  if (
+    reason ===
+    "t3code-token.json instance home does not match T3CODE_HOME; run 'oa-bus install'"
+  ) {
+    return "t3code_token_home_mismatch";
+  }
+  if (reason === "t3code-token.json must have mode 0600 (run chmod 600)") {
+    return "t3code_token_open";
+  }
+  if (reason.startsWith("t3code-token.json ")) {
+    return "t3code_token_invalid";
+  }
+  if (/^T3 Code server process \d+ is not running$/.test(reason)) {
+    return "t3code_not_running";
+  }
+  if (
+    /^T3 Code server process \d+ is not listening /.test(reason) ||
+    /^could not verify that T3 Code server process \d+ is listening /.test(
+      reason,
+    )
+  ) {
+    return "t3code_not_listening";
+  }
+  if (
+    reason.startsWith("server-runtime.json ") ||
+    reason.startsWith("T3 Code userdata ") ||
+    reason.startsWith("T3 Code server process ") ||
+    reason.startsWith("unsupported server-runtime.json")
+  ) {
+    return "t3code_runtime_invalid";
+  }
+  if (
+    reason.startsWith("could not verify T3 Code thread via t3_thread_read (")
+  ) {
+    return "t3code_read_failed";
+  }
+  if (reason.startsWith("T3 Code thread is ")) {
+    return "t3code_thread_closed";
+  }
+  return undefined;
+}
+
+/**
+ * Synchronous pre-check for T3 Code attestation: verifies `agent_ref` shape
+ * (`t3code:<threadId>`), optional metadata consistency, a live verified
+ * `<T3CODE_HOME>/userdata/server-runtime.json`, caller process ancestry under
+ * the T3 Code server PID, and caller `T3CODE_THREAD_ID` env binding.
+ */
+export function attestT3CodeSync(hello: Hello, deps: AttestDeps = {}): Attest {
+  const threadId = parseT3CodeAgentRef(hello.agent_ref);
+  if (!threadId) {
+    return {
+      ok: false,
+      reason: T3CODE_REFUSALS.t3code_bad_ref,
+    };
+  }
+  if (
+    hello.t3code?.thread_id !== undefined &&
+    hello.t3code.thread_id !== threadId
+  ) {
+    return { ok: false, reason: T3CODE_REFUSALS.t3code_thread_id_mismatch };
+  }
+  if (
+    hello.attest.session_id !== undefined &&
+    hello.attest.session_id !== threadId &&
+    hello.attest.session_id !== hello.agent_ref
+  ) {
+    return { ok: false, reason: T3CODE_REFUSALS.t3code_session_id_mismatch };
+  }
+  if (hello.t3code?.provider === "codex" && !hello.codex) {
+    return {
+      ok: false,
+      reason: T3CODE_REFUSALS.t3code_missing_codex_meta,
+    };
+  }
+  if (
+    hello.codex?.thread_source &&
+    SPAWNED_SOURCES.has(hello.codex.thread_source)
+  ) {
+    return { ok: false, reason: CODEX_REFUSALS.subagent };
+  }
+  const t3Home = deps.t3codeHome ?? t3codeHome();
+  const runtime = inspectT3RuntimeForAttest(t3Home, deps);
+  if (runtime.state === "none") {
+    return {
+      ok: false,
+      reason: T3CODE_REFUSALS.t3code_not_running,
+    };
+  }
+  if (runtime.state === "dead_pid") {
+    return {
+      ok: false,
+      reason: `T3 Code server process ${runtime.runtime.pid} is not running`,
+    };
+  }
+  if (runtime.state === "invalid") {
+    return { ok: false, reason: runtime.reason };
+  }
+
+  const chain = (deps.ancestors ?? ancestorChain)(hello.pid);
+  if (!chain.includes(runtime.runtime.pid)) {
+    return {
+      ok: false,
+      reason: T3CODE_REFUSALS.t3code_not_descendant,
+    };
+  }
+
+  const platform = deps.t3codePlatform ?? process.platform;
+  const readEnv =
+    deps.t3codeProcEnv ??
+    ((pid: number) => defaultT3CodeProcEnv(pid, platform));
+  const callerEnv = readEnv(hello.pid);
+  if (callerEnv === null) {
+    return {
+      ok: false,
+      reason: T3CODE_REFUSALS.t3code_env_unreadable,
+    };
+  }
+  if (callerEnv.T3CODE_THREAD_ID?.trim() !== threadId) {
+    return {
+      ok: false,
+      reason: T3CODE_REFUSALS.t3code_thread_mismatch,
+    };
+  }
+
+  return { ok: true, pid: runtime.runtime.pid };
+}
+
+/**
+ * Full async T3 Code attestation: verifies the live T3 server PID and listening
+ * port from `server-runtime.json`, caller process ancestry and env binding,
+ * origin/instance-bound mode-`0600` bearer token, Codex subagent checks when
+ * running under Codex, and explicit thread match + workspace binding via
+ * `t3_thread_read`. No TTY required.
+ */
+export async function attestT3Code(
+  hello: Hello,
+  deps: AttestDeps = {},
+): Promise<Attest> {
+  const pre = attestT3CodeSync(hello, deps);
+  if (!pre.ok) return pre;
+
+  const threadId = parseT3CodeAgentRef(hello.agent_ref);
+  if (!threadId) {
+    return {
+      ok: false,
+      reason: T3CODE_REFUSALS.t3code_bad_ref,
+    };
+  }
+
+  const t3Home = deps.t3codeHome ?? t3codeHome();
+  const runtime = inspectT3RuntimeForAttest(t3Home, deps);
+  if (runtime.state !== "ok") {
+    return {
+      ok: false,
+      reason:
+        runtime.state === "invalid"
+          ? runtime.reason
+          : T3CODE_REFUSALS.t3code_not_running_short,
+    };
+  }
+
+  // Preserve full daemon Codex subagent & call attestation even under T3 Code.
+  if (hello.t3code?.provider === "codex" || hello.codex !== undefined) {
+    if (!hello.codex) {
+      return {
+        ok: false,
+        reason: T3CODE_REFUSALS.t3code_missing_codex_meta,
+      };
+    }
+    let codexCheck = deps.codex;
+    if (!codexCheck) {
+      defaultCodex ??= codexAttestor();
+      codexCheck = defaultCodex;
+    }
+    const cxAttest = await codexCheck.attest({
+      ...hello,
+      kind: "codex",
+      agent_ref: hello.codex.thread_id,
+    });
+    if (!cxAttest.ok) {
+      return { ok: false, reason: cxAttest.reason };
+    }
+  }
+
+  const busHomeDir = deps.t3codeBusHome ?? defaultBusHome();
+  const tokenInfo = inspectT3CodeToken(busHomeDir);
+  if (tokenInfo.state !== "ok") {
+    return {
+      ok: false,
+      reason:
+        tokenInfo.state === "none"
+          ? T3CODE_REFUSALS.t3code_token_missing
+          : tokenInfo.reason,
+    };
+  }
+  const binding = verifyT3CodeTokenForRuntime(
+    tokenInfo.record,
+    runtime.runtime,
+    t3Home,
+  );
+  if (!binding.ok) {
+    return { ok: false, reason: binding.reason };
+  }
+
+  const read = await readT3CodeThread({
+    runtime: runtime.runtime,
+    expectedOrigin: tokenInfo.record.origin,
+    token: tokenInfo.record.token,
+    threadId,
+    timeoutMs: deps.t3codeReadTimeoutMs ?? T3CODE_READ_TIMEOUT_MS,
+    fetch: deps.t3codeFetch,
+  });
+  if (!read.ok) {
+    if (read.kind === "unauthorized") {
+      return {
+        ok: false,
+        reason: T3CODE_REFUSALS.t3code_token_rejected,
+      };
+    }
+    if (read.kind === "not_found") {
+      return { ok: false, reason: T3CODE_REFUSALS.t3code_thread_not_found };
+    }
+    return {
+      ok: false,
+      reason: `could not verify T3 Code thread via t3_thread_read (${read.kind})`,
+    };
+  }
+
+  if (
+    read.thread.status &&
+    CLOSED_T3_STATUSES.has(read.thread.status.toLowerCase())
+  ) {
+    return {
+      ok: false,
+      reason: `T3 Code thread is ${read.thread.status}`,
+    };
+  }
+
+  if (read.thread.cwd) {
+    if (hello.cwd && !isSameOrSubdir(hello.cwd, read.thread.cwd)) {
+      return {
+        ok: false,
+        reason: T3CODE_REFUSALS.t3code_cwd_mismatch,
+      };
+    }
+    const osCwd = (deps.t3codeProcCwd ?? cwdOfPid)(hello.pid);
+    if (osCwd !== null && !isSameOrSubdir(osCwd, read.thread.cwd)) {
+      return {
+        ok: false,
+        reason: T3CODE_REFUSALS.t3code_proc_cwd_mismatch,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    pid: runtime.runtime.pid,
+    ...(read.thread.cwd ? { cwd: read.thread.cwd } : {}),
+    ...(read.thread.title ? { title: read.thread.title } : {}),
+  };
 }
 
 export type FreeHandSessionLockState =
@@ -267,6 +978,8 @@ export function freehandSessionLockHolders(
     return scanned ? (scanned.get(lockPath) ?? []) : null;
   }
 
+  if (platform === "win32") return null;
+
   let realLock: string;
   try {
     realLock = realpathSync(lockPath);
@@ -332,17 +1045,55 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   }
   const { rec } = read;
   const running = deps.isRunning ?? isRunning;
-  const procStart = deps.procStart ?? freehandProcStartOf;
+  const rawProcStart = deps.procStart ?? freehandProcStartOf;
   const ancestorsFn = deps.ancestors ?? ancestorChain;
-  const chain = ancestorsFn(hello.pid);
   const persistentDeps = deps.freehandPersistent ?? {};
-  const procUid =
+  const argvCache = new Map<number, string[] | null>();
+  const startCache = new Map<number, string | null>();
+  const uidCache = new Map<number, FreeHandProcUid | null>();
+  let chain: number[];
+  if (
+    !deps.ancestors &&
+    (persistentDeps.platform ?? process.platform) === "win32"
+  ) {
+    const winChain = winAncestorChain(hello.pid, 12);
+    chain = winChain.map((p) => p.pid);
+    for (const p of winChain) {
+      if (p.creationDate !== null && !startCache.has(p.pid)) {
+        startCache.set(p.pid, p.creationDate);
+      }
+      if (!persistentDeps.procArgv && !argvCache.has(p.pid)) {
+        argvCache.set(
+          p.pid,
+          p.commandLine ? splitWindowsCommandLine(p.commandLine) : null,
+        );
+      }
+    }
+  } else {
+    chain = ancestorsFn(hello.pid);
+  }
+  const cachedProcStart = (pid: number): string | null => {
+    if (startCache.has(pid)) return startCache.get(pid) ?? null;
+    const start = rawProcStart(pid);
+    startCache.set(pid, start);
+    return start;
+  };
+  const rawProcUid =
     persistentDeps.procUid ??
-    ((pid: number) => defaultFreehandProcUid(pid, persistentDeps));
+    ((pid: number) =>
+      defaultFreehandProcUid(pid, {
+        ...persistentDeps,
+        procStart: cachedProcStart(pid),
+      }));
+  const procUid = (pid: number): FreeHandProcUid | null => {
+    if (uidCache.has(pid)) return uidCache.get(pid) ?? null;
+    const uid = rawProcUid(pid);
+    uidCache.set(pid, uid);
+    return uid;
+  };
   const rawProcArgv =
     persistentDeps.procArgv ??
     ((pid: number) => defaultFreehandProcArgv(pid, persistentDeps));
-  const argvCache = new Map<number, string[] | null>();
   const cachedProcArgv = (pid: number): string[] | null => {
     if (argvCache.has(pid)) return argvCache.get(pid) ?? null;
     const argv = rawProcArgv(pid);
@@ -352,6 +1103,8 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   const effectivePersistentDeps: FreeHandPersistentDeps = {
     ...persistentDeps,
     procArgv: cachedProcArgv,
+    procUid,
+    procStart: cachedProcStart,
   };
   const isDaemonPid = (pid: number): boolean => {
     if (pid <= 1) return false;
@@ -371,7 +1124,10 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
     });
 
   if (rec.pid !== undefined) {
-    const alive = freehandSessionAlive(rec, { isRunning: running, procStart });
+    const alive = freehandSessionAlive(rec, {
+      isRunning: running,
+      procStart: cachedProcStart,
+    });
     if (alive === "no") {
       return {
         ok: false,
@@ -403,7 +1159,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
         return { ok: false, reason: verified.reason };
       }
       if (verified.state === "ok") {
-        const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+        const expectedUid = defaultFreehandCurrentUid(persistentDeps);
         if (
           expectedUid === undefined ||
           !freehandUidMatches(procUid(rec.pid), expectedUid)
@@ -445,7 +1201,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
         reason: "FreeHand session pid cannot be a persistent MCP daemon",
       };
     }
-    const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+    const expectedUid = defaultFreehandCurrentUid(persistentDeps);
     if (
       expectedUid === undefined ||
       !freehandUidMatches(procUid(rec.pid), expectedUid)
@@ -522,7 +1278,7 @@ function attestFreeHand(hello: Hello, deps: AttestDeps): Attest {
   // `web.pid` / session lock holder or reparented after `freehand mcp` exits):
   // bind liveness to a live same-UID non-daemon `web.json` server or
   // `session.lock` holder (NEVER `verified.daemonPid` or any `_daemon`).
-  const expectedUid = persistentDeps.currentUid ?? process.getuid?.();
+  const expectedUid = defaultFreehandCurrentUid(persistentDeps);
   if (expectedUid === undefined) {
     return {
       ok: false,
@@ -767,7 +1523,9 @@ function attestProcBinary(
   if (!hello.attest.proc_start) {
     return { ok: false, reason: `${kind} hello has no proc_start` };
   }
-  if (basename((deps.comm ?? commOf)(hello.pid) ?? "") !== expectedComm) {
+  if (
+    winBasename((deps.comm ?? commOf)(hello.pid) ?? "", true) !== expectedComm
+  ) {
     return { ok: false, reason: `${kind} pid does not run ${expectedComm}` };
   }
   const start = (deps.procStart ?? procStartOf)(hello.pid);
@@ -789,7 +1547,7 @@ function attestOpenCode(hello: Hello, deps: AttestDeps): Attest {
     return { ok: false, reason: "opencode hello has no session_id" };
   const comm = deps.comm ?? commOf;
   const service = (deps.ancestors ?? ancestorChain)(hello.pid).find(
-    (pid) => basename(comm(pid) ?? "") === "opencode",
+    (pid) => winBasename(comm(pid) ?? "", true) === "opencode",
   );
   if (service === undefined)
     return { ok: false, reason: "not running under an OpenCode service" };
@@ -803,7 +1561,14 @@ function attestOpenCode(hello: Hello, deps: AttestDeps): Attest {
   return { ok: true, pid: service };
 }
 
-export function commOf(pid: number): string | null {
+export function commOf(
+  pid: number,
+  platform: string = process.platform,
+): string | null {
+  if (platform.startsWith("win32")) {
+    const info = winProcessInfo(pid);
+    return info ? (info.executablePath ?? (info.name || null)) : null;
+  }
   try {
     return (
       execFileSync(systemTool("ps"), ["-o", "comm=", "-p", String(pid)], {

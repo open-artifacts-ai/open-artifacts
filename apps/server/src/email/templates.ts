@@ -26,6 +26,7 @@ export type EmailContent = {
   html: string;
   /** Extra message headers (comment emails: List-Unsubscribe, RFC 8058). */
   headers?: Record<string, string>;
+  attachments?: EmailAttachment[];
 };
 
 // C0/C1 controls (incl. CR/LF/TAB), line/paragraph separators, bidi controls,
@@ -110,6 +111,8 @@ const FORMAT_LABEL: Record<Format, string> = {
   pdf: "PDF",
   image: "Image",
   doc: "Doc",
+  design: "Design",
+  slides: "Slides",
 };
 const METHOD_PHRASE: Record<SignInProvider, (to: string) => string> = {
   google: () => "your Google account",

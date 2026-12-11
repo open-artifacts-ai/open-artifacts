@@ -100,7 +100,7 @@ export function agentStatus(a: BusAgent, now = Date.now()): AgentStatus {
       status: "Away",
       text: `Away ${awayAge(a.since, now).replace(/^away /, "")}`,
       title:
-        "Its session closed. The bus keeps its name and its mail for 7 days.",
+        "Its session closed. The bus keeps its name and its mail for an hour.",
     };
   return {
     status: "Queued",

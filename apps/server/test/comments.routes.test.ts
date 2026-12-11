@@ -450,11 +450,11 @@ describe("who can", () => {
     }
   });
 
-  it("a shared viewer can read but cannot comment", async () => {
+  it("a shared viewer can neither read nor comment (#4201)", async () => {
     const id = await pub();
     await share(id, viewer, "viewer");
     expect((await post(id, viewer)).status).toBe(404);
-    expect((await call(id, viewer, "")).status).toBe(200);
+    expect((await call(id, viewer, "")).status).toBe(404);
   });
 
   it("a logged-out caller on a team artifact is 404; on any public one they read and comment, even when anonymous data writes are off", async () => {
@@ -920,7 +920,7 @@ describe("storage and live signal", () => {
         i as unknown as { ctx: { getWebSockets: (t?: string) => unknown[] } }
       ).ctx;
       ctx.getWebSockets = (t?: string) =>
-        t === "~ev" ? [{ send: (m: string) => void sent.push(m) }] : [];
+        t === "~ev:cmt" ? [{ send: (m: string) => void sent.push(m) }] : [];
     });
     const t = await thread(await post(id, viewer, "secret text"));
     await call(id, viewer, `/${t.id}/replies`, {
@@ -1145,7 +1145,7 @@ describe("review fixes (#682)", () => {
         i as unknown as { ctx: { getWebSockets: (t?: string) => unknown[] } }
       ).ctx;
       ctx.getWebSockets = (tag?: string) =>
-        tag === "~ev" ? [{ send: (m: string) => void sent.push(m) }] : [];
+        tag === "~ev:cmt" ? [{ send: (m: string) => void sent.push(m) }] : [];
     });
     const set = (status: string) =>
       call(id, viewer, `/${t.id}`, { method: "PATCH", body: { status } });

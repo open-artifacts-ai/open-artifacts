@@ -220,7 +220,7 @@ describe("install: transcript state 1, first run", () => {
     expect(ctx.out()).toEqual(
       expect.arrayContaining([
         "[[warning]]![[/warning]]  No Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw found",
-        "   Install one, then run npx @open-artifacts/bus again.",
+        "   Install one, then run oa-bus again.",
       ]),
     );
   });
@@ -255,7 +255,7 @@ describe("install: transcript state 1, first run", () => {
       "Start Claude Code, OpenCode, Pi, oh-my-pi, Codex, Hermes or OpenClaw",
       "in this folder. It joins.",
       "",
-      "[[muted]]Check this machine anytime with npx @open-artifacts/bus status.[[/muted]]",
+      "[[muted]]Check this machine anytime with oa-bus status.[[/muted]]",
     ]);
   });
 
@@ -303,7 +303,7 @@ describe("install: Codex (C26e)", () => {
       expect.arrayContaining([
         "[[success]]✓[[/success]]  Configured Codex",
         "[[warning]]![[/warning]]  No codex binary found, so the bus can't wake an idle Codex thread.",
-        "   Install the Codex CLI, then run npx @open-artifacts/bus again.",
+        "   Install the Codex CLI, then run oa-bus again.",
       ]),
     );
     const text = readFileSync(config, "utf8");
@@ -336,7 +336,7 @@ describe("install: Codex (C26e)", () => {
     expect(ctx.out()).toEqual(
       expect.arrayContaining([
         "[[warning]]![[/warning]]  Skipped Codex: ~/codex/config.toml is not valid TOML",
-        "   Fix it, then run npx @open-artifacts/bus again.",
+        "   Fix it, then run oa-bus again.",
       ]),
     );
     expect(readFileSync(config, "utf8")).toBe("[[[\n");
@@ -388,7 +388,7 @@ describe("install: daemon confirmation", () => {
     expect(ctx.clock.t - start).toBeLessThan(68_000);
     expect(ctx.err()).toEqual([
       "[[danger]]×[[/danger]]  The daemon did not start within 60 seconds.",
-      "   Run npx @open-artifacts/bus doctor to see why.",
+      "   Run oa-bus doctor to see why.",
     ]);
     // The harness lines (the output style's too) come before the daemon step.
     expect(ctx.out().some((l) => /OpenCode service/.test(l))).toBe(true);
@@ -491,7 +491,7 @@ describe("#2099: install where nothing was started", () => {
     expect(await run(ctx, {})).toBe(0);
     const out = ctx.out().join("\n");
     expect(out).toContain("XDG_CONFIG_HOME is outside your account's home");
-    expect(out).toContain("npx @open-artifacts/bus daemon");
+    expect(out).toContain("oa-bus daemon");
   });
 });
 
@@ -509,7 +509,7 @@ describe("install --no-service (C25)", () => {
     expect(ctx.service.ensure).not.toHaveBeenCalled();
     expect(ctx.service.remove).not.toHaveBeenCalled();
     expect(ctx.out().join("\n")).toContain("Configured");
-    expect(ctx.out().join("\n")).toContain("npx @open-artifacts/bus daemon");
+    expect(ctx.out().join("\n")).toContain("oa-bus daemon");
     expect(ctx.err()).toEqual([]);
   });
 
@@ -521,10 +521,8 @@ describe("install --no-service (C25)", () => {
     expect(out).toContain(
       "Daemon running without a service, so it won't restart after a reboot.",
     );
-    expect(out).toContain(
-      "After a reboot, start it again with npx @open-artifacts/bus daemon.",
-    );
-    expect(out).not.toContain("Run npx @open-artifacts/bus install");
+    expect(out).toContain("After a reboot, start it again with oa-bus daemon.");
+    expect(out).not.toContain("Run oa-bus install");
   });
 });
 
@@ -576,6 +574,61 @@ describe("install: transcript states 2 to 6", () => {
     });
     expect(await run(b)).toBe(1);
     expect(b.err()).toEqual(want);
+  });
+
+  it("Windows first-install denied/expired points to verified /llms.txt command, never bare oa-bus or npx (#4260)", async () => {
+    for (const status of ["denied", "expired"] as const) {
+      const ctx = fakeCtx({
+        platform: "win32 x64",
+        fetch: hub([{ status }]),
+        ...allHarnesses(),
+      });
+      expect(await run(ctx)).toBe(1);
+      const errText = ctx.err().join("\n");
+      expect(errText).toContain(`/llms.txt`);
+      expect(errText).not.toMatch(/Run oa-bus again/);
+      expect(errText).not.toContain("npx");
+    }
+  });
+
+  it("Windows daemon timeout never tells fresh users to run bare oa-bus doctor (#4260)", async () => {
+    // Fresh Windows install (no installed node.exe + dist/index.js): points to /llms.txt
+    const fresh = fakeCtx({
+      platform: "win32 x64",
+      fetch: hub([approved]),
+      ...allHarnesses({
+        status: vi.fn(async () => {
+          throw new Error("ECONNREFUSED");
+        }),
+      }),
+    });
+    expect(await run(fresh)).toBe(1);
+    const freshErr = fresh.err().join("\n");
+    expect(freshErr).toContain("The daemon did not start within");
+    expect(freshErr).toContain("/llms.txt");
+    expect(freshErr).not.toContain("oa-bus doctor");
+    expect(freshErr).not.toContain("npx");
+
+    // Windows install where node.exe + dist/index.js exist: prints valid PowerShell `& '...' '...' doctor`
+    const installed = fakeCtx({
+      platform: "win32 x64",
+      fetch: hub([approved]),
+      ...allHarnesses({
+        status: vi.fn(async () => {
+          throw new Error("ECONNREFUSED");
+        }),
+      }),
+    });
+    mkdirSync(join(installed.home, "bin", "dist"), { recursive: true });
+    writeFileSync(join(installed.home, "bin", "node.exe"), "bin");
+    writeFileSync(join(installed.home, "bin", "dist", "index.js"), "cli");
+    expect(await run(installed)).toBe(1);
+    const installedErr = installed.err().join("\n");
+    expect(installedErr).toContain("The daemon did not start within");
+    expect(installedErr).toContain("& '");
+    expect(installedErr).toContain("node.exe");
+    expect(installedErr).toContain("doctor to see why.");
+    expect(installedErr).not.toContain("Run oa-bus doctor");
   });
 
   it("5: already registered", async () => {
@@ -712,7 +765,7 @@ describe("install: an approved machine", () => {
     );
   });
 
-  it("`npx @open-artifacts/bus login` always runs the device flow", async () => {
+  it("`oa-bus login` always runs the device flow", async () => {
     const ctx = fakeCtx({ fetch: hub([approved]), ...allHarnesses() });
     approveFor(ctx);
     expect(await main(["login", "--instance", HUB], () => ctx)).toBe(0);
@@ -801,7 +854,7 @@ describe("install: no service yet", () => {
     expect(ctx.out()).toEqual(
       expect.arrayContaining([
         "[[warning]]![[/warning]]  Daemon running, but no service will restart it after a reboot.",
-        "   Run npx @open-artifacts/bus install.",
+        "   Run oa-bus install.",
       ]),
     );
     expect(ctx.out().join("\n")).not.toMatch(/✓.*Daemon running/);
@@ -889,7 +942,7 @@ describe("install: steps and install.json", () => {
     expect(await run(ctx, { check: true })).toBe(1);
     expect(ctx.err().slice(0, 2)).toEqual([
       "[[danger]]×[[/danger]]  Machine not approved",
-      "   Run npx @open-artifacts/bus to approve it.",
+      "   Run oa-bus to approve it.",
     ]);
     expect(existsSync(ctx.home)).toBe(false);
     expect(ctx.exec).not.toHaveBeenCalled();
@@ -982,13 +1035,18 @@ describe("install and uninstall: the Pi entry notes (#1856)", () => {
     );
   };
 
-  it("install prints a note the adapter step made", async () => {
+  it("installs a stdio Pi entry without the registerMcpServer version dependency", async () => {
     const ctx = fakeCtx({ fetch: hub([approved]), ...withPi("1.4.0") });
     seed(ctx);
     await install({ label: LABEL, hub: HUB }, ctx);
-    expect(ctx.out().join("\n")).toContain(
-      `left the open-artifacts entry in ${mcpFile(ctx)} as it is: Pi needs 1.5.0 or later to show as its own session on pages. Its tools still work.`,
-    );
+    const entry = JSON.parse(readFileSync(mcpFile(ctx), "utf8")).mcpServers[
+      "open-artifacts"
+    ];
+    expect(entry.args.slice(-3)).toEqual([
+      "mcp-artifacts",
+      "--instance",
+      new URL(HUB).origin,
+    ]);
   });
 
   it("install does not repeat a note another line already shows", async () => {
@@ -1005,7 +1063,7 @@ describe("install and uninstall: the Pi entry notes (#1856)", () => {
     seed(ctx);
     await install({ label: LABEL, hub: HUB }, ctx);
     const ext = join(ctx.userHome, ".pi/agent/extensions/oa-bus.ts");
-    const moved = join(ctx.home, "pi-mcp-entry.json");
+    const moved = join(ctx.home, "pi-machine-proxy.json");
     expect(existsSync(ext)).toBe(true);
     expect(existsSync(moved)).toBe(true);
     writeFileSync(mcpFile(ctx), "{ broken");

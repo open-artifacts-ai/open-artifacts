@@ -1,0 +1,427 @@
+/* #4194: Library & Folders Drag-and-Drop Move + Custom Right-Click Context Menu
+   (Design of Record: Z4Z5MDxWdZvv5kLc v1).
+   All rules are scoped to `.oa-dnd-*`, `.oa-ctx-*`, and `.oa-sheet*` classes so
+   behavior and visuals stay 100% untouched when `library.dnd_context_menu` is off. */
+
+/* Draggable artifact cards & rows */
+.oa-dnd-draggable {
+  cursor: grab;
+}
+
+.oa-dnd-draggable:active {
+  cursor: grabbing;
+}
+
+article.oa-dnd-dragging-src[data-dragging="true"] {
+  opacity: 0.42;
+  border: 1.5px dashed var(--oa-border-strong);
+  background: var(--oa-sunken);
+  box-shadow: none;
+}
+
+/* Floating drag ghost pill */
+.oa-dnd-ghost {
+  position: fixed;
+  z-index: 70;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 260px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--oa-surface);
+  border: 1.5px solid var(--oa-accent);
+  box-shadow: var(--oa-shadow-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--oa-text);
+}
+
+.oa-dnd-ghost-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.oa-dnd-ghost-cnt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  font-family: var(--oa-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  flex: none;
+}
+
+/* Folder chip drop states (38px compact chips in Library & FolderView) */
+li[data-folder-chip].oa-dnd-chip-over {
+  border-color: var(--oa-accent);
+  background: var(--oa-accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--oa-accent) 20%, transparent);
+}
+
+li[data-folder-chip].oa-dnd-chip-ok {
+  border-color: var(--oa-success);
+  background: var(--oa-success-soft);
+}
+
+li[data-folder-chip].oa-dnd-chip-invalid {
+  border-style: dashed;
+  border-color: var(--oa-border-strong);
+  background: var(--oa-sunken);
+  opacity: 0.78;
+  cursor: not-allowed;
+}
+
+.oa-dnd-drop-tag {
+  font-size: 10px;
+  font-family: var(--oa-font-mono);
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  white-space: nowrap;
+  flex: none;
+}
+
+.oa-dnd-drop-tag-bad {
+  background: var(--oa-sunken);
+  color: var(--oa-text-muted);
+  border: 1px solid var(--oa-border);
+}
+
+/* Left-rail FolderTree & SpaceSwitcher drop states */
+.oa-dnd-tree-row {
+  border: 1.5px solid transparent;
+  border-radius: 6px;
+  transition:
+    background-color var(--oa-duration-fast) var(--oa-ease),
+    border-color var(--oa-duration-fast) var(--oa-ease);
+}
+
+.oa-dnd-tree-row.oa-dnd-tree-over {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  border-color: var(--oa-accent);
+}
+
+.oa-dnd-tree-row.oa-dnd-tree-invalid {
+  background: var(--oa-sunken);
+  color: var(--oa-text-muted);
+  border: 1.5px dashed var(--oa-border-strong);
+  cursor: not-allowed;
+}
+
+.oa-dnd-rail-hint {
+  font-size: 10.5px;
+  font-family: var(--oa-font-mono);
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  white-space: nowrap;
+  flex: none;
+}
+
+.oa-dnd-rail-hint-bad {
+  background: var(--oa-sunken);
+  color: var(--oa-text-muted);
+  border: 1px solid var(--oa-border);
+}
+
+/* Breadcrumb drop states */
+.oa-dnd-crumb {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1.5px solid transparent;
+  transition:
+    background-color var(--oa-duration-fast) var(--oa-ease),
+    border-color var(--oa-duration-fast) var(--oa-ease);
+}
+
+.oa-dnd-crumb.oa-dnd-crumb-over {
+  background: var(--oa-accent-soft);
+  border-color: var(--oa-accent);
+  color: var(--oa-accent-fg);
+}
+
+.oa-dnd-crumb.oa-dnd-crumb-invalid {
+  background: var(--oa-sunken);
+  border: 1.5px dashed var(--oa-border-strong);
+  color: var(--oa-text-muted);
+  cursor: not-allowed;
+}
+
+/* Active context-menu target accent ring */
+article[data-ctx-open="true"].oa-ctx-target,
+li[data-ctx-open="true"].oa-ctx-target {
+  border-color: var(--oa-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--oa-accent) 28%, transparent);
+}
+
+.oa-dnd-tree-row[data-ctx-open="true"].oa-ctx-tree-target {
+  box-shadow: 0 0 0 2px var(--oa-accent);
+  background: var(--oa-accent-soft);
+  color: var(--oa-text);
+}
+
+/* Drive-style Right-Click Context Menu */
+.oa-ctx-menu {
+  position: fixed;
+  z-index: 65;
+  width: 248px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-border-strong);
+  border-radius: 9px;
+  box-shadow: var(--oa-shadow-2);
+  padding: 5px;
+  display: grid;
+  gap: 1px;
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+}
+
+.oa-ctx-hd {
+  padding: 5px 9px 6px;
+  font-size: 11px;
+  font-family: var(--oa-font-mono);
+  font-weight: 600;
+  color: var(--oa-text-muted);
+  border-bottom: 1px solid var(--oa-divider);
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.oa-ctx-hd-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.oa-ctx-hd-meta {
+  flex: none;
+  white-space: nowrap;
+}
+
+.oa-ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--oa-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.oa-ctx-item:hover:not(:disabled),
+.oa-ctx-item:focus-visible:not(:disabled),
+.oa-ctx-item[data-highlighted="true"]:not(:disabled) {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  outline: none;
+}
+
+.oa-ctx-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.oa-ctx-item-ic {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--oa-text-muted);
+}
+
+.oa-ctx-item-danger {
+  color: var(--oa-danger);
+}
+
+.oa-ctx-item-danger .oa-ctx-item-ic {
+  color: var(--oa-danger);
+}
+
+.oa-ctx-item:hover:not(:disabled) .oa-ctx-item-ic,
+.oa-ctx-item:focus-visible:not(:disabled) .oa-ctx-item-ic,
+.oa-ctx-item[data-highlighted="true"]:not(:disabled) .oa-ctx-item-ic {
+  color: var(--oa-accent-fg);
+}
+
+.oa-ctx-item-txt {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oa-ctx-item-danger:hover:not(:disabled),
+.oa-ctx-item-danger:focus-visible:not(:disabled),
+.oa-ctx-item-danger[data-highlighted="true"]:not(:disabled) {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+
+.oa-ctx-item-danger:hover:not(:disabled) .oa-ctx-item-ic,
+.oa-ctx-item-danger:focus-visible:not(:disabled) .oa-ctx-item-ic,
+.oa-ctx-item-danger[data-highlighted="true"]:not(:disabled) .oa-ctx-item-ic {
+  color: var(--oa-danger);
+}
+
+.oa-ctx-sep {
+  border: 0;
+  height: 1px;
+  background: var(--oa-divider);
+  margin: 4px 5px;
+}
+
+.oa-ctx-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  font-family: var(--oa-font-mono);
+  font-size: 10.5px;
+  color: var(--oa-text-muted);
+  flex: none;
+}
+
+/* Mobile 390px Bottom Action Sheet (Section 3 DoR) */
+.oa-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  background: rgba(15, 18, 24, 0.52);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.oa-sheet {
+  width: 100%;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  background: var(--oa-surface);
+  border-top: 1px solid var(--oa-border);
+  border-radius: 16px 16px 0 0;
+  padding: 10px 12px max(14px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 4px;
+  box-shadow: var(--oa-shadow-2);
+  color: var(--oa-text);
+}
+
+.oa-sheet-handle {
+  width: 34px;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--oa-border);
+  margin: 0 auto 6px;
+}
+
+.oa-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 10px;
+  border-bottom: 1px solid var(--oa-divider);
+  margin-bottom: 2px;
+  min-width: 0;
+}
+
+.oa-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 42px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--oa-text);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.oa-sheet-row .oa-ctx-item-ic {
+  width: 16px;
+  height: 16px;
+}
+
+.oa-sheet-row:hover:not(:disabled),
+.oa-sheet-row:focus-visible:not(:disabled) {
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  outline: none;
+}
+
+.oa-sheet-row:hover:not(:disabled) .oa-ctx-item-ic,
+.oa-sheet-row:focus-visible:not(:disabled) .oa-ctx-item-ic {
+  color: var(--oa-accent-fg);
+}
+
+.oa-sheet-row:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.oa-sheet-row-danger {
+  color: var(--oa-danger);
+}
+
+.oa-sheet-row-danger .oa-ctx-item-ic {
+  color: var(--oa-danger);
+}
+
+.oa-sheet-row-danger:hover:not(:disabled),
+.oa-sheet-row-danger:focus-visible:not(:disabled) {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+
+.oa-sheet-row-danger:hover:not(:disabled) .oa-ctx-item-ic,
+.oa-sheet-row-danger:focus-visible:not(:disabled) .oa-ctx-item-ic {
+  color: var(--oa-danger);
+}
+
+/* Warning-accented Access Preview Box inside DnD Access Modal */
+.oa-dnd-access-wrap [data-access-preview] {
+  background: var(--oa-warning-soft);
+  border-color: color-mix(in srgb, var(--oa-warning) 35%, var(--oa-border));
+}

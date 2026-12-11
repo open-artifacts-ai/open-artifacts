@@ -114,6 +114,7 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
           habits: cmd.habits,
           ...(cmd.menubar !== undefined ? { menubar: cmd.menubar } : {}),
           ...(cmd.ssh ? { ssh: cmd.ssh } : {}),
+          ...(cmd.t3codeOauth ? { t3codeOauth: true } : {}),
           json: cmd.json,
         },
         ctx,
@@ -155,6 +156,18 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
         "@oa/bus-adapter-claude-code/artifacts-proxy"
       );
       await startArtifactsProxy({
+        openCodeHello: openCodeLinkHello,
+        home: ctx.home,
+        ...(cmd.hub ? { instance: cmd.hub } : {}),
+      });
+      return undefined;
+    }
+    case "mcp-memory": {
+      if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      const { startMemoryProxy } = await import(
+        "@oa/bus-adapter-claude-code/artifacts-proxy"
+      );
+      await startMemoryProxy({
         openCodeHello: openCodeLinkHello,
         home: ctx.home,
         ...(cmd.hub ? { instance: cmd.hub } : {}),

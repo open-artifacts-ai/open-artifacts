@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { ADAPTER_CAPS, CLIENT_VERSION, fitName, Hello } from "@oa/bus-ipc";
+import {
+  ADAPTER_CAPS,
+  CLIENT_VERSION,
+  fitName,
+  Hello,
+  winAncestorChain,
+} from "@oa/bus-ipc";
 
 import { procStartOf, psField } from "@oa/bus-ipc/process-start";
 
@@ -210,14 +216,34 @@ export function hasClaudeAncestor(
 export const NOT_UNDER_CLAUDE =
   "This MCP server is for Claude Code; use this harness's own bus tools.";
 
-export function ancestorChain(pid: number): number[] {
+export function ancestorChain(
+  pid: number,
+  platform = process.platform,
+): number[] {
+  if (platform.startsWith("win32")) {
+    return winAncestorChain(pid, 12).map((p) => p.pid);
+  }
   const out: number[] = [];
   let cur = pid;
   for (let i = 0; i < 12 && cur > 1; i += 1) {
     out.push(cur);
     let ppid: number;
     try {
-      ppid = Number(psField("ppid", cur));
+      // Linux exposes the parent in stat field 4. Avoid a chain of ps
+      // subprocesses inside the MCP request's attestation deadline.
+      let linuxParent: number | undefined;
+      if (platform === "linux") {
+        try {
+          const stat = readFileSync(`/proc/${cur}/stat`, "utf8");
+          linuxParent = Number(
+            stat
+              .slice(stat.lastIndexOf(")") + 1)
+              .trim()
+              .split(/\s+/)[1],
+          );
+        } catch {}
+      }
+      ppid = linuxParent ?? Number(psField("ppid", cur));
     } catch {
       break; // ps timed out: a shorter chain, not a thrown call
     }

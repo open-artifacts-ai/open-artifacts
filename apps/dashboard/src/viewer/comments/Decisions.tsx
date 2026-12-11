@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useDocSuggestions } from "../doc/DocSuggestionsContext";
 import { CTXT, TXT } from "../ui";
 import { versionDate } from "../versionDate";
 import "./decisions.css";
@@ -21,6 +22,7 @@ import { type Decision, weighIns } from "./decisionsModel";
 import { type Face, FaceStack } from "./FaceStack";
 import { scrollWithin } from "./keepScroll";
 import { optionIdOf, textOf } from "./ownWords";
+import { countPairedOpenSuggestionThreads } from "./SuggestionCards";
 import type { CommentsApi } from "./useComments";
 
 const MUTED = "text-muted-foreground";
@@ -51,10 +53,26 @@ export function CommentsTabs({
   api: CommentsApi;
   className?: string;
 }) {
+  const docSuggestions = useDocSuggestions();
+  const hasDocSuggestions =
+    docSuggestions !== null &&
+    (docSuggestions.suggestions.length > 0 ||
+      docSuggestions.resolvedSuggestions.length > 0);
+  const pairedOpen = docSuggestions
+    ? countPairedOpenSuggestionThreads(
+        api.threads,
+        docSuggestions.suggestions,
+        docSuggestions.resolvedSuggestions,
+      )
+    : 0;
+  const openCount = docSuggestions
+    ? Math.max(0, api.listedOpen - pairedOpen) +
+      docSuggestions.suggestions.length
+    : api.listedOpen;
   const tabs: { id: CommentsApi["view"]; label: string; n?: number }[] = [];
-  if (api.enabled) {
-    tabs.push({ id: "comments", label: "Comments", n: api.listedOpen });
-    if (!api.outsider)
+  if (api.enabled || hasDocSuggestions) {
+    tabs.push({ id: "comments", label: "Comments", n: openCount });
+    if (api.enabled && !api.outsider)
       tabs.push({
         id: "decisions",
         label: "Decisions",

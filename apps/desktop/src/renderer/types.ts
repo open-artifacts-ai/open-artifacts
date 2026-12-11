@@ -1,0 +1,64 @@
+import type { ConnectorId } from "@oa/desktop-core";
+
+export type DesktopOs = "mac" | "win";
+export type DesktopTheme = "light" | "dark";
+
+export type ConnectorUiStatus =
+  | "connected"
+  | "not_installed"
+  | "update_available"
+  | "restart_needed"
+  | "failed"
+  | "remote_only";
+
+export interface ConnectorItemState {
+  readonly id: ConnectorId | "gemini";
+  readonly displayName: string;
+  readonly subtitle?: string;
+  readonly configPath: string | null;
+  readonly detected: boolean;
+  readonly status: ConnectorUiStatus;
+  readonly note?: string;
+  readonly manualSnippet?: string;
+}
+
+export type UpdateBannerState =
+  | { readonly status: "idle" }
+  | {
+      readonly status: "downloading";
+      readonly version: string;
+      readonly percent: number;
+    }
+  | {
+      readonly status: "ready";
+      readonly version: string;
+      readonly releaseNotes: readonly string[];
+    };
+
+export interface SkippedFileEntry {
+  readonly path: string;
+  readonly reason: string;
+}
+
+export interface SyncedFolderState {
+  readonly id: string;
+  readonly name: string;
+  readonly localPath: string;
+  readonly syncedCount: number;
+  readonly status: "synced" | "syncing" | "paused" | "error";
+  readonly skippedFiles: readonly SkippedFileEntry[];
+  readonly serverUnreachable?: {
+    readonly retryInSeconds: number;
+    readonly queuedEdits: number;
+  };
+}
+
+export interface QuickOpenItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly kind: "tab" | "folder" | "action" | "export";
+  readonly badge?: string;
+}
+
+export type SignInMode = "default" | "waiting" | "custom";

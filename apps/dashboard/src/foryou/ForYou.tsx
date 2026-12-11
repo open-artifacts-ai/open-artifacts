@@ -33,6 +33,7 @@ import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { isSendingAsk } from "../viewer/comments/askState";
 import { AskBlock, asksForMe } from "../viewer/comments/asks";
 import { Markdown } from "../viewer/comments/Markdown";
 import {
@@ -115,7 +116,7 @@ export function ForYouBell({ className = "" }: { className?: string }) {
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
   const [open, setOpen] = useState(false);
-  const list = useInbox(open && !!me?.inbox);
+  const list = useInbox(open && !!me?.inbox, { unreadOnly: true });
   // Focus and every minute while visible (#2512); Me.inbox also follows every list fetch and change here.
   useInboxCounts(!!me?.inbox);
   const phone = useMedia(PHONE);
@@ -412,6 +413,25 @@ function ForYouPanel({
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [showLater, setShowLater] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const reportAskError = useCallback((msg: string | null) => {
+    if (msg === null) {
+      if (mountedRef.current) setAskError(null);
+      return;
+    }
+    if (mountedRef.current) {
+      setAskError(msg);
+    } else {
+      toast({ title: msg, tone: "danger" });
+    }
+  }, []);
   const readAll = useReadAll();
   const opened = [...data.needsYou, ...data.updates, ...data.later].find(
     (x) => x.id === openId && (askComment(x) || heldRequestId(x)),
@@ -451,6 +471,7 @@ function ForYouPanel({
     next?.focus();
   });
   const openRow = (id: string) => {
+    setAskError(null);
     const rows = [
       ...(root.current?.querySelectorAll("[data-for-you-item]") ?? []),
     ];
@@ -463,6 +484,7 @@ function ForYouPanel({
   };
   /** Back from the card; `gone`: it was answered (or went away), so its row won't be there. */
   const closeCard = (gone: boolean) => {
+    if (!gone) setAskError(null);
     if (restore.current) restore.current.gone = gone;
     setOpenId(null);
   };
@@ -470,11 +492,18 @@ function ForYouPanel({
     return heldRequestId(opened) ? (
       <HeldView item={opened} phone={phone} close={close} back={closeCard} />
     ) : (
-      <AskView item={opened} phone={phone} close={close} back={closeCard} />
+      <AskView
+        item={opened}
+        phone={phone}
+        close={close}
+        back={closeCard}
+        onAnswerError={reportAskError}
+      />
     );
   const { needsYou, later } = data;
-  // A read "While you were away" has done its job: the updates are listed.
-  const updates = data.updates.filter((x) => x.kind !== "away" || !x.readAt);
+  // The bell popover's Updates section lists unread updates only: once marked
+  // read (or viewed on the page), rows clear here (full history lives on /inbox).
+  const updates = data.updates.filter((x) => !x.readAt);
   const anyUnread = updates.some(unread);
   const firstBack = later[0]?.later;
   const header = (
@@ -483,10 +512,28 @@ function ForYouPanel({
       <SettingsLink close={close} />
     </Header>
   );
+  const askErrorAlert = askError ? (
+    <div
+      role="alert"
+      data-for-you-ask-error=""
+      className="mx-3 my-2 flex items-start gap-2 rounded-[10px] border border-destructive/30 bg-destructive/10 px-3 py-2 text-[13px] text-destructive"
+    >
+      <span className="min-w-0 flex-1">{askError}</span>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        onClick={() => setAskError(null)}
+        className="flex-none cursor-pointer border-0 bg-transparent p-0 text-[15px] leading-none text-current opacity-70 hover:opacity-100"
+      >
+        <span aria-hidden="true">×</span>
+      </button>
+    </div>
+  ) : null;
   if (needsYou.length + later.length + updates.length === 0)
     return (
       <div data-for-you-panel="" ref={root}>
         {header}
+        {askErrorAlert}
         <div className="px-[18px] py-7 text-center text-[var(--oa-text-2)]">
           <b className="mb-0.5 block text-[15.5px] text-[var(--oa-text)]">
             You're all caught up.
@@ -510,6 +557,7 @@ function ForYouPanel({
   return (
     <div data-for-you-panel="" ref={root}>
       {header}
+      {askErrorAlert}
       {!phone && <PushNudge needsYou={needsYou} />}
       <IosNote needsYou={needsYou} />
       <section aria-labelledby="oa-fy-needs">
@@ -794,7 +842,13 @@ function Row({
         </div>
       ) : (
         <div className={`min-w-0 ${x.level === "update" ? "pr-7" : ""}`}>
-          <b className="block leading-[1.35] font-semibold">
+          <div
+            className={`block leading-[1.35] ${
+              needs || isUnread
+                ? "font-semibold"
+                : "font-normal text-[var(--oa-text-2)]"
+            }`}
+          >
             {isAsk && !put ? (
               <button
                 type="button"
@@ -816,7 +870,7 @@ function Row({
             ) : (
               title
             )}
-          </b>
+          </div>
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
             {contextLine(x)}
             {away && isUnread && (
@@ -939,12 +993,14 @@ function AskView({
   phone,
   close,
   back,
+  onAnswerError,
 }: {
   item: InboxItem;
   phone: boolean;
   close: () => void;
   /** `gone`: answered here or no longer there. */
   back: (gone: boolean) => void;
+  onAnswerError: (message: string | null) => void;
 }) {
   const page = item.artifact?.id ?? "";
   const cid = askComment(item);
@@ -958,16 +1014,17 @@ function AskView({
   );
   const c = thread?.comments.find((x) => x.id === cid);
   const waits = thread ? asksForMe([thread]).length > 0 : null;
+  const sending = isSendingAsk(c?.ask);
   const waited = useRef(false);
   const gone = threads.isSuccess && !c;
-  // Answered here (the server's record, not the pick on its way), or gone: the row goes, back to the list.
+  // Answered here (once the server confirms, so a refusal stays on screen to show its error), or gone: the row goes, back to the list.
   useEffect(() => {
     if (waits) waited.current = true;
-    if ((waited.current && waits === false) || gone) {
+    if ((waited.current && waits === false && !sending) || gone) {
       drop(item.id);
       back(true);
     }
-  }, [waits, gone, drop, item.id, back]);
+  }, [waits, sending, gone, drop, item.id, back]);
   useEffect(() => backRef.current?.focus(), []);
   const href = safePath(item.href);
   // #2860: mute the asking agent right where its ask is.
@@ -1018,6 +1075,7 @@ function AskView({
             thread={thread}
             c={c}
             body={<Markdown body={c.body} />}
+            onAnswerError={onAnswerError}
           />
         ) : threads.isError ? (
           // 403, 404 or comments off: say so; "Open the page" stays above.

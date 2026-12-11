@@ -1,6 +1,7 @@
 export {
   BRIEF_RULES,
   BUS_CMD,
+  isMachineToken,
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
@@ -12,6 +13,7 @@ export {
   connectDaemon,
   type DaemonClient,
   DaemonSilentError,
+  daemonCancelLaunch,
   daemonHabits,
   daemonLinkProof,
   daemonLinkProofResult,
@@ -70,9 +72,51 @@ export * from "./frames.ts";
 export { habitsOff } from "./habits-off.ts";
 export { FrameTooLarge, LineDecoder } from "./lines.ts";
 export {
+  computePipeStatusProof,
+  PIPE_SECRET_FILE,
+  readPipeSecret,
+  rotatePipeSecret,
+  verifyPipeStatusProof,
+  windowsDaemonPipePath,
+} from "./pipe-secret.ts";
+export {
   type HelloResult,
+  isNamedPipePath,
+  type ProbeLivePipeDeps,
+  probeLivePipe,
   type ServedDaemon,
+  type ServeIo,
   serveDaemon,
   type Unframed,
 } from "./server.ts";
 export { systemTool } from "./sysbin.ts";
+export {
+  clearWinOwnerSidCache,
+  isValidPid,
+  parseWinDate,
+  parseWinNetTcpJson,
+  parseWinProcessJson,
+  parseWinProcessListJson,
+  parseWinSid,
+  splitWindowsCommandLine,
+  WIN_OWNER_SID_CACHE_MAX,
+  WIN_OWNER_SID_CACHE_TTL_MS,
+  WIN_PROC_TIMEOUT_MS,
+  type WinExecAsyncDeps,
+  type WinExecDeps,
+  type WinOwnerSidDeps,
+  type WinProcessInfo,
+  type WinTcpPair,
+  winAncestorChain,
+  winBasename,
+  winCurrentUserSid,
+  windowsPowerShellPath,
+  winEstablishedTcp,
+  winProcessArgs,
+  winProcessArgsAsync,
+  winProcessInfo,
+  winProcessInfoAsync,
+  winProcessListAsync,
+  winProcessOwnerSid,
+  winProcessSnapshot,
+} from "./win-process.ts";

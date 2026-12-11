@@ -15,6 +15,7 @@ import {
   SPAWNED_SOURCES,
 } from "@oa/bus-ipc";
 import { busHome } from "./session.ts";
+import { detectT3CodeThread, t3codeHello } from "./t3code.ts";
 import { callTool, TOOLS, type ToolResult } from "./tools.ts";
 
 /** Codex sets this on every tools/call, next to `threadId` and `callId`; the model does not control it. */
@@ -157,6 +158,8 @@ export type CodexDeps = {
   pid?: number;
   ppid?: number;
   busHome?: string;
+  env?: () => Record<string, string | undefined>;
+  cwd?: () => string;
 };
 
 /**
@@ -184,9 +187,30 @@ export function codexServer(deps: CodexDeps): Server {
   }));
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     try {
+      const env = (deps.env ?? (() => process.env))();
+      const t3 = detectT3CodeThread(env);
       const call = codexCall(req.params._meta);
       if ("refuse" in call) return refused(call.refuse);
-      const hello = codexHello(call, pid, ppid);
+      let hello: Hello | undefined;
+      if (t3) {
+        const cwd = call.cwd ?? (deps.cwd ?? (() => process.cwd()))();
+        hello = t3codeHello({
+          threadId: t3.threadId,
+          pid,
+          cwd,
+          provider: "codex",
+          codex: {
+            thread_id: call.threadId,
+            call_id: call.callId,
+            ppid,
+            ...(call.threadSource ? { thread_source: call.threadSource } : {}),
+            ...(call.itemId ? { item_id: call.itemId } : {}),
+            ...(call.turnId ? { turn_id: call.turnId } : {}),
+          },
+        });
+      } else {
+        hello = codexHello(call, pid, ppid);
+      }
       if (!hello) return refused(NO_IDENTITY);
       // Pinned only by a call whose hello is valid: a bad first call claims nothing.
       thread ??= call.threadId;

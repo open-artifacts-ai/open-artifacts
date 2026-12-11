@@ -38,6 +38,7 @@ export const SHAPE = {
   identities: 100_000,
   artifacts: 300_000,
   artifact_slug_redirects: 5_000, // #3997: renamed page slug redirects
+  user_handle_redirects: 1_000, // #4296: changed @handle redirects
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
@@ -62,9 +63,13 @@ export const SHAPE = {
   memory_projects: 2_000, // #1218: a project key bound to a folder, one per folder up to the count
   memory_scopes: 2_000, // #1218: the byte total of each bound folder, one per memory_projects row
   memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
+  memory_meta: 2_000, // #1218: L0/L1/L2 provenance, hit/TTL and always-on metadata per memory page
+  memory_always_on_proposals: 500, // #1218: pending/decided always-on confirmation ask-card bindings
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
+  folder_move_confirms: 50, // #1499: MCP move confirmation Ask card bindings
+  inline_edit_superseded_keys: 200, // #4143: deferred R2 GC keys from coalesced inline edits
   chat_pictures: 800, // #3625: a photo on roughly one in five messages
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
@@ -73,6 +78,7 @@ export const SHAPE = {
   pick_assertions: 1_000,
   passkey_settings: 1_000,
   inbox_mutes: 3_000, // #2512 S4: a few mutes for members who muted
+  inbox_saved_filters: 5_000, // #4145 Slice 2: per-user saved inbox filter queries
   push_subscriptions: 3_000, // #2512 S5: a browser or two per member who turned notifications on
   push_pending: 200, // #2512 S5: items waiting to be pushed
   notification_prefs: 5_000, // #2512 S4: members who changed a notification choice
@@ -81,6 +87,7 @@ export const SHAPE = {
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
   login_codes: 2_000,
+  revoked_sessions: 5_000, // #3874: revoked browser session tombstones (30-day TTL)
   oauth_kv: 100_000,
   counters: 5_000,
   creator_months: 5_000, // hosted only: one per creator and UTC month
@@ -103,6 +110,7 @@ export const SHAPE = {
   signature_requests: 1_000,
   signature_parties: 2_000,
   signature_events: 5_000,
+  signing_public_keys: 5,
 } as const;
 
 type Row = Record<string, SQLInputValue>;
@@ -119,6 +127,7 @@ export interface Ctx {
   /** A time in the install's two-year life, in ms. */
   time: () => number;
   scale: number;
+  nativeDesign: boolean;
   count: (table: keyof typeof SHAPE) => number;
   users: { id: string; email: string; status: string; reason: string }[];
   /** The users that aren't active (filled on first use). */
@@ -146,6 +155,7 @@ const START = Date.UTC(2024, 10, 1);
 const SPAN = 2 * 365 * 86_400_000;
 const ROLES = ["viewer", "editor", "manager"] as const;
 const FORMATS = ["html", "markdown", "code", "pdf", "image"] as const;
+const DESIGN_ARTIFACT_INTERVAL = 100;
 const WORDS =
   "plan report launch budget roadmap draft notes review design spec chart weekly metrics onboarding migration release audit summary sales hiring".split(
     " ",
@@ -375,13 +385,18 @@ export const RULES: Record<string, Rule> = {
         owner_id: owner.id,
         title: `${words(c, 3)} ${i}`,
         description: c.rand() < 0.5 ? words(c, 8) : null,
-        format: c.weighted({
-          html: 6,
-          markdown: 2,
-          code: 1,
-          pdf: 0.5,
-          image: 0.5,
-        }),
+        native_design:
+          c.nativeDesign && i % DESIGN_ARTIFACT_INTERVAL === 0 ? 1 : 0,
+        format:
+          c.nativeDesign && i % DESIGN_ARTIFACT_INTERVAL === 0
+            ? "html"
+            : c.weighted({
+                html: 6,
+                markdown: 2,
+                code: 1,
+                pdf: 0.5,
+                image: 0.5,
+              }),
         visibility: c.weighted({ private: 6, team: 3, public: 1 }),
         current_version: 1 + (i % 4),
         capabilities: '{"db":false,"viewer":false,"storage":false}',
@@ -437,10 +452,32 @@ export const RULES: Record<string, Rule> = {
         created_by: a.owner,
         created_at: c.time(),
         text_indexed: 1,
-        format: c.pick(FORMATS),
+        native_design:
+          c.nativeDesign && Math.floor(i / 4) % DESIGN_ARTIFACT_INTERVAL === 0
+            ? 1
+            : 0,
+        format:
+          c.nativeDesign && Math.floor(i / 4) % DESIGN_ARTIFACT_INTERVAL === 0
+            ? "html"
+            : c.pick(FORMATS),
         agent_via: c.rand() < 0.5 ? "mcp" : null,
         index_failed: 0,
         thumb_failed: 0,
+      };
+    },
+  },
+  design_requests: {
+    rows: (c) => Math.ceil(c.artifacts.length / DESIGN_ARTIFACT_INTERVAL),
+    row(i, c) {
+      const artifact = c.artifacts[i * DESIGN_ARTIFACT_INTERVAL];
+      if (!artifact) return null;
+      return {
+        artifact_id: artifact.id,
+        actor: artifact.owner,
+        request_id: `seed-design-${i}`,
+        version: 1,
+        fingerprint: "seed",
+        inverse: "[]",
       };
     },
   },
@@ -921,6 +958,53 @@ export const RULES: Record<string, Rule> = {
         user_id: u.id,
         reason: `seed reason ${i}`,
         at: c.time(),
+      };
+    },
+  },
+  // #1218: L0/L1/L2 memory metadata per seeded artifact.
+  memory_meta: {
+    rows: (c) => Math.min(c.count("memory_meta"), c.artifacts.length),
+    row(i, c) {
+      const a = c.artifacts[i];
+      if (!a) return null;
+      const alwaysOn = i % 5 === 0 ? 1 : 0;
+      return {
+        artifact_id: a.id,
+        user_id: a.owner,
+        always_on: alwaysOn,
+        always_on_version: alwaysOn ? 1 : null,
+        always_on_title: alwaysOn ? `Seed memory ${i}` : null,
+        always_on_chars: alwaysOn ? 32 : null,
+        sources:
+          i % 2 === 0
+            ? JSON.stringify([{ kind: "artifact", id: a.id, version: 1 }])
+            : null,
+        last_used_at: c.time(),
+        hit_count: i % 10,
+        expires_at: null,
+      };
+    },
+  },
+  // #1218: always-on confirmation Ask card proposals.
+  memory_always_on_proposals: {
+    rows: (c) =>
+      Math.min(c.count("memory_always_on_proposals"), c.artifacts.length),
+    row(i, c) {
+      const a = c.artifacts[i];
+      if (!a) return null;
+      return {
+        id: `maop-${i}`,
+        user_id: a.owner,
+        artifact_id: a.id,
+        version: 1,
+        title: `Seed proposal ${i}`,
+        ask_artifact_id: a.id,
+        thread_id: `thr-mem-${i}`,
+        comment_id: `cmt-mem-${i}`,
+        status:
+          i % 3 === 0 ? "pending" : i % 3 === 1 ? "confirmed" : "rejected",
+        created_at: c.time(),
+        decided_at: i % 3 === 0 ? null : c.time(),
       };
     },
   },
@@ -1500,6 +1584,14 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  user_handle_redirects: {
+    rows: (c) => Math.min(c.count("user_handle_redirects"), c.users.length),
+    row: (i, c) => ({
+      old_handle: `old-handle-${i}`,
+      user_id: c.users[i].id,
+      created_at: c.time(),
+    }),
+  },
   signature_requests: {
     rows: (c) => c.count("signature_requests"),
     row(i, c) {
@@ -1572,6 +1664,79 @@ export const RULES: Record<string, Rule> = {
       };
     },
   },
+  revoked_sessions: {
+    rows: (c) => c.count("revoked_sessions"),
+    row(i, c) {
+      return {
+        sid: `${c.id("sid")}_${i}`,
+        expires_at: c.time() + 30 * 86_400_000,
+      };
+    },
+  },
+  signing_public_keys: {
+    rows: (c) => c.count("signing_public_keys"),
+    row(i, c) {
+      return {
+        kid: `oa-ed25519-${i.toString(16).padStart(16, "0")}`,
+        x: `${i.toString(16).padStart(16, "0")}${"A".repeat(27)}`,
+        created_at: c.time(),
+      };
+    },
+  },
+  folder_move_confirms: {
+    rows: (c) => c.count("folder_move_confirms"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      const u = c.users[i % c.users.length];
+      if (!a || !u) return null;
+      const now = c.time();
+      return {
+        id: c.id("fmc"),
+        comment_id: `cm_${c.id("fmc")}_${i}`,
+        ask_artifact_id: a.id,
+        thread_id: `th_${i}`,
+        actor_id: u.id,
+        action: i % 2 === 0 ? "artifact.move_folder" : "folder.move",
+        item_id: a.id,
+        destination_id: null,
+        confirm_token: `tok_${i}.sig`,
+        preview_body: `Move preview ${i}`,
+        preview_question: `Confirm move ${i}?`,
+        status: "pending",
+        created_at: now,
+        expires_at: now + 10 * 60_000,
+      };
+    },
+  },
+  inline_edit_superseded_keys: {
+    rows: (c) => c.count("inline_edit_superseded_keys"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      return {
+        r2_key: `files/${a.id}/${c.id("ie")}`,
+        artifact_id: a.id,
+        superseded_at: c.time(),
+      };
+    },
+  },
+  inbox_saved_filters: {
+    rows: (c) => c.count("inbox_saved_filters"),
+    row(i, c) {
+      const u = c.users[(i * 4003) % c.users.length];
+      if (!u) return null;
+      const at = new Date(c.time()).toISOString();
+      return {
+        id: c.id("isf"),
+        user_id: u.id,
+        name: `Filter ${i}`,
+        query: i % 2 === 0 ? "is:unread" : "type:ask is:open",
+        position: i % 10,
+        created_at: at,
+        updated_at: at,
+      };
+    },
+  },
 };
 
 /** Tables with independent seed data. SQLite, D1 and triggers populate the rest. */
@@ -1619,7 +1784,7 @@ function prng(seed: number): () => number {
   };
 }
 
-function context(scale: number): Ctx {
+function context(scale: number, nativeDesign: boolean): Ctx {
   const rand = prng(1213);
   const int = (n: number) => Math.floor(rand() * n);
   const alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
@@ -1643,6 +1808,7 @@ function context(scale: number): Ctx {
     },
     time: () => START + int(SPAN),
     scale,
+    nativeDesign,
     count: (t) => Math.max(1, Math.round(SHAPE[t] * scale)),
     users: [],
     photoMessages: [],
@@ -1678,7 +1844,7 @@ export function seed(
     );
   }
   const tables = new Set(seedableTables(db));
-  const c = context(opts.scale ?? 1);
+  const c = context(opts.scale ?? 1, tables.has("design_requests"));
   const out: Record<string, number> = {};
   const t0 = performance.now();
   for (const [table, rule] of Object.entries(rules)) {

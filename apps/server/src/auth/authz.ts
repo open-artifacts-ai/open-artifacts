@@ -4,7 +4,6 @@ import {
   type AccessLevel,
   type CapReason,
   DATA_EDITORS_ONLY_MESSAGE,
-  type ListQuery,
   type Member,
   type ShareRole,
   type SpaceRole,
@@ -15,8 +14,8 @@ import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
+import type { artifacts } from "../db/schema.js";
 import {
-  type artifacts,
   directoryMembers,
   orgGroupMappings,
   spaceMembers,
@@ -177,6 +176,9 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
   "code",
 ]);
 
+export const isInteractiveAuthMethod = (method: string) =>
+  INTERACTIVE.has(method);
+
 /**
  * Whether the request is a signed-in person in a browser: an interactive
  * cookie session and no Authorization header, so never a PAT, an MCP grant
@@ -186,7 +188,9 @@ const INTERACTIVE: ReadonlySet<string> = new Set([
 export function interactiveSession(c: Context<AppEnv>): boolean {
   const m = c.get("authMethod");
   return (
-    !!m && INTERACTIVE.has(m) && c.req.header("authorization") === undefined
+    !!m &&
+    isInteractiveAuthMethod(m) &&
+    c.req.header("authorization") === undefined
   );
 }
 
@@ -436,7 +440,7 @@ export function roleRankSql(
     : spaceRankSql(c.user.id, spaceId);
 }
 
-/** Comment access independent of a direct share. The policy applies caller caps separately. */
+/** Comment access independent of a direct share. Read-narrowing caps exclude team visibility. */
 export function inheritedCommentAccess(
   c: Caller,
   visibility: string,
@@ -445,7 +449,10 @@ export function inheritedCommentAccess(
   return (
     spaceRank > 0 ||
     visibility === "public" ||
-    (visibility === "team" && c.kind === "user" && isTeamRole(c.user.role))
+    (visibility === "team" &&
+      c.kind === "user" &&
+      isTeamRole(c.user.role) &&
+      !capsReads(capOfCaller(c)))
   );
 }
 

@@ -112,6 +112,42 @@ describe("renderMarkdown", () => {
     );
     expect(el.querySelector(".oa-codeblock b")).toBeNull();
   });
+
+  it("annotates single-line blocks with 1-based line & kind while protecting YAML frontmatter and code fences (#4143)", () => {
+    const src = [
+      "---",
+      "title: Locked",
+      "---",
+      "",
+      "# Heading One",
+      "",
+      "Editable paragraph",
+      "",
+      "- List item",
+      "",
+      "```ts",
+      "const x = 1;",
+      "```",
+    ].join("\n");
+    const el = dom(renderMarkdown(src));
+    const h1 = el.querySelector("h1");
+    expect(h1?.getAttribute("data-oa-md-line")).toBe("5");
+    expect(h1?.getAttribute("data-oa-md-kind")).toBe("heading");
+    const p = el.querySelector('p[data-oa-md-line="7"]');
+    expect(p?.getAttribute("data-oa-md-kind")).toBe("paragraph");
+    expect(p?.textContent).toBe("Editable paragraph");
+    const li = el.querySelector('li[data-oa-md-line="9"]');
+    expect(li?.getAttribute("data-oa-md-kind")).toBe("list_item");
+    const codeBlock = el.querySelector(".oa-codeblock");
+    expect(codeBlock?.getAttribute("data-oa-editable")).toBe("false");
+    // Frontmatter tokens must not carry editable line markers.
+    const fmNodes = [
+      ...el.querySelectorAll(
+        '[data-oa-md-line="1"],[data-oa-md-line="2"],[data-oa-md-line="3"]',
+      ),
+    ];
+    expect(fmNodes).toHaveLength(0);
+  });
 });
 
 describe("renderCode", () => {

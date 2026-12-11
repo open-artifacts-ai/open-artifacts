@@ -101,12 +101,12 @@ const RUNNING_LAUNCHD =
   "[[success]]✓[[/success]]  Daemon running as a launchd service  [[muted]]pid 48213[[/muted]]";
 const NO_SERVICE = [
   "[[warning]]![[/warning]]  Daemon running, but no service will restart it after a reboot.",
-  "   Run npx @open-artifacts/bus install.",
+  "   Run oa-bus install.",
 ];
 
 const FALLBACK = [
   "[[warning]]![[/warning]]  Daemon running without a service, so it won't restart after a reboot.",
-  "   After a reboot, start it again with npx @open-artifacts/bus daemon.",
+  "   After a reboot, start it again with oa-bus daemon.",
 ];
 
 describe("install through the service", () => {
@@ -159,7 +159,7 @@ describe("install through the service", () => {
     expect(calls.some((c) => c.includes("bootstrap"))).toBe(false);
     expect(ctx.err()).toEqual([
       "[[danger]]×[[/danger]]  Another daemon is still running (pid 4242) on ~/.oa-bus/daemon.sock.",
-      "   Stop it with kill 4242, then run npx @open-artifacts/bus install again.",
+      "   Stop it with kill 4242, then run oa-bus install again.",
     ]);
   });
 
@@ -175,7 +175,7 @@ describe("install through the service", () => {
     const { ctx, spawnDaemon } = withService("linux", (c) => c === "systemctl");
     expect(await install({ hub: HUB }, ctx)).toBe(0);
     expect(spawnDaemon).toHaveBeenCalledOnce();
-    // Not "Run npx @open-artifacts/bus install": install just ran, and fell back.
+    // Not "Run oa-bus install": install just ran, and fell back.
     expect(ctx.out()).toEqual(expect.arrayContaining(FALLBACK));
     expect(ctx.out()).not.toContain(NO_SERVICE[1]);
     // status stays compact without repeating daemon service wording (#3328 S1).
@@ -224,7 +224,7 @@ describe("status and doctor report the service", () => {
       expect.arrayContaining([
         "[[success]]✓[[/success]]  Daemon running as a systemd user service  [[muted]]pid 48213[[/muted]]",
         expect.stringContaining("The service runs a Node that is gone:"),
-        "   Run npx @open-artifacts/bus install to point it at your current Node.",
+        "   Run oa-bus install to point it at your current Node.",
         "[[warning]]![[/warning]]  The daemon stops when you log out (systemd lingering is off).",
         "   Run loginctl enable-linger $USER to keep it running.",
         "[[muted]]1 failed, 2 warnings, 4 passed.[[/muted]]",

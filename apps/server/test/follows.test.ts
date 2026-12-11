@@ -19,6 +19,7 @@ import {
   vi,
 } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf as memberCaller } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { ApiError, appOrigin } from "../src/http/errors.js";
 import {
@@ -46,7 +47,7 @@ import {
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { completeErasedCutoffFixture as eraseMember } from "./auth-helpers.js";
-import { api, login } from "./helpers.js";
+import { api, login, requestCallerFor as mintTestCaller } from "./helpers.js";
 
 const app = createApp();
 const tag = newId().slice(0, 6).toLowerCase();
@@ -597,7 +598,13 @@ describe("changed", () => {
     const id = await create(owner, { visibility: "team" });
     await republish(owner, id);
     await follow(E, b.userId, agent("b"), id);
-    const r = await restoreVersion(E, owner.member, id, 1, null);
+    const r = await restoreVersion(
+      E,
+      mintTestCaller(memberCaller(owner.member)),
+      id,
+      1,
+      null,
+    );
     expect(bus.to(b.userId).map((n) => [n.kind, n.version])).toEqual([
       ["changed", r.version],
     ]);

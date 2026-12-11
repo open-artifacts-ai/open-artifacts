@@ -1,6 +1,6 @@
+import { suggestionKey } from "@oa/doc-schema";
 import {
   type ArtifactAgent,
-  type BusAgent,
   COMMENT_BODY_MAX,
   COMMENT_GUEST_NAME_MAX,
   type CommentAuthor,
@@ -38,10 +38,12 @@ import {
   useEditComment,
   useReply,
   useSetThreadStatus,
+  useToggleReaction,
 } from "../../api/comments";
 import { useBusAgents } from "../../api/queries";
 import { isEmbed } from "../../embed";
 import { firstName } from "../../foryou/held";
+import { useDocSuggestions } from "../doc/DocSuggestionsContext";
 import { CTXT, TXT } from "../ui";
 import { exactDate, versionDate } from "../versionDate";
 import { AuthorFace, AuthorSub, initials } from "./AuthorFace";
@@ -68,6 +70,7 @@ import {
   unmatchedMessage,
 } from "./asks";
 import { ChatPanel } from "./ChatPanel";
+import { ReactionPills, ReactionQuickBar } from "./CommentReactions";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
   clearCommentDraft,
@@ -122,11 +125,13 @@ import {
 import { CommentPictures } from "./pictures/view";
 import { besideWidth, placeBeside } from "./pinPlacement";
 import { useRoving } from "./roving";
-import { signInHref } from "./signInHref";
 import {
-  ThreadAgentActivityRow,
-  workingAgentsInThread,
-} from "./threadActivity";
+  pairSuggestionThreads,
+  type RailFilter,
+  SuggestionCard,
+  SuggestionRailTabs,
+} from "./SuggestionCards";
+import { signInHref } from "./signInHref";
 import { useAgentRemoval } from "./threadAgents";
 import { ThreadParticipants } from "./threadParticipants";
 import { type CommentsApi, type Lost, useCommentsApi } from "./useComments";
@@ -1876,12 +1881,19 @@ function CommentRow({
   const notice = c.notice ?? storedNotice;
   const errCtx = useCommentErrorCtx();
   const edit = useEditComment(api.artifactId, api.guest);
+  const toggleReaction = useToggleReaction(api.artifactId, api.guest);
   const guestShare = api.outsider && !api.guest;
   const del = useDeleteComment(api.artifactId, api.guest, guestShare);
   const [menu, setMenu] = useState(false);
   const [mode, setMode] = useState<"view" | "edit" | "delete">("view");
   const [delError, setDelError] = useState<unknown>(null);
   const any = c.can.edit || c.can.delete;
+  const canReact =
+    !api.guest &&
+    !api.outsider &&
+    !api.capped &&
+    api.canComment &&
+    !isSending(c.id);
   // #2229: marks sit on people's comments, for members (#2004: not guests, nor the capped); an agent's own reply has none.
   const marks = !api.guest && !api.capped && c.author.kind !== "agent";
   const problems = allProblems.get(c.id);
@@ -1900,7 +1912,7 @@ function CommentRow({
   const askHead = !!c.ask && mode !== "edit";
   return (
     <li
-      className={`flex flex-col gap-1 transition-opacity${
+      className={`group/comment relative flex flex-col gap-1 transition-opacity${
         isSending(c.id) ? " opacity-60" : ""
       }${
         mentionsMe
@@ -1913,6 +1925,18 @@ function CommentRow({
       aria-busy={isSending(c.id) || undefined}
       data-live={api.live.tint.has(c.id) ? "" : undefined}
     >
+      {canReact && mode === "view" && (
+        <ReactionQuickBar
+          reactions={c.reactions}
+          onToggle={(emoji) =>
+            toggleReaction.mutate({
+              thread: thread.id,
+              comment: c.id,
+              emoji,
+            })
+          }
+        />
+      )}
       <div
         ref={tight.ref}
         data-header-stage={tight.stage}
@@ -2068,7 +2092,7 @@ function CommentRow({
             from={false}
             boxed={false}
             body={
-              <div className={`break-words ${CTXT}`} {...roving}>
+              <div className="break-words" {...roving}>
                 <MentionedText
                   body={c.body}
                   mentions={mentionsWithPeople(c)}
@@ -2101,6 +2125,17 @@ function CommentRow({
             />
           </>
         )}
+        <ReactionPills
+          reactions={c.reactions}
+          canReact={canReact}
+          onToggle={(emoji) =>
+            toggleReaction.mutate({
+              thread: thread.id,
+              comment: c.id,
+              emoji,
+            })
+          }
+        />
         <Delivery
           c={c}
           guest={api.guest}
@@ -2189,15 +2224,7 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
   );
 }
 
-function ThreadCard({
-  t,
-  api,
-  busAgents = [],
-}: {
-  t: CommentThread;
-  api: CommentsApi;
-  busAgents?: readonly BusAgent[];
-}) {
+function ThreadCard({ t, api }: { t: CommentThread; api: CommentsApi }) {
   const isActive = api.active === t.id;
   // #2486: the card is the ask's one box, gold while it needs this reader.
   const reply = useReply(api.artifactId, api.guest);
@@ -2220,10 +2247,6 @@ function ThreadCard({
   const canAct = api.canComment && !isSending(t.id);
   const [first, ...rest] = t.comments;
   const allProblems = useMemo(() => newProblems(t.comments), [t.comments]);
-  const workingActivities = useMemo(
-    () => workingAgentsInThread(t, busAgents, api.viewerName),
-    [t, busAgents, api.viewerName],
-  );
   // #3939: the thread's followers as who-is-notified recipients (the old
   // "Notifying" row folded into the dropdown).
   const rm = useAgentRemoval(t, api);
@@ -2481,10 +2504,6 @@ function ThreadCard({
             </ul>
           )}
         </div>
-        <ThreadAgentActivityRow
-          activities={workingActivities}
-          indented={!first.ask}
-        />
         {statusErr != null && (
           <p role="alert" className={`${TXT} text-destructive`}>
             {commentError(statusErr, api.capped, errCtx)}
@@ -2633,6 +2652,8 @@ function NewThread({
   const lastDraft = useRef<NonNullable<typeof api.draft> | null>(null);
   const draft = api.draft;
   if (!draft) return null;
+  const draftVersion =
+    ("anchor" in draft ? draft.version : undefined) ?? api.version;
   const guest = api.guest ? { guestName: api.guestName.trim() } : {};
   const notifyBase = notify.agent
     ? {
@@ -2647,9 +2668,9 @@ function NewThread({
     : undefined;
   return (
     <div className="flex flex-col gap-2" data-oa-composing="">
-      {api.older && (
+      {(api.older || draftVersion !== api.version) && (
         <p className={`${TXT} ${MUTED}`}>
-          You're commenting on version {api.version}.
+          You're commenting on version {draftVersion}.
         </p>
       )}
       <GuestName api={api} />
@@ -2692,7 +2713,7 @@ function NewThread({
             anchor:
               "pin" in draft
                 ? { kind: "pin", ...draft.pin, version: api.version }
-                : { ...draft.anchor, kind: "text", version: api.version },
+                : { ...draft.anchor, kind: "text", version: draftVersion },
             body,
             ...extrasBody(x),
             ...guest,
@@ -2860,44 +2881,178 @@ export function CommentsBody({
   short = false,
   /** The "Comments" heading with the open count; the phone sheet has its own row. */
   heading: headingProp = true,
+  /** Reports the exact comment threads currently displayed in the rail. */
+  onDisplayedThreads,
 }: {
   heading?: boolean;
   textFormat?: boolean;
   grow?: boolean;
   short?: boolean;
+  onDisplayedThreads?: (threads: readonly CommentThread[]) => void;
 }) {
   const api = useCommentsApi();
+  const docSuggestions = useDocSuggestions();
+  const [railFilter, setRailFilter] = useState<RailFilter>("all");
   // #2486: in the compact panel the tab carries the count (CompactComments).
   const compact = useContext(Compact);
   const heading = headingProp && !compact;
-  const resolvedCount = api.threads.filter(
-    (t) => t.status === "resolved",
+  const suggestions = docSuggestions?.suggestions ?? [];
+  const resolvedSuggestions = docSuggestions?.resolvedSuggestions ?? [];
+  // Pair threads per (suggestionId, authorId) card cleanly without letting a
+  // resolved session card or a different author's colliding suggestionId steal
+  // or resolve another author's discussion (#4142).
+  const { pairedThreadsByCardKey, pairedThreadIds } = useMemo(() => {
+    if (!docSuggestions) {
+      return {
+        pairedThreadsByCardKey: new Map<string, CommentThread[]>(),
+        pairedThreadIds: new Set<string>(),
+      };
+    }
+    return pairSuggestionThreads(api.threads, suggestions, resolvedSuggestions);
+  }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
+  // Standalone comments exclude only threads actually paired onto a suggestion card.
+  const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
+  const lastRailRevealTick = useRef(api.revealed.tick);
+  useEffect(() => {
+    if (api.revealed.tick === lastRailRevealTick.current) return;
+    if (!api.revealed.id) {
+      lastRailRevealTick.current = api.revealed.tick;
+      return;
+    }
+    if (!api.threads.some((t) => t.id === api.revealed.id)) return;
+    lastRailRevealTick.current = api.revealed.tick;
+    const isPaired = pairedThreadIds.has(api.revealed.id);
+    if (
+      (railFilter === "suggestions" && !isPaired) ||
+      (railFilter === "comments" && isPaired)
+    ) {
+      setRailFilter("all");
+    }
+  }, [
+    api.revealed.id,
+    api.revealed.tick,
+    api.threads,
+    pairedThreadIds,
+    railFilter,
+  ]);
+  const showSuggestions =
+    docSuggestions !== null &&
+    (railFilter === "all" || railFilter === "suggestions");
+  const showComments =
+    docSuggestions === null ||
+    railFilter === "all" ||
+    railFilter === "comments";
+  const resolvedStandaloneCount = api.threads.filter(
+    (t) => t.status === "resolved" && isStandalone(t),
   ).length;
+  const resolvedSuggestionsCount = docSuggestions
+    ? resolvedSuggestions.length
+    : 0;
+  const resolvedCount =
+    (showComments ? resolvedStandaloneCount : 0) +
+    (showSuggestions ? resolvedSuggestionsCount : 0);
   const visible = (ts: readonly CommentThread[]) =>
-    ts.filter((t) => api.showResolved || t.status === "open");
+    ts.filter(
+      (t) => isStandalone(t) && (api.showResolved || t.status === "open"),
+    );
   const ordered = visible(api.ordered);
   const orphans = visible(api.orphans);
-  // #3999: poll the viewer's own bus agents only when signed in (not outsider)
-  // and at least one open thread has an @-mentioned agent.
-  const hasOpenMentionedThreads = useMemo(
-    () =>
-      api.threads.some(
-        (t) =>
-          t.status === "open" &&
-          t.comments.some((c) => (c.mentions?.length ?? 0) > 0),
-      ),
-    [api.threads],
-  );
-  const threadBusAgents = useBusAgents(
-    api.enabled &&
-      !api.guest &&
-      !api.outsider &&
-      !api.capped &&
-      hasOpenMentionedThreads,
-  );
-  const liveBusAgents = threadBusAgents.data?.agents ?? [];
-  const none = api.threads.length === 0;
+  const suggestionCards = useMemo(() => {
+    const items: {
+      suggestion: (typeof suggestions)[number];
+      resolvedOutcome?: "accepted" | "rejected";
+      resolvedThreadIds?: readonly string[];
+    }[] = [
+      ...suggestions.map((suggestion) => ({ suggestion })),
+      ...(api.showResolved
+        ? resolvedSuggestions.map((r) => ({
+            suggestion: r.suggestion,
+            resolvedOutcome: r.outcome,
+            resolvedThreadIds: r.resolvedThreadIds,
+          }))
+        : []),
+    ];
+    items.sort((a, b) => a.suggestion.from - b.suggestion.from);
+    return items;
+  }, [suggestions, resolvedSuggestions, api.showResolved]);
+  const openStandaloneCount = api.threads.filter(
+    (t) => t.status === "open" && isStandalone(t),
+  ).length;
+  const none =
+    api.threads.length === 0 &&
+    suggestions.length === 0 &&
+    resolvedSuggestions.length === 0;
   const decisions = api.view === "decisions";
+  const displayedThreads = useMemo<readonly CommentThread[]>(() => {
+    if (
+      api.loading ||
+      (api.error != null && !api.threads.length) ||
+      api.view === "chat"
+    ) {
+      return [];
+    }
+    if (api.view === "decisions") {
+      const open = api.openDecision
+        ? api.decisions.find((d) => d.thread.id === api.openDecision)?.thread
+        : undefined;
+      return open ? [open] : [];
+    }
+    if (none) return [];
+    const seen = new Set<string>();
+    const out: CommentThread[] = [];
+    const add = (t: CommentThread) => {
+      if (seen.has(t.id)) return;
+      seen.add(t.id);
+      out.push(t);
+    };
+    if (showSuggestions) {
+      for (const { suggestion: s } of suggestionCards) {
+        const cardKey = suggestionKey(s.suggestionId, s.authorId);
+        for (const t of pairedThreadsByCardKey.get(cardKey) ?? []) {
+          add(t);
+        }
+      }
+    }
+    if (showComments) {
+      for (const t of api.ordered) {
+        if (
+          !pairedThreadIds.has(t.id) &&
+          (api.showResolved || t.status === "open")
+        ) {
+          add(t);
+        }
+      }
+      for (const t of api.orphans) {
+        if (
+          !pairedThreadIds.has(t.id) &&
+          (api.showResolved || t.status === "open")
+        ) {
+          add(t);
+        }
+      }
+    }
+    return out;
+  }, [
+    api.loading,
+    api.error,
+    api.threads.length,
+    api.view,
+    api.openDecision,
+    api.decisions,
+    api.ordered,
+    api.orphans,
+    api.showResolved,
+    none,
+    showSuggestions,
+    showComments,
+    suggestionCards,
+    pairedThreadsByCardKey,
+    pairedThreadIds,
+  ]);
+  useEffect(() => {
+    onDisplayedThreads?.(displayedThreads);
+  }, [onDisplayedThreads, displayedThreads]);
+  useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
   const forMe = asksForMe([...api.ordered, ...api.orphans]);
   const stickyRow =
     compact && !decisions && (forMe.length > 0 || resolvedCount > 0);
@@ -2946,6 +3101,14 @@ export function CommentsBody({
         {api.live.announce.n % 2 ? "\u200b" : ""}
       </p>
       {tabsHeader}
+      {!decisions && docSuggestions !== null && (
+        <SuggestionRailTabs
+          filter={railFilter}
+          onFilter={setRailFilter}
+          suggestionsCount={suggestions.length}
+          commentsCount={openStandaloneCount}
+        />
+      )}
       {!decisions && (forMe.length > 0 || resolvedCount > 0) && (
         // #2486: with no band in the compact panel this row sticks, so the
         // asks pill stays in reach; it is the header the scroll code steps under.
@@ -3026,14 +3189,7 @@ export function CommentsBody({
         ) : decisions ? (
           <DecisionsView
             api={api}
-            renderThread={(t) => (
-              <ThreadCard
-                key={t.id}
-                t={t}
-                api={api}
-                busAgents={liveBusAgents}
-              />
-            )}
+            renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
           />
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
@@ -3045,17 +3201,49 @@ export function CommentsBody({
           </p>
         ) : (
           <>
-            <ul className="m-0 flex list-none flex-col gap-3 p-0">
-              {ordered.map((t) => (
-                <ThreadCard
-                  key={t.id}
-                  t={t}
-                  api={api}
-                  busAgents={liveBusAgents}
-                />
-              ))}
-            </ul>
-            {orphans.length > 0 && (
+            {showSuggestions && suggestionCards.length > 0 && (
+              <ul
+                aria-label="Suggestions"
+                className="m-0 flex list-none flex-col gap-2.5 p-0"
+              >
+                {suggestionCards.map(
+                  ({ suggestion: s, resolvedOutcome, resolvedThreadIds }) => {
+                    const cardKey = suggestionKey(s.suggestionId, s.authorId);
+                    const paired = pairedThreadsByCardKey.get(cardKey) ?? [];
+                    return (
+                      <SuggestionCard
+                        key={cardKey}
+                        suggestion={s}
+                        pairedThreads={paired}
+                        resolvedOutcome={resolvedOutcome}
+                        resolvedThreadIds={resolvedThreadIds}
+                        api={api}
+                        docSuggestions={docSuggestions}
+                      />
+                    );
+                  },
+                )}
+              </ul>
+            )}
+            {showSuggestions &&
+              !showComments &&
+              suggestionCards.length === 0 && (
+                <p className={`${TXT} ${MUTED}`}>No open suggestions.</p>
+              )}
+            {showComments && ordered.length > 0 && (
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                {ordered.map((t) => (
+                  <ThreadCard key={t.id} t={t} api={api} />
+                ))}
+              </ul>
+            )}
+            {showComments &&
+              !showSuggestions &&
+              ordered.length === 0 &&
+              orphans.length === 0 && (
+                <p className={`${TXT} ${MUTED}`}>No comments yet.</p>
+              )}
+            {showComments && orphans.length > 0 && (
               <section
                 aria-labelledby="oa-orphans"
                 className="flex flex-col gap-3"
@@ -3065,12 +3253,7 @@ export function CommentsBody({
                 </h3>
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
                   {orphans.map((t) => (
-                    <ThreadCard
-                      key={t.id}
-                      t={t}
-                      api={api}
-                      busAgents={liveBusAgents}
-                    />
+                    <ThreadCard key={t.id} t={t} api={api} />
                   ))}
                 </ul>
               </section>

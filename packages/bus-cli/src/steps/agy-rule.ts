@@ -122,7 +122,7 @@ function readRecorded(busDir: string): Recorded | undefined {
 }
 
 function writeAtomic(file: string, text: string, mode: number) {
-  mkdirSync(dirname(file), { recursive: true });
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   try {
     if (lstatSync(file).isSymbolicLink())
       throw new Error(`${file} is a symlink; left it untouched`);
@@ -298,7 +298,7 @@ export function installAgyRule(
     out = setJsoncValue(out, ["permissions", "allow", next++], grant);
     owned.add(grant);
   }
-  mkdirSync(busDir, { recursive: true });
+  mkdirSync(busDir, { recursive: true, mode: 0o700 });
   const rec: Recorded = { file, rule, toolRules: [...owned], made };
   // Until settings are atomically replaced, either watcher's rule may be on disk.
   const pending = previousRules.size

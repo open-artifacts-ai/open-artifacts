@@ -3,7 +3,7 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
+import { OAuthAuthorizationServer, OAuthResourceServer } from "@cloudflare/workers-oauth-provider";
 import { newId } from "@oa/shared";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
@@ -12,8 +12,7 @@ import {
 } from "../src/auth/agents.js";
 import { withRetries } from "../src/db/retry.js";
 import type { Env } from "../src/env.js";
-import { oauthProvider } from "../src/mcp/oauth.js";
-import { oauthApi, providerOptions } from "../src/mcp/oauth-api.js";
+import { authServer, authServerOptions, oauthApi } from "../src/mcp/oauth-api.js";
 import {
   advanceAuthorizationEffects,
   advanceAuthorizationManifest,
@@ -247,9 +246,7 @@ it("seals global client membership before bounded token grant and client retirem
   const token = async (body: Record<string, string>) => {
     const e = oauthEnv(f.e),
       ctx = createExecutionContext();
-    const res = await oauthProvider(e, {
-      fetch: () => new Response(null, { status: 404 }),
-    }).fetch(
+    const res = await authServer(e).fetch(
       new Request(`${APP}/oauth/token`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -1224,11 +1221,10 @@ it.each([
     ) as string;
     const seen: Record<string, unknown>[] = [];
     let customized = false;
-    const handler = { fetch: () => new Response(null, { status: 404 }) };
     const tokens = async (body: Record<string, string>) => {
       const e = prepareOAuthWriterEnv(f.e),
         ctx = createExecutionContext();
-      const options = providerOptions(e, handler, handler),
+      const options = authServerOptions(e),
         canonical = options.tokenExchangeCallback;
       options.tokenExchangeCallback = async (input) => {
         await canonical?.(input);
@@ -1253,7 +1249,7 @@ it.each([
           accessTokenScope: [...input.scope],
         };
       };
-      const res = await new OAuthProvider(options).fetch(
+      const res = await new OAuthAuthorizationServer(options).fetch(
         new Request(`${APP}/oauth/token`, {
           method: "POST",
           headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -1277,9 +1273,11 @@ it.each([
     const readVerified = async (token: string) => {
       const e = prepareOAuthWriterEnv(f.e),
         ctx = createExecutionContext();
-      const options = providerOptions(
-        e,
-        {
+      const resource = new OAuthResourceServer({
+        resourceMetadata: { resource: `${APP}/mcp`, authorization_servers: [APP] },
+        validateToken: (store: Env) => (audience: string, token: string) =>
+          authServer(store).validateToken(audience, token, store),
+        handler: {
           fetch: async (_req, actual, context) => {
             const c = context as ExecutionContext & {
               props: typeof identity & Record<string, unknown>;
@@ -1296,9 +1294,8 @@ it.each([
               : new Response(null, { status: 401 });
           },
         },
-        handler,
-      );
-      const res = await new OAuthProvider(options).fetch(
+      });
+      const res = await resource.fetch(
         new Request(`${APP}/mcp`, {
           headers: { authorization: `Bearer ${token}` },
         }),
@@ -1386,9 +1383,7 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
   const token = async (body: Record<string, string>) => {
     const e = prepareOAuthWriterEnv(f.e),
       ctx = createExecutionContext();
-    const response = await oauthProvider(e, {
-      fetch: () => new Response(null, { status: 404 }),
-    }).fetch(
+    const response = await authServer(e).fetch(
       new Request(`${APP}/oauth/token`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -1427,11 +1422,11 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
   const verifiedAccess = async () => {
     const e = prepareOAuthWriterEnv(f.e),
       ctx = createExecutionContext();
-    const app = { fetch: () => new Response(null, { status: 404 }) };
-    const provider = new OAuthProvider(
-      providerOptions(
-        e,
-        {
+    const provider = new OAuthResourceServer({
+      resourceMetadata: { resource: `${APP}/mcp`, authorization_servers: [APP] },
+      validateToken: (store: Env) => (audience: string, token: string) =>
+        authServer(store).validateToken(audience, token, store),
+      handler: {
           fetch: async (_req, actual, context) => {
             const c = context as ExecutionContext & {
               props?: {
@@ -1451,9 +1446,7 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
             return new Response(null, { status: allowed === true ? 200 : 401 });
           },
         },
-        app,
-      ),
-    );
+    });
     const res = await provider.fetch(
       new Request(`${APP}/mcp`, {
         headers: { authorization: `Bearer ${second.access_token}` },
@@ -1474,9 +1467,7 @@ it("enrolls real code refresh rotation and revoke under one canonical request li
   expect(await verifiedAccess()).toBe(401);
   const deniedEnv = prepareOAuthWriterEnv(f.e),
     deniedCtx = createExecutionContext();
-  const denied = await oauthProvider(deniedEnv, {
-    fetch: () => new Response(null, { status: 404 }),
-  }).fetch(
+  const denied = await authServer(deniedEnv).fetch(
     new Request(`${APP}/oauth/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -1583,9 +1574,7 @@ it("recovers a settled DCR handoff from its exact positive effect without remint
   const f = await consent(),
     e = prepareOAuthWriterEnv(f.e),
     ctx = createExecutionContext();
-  const response = await oauthProvider(e, {
-    fetch: () => new Response(null, { status: 404 }),
-  }).fetch(
+  const response = await authServer(e).fetch(
     new Request(`${APP}/oauth/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1733,9 +1722,7 @@ it("keeps DCR owned through original daily tracking and postresponse tasks", asy
   const f = await consent(),
     e = prepareOAuthWriterEnv(f.e),
     ctx = createExecutionContext();
-  const response = await oauthProvider(e, {
-    fetch: () => new Response(null, { status: 404 }),
-  }).fetch(
+  const response = await authServer(e).fetch(
     new Request(`${APP}/oauth/register`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -3029,9 +3016,7 @@ it("executes member token and final stages under a real drained close and return
   const code = new URL(old.redirectTo).searchParams.get("code") as string;
   const oldId = code.split(":")[1];
   const providerEnv = oauthEnv(f.e),
-    provider = oauthProvider(providerEnv, {
-      fetch: () => new Response(null, { status: 404 }),
-    });
+    provider = authServer(providerEnv);
   const token = async (body: Record<string, string>) => {
     const ctx = createExecutionContext();
     const response = await provider.fetch(
@@ -3267,9 +3252,7 @@ it("checkpoints actual replacement token pages before retiring the exact old gra
   const code = new URL(old.redirectTo).searchParams.get("code") as string;
   const oldId = code.split(":")[1];
   const providerEnv = oauthEnv(f.e);
-  const provider = oauthProvider(providerEnv, {
-    fetch: () => new Response(null, { status: 404 }),
-  });
+  const provider = authServer(providerEnv);
   const token = async (body: Record<string, string>) => {
     const ctx = createExecutionContext();
     const response = await provider.fetch(
@@ -4052,9 +4035,7 @@ for (const mode of ["d1", "dual"])
       ).split(":")[1];
       const tokenEnv = oauthEnv(f.e),
         ctx = createExecutionContext();
-      const response = await oauthProvider(tokenEnv, {
-        fetch: () => new Response(null, { status: 404 }),
-      }).fetch(
+      const response = await authServer(tokenEnv).fetch(
         new Request(`${APP}/oauth/token`, {
           method: "POST",
           headers: { "content-type": "application/x-www-form-urlencoded" },

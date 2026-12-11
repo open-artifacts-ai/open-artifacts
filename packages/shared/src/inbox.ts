@@ -215,10 +215,47 @@ export const InboxSchema = z.object({
 });
 export type Inbox = z.infer<typeof InboxSchema>;
 
-export const InboxReadBodySchema = z.object({
-  ids: z.array(z.string()).max(200),
-});
+/** Matches COMMENTS_MAX_THREADS so viewing a busy page never truncates threads. */
+export const INBOX_READ_MAX_THREADS = 500;
+
+export const InboxReadBodySchema = z.union([
+  z.object({
+    ids: z.array(z.string()).max(200),
+  }),
+  z
+    .object({
+      artifactId: z.string().min(1).max(64),
+      threadId: z.string().min(1).max(64).optional(),
+      threadIds: z
+        .array(z.string().min(1).max(64))
+        .min(1)
+        .max(INBOX_READ_MAX_THREADS)
+        .optional(),
+      /**
+       * Watermark of the latest rendered comment/decision timestamp.
+       * Prevents marking a brand-new reply arriving between render and POST as read.
+       */
+      seenThrough: Iso.optional(),
+    })
+    .refine(
+      (b) => {
+        if (!b.threadId || !b.threadIds) return true;
+        const combined = new Set(b.threadIds);
+        combined.add(b.threadId);
+        return combined.size <= INBOX_READ_MAX_THREADS;
+      },
+      {
+        path: ["threadIds"],
+        message: `At most ${INBOX_READ_MAX_THREADS} distinct thread IDs allowed`,
+      },
+    ),
+]);
 export type InboxReadBody = z.infer<typeof InboxReadBodySchema>;
+
+export const InboxReadResultSchema = z.object({
+  read: z.number().int().min(0),
+});
+export type InboxReadResult = z.infer<typeof InboxReadResultSchema>;
 
 /** An IANA zone name the runtime knows ("Europe/Paris"). */
 const validZone = (z: string): boolean => {

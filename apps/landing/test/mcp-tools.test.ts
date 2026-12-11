@@ -23,9 +23,17 @@ describe("mcp-tools docs", () => {
       /search_artifacts[^.]*within about \{LIMIT_INDEX_LAG\}/,
     );
     expect(doc).toContain(
-      "Only the first {LIMIT_INDEX_TEXT} of an artifact's entry file is indexed",
+      "For other text formats, only the first {LIMIT_INDEX_TEXT} of the entry file is indexed",
     );
-    expect(doc).toContain("search matches the previous version's text");
+    expect(doc).toContain(
+      "Other formats keep the previous version's searchable text until indexing finishes",
+    );
+    expect(doc).toContain(
+      "search uses the current version's `slides.json` text",
+    );
+    expect(doc).toContain(
+      "Publishing or restoring to or from Slides clears the previous version's searchable body immediately",
+    );
     // The 413 message isn't quoted: {LIMIT_INLINE} carries the number.
     expect(doc).not.toMatch(/Inline content is limited to/);
   });

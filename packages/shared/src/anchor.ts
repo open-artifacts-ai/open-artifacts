@@ -27,7 +27,27 @@ const blockHintShape = {
 export const blockHintSchema = z.strictObject(blockHintShape);
 const blockHintResponseSchema = z.object(blockHintShape);
 
-const noteAnchorShape = { kind: z.literal("note") };
+/** Safe suggestion ID pairing a comment thread with an inline Doc suggestion (#4142). */
+export const SUGGESTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const suggestionIdSchema = z.string().regex(SUGGESTION_ID_RE);
+
+/** Safe slide ID pairing a comment thread with a slide in `slides.json` (#4232). */
+export const SLIDE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+export const slideIdSchema = z.string().regex(SLIDE_ID_RE);
+
+/** Safe slide canvas element ID (`data-oa-el-id`) keeping element targets unambiguous (#4232). */
+export const SLIDE_ELEMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const slideElementIdSchema = z.string().regex(SLIDE_ELEMENT_ID_RE);
+
+const noteAnchorShape = {
+  kind: z.literal("note"),
+  /** Optional suggestion ID pairing this thread with an inline tracked suggestion (#4142). */
+  suggestionId: suggestionIdSchema.optional(),
+  /** Optional stable slide ID from `slides.json` keeping thread targets intact across reorders (#4232). */
+  slideId: slideIdSchema.optional(),
+  /** Optional stable slide canvas element ID (`data-oa-el-id`) for element-anchored Ask Agent (#4232). */
+  elementId: slideElementIdSchema.optional(),
+};
 export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 
 const textAnchorBaseShape = {
@@ -42,6 +62,8 @@ const textAnchorBaseShape = {
 export const textAnchorSchema = z.strictObject({
   ...textAnchorBaseShape,
   block: blockHintSchema.optional(),
+  /** Native Design target. The quote is the label when the comment was made. */
+  elementId: z.uuid().optional(),
 });
 
 const pinAnchorShape = {
@@ -91,6 +113,7 @@ export const anchorResponseSchema = z.discriminatedUnion("kind", [
   z.object(noteAnchorShape),
   z.object({
     ...textAnchorBaseShape,
+    elementId: z.uuid().optional(),
     block: blockHintResponseSchema.optional(),
   }),
   z.object(pinAnchorShape),

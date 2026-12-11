@@ -2,77 +2,52 @@
 
 Owner: Open Artifacts server maintainers. Base: MIT-licensed
 `@cloudflare/workers-oauth-provider@1.2.3`, unchanged package version and license.
-The patch changes the shipped canonical JavaScript and its public declaration
-together. It does not modify installed packages or replace the provider.
+The tracked patch changes shipped canonical JavaScript and declarations together;
+it does not edit installed packages or replace the provider.
 
-`listUserGrantsPage` reads exactly one underlying store page. It preserves an
-empty filtered page's continuation. Existing `listUserGrants`, `revokeGrant`,
-`deleteClient` and access-token validation retain their unmanaged behavior. A page's
-end is **not** revocation completion, a concurrency fence or permission to ACK
-outbox/registration work. Those integration requirements remain open.
+The application uses the canonical authorization server and resource servers.
+Both `/mcp` and `/memory/mcp` retain their resource audience, issuer and runtime
+flag policy. Request-private helpers JOIN the original canonical store rather
+than creating a second writer. Domain services keep their original raw bindings.
+The authorization server, resource validator, OA response work, registration
+tracking, store branches and captured `waitUntil` tasks retain the same owned
+request lifetime. Errors and unknown effects remain visible through completion.
 
-The consent implementation also calls an optional, private canonical-store
-`oauthAuthorizationIntent` seam before its first mutation and after its
-existing replacement-grant work settles. It supplies only canonical user,
-client and stable new/old grant identities, never code/token or KV payloads.
-Only the inactive receipt adapter currently installs this fixed-domain seam;
-ordinary calls preserve their existing write/revocation behavior. This does
-not activate all-writer fencing or unknown recovery. Verify the installed
-JavaScript using `apps/server/test/oauth-receipts.test.ts` as well as the page
-test before any future activation.
+`listUserGrantsPage` reads exactly one underlying store page, preserving empty
+filtered continuations. The fixed-target store API has no raw SQL callback.
+D1 and KV are separate phases in dual mode; tombstones remain authoritative,
+duplicate records are allowed, and cursors bind target/mode/copy generation.
+Page end, a local empty result or a settled method is not global completion.
 
-Managed consent also records fixed per-effect progress for the new grant,
-each two-record replacement token page, and the final replacement-grant
-delete. The private store callback reserves before page/branch work and
-checkpoints only after the original mutation/flush promises settle. Public
-unmanaged revocation retains its prior implementation. The managed path
-stops with retained ownership on failure; it is not arbitrary write replay,
-an all-writer generation fence, or an activation-ready invocation lifecycle.
+Private canonical lifecycle hooks receive fixed identities/digests, never tokens,
+secrets, request bodies, decrypted payloads, raw bindings, SQL or callbacks.
+Code/replay revocation, refresh, client registration/update and late renewal
+retain two-target ownership through their actual effects and flush. Verified
+issuance identity is checked before minting; mutable public callback props cannot
+replace the saved server-bound user, issuance time or session epoch.
+Dormant token exchange remains disabled outside the enrolled writer inventory.
 
-The managed selector now stages a versioned replacement manifest rather
-than passing the complete ID array into a receipt row. Canonical key pages
-preserve metadata-first matching and bounded legacy reads; member inserts
-and an owned count/digest/cursor checkpoint precede a seal required by the
-first effect. The managed caller currently drives these bounded phases
-directly. Resumable child-invocation execution, all-writer generations and
-unknown-outcome recovery are still required before HTTP activation.
+Consent stages finite replacement membership with count/digest/cursor checkpoints
+and an immutable seal before effects. Prepared issuance consumes its stable ID
+only on the original live capability; background cleanup cannot recover or mint
+a reply. Original-owned positive outcomes authorize terminal checkpoints and
+exact reference handoff. Unknown effects are retained without replay, age-based
+inference or a fresh tracker treated as proof of no effect. Retirement and GC
+use their distinct user/client purpose, generation, authority and consumer guards.
 
-The fixed prepared producer consumes the sealed stable grant ID once. Its
-redirect/code stays on the original live server capability; no background
-executor can recover or mint that material. Canonical token-page and final
-grant effects can now be advanced individually, with the exact effect and
-durable member progress checkpointed together. The receipt-owned close first
-blocks new admissions, drains the enrolled writer set, and requires positive
-owned outcomes before reconciliation. These primitives are still inactive:
-every HTTP/DCR/renewal writer and checker, legitimate generation reopen,
-shared/concurrent closer participation and the parent invocation ledger must
-be integrated before claiming the full lifecycle or enabling them.
+Unmanaged public helpers retain their existing behavior. The internal managed
+path adds ownership evidence, not universal recovery of every unknown outcome.
+Fixed maintenance children meter physical statements before the canonical retry
+layer, preserve every started branch and report pending/error explicitly.
+Parent admission and positive completion remain separate from SDK method return;
+the 47/48/50 work/final/recovery limits are not increased by this patch.
 
-An optional request-private `oauthWriterLifecycle` now enrolls the SDK's real
-code/replay-revocation, refresh, revocation, client create/update/DCR and late
-registration-renewal call paths. Fixed identities/digests describe each method
-and mutation before storage; no callback, record payload, token or SQL escapes
-the canonical SDK. The inactive server adapter retains two-target ownership
-through actual method, store-branch, flush, registration tracking and captured
-`waitUntil` completion. Consent JOINs its existing receipt instead of claiming
-again. A queued nonproducer can retry; a terminal attempt does not permanently
-block a later legitimate request. Decrypted issuance identity is checked before
-minting, and callback props cannot replace its server-bound identity fields.
-The bearer checker is conditional on this private request enrollment; ordinary
-serve paths do not yet construct that request adapter. Destructive retirement,
-all-writer unknown recovery, user retirement and parent50 remain unfinished.
-
-The server supplies a fixed-target page implementation on its OAuth store;
-there is no raw SQL callback. D1 and KV are separate phases in dual mode, with
-tombstones still authoritative and duplicate records permitted. Cursors bind
-target, mode, rollback and copy-generation markers, and are not access tokens.
-
-Upgrade/rebase check: perform a clean frozen-lock install, verify pnpm applies
-this tracked patch to the pinned base, and run
-`apps/server/test/oauth-maintenance-page.test.ts`. The first test imports the
-actual patched helper through the normal server adapter; missing JS/type/API
-patches cannot silently pass. Rebase the source and declaration patch together
-before changing the provider version. Also run the receipt and effect suites:
-their real SDK code/refresh, renewal, DCR/tracking, sequential queued updates,
-retirement handoff and verified-bearer checks exercise these installed hooks.
-Preserve its original MIT license.
+Upgrade/rebase check: perform a clean frozen-lock install, prove the patch
+applies to the official pinned JS and declaration bytes, and preserve its MIT
+license. Run `apps/server/test/oauth-maintenance-page.test.ts` and the receipt,
+store and ordinary router suites: these import the installed canonical APIs and
+exercise code/refresh, callback identity, renewal, DCR tracking, queued updates,
+resource-specific consent and verified bearer checks. Rebase JS and declaration
+changes together before changing the provider version. Historical CI failures
+and retained evidence remain attributable to their exact heads; later green
+execution does not establish a historical failure's cause.

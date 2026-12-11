@@ -21,7 +21,7 @@
     "typecheck": "pnpm run gen && pnpm --filter @oa/provisioning-contract build && tsc --noEmit -p tsconfig.json"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.4.4",
+    "@cloudflare/vitest-plugin": "^1.4.11",
     "@cloudflare/workers-types": "^5.20261018.1",
     "@modelcontextprotocol/client": "2.3.1",
     "@oa/auth-broker": "workspace:*",
@@ -57,6 +57,7 @@
     "lib0": "^0.2.120",
     "markdown-it": "^14.3.3",
     "parse5": "8.0.1",
+    "pdf-lib": "1.17.1",
     "y-protocols": "^1.0.7",
     "yjs": "^13.6.33",
     "zod": "^4.6.7"

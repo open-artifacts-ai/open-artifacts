@@ -538,12 +538,35 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     expect(ownerAttempt.status).toBe(403);
     expect((await errOf(ownerAttempt)).code).toBe("sealed_folder");
 
-    const listAttempt = await api(
+    // When memory.enabled is OFF (default in ON), share reads hide sealed folders with 404.
+    const listOff = await api(
       app,
       R.folderShares(sealed.id),
       ownerCookie,
       {},
       ON,
+    );
+    expect(listOff.status).toBe(404);
+    const inheritedOff = await api(
+      app,
+      `${R.folderShares(sealed.id)}?inherited=1`,
+      ownerCookie,
+      {},
+      ON,
+    );
+    expect(inheritedOff.status).toBe(404);
+
+    // When memory.enabled is ON, owner share reads get 403 sealed_folder.
+    const ON_MEMORY = {
+      ...ON,
+      FLAG_OVERRIDES: "folders.enabled=true,memory.enabled=true",
+    } as Env;
+    const listAttempt = await api(
+      app,
+      R.folderShares(sealed.id),
+      ownerCookie,
+      {},
+      ON_MEMORY,
     );
     expect(listAttempt.status).toBe(403);
     expect((await errOf(listAttempt)).code).toBe("sealed_folder");
@@ -1033,7 +1056,12 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
       DOMAINS_ON,
     );
     expect(c.status).toBe(403);
-    expect((await errOf(c)).code).toBe("outside_sharing_off");
+    // #4272: names where the switch really is.
+    expect(await errOf(c)).toMatchObject({
+      code: "outside_sharing_off",
+      message:
+        "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
+    });
 
     // Restore setting for other tests.
     await env.DB.prepare(
@@ -1807,7 +1835,9 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     const grantId = accessToken.split(":")[1] ?? "grant";
 
     // Prove the issued OAuth bearer token is genuinely authenticated against /mcp
-    // and that NO folder share/move MCP tools are listed (docs/design/share-row.md).
+    // and that NO folder-share MCP tool is listed (docs/design/share-row.md).
+    // (move_artifact_folder and move_folder only preview + post an interactive
+    // Ask confirmation card and never commit moves via MCP.)
     const mcpCheck = await callWorker(
       new Request(MCP_URL, {
         method: "POST",
@@ -1832,7 +1862,7 @@ describe("folder sharing: preview, confirm, inheritance and revocation", () => {
     const toolNames = (mcpPayload.result?.tools ?? []).map((t) => t.name);
     expect(toolNames.length).toBeGreaterThan(0);
     for (const name of toolNames) {
-      expect(name).not.toMatch(/folder.*(share|move)|(share|move).*folder/i);
+      expect(name).not.toMatch(/folder.*share|share.*folder/i);
     }
 
     const f = await makeFolderApi(ownerCookie, { name: `oauth-f-${tag}` });

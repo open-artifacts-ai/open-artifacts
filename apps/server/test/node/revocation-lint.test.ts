@@ -57,7 +57,7 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "services/shares.ts:putShare": "artifact",
   // Visibility or capability narrowing affects every viewer of the artifact.
   "services/artifacts.ts:patch": "artifact",
-  "services/artifacts.ts:publish": "artifact",
+  "page-reads/version-writes.ts:publishNative": "artifact",
   "services/artifacts.ts:softDelete": "artifact",
   // P3 T9 spaces API. A member's manual row lowered, a frozen override or a
   // self-add below the current role: that user.
@@ -243,8 +243,8 @@ const WIDENS: Readonly<Record<string, string>> = {
   // it writes nothing (getUsers/accessLevels still authorize every candidate).
   "services/mention-candidates.ts:mentionCandidates":
     "a read: filters restricted members from the all-members candidate scan",
-  // #4005: e-signing request/party workflow status columns, never user/artifact access.
-  "esigning/service.ts:createSignatureRequest":
+  // #4005, #4143: e-signing request/party workflow status columns, never user/artifact access.
+  "page-reads/inline-edit.ts:buildSignatureRequestCreateStmts":
     "updates superseded signature request status, not access",
   "esigning/service.ts:signSignatureRequest":
     "updates signature party/request status on sign, not access",
@@ -252,6 +252,28 @@ const WIDENS: Readonly<Record<string, string>> = {
     "updates signature party/request status on decline, not access",
   "esigning/service.ts:withdrawSignatureRequest":
     "updates signature request status on withdraw, not access",
+  // #1499: MCP folder move confirmation card workflow status, never user/artifact access.
+  "page-reads/folder-move-confirm.ts:markFolderMoveConfirmStatus":
+    "updates folder move confirmation card status, not access",
+  "page-reads/folder-move-confirm.ts:cancelFolderMoveConfirm":
+    "updates folder move confirmation card status on cancel, not access",
+  // #1218: always-on memory proposal confirmation card workflow status, never user/artifact access.
+  "page-reads/memory-always-on.ts:recordMemoryAlwaysOnProposal":
+    "updates superseded always-on memory proposal status, not access",
+  "page-reads/memory-always-on.ts:confirmMemoryAlwaysOnProposal":
+    "updates confirmed always-on memory proposal status, not access",
+  "page-reads/memory-always-on.ts:rejectMemoryAlwaysOnProposal":
+    "updates rejected always-on memory proposal status, not access",
+  "page-reads/memory-always-on.ts:discardMemoryAlwaysOnProposal":
+    "updates discarded always-on memory proposal status (softDelete/restoreVersion handles artifact revocation)",
+  "page-reads/memory.ts:buildMemoryMetaStmts":
+    "updates rejected always-on memory proposal status on edit/demote, not access",
+  "page-reads/memory.ts:clearMemoryAlwaysOnStmts":
+    "updates rejected always-on memory proposal status on dashboard rename/restore, not access",
+  "page-reads/memory.ts:liveMemoryMemberGuard":
+    "a read: in-SQL live active non-restricted non-suspended team member guard for #3895 memory writes",
+  "page-reads/memory.ts:forgetMemory":
+    "updates rejected always-on memory proposal status when forgetting (softDelete handles artifact revocation)",
 };
 
 /** Exempt from the scan: the primitives themselves. */
@@ -715,8 +737,8 @@ describe("revocation lint (P3 T7)", () => {
       .map(([k]) => k)
       .sort();
     expect(writers).toEqual([
+      "page-reads/version-writes.ts:publishNative",
       "services/artifacts.ts:patch",
-      "services/artifacts.ts:publish",
     ]);
     for (const k of writers) expect(REGISTRY[k]).toBe("artifact");
     const src = `export async function f(env: Env) {

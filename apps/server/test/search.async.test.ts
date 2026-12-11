@@ -10,6 +10,7 @@ import {
 } from "@oa/shared";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf as memberCaller } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import {
   type ArtifactRuntime,
@@ -28,7 +29,12 @@ import {
   undelete,
 } from "../src/services/artifacts.js";
 import { getUser } from "../src/services/users.js";
-import { api, login, runIndex } from "./helpers.js";
+import {
+  api,
+  login,
+  requestCallerFor as mintTestCaller,
+  runIndex,
+} from "./helpers.js";
 
 // C3: publish/restore/undelete enqueue indexing on the artifact's DO; its alarm indexes.
 const app = createApp();
@@ -139,7 +145,13 @@ describe("async search indexing (C3)", () => {
     });
     await pub({ id: a.id, format: "markdown", content: `rtwo${tag}` });
     await runIndex(a.id);
-    await restoreVersion(env, o.member, a.id, 1, null);
+    await restoreVersion(
+      env,
+      mintTestCaller(memberCaller(o.member)),
+      a.id,
+      1,
+      null,
+    );
     // Until indexed, the previous version's body still matches.
     expect(await found(`rtwo${tag}`)).toEqual([a.id]);
     await runIndex(a.id);

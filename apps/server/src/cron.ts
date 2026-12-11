@@ -398,8 +398,8 @@ export const DAILY_RAN_KEY = "cron_daily_ran";
  * Actual production admission uses each fixed child's physical ledger and
  * the owning parent's complete suffix, never this historical idle estimate.
  */
-export const NIGHTLY_OTHER_QUERIES = 34;
-export const NIGHTLY_FOLDER_QUERIES = { free: 14, paid: 900 } as const;
+export const NIGHTLY_OTHER_QUERIES = 37;
+export const NIGHTLY_FOLDER_QUERIES = { free: 11, paid: 900 } as const;
 export const NIGHTLY_BUDGET = { free: 50, paid: 1000 } as const;
 
 function daily(

@@ -4,7 +4,7 @@ import { readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { busHome } from "@oa/bus-adapter-claude-code";
-import { systemTool } from "@oa/bus-ipc";
+import { systemTool, winBasename, winProcessListAsync } from "@oa/bus-ipc";
 
 /**
  * agy S2b: the reads the daemon makes to list an agy (Antigravity CLI)
@@ -21,7 +21,23 @@ export type AgyProc = { pid: number; ppid: number };
  * binary is matched by name, as S1a's attest does (`commOf`). Asynchronous,
  * so a slow ps never holds up hub frames or socket hellos.
  */
-export function agyPids(): Promise<AgyProc[] | null> {
+export function agyPids(
+  platform: string = process.platform,
+): Promise<AgyProc[] | null> {
+  if (platform.startsWith("win32")) {
+    return winProcessListAsync().then((list) => {
+      if (!list) return null;
+      return list
+        .filter((p) => {
+          const base = winBasename(
+            p.executablePath ?? p.name,
+            true,
+          ).toLowerCase();
+          return base === "agy";
+        })
+        .map((p) => ({ pid: p.pid, ppid: p.ppid }));
+    });
+  }
   return new Promise((resolve) => {
     execFile(
       systemTool("ps"),
@@ -62,6 +78,7 @@ export function parseAgyPids(out: string): AgyProc[] {
  * readable, which is every agy the user runs.
  */
 export function cwdOfPid(pid: number): string | null {
+  if (process.platform === "win32") return null;
   if (process.platform === "linux") {
     try {
       const p = readlinkSync(`/proc/${pid}/cwd`);

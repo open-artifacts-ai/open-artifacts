@@ -340,6 +340,7 @@ const SKILL_HARNESSES: readonly Harness[] = [
   "openclaw",
   "antigravity",
   "freehand",
+  "t3code",
 ];
 
 function outdatedSkills(

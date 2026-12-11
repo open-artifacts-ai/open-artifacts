@@ -47,7 +47,6 @@ import {
   decodeCursor,
   encodeCursor,
   enqueueIndex,
-  publish,
 } from "../services/artifacts.js";
 import { invalidateAskSlotsCacheAll } from "../services/ask-slots-cache.js";
 import { type AuditActor, audit, userActor } from "../services/audit.js";
@@ -1076,11 +1075,79 @@ async function purgeFolderIds(
  * A live sealed folder of that name already there is returned; a normal
  * folder holding the name is `folder_name_taken`, never adopted or converted.
  */
+/**
+ * Builds the D1 statements to insert a sealed folder, its `folder_paths` rows,
+ * and its `folder.make` audit row — gated by `guard` so they can be embedded
+ * directly inside an atomic `save_memory` D1 batch (#3895).
+ */
+export function buildSealedFolderStmts(
+  env: Env,
+  m: {
+    id: string;
+    spaceId: string;
+    parentId: string | null;
+    name: string;
+    now: number;
+    guard: { sql: string; params: unknown[] };
+  },
+): D1PreparedStatement[] {
+  const p = m.parentId;
+  const g: Frag = m.guard;
+  // page-read-ok: writer atomic sealed folder insert + folder_paths inside a guarded memory batch
+  const parentOk = q`(${p} is null or exists (select 1 from folders pf where pf.id = ${p}
+      and pf.space_id = ${m.spaceId} and pf.deleted_at is null and pf.kind = ${SEALED_KIND}
+      and pf.depth < ${MAX_FOLDER_DEPTH}))`;
+  const spaceOk = q`exists (select 1 from spaces sp where sp.id = ${m.spaceId} and sp.kind = 'personal' and sp.deleted_at is null)`;
+  const stmts: D1PreparedStatement[] = [
+    prep(
+      env,
+      q`insert into folders (id, space_id, parent_id, name, kind, depth, created_by, created_at, updated_at)
+        select ${m.id}, ${m.spaceId}, ${p}, ${m.name}, ${SEALED_KIND},
+          coalesce((select depth from folders where id = ${p}), 0) + 1,
+          ${m.spaceId}, ${m.now}, ${m.now}
+        where ${spaceOk} and (${g}) and ${parentOk}`,
+    ),
+    prep(
+      env,
+      q`insert into folder_paths (folder_id, ancestor_id, distance)
+        select ${m.id}, ${m.id}, 0 where exists (select 1 from folders where id = ${m.id})`,
+    ),
+  ];
+  if (p) {
+    stmts.push(
+      prep(
+        env,
+        q`insert into folder_paths (folder_id, ancestor_id, distance)
+          select ${m.id}, ancestor_id, distance + 1 from folder_paths
+          where folder_id = ${p} and exists (select 1 from folders where id = ${m.id})`,
+      ),
+    );
+  }
+  stmts.push(
+    audit(
+      env,
+      "folder.make",
+      { type: "folder", id: m.id },
+      userActor(m.spaceId),
+      {
+        spaceId: m.spaceId,
+        detail: { kind: SEALED_KIND },
+        when: {
+          sql: "exists (select 1 from folders where id = ?)",
+          args: [m.id],
+        },
+      },
+    ),
+  );
+  return stmts;
+}
+
 export async function createSealedFolder(
   env: Env,
   ownerId: string,
   parentId: string | null,
   rawName: string,
+  opts?: { writeGuard?: { sql: string; params: unknown[] } },
 ): Promise<FolderRow> {
   const name = folderName(rawName);
   const space = await env.DB.prepare(
@@ -1115,6 +1182,10 @@ export async function createSealedFolder(
     if (root) throw sealedRefusal("takes one Memory folder at the top");
   }
   const id = newId();
+  const baseGuard = q`exists (select 1 from spaces sp where sp.id = ${ownerId} and sp.kind = 'personal' and sp.deleted_at is null)`;
+  const fullGuard = opts?.writeGuard
+    ? q`(${baseGuard} and (${opts.writeGuard}))`
+    : baseGuard;
   try {
     await insertFolder(env, {
       id,
@@ -1124,7 +1195,7 @@ export async function createSealedFolder(
       kind: SEALED_KIND,
       createdBy: ownerId,
       actor: userActor(ownerId),
-      guard: q`exists (select 1 from spaces sp where sp.id = ${ownerId} and sp.kind = 'personal' and sp.deleted_at is null)`,
+      guard: fullGuard,
     });
   } catch (e) {
     // A racing create of the same sealed folder returns it.
@@ -1178,23 +1249,49 @@ export async function createSealedPage(
   input: Omit<PublishInput, "id" | "spaceId" | "visibility">,
   ctx?: Ctx,
   /** The agent that makes the page (save_memory), so the version carries it. */
-  opts?: { agent?: AgentAttr | null },
+  opts?: {
+    agent?: AgentAttr | null;
+    writeGuard?: {
+      sql: string;
+      params: unknown[];
+      beforeCommit?: () => Promise<void>;
+    };
+    beforeStatements?: D1PreparedStatement[];
+    afterStatements?: (args: {
+      id: string;
+      now: number;
+      manifest: string;
+      expectedNewVersion?: number;
+    }) => D1PreparedStatement[];
+    /** True when `beforeStatements` creates the sealed folder inside the same D1 batch. */
+    pendingFolder?: boolean;
+  },
 ): Promise<PublishResult> {
   // A guest has no Memory: the same 404 any non-member gets.
   if (isGuestRole(owner.role)) throw notFound();
-  const f = await readFolder(env, folderId);
-  if (!f || f.spaceId !== owner.id) throw notFound();
-  if (!isSealedKind(f.kind))
-    throw sealedRefusal("page goes in a sealed folder");
-  if (f.deletedAt !== null) throw parentInTrash();
-  return publish(
+  if (!opts?.pendingFolder) {
+    const f = await readFolder(env, folderId);
+    if (!f || f.spaceId !== owner.id) throw notFound();
+    if (!isSealedKind(f.kind))
+      throw sealedRefusal("page goes in a sealed folder");
+    if (f.deletedAt !== null) throw parentInTrash();
+  }
+  const { publishNative } = await import("./version-writes.js");
+  return publishNative(
     env,
     owner,
     { ...input, visibility: "private" } as PublishInput,
     opts?.agent ?? null,
     ctx,
     "create",
-    { noCreator: true, sealedFolderId: folderId },
+    {
+      noCreator: true,
+      sealedFolderId: folderId,
+      writeGuard: opts?.writeGuard,
+      beforeStatements: opts?.beforeStatements,
+      pendingFolder: opts?.pendingFolder,
+      afterStatements: opts?.afterStatements,
+    },
   );
 }
 

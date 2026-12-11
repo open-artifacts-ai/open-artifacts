@@ -7,6 +7,8 @@
   cursor: pointer;
 }
 .pass-box {
+  flex: 0 0 100%;
+  width: 100%;
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
   border-radius: 10px;
@@ -188,4 +190,12 @@
 .pass-history p {
   text-align: center;
   overflow-wrap: anywhere;
+}
+
+/* Keep focusable text field >= 16px on touch / phone viewports so iOS Safari
+   does not auto-zoom on focus. */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .pass-reason {
+    font-size: max(16px, 1rem);
+  }
 }

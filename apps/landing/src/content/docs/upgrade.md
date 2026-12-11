@@ -32,7 +32,7 @@ A release may contain a reviewed migration that removes data. Before upgrading, 
 
    If `TAG` comes back empty or `curl` fails, stop and tell the user: "Open Artifacts has no stable release yet; check back later."
 
-   An instance below 0.109.0 upgrades to `v0.109.0` first, then to the latest: from 0.109.0 the agent bus's storage ships one release before the code that turns it on. Setup stops with `action_required` and says so.
+   An instance below `0.372.3` upgrades through `v0.372.3` before taking the latest release. This bridge deploys the StreamHub class before the next release binds it. If the instance is older than `0.109.0`, upgrade to `v0.109.0` first for the earlier BusHub bridge, then to `v0.372.3`. Setup reports the required intermediate version with `action_required`.
 4. **Install dependencies:** `pnpm install --frozen-lockfile`.
 5. **Preview, if you like:** `pnpm --reporter=silent oa:setup --upgrade --check --json` is read-only. It reports each step as `done` or `todo` without changing anything, so you can see what the upgrade would do. Steps that always run show `todo`; that isn't pending work.
 6. **Record a restore point before every upgrade.** Replace `<name>` with the install name. Save the version ID serving 100% of the current Worker deployment and the D1 Time Travel bookmark. Stop if either is unavailable.

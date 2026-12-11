@@ -25,6 +25,7 @@ import {
   type KeyRef,
   MENTIONS_MAX,
   type Member,
+  type MemoryProposalMeta,
   type MentionDelivery,
   type PageAgent,
   type PassAskBody,
@@ -50,8 +51,12 @@ import {
   type PageProof,
   pageOf,
   type RequestCaller,
+  readActorMovePreviews,
   readableTitles,
   readCommentThreads,
+  recheck,
+  releaseAskAnswerLock,
+  reserveAskAnswerLock,
   setThreadStatus,
   storeCall,
 } from "../page-reads/index.js";
@@ -177,6 +182,11 @@ import {
   matchesAsker,
   personalPick,
 } from "./comment-provenance.js";
+import {
+  hasAgentReaction,
+  reactionsView,
+  reactionUserIds,
+} from "./comment-reactions.js";
 import {
   COMMENTS_MAX_REPLIES,
   type CommentStatus,
@@ -373,14 +383,19 @@ export async function checkAnchor(
   if (input.kind === "note") return { anchor: input, version: current };
   const version = input.version ?? current;
   if (input.kind === "pin") {
-    const format = await versionFormat(env, a.id, a.format, version);
+    const format = await versionFormat(env, a.id, version);
     if (format === null)
       throw new ApiError(
         "anchor_not_in_version",
         "That version does not exist",
       );
     // v1 pins are for images and pdf; on html the hash is a free channel into the frame.
-    if (format === "html")
+    if (format === "slides")
+      throw new ApiError(
+        "invalid_anchor",
+        "Slides support whole-deck notes only.",
+      );
+    if (format === "html" || format === "design")
       throw new ApiError("invalid_anchor", "Pins are not available on html", [
         { path: ["kind"], message: "Pins are not available on html" },
       ]);
@@ -399,7 +414,7 @@ export async function checkAnchor(
     };
   }
   await beforeVerify?.();
-  const found = await verifyQuote(env, a.id, a.format, version, input);
+  const found = await verifyQuote(env, a.id, version, input);
   // An html page's own code receives the anchor in the frame: its free-text
   // block hint is never stored.
   const { block: kept, ...rest } = input;
@@ -653,7 +668,8 @@ const hasAgent = (c: StoredComment): boolean =>
   !!c.mentions?.length ||
   !!c.notified?.length ||
   !!c.ask?.answer?.by.agent ||
-  !!c.ask?.to.some((p) => p.kind === "agent");
+  !!c.ask?.to.some((p) => p.kind === "agent") ||
+  hasAgentReaction(c.reactions);
 
 async function ctxFor(
   env: Env,
@@ -894,6 +910,7 @@ async function threadViews(
   artifactId: string,
   threads: StoredThread[],
   viewer: CommentViewer,
+  opts?: { skipBus?: boolean },
 ): Promise<Thread[]> {
   const ids = new Set<string>();
   for (const t of threads) {
@@ -970,25 +987,79 @@ async function threadViews(
       ),
     ),
   );
-  await withWaiting(
-    env,
-    viewer,
-    threads.flatMap((t) => t.comments),
-    out.flatMap((t) => t.comments),
-  );
-  await withBusy(
-    env,
-    viewer,
-    threads.flatMap((t) => t.comments),
-    out.flatMap((t) => t.comments),
-  );
+  if (!opts?.skipBus) {
+    await withWaiting(
+      env,
+      viewer,
+      threads.flatMap((t) => t.comments),
+      out.flatMap((t) => t.comments),
+    );
+    await withBusy(
+      env,
+      viewer,
+      threads.flatMap((t) => t.comments),
+      out.flatMap((t) => t.comments),
+    );
+  }
   await withRequestFacts(
     env,
     viewer,
     threads.flatMap((t) => t.comments),
     out.flatMap((t) => t.comments),
   );
+  await withFolderMovePreview(
+    env,
+    viewer,
+    threads.flatMap((t) => t.comments),
+    out.flatMap((t) => t.comments),
+  );
   return out;
+}
+
+const FOLDER_MOVE_CONFIRM_PREFIX = "confirm_folder_move_";
+
+/**
+ * #1499: hydrates private recipient & folder-path preview text on bound folder
+ * move Ask cards strictly for the requesting actor's interactive browser
+ * session (`viewer.interactive === true && viewer.agent === undefined`).
+ * MCP callers, PAT/OAuth token callers, other readers, guests, and edited
+ * cards never receive recipient PII or destination paths.
+ */
+async function withFolderMovePreview(
+  env: Env,
+  viewer: CommentViewer,
+  stored: StoredComment[],
+  views: Comment[],
+): Promise<void> {
+  if (
+    viewer.userId === null ||
+    viewer.interactive !== true ||
+    viewer.agent !== undefined ||
+    viewer.guest === true
+  )
+    return;
+  const ids: string[] = [];
+  for (let i = 0; i < stored.length; i++) {
+    const c = stored[i];
+    if (!c || c.deleted || c.editedAt || maskedFor(c, viewer)) continue;
+    if (
+      c.ask?.options.some((o) => o.id.startsWith(FOLDER_MOVE_CONFIRM_PREFIX))
+    ) {
+      ids.push(c.id);
+    }
+  }
+  if (ids.length === 0) return;
+  const previews = await readActorMovePreviews(env, viewer.userId, ids);
+  if (previews.size === 0) return;
+  for (let i = 0; i < stored.length; i++) {
+    const c = stored[i];
+    const v = views[i];
+    if (!c || !v) continue;
+    const p = previews.get(c.id);
+    if (!p) continue;
+    v.body = p.previewBody;
+    if (v.ask) v.ask.question = p.previewQuestion;
+  }
 }
 
 /**
@@ -1284,6 +1355,7 @@ function userIds(c: StoredComment, into: Set<string>): void {
   for (const m of c.notified ?? []) if (m.owner) into.add(m.owner);
   for (const id of c.people ?? []) into.add(id);
   if (c.askedBy) into.add(c.askedBy.userId);
+  reactionUserIds(c.reactions, into);
   if (!c.ask) return;
   for (const p of c.ask.to) into.add(p.kind === "user" ? p.key : p.owner);
   if (c.ask.answer?.by.kind === "user") into.add(c.ask.answer.by.ref);
@@ -1586,6 +1658,7 @@ const maskHeld = (v: Comment): Comment => {
             shape: undefined,
             signoffState: undefined,
             signoffAction: undefined,
+            memoryProposal: undefined,
             canPass: undefined,
             canAddToAnswer: undefined,
             answer: undefined,
@@ -1679,6 +1752,9 @@ const commentOfRaw = (
               : {}),
             to: c.ask.to.map((p) => partyView(p, viewer, users, c.createdAt)),
             ...(c.ask.confirm ? { confirm: c.ask.confirm } : {}),
+            ...(c.ask.memoryProposal
+              ? { memoryProposal: c.ask.memoryProposal }
+              : {}),
             ...(c.ask.replaces ? { replaces: c.ask.replaces } : {}),
             ...(c.ask.replacedBy ? { replacedBy: c.ask.replacedBy } : {}),
             ...(c.ask.withdrawn
@@ -1820,6 +1896,9 @@ const commentOfRaw = (
           })),
         }
       : {}),
+    ...(c.reactions?.length
+      ? { reactions: reactionsView(c.reactions, viewer, users) }
+      : {}),
   };
 };
 
@@ -1844,6 +1923,7 @@ async function commentView(
   await withWaiting(env, viewer, [c], [out]);
   await withBusy(env, viewer, [c], [out]);
   await withRequestFacts(env, viewer, [c], [out]);
+  await withFolderMovePreview(env, viewer, [c], [out]);
   return out;
 }
 
@@ -1972,7 +2052,18 @@ export async function listThread(
   viewer: CommentViewer,
   threadId: string,
   commentId?: string,
-  opts?: { withCursor?: boolean; withPassMembers?: boolean },
+  opts?: {
+    withCursor?: boolean;
+    withPassMembers?: boolean;
+    /** Exact comment IDs to extract and project from the single `commentsGet` read (omitting unrelated replies before `threadViews`). */
+    commentIds?: ReadonlySet<string>;
+    /** Skip BusHub live status lookups (`withWaiting` / `waitingOf` and `withBusy` / `busyOf`) when callers do not render live waiting/busy badges. */
+    skipBus?: boolean;
+    /** Pre-fetched raw `StoredThread` for request-scoped reuse without issuing a second `commentsGet` DO read. */
+    rawThread?: StoredThread;
+    /** Optional callback invoked with the capped raw `StoredThread` after `commentsGet` so request-scoped loaders can reuse only needed comments. */
+    onRawThread?: (thread: StoredThread) => void;
+  },
 ): Promise<CommentList & { passMembers?: string[] }> {
   // The one thread straight from the store, not the page's capped list, so a
   // thread past the list's 500-thread or size budget is still found. The store
@@ -1981,29 +2072,40 @@ export async function listThread(
   // row beyond that ever appears.
   let full: StoredThread;
   let latest: LatestActivity = { at: null, n: 0 };
-  try {
-    if (opts?.withCursor) {
-      const got = await call(() =>
-        stub(env, artifactId).commentsGetWithLatest(threadId),
-      );
-      full = got.thread;
-      latest = got.latest;
-    } else {
-      full = await call(() => stub(env, artifactId).commentsGet(threadId));
+  const fromCache = Boolean(opts?.rawThread && !opts.withCursor);
+  if (opts?.rawThread && !opts.withCursor) {
+    full = opts.rawThread;
+  } else {
+    try {
+      if (opts?.withCursor) {
+        const got = await call(() =>
+          stub(env, artifactId).commentsGetWithLatest(threadId),
+        );
+        full = got.thread;
+        latest = got.latest;
+      } else {
+        full = await call(() => stub(env, artifactId).commentsGet(threadId));
+      }
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "not_found")
+        throw new ApiError(
+          "not_found",
+          "No such thread on this artifact. Get threadId from list_comments.",
+        );
+      throw e;
     }
-  } catch (e) {
-    if (e instanceof ApiError && e.code === "not_found")
-      throw new ApiError(
-        "not_found",
-        "No such thread on this artifact. Get threadId from list_comments.",
-      );
-    throw e;
   }
   const cap = COMMENTS_MAX_REPLIES + 1;
   const truncated = full.comments.length > cap;
   const t = truncated
     ? { ...full, comments: full.comments.slice(0, cap) }
     : full;
+  if (viewer.caller) {
+    await recheck(env, artifactId, viewer.caller, "comments.enabled");
+  }
+  if (!fromCache) {
+    opts?.onRawThread?.(t);
+  }
   let kept = t;
   if (commentId !== undefined) {
     const at = t.comments.findIndex((c) => c.id === commentId);
@@ -2011,8 +2113,21 @@ export async function listThread(
       throw new ApiError("not_found", "No such comment in this thread.");
     const keep = new Set([0, Math.max(0, at - 1), at]);
     kept = { ...t, comments: t.comments.filter((_, n) => keep.has(n)) };
+  } else if (opts?.commentIds !== undefined) {
+    kept = {
+      ...t,
+      comments: t.comments.filter((c) => opts.commentIds?.has(c.id)),
+    };
   }
-  const threads = await threadViews(env, artifactId, [kept], viewer);
+  const threads =
+    opts?.commentIds !== undefined && kept.comments.length === 0
+      ? []
+      : await threadViews(env, artifactId, [kept], viewer, {
+          skipBus: opts?.skipBus,
+        });
+  if (viewer.caller) {
+    await recheck(env, artifactId, viewer.caller, "comments.enabled");
+  }
   const target =
     opts?.withPassMembers && commentId !== undefined
       ? t.comments.find((c) => c.id === commentId)
@@ -2318,10 +2433,16 @@ export type ExtrasOpts = {
   after?: Announce;
   /** #2478: called with the comment as stored (its mention rows included), before the view is built. */
   written?: (c: StoredComment) => void;
+  /** #4142: called right after the thread row is persisted in the DO (before view/post-write reads), for caller rollback. */
+  onThreadWritten?: (threadId: string, rootCommentId: string) => void;
   /** #2511: the request's own caller, for a replacement on another artifact. */
   caller?: Caller;
   /** #3882: reply mirrors an own-words decision already indexed on the ask. */
   ownWordsMirror?: boolean;
+  /** #3846/#1218: server-authored metadata for an always-on global memory proposal card. */
+  memoryProposal?: MemoryProposalMeta;
+  /** #1218: server-preallocated thread & root comment IDs so D1 bindings exist BEFORE the DO card becomes answerable. */
+  preallocatedIds?: { threadId: string; commentId: string };
 };
 
 type Resolved = {
@@ -2831,6 +2952,7 @@ async function resolveExtras(
     ask = {
       ...(askIn.shape ? { shape: askIn.shape } : {}),
       ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
+      ...(opts.memoryProposal ? { memoryProposal: opts.memoryProposal } : {}),
       question: askIn.question,
       options: askIn.options.sort(
         (a, b) => Number(!!b.picture) - Number(!!a.picture),
@@ -3296,6 +3418,12 @@ async function addThreadInner(
   try {
     t = await call(() =>
       stub(env, a.id).commentsAdd({
+        ...(opts.preallocatedIds
+          ? {
+              threadId: opts.preallocatedIds.threadId,
+              commentId: opts.preallocatedIds.commentId,
+            }
+          : {}),
         actor: actorOf(who),
         rate: rateKeyOf(who),
         counted: true,
@@ -3340,6 +3468,7 @@ async function addThreadInner(
       throw e;
     }
   }
+  if (root) opts.onThreadWritten?.(t.id, root.id);
   if (claim) {
     if (root) await bindPictures(env, claim.holder, t.id, root.id);
     else await releasePictures(env, claim.holder);
@@ -3891,7 +4020,13 @@ async function storedAsk(
   const c = t.comments.find((x) => x.id === commentId);
   const ask = c?.ask;
   if (!c || !ask) throw new ApiError("not_found", "Not found");
-  return { ask, status: t.status, author: c.author.ref, held: c.held ?? [] };
+  return {
+    ask,
+    status: t.status,
+    author: c.author.ref,
+    held: c.held ?? [],
+    editedAt: c.editedAt,
+  };
 }
 
 /** #2381: the ask's decider: the person the asker named, else the asker's own user. */
@@ -3940,18 +4075,26 @@ export async function answerAsk(
   /** #2381: the caller may edit the page (the decider must), and is a guest-role member. */
   caps: { canDecide: boolean; guest: boolean },
   reason?: string,
+  /**
+   * Optional hook for server-action Ask cards (e.g., folder move confirmation):
+   * reserves an exclusive DO lock + consumes the minute rate limit + checks
+   * unedited/open state BEFORE running `run`, then records the answer in the DO
+   * under that lock (releasing the lock if `run` fails).
+   */
+  beforeCommit?: {
+    requireUnedited: boolean;
+    requireUnanswered?: boolean;
+    allowIdempotentSameOption?: boolean;
+    onLockConflict?: () => Promise<boolean>;
+    run: () => Promise<void>;
+  },
 ): Promise<Comment> {
   const ownWords = typeof pick === "string" ? undefined : pick.ownWords;
   const optionId = typeof pick === "string" ? pick : "";
   // A guest (role or guest cap) picks nothing; a restricted or capped member still can.
   if (viewer.guest === true || (await guestWho(env, who)))
     throw new ApiError("forbidden", "Only the people asked can answer");
-  const { ask, status, author, held } = await storedAsk(
-    env,
-    artifactId,
-    threadId,
-    commentId,
-  );
+  const { ask, held } = await storedAsk(env, artifactId, threadId, commentId);
   // #2577: an ask held for this person's agents is not theirs to answer blind:
   // their agent or token reads a placeholder, so it cannot pick on it.
   if (
@@ -3969,26 +4112,99 @@ export async function answerAsk(
       "A newer ask replaced this one: pick on that",
     );
   if (ask.withdrawn) throw new ApiError("withdrawn", "This ask was withdrawn");
-  const {
-    comment: c,
-    unchanged,
-    decided,
-  } = await call(() =>
-    stub(env, artifactId).commentsAnswer({
-      threadId,
-      commentId,
-      by: actorOf(who),
-      optionId,
-      ...(typeof pick !== "string" && pick.addToAnswer
-        ? { addToAnswer: pick.addToAnswer }
-        : {}),
-      ...(ownWords !== undefined ? { ownWords } : {}),
-      rate: rateKeyOf(who),
-      ...(reason ? { reason } : {}),
-      canDecide: caps.canDecide,
-      guest: caps.guest,
-    }),
-  );
+  let lockId: string | undefined;
+  let allowAlreadyCommitted = false;
+  let expectedEditedAt: string | null | undefined;
+  let idempotentComment: StoredComment | undefined;
+  if (beforeCommit) {
+    const addToAnswer = typeof pick === "string" ? undefined : pick.addToAnswer;
+    if (
+      ownWords !== undefined ||
+      addToAnswer !== undefined ||
+      !ask.options.some((o) => o.id === optionId)
+    )
+      throw new ApiError("bad_request", "Unknown option");
+    if (who.kind !== "user" || who.typed !== true || who.agent)
+      throw new ApiError(
+        "conflict",
+        "The original move confirmation card requires your direct approval.",
+      );
+    const reserved = await reserveAskAnswerLock(
+      env,
+      artifactId,
+      {
+        threadId,
+        commentId,
+        by: actorOf(who),
+        optionId,
+        ...(ownWords !== undefined ? { ownWords } : {}),
+        ...(addToAnswer !== undefined ? { addToAnswer } : {}),
+        ...(reason ? { reason } : {}),
+        rate: rateKeyOf(who),
+        canDecide: caps.canDecide,
+        requireUnedited: beforeCommit.requireUnedited,
+        ...(beforeCommit.requireUnanswered ? { requireUnanswered: true } : {}),
+        ...(beforeCommit.allowIdempotentSameOption
+          ? { allowIdempotentSameOption: true }
+          : {}),
+        ...(beforeCommit.onLockConflict ? { returnOnLockConflict: true } : {}),
+      },
+      beforeCommit.run,
+      beforeCommit.onLockConflict,
+    );
+    if (reserved.alreadyAnswered) {
+      idempotentComment = reserved.comment;
+    } else if (reserved.alreadyCommitted) {
+      allowAlreadyCommitted = true;
+      expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+    } else {
+      lockId = reserved.lockId;
+      expectedEditedAt = beforeCommit.requireUnedited ? null : undefined;
+    }
+  }
+  let answerResult: {
+    comment: StoredComment;
+    unchanged: boolean;
+    decided: boolean;
+  };
+  if (idempotentComment) {
+    answerResult = {
+      comment: idempotentComment,
+      unchanged: true,
+      decided: true,
+    };
+  } else {
+    try {
+      answerResult = await call(() =>
+        stub(env, artifactId).commentsAnswer({
+          threadId,
+          commentId,
+          by: actorOf(who),
+          optionId,
+          ...(typeof pick !== "string" && pick.addToAnswer
+            ? { addToAnswer: pick.addToAnswer }
+            : {}),
+          ...(ownWords !== undefined ? { ownWords } : {}),
+          rate: rateKeyOf(who),
+          ...(lockId
+            ? { counted: true, lockId }
+            : allowAlreadyCommitted
+              ? { counted: true, allowAlreadyCommitted: true }
+              : {}),
+          ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+          ...(reason ? { reason } : {}),
+          canDecide: caps.canDecide,
+          guest: caps.guest,
+        }),
+      );
+    } catch (err) {
+      if (lockId) {
+        await releaseAskAnswerLock(env, artifactId, commentId, lockId);
+      }
+      throw err;
+    }
+  }
+  const { comment: c, unchanged, decided } = answerResult;
   // #2458: a risky decision (a passkey ask, or any option names an action, so
   // moving to a plain option is logged too) is audited once the DO has it, keyed on the decision itself (its
   // stored time), so a retry or an unchanged repeat inserts nothing twice, and
@@ -4700,7 +4916,7 @@ async function fillReplacedTitles(
   );
   if (withdrawn.length === 0) return;
   // The request's own caller (its cap included), never a fresh uncapped one;
-  // none (a test, a job): no page is readable, so every ref is dropped (#3891).
+  // none (a test, a job): no page is readable, so every ref is dropped (#3891, #4201).
   const titles = viewer.caller
     ? await readableTitles(
         env,
@@ -4708,6 +4924,7 @@ async function fillReplacedTitles(
         withdrawn.flatMap((w) =>
           w.replacedBy ? [w.replacedBy.artifactId] : [],
         ),
+        { comments: true },
       )
     : new Map<string, string>();
   for (const w of withdrawn) {
@@ -4731,13 +4948,15 @@ export async function setStatus(
   who: CommentWho,
   viewer: CommentViewer,
   status: CommentStatus,
+  onChanged?: (changed: boolean) => void,
 ): Promise<Thread> {
   const artifactId = pageOf(proof, "comments.write");
   return setThreadStatus(
     env,
     proof,
     { threadId, status, actor: actorOf(who), rate: rateKeyOf(who) },
-    async (t) => {
+    async (t, changed) => {
+      onChanged?.(changed);
       await indexStatus(env, artifactId, threadId, status);
       invalidateAskSlotsCache(artifactId);
       return (await threadViews(env, artifactId, [t], viewer))[0] as Thread;

@@ -10,6 +10,7 @@ import {
   InboxMuteSchema,
   type InboxMutes,
   InboxMutesSchema,
+  InboxReadResultSchema,
   type Me,
   type NotificationPrefs,
   NotificationPrefsSchema,
@@ -18,6 +19,7 @@ import {
 import {
   type InfiniteData,
   type QueryClient,
+  type QueryKey,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -34,9 +36,11 @@ import {
   ListSchema as InboxSchema,
   LaterItemSchema,
 } from "./contract";
-import { countsOf } from "./model";
 
 export const inboxKey = ["inbox"] as const;
+export const inboxUnreadKey = ["inbox", "unread"] as const;
+const inboxSearchListsKey = ["inbox-search", "list"] as const;
+const inboxSearchFacetsKey = ["inbox-search", "facets"] as const;
 /** How often the bell's counts (and an open list) refresh while the tab is visible. */
 export const INBOX_REFRESH_MS = 60_000;
 
@@ -77,16 +81,19 @@ const syncMe = (qc: QueryClient, counts: Inbox["counts"]) =>
   );
 
 /** The open list: the first page and any shown with "Show more"; it refreshes like the bell while open. */
-export function useInbox(open: boolean) {
+export function useInbox(open: boolean, opts?: { unreadOnly?: boolean }) {
   const qc = useQueryClient();
+  const unreadOnly = opts?.unreadOnly === true;
   const q = useInfiniteQuery({
-    queryKey: inboxKey,
+    queryKey: unreadOnly ? inboxUnreadKey : inboxKey,
     initialPageParam: null as string | null,
     queryFn: async ({ signal, pageParam }) => {
+      const sp = new URLSearchParams();
+      if (unreadOnly) sp.set("unread", "1");
+      if (pageParam) sp.set("cursor", pageParam);
+      const qs = sp.toString();
       const page = await api.get(
-        pageParam
-          ? `${R.meInbox}?cursor=${encodeURIComponent(pageParam)}`
-          : R.meInbox,
+        qs ? `${R.meInbox}?${qs}` : R.meInbox,
         InboxSchema,
         signal,
       );
@@ -102,35 +109,85 @@ export function useInbox(open: boolean) {
   return { ...q, inbox: q.data ? flatInbox(q.data) : undefined };
 }
 
+const isCountedUnread = (x: InboxItem) =>
+  x.kind !== "away" && x.readAt === null;
+
 /**
- * Every page through `f` (index 0 is the first). The counts move by what changed
- * in the loaded pages, from the server's own counts: they also cover items not
- * loaded (Needs you is capped, Updates page on), so they are never recounted here.
+ * Every page through `f` (index 0 is the first) across all cached inbox queries
+ * (`["inbox"]` and `["inbox", "unread"]`). Deduplicates changed item IDs
+ * across caches so marking an older unread item that only exists in the
+ * `unreadOnly` popover cache always decrements the bell badge optimistically
+ * without double-counting items present in both caches.
  */
-function editPages(qc: QueryClient, f: (p: Inbox, i: number) => Inbox) {
-  const cur = qc.getQueryData<Pages>(inboxKey);
-  if (!cur?.pages[0]) return;
-  const tally = (pages: Inbox[]) =>
-    countsOf({
-      needsYou: pages[0]?.needsYou ?? [],
-      updates: pages.flatMap((p) => p.updates),
-    });
-  const pages = cur.pages.map(f);
-  const was = tally(cur.pages);
-  const now = tally(pages);
-  const base = cur.pages[0].counts;
-  const counts = {
-    needsYou: Math.max(0, base.needsYou + now.needsYou - was.needsYou),
-    unreadUpdates: Math.max(
-      0,
-      base.unreadUpdates + now.unreadUpdates - was.unreadUpdates,
-    ),
-  };
-  qc.setQueryData<Pages>(inboxKey, {
-    ...cur,
-    pages: pages.map((p, i) => (i === 0 ? { ...p, counts } : p)),
+function editPages(
+  qc: QueryClient,
+  f: (p: Inbox, i: number) => Inbox,
+  opts?: { clearAllUnread?: boolean },
+) {
+  const entries = qc.getQueriesData<Pages>({ queryKey: inboxKey });
+  const transformed: Array<[QueryKey, Pages, Inbox[]]> = [];
+  const addedNeeds = new Set<string>();
+  const removedNeeds = new Set<string>();
+  const markedUnread = new Set<string>();
+  const markedRead = new Set<string>();
+
+  for (const [key, cur] of entries) {
+    if (!cur?.pages[0]) continue;
+    const pages = cur.pages.map(f);
+    transformed.push([key, cur, pages]);
+
+    const prevNeeds = new Set(cur.pages[0].needsYou.map((x) => x.id));
+    const nextNeeds = new Set((pages[0]?.needsYou ?? []).map((x) => x.id));
+    for (const id of prevNeeds) if (!nextNeeds.has(id)) removedNeeds.add(id);
+    for (const id of nextNeeds) if (!prevNeeds.has(id)) addedNeeds.add(id);
+
+    const prevUnread = new Set(
+      cur.pages
+        .flatMap((p) => p.updates)
+        .filter(isCountedUnread)
+        .map((x) => x.id),
+    );
+    const nextUnread = new Set(
+      pages
+        .flatMap((p) => p.updates)
+        .filter(isCountedUnread)
+        .map((x) => x.id),
+    );
+    for (const id of prevUnread) if (!nextUnread.has(id)) markedRead.add(id);
+    for (const id of nextUnread) if (!prevUnread.has(id)) markedUnread.add(id);
+  }
+
+  const deltaNeeds = addedNeeds.size - removedNeeds.size;
+  const deltaUnread = markedUnread.size - markedRead.size;
+
+  const applyDelta = (base: Inbox["counts"]): Inbox["counts"] => ({
+    needsYou: Math.max(0, base.needsYou + deltaNeeds),
+    unreadUpdates: opts?.clearAllUnread
+      ? 0
+      : Math.max(0, base.unreadUpdates + deltaUnread),
   });
-  syncMe(qc, counts);
+
+  for (const [key, cur, pages] of transformed) {
+    const base = cur.pages[0]?.counts;
+    if (!base) continue;
+    const counts = applyDelta(base);
+    qc.setQueryData<Pages>(key, {
+      ...cur,
+      pages: pages.map((p, i) => (i === 0 ? { ...p, counts } : p)),
+    });
+  }
+
+  qc.setQueryData<Me>(qk.me, (me) =>
+    me?.inbox ? { ...me, inbox: applyDelta(me.inbox) } : me,
+  );
+  return { deltaNeeds, deltaUnread };
+}
+
+function invalidateAllInbox(qc: QueryClient) {
+  void qc.invalidateQueries({ queryKey: inboxKey });
+  void qc.invalidateQueries({ queryKey: inboxSearchListsKey });
+  void qc.invalidateQueries({ queryKey: inboxSearchFacetsKey });
+  void qc.invalidateQueries({ queryKey: qk.me, exact: true });
 }
 
 /**
@@ -141,6 +198,7 @@ const useEdit = <V, T>(
   send: (v: V) => Promise<T>,
   edit?: (page: Inbox, v: V) => Inbox,
   failed?: (e: unknown) => void,
+  opts?: { clearAllUnread?: boolean },
 ) => {
   const qc = useQueryClient();
   return useMutation({
@@ -148,25 +206,32 @@ const useEdit = <V, T>(
     onMutate: async (v: V) => {
       if (!edit) return { prev: undefined, me: undefined };
       await qc.cancelQueries({ queryKey: inboxKey });
-      const prev = qc.getQueryData<Pages>(inboxKey);
+      const prev: [QueryKey, Pages | undefined][] = qc.getQueriesData<Pages>({
+        queryKey: inboxKey,
+      });
       const me = qc.getQueryData<Me>(qk.me);
-      editPages(qc, (p) => edit(p, v));
+      editPages(qc, (p) => edit(p, v), opts);
       return { prev, me };
     },
     onError: (e, _v, ctx) => {
-      if (ctx?.prev) qc.setQueryData(inboxKey, ctx.prev);
+      if (ctx?.prev) {
+        for (const [key, data] of ctx.prev) qc.setQueryData(key, data);
+      }
       if (ctx?.me) qc.setQueryData(qk.me, ctx.me);
       failed?.(e);
     },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: inboxKey });
-      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+      invalidateAllInbox(qc);
     },
   });
 };
 
 const readNow = (x: InboxItem) =>
   x.readAt === null ? { ...x, readAt: new Date().toISOString() } : x;
+
+/** A write here that failed: the app's error copy, never silence. */
+export const failedToast = (e: unknown) =>
+  toast({ title: errorCopy(e, "Couldn't save that."), tone: "danger" });
 
 export const useMarkRead = () =>
   useEdit(
@@ -175,17 +240,86 @@ export const useMarkRead = () =>
       ...p,
       updates: p.updates.map((x) => (ids.includes(x.id) ? readNow(x) : x)),
     }),
+    failedToast,
   );
 
 export const useReadAll = () =>
   useEdit(
     () => api.send("POST", R.meInboxReadAll, undefined),
     (p) => ({ ...p, updates: p.updates.map(readNow) }),
+    failedToast,
+    { clearAllUnread: true },
   );
 
-/** A write here that failed: the app's error copy, never silence. */
-export const failedToast = (e: unknown) =>
-  toast({ title: errorCopy(e, "Couldn't save that."), tone: "danger" });
+const threadParamOf = (href: string): string | null => {
+  try {
+    return new URL(href, "https://x.invalid").searchParams.get("thread");
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Marks unread comment/reply updates read for a viewed artifact (and optional
+ * visible thread IDs) when viewing the artifact page. Refetches inbox and `/me`
+ * queries when the server cleared at least one item or when the client
+ * optimistically decremented cached unread counts (so a stale cache returning
+ * `read: 0` still reconciles the badge).
+ */
+export const useMarkArtifactUpdatesRead = () => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: {
+      artifactId: string;
+      threadId?: string;
+      threadIds?: string[];
+      seenThrough?: string;
+    }) => api.send("POST", R.meInboxRead, v, InboxReadResultSchema),
+    onMutate: async (v) => {
+      await qc.cancelQueries({ queryKey: inboxKey });
+      const prev: [QueryKey, Pages | undefined][] = qc.getQueriesData<Pages>({
+        queryKey: inboxKey,
+      });
+      const me = qc.getQueryData<Me>(qk.me);
+      const threadSet =
+        v.threadId !== undefined || v.threadIds !== undefined
+          ? new Set([
+              ...(v.threadId ? [v.threadId] : []),
+              ...(v.threadIds ?? []),
+            ])
+          : null;
+      const cutoff =
+        v.seenThrough !== undefined ? Date.parse(v.seenThrough) : null;
+      const { deltaUnread } = editPages(qc, (p) => ({
+        ...p,
+        updates: p.updates.map((x) => {
+          if (x.readAt !== null || x.artifact?.id !== v.artifactId) return x;
+          if (threadSet) {
+            const tid = threadParamOf(x.href);
+            if (!tid || !threadSet.has(tid)) return x;
+          }
+          if (cutoff !== null && !Number.isNaN(cutoff)) {
+            const itemAt = Date.parse(x.createdAt);
+            if (!Number.isNaN(itemAt) && itemAt > cutoff) return x;
+          }
+          return readNow(x);
+        }),
+      }));
+      return { prev, me, optimisticRead: Math.max(0, -deltaUnread) };
+    },
+    onError: (_e, _v, ctx) => {
+      if (ctx?.prev) {
+        for (const [key, data] of ctx.prev) qc.setQueryData(key, data);
+      }
+      if (ctx?.me) qc.setQueryData(qk.me, ctx.me);
+    },
+    onSuccess: (res, _v, ctx) => {
+      if (res === undefined || res.read > 0 || (ctx?.optimisticRead ?? 0) > 0) {
+        invalidateAllInbox(qc);
+      }
+    },
+  });
+};
 
 /** The browser's IANA zone, so "morning" is 08:00 where the person is (#2762). */
 const laterBody = (

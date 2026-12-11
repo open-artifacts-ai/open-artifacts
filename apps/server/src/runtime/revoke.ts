@@ -58,6 +58,12 @@ export async function revokeGrantsResult(
  * Fire-and-forget form of closeRuntimeTargets: runs in waitUntil when a
  * context is given, so the response never waits on it. Never throws.
  */
+/**
+ * Closes runtime sockets for `ids`. Runs in waitUntil when `ctx` is given;
+ * when `ctx` is omitted (e.g. direct-share downgrades/revocations, #4201),
+ * awaits closure synchronously with retries on failed targets so connected
+ * sockets stop receiving live broadcasts immediately. Never throws.
+ */
 export async function closeRuntimeSockets(
   env: Pick<Env, "ARTIFACT_RUNTIME" | "DOC_ROOM" | "DB">,
   ids: readonly string[],
@@ -65,10 +71,15 @@ export async function closeRuntimeSockets(
   ctx?: Ctx,
   gone: GoneReason = "changed",
 ): Promise<void> {
-  const all = closeRuntimeTargets(env, ids, reason, gone).then(
-    () => undefined,
-    (e) => logError("close_sockets_failed", e),
-  );
+  const run = async () => {
+    let pending = [...new Set(ids)];
+    const attempts = ctx ? 1 : 3;
+    for (let attempt = 0; attempt < attempts && pending.length > 0; attempt++) {
+      const results = await closeRuntimeTargets(env, pending, reason, gone);
+      pending = results.filter((r) => !r.ok).map((r) => r.id);
+    }
+  };
+  const all = run().catch((e) => logError("close_sockets_failed", e));
   if (ctx) ctx.waitUntil(all);
   else await all;
 }

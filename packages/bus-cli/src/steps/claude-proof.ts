@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { daemonSocketPath } from "@oa/bus-adapter-claude-code";
+import { isDeepStrictEqual } from "node:util";
+import { daemonSocketPath, isNamedPipePath } from "@oa/bus-adapter-claude-code";
 import {
   type Doc,
   jsoncValue,
@@ -9,6 +10,7 @@ import {
   setJsoncValue,
 } from "@oa/bus-adapter-mcp-json";
 import { canonicalAddress, MAIN_INSTANCE } from "@oa/bus-daemon";
+import { isProxy, proxyCommand } from "./machine-proxy.ts";
 
 /**
  * #1822: Claude Code runs a `headersHelper` command when it connects to an
@@ -102,7 +104,8 @@ export function busStopped(
   const home = owner ?? join(userHome, ".oa-bus");
   try {
     if (!existsSync(home)) return true;
-    if (existsSync(daemonSocketPath(home))) return false;
+    const sock = daemonSocketPath(home);
+    if (!isNamedPipePath(sock) && existsSync(sock)) return false;
     return !opts.retired || !existsSync(join(home, "install.json"));
   } catch {
     return false;
@@ -129,7 +132,14 @@ export function isInstanceEntry(entry: unknown, origin: string): boolean {
   if (entry.type !== undefined && entry.type !== "http") return false;
   try {
     const u = new URL(entry.url);
-    return u.origin === origin && u.pathname.replace(/\/+$/, "") === "/mcp";
+    return (
+      !u.search &&
+      !u.hash &&
+      !u.username &&
+      !u.password &&
+      u.origin === origin &&
+      u.pathname.replace(/\/+$/, "") === "/mcp"
+    );
   } catch {
     return false;
   }
@@ -218,6 +228,7 @@ export type ProofRecord = {
   /** The project folder of a local-scope entry; none for user scope. */
   project?: string;
   original: string | null;
+  proxy?: { before: Doc | null; installed: Doc };
 };
 export type ProofIo = {
   /** The Claude config (`~/.claude.json`, or under CLAUDE_CONFIG_DIR). */
@@ -249,6 +260,11 @@ const asRecord = (p: unknown): ProofRecord | undefined =>
         entry: p.entry,
         ...(typeof p.project === "string" ? { project: p.project } : {}),
         original: p.original,
+        ...(isRecord(p.proxy) &&
+        (p.proxy.before === null || isRecord(p.proxy.before)) &&
+        isRecord(p.proxy.installed)
+          ? { proxy: { before: p.proxy.before, installed: p.proxy.installed } }
+          : {}),
       }
     : undefined;
 
@@ -337,6 +353,9 @@ export function installProof(
   busHome?: string,
   opts: {
     guard?: boolean;
+    machine?: boolean;
+    defaultName?: string | false;
+    configDir?: string;
     instance?: InstanceTarget;
     /** #3075: another bus's helper is taken over when this says that bus has stopped. */
     stopped?: (owner: string | undefined) => boolean;
@@ -346,7 +365,7 @@ export function installProof(
   const read = io.read ?? readText;
   const text = read(io.file);
   const { rest, proofs, config } = readRecord(io.record);
-  if (text === "") {
+  if (text === "" && !opts.machine) {
     // Recorded even before the file exists, so a later one is picked up.
     // An added instance never turns on main's automatic linking.
     if (!opts.guard && !opts.instance && config !== io.file)
@@ -355,11 +374,28 @@ export function installProof(
   }
   const records = [...proofs];
   let next = text;
-  for (const f of findEntries(
-    parseJsonc(text, io.file),
+  const doc = parseJsonc(text, io.file);
+  const found = findEntries(
+    doc,
     origin,
-    opts.instance,
-  )) {
+    opts.machine ? undefined : opts.instance,
+  );
+  let created: Found | undefined;
+  if (
+    opts.machine &&
+    opts.defaultName !== false &&
+    !found.length &&
+    !allEntries(doc).some((f) => isProxy(f.entry, origin))
+  ) {
+    const servers = isRecord(doc.mcpServers) ? doc.mcpServers : {};
+    const baseName = opts.defaultName ?? "open-artifacts";
+    let name = baseName;
+    for (let i = 2; Object.hasOwn(servers, name); i++)
+      name = `${baseName}-${i}`;
+    created = { name, entry: {}, scope: "user", path: ["mcpServers", name] };
+    found.push(created);
+  }
+  for (const f of found) {
     const at = recordOf(records, io.file, f.name, f.project);
     const rec = records[at];
     const cur = f.entry.headersHelper;
@@ -388,6 +424,31 @@ export function installProof(
       out.notes.push(
         `left the headersHelper of ${f.name} (${f.scope} scope) in ${io.file} as it is: it is not one oa-bus knows`,
       );
+      continue;
+    }
+    if (opts.machine) {
+      const installed = {
+        type: "stdio",
+        ...proxyCommand(busBin, origin, busHome),
+      };
+      if (opts.configDir)
+        Object.assign(installed, {
+          env: { ...installed.env, CLAUDE_CONFIG_DIR: opts.configDir },
+        });
+      const before = { ...f.entry };
+      if (original === null) delete before.headersHelper;
+      else before.headersHelper = original;
+      const made = {
+        file: io.file,
+        entry: f.name,
+        project: f.project,
+        original,
+        proxy: { before: f === created ? null : before, installed },
+      };
+      if (at < 0) records.push(made);
+      else records[at] = made;
+      next = setJsoncValue(next, f.path, installed);
+      out.changed.push({ entry: f.name, scope: f.scope });
       continue;
     }
     const tokenFile = original?.match(TOKEN_HELPER)?.[1];
@@ -449,6 +510,23 @@ export function uninstallProof(io: ProofIo, busHome?: string): boolean {
       proof.entry,
       "headersHelper",
     ];
+    if (proof.proxy) {
+      const entryPath = path.slice(0, -1);
+      let entry: unknown;
+      try {
+        entry = jsoncValue(t.text, entryPath);
+      } catch {
+        continue;
+      }
+      if (isDeepStrictEqual(entry, proof.proxy.installed)) {
+        t.text =
+          proof.proxy.before === null
+            ? removeJsoncValue(t.text, entryPath)
+            : setJsoncValue(t.text, entryPath, proof.proxy.before);
+        undone = true;
+      }
+      continue;
+    }
     let cur: unknown;
     try {
       cur = t.text === "" ? undefined : jsoncValue(t.text, path);
@@ -479,6 +557,7 @@ export type EntryState = {
   scope: Scope | "project";
   project?: string;
   state:
+    | "proxy"
     | "helper"
     | "missing"
     | "foreign"
@@ -551,6 +630,18 @@ export function proofReport(
   } catch {}
   const localNames = new Set<string>();
   if (doc) {
+    for (const f of allEntries(doc)) {
+      if (!isProxy(f.entry, origin)) continue;
+      const owner = isRecord(f.entry.env) ? f.entry.env.OA_BUS_HOME : undefined;
+      report.entries.push({
+        name: f.name,
+        scope: f.scope,
+        project: f.project,
+        state: owner === opts.busHome ? "proxy" : "other-bus",
+        owner: typeof owner === "string" ? owner : undefined,
+      });
+      if (f.scope === "local" && f.project === opts.cwd) localNames.add(f.name);
+    }
     for (const f of findEntries(doc, origin, opts.instance)) {
       const base = stateOf(f.entry.headersHelper);
       const form =

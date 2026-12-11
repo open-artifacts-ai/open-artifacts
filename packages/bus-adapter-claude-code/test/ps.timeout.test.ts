@@ -32,6 +32,6 @@ describe("ps timeouts", () => {
       .mockImplementationOnce(() => {
         throw timeout();
       });
-    expect(ancestorChain(50)).toEqual([50, 40]);
+    expect(ancestorChain(50, "darwin")).toEqual([50, 40]);
   });
 });

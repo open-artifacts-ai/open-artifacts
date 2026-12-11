@@ -352,13 +352,16 @@ describe("admit (link-only provider)", () => {
   const linksOf = (userId: string) =>
     count("identities where user_id = ?", userId);
 
-  it("an unverified address gets the same public response", async () => {
+  it("an unverified first attempt has the same result before and after an invite", async () => {
     const id = gh({ emailVerified: false });
-    await seedUser(id.email, "member");
-    expect(await admit(env, cfg(), id)).toEqual({
-      ok: false,
-      reason: "needs_code",
-    });
+    const first = await admit(env, cfg(), id);
+    const uid = await seedUser(id.email, "member");
+    expect(await admit(env, cfg(), id)).toEqual(first);
+    expect(first).toEqual({ ok: false, reason: "needs_code" });
+    expect(await linksOf(uid)).toBe(0);
+    expect(
+      await count("users where id=? and last_seen_at is not null", uid),
+    ).toBe(0);
   });
 
   it("a linked subject signs in as that user, keeping its role", async () => {

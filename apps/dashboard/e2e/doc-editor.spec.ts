@@ -59,9 +59,11 @@ test("two people and an agent, while editing", async ({ page }) => {
     "aria-pressed",
     "true",
   );
+  // #4139: normal editing and saving stays quiet (no "Saving…" or "Saved").
+  await expect(page.locator(".oa-docstate")).toHaveCount(0);
   await expect(
-    page.getByRole("status").filter({ hasText: "Saved" }),
-  ).toBeVisible();
+    page.getByRole("status").filter({ hasText: /Saving|Saved/ }),
+  ).toHaveCount(0);
   // Flags collapse to the caret and a dot after a move (a signal, not a sleep).
   for (const n of ["Maya Chen", "Sam Okafor", "Docs agent"])
     await expect
@@ -76,23 +78,28 @@ test("two people and an agent, while editing", async ({ page }) => {
   expect(await flagShown(page, "Docs agent")).toBe(false);
 });
 
-// #2756: the title shows once, in the doc, where it is edited. The title bar
-// keeps its h1 for screen readers, but takes no room, and has no rename.
+// The doc's title shows once, visibly in the title bar (with inline rename),
+// and is not repeated inside the doc canvas.
 for (const width of [1280, 390]) {
-  test(`the doc's title is not repeated in the title bar at ${width}`, async ({
+  test(`the doc's title shows once in the title bar and not in the doc canvas at ${width}`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 800 });
     await page.goto(`/a/${LANDING}?mock=doc`);
     await expect(page.locator(".ProseMirror")).toBeVisible();
-    await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue(
-      "Landing page",
-    );
-    const h1 = page.getByRole("heading", { level: 1, name: "Landing page" });
+    await expect(page.locator(".oa-doc-page .oa-doc-title")).toHaveCount(0);
+    await expect(page.locator(".oa-doc-page > input")).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Title" })).toHaveCount(0);
+    await expect(page.locator(".oa-doc-print-title")).toBeHidden();
+    const h1 = page
+      .locator(".oa-vt")
+      .getByRole("heading", { level: 1, name: "Landing page" });
     await expect(h1).toHaveCount(1);
     const box = await h1.boundingBox();
-    expect(box?.width ?? 0).toBeLessThanOrEqual(1);
-    await expect(page.getByRole("button", { name: "Rename" })).toHaveCount(0);
+    expect(box?.width ?? 0).toBeGreaterThan(1);
+    await expect(
+      page.locator(".oa-vt").getByRole("button", { name: "Landing page" }),
+    ).toHaveAttribute("data-rename-title", "");
   });
 }
 
@@ -110,6 +117,8 @@ test("the collaborative document prints in full without editor controls", async 
   await expect(page.locator("body")).toHaveAttribute("data-printed", "");
   await page.emulateMedia({ media: "print" });
   await expect(editor).toBeVisible();
+  await expect(page.locator(".oa-doc-print-title")).toBeVisible();
+  await expect(page.locator(".oa-doc-print-title")).toHaveText("Landing page");
   await expect(page.getByRole("toolbar")).toBeHidden();
   await expect(page.getByRole("button", { name: "More actions" })).toBeHidden();
   await expect(page.locator(".oa-doc-scroll")).toHaveCSS(
@@ -118,5 +127,121 @@ test("the collaborative document prints in full without editor controls", async 
   );
   await page.evaluate(() => window.dispatchEvent(new Event("afterprint")));
   await expect(editor).toBeHidden();
+  await expect(page.locator(".oa-doc-print-title")).toBeHidden();
   await expect(page.getByText(/choose Print \/ Save as PDF/i)).toBeVisible();
 });
+
+// #4139: normal edits show no Saving/Saved status, while Offline, View only,
+// and error states remain visible.
+test("hides Saving/Saved on normal edits while keeping Offline, View only, and doc_too_large visible", async ({
+  page,
+}, info) => {
+  await page.goto(`/a/${LANDING}?mock=doc`);
+  await expect(page.getByRole("toolbar")).toBeVisible();
+  await expect(page.locator(".ProseMirror")).toContainText("Launch plan");
+  await expect(page.locator(".oa-docstate")).toHaveCount(0);
+
+  // Typing triggers a normal save cycle without showing Saving… or Saved.
+  await page.locator(".ProseMirror").click();
+  await page.keyboard.type(" edited");
+  await expect(page.locator(".ProseMirror")).toContainText("edited");
+  await expect(page.locator(".oa-docstate")).toHaveCount(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: /Saving|Saved/ }),
+  ).toHaveCount(0);
+
+  // Dropping the room shows Offline.
+  await stopRoom(room);
+  room = undefined;
+  await expect(
+    page.locator('.oa-docstate[data-state="offline"]'),
+  ).toBeVisible();
+  await expect(page.locator('.oa-docstate[data-state="offline"]')).toHaveText(
+    "Offline",
+  );
+
+  // Reader sees View only.
+  room = await startRoom(info, page, ["--hello", "read:access"]);
+  await page.goto(`/a/${LANDING}?mock=doc`);
+  await expect(page.locator(".ProseMirror")).toContainText("Launch plan");
+  await expect(page.locator('.oa-docstate[data-state="view"]')).toBeVisible();
+  await expect(page.locator('.oa-docstate[data-state="view"]')).toHaveText(
+    "View only",
+  );
+
+  // Full doc shows the doc_too_large error alert.
+  await stopRoom(room);
+  room = await startRoom(info, page, ["--full"]);
+  await page.goto(`/a/${LANDING}?mock=doc`);
+  await expect(page.getByRole("alert")).toContainText(
+    "This doc is full (2 MB).",
+  );
+});
+
+// #4139: floating selection Comment pill must have a fully opaque elevated
+// surface background (alpha === 1) in light and dark modes at 1280px and 390px.
+for (const scheme of ["light", "dark"] as const) {
+  for (const width of [1280, 390] as const) {
+    test(`selection Comment pill is opaque in ${scheme} mode at ${width}px`, async ({
+      page,
+    }) => {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`/a/${LANDING}?mock=doc`);
+      await expect(page.locator(".ProseMirror")).toContainText("We ship");
+
+      await page.evaluate(() => {
+        const blocks = [
+          ...document.querySelectorAll<HTMLElement>(".ProseMirror > *"),
+        ];
+        const p = blocks.find((b) => b.textContent?.includes("We ship"));
+        if (!p) throw new Error("no paragraph");
+        const r = document.createRange();
+        r.selectNodeContents(p);
+        const s = getSelection();
+        s?.removeAllRanges();
+        s?.addRange(r);
+      });
+
+      const pill = page.locator(".oa-doc-selcomment");
+      const button = pill.getByRole("button", { name: "Comment" });
+      await expect(button).toBeVisible();
+
+      const expectedBg =
+        scheme === "dark" ? "rgb(28, 31, 35)" : "rgb(255, 255, 255)";
+      const expectedHoverBg =
+        scheme === "dark" ? "rgb(33, 36, 41)" : "rgb(246, 247, 249)";
+
+      const readStyles = () =>
+        button.evaluate((el) => {
+          const btn = getComputedStyle(el);
+          const wrap = getComputedStyle(el.parentElement as HTMLElement);
+          return {
+            btnBg: btn.backgroundColor,
+            wrapBg: wrap.backgroundColor,
+            borderWidth: btn.borderTopWidth,
+            borderColor: btn.borderTopColor,
+            color: btn.color,
+            shadow: wrap.boxShadow,
+          };
+        });
+
+      const rest = await readStyles();
+      expect(rest.btnBg).toMatch(/^rgb\(\d+,\s*\d+,\s*\d+\)$/);
+      expect(rest.btnBg).toBe(expectedBg);
+      expect(rest.wrapBg).toBe(expectedBg);
+      expect(rest.borderWidth).toBe("1px");
+      expect(rest.shadow).not.toBe("none");
+
+      // Hover state must also remain fully opaque (not dark:hover:bg-input/50).
+      await button.hover();
+      await expect
+        .poll(() =>
+          button.evaluate((el) => getComputedStyle(el).backgroundColor),
+        )
+        .toBe(expectedHoverBg);
+      const hovered = await readStyles();
+      expect(hovered.btnBg).toMatch(/^rgb\(\d+,\s*\d+,\s*\d+\)$/);
+    });
+  }
+}

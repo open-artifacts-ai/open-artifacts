@@ -8,12 +8,7 @@
 // next wake, so a deploy never reaps at once. Time is BusHub.setTestClock,
 // always set ahead of real time and reset after each test.
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import {
-  BUS_CAPS,
-  type ClientFrame,
-  MAILBOX_RETAIN_MS,
-  type ServerFrame,
-} from "@oa/bus-protocol";
+import { BUS_CAPS, type ClientFrame, type ServerFrame } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BusHub, OFFLINE_REAP_MS, SWEEP_BATCH } from "../../src/bus/hub.js";
 import { busCloseKind } from "../../src/services/bus.js";
@@ -188,9 +183,14 @@ describe("offline reap (open-bus #422)", () => {
     await alarmAtTime(t0 + OFFLINE_REAP_MS);
     expect(await liveOf(away.id)).toEqual([]);
     expect(stateOf(await list(w, "wa"), gone)).toBeUndefined();
-    // #1295: the reaped agent is away: its mailbox takes mail until its
-    // reservation ends 7 d after it went offline.
-    expect((await send(w, "wa", gone)).state).toBe("pending");
+    // #1295, #4280: the reaped agent went away when its machine went
+    // offline; its 1 h reservation ended long before the reap, so the name
+    // is free at once and takes no mail (refused `closed`: the row stays
+    // until its idle purge).
+    expect(await send(w, "wa", gone)).toMatchObject({
+      state: "refused",
+      reason: "closed",
+    });
     // The other offline machine's agent is still open (queued).
     expect(await liveOf(other.id)).toEqual([stay]);
     expect(await disconnectedAt(other.id)).toBe(
@@ -201,13 +201,8 @@ describe("offline reap (open-bus #422)", () => {
     await runAlarm();
     const next = await alarmAt();
     expect(next === null || next > t0 + OFFLINE_REAP_MS + 1).toBe(true);
-    // At away_since + 7 d the reservation ends and the idle row (past its
-    // 24 h) is purged: the name is unknown.
-    await alarmAtTime(t0 + MAILBOX_RETAIN_MS);
-    expect(await send(w, "wa", gone)).toMatchObject({
-      state: "refused",
-      reason: "unknown_agent",
-    });
+    // A new session takes the exact name, with no `-2`.
+    expect(await reg(w, "wb", gone, n)).toBe(gone);
     w.close();
   });
 
@@ -266,7 +261,7 @@ describe("offline reap (open-bus #422)", () => {
     d2.close();
   });
 
-  it("keeps a reaped agent's former names reserved and holds its name (OpenBus #451); its rename log stays to expire (OpenBus #446)", async () => {
+  it("keeps a reaped agent's chosen former names reserved and frees its away name past the hour (OpenBus #451, #4280); its rename log stays to expire (OpenBus #446)", async () => {
     const t0 = base();
     await setClock(t0);
     const m = await machine("Renamed");
@@ -319,15 +314,16 @@ describe("offline reap (open-bus #422)", () => {
     await goOffline(d, m.id);
     await alarmAtTime(t0 + OFFLINE_REAP_MS);
     expect(await liveOf(m.id)).toEqual([]);
-    // OpenBus #451: the chosen former name stays; the current name is held.
-    expect(await count("former_names")).toBe(2);
+    // OpenBus #451: the chosen former name stays. #4280: the current name's
+    // away row ended 1 h after the machine went offline, before the reap.
+    expect(await count("former_names")).toBe(1);
     const w = await machine("Watcher");
     const v = await connect(w.token, true);
     await reg(v, "s", uniq("Sender"), n);
-    // The chosen former name stays reserved; the current one, away, is its
-    // holder's: a new session asking it gets a suffix and asks (#3132).
+    // The chosen former name stays reserved (a suffix, #3132); the current
+    // one is free: a new session takes it as asked.
     expect(await reg(v, "y", old, n)).toBe(`${old}-2`);
-    expect(await reg(v, "x", now, n)).toBe(`${now}-2`);
+    expect(await reg(v, "x", now, n)).toBe(now);
     v.close();
     // A close keeps the rename log (OpenBus #446): the rolling hour purges it.
     expect(await count("rename_rl")).toBeGreaterThan(0);
@@ -467,7 +463,7 @@ describe("offline reap (open-bus #422)", () => {
     expect(next === null || next > t + 1).toBe(true);
   });
 
-  it("a sender's pending mail to a reaped agent stays pending, then expires with its reservation (away_since + 7 d)", async () => {
+  it("a sender's pending mail to a reaped agent expires with its reservation (away_since + 1 h, already past at the reap, #4280)", async () => {
     const t0 = base();
     await setClock(t0);
     const away = await machine("Inbox");
@@ -481,9 +477,10 @@ describe("offline reap (open-bus #422)", () => {
     const r = await send(s, "x", to);
     expect(r.state).toBe("pending");
     await alarmAtTime(t0 + OFFLINE_REAP_MS);
-    // The reap no longer expires it (#1295).
     expect(await liveOf(away.id)).toEqual([]);
-    await alarmAtTime(t0 + MAILBOX_RETAIN_MS);
+    // The reap caps the mail at away_since + 1 h and wakes at once: it
+    // expires by TTL (no reason), its sender told.
+    await runAlarm();
     for (;;) {
       const f = await s.next();
       if (f.type === "receipt_update" && f.msg_id === r.msg_id) {

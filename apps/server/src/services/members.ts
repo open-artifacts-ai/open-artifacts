@@ -1224,6 +1224,7 @@ const ERASE_WIPES = [
   `delete from passkey_settings where user_id = ?1`,
   `delete from notification_prefs where user_id = ?1`,
   `delete from inbox_mutes where user_id = ?1`,
+  `delete from inbox_saved_filters where user_id = ?1`,
   `delete from settings where key = 'inbox:away_read:' || ?1`,
   `delete from agent_grants where user_id = ?1`,
   // #2577: requests held for or from them, and what went straight to their
@@ -1243,8 +1244,10 @@ const ERASE_WIPES = [
   `delete from bus_device_codes where user_id = ?1`,
   `delete from reserved_artifacts where user_id = ?1`,
   // #1218: the words they gave for forgetting a memory item (the users row
-  // stays, so the cascade never fires).
+  // stays, so the cascade never fires), plus memory metadata and proposals.
   `delete from memory_forgets where user_id = ?1`,
+  `delete from memory_always_on_proposals where user_id = ?1`,
+  `delete from memory_meta where user_id = ?1`,
   ERASE_USER_WORDS_SQL,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
@@ -1254,6 +1257,8 @@ const ERASE_WIPES = [
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
   `delete from artifact_ask_slots where placed_by = ?1`,
+  // #4296: an erased user's old @handles no longer lead to them.
+  `delete from user_handle_redirects where user_id = ?1`,
   // The users_personal_space trigger copied their name or address into it.
   `update spaces set name = '' where id = ?1 and kind = 'personal'`,
 ].map((w) => `${w} and ${ERASABLE}`);

@@ -175,6 +175,7 @@ describe("installAdapters", () => {
       "openclaw",
       "antigravity",
       "freehand",
+      "t3code",
     ]);
     expect(calls).toEqual([]);
     expect(existsSync(join(h, ".config"))).toBe(false);
@@ -1010,7 +1011,11 @@ describe("a non-default bus home reaches every harness entry (#1443)", () => {
     const { h, deps } = setup(["claude", "opencode", "pi"]);
     deps.busHome = moved(h);
     await installAdapters(deps);
-    put(p.claude(h), { mcpServers: { oa_bus: { type: "stdio" } } });
+    put(p.claude(h), {
+      mcpServers: {
+        oa_bus: { type: "stdio", env: { OA_BUS_HOME: moved(h) } },
+      },
+    });
     const out = await uninstallAdapters(deps);
     expect(out.removed).toEqual(["claude", "opencode", "pi"]);
     expect(existsSync(p.pi(h))).toBe(false);
@@ -1068,5 +1073,164 @@ describe("OpenCode's entry environment is checked on its own (#1443)", () => {
       await installAdapters(deps);
       expect(checkAdapters(deps).opencode).toBe("configured");
     }
+  });
+});
+
+describe("bus-home ownership isolation on uninstall (#2688)", () => {
+  it("OpenCode uninstall checks nested mcp.servers.oa_bus and legacy mcp.oa_bus ownership independently", async () => {
+    const { h, deps } = setup(["opencode"]);
+    const busHomeA = join(h, "bus-a");
+    const busHomeB = join(h, "bus-b");
+    const file = p.oc(h);
+
+    const entryFor = (homeDir: string) => ({
+      type: "local",
+      command: [BIN, "mcp", "opencode"],
+      environment: { OA_BUS_HOME: homeDir },
+    });
+
+    // 1. nested = A, legacy = B -> uninstall(A) removes nested A and preserves legacy B
+    put(file, {
+      mcp: {
+        servers: { oa_bus: entryFor(busHomeA) },
+        oa_bus: entryFor(busHomeB),
+      },
+    });
+    await uninstallAdapters({ ...deps, busHome: busHomeA });
+    const afterA = readJ(file);
+    expect(afterA.mcp?.servers?.oa_bus).toBeUndefined();
+    expect(afterA.mcp?.oa_bus).toEqual(entryFor(busHomeB));
+
+    // 2. nested = B, legacy = A -> uninstall(A) removes legacy A and preserves nested B
+    put(file, {
+      mcp: {
+        servers: { oa_bus: entryFor(busHomeB) },
+        oa_bus: entryFor(busHomeA),
+      },
+    });
+    await uninstallAdapters({ ...deps, busHome: busHomeA });
+    const afterReverse = readJ(file);
+    expect(afterReverse.mcp?.oa_bus).toBeUndefined();
+    expect(afterReverse.mcp?.servers?.oa_bus).toEqual(entryFor(busHomeB));
+  });
+
+  it("Claude uninstall fallback re-reads config after a failed CLI call and preserves concurrent updates or B-pinned entries", async () => {
+    const { h, deps } = setup(["claude"]);
+    const busHomeA = join(h, "bus-a");
+    const busHomeB = join(h, "bus-b");
+    const claudeFile = p.claude(h);
+
+    // 1. During failed CLI call, another process re-pins oa_bus to B and adds another server
+    put(claudeFile, {
+      mcpServers: {
+        oa_bus: {
+          type: "stdio",
+          command: BIN,
+          args: ["mcp", "claude"],
+          env: { OA_BUS_HOME: busHomeA },
+        },
+      },
+    });
+    const r1 = await uninstallAdapters({
+      ...deps,
+      busHome: busHomeA,
+      exec: async (cmd, args) => {
+        if (cmd === "claude" && args[0] === "mcp" && args[1] === "remove") {
+          put(claudeFile, {
+            mcpServers: {
+              oa_bus: {
+                type: "stdio",
+                command: BIN,
+                args: ["mcp", "claude"],
+                env: { OA_BUS_HOME: busHomeB },
+              },
+              other: { type: "stdio", command: "other-mcp", args: [] },
+            },
+          });
+          return { code: 1, stdout: "", stderr: "transient failure" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(r1.removed).not.toContain("claude");
+    expect(readJ(claudeFile)).toEqual({
+      mcpServers: {
+        oa_bus: {
+          type: "stdio",
+          command: BIN,
+          args: ["mcp", "claude"],
+          env: { OA_BUS_HOME: busHomeB },
+        },
+        other: { type: "stdio", command: "other-mcp", args: [] },
+      },
+    });
+
+    // 2. During failed CLI call, another server is added while oa_bus remains A -> fallback removes A and preserves the concurrent server
+    put(claudeFile, {
+      mcpServers: {
+        oa_bus: {
+          type: "stdio",
+          command: BIN,
+          args: ["mcp", "claude"],
+          env: { OA_BUS_HOME: busHomeA },
+        },
+      },
+    });
+    const r2 = await uninstallAdapters({
+      ...deps,
+      busHome: busHomeA,
+      exec: async (cmd, args) => {
+        if (cmd === "claude" && args[0] === "mcp" && args[1] === "remove") {
+          put(claudeFile, {
+            mcpServers: {
+              oa_bus: {
+                type: "stdio",
+                command: BIN,
+                args: ["mcp", "claude"],
+                env: { OA_BUS_HOME: busHomeA },
+              },
+              concurrent: { type: "stdio", command: "new-mcp", args: [] },
+            },
+          });
+          return { code: 1, stdout: "", stderr: "transient failure" };
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+    });
+    expect(r2.removed).toContain("claude");
+    expect(readJ(claudeFile)).toEqual({
+      mcpServers: {
+        concurrent: { type: "stdio", command: "new-mcp", args: [] },
+      },
+    });
+  });
+
+  it("Claude uninstall gives --home CLI arg precedence over env.OA_BUS_HOME", async () => {
+    const { h, deps } = setup(["claude"]);
+    const busHomeA = join(h, "bus-a");
+    const busHomeB = join(h, "bus-b");
+    const claudeFile = p.claude(h);
+
+    put(claudeFile, {
+      mcpServers: {
+        oa_bus: {
+          type: "stdio",
+          command: BIN,
+          args: ["--home", busHomeB, "mcp", "claude"],
+          env: { OA_BUS_HOME: busHomeA },
+        },
+      },
+    });
+
+    // Effective home is B, so uninstalling A must NOT invoke claude CLI or edit the file
+    const spy = fakeExec({});
+    const rmA = await uninstallAdapters({
+      ...deps,
+      busHome: busHomeA,
+      exec: spy.exec,
+    });
+    expect(rmA.removed).not.toContain("claude");
+    expect(spy.calls).toEqual([]);
+    expect(readJ(claudeFile).mcpServers?.oa_bus).toBeDefined();
   });
 });

@@ -2,8 +2,10 @@ import { env } from "cloudflare:workers";
 import { MEMORY_LIMITS, type Member, newId, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import type { Env } from "../src/env.js";
 import { ApiError } from "../src/http/errors.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   publish,
   restoreVersion,
@@ -357,13 +359,27 @@ describe("update and its refusals", () => {
     );
   });
 
-  it("alwaysOn, true or false, is bad_request", async () => {
+  it("alwaysOn with a project is bad_request; global alwaysOn creates a pending confirmation proposal and stays off until confirmed", async () => {
     const u = await person("always");
     for (const alwaysOn of [true, false])
-      expect((await err(save(u, { ...uniq(1), alwaysOn } as never))).code).toBe(
-        "bad_request",
-      );
+      expect(
+        (
+          await err(
+            save(u, {
+              ...uniq(1),
+              project: "github.com/o/r",
+              alwaysOn,
+            } as never),
+          )
+        ).code,
+      ).toBe("bad_request");
     expect(await n("select 1 from folders where space_id = ?", u.id)).toBe(0);
+    const saved = await save(u, { ...uniq(2), alwaysOn: true } as never);
+    expect(saved.alwaysOnProposal?.status).toBe("pending");
+    expect(saved.alwaysOnProposal?.artifactId).toBe(saved.id);
+    const loaded = await loadMemory(ON, u, {});
+    expect(loaded.global.alwaysOn).toEqual([]);
+    expect(loaded.global.index[0]?.alwaysOnPending).toBe(true);
   });
 
   it("the version message is save_memory and the agent is on the version", async () => {
@@ -912,7 +928,9 @@ describe("the scope cap holds on every write path", () => {
     for (let i = 7; i < 9; i++) await save(u, { ...uniq(i), body });
     const f = await root(u);
     const before = await scopeBytes(f);
-    const e = await err(restoreVersion(ON, u, big.id, 1, null));
+    const e = await err(
+      restoreVersion(ON, mintRequestCaller(callerOf(u)), big.id, 1, null),
+    );
     expect(e.code).toBe("memory_full");
     expect(
       await n("select 1 from versions where artifact_id = ?", big.id),
@@ -968,7 +986,13 @@ describe("the scope cap holds on every write path", () => {
     expect(p.status).toBe(200);
     await recomputed("PATCH");
     await stale();
-    await restoreVersion(ON, u, second.id, 1, null);
+    await restoreVersion(
+      ON,
+      mintRequestCaller(callerOf(u)),
+      second.id,
+      1,
+      null,
+    );
     await recomputed("restore version");
     await forgetMemory(ON, u, { id: first.id, expectedVersion: 2 });
     await stale();

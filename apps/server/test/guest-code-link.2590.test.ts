@@ -97,7 +97,17 @@ const SESSION = /oa_session=[^;]+/;
 /** An install that offers Google and codes, with a mailer that records mail. */
 function install(over: Partial<Env> = {}) {
   const m = mailer();
-  const e = direct({ AUTH_DOMAIN_JOIN: "invite", ...over, ...m.env });
+  const e = direct({
+    AUTH_DOMAIN_JOIN: "invite",
+    GITHUB_CLIENT_ID: "gh-cid",
+    GITHUB_CLIENT_SECRET: "gh-secret",
+    MICROSOFT_CLIENT_ID: "ms-cid",
+    MICROSOFT_CLIENT_SECRET: "ms-secret",
+    APPLE_CLIENT_ID: "com.example.oa",
+    APPLE_CLIENT_SECRET: "apple-secret",
+    ...over,
+    ...m.env,
+  });
   return { e: e as Env, m };
 }
 /** A weak Google account: another domain, no hd for it. */
@@ -118,10 +128,15 @@ const subjectOf = async (email: string) =>
   )?.s ?? null;
 
 /** Weak Google login, then a code to the same address, verified. */
-async function linkFlow(e: Env, m: ReturnType<typeof mailer>, email: string) {
+async function linkFlow(
+  e: Env,
+  m: ReturnType<typeof mailer>,
+  email: string,
+  ip?: string,
+) {
   const g = await google(e, weak(email));
   const link = cookieOf(g, /oa_glink=/);
-  const req = await post(e, AUTH.codeRequest, { link: true }, link);
+  const req = await post(e, AUTH.codeRequest, { link: true }, link, ip);
   const pending = cookieOf(req, /oa_code=/);
   const code = m.codeFor(email);
   return { g, link, req, pending, code };
@@ -435,6 +450,111 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     ).toEqual([{ provider: "google" }]);
   });
 
+  it("allows linking and session use for a legacy empty-tenant bound Google row via active binding domain", async () => {
+    const { K, UPSERT } = await import("../src/directory/store.js");
+    const { e, m } = install({ AUTH_DOMAINS: "allowed.example" });
+    const email = uniq("legacy-empty-link", "allowed.example");
+    const uid = await seedUser(email, "member", {
+      googleSub: crypto.randomUUID(),
+      tenant: "",
+    });
+    await env.DB.prepare(
+      "update identities set directory_bound = 1 where user_id = ? and provider = 'google'",
+    )
+      .bind(uid)
+      .run();
+    await env.DB.prepare(UPSERT)
+      .bind(
+        K.binding,
+        JSON.stringify({
+          provider: "google",
+          customerId: "C01legacy",
+          domain: "allowed.example",
+          connectedBy: "owner@allowed.example",
+          connectedAt: "2026-10-25T15:30:00.000Z",
+        }),
+      )
+      .run();
+    onTestFinished(async () => {
+      await env.DB.prepare("delete from directory_state where key = ?")
+        .bind(K.binding)
+        .run();
+    });
+
+    const link = await sealLink(e, {
+      p: "github",
+      s: `gh-legacy-${crypto.randomUUID()}`,
+      e: email,
+      n: null,
+      h: null,
+    });
+    const ip = "192.0.2.47";
+    const req = await post(e, AUTH.codeRequest, { link: true }, link, ip);
+    expect(req.status).toBe(202);
+    const verified = await post(
+      e,
+      AUTH.codeVerify,
+      { code: m.codeFor(email) },
+      `${link}; ${cookieOf(req, /oa_code=/)}`,
+      ip,
+    );
+    expect(verified.status).toBe(200);
+    const sessCookie = cookieOf(verified, SESSION);
+    expect(sessCookie).toBeDefined();
+    expect((await get(e, R.me, sessCookie)).status).toBe(200);
+
+    // If AUTH_DOMAINS changes away from the binding domain, the session fails closed.
+    const movedEnv = install({ AUTH_DOMAINS: "other.example" }).e;
+    expect((await get(movedEnv, R.me, sessCookie)).status).toBe(401);
+  });
+
+  it("refuses readLink and verifyLink when an AUTH_PROVIDERS link-only provider loses its client secret", async () => {
+    await env.DB.prepare(
+      "delete from settings where key = 'auth.provider-generation.github'",
+    ).run();
+    const { e, m } = install({ AUTH_PROVIDERS: "google,email,github" });
+    const email = uniq("secret-removed", "custom.example");
+    const uid = await seedUser(email, "member");
+    const link = await sealLink(e, {
+      p: "github",
+      s: `gh-rm-${crypto.randomUUID()}`,
+      e: email,
+      n: null,
+      h: null,
+    });
+    const ip = "192.0.2.48";
+    const req = await post(e, AUTH.codeRequest, { link: true }, link, ip);
+    expect(req.status).toBe(202);
+    const pending = cookieOf(req, /oa_code=/);
+    const code = m.codeFor(email);
+
+    // Provider stays in AUTH_PROVIDERS, but GITHUB_CLIENT_SECRET is removed.
+    const noSecret = install({
+      AUTH_PROVIDERS: "google,email,github",
+      GITHUB_CLIENT_SECRET: undefined,
+    }).e;
+    expect((await get(noSecret, AUTH.codeLink, link)).status).toBe(404);
+    expect(
+      (await post(noSecret, AUTH.codeRequest, { link: true }, link, ip)).status,
+    ).toBe(400);
+    const verify = await post(
+      noSecret,
+      AUTH.codeVerify,
+      { code },
+      `${link}; ${pending}`,
+      ip,
+    );
+    expect(verify.status).toBe(401);
+    expect(cookieOf(verify, SESSION)).toBeUndefined();
+    expect(
+      await env.DB.prepare(
+        "select count(*) n from identities where user_id = ? and provider = 'github'",
+      )
+        .bind(uid)
+        .first<{ n: number }>(),
+    ).toEqual({ n: 0 });
+  });
+
   it("a Google-linked member adds GitHub by a code; Google stays linked (#3087)", async () => {
     const { e, m } = install();
     const email = uniq("two", "custom.example");
@@ -470,9 +590,16 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
       `${link}; ${cookieOf(req, /oa_code=/)}`,
     );
     expect(ok.status).toBe(200);
-    const sess = await readSession(e, cookieOf(ok, SESSION)?.split("=")[1]);
+    const raw = cookieOf(ok, SESSION)?.split("=")[1];
+    const sess = await readSession(e, raw);
     expect(sess).toMatchObject({ uid, p: "github" });
-    expect(sess?.h).toBeUndefined();
+    // Inspect the issued payload as well: readSession also filters hd.
+    const payload = JSON.parse(
+      new TextDecoder().decode(
+        b64urlDecode(raw?.split(".")[0] ?? "") ?? undefined,
+      ),
+    );
+    expect(payload).not.toHaveProperty("h");
     const links = await env.DB.prepare(
       "select provider p, subject s from identities where user_id = ? order by provider",
     )
@@ -743,20 +870,36 @@ describe("a weak first Google login links after a code (#2590 G2)", () => {
     ).toBe(1);
   });
 
-  it("a Google account already linked to another person links nothing", async () => {
-    const { e, m } = install();
-    const email = uniq("dup", "custom.example");
-    await seedShare(email);
-    const { link, pending, code } = await linkFlow(e, m, email);
-    // Between the callback and the code, that Google account got linked elsewhere.
-    await seedUser(uniq("someone", "a.com"), "member", {
-      googleSub: `sub-${email}`,
-    });
-    const ok = await post(e, AUTH.codeVerify, { code }, `${link}; ${pending}`);
-    expect(ok.status).toBe(401);
-    expect(cookieOf(ok, SESSION)).toBeUndefined();
-    expect(await subjectOf(email)).toBeNull();
-  });
+  it.each(["member", "guest"] as const)(
+    "a refused Google link leaves the %s untouched",
+    async (role) => {
+      const { e, m } = install();
+      const email = uniq("dup", "custom.example");
+      if (role === "guest") await seedShare(email);
+      else await seedUser(email, "member");
+      const ip = role === "guest" ? "192.0.2.175" : "192.0.2.176";
+      const { link, pending, code } = await linkFlow(e, m, email, ip);
+      // Between the callback and the code, that Google account got linked elsewhere.
+      await seedUser(uniq("someone", "a.com"), "member", {
+        googleSub: `sub-${email}`,
+      });
+      const ok = await post(
+        e,
+        AUTH.codeVerify,
+        { code },
+        `${link}; ${pending}`,
+        ip,
+      );
+      expect(ok.status).toBe(401);
+      expect(cookieOf(ok, SESSION)).toBeUndefined();
+      expect(await subjectOf(email)).toBeNull();
+      expect(
+        await env.DB.prepare("select last_seen_at from users where email=?")
+          .bind(email)
+          .first(),
+      ).toEqual(role === "member" ? { last_seen_at: null } : null);
+    },
+  );
 });
 
 describe("reach and shares (#2598)", () => {

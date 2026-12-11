@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   statSync,
@@ -21,13 +22,18 @@ import {
   ADAPTER_CAPS,
   type DaemonClient,
   Hello,
+  isMachineToken,
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
   LINK_PROOF_HEADER,
+  splitWindowsCommandLine,
   systemTool,
+  winBasename,
+  winProcessInfoAsync,
 } from "@oa/bus-ipc";
 import {
   AGY_META_CONVERSATION,
+  AGY_META_ROOT_CONVERSATION,
   type AgyConversation,
   agyHello,
   currentAgyConversations,
@@ -40,6 +46,8 @@ import {
 import { codexCall, codexHello, TURN_META } from "./codex.ts";
 import {
   LINK_MS,
+  type McpEndpointPath,
+  mcpEndpointUrl,
   mcpUrl,
   PROOF_MS,
   PROOFS_MAX,
@@ -62,11 +70,14 @@ import {
   sessionHello,
   statStartTicks,
 } from "./session.ts";
+import {
+  detectT3CodeThread,
+  hasAntigravityEnv,
+  t3codeHello,
+} from "./t3code.ts";
 
 const execFileAsync = promisify(execFile);
 
-/** Antigravity subagent root conversation id `_meta` key (mirrors server `nativeSessionOf`). */
-const AGY_META_ROOT_CONVERSATION = "antigravity.google/root_conversation_id";
 /** OpenCode session id `_meta` key (mirrors server `nativeSessionOf`). */
 const OPENCODE_META_SESSION = "ai.opencode/sessionID";
 
@@ -118,31 +129,73 @@ export type MachineCredential = {
 };
 
 export function originOf(hub: string): string {
-  return new URL(hub.replace(/^ws(s?):/, "http$1:")).origin;
+  const url = new URL(hub);
+  if (
+    !["ws:", "wss:", "http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password
+  )
+    throw new Error("Invalid Open Artifacts hub URL");
+  return url.origin.replace(/^ws(s?):/, "http$1:");
 }
 
-/**
- * Reads `~/.oa-bus/machine.json` and returns the machine credential if valid
- * and not marked revoked (`~/.oa-bus/revoked`).
- * Never logs or prints `token`.
- */
-export function readMachineCredential(
-  home: string,
-): MachineCredential | undefined {
+export function artifactsAuthLock(home: string, origin: string): string {
+  const suffix = createHash("sha256")
+    .update(originOf(origin))
+    .digest("hex")
+    .slice(0, 32);
+  return join(home, `mcp-auth-${suffix}.lock`);
+}
+
+const readFlags =
+  constants.O_RDONLY |
+  (constants.O_NONBLOCK ?? 0) |
+  (constants.O_NOFOLLOW ?? 0);
+
+function tokenRevoked(marker: string, token: string): boolean {
+  let fd: number;
   try {
-    lstatSync(join(home, "revoked"));
-    return undefined;
+    fd = openSync(marker, readFlags);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") return undefined;
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
   }
-  const file = join(home, "machine.json");
+  try {
+    if (!fstatSync(fd).isFile()) return true;
+    const hash = JSON.parse(readFileSync(fd, "utf8")).token_sha256;
+    return (
+      typeof hash !== "string" ||
+      !/^[0-9a-f]{64}$/.test(hash) ||
+      hash === createHash("sha256").update(token).digest("hex")
+    );
+  } catch {
+    return true;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Read one enrollment and its per-token revocation marker from the same home. */
+function inspectMachineCredential(
+  home: string,
+  name?: string,
+): MachineCredential | "revoked" | undefined {
+  const dir = join(home, "instances");
+  if (
+    name &&
+    (!/^[a-z0-9-]{1,32}$/.test(name) ||
+      name === "main" ||
+      !privateInstanceDir(dir))
+  )
+    return undefined;
+  const file = name ? join(dir, `${name}.json`) : join(home, "machine.json");
   let text: string;
   let mode: number;
   try {
-    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fd = openSync(file, readFlags);
     try {
       const st = fstatSync(fd);
-      if (!st.isFile()) return undefined;
+      if (!st.isFile() || (process.getuid && st.uid !== process.getuid()))
+        return undefined;
       mode = st.mode;
       text = readFileSync(fd, "utf8");
     } finally {
@@ -155,23 +208,115 @@ export function readMachineCredential(
     const m = JSON.parse(text) as Record<string, unknown>;
     if (
       typeof m.hub === "string" &&
-      typeof m.label === "string" &&
-      typeof m.machine_token === "string" &&
-      m.machine_token.startsWith("oa_machine_")
+      (!name || m.name === name) &&
+      (name !== undefined || typeof m.label === "string") &&
+      isMachineToken(m.machine_token)
     ) {
+      const marker = name
+        ? join(dir, `${name}.revoked`)
+        : join(home, "revoked");
+      if (tokenRevoked(marker, m.machine_token)) return "revoked";
       return {
         hub: m.hub,
-        label: m.label,
+        label: typeof m.label === "string" ? m.label : "",
         token: m.machine_token,
-        open: process.platform !== "win32" && (mode & 0o077) !== 0,
+        open: process.platform !== "win32" && (mode & 0o777) !== 0o600,
       };
     }
   } catch {}
   return undefined;
 }
 
+export function readMachineCredential(
+  home: string,
+  name?: string,
+): MachineCredential | undefined {
+  const credential = inspectMachineCredential(home, name);
+  return credential === "revoked" ? undefined : credential;
+}
+
+/** Diagnose skipped enrollments without including credentials in the report. */
+export function instanceCredentialWarnings(home: string): string[] {
+  const dir = join(home, "instances");
+  const warnings: string[] = [];
+  try {
+    const st = lstatSync(dir);
+    if (!st.isDirectory()) return [`${dir} must be a real directory.`];
+    if (process.getuid && st.uid !== process.getuid())
+      return [`${dir} must belong to the current user.`];
+    if (process.getuid && (st.mode & 0o777) !== 0o700)
+      return [`${dir} must have mode 0700. Run chmod 700 on the directory.`];
+    for (const file of readdirSync(dir).sort()) {
+      if (!/^[a-z0-9-]{1,32}\.json$/.test(file) || file === "main.json")
+        continue;
+      const name = file.slice(0, -5);
+      const path = join(dir, file);
+      const stat = lstatSync(path);
+      if (stat.isFile() && process.getuid && (stat.mode & 0o777) !== 0o600)
+        warnings.push(
+          `${path} must have mode 0600. Run chmod 600 on the credential file.`,
+        );
+      const credential = inspectMachineCredential(home, name);
+      if (!credential)
+        warnings.push(
+          `Instance ${name} has an unreadable or invalid credential file.`,
+        );
+      if (credential === "revoked")
+        warnings.push(
+          `Instance ${name}'s credential is revoked. Enroll it again with oa-bus add.`,
+        );
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT")
+      warnings.push(`Could not inspect credential files in ${dir}.`);
+  }
+  return warnings;
+}
+
+function privateInstanceDir(dir: string): boolean {
+  try {
+    const st = lstatSync(dir);
+    return (
+      st.isDirectory() &&
+      (!process.getuid ||
+        (st.uid === process.getuid() && (st.mode & 0o777) === 0o700))
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Main wins duplicate origins. Return only routing information, never tokens. */
+export function enrolledProxyTargets(
+  home: string,
+): { origin: string; name?: string }[] {
+  const dir = join(home, "instances");
+  const names: (string | undefined)[] = [undefined];
+  if (privateInstanceDir(dir)) {
+    let files: string[] = [];
+    try {
+      files = readdirSync(dir).sort();
+    } catch {
+      /* The directory may have been removed. */
+    }
+    for (const file of files)
+      if (/^[a-z0-9-]{1,32}\.json$/.test(file)) names.push(file.slice(0, -5));
+  }
+  const targets: { origin: string; name?: string }[] = [];
+  for (const name of names) {
+    const cred = readMachineCredential(home, name);
+    if (!cred || cred.open) continue;
+    try {
+      const origin = mcpUrl(originOf(cred.hub)).origin;
+      if (!targets.some((t) => t.origin === origin))
+        targets.push({ origin, name });
+    } catch {}
+  }
+  return targets;
+}
+
 /**
- * Reads the machine token only if `machine.json` exists, is not revoked, is not
+ * Reads the token only if its enrollment exists, is not revoked, is not
  * group/world-readable (`open === false`), and its `hub` origin matches
  * `expectedOrigin`. Prevents leaking `oa_machine_...` tokens to mismatched
  * origins or trusting insecurely permissioned files.
@@ -180,13 +325,15 @@ export function readSafeMachineToken(
   home: string,
   expectedOrigin: string,
   onWarn?: (msg: string) => void,
+  name?: string,
 ): string | undefined {
-  const cred = readMachineCredential(home);
+  const cred = readMachineCredential(home, name);
   if (!cred) return undefined;
   if (cred.open) {
-    onWarn?.(
-      `Refusing to use ${join(home, "machine.json")}: file permissions are too open. Run 'chmod 600 ${join(home, "machine.json")}'.`,
-    );
+    const file = name
+      ? join(home, "instances", name + ".json")
+      : join(home, "machine.json");
+    onWarn?.(`Refusing to use ${file}: credential files must have mode 0600.`);
     return undefined;
   }
   let credOrigin: string;
@@ -309,7 +456,7 @@ export type TokenStoreDeps = {
   refreshToken?: (
     failedToken: string | undefined,
   ) => Promise<string | undefined>;
-  /** Optional cross-process lockfile path (e.g. `~/.oa-bus/mcp-auth.lock`). */
+  /** Optional cross-process lockfile for this credential origin. */
   lockPath?: string;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
@@ -340,8 +487,9 @@ export class SingleFlightTokenStore {
    * Concurrent callers share the exact same in-flight refresh Promise.
    */
   async refresh(failedToken: string | undefined): Promise<string | undefined> {
-    if (this.current !== undefined && this.current !== failedToken) {
-      return this.current;
+    const latest = this.get();
+    if (latest !== undefined && latest !== failedToken) {
+      return latest;
     }
     if (this.inFlight) return this.inFlight;
 
@@ -382,6 +530,15 @@ export class MachineRevokedError extends McpError {
   }
 }
 
+export class MemoryAuthRequiredError extends McpError {
+  constructor(
+    message = "Open Artifacts memory credential is missing, expired, or revoked. Authenticate a memory-scoped OAuth grant or PAT for /memory/mcp (main /mcp machine tokens are not accepted on /memory/mcp).",
+  ) {
+    super(-32001, message);
+    this.name = "MemoryAuthRequiredError";
+  }
+}
+
 export type ArtifactsLinkSession =
   | PiArtifactsPeer
   | {
@@ -398,10 +555,16 @@ export type AsyncProc = (
   | null
   | Promise<{ ppid: number; name: string } | null>;
 
-/** Non-blocking process lookup: Linux `/proc` first, async `ps` elsewhere. */
+/** Non-blocking process lookup: Linux `/proc` first, Windows CIM on win32, async `ps` elsewhere. */
 async function readProcAsync(
   pid: number,
 ): Promise<{ ppid: number; name: string } | null> {
+  if (process.platform === "win32") {
+    const info = await winProcessInfoAsync(pid);
+    if (!info) return null;
+    const name = info.executablePath ?? info.name;
+    return name ? { ppid: info.ppid, name } : null;
+  }
   const linux = readLinuxProc(pid);
   if (linux) return linux;
   try {
@@ -424,6 +587,15 @@ async function psFieldAsync(
   field: string,
   pid: number,
 ): Promise<string | null> {
+  if (process.platform === "win32") {
+    const info = await winProcessInfoAsync(pid);
+    if (!info) return null;
+    if (field === "lstart") return info.creationDate;
+    if (field === "args") return info.commandLine;
+    if (field === "comm") return info.executablePath ?? (info.name || null);
+    if (field === "ppid") return String(info.ppid);
+    return null;
+  }
   try {
     const { stdout } = await execFileAsync(
       systemTool("ps"),
@@ -441,10 +613,26 @@ async function psFieldAsync(
 }
 
 const pythonExecutable = (path: string) =>
-  /^python(?:\d+(?:\.\d+)*)?t?$/i.test(basename(path));
+  /^python(?:\d+(?:\.\d+)*)?t?$/i.test(winBasename(path, true));
 
 /** A routing hint. The daemon independently attests ownership of the configured server socket. */
 async function isPersistentFreehand(pid: number): Promise<boolean> {
+  if (process.platform === "win32") {
+    const info = await winProcessInfoAsync(pid);
+    if (!info?.commandLine) return false;
+    const [exe, moduleFlag, module, mcp, daemon, server, ...extra] =
+      splitWindowsCommandLine(info.commandLine);
+    return (
+      !!exe &&
+      pythonExecutable(exe) &&
+      moduleFlag === "-m" &&
+      module === "freehand" &&
+      mcp === "mcp" &&
+      daemon === "_daemon" &&
+      !!server &&
+      extra.length === 0
+    );
+  }
   if (process.platform === "linux") {
     try {
       const [exe, moduleFlag, module, mcp, daemon, server, end, ...extra] =
@@ -629,6 +817,92 @@ export async function resolveArtifactsLinkSession(
       ? (meta as Record<string, unknown>)
       : undefined;
 
+  // #4110: T3 Code exports T3CODE_THREAD_ID into every provider runtime
+  // (Claude SDK, Codex, Pi, ACP/Antigravity, Muse, OpenCode, FreeHand).
+  // Attribute the call to `t3code:<threadId>` while still refusing Codex or
+  // Antigravity subagents running inside the thread.
+  const t3 = detectT3CodeThread(env);
+  if (t3) {
+    const hasAgyMeta =
+      metaRec !== undefined &&
+      (Object.hasOwn(metaRec, AGY_META_CONVERSATION) ||
+        Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION));
+    const hasCodexMeta =
+      metaRec !== undefined &&
+      (Object.hasOwn(metaRec, "threadId") || Object.hasOwn(metaRec, TURN_META));
+    const hasOpencodeMeta = carriesOpenCodeSession(metaRec);
+    if (Number(hasAgyMeta) + Number(hasCodexMeta) + Number(hasOpencodeMeta) > 1)
+      return undefined;
+    let codexPayload: Hello["codex"] | undefined;
+    let codexCwd: string | undefined;
+    if (hasCodexMeta) {
+      if (!metaRec || !(TURN_META in metaRec)) return undefined;
+      const call = codexCall(meta);
+      if ("refuse" in call) return undefined;
+      if (EXEC_CALL.test(call.callId)) return undefined;
+      codexCwd = call.cwd;
+      codexPayload = {
+        thread_id: call.threadId,
+        call_id: call.callId,
+        ppid,
+        ...(call.threadSource ? { thread_source: call.threadSource } : {}),
+        ...(call.itemId ? { item_id: call.itemId } : {}),
+        ...(call.turnId ? { turn_id: call.turnId } : {}),
+      };
+    }
+    if (hasAgyMeta && metaRec) {
+      const hasRoot = Object.hasOwn(metaRec, AGY_META_ROOT_CONVERSATION);
+      const named = metaRec[AGY_META_CONVERSATION];
+      if (named !== undefined && !isAgyConversationId(named)) return undefined;
+      if (hasRoot) {
+        if (typeof named !== "string") return undefined;
+        const root = metaRec[AGY_META_ROOT_CONVERSATION];
+        if (root !== undefined && root !== named) return undefined;
+      }
+    }
+    const provider = hasCodexMeta
+      ? "codex"
+      : hasAgyMeta
+        ? "antigravity"
+        : hasOpencodeMeta
+          ? "opencode"
+          : env.OA_BUS_ARTIFACTS_PLUGIN ||
+            (hasAntigravityEnv(env)
+              ? "antigravity"
+              : discoverFreeHandSession(env, deps.userHome ?? homedir())
+                ? "freehand"
+                : undefined);
+    const hello = t3codeHello({
+      threadId: t3.threadId,
+      pid,
+      cwd: codexCwd ?? cwd,
+      provider,
+      caps: PROXY_LINK_CAPS,
+      ...(codexPayload ? { codex: codexPayload } : {}),
+    });
+    if (hello) {
+      deps.onKind?.("t3code");
+      return { key: t3.agentRef, hello };
+    }
+    return undefined;
+  }
+
+  // Shared plugin hosts already bind proofs on their session-specific bus
+  // connections. Their stdio server can be a descendant of another harness.
+  const plugin = env.OA_BUS_ARTIFACTS_PLUGIN;
+  if (plugin === "hermes" || plugin === "openclaw") {
+    deps.onKind?.(plugin);
+    return undefined;
+  }
+
+  // Pi and omp only authorize their own MCP children through the extension
+  // socket. A shared omp daemon can descend from a different harness.
+  if (plugin === "pi" || plugin === "omp") {
+    const peer = await piArtifactsPeer(home, ppid);
+    deps.onKind?.(peer?.kind ?? plugin);
+    return peer;
+  }
+
   // 0. Check explicit harness `_meta` keys first (mirroring server `nativeSessionOf`).
   const hasAgyMeta =
     metaRec !== undefined &&
@@ -766,6 +1040,9 @@ export async function resolveArtifactsLinkSession(
 export type ArtifactsProxyDeps = {
   /** The Open Artifacts instance origin (https, or http on loopback). */
   instance: string;
+  /** Target MCP endpoint path (default: `/mcp`; `/memory/mcp` for shared memory #1218). */
+  endpoint?: McpEndpointPath;
+  instanceName?: string;
   /** Token store (shared machine credential + single-flight refresh). */
   tokens: SingleFlightTokenStore;
   fetch?: typeof fetch;
@@ -839,9 +1116,14 @@ export class ArtifactsMcpProxy {
   private readonly proofs = new Map<string, string>();
 
   constructor(private readonly deps: ArtifactsProxyDeps) {
-    this.url = mcpUrl(deps.instance);
+    const endpoint = deps.endpoint ?? "/mcp";
+    this.url = mcpEndpointUrl(deps.instance, endpoint);
     this.fetchFn = deps.fetch ?? fetch;
-    this.clientName = deps.clientName ?? "oa-bus-artifacts-proxy";
+    this.clientName =
+      deps.clientName ??
+      (endpoint === "/memory/mcp"
+        ? "oa-bus-memory-proxy"
+        : "oa-bus-artifacts-proxy");
   }
 
   async hello(signal?: AbortSignal): Promise<{ instructions?: string }> {
@@ -963,6 +1245,7 @@ export class ArtifactsMcpProxy {
             type: "link_proof",
             hash,
             origin: this.url.origin,
+            instance: this.deps.instanceName ?? "main",
           }),
           new Promise<never>((_, rej) => {
             timer = setTimeout(
@@ -1012,12 +1295,16 @@ export class ArtifactsMcpProxy {
         );
         if (retry.status === 401) {
           this.deps.onRevoked?.(nextToken);
-          throw new MachineRevokedError();
+          throw this.url.pathname === "/memory/mcp"
+            ? new MemoryAuthRequiredError()
+            : new MachineRevokedError();
         }
         return this.decode(retry);
       }
       this.deps.onRevoked?.(firstToken);
-      throw new MachineRevokedError();
+      throw this.url.pathname === "/memory/mcp"
+        ? new MemoryAuthRequiredError()
+        : new MachineRevokedError();
     }
     return this.decode(res);
   }
@@ -1033,8 +1320,19 @@ export class ArtifactsMcpProxy {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
     };
-    if (token) {
-      headers.authorization = `Bearer ${token}`;
+    const trimmedToken = token?.trim();
+    if (trimmedToken) {
+      // #3847: never send main /mcp machine credentials to /memory/mcp
+      // (trim whitespace first so whitespace-prefixed machine tokens can never bypass).
+      if (
+        this.url.pathname === "/memory/mcp" &&
+        (trimmedToken.startsWith("oa_machine_") || isMachineToken(trimmedToken))
+      ) {
+        throw new MemoryAuthRequiredError(
+          "Refusing to send a main /mcp machine token to /memory/mcp; configure a memory-scoped OAuth credential or PAT.",
+        );
+      }
+      headers.authorization = `Bearer ${trimmedToken}`;
       if (link?.proof) headers[LINK_PROOF_HEADER] = link.proof;
       if (link?.kind) headers[LINK_KIND_HEADER] = link.kind;
     }
@@ -1052,17 +1350,29 @@ export class ArtifactsMcpProxy {
         const meta = "_meta" in params ? params._meta : undefined;
         const openCodeV2 = carriesOpenCodeSession(meta);
         const nativeHost =
-          link?.kind === "opencode" || link?.kind === "cyberstrike";
+          link?.kind === "opencode" ||
+          link?.kind === "cyberstrike" ||
+          link?.kind === "hermes" ||
+          link?.kind === "openclaw";
+        // The plugin binds this audience on its attested daemon connection.
+        const proof =
+          native &&
+          typeof native === "object" &&
+          "origin" in native &&
+          native.origin === this.url.origin &&
+          "proof" in native &&
+          typeof native.proof === "string"
+            ? native.proof
+            : undefined;
         const promote =
           token &&
           !link?.proof &&
           !openCodeV2 &&
           nativeHost &&
-          typeof native === "string" &&
-          /^[A-Za-z0-9_-]{43}$/.test(native);
-        if (!token || link?.proof || openCodeV2 || promote)
-          params = { ...params, arguments: rest };
-        if (promote) headers[LINK_PROOF_HEADER] = native;
+          proof !== undefined &&
+          /^[A-Za-z0-9_-]{43}$/.test(proof);
+        params = { ...params, arguments: rest };
+        if (promote) headers[LINK_PROOF_HEADER] = proof;
       }
     }
     const timeout = AbortSignal.timeout(this.deps.upstreamMs ?? UPSTREAM_MS);
@@ -1078,7 +1388,7 @@ export class ArtifactsMcpProxy {
       (res.status >= 300 && res.status < 400)
     ) {
       throw new Error(
-        "Open Artifacts answered with a redirect, but /mcp never redirects. Check your oa-bus instance URL.",
+        `Open Artifacts answered with a redirect, but ${this.url.pathname} never redirects. Check your oa-bus instance URL.`,
       );
     }
     return res;
@@ -1108,5 +1418,42 @@ export class ArtifactsMcpProxy {
       throw new McpError(e.code ?? -32603, e.message ?? "error", e.data);
     }
     return msg.result;
+  }
+}
+
+/**
+ * Probes whether an Open Artifacts instance exposes `/memory/mcp`
+ * (Quonfig `memory.enabled` is on). Checks RFC 9728 protected-resource metadata
+ * at `/.well-known/oauth-protected-resource/memory/mcp` with `redirect: "manual"`
+ * and fails closed (`false`) on 404, non-200, redirect, timeout, or bad JSON
+ * so installs without `memory.enabled` have zero regressions (#1218).
+ */
+export async function probeMemoryEndpoint(
+  instance: string,
+  fetchFn: typeof fetch = fetch,
+  timeoutMs = 2000,
+): Promise<boolean> {
+  let memoryUrl: URL;
+  try {
+    memoryUrl = mcpEndpointUrl(instance, "/memory/mcp");
+  } catch {
+    return false;
+  }
+  const metaUrl = new URL(
+    "/.well-known/oauth-protected-resource/memory/mcp",
+    memoryUrl.origin,
+  );
+  try {
+    const res = await fetchFn(metaUrl, {
+      method: "GET",
+      headers: { accept: "application/json" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return false;
+    const body = (await res.json()) as { resource?: unknown };
+    return body?.resource === memoryUrl.href;
+  } catch {
+    return false;
   }
 }

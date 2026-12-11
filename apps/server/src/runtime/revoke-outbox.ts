@@ -254,7 +254,7 @@ export async function withRevokeDrain<T>(
   env: Env,
   ctx: Ctx | undefined,
   write: () => Promise<T>,
-  opts: { drain?: boolean } = {},
+  opts: { drain?: boolean; sync?: boolean } = {},
 ): Promise<T> {
   const drainer = drainerStub(env);
   const writeId = newId();
@@ -279,7 +279,9 @@ export async function withRevokeDrain<T>(
   }
   // `drain: false`: a caller that loops (the cron's folder purge) drains once
   // itself, awaited, instead of floating one drain per write.
-  if (opts.drain !== false) await requestDrain(env, ctx);
+  // `sync: true`: await drain before responding so downgraded sockets close immediately (#4201).
+  if (opts.drain !== false)
+    await requestDrain(env, opts.sync ? undefined : ctx);
   return result;
 }
 

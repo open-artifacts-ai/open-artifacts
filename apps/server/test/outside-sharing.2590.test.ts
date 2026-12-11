@@ -207,7 +207,12 @@ describe("the owner's switch", () => {
     const email = uniq("out", "outside.example");
     const r = await s.share(email);
     expect(r.status).toBe(403);
-    expect((await errOf(r)).code).toBe("outside_sharing_off");
+    // #4272: names where the switch really is.
+    expect(await errOf(r)).toMatchObject({
+      code: "outside_sharing_off",
+      message:
+        "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
+    });
     expect(
       await env.DB.prepare("select 1 from shares where email = ?")
         .bind(email)

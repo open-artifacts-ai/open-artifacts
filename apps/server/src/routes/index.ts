@@ -24,6 +24,7 @@ import { mountComments } from "./comments.js";
 import { mountDirectory } from "./directory.js";
 import { mountFolders } from "./folders.js";
 import { mountGithub } from "./github.js";
+import { mountInboxSearch } from "./inbox-search.js";
 import { mountMe } from "./me.js";
 import { mountMembers } from "./members.js";
 import { mountOnboarding } from "./onboarding.js";
@@ -53,6 +54,7 @@ export function mountRoutes(app: AppType): void {
   mountRemindOff(app);
   mountShareOptout(app);
   mountMe(app);
+  mountInboxSearch(app);
   mountPush(app);
   mountMembers(app);
   mountSettings(app);

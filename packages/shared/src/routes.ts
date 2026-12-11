@@ -21,6 +21,16 @@ export const R = {
   /** GET (?cursor) -> Inbox: needs-you, later and update items for the caller. */
   meHandle: "/api/v1/me/handle",
   meInbox: "/api/v1/me/inbox",
+  /** GET (InboxSearchQuery) -> InboxSearchResponse (#4145): ACL-scoped GitHub-style inbox search (gated behind `inbox.search_v2`). */
+  inboxSearch: "/api/v1/inbox/search",
+  /** GET (InboxFacetsQuery) -> InboxFacetsResponse (#4145): top 10 ACL-filtered inbox facet matches with live counts (gated behind `inbox.search_v2`). */
+  inboxFacets: "/api/v1/inbox/facets",
+  /** GET -> InboxSavedFiltersResponse; POST InboxSavedFilterCreateBody -> 201 InboxSavedFilter (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxFilters: "/api/v1/me/inbox/filters",
+  /** PATCH InboxSavedFilterPatchBody -> 200 InboxSavedFilter; DELETE -> 204 (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxFilter: (id: string) => `/api/v1/me/inbox/filters/${seg(id)}`,
+  /** POST InboxBulkBody -> 200 InboxBulkResponse (#4145 Slice 2, gated behind `inbox.search_v2`). */
+  inboxBulk: "/api/v1/me/inbox/bulk",
   /** GET -> DecisionsList (#2456 Phase 2): the caller's decisions and open asks across pages (gated behind `asks.phase2`). */
   meDecisions: "/api/v1/me/decisions",
   /** POST InboxReadBody (`{ ids }`, at most 200) -> 204. Marks those items read. */
@@ -54,8 +64,19 @@ export const R = {
   artifacts: A,
   /** GET -> ArtifactSummary; PATCH ArtifactPatch -> ArtifactPatchResult; DELETE soft-delete -> 204 */
   artifact: (id: string) => `${A}/${seg(id)}`,
+  /** GET -> ResolveSlugResult (#3997, #4296): `/@<handle>/<slug>` to its artifact, only with artifacts.slug_urls on and view access; every refusal is the same 404. */
+  resolveSlug: (handle: string, slug: string) =>
+    `/api/v1/resolve-slug/${seg(handle)}/${seg(slug)}`,
   /** POST CopyArtifactInput -> 201 ArtifactSummary (#3461). Any uncapped signed-in viewer+ can copy to a space they can publish to. */
   copyArtifact: (id: string) => `${A}/${seg(id)}/copy`,
+  /** POST InlineEditInput -> 200/201 InlineEditResult (#4143). Surgical inline text editing behind `artifacts.inline_edit` (owner/editor only). */
+  inlineEdit: (id: string) => `${A}/${seg(id)}/inline-edit`,
+  /** POST InlineEditSourceInput -> 200/201 InlineEditSourceResult (#4143 Slice 4). Raw source editing for HTML/bundles, Markdown, and code behind `artifacts.inline_edit` (interactive owner/editor only). */
+  inlineEditSource: (id: string) => `${A}/${seg(id)}/inline-edit/source`,
+  /** GET Upgrade: websocket (#4143 Slice 3). Real-time multi-editor sync & live presence room behind `artifacts.inline_edit` (interactive owner/editor only). */
+  inlineEditWs: (id: string) => `${A}/${seg(id)}/inline-edit/ws`,
+  /** POST SlidesEditInput -> 200/201 SlidesEditResult (#4232). Manual editing for native Slides behind `slides.enabled` + `slides.manual_edit` (interactive owner/editor only). */
+  slidesEdit: (id: string) => `${A}/${seg(id)}/slides/edit`,
   /** POST -> ArtifactSummary. The personal owner, or (shared space) an uncapped manager of that space by space role (an org admin only after self-adding as manager), within LIMITS.softDeleteDays. A shared space's trash restores only while the space is live and spaces are on. Anyone else, or otherwise, 404. */
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
   /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
@@ -118,6 +139,9 @@ export const R = {
   /** GET raw file bytes (auth), for diff */
   versionFile: (id: string, v: number, path: string) =>
     `${A}/${seg(id)}/versions/${v}/files/${path.split("/").map(seg).join("/")}`,
+  /** GET editor-only, versioned speaker notes. Never part of bundle files. */
+  presenterNotes: (id: string, v: number) =>
+    `${A}/${seg(id)}/versions/${v}/presenter-notes`,
   /** POST -> PublishResult */
   restoreVersion: (id: string, v: number) =>
     `${A}/${seg(id)}/versions/${v}/restore`,
@@ -142,6 +166,10 @@ export const R = {
   /** GET -> ContentUrl */
   contentUrl: (id: string, v?: number) =>
     `${A}/${seg(id)}/content-url${v !== undefined ? `?v=${v}` : ""}`,
+  /** POST PdfExportInput -> PdfExportResult (#3996): mint a short-lived capability-scoped PDF download URL (gated by `artifacts.pdf_export`). */
+  artifactPdf: (id: string) => `${A}/${seg(id)}/pdf`,
+  /** GET (?token=&v=&format=&landscape=) -> application/pdf (#3996): capability-scoped PDF download (503 `not_configured` when browser rendering is unconfigured). */
+  artifactPdfDownload: (id: string) => `${A}/${seg(id)}/pdf/download`,
   /** GET -> AskSlot[]; the asks this viewer may see in the page's slots (#2426 B, #2536). */
   askSlots: (id: string) => `${A}/${seg(id)}/ask-slots`,
   /** PUT PlaceAskBody / DELETE (#2536): place or remove an ask in a page's [data-oa-ask] slot. */
@@ -160,10 +188,11 @@ export const R = {
    * Body text is indexed asynchronously after publish, restore and undelete
    * (C3), within ~10 s (LIMITS.indexDebounceMs; a burst of versions indexes
    * only the newest; longer while retrying). Until then a new or undeleted
-   * artifact matches on title/description only, and a new version still
-   * matches the previous version's body. Title/description changes (PATCH)
-   * apply immediately. Only the first 64 KB (LIMITS.indexTextBytes) of a
-   * document's entry file is indexed: text past that never matches.
+   * artifact matches on title/description only. New versions can still match
+   * the previous version's body until re-indexed. A version change involving
+   * Slides clears the old body immediately. Title/description changes (PATCH)
+   * apply immediately. Entry-based indexing reads the first 64 KiB
+   * (LIMITS.indexTextBytes). Slides index the current version's slides.json.
    */
   search: "/api/v1/search",
   searchOwners: "/api/v1/search/owners",
@@ -461,6 +490,9 @@ export const R = {
   /** POST WithdrawBody { replacedBy? } -> Comment (#2511). The ask's own asker (the asking agent, or the person it acts for) while it has no decision; 409 already_answered once decided; 409 already_replaced when another card replaced it. Idempotent; a retry with replacedBy finishes a cross-page replace. */
   commentWithdraw: (id: string, thread: string, comment: string) =>
     `${A}/${seg(id)}/comments/${seg(thread)}/comments/${seg(comment)}/withdraw`,
+  /** POST ToggleReactionBody { emoji } -> Comment (#3999). Toggles the caller's reaction on a comment. */
+  commentReactions: (id: string, thread: string, comment: string) =>
+    `${A}/${seg(id)}/comments/${seg(thread)}/${seg(comment)}/reactions`,
   /** GET -> ArtifactAgent[] (followers and publishers) (#1535). */
   artifactAgents: (id: string) => `${A}/${seg(id)}/agents`,
   /**
@@ -762,6 +794,9 @@ export const AUTH = {
 } as const;
 
 export const MCP_PATH = "/mcp";
+
+/** The memory connection: a second MCP endpoint with its own OAuth resource (#1217). */
+export const MEMORY_MCP_PATH = "/memory/mcp";
 
 export const diffPath = (id: string, from: number, to: number) =>
   `/a/${seg(id)}/diff/${from}/${to}`;

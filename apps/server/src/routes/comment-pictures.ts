@@ -4,6 +4,7 @@ import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
 import { execCtx, requestCaller } from "../http/middleware.js";
+import { recheck } from "../page-reads/index.js";
 import { getChatPicture, isPageChatEnabled } from "../services/chat.js";
 import {
   getPicture,
@@ -23,7 +24,8 @@ import type { AppType } from "./index.js";
 const SERVED = {
   "x-content-type-options": "nosniff",
   "content-disposition": "inline",
-  "cache-control": "private, max-age=300",
+  // #4201: never allow browser cache reuse after a page goes private or comments turn off.
+  "cache-control": "private, no-store",
   "content-security-policy": "default-src 'none'",
 } as const;
 
@@ -72,7 +74,9 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
   });
 
   app.get(picture, async (c) => {
-    const { id } = chat ? await openChat(c) : await open(c, "comments.read");
+    const { id, who } = chat
+      ? await openChat(c)
+      : await open(c, "comments.read");
     const pictureId = c.req.param("pictureId") ?? "";
     const hit = chat
       ? await getChatPicture(c.env, id, pictureId)
@@ -83,11 +87,17 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
           c.var.user?.id ?? null,
           interactiveSession(c) ? "browser" : "agent",
         );
+    // #4201: recheck live comments.read before releasing bytes.
+    try {
+      await recheck(c.env, id, who, chat ? "chat.enabled" : "comments.enabled");
+    } catch (e) {
+      await hit.body.cancel().catch(() => {});
+      throw e;
+    }
     return new Response(hit.body, {
       status: 200,
       headers: {
         ...SERVED,
-        ...(chat ? { "cache-control": "private, no-store" } : {}),
         "content-type": hit.type,
         "content-length": String(hit.bytes),
       },

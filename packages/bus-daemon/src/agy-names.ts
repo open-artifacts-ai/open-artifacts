@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -34,6 +35,7 @@ export type AgyRenameCandidate = {
 export type AgyRenamedNamesOpts = {
   uid?: number | undefined;
   group?: GroupCheck;
+  platform?: string;
   /**
    * Live/joining conversations to check against pre-conversation `/rename`
    * entries in `history.jsonl` (entries recorded without `conversationId`
@@ -44,15 +46,22 @@ export type AgyRenamedNamesOpts = {
 };
 
 const safeOwnMode = (
-  st: { uid: number; gid: number; mode: number },
+  st: { uid: number | bigint; gid: number | bigint; mode: number | bigint },
   uid: number | undefined,
   group?: GroupCheck,
+  platform: string = process.platform,
 ): boolean => {
-  if (uid !== undefined && st.uid !== uid) return false;
-  if (st.mode & 0o002) return false;
-  if (st.mode & 0o020) {
+  if (platform.startsWith("win32")) return true;
+  if (uid !== undefined && BigInt(st.uid) !== BigInt(uid)) return false;
+  if ((BigInt(st.mode) & 0o002n) !== 0n) return false;
+  if ((BigInt(st.mode) & 0o020n) !== 0n) {
     const g = group ?? ownGroup();
-    if (st.gid !== g.gid || !g.isPrivate(st.gid)) return false;
+    if (
+      g.gid === undefined ||
+      BigInt(st.gid) !== BigInt(g.gid) ||
+      !g.isPrivate(Number(st.gid))
+    )
+      return false;
   }
   return true;
 };
@@ -61,11 +70,16 @@ const readOwnRegular = (
   file: string,
   maxBytes: number,
   fromTail: boolean,
-  opts: { uid?: number | undefined; group?: GroupCheck },
+  opts: { uid?: number | undefined; group?: GroupCheck; platform?: string },
 ): string | undefined => {
   const uid = "uid" in opts ? opts.uid : process.getuid?.();
+  const platform = opts.platform ?? process.platform;
+  let lsBefore: BigIntStats;
   let fd: number;
   try {
+    lsBefore = lstatSync(file, { bigint: true });
+    if (lsBefore.isSymbolicLink() || !lsBefore.isFile() || lsBefore.ino === 0n)
+      return undefined;
     fd = openSync(
       file,
       constants.O_RDONLY |
@@ -76,21 +90,37 @@ const readOwnRegular = (
     return undefined;
   }
   try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || !safeOwnMode(st, uid, opts.group)) return undefined;
-    if (!fromTail && st.size > maxBytes) return undefined;
-    const len = Math.min(st.size, maxBytes);
-    const offset = fromTail ? st.size - len : 0;
+    const st = fstatSync(fd, { bigint: true });
+    if (
+      !st.isFile() ||
+      st.ino === 0n ||
+      st.dev !== lsBefore.dev ||
+      st.ino !== lsBefore.ino ||
+      !safeOwnMode(st, uid, opts.group, platform)
+    )
+      return undefined;
+    const lsAfter = lstatSync(file, { bigint: true });
+    if (
+      lsAfter.isSymbolicLink() ||
+      !lsAfter.isFile() ||
+      lsAfter.dev !== st.dev ||
+      lsAfter.ino !== st.ino
+    )
+      return undefined;
+    const maxBig = BigInt(maxBytes);
+    if (!fromTail && st.size > maxBig) return undefined;
+    const len = Number(st.size < maxBig ? st.size : maxBig);
+    const offset = fromTail ? st.size - BigInt(len) : 0n;
     const buf = Buffer.alloc(len);
     let got = 0;
     while (got < len) {
-      const n = readSync(fd, buf, got, len - got, offset + got);
+      const n = readSync(fd, buf, got, len - got, offset + BigInt(got));
       if (n <= 0) break;
       got += n;
     }
     let text = buf.subarray(0, got).toString("utf8");
     // A tail read that began mid-file starts in the middle of a line: drop it.
-    if (fromTail && st.size > len) {
+    if (fromTail && st.size > BigInt(len)) {
       const nl = text.indexOf("\n");
       text = nl === -1 ? "" : text.slice(nl + 1);
     }
@@ -213,7 +243,11 @@ function parseProtoTextTitle(text: string): string | undefined {
 export const agyAnnotationTitle = (
   cliHome: string,
   conversationId: string,
-  opts: { uid?: number | undefined; group?: GroupCheck } = {},
+  opts: {
+    uid?: number | undefined;
+    group?: GroupCheck;
+    platform?: string;
+  } = {},
 ): string | undefined => {
   if (
     conversationId === "" ||
@@ -227,7 +261,11 @@ export const agyAnnotationTitle = (
   const annDir = join(cliHome, "annotations");
   try {
     const dirSt = lstatSync(annDir);
-    if (!dirSt.isDirectory() || !safeOwnMode(dirSt, uid, opts.group))
+    if (
+      dirSt.isSymbolicLink() ||
+      !dirSt.isDirectory() ||
+      !safeOwnMode(dirSt, uid, opts.group, opts.platform)
+    )
       return undefined;
   } catch {
     return undefined;
@@ -344,7 +382,11 @@ export const agyRenamedName = (
   cliHome: string,
   conversationId: string,
   cwd?: string,
-  opts: { uid?: number | undefined; group?: GroupCheck } = {},
+  opts: {
+    uid?: number | undefined;
+    group?: GroupCheck;
+    platform?: string;
+  } = {},
 ): string | undefined =>
   agyRenamedNames(cliHome, {
     ...opts,

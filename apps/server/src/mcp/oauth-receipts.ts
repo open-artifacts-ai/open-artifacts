@@ -47,8 +47,10 @@ import {
   oauthStoreAuthority,
 } from "./oauth-store.js";
 
-// Fixed consent handoff only. Not connected to the HTTP route or a closer
-// until the complete provider-writer/fence inventory has been integrated.
+// Canonical receipt helpers recognize both issuer resources for exact existing
+// selector identities, including cleanup while Memory is disabled. This is not
+// mint authority: HTTP consent and token entry retain the runtime flag gate,
+// and the original receipt/current user/control guards authorize every effect.
 // These records are not expiring leases: an unknown write retains its owner.
 const receiptBrand: unique symbol = Symbol("authorization receipt");
 export type AuthorizationReceipt = { readonly [receiptBrand]: true };
@@ -471,7 +473,7 @@ export async function resumeQueuedAuthorizationReceipt(
     const cap = Object.freeze({ [receiptBrand]: true as const });
     receipts.set(cap, {
       env: e,
-      api: oauthApi(e),
+      api: oauthApi(e, true),
       key: row.key,
       userKey,
       clientKey,
@@ -761,7 +763,7 @@ export async function beginAuthorizationReceipt(
   const cap = Object.freeze({ [receiptBrand]: true as const });
   receipts.set(cap, {
     env: e,
-    api: oauthApi(e),
+    api: oauthApi(e, true),
     key,
     userKey,
     clientKey,
@@ -891,7 +893,7 @@ export async function producePreparedAuthorization(
     ...r.rawBindings,
     DB: receiptDatabase(r.rawBindings.DB, r.route),
   });
-  r.api = oauthApi(r.env);
+  r.api = oauthApi(r.env, true);
   try {
     const value = await r.env.DB.prepare(
       "select value from settings where key=?",
@@ -1229,7 +1231,7 @@ export async function advanceAuthorizationManifest(env: Env) {
           throw unavailable();
         r = {
           env: e,
-          api: oauthApi(e),
+          api: oauthApi(e, true),
           key: row.key,
           userKey: controlKey("user", record.userId),
           clientKey: controlKey("client", record.clientId),
@@ -1978,7 +1980,7 @@ export async function advanceAuthorizationEffects(env: Env) {
         throw unavailable();
       r = {
         env: e,
-        api: oauthApi(e),
+        api: oauthApi(e, true),
         key: row.key,
         record,
         value: row.value,
@@ -2486,7 +2488,7 @@ async function recoverHandoffRow(env: Env, row: ReceiptRow, finish = false) {
   const cap = Object.freeze({ [receiptBrand]: true as const });
   receipts.set(cap, {
     env: e,
-    api: oauthApi(e),
+    api: oauthApi(e, true),
     key: row.key,
     userKey: controlKey("user", record.userId),
     clientKey: controlKey("client", record.clientId),
@@ -6821,7 +6823,7 @@ export async function advanceClientRetirementEffects(env: Env) {
 async function advanceClientRetirementFrame(f: RetireFrame): Promise<string> {
   const h = f.header,
     guard = clientRetirementGuard(f),
-    api = oauthApi(f.env);
+    api = oauthApi(f.env, true);
   if (h.phase === "building") {
     if (h.member || h.completed !== 0 || h.after !== null) throw unavailable();
     if (h.pages > 0 && h.cursor === null) {
@@ -9612,7 +9614,7 @@ export async function advanceCutoffUserGrantEffects(env: Env) {
 async function advanceUserRetireFrame(f: UserRetireFrame): Promise<string> {
   const h = f.header,
     guard = userRetireGuard(f),
-    api = oauthApi(f.env);
+    api = oauthApi(f.env, true);
   if (h.phase === "building") {
     if (h.pages > 0 && h.cursor === null) {
       const next = { ...h, phase: "members-sealed" as const },

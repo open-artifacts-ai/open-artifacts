@@ -159,7 +159,9 @@ describe("M1 keyboard: title edit returns focus", () => {
       fireEvent.change(input, { target: { value: "Renamed" } });
       fireEvent.keyDown(input, { key });
       await waitFor(() =>
-        expect(document.activeElement?.getAttribute("title")).toBe("Rename"),
+        expect(document.activeElement?.hasAttribute("data-rename-title")).toBe(
+          true,
+        ),
       );
     });
 });

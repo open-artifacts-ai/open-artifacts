@@ -1,5 +1,14 @@
 import { env } from "cloudflare:workers";
-import { ContentUrlSchema, type Member, newId, R } from "@oa/shared";
+import {
+  ContentUrlSchema,
+  DESIGN_CREATE_PATH,
+  DESIGN_PREVIEW,
+  DESIGN_SOURCE,
+  DesignCommitSchema,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
@@ -468,6 +477,42 @@ describe("content host serving", () => {
     );
   });
 
+  it.each([true, false])(
+    "legacy NULL versions keep cached format when warm and fall back when cold (warm cache: %s)",
+    async (warm) => {
+      const id = await pubSite({
+        entry: "nested/index.html",
+        files: { "nested/index.html": "<h1>Old HTML</h1>" },
+      });
+      await env.DB.prepare(
+        "update versions set format = null where artifact_id = ? and version = 1",
+      )
+        .bind(id)
+        .run();
+      const path = `${await signContentPrefix(env, id, 1)}__view`;
+      if (warm) {
+        const html = await call(path);
+        expect(html.status).toBe(302);
+        expect(html.headers.get("location")).toBe("nested/index.html");
+      }
+      const updated = await api(app, R.versions(id), owner.cookie, {
+        method: "POST",
+        body: { format: "markdown", content: "# New Markdown" },
+      });
+      expect(updated.status, await updated.clone().text()).toBe(201);
+      const rendered = await call(path);
+      if (warm) {
+        expect(rendered.status).toBe(302);
+        expect(rendered.headers.get("location")).toBe("nested/index.html");
+      } else {
+        expect(rendered.status).toBe(200);
+        expect(await rendered.text()).toContain(
+          'name="oa-format" content="markdown"',
+        );
+      }
+    },
+  );
+
   it("the API and auth routes 404 on the content host", async () => {
     for (const p of ["/api/v1/me", "/auth/login", "/mcp", "/", "/c/", "/p/"])
       expect(
@@ -928,6 +973,56 @@ describe("content host revocation in D1 (P3 T11)", () => {
     // The very next request is refused: no cached access decision.
     expect((await call(view.replace("__view", "a.css"))).status).toBe(404);
     expect((await call(view)).status).toBe(404);
+  });
+
+  it("keeps warm Design redirects and source behind live visibility and token epochs", async () => {
+    const u = await fresh("rev-design");
+    const created = await api(
+      app,
+      DESIGN_CREATE_PATH,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Private Design preview",
+          requestId: crypto.randomUUID(),
+        },
+      },
+      { ...env, FLAG_OVERRIDES: "design.enabled=true" },
+    );
+    expect(created.status, await created.clone().text()).toBe(201);
+    const { id } = DesignCommitSchema.parse(await created.json());
+    const signed = await mint(id, u.cookie);
+    const source = signed.replace("__view", DESIGN_SOURCE);
+    const direct = signed.replace("__view", DESIGN_PREVIEW);
+    const publicView = `${publicPrefix(id, 1)}__view`;
+    const preview = await call(signed);
+    expect(preview.status).toBe(302);
+    expect(preview.headers.get("location")).toBe(DESIGN_PREVIEW);
+    const data = await call(source);
+    expect(data.headers.get("content-type")).toMatch(/^application\/json/);
+    expect(await data.json()).toMatchObject({ renderer: "html-v1" });
+    expect((await call(direct)).status).toBe(200);
+    expect((await call(publicView)).status).toBe(404);
+
+    await patch(env, u.member, id, { visibility: "public" });
+    expect((await call(publicView)).headers.get("location")).toBe(
+      DESIGN_PREVIEW,
+    );
+    await patch(env, u.member, id, { visibility: "private" });
+    expect((await call(publicView)).status).toBe(404);
+    expect((await call(signed)).status).toBe(302);
+
+    await setUserStatus(
+      env,
+      u.member.id,
+      "suspended",
+      "admin_suspend",
+      SYSTEM_ACTOR,
+    );
+    for (const path of [signed, source, direct]) {
+      expect((await call(path)).status).toBe(404);
+    }
   });
 
   it("a reactivated user's old URL stays refused (the epoch is bound); a new one serves", async () => {

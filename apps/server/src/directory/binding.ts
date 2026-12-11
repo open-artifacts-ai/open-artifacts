@@ -39,8 +39,10 @@ const SYNC_ACTOR = { kind: "sync", id: null } as const;
 const ID = "json_extract(j.value, '$.id')";
 const EMAIL = "json_extract(j.value, '$.email')";
 
-/** Already linked through the directory id: mark it bound. */
-const MARK_BOUND = `update identities set directory_bound = 1
+/** Already linked through the directory id: mark it bound and backfill empty tenant. */
+const MARK_BOUND = `update identities
+  set directory_bound = 1,
+      tenant = case when tenant = '' then ?2 else tenant end
   where provider = 'google' and directory_bound = 0
     and subject in (select ${ID} from json_each(?1) j)`;
 
@@ -179,7 +181,7 @@ export async function bindPage(
   const createJson = JSON.stringify(create);
   guard();
   await env.DB.batch([
-    stmt(env.DB, MARK_BOUND).bind(allJson),
+    stmt(env.DB, MARK_BOUND).bind(allJson, o.tenant),
     ...(o.allowEmail && link.length
       ? [
           stmt(env.DB, LINK_BY_EMAIL).bind(

@@ -59,15 +59,26 @@ describe("evaluateSnapshot (#3947)", () => {
   it("keeps the compiled default when a key is absent", () => {
     const out = evaluateSnapshot({ configs: [] }, undefined, ctx());
     expect(out).toEqual({
+      "design.enabled": false,
+      "slides.enabled": false,
+      "slides.manual_edit": false,
       "folders.enabled": false,
       "comments.page_chat": false,
       "comments.ask_cards_v2": false,
       "agents.consolidated_view": false,
       "auth.readonly_tokens": false,
+      "artifacts.pdf_export": false,
       "artifacts.streams": false,
       "asks.phase2": false,
       "artifacts.slug_urls": false,
       "artifacts.esigning": false,
+      "docs.suggesting_and_ask_bar": false,
+      "inbox.search_v2": false,
+      "artifacts.inline_edit": false,
+      "library.header_v2": false,
+      "library.dnd_context_menu": false,
+      "memory.enabled": false,
+      "analytics.mcp_tracking": false,
     });
   });
 

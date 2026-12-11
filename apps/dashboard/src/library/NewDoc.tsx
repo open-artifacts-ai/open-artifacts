@@ -1,4 +1,4 @@
-import { PublishResultSchema, R } from "@oa/shared";
+import { type Me, PublishResultSchema, R } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -15,15 +15,21 @@ const HOSTED_URL = "https://open-artifacts.com";
 /** Where "How to turn on Workers Paid" goes (Product). */
 const PAID_URL = "https://open-artifacts.com/docs/self-hosting-costs";
 
-/** Guests and restricted (capped) members can't create anywhere, nor can anyone on an unpaid Solo. */
+/** Guests, restricted/capped/read-only members, and unpaid Solo users cannot create artifacts. */
+export function canMeCreate(me: Me | null | undefined): boolean {
+  return (
+    me != null &&
+    me.user.role !== "guest" &&
+    (me.auth?.cap ?? null) === null &&
+    me.auth?.readOnly !== true &&
+    !isSoloPaused(me)
+  );
+}
+
+/** Guests and restricted (capped/read-only) members can't create anywhere, nor can anyone on an unpaid Solo. */
 export function useCanCreate(): boolean {
   const me = useMe();
-  return (
-    me.status === "authed" &&
-    me.me.user.role !== "guest" &&
-    (me.me.auth?.cap ?? null) === null &&
-    !isSoloPaused(me.me)
-  );
+  return me.status === "authed" && canMeCreate(me.me);
 }
 
 /**
@@ -48,10 +54,6 @@ export function FullDocNewDoc({ spaceOf }: { spaceOf: string | undefined }) {
     />
   );
 }
-
-/** The agent line under the tabs (Design, docs mockup step 1). */
-export const AGENT_LINE =
-  'Your agents can make docs too. Ask one: "Create a doc called Launch plan."';
 
 const PlusIcon = () => (
   <svg
@@ -80,6 +82,7 @@ export function NewDocButton({
   onGate,
   size,
   variant,
+  compact = false,
 }: {
   docs: "on" | "needs_paid";
   spaceId?: string;
@@ -87,6 +90,8 @@ export function NewDocButton({
   onGate: () => void;
   size?: "sm";
   variant?: "outline";
+  /** #4163: compact primary button matching Library header v2 (`+ New doc` / mobile `+ New`). */
+  compact?: boolean;
 }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -133,6 +138,21 @@ export function NewDocButton({
       setBusy(false);
     }
   };
+  if (compact) {
+    return (
+      <button
+        type="button"
+        disabled={busy}
+        aria-disabled={docs === "needs_paid" ? true : undefined}
+        className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
+        onClick={() => void create()}
+      >
+        <PlusIcon />
+        <span className="libv2-mob-hide">New doc</span>
+        <span className="libv2-mob-only">New</span>
+      </button>
+    );
+  }
   return (
     <Button
       size={size}
@@ -149,25 +169,13 @@ export function NewDocButton({
   );
 }
 
-/** The note where New doc would work: docs need Workers Paid on a self-host. */
-export function DocsGate({
-  gateRef,
-}: {
-  gateRef: React.RefObject<HTMLElement | null>;
-}) {
+/** Heading shared by the inline DocsGate note and its modal fallback. */
+export const DOCS_GATE_TITLE = "Docs need Cloudflare's Workers Paid plan";
+
+/** Body and links shared by the inline DocsGate note and its modal fallback. */
+export function DocsGateBody() {
   return (
-    <section
-      ref={gateRef}
-      tabIndex={-1}
-      aria-labelledby="docs-gate-title"
-      className="max-w-[640px] rounded-lg border border-border border-l-[3px] border-l-[var(--oa-warning)] bg-card p-[var(--oa-space-3)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]"
-    >
-      <h2
-        id="docs-gate-title"
-        className="mb-[4px] text-[length:var(--oa-text-md)] font-semibold"
-      >
-        Docs need Cloudflare's Workers Paid plan
-      </h2>
+    <>
       <p className="mb-[8px] text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
         Collaborative docs need Cloudflare's Workers Paid plan when you
         self-host. Or use hosted Open Artifacts: Solo is $1 a month.
@@ -188,6 +196,30 @@ export function DocsGate({
           </a>
         </Button>
       </div>
+    </>
+  );
+}
+
+/** The note where New doc would work: docs need Workers Paid on a self-host. */
+export function DocsGate({
+  gateRef,
+}: {
+  gateRef: React.RefObject<HTMLElement | null>;
+}) {
+  return (
+    <section
+      ref={gateRef}
+      tabIndex={-1}
+      aria-labelledby="docs-gate-title"
+      className="max-w-[640px] rounded-lg border border-border border-l-[3px] border-l-[var(--oa-warning)] bg-card p-[var(--oa-space-3)] outline-none focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)]"
+    >
+      <h2
+        id="docs-gate-title"
+        className="mb-[4px] text-[length:var(--oa-text-md)] font-semibold"
+      >
+        {DOCS_GATE_TITLE}
+      </h2>
+      <DocsGateBody />
     </section>
   );
 }

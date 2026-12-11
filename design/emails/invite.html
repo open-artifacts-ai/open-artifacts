@@ -21,6 +21,7 @@
     .oa-btn { background-color: #E9EBEE !important; }
     .oa-btn a { color: #131518 !important; }
     .oa-link { color: #7F9CFF !important; }
+    .oa-alt { background-color: #212429 !important; border-color: #2C3037 !important; }
   }
   [data-ogsc] .oa-text { color: #E9EBEE !important; }
   [data-ogsc] .oa-text-2 { color: #B7BDC6 !important; }
@@ -28,6 +29,7 @@
   [data-ogsc] .oa-link { color: #7F9CFF !important; }
   [data-ogsb] .oa-bg { background-color: #131518 !important; }
   [data-ogsb] .oa-card { background-color: #1C1F23 !important; }
+  [data-ogsb] .oa-alt { background-color: #212429 !important; }
   @media (max-width: 600px) {
     .oa-pad { padding-left: 24px !important; padding-right: 24px !important; }
     .oa-outer { padding-left: 12px !important; padding-right: 12px !important; }
@@ -70,9 +72,49 @@
         <!--setup-->
         <tr>
           <td class="oa-pad" style="padding:24px 40px 0 40px;font-family:Geist,ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-            <p class="oa-text-2" style="margin:0;font-size:15px;line-height:24px;color:#454C56;">Then connect your agent. Paste this into Claude Code, Codex, Cursor or any other AI agent:</p>
-            <p class="oa-text" style="margin:8px 0 0 0;padding:10px 12px;border-radius:6px;border:1px solid #E0E3E8;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;line-height:20px;color:#15181C;overflow-wrap:anywhere;">{{setupLine}}</p>
-            <p class="oa-text-2" style="margin:16px 0 0 0;font-size:15px;line-height:24px;color:#454C56;">Using Claude or ChatGPT in a chat? Add Open Artifacts as a custom connector with this address: {{connectorUrl}}. How to add a connector: https://open-artifacts.com/docs/claude-and-chatgpt/</p>
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#1F1F1D" style="background-color:#1F1F1D;border:1px solid #353531;border-radius:8px;">
+              <tr>
+                <td style="padding:14px 16px;">
+                  <p style="margin:0;font-size:13.5px;line-height:20px;font-weight:600;color:#FFFFFF;">Option 1 (Recommended): Paste in Claude Desktop's &lt;/&gt; Code mode</p>
+                  <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:10px 0 0 0;">
+                    <tr>
+                      <td style="padding-right:8px;vertical-align:middle;">
+                        <table role="presentation" cellpadding="0" cellspacing="0" border="0">
+                          <tr>
+                            <td width="9" height="9" bgcolor="#FF5F57" style="width:9px;height:9px;border-radius:50%;background-color:#FF5F57;font-size:0;line-height:0;">&nbsp;</td>
+                            <td width="5" style="width:5px;font-size:0;line-height:0;">&nbsp;</td>
+                            <td width="9" height="9" bgcolor="#FEBC2E" style="width:9px;height:9px;border-radius:50%;background-color:#FEBC2E;font-size:0;line-height:0;">&nbsp;</td>
+                            <td width="5" style="width:5px;font-size:0;line-height:0;">&nbsp;</td>
+                            <td width="9" height="9" bgcolor="#28C840" style="width:9px;height:9px;border-radius:50%;background-color:#28C840;font-size:0;line-height:0;">&nbsp;</td>
+                          </tr>
+                        </table>
+                      </td>
+                      <td style="padding-right:10px;vertical-align:middle;">
+                        <table role="presentation" cellpadding="0" cellspacing="0" border="0" bgcolor="#2A2A28" style="background-color:#2A2A28;border:1px solid #3C3C38;border-radius:8px;">
+                          <tr>
+                            <td width="28" align="center" title="Chat (do not paste here)" style="width:28px;padding:3px 4px;text-align:center;vertical-align:middle;font-size:12px;line-height:14px;color:#9B9A94;opacity:0.42;filter:grayscale(100%);"><span role="img" aria-label="Chat (do not paste here)">&#128172;</span></td>
+                            <td bgcolor="#3A3A37" title="Code (click here)" style="padding:3px 7px;background-color:#3A3A37;border:2px solid #22C55E;border-radius:6px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11px;line-height:14px;font-weight:700;color:#FFFFFF;">&lt;/&gt;</td>
+                          </tr>
+                        </table>
+                      </td>
+                      <td style="vertical-align:middle;font-size:12px;line-height:17px;font-weight:600;color:#4ADE80;">Click &lt;/&gt; at top-left (not Chat) → pick any folder like Documents</td>
+                    </tr>
+                  </table>
+                  <p style="margin:10px 0 0 0;padding:9px 11px;border-radius:6px;border:1px solid #D7DCE3;background-color:#F7F8FA;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:19px;color:#15181C;overflow-wrap:anywhere;">{{setupLine}}</p>
+                  <p style="margin:8px 0 0 0;font-size:12px;line-height:18px;color:#A5A49E;">Also works in Claude Code, Cursor, or Codex. Enables live @comment replies.</p>
+                </td>
+              </tr>
+            </table>
+            <table role="presentation" class="oa-alt" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#F6F7F9" style="margin:12px 0 0 0;background-color:#F6F7F9;border:1px solid #E0E3E8;border-radius:8px;">
+              <tr>
+                <td style="padding:12px 14px;">
+                  <p class="oa-text" style="margin:0;font-size:13px;line-height:20px;font-weight:600;color:#15181C;">Option 2: Using Claude on the web / mobile or ChatGPT?</p>
+                  <p class="oa-text-2" style="margin:6px 0 0 0;font-size:13px;line-height:20px;color:#454C56;">Do not paste the line above into a regular chat. Instead, open <strong>Settings → Connectors</strong>, add <strong>Open Artifacts</strong> with <span style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;overflow-wrap:anywhere;">{{connectorUrl}}</span>, sign in, then send:</p>
+                  <p class="oa-text-2" style="margin:6px 0 0 0;font-size:13px;line-height:20px;color:#454C56;font-style:italic;">"Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me."</p>
+                  <p class="oa-link" style="margin:6px 0 0 0;font-size:12.5px;line-height:18px;font-weight:500;color:#1D45B8;">Step-by-step guide: https://open-artifacts.com/docs/claude-and-chatgpt/</p>
+                </td>
+              </tr>
+            </table>
           </td>
         </tr>
         <!--/setup-->

@@ -1,6 +1,6 @@
 import { viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installClock } from "./clock";
@@ -90,6 +90,7 @@ describe("sign-up nudge in the viewer (#1564)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     expect(nudge()).toBeNull();
     first.history.destroy();
+    cleanup();
     document.body.innerHTML = "";
     mount(viewerPath(PUBLIC));
     await frame();

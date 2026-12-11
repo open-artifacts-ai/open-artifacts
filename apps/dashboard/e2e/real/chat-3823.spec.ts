@@ -41,8 +41,8 @@ test("the agent answers, then goes away: owner sees Pick an agent, a member sees
     ).toBeVisible();
     await expect(page.locator(".oa-chat .stop")).toHaveCount(0);
 
-    second = await openMember(browser, "chat-stop-viewer");
-    await sharePage(page, id, second.email, "viewer");
+    second = await openMember(browser, "chat-stop-commenter");
+    await sharePage(page, id, second.email, "commenter");
     await openChatTab(second.page, id);
     await expect(second.page.locator(".oa-chat .stop")).toHaveCount(0);
 

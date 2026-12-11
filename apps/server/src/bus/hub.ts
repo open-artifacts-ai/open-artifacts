@@ -5,6 +5,7 @@ import {
   type AgentKind,
   AgentRefSchema,
   type AgentUpFrame,
+  AWAY_RETAIN_MS,
   BUS_CAPS,
   BUS_MAX_CAPS_HEADER,
   type BusCap,
@@ -71,6 +72,15 @@ import {
   NOTICE_SENDER,
   roleCardPath,
 } from "@oa/shared";
+import { canConnect } from "../auth/agents.js";
+import {
+  accessCtx,
+  accessLevel,
+  type Caller,
+  callerOf,
+  capOfCaller,
+} from "../auth/authz.js";
+import { can } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
@@ -108,6 +118,7 @@ import {
   queuePermissionPush,
   queueRolePush,
 } from "../services/push.js";
+import { getUser } from "../services/users.js";
 import { PREVIOUS_RELEASE, VERSION } from "../version.gen.js";
 import { isDefaultAgentName } from "./default-names.js";
 import { type AgentWithMachine, agentDto, iso, validAgents } from "./dto.js";
@@ -1333,16 +1344,16 @@ function leaveNames(
     ids,
     now,
   );
-  // #1295: a close reserves the name for MAILBOX_RETAIN_MS (`away`), not the
-  // 1 h `held` a move or flip leaves. A revoke holds nothing
+  // #1295, #4280: a close reserves the name for AWAY_RETAIN_MS (`away`, 1 h)
+  // after the agent went away, beside the 1 h `held` a move or flip leaves. A revoke holds nothing
   // (releaseMachineNames).
   return awayNames(sql, ids, now);
 }
 
 /**
  * #1295: a closed agent's CURRENT name (its agents row, closed just now)
- * becomes an `away` former_names row in its scope, ending MAILBOX_RETAIN_MS
- * after agents.away_since (the close, or for a reaped agent when its machine
+ * becomes an `away` former_names row in its scope, ending AWAY_RETAIN_MS
+ * (#4280: 1 h, was 7 d) after agents.away_since (the close, or for a reaped agent when its machine
  * went offline). Like `held` it reserves the name (nameTaken, putRole) and
  * never resolves as a former name; unlike it, a send to the name reaches
  * the agent's mailbox (awayAgent) and the agent's reopen takes it back
@@ -1363,7 +1374,7 @@ function awayNames(sql: SqlStorage, ids: string, now: number): number | null {
      select id, org_id, name, lower(name), 'away', coalesce(away_since, ?) + ?, namespace, global from agents
       where id in (select value from json_each(?))`,
     now,
-    MAILBOX_RETAIN_MS,
+    AWAY_RETAIN_MS,
     ids,
   );
   return (
@@ -1519,7 +1530,8 @@ type Assigned = {
 
 /**
  * #3132: another session in scope that holds `lname` as its name (live, or
- * away under its kept reservation), or null.
+ * away under its kept reservation), or null. #4280: an away row past its
+ * expires_at holds nothing, even before the alarm sweeps it.
  */
 function nameHolder(
   sql: SqlStorage,
@@ -1527,6 +1539,7 @@ function nameHolder(
   lname: string,
   global: boolean,
   selfId: string,
+  now: number,
 ): string | null {
   if (!global) {
     const role = one<{ holder: string | null }>(
@@ -1545,12 +1558,13 @@ function nameHolder(
       `select id from agents where org_id = ? and lower(name) = ? and id <> ?
          ${global ? "" : "and namespace = ? and global = 0"}
          and (live = 1 or exists (select 1 from former_names f where f.agent_id = agents.id
-           and f.kind = 'away' and f.lname = lower(agents.name)))
+           and f.kind = 'away' and f.lname = lower(agents.name) and f.expires_at > ?))
        order by live desc limit 1`,
       OWNER_ORG_ID,
       lname,
       selfId,
       ...(global ? [] : [namespace]),
+      now,
     )?.id ?? null
   );
 }
@@ -1625,7 +1639,7 @@ function assignName(
       !droppedRefusedChars(proposed, { harness }) &&
       !isFallbackName(asked, reclaim.kind) &&
       !isDefaultAgentName(asked, reclaim.kind, false)
-        ? nameHolder(sql, namespace, asked.toLowerCase(), global, selfId)
+        ? nameHolder(sql, namespace, asked.toLowerCase(), global, selfId, now)
         : null;
     if (holder !== null)
       for (let n = 2; n <= MAX_NAME_SUFFIX; n++) {
@@ -2942,7 +2956,7 @@ function roster(
       ))
         if (r.t !== null) awaySince.set(r.id, r.t);
     if (withWaiting && ids.length > 0)
-      for (const [id, n] of waitingCounts(sql, ids)) waiting.set(id, n);
+      for (const [id, n] of waitingCounts(sql, ids, now)) waiting.set(id, n);
   }
   const online = new Map<string, boolean>();
   const stateOf = (machineId: string): "live" | "queued" => {
@@ -2993,10 +3007,15 @@ function roster(
 /** #2029: the most pending mail a roster away row counts. */
 const WAITING_CAP = 100;
 
-/** Pending mail per agent id, each counted up to WAITING_CAP; ids with none are absent. */
+/**
+ * Pending mail per agent id, each counted up to WAITING_CAP; ids with none are
+ * absent. #4280: mail past its expires_at is not waiting, even before the
+ * alarm expires it.
+ */
 function waitingCounts(
   sql: SqlStorage,
   ids: readonly string[],
+  now: number,
 ): Map<string, number> {
   const out = new Map<string, number>();
   if (ids.length === 0) return out;
@@ -3006,9 +3025,10 @@ function waitingCounts(
        select r.to_agent, row_number() over (partition by r.to_agent order by r.rowid) as rn
          from receipts r indexed by receipts_to
         where r.to_agent in (select value from json_each(?)) and r.state = 'pending'
-          and ${NOT_GONE_QUEUED_SQL}
+          and r.expires_at > ? and ${NOT_GONE_QUEUED_SQL}
      ) where rn <= ? group by to_agent`,
     JSON.stringify(ids),
+    now,
     ...GONE_DRAIN_BINDS,
     WAITING_CAP,
   ))
@@ -3019,24 +3039,32 @@ function waitingCounts(
 /**
  * #2079: pending mail for `refs`, only those that are away agents of
  * `machineId` (a ref of another machine, unknown or live is left out).
+ * #4280: an agent whose away reservation has expired is no longer away (a
+ * reopen would start a new session), so it counts nothing, even before the
+ * alarm sweeps it.
  */
 function waitingByRef(
   sql: SqlStorage,
   machineId: string,
   refs: readonly string[],
+  now: number,
 ): Record<string, number> {
   const rows = all<{ id: string; ref: string }>(
     sql,
     `select id, native_ref as ref from agents
       where org_id = ? and machine_id = ? and live = 0
-        and native_ref in (select value from json_each(?))`,
+        and native_ref in (select value from json_each(?))
+        and exists (select 1 from former_names f indexed by former_names_agent
+          where f.agent_id = agents.id and f.kind = 'away' and f.expires_at > ?)`,
     OWNER_ORG_ID,
     machineId,
     JSON.stringify(refs),
+    now,
   );
   const counts = waitingCounts(
     sql,
     rows.map((r) => r.id),
+    now,
   );
   const out: Record<string, number> = {};
   for (const r of rows) {
@@ -3165,6 +3193,7 @@ function agentList(
   ctx: DurableObjectState,
   namespace?: string,
   withAway = false,
+  now = Date.now(),
 ): BusAgent[] {
   const sql = ctx.storage.sql;
   const cap = LIMITS.maxRosterAgents;
@@ -3210,7 +3239,7 @@ function agentList(
        order by a.namespace, lower(a.name), a.name limit ?`,
       OWNER_ORG_ID,
       OWNER_ORG_ID,
-      Date.now(),
+      now,
       cap,
     );
     // Open agents first, then away, together at most `cap` (away rows count).
@@ -4219,7 +4248,8 @@ const GONE_DRAIN_BINDS: readonly [string, string, string] = [
  * daemon re-sends agent_up for every session it still has (bus-daemon
  * onOpen). The close is into `away` (#1295): the agent's name and its
  * queued mail are kept until away_since (the machine's disconnected_at) +
- * MAILBOX_RETAIN_MS, so a reopen within it still gets the mail.
+ * AWAY_RETAIN_MS. #4280: that is 1 h, already past at the reap, so the reap
+ * frees the names and expires the queued mail (senders told).
  */
 export const OFFLINE_REAP_MS = 24 * HOUR_MS;
 /** Active machines that have live agents and an offline time, due first. */
@@ -4528,6 +4558,124 @@ function noticeMetaOf(n: BusNotice): string | null {
   return meta.success ? JSON.stringify(meta.data) : null;
 }
 
+/** #4201: notice kinds whose replay requires live comments.read and page comments enabled. */
+const COMMENT_NOTICE_KINDS: ReadonlySet<string> = new Set([
+  "comment",
+  "commented",
+  "ask_answered",
+  "ask_later",
+  "ask_weighed_in",
+  "ask_passed",
+]);
+
+/** #4201: legacy `commented` follower-notice text marker (needs capOfCaller check too). */
+const LEGACY_COMMENTED_TEXT_RE =
+  /\ban artifact you follow has a new comment\b/i;
+
+/** #4201: legacy comment/ask notice text markers when meta, ack, and foldRef are absent. */
+const LEGACY_COMMENT_TEXT_RE =
+  /\b(?:list_comments|add_comment|new comment|mentioned you in a comment|someone mentioned you|in a comment|comment thread|comment on an artifact|comments? on artifact|ask was answered|ask was put off|your ask|the ask still needs a decision|question for you on an artifact|asked you a question|question you asked|answered your question|weighed in on your question|replied to a question you asked|decider changed)\b|Reply in the thread only;|Thread [^\n,]+, comment [^\n.]+/i;
+
+/** #4201: parses legacy comment/ask coalesceKey formats when structured meta is absent. */
+function legacyCommentTargetFromCkey(
+  ckey: string,
+): { artifactId: string; kind: string | null } | null {
+  if (!ckey || ckey.startsWith("chat:") || ckey.startsWith("gh:")) return null;
+  const parts = ckey.split(":");
+  if (parts.length < 2) return null;
+  const artifactId = parts[0] ?? "";
+  if (parts.length === 2) {
+    if (parts[1] === "comment") return { artifactId, kind: "commented" };
+    if (parts[1] === "later") return { artifactId, kind: "ask_later" };
+    return null;
+  }
+  const second = parts[1];
+  const third = parts[2];
+  if (parts.length === 3 && third === "answered") {
+    return { artifactId, kind: "ask_answered" };
+  }
+  if (parts.length === 3 && third === "later") {
+    return { artifactId, kind: "ask_later" };
+  }
+  if (third === "passed") {
+    return { artifactId, kind: "ask_passed" };
+  }
+  if (
+    third === "asker" ||
+    third === "thread_reply" ||
+    second === "ask" ||
+    second === "mention" ||
+    third === "ask" ||
+    third === "mention"
+  ) {
+    return { artifactId, kind: "comment" };
+  }
+  return null;
+}
+
+/** #4201: extracts an artifact id from legacy stored comment/ask notice text. */
+function extractArtifactIdFromNoticeText(text: string): string | null {
+  const urlMatch = /https?:\/\/[^\s/]+\/a\/([A-Za-z0-9_-]+)/.exec(text);
+  if (urlMatch?.[1]) return urlMatch[1];
+  const relMatch = /(?:^|\s)\/a\/([A-Za-z0-9_-]+)/.exec(text);
+  if (relMatch?.[1]) return relMatch[1];
+  const toolMatch =
+    /(?:list_comments|add_comment)\s+\{\s*"id"\s*:\s*"([^"]+)"/.exec(text);
+  if (toolMatch?.[1]) return toolMatch[1];
+  const foldMatch = /\bcomments? on artifact ([A-Za-z0-9_-]+)/i.exec(text);
+  if (foldMatch?.[1]) return foldMatch[1];
+  return null;
+}
+
+type NoticeAuthzCache = {
+  userLoaded: boolean;
+  caller: Caller | null;
+  access: Map<string, Awaited<ReturnType<typeof accessLevel>>>;
+};
+
+/**
+ * #4201: returns the artifact id (or "" to fail closed) when a queued notice
+ * belongs to comments/asks and must pass live comments.read + comments === 1
+ * before replay; null for non-comment notices (e.g. version changed, chat, github).
+ * Handles both current notices (meta/ack/foldRef) and legacy queued rows whose
+ * meta, ack, and foldRef are all null via coalesceKey and stored text markers.
+ */
+function commentNoticeTarget(
+  r: NoticeRow,
+): { artifactId: string; kind: string | null } | null {
+  const meta = parseNoticeMeta(r.meta);
+  if (meta) {
+    if (!COMMENT_NOTICE_KINDS.has(meta.kind)) return null;
+    return { artifactId: meta.artifact_id ?? "", kind: meta.kind };
+  }
+  const legacyFromCkey = legacyCommentTargetFromCkey(r.ckey);
+  const inferredKind =
+    legacyFromCkey?.kind ??
+    (LEGACY_COMMENTED_TEXT_RE.test(r.text) ? "commented" : null);
+  if (r.ack) {
+    try {
+      const t = JSON.parse(r.ack) as { a?: unknown };
+      if (typeof t?.a === "string")
+        return { artifactId: t.a, kind: inferredKind };
+    } catch {
+      return { artifactId: "", kind: inferredKind };
+    }
+    return { artifactId: "", kind: inferredKind };
+  }
+  if (r.foldRef) return { artifactId: r.foldRef, kind: inferredKind };
+  if (legacyFromCkey) return legacyFromCkey;
+  if (r.ckey.startsWith("chat:") || r.ckey.startsWith("gh:")) return null;
+  if (LEGACY_COMMENT_TEXT_RE.test(r.text)) {
+    const artifactId =
+      extractArtifactIdFromNoticeText(r.text) ?? (isId(r.ckey) ? r.ckey : "");
+    return {
+      artifactId,
+      kind: LEGACY_COMMENTED_TEXT_RE.test(r.text) ? "commented" : null,
+    };
+  }
+  return null;
+}
+
 /** #2768: the stored meta, or undefined when absent or malformed (never a throw). */
 function parseNoticeMeta(s: string | null): NoticeMeta | undefined {
   if (!s) return undefined;
@@ -4828,7 +4976,7 @@ export class BusHub extends DurableObject<Env> {
       .map((m) => m.id);
     return {
       connected,
-      agents: agentList(this.ctx, undefined, opts?.away === true),
+      agents: agentList(this.ctx, undefined, opts?.away === true, this.#now()),
       ...(opts?.roles
         ? {
             roles: listRoles(
@@ -4956,11 +5104,11 @@ export class BusHub extends DurableObject<Env> {
   }
 
   /** #3389: applies live rename frames, roster notices, follow rekeys and role moves after a role write. */
-  #afterRoleEffects(
+  async #afterRoleEffects(
     effects: PutRoleEffects | undefined,
     moved: RoleMove | null,
     roleId?: string,
-  ): void {
+  ): Promise<void> {
     if (effects) {
       for (const t of effects.arms) this.#arm(t);
       for (const rn of effects.renames) {
@@ -4987,8 +5135,9 @@ export class BusHub extends DurableObject<Env> {
         }
       }
     }
-    if (moved !== null) this.#roleMoved(moved, effects?.followMove ?? null);
-    else if (roleId) this.#wakeRoleNotices(roleId);
+    if (moved !== null)
+      await this.#roleMoved(moved, effects?.followMove ?? null);
+    else if (roleId) await this.#wakeRoleNotices(roleId);
   }
 
   /** #3524: drops queued browser pushes for proposals closed by a role change. */
@@ -5028,7 +5177,11 @@ export class BusHub extends DurableObject<Env> {
     if (!r.ok) return r;
     if (agentId !== null) this.#noteNamed();
     await this.#dropRolePushes(r.effects?.closedProposals);
-    this.#afterRoleEffects(r.effects, r.moved, agentId ? r.role.id : undefined);
+    await this.#afterRoleEffects(
+      r.effects,
+      r.moved,
+      agentId ? r.role.id : undefined,
+    );
     const { effects: _, ...out } = r;
     return out;
   }
@@ -5188,7 +5341,7 @@ export class BusHub extends DurableObject<Env> {
     if (!r.ok) return r;
     this.#noteNamed();
     await this.#dropRolePushes(r.effects?.closedProposals);
-    this.#afterRoleEffects(r.effects, r.moved, r.role.id);
+    await this.#afterRoleEffects(r.effects, r.moved, r.role.id);
     const { effects: _, ...out } = r;
     return out;
   }
@@ -5337,7 +5490,7 @@ export class BusHub extends DurableObject<Env> {
       }
     });
     await this.#dropRolePushes(effects.closedProposals);
-    this.#afterRoleEffects(effects, null);
+    await this.#afterRoleEffects(effects, null);
     return { ok: true, moved: null };
   }
 
@@ -5360,7 +5513,7 @@ export class BusHub extends DurableObject<Env> {
     );
     if (deleted) {
       await this.#dropRolePushes(effects.closedProposals);
-      this.#afterRoleEffects(effects, null);
+      await this.#afterRoleEffects(effects, null);
     }
     return deleted;
   }
@@ -7279,7 +7432,7 @@ export class BusHub extends DurableObject<Env> {
     if (!r.ok) return r;
     // A confirmed set (not a clear) names the holder.
     if (r.proposal.action !== "clear") this.#noteNamed();
-    this.#afterRoleEffects(
+    await this.#afterRoleEffects(
       r.effects,
       r.moved,
       r.role?.agentId ? r.role.id : undefined,
@@ -7318,7 +7471,7 @@ export class BusHub extends DurableObject<Env> {
     ]);
     if (!r.ok) return r;
     if (r.proposal.action !== "clear") this.#noteNamed();
-    this.#afterRoleEffects(
+    await this.#afterRoleEffects(
       r.effects,
       r.moved,
       r.role?.agentId ? r.role.id : undefined,
@@ -7332,12 +7485,12 @@ export class BusHub extends DurableObject<Env> {
    * to follow while it held the role move to the new holder (its other
    * follows stay its own); its later notices forward via roleForward.
    */
-  #roleMoved(
+  async #roleMoved(
     m: RoleMove,
     followMove: PutRoleEffects["followMove"] = null,
-  ): void {
+  ): Promise<void> {
     logEvent("role_moved", {});
-    this.#wakeRoleNotices(m.roleId);
+    await this.#wakeRoleNotices(m.roleId);
     const move = followMove ?? {
       from: m.from,
       to: m.to,
@@ -7366,7 +7519,7 @@ export class BusHub extends DurableObject<Env> {
       );
   }
 
-  #wakeRoleNotices(roleId: string): void {
+  async #wakeRoleNotices(roleId: string): Promise<void> {
     const sql = this.ctx.storage.sql;
     const row = one<{ namespace: string }>(
       sql,
@@ -7377,7 +7530,10 @@ export class BusHub extends DurableObject<Env> {
     if (!row) return;
     const agent = noticeRecipient(sql, row.namespace, roleNoticeName(roleId));
     const socket = agent && liveSocket(this.ctx, agent.machineId);
-    if (agent && socket) this.#flushNoticesFor(socket, agent);
+    if (agent && socket) {
+      await this.#flushNoticesFor(socket, agent);
+      await this.#commitArm();
+    }
   }
 
   /**
@@ -8496,11 +8652,15 @@ export class BusHub extends DurableObject<Env> {
         if (a) {
           // Its queued mail, then what it missed as a sender.
           this.#flush(ws, a);
-          this.#flushNoticesFor(ws, a);
+          const flushed = this.#trackNoticeFlush(
+            ws,
+            this.#flushNoticesFor(ws, a),
+          );
           if (this.#replay(a.id)) {
             this.#replayQueue.add(a.id);
             this.#arm(this.#now() + 1);
           }
+          return Promise.all([rekeyed, flushed]).then(() => this.#commitArm());
         }
         return rekeyed;
       }
@@ -8518,23 +8678,30 @@ export class BusHub extends DurableObject<Env> {
         return;
       }
       case "list":
-        if (sender)
-          sendFrame(
-            ws,
-            roster(
-              this.ctx,
-              sender,
-              f.id,
-              renameGated(ws),
-              this.#now(),
-              mailboxGated(ws),
-              linksGated(ws),
-              reachGated(ws),
-              waitingGated(ws),
-              waitingPermissionGated(ws),
-              hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
-            ),
-          );
+        if (sender) {
+          const sendRoster = () => {
+            if (ws.readyState !== OPEN) return;
+            sendFrame(
+              ws,
+              roster(
+                this.ctx,
+                sender,
+                f.id,
+                renameGated(ws),
+                this.#now(),
+                mailboxGated(ws),
+                linksGated(ws),
+                reachGated(ws),
+                waitingGated(ws),
+                waitingPermissionGated(ws),
+                hasCap(attachmentOf(ws), BUS_CAPS.rosterNameChosen),
+              ),
+            );
+          };
+          const flushing = this.#noticeFlush.get(ws);
+          if (flushing) return flushing.then(sendRoster);
+          sendRoster();
+        }
         return;
       case "send":
         if (sender) this.#send(ws, f, sender);
@@ -8591,7 +8758,7 @@ export class BusHub extends DurableObject<Env> {
           v: 1,
           id: f.id,
           type: "waiting_counts",
-          counts: waitingByRef(sql, machineId, f.agent_refs),
+          counts: waitingByRef(sql, machineId, f.agent_refs, this.#now()),
         });
         return;
       case "codex_call_checked": {
@@ -10042,7 +10209,7 @@ export class BusHub extends DurableObject<Env> {
     const msgId = newId();
     if (this.#hubBytes) this.#hubBytes.n += size;
     // #1295: mail lives MAILBOX_RETAIN_MS, but never past an away agent's
-    // reservation (away_since + MAILBOX_RETAIN_MS).
+    // reservation (#4280: away_since + AWAY_RETAIN_MS).
     let expiresAt = now + MAILBOX_RETAIN_MS;
     if (target.live !== 1) {
       const since = one<{ t: number | null }>(
@@ -10051,7 +10218,7 @@ export class BusHub extends DurableObject<Env> {
         target.id,
       )?.t;
       if (since !== null && since !== undefined)
-        expiresAt = Math.min(expiresAt, since + MAILBOX_RETAIN_MS);
+        expiresAt = Math.min(expiresAt, since + AWAY_RETAIN_MS);
     }
     // An away agent has no session to push to: the mail waits for its reopen.
     const socket =
@@ -10397,7 +10564,7 @@ export class BusHub extends DurableObject<Env> {
 
   /**
    * The agents' sessions ended (B11). #1295: their pending mail is KEPT for
-   * the agents' `away` reservation (MAILBOX_RETAIN_MS) instead of expiring as
+   * the agents' `away` reservation (AWAY_RETAIN_MS) instead of expiring as
    * recipient_closed; a reopen with the same agent_ref receives it, and the
    * TTL sweep expires it (sender told) otherwise. Their acked notices lose
    * their bodies: inline and by the drain here, and a reopen that keeps its
@@ -10405,9 +10572,12 @@ export class BusHub extends DurableObject<Env> {
    * the new session never reads them (a reopen past the boundary is also
    * filtered by fetch). The receipts stay (delivered is true).
    *
-   * `capMail` (the offline reap): the agents closed at their machine's
-   * disconnected_at, so mail sent since then ends with the reservation
-   * (expires_at = min(expires_at, away_since + MAILBOX_RETAIN_MS)).
+   * #4280: every close caps the agents' pending mail at the reservation's
+   * end (expires_at = min(expires_at, away_since + AWAY_RETAIN_MS)), so mail
+   * never outlives the name: once the away row ends, the TTL sweep expires
+   * it and tells each sender. `capMail` (the offline reap): the agents
+   * closed at their machine's disconnected_at, so that end may already be
+   * past and the alarm runs at once.
    *
    * Bounded: CLOSE_INLINE_BATCH body deletes inline, for the whole call;
    * every agent whose work may not be done is queued in ONE meta row
@@ -10426,31 +10596,44 @@ export class BusHub extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const closedAt = this.#now();
     // OpenBus #451, #1295: their names are reserved where they were left
-    // (`away`), for MAILBOX_RETAIN_MS after the agent went away.
+    // (`away`), for AWAY_RETAIN_MS after the agent went away.
     const heldTo = leaveNames(sql, agentIds, closedAt);
     if (heldTo !== null) this.#arm(heldTo);
-    if (capMail) {
-      const ids = JSON.stringify(agentIds);
-      sql.exec(
-        `update receipts as r set expires_at = (select a.away_since + ? from agents a where a.id = r.to_agent)
-          where r.state = 'pending' and r.to_agent in (select value from json_each(?))
-            and r.expires_at > (select a.away_since + ? from agents a where a.id = r.to_agent)
-            and ${NOT_GONE_QUEUED_SQL}`,
-        MAILBOX_RETAIN_MS,
+    const ids = JSON.stringify(agentIds);
+    sql.exec(
+      `update receipts as r set expires_at = (select a.away_since + ? from agents a where a.id = r.to_agent)
+        where r.state = 'pending' and r.to_agent in (select value from json_each(?))
+          and r.expires_at > (select a.away_since + ? from agents a where a.id = r.to_agent)
+          and ${NOT_GONE_QUEUED_SQL}`,
+      AWAY_RETAIN_MS,
+      ids,
+      AWAY_RETAIN_MS,
+      ...GONE_DRAIN_BINDS,
+    );
+    sql.exec(
+      `update mail set expires_at = (select a.away_since + ? from agents a where a.id = mail.to_agent)
+        where to_agent in (select value from json_each(?))
+          and expires_at > (select a.away_since + ? from agents a where a.id = mail.to_agent)`,
+      AWAY_RETAIN_MS,
+      ids,
+      AWAY_RETAIN_MS,
+    );
+    // #4280: a pushed body not yet acked carries its send-time expiry; cap it
+    // too, so the ack-timeout spill (alarm step 1) writes the capped one to mail.
+    if (this.#held.size > 0) {
+      const ends = new Map<string, number>();
+      for (const a of all<{ id: string; t: number | null }>(
+        sql,
+        "select id, away_since as t from agents where id in (select value from json_each(?))",
         ids,
-        MAILBOX_RETAIN_MS,
-        ...GONE_DRAIN_BINDS,
-      );
-      sql.exec(
-        `update mail set expires_at = (select a.away_since + ? from agents a where a.id = mail.to_agent)
-          where to_agent in (select value from json_each(?))
-            and expires_at > (select a.away_since + ? from agents a where a.id = mail.to_agent)`,
-        MAILBOX_RETAIN_MS,
-        ids,
-        MAILBOX_RETAIN_MS,
-      );
-      this.#arm(closedAt + 1);
+      ))
+        if (a.t !== null) ends.set(a.id, a.t + AWAY_RETAIN_MS);
+      for (const h of this.#held.values()) {
+        const end = ends.get(h.toAgent);
+        if (end !== undefined && h.expiresAt > end) h.expiresAt = end;
+      }
     }
+    if (capMail) this.#arm(closedAt + 1);
     // M1: the closed rows' purge deadline.
     this.#arm(closedAt + CLOSED_AGENT_RETAIN_MS);
     // Rowid boundary (F3, accepted): relies on receipts rowids never being
@@ -10600,7 +10783,7 @@ export class BusHub extends DurableObject<Env> {
       return true;
     }
     // #1295: every close leaves an `away` reservation, so a machine closing
-    // 1000 sessions in 7 days has no idle row. Evict the oldest away agent
+    // 1000 sessions within AWAY_RETAIN_MS has no idle row. Evict the oldest away agent
     // of this machine: first one with no inbox and nothing owed as a sender,
     // then one with an inbox (its pending mail expires as recipient_closed,
     // senders told), then whatever its outbox holds. An evicted sender's
@@ -11986,12 +12169,65 @@ export class BusHub extends DurableObject<Env> {
     return true;
   }
 
+  /** #4201: in-flight async notice flush per socket, so a subsequent `list` observes flushed state. */
+  #noticeFlush = new WeakMap<WebSocket, Promise<void>>();
+
+  #trackNoticeFlush(ws: WebSocket, p: Promise<void>): Promise<void> {
+    const prev = this.#noticeFlush.get(ws);
+    const chained = prev
+      ? prev.then(
+          () => p,
+          () => p,
+        )
+      : p;
+    this.#noticeFlush.set(ws, chained);
+    void chained.finally(() => {
+      if (this.#noticeFlush.get(ws) === chained) this.#noticeFlush.delete(ws);
+    });
+    return chained;
+  }
+
+  /**
+   * #4201: re-verifies live D1 authorization before replaying a queued
+   * comment or ask notice. Returns false if the hub owner lost comments.read,
+   * comments were disabled on the artifact, the artifact was deleted, or the
+   * member can no longer connect.
+   */
+  async #canReplayCommentNotice(
+    artifactId: string,
+    kind: string | null,
+    cache: NoticeAuthzCache,
+  ): Promise<boolean> {
+    if (!artifactId) return false;
+    const userId = this.#userId();
+    if (!userId) return false;
+    if (!cache.userLoaded) {
+      const user = await getUser(this.env, userId);
+      cache.caller = user && canConnect(user) ? callerOf(user) : null;
+      cache.userLoaded = true;
+    }
+    const caller = cache.caller;
+    if (!caller) return false;
+    if (kind === "commented" && capOfCaller(caller) != null) return false;
+    let access = cache.access.get(artifactId);
+    if (access === undefined && !cache.access.has(artifactId)) {
+      access = await accessLevel(this.env, caller, artifactId);
+      cache.access.set(artifactId, access);
+    }
+    return (
+      access !== null &&
+      access !== undefined &&
+      access.artifact.comments === 1 &&
+      can(access.level, "comments.read", accessCtx(caller, access))
+    );
+  }
+
   /**
    * Sends the waiting notices addressed to `agent` that are due, when it
    * has a live socket: the reconnect (agent_up) path, which also reaches
    * parked ones. Bounded by NOTICE_FLUSH_BATCH.
    */
-  #flushNoticesFor(ws: WebSocket, agent: AgentRow): void {
+  async #flushNoticesFor(ws: WebSocket, agent: AgentRow): Promise<void> {
     // A socket without the cap cannot decode a notice: leave them parked.
     if (!noticeGated(ws)) return;
     const sql = this.ctx.storage.sql;
@@ -12009,6 +12245,11 @@ export class BusHub extends DurableObject<Env> {
       now,
       NOTICE_FLUSH_BATCH,
     );
+    const authzCache: NoticeAuthzCache = {
+      userLoaded: false,
+      caller: null,
+      access: new Map(),
+    };
     for (const r of rows) {
       // The address resolves to this agent now, or the notice is not its.
       if (
@@ -12016,22 +12257,75 @@ export class BusHub extends DurableObject<Env> {
       )
         continue;
       if (this.#identityMismatch(r, agent)) continue;
+      let current = r;
+      const check = commentNoticeTarget(r);
+      if (check !== null) {
+        let allowed = false;
+        try {
+          allowed = await this.#canReplayCommentNotice(
+            check.artifactId,
+            check.kind,
+            authzCache,
+          );
+        } catch (e) {
+          logError("bus_notice_authz_failed", e);
+          continue;
+        }
+        const refreshed = one<NoticeRow>(
+          sql,
+          `select ${NOTICE_COLS} from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?`,
+          r.toNs,
+          r.toLname,
+          r.ckey,
+          r.id,
+        );
+        if (!refreshed) continue;
+        current = refreshed;
+        if (!allowed) {
+          this.#settleGone([current.ack, ...parseAcks(current.foldAcks)]);
+          sql.exec(
+            "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+            current.toNs,
+            current.toLname,
+            current.ckey,
+            current.id,
+          );
+          logEvent("notice_dropped", { reason: "unauthorized" });
+          continue;
+        }
+        if (
+          ws.readyState !== OPEN ||
+          liveSocket(this.ctx, agent.machineId) !== ws
+        )
+          break;
+        if (
+          noticeRecipient(
+            sql,
+            current.toNs,
+            current.toLname,
+            current.toIdentity,
+          )?.id !== agent.id
+        )
+          continue;
+        if (this.#identityMismatch(current, agent)) continue;
+      }
       if (
         !this.#sendNotice(
           ws,
           agent,
-          noticeTextOf(r),
-          noticeSendAck(r),
-          r.meta,
-          r,
+          noticeTextOf(current),
+          noticeSendAck(current),
+          current.meta,
+          current,
         )
       )
         break;
       sql.exec(
-        "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
-        r.toNs,
-        r.toLname,
-        r.ckey,
+        "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+        current.toNs,
+        current.toLname,
+        current.ckey,
+        current.id,
       );
     }
     // A full batch: more may wait. Hand the rest to the alarm (it sends in
@@ -12054,7 +12348,7 @@ export class BusHub extends DurableObject<Env> {
    * the machine is offline (its agent_up sends them). True when the batch
    * was full.
    */
-  #sweepNotices(now: number): { more: boolean; paced: boolean } {
+  async #sweepNotices(now: number): Promise<{ more: boolean; paced: boolean }> {
     const sql = this.ctx.storage.sql;
     // #1828: an expired notice was never delivered: count it (ids and counts only).
     const expired = all<{
@@ -12108,6 +12402,11 @@ export class BusHub extends DurableObject<Env> {
       now,
       BATCH,
     );
+    const authzCache: NoticeAuthzCache = {
+      userLoaded: false,
+      caller: null,
+      access: new Map(),
+    };
     // Parking and dropping are cheap; only sends are paced (#1752).
     let sent = 0;
     let paced = false;
@@ -12116,8 +12415,61 @@ export class BusHub extends DurableObject<Env> {
         paced = true;
         break;
       }
-      const agent = noticeRecipient(sql, r.toNs, r.toLname, r.toIdentity);
-      if (agent && this.#identityMismatch(r, agent)) continue;
+      let current = r;
+      let agent = noticeRecipient(
+        sql,
+        current.toNs,
+        current.toLname,
+        current.toIdentity,
+      );
+      if (agent && this.#identityMismatch(current, agent)) continue;
+      if (!agent && !current.toLname.startsWith(":")) {
+        this.#dropHeld(current.toNs, current.toLname, current.ckey);
+        continue;
+      }
+      const check = commentNoticeTarget(current);
+      if (check !== null) {
+        let allowed = false;
+        try {
+          allowed = await this.#canReplayCommentNotice(
+            check.artifactId,
+            check.kind,
+            authzCache,
+          );
+        } catch (e) {
+          logError("bus_notice_authz_failed", e);
+          continue;
+        }
+        const refreshed = one<NoticeRow>(
+          sql,
+          `select ${NOTICE_COLS} from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?`,
+          r.toNs,
+          r.toLname,
+          r.ckey,
+          r.id,
+        );
+        if (!refreshed) continue;
+        current = refreshed;
+        if (!allowed) {
+          this.#settleGone([current.ack, ...parseAcks(current.foldAcks)]);
+          sql.exec(
+            "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+            current.toNs,
+            current.toLname,
+            current.ckey,
+            current.id,
+          );
+          logEvent("notice_dropped", { reason: "unauthorized" });
+          continue;
+        }
+        agent = noticeRecipient(
+          sql,
+          current.toNs,
+          current.toLname,
+          current.toIdentity,
+        );
+        if (agent && this.#identityMismatch(current, agent)) continue;
+      }
       const live = agent && liveSocket(this.ctx, agent.machineId);
       const socket = live && noticeGated(live) ? live : null;
       if (
@@ -12126,40 +12478,42 @@ export class BusHub extends DurableObject<Env> {
         this.#sendNotice(
           socket,
           agent,
-          noticeTextOf(r),
-          noticeSendAck(r),
-          r.meta,
-          r,
+          noticeTextOf(current),
+          noticeSendAck(current),
+          current.meta,
+          current,
         )
       ) {
         sent++;
         sql.exec(
-          "delete from notices where to_ns = ? and to_lname = ? and ckey = ?",
-          r.toNs,
-          r.toLname,
-          r.ckey,
+          "delete from notices where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
+          current.toNs,
+          current.toLname,
+          current.ckey,
+          current.id,
         );
-      } else if (agent || r.toLname.startsWith(":")) {
+      } else if (agent || current.toLname.startsWith(":")) {
         // A live socket that cannot read it: old-daemon share; none: offline.
         // A capable socket that refused the frame (#1752) is offline-like (1).
         const tooOld = live && !socket;
         const reason = tooOld
-          ? this.#oldHeldOver(r.toNs, r.toLname, r.ckey)
+          ? this.#oldHeldOver(current.toNs, current.toLname, current.ckey)
           : null;
         if (reason) {
-          this.#dropHeld(r.toNs, r.toLname, r.ckey);
+          this.#dropHeld(current.toNs, current.toLname, current.ckey);
           logEvent("notice_dropped", { reason });
         } else {
           sql.exec(
-            "update notices set parked = ? where to_ns = ? and to_lname = ? and ckey = ?",
+            "update notices set parked = ? where to_ns = ? and to_lname = ? and ckey = ? and id = ?",
             tooOld ? 2 : 1,
-            r.toNs,
-            r.toLname,
-            r.ckey,
+            current.toNs,
+            current.toLname,
+            current.ckey,
+            current.id,
           );
         }
       } else {
-        this.#dropHeld(r.toNs, r.toLname, r.ckey);
+        this.#dropHeld(current.toNs, current.toLname, current.ckey);
       }
     }
     // A full step: the rest go out a pace later (#1752), not at once.
@@ -12303,7 +12657,7 @@ export class BusHub extends DurableObject<Env> {
     this.#statusChanged(statuses);
 
     // 5c. #1317: server notices due or expired.
-    const noticeSweep = this.#sweepNotices(now);
+    const noticeSweep = await this.#sweepNotices(now);
     if (noticeSweep.more) more = true;
 
     // 5d. #3363: agents waiting on permission for >= 5 minutes notify owner once.

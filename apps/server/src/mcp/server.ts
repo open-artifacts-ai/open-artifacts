@@ -2,16 +2,19 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   dataLimits,
   MCP_PATH,
+  MEMORY_MCP_PATH,
   type Member,
   mcpBodyLimit,
   mcpTooLargeMessage,
   QUOTA_MESSAGE,
+  type RuntimeFlags,
   type TokenScope,
 } from "@oa/shared";
 import { createMcpHandler } from "agents/mcp/server";
 import { callerOf, planOfMember, withAccessCache } from "../auth/authz.js";
 import { enforce, enforceMcpTool, TOOL_POLICY } from "../auth/route-policy.js";
 import type { Env } from "../env.js";
+import { offlineFlags } from "../flags/index.js";
 import {
   ApiError,
   appOrigin,
@@ -31,8 +34,11 @@ import { machineLinkState } from "../services/bus.js";
 import { spacesOn } from "../services/spaces.js";
 import { cpuNudge } from "../services/usage.js";
 import { VERSION } from "../version.gen.js";
+import { instrumentMcpServer, type McpTrackingState } from "./analytics.js";
 import { INSTRUCTIONS, RUNTIME_DOC, RUNTIME_DOC_URI } from "./instructions.js";
+import type { MemoryCredential } from "./memory-auth.js";
 import {
+  formatFeaturesOf,
   IMPORT_DOC_URI,
   renderSkill,
   renderSkillPart,
@@ -44,7 +50,9 @@ import { registerBusTools } from "./tools/bus.js";
 import { registerChatTools } from "./tools/chat.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
+import { registerEsigningTools } from "./tools/esigning.js";
 import { registerGithubTools } from "./tools/github.js";
+import { registerMemoryTools } from "./tools/memory.js";
 import { registerStreamTools } from "./tools/streams.js";
 import { unlinkedLine, unlinkedNote } from "./unlinked-note.js";
 import { READONLY_TOKEN_TOOLS, WRITE_TOOLS } from "./write-tools.js";
@@ -65,6 +73,14 @@ export type McpContext = {
   clientVersion?: boolean;
   /** PAT scope ("full" or "read"); when "read", only READONLY_TOKEN_TOOLS are exposed/allowed (#3997). */
   tokenScope?: TokenScope;
+  /** Caller live credential (OAuth grant+token, PAT, or machine token) for post-read revocation checks. */
+  credential?: MemoryCredential;
+  /** Validated harness kind from X-OA-Agent-Link-Kind (if present on linked proxy calls). */
+  linkKind?: string;
+  /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
+  flags?: RuntimeFlags;
+  /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
+  analyticsState?: McpTrackingState;
 };
 
 /** What the tool modules get: the context plus the per-call agent ref. */
@@ -94,7 +110,15 @@ export function errorResult(e: unknown): CallToolResult {
   if (api) {
     if (api.code === "quota_exceeded")
       return text("quota_exceeded", QUOTA_MESSAGE);
-    return text(api.code, api.message);
+    const result = text(api.code, api.message);
+    if (
+      api.code === "version_conflict" &&
+      api.details &&
+      typeof api.details === "object" &&
+      "fields" in api.details
+    )
+      result.content.push({ type: "text", text: JSON.stringify(api.details) });
+    return result;
   }
   if (isD1QuotaError(e)) return text("quota_exceeded", QUOTA_MESSAGE);
   logError("mcp_tool_error", e);
@@ -161,11 +185,14 @@ export async function guard(
 
 export function createServer(ctx: McpContext): McpServer {
   const { plan, docBytes } = dataLimits(ctx.env);
+  const flags = ctx.flags ?? offlineFlags(ctx.env);
+  const features = formatFeaturesOf(ctx.env, flags);
   const instructions = INSTRUCTIONS(
     plan,
     skillUrl(ctx.env),
     docBytes,
     spacesOn(ctx.env),
+    features,
   );
   // #3169: RUNTIME_DOC_URI keeps the full runtime guide while session
   // instructions stay short (< 2 KB).
@@ -174,6 +201,7 @@ export function createServer(ctx: McpContext): McpServer {
     skillUrl(ctx.env),
     docBytes,
     spacesOn(ctx.env),
+    features,
   );
   const server = new McpServer(
     { name: "open-artifacts", version: VERSION },
@@ -196,11 +224,13 @@ export function createServer(ctx: McpContext): McpServer {
   enforceToolPolicy(server, t);
   enforceReadOnlyToolScope(server, ctx.tokenScope);
   registerArtifactTools(server, t);
+  registerEsigningTools(server, t);
   registerDataTools(server, t);
   registerChatTools(server, t);
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);
+  registerMemoryTools(server, t);
   registerStreamTools(server, t);
   // #3997: omit non-allowlisted tools from tools/list for read-only PATs.
   if (ctx.tokenScope === "read") {
@@ -247,7 +277,7 @@ export function createServer(ctx: McpContext): McpServer {
           {
             uri: uri.href,
             mimeType: "text/markdown",
-            text: await renderSkill(ctx.env),
+            text: await renderSkill(ctx.env, undefined, flags),
           },
         ],
       }),
@@ -266,12 +296,24 @@ export function createServer(ctx: McpContext): McpServer {
           {
             uri: uri.href,
             mimeType: "text/markdown",
-            text: await renderSkillPart("import", ctx.env),
+            text: await renderSkillPart("import", ctx.env, flags),
           },
         ],
       }),
     );
   }
+  instrumentMcpServer(server, {
+    env: ctx.env,
+    flags,
+    endpoint: MCP_PATH,
+    user: ctx.user,
+    agent: ctx.agent,
+    credential: ctx.credential,
+    linkKind: ctx.linkKind,
+    clientVersion: ctx.clientVersion,
+    exec: ctx.exec,
+    state: ctx.analyticsState,
+  });
   return server;
 }
 
@@ -343,6 +385,9 @@ export async function capMcpBody(
   return new Request(req.url, { method: req.method, headers, body: buf });
 }
 
+/** The MCP endpoints, each its own OAuth resource (#1217). */
+export type McpEndpoint = typeof MCP_PATH | typeof MEMORY_MCP_PATH;
+
 const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i;
 
 /**
@@ -351,19 +396,26 @@ const LOOPBACK = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?$/i;
  */
 export function mcpResource(
   env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
+  path: McpEndpoint = MCP_PATH,
 ): string {
   const origin =
     env.ENVIRONMENT === "dev" && !LOOPBACK.test(env.APP_HOST)
       ? `https://${env.APP_HOST}`
       : appOrigin(env);
-  return `${origin}${MCP_PATH}`;
+  return `${origin}${path}`;
 }
+
+/** The OAuth issuer: the origin of the resource URLs (https, except loopback in dev). */
+export const issuerOrigin = (
+  env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
+): string => new URL(mcpResource(env)).origin;
 
 /** RFC 9728 metadata URL for the resource. */
 export function mcpResourceMetadataUrl(
   env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
+  path: McpEndpoint = MCP_PATH,
 ): string {
-  const u = new URL(mcpResource(env));
+  const u = new URL(mcpResource(env, path));
   return `${u.origin}/.well-known/oauth-protected-resource${u.pathname}`;
 }
 
@@ -371,9 +423,10 @@ export function mcpResourceMetadataUrl(
 export function mcpUnauthorized(
   env: Pick<Env, "APP_HOST" | "ENVIRONMENT">,
   message = "Invalid or revoked token",
+  path: McpEndpoint = MCP_PATH,
 ): Response {
   return errorJson(401, "unauthorized", message, undefined, {
-    "WWW-Authenticate": `Bearer realm="OAuth", error="invalid_token", resource_metadata="${mcpResourceMetadataUrl(env)}"`,
+    "WWW-Authenticate": `Bearer realm="OAuth", error="invalid_token", resource_metadata="${mcpResourceMetadataUrl(env, path)}"`,
   });
 }
 
@@ -390,13 +443,26 @@ function normalizeMcpExtensionOrigin(request: Request): Request {
   return request;
 }
 
+/** Mints a RequestCaller for an authenticated MCP member (kept in mcp/server.ts per CALLER_MINTERS). */
+export function mintMcpCaller(user: Member): RequestCaller {
+  return mintRequestCaller(callerOf(user));
+}
+
+/** #1218: Read-only tools permitted on `/memory/mcp` for a read-only PAT (`scope: "read"`). */
+export const MEMORY_READONLY_TOOLS: ReadonlySet<string> = new Set([
+  "load_memory",
+  "memory_search",
+  "memory_read",
+]);
+
 /**
- * #3997: refuses any MCP `tools/call` for a tool outside READONLY_TOKEN_TOOLS
- * with HTTP 403 `insufficient_scope` before the MCP SDK runs. Fails closed on
- * unknown, missing, or newly added tool names.
+ * #3997: refuses any MCP `tools/call` for a tool outside the endpoint's
+ * read-only allowlist with HTTP 403 `insufficient_scope` before the MCP SDK
+ * runs. Fails closed on unknown, missing, or newly added tool names.
  */
 export async function refuseReadOnlyMcpCall(
   req: Request,
+  endpoint: McpEndpoint = MCP_PATH,
 ): Promise<Response | null> {
   if (req.method !== "POST") return null;
   let parsed: unknown;
@@ -405,6 +471,8 @@ export async function refuseReadOnlyMcpCall(
   } catch {
     return null;
   }
+  const allowed =
+    endpoint === MEMORY_MCP_PATH ? MEMORY_READONLY_TOOLS : READONLY_TOKEN_TOOLS;
   const messages = Array.isArray(parsed) ? parsed : [parsed];
   for (const msg of messages) {
     if (
@@ -419,7 +487,7 @@ export async function refuseReadOnlyMcpCall(
         typeof (params as { name?: unknown }).name === "string"
           ? (params as { name: string }).name
           : "";
-      if (!READONLY_TOKEN_TOOLS.has(toolName)) {
+      if (!allowed.has(toolName)) {
         return errorJson(
           403,
           "insufficient_scope",
@@ -437,9 +505,13 @@ export async function refuseReadOnlyMcpCall(
  * valid Chrome extension origins (`chrome-extension://<32 a-p chars>`), which
  * authenticate strictly via Bearer tokens (never cookies).
  */
-export function mcpHandler(env: Env, factory: () => McpServer) {
+export function mcpHandler(
+  env: Env,
+  factory: () => McpServer,
+  route: McpEndpoint = MCP_PATH,
+) {
   const base = createMcpHandler(factory, {
-    route: MCP_PATH,
+    route,
     corsOptions: false,
     allowedOriginHostnames: [new URL(`http://${env.APP_HOST}`).hostname],
     maxRequestBodySize: mcpBodyCap(env),
@@ -479,16 +551,13 @@ const isVisibilityOnlyCall = (args: unknown): boolean => {
   );
 };
 /**
- * #3593: a write by a must-link session (its credential has linked before)
- * that carries no link proof this time is refused BEFORE the tool runs, so
- * nothing is written. Reads and never-linked credentials are never refused.
+ * #3593: shared must-link / link-unknown refusal for write tools across both
+ * `/mcp` and `/memory/mcp`. Returns a retryable `not_linked` CallToolResult
+ * when the write must be refused before any side effect, or null if allowed.
  */
-function notLinkedRefusal(
-  name: string | undefined,
-  t: ToolEnv,
+export function notLinkedWriteRefusal(
+  a: AgentAttr | null,
 ): CallToolResult | null {
-  if (!name || !WRITE_TOOLS.has(name)) return null;
-  const a = t.agentNow();
   if (!a) return null;
   // #3593 review: a linked write whose must-link registration did not land
   // (the verdict RPC failed) is refused too, so an acknowledged linked write
@@ -526,6 +595,19 @@ function notLinkedRefusal(
     ],
     structuredContent: { notLinked: line, retryable: true },
   };
+}
+
+/**
+ * #3593: a write by a must-link session (its credential has linked before)
+ * that carries no link proof this time is refused BEFORE the tool runs, so
+ * nothing is written. Reads and never-linked credentials are never refused.
+ */
+function notLinkedRefusal(
+  name: string | undefined,
+  t: ToolEnv,
+): CallToolResult | null {
+  if (!name || !WRITE_TOOLS.has(name)) return null;
+  return notLinkedWriteRefusal(t.agentNow());
 }
 /** #3593: publishing a new version of an existing artifact (edit_doc's policy). */
 const PUBLISH_EXISTING = { artifact: "publish" } as const;

@@ -145,6 +145,29 @@ const answering = (routes: readonly RouteDef[]) => [
   ),
 ];
 
+it("presenter notes read the private version payload only for an editor", async () => {
+  const id = w.slidesIds.spacePrivate;
+  const read = async (who: CallerName, version = 1) =>
+    (await io.fetch?.(
+      new Request(`${BASE}${R.presenterNotes(id, version)}`, {
+        headers: w.creds[who].cookie
+          ? { cookie: w.creds[who].cookie as string }
+          : {},
+      }),
+    )) as Response;
+  const editor = await read("spaceEditor");
+  expect(editor.status).toBe(200);
+  expect(editor.headers.get("cache-control")).toBe("private, no-store");
+  expect(await editor.json()).toEqual({
+    notes: { cover: "Private authz presenter note" },
+  });
+  expect((await read("spaceViewer")).status).toBe(404);
+  expect((await read("guestMappedEditor")).status).toBe(404);
+  expect((await read("restrictedContractor")).status).toBe(404);
+  expect((await read("anonymous")).status).toBe(404);
+  expect((await read("spaceEditor", 99)).status).toBe(404);
+});
+
 // The manifest was generated with the switch as it was at import, before the
 // world opens it.
 const GATED_IN_MANIFEST = DOC_GATED_TOOLS.filter((n) => !docToolOff(n));
@@ -228,10 +251,15 @@ describe("coverage (derived from the router and the registries)", () => {
     },
   );
   it("ORG_SURFACES rules match ROUTE_POLICY", () => {
-    // offWhen (feature-off 404s, T19) is not an access rule.
+    // offWhen and runtimeFlag (feature-off 404s, T19 / #3947) are not access rules.
     for (const s of ORG_SURFACES) {
-      const { offWhen: _, ...p } = ROUTE_POLICY[s.route] as {
+      const {
+        offWhen: _,
+        runtimeFlag: _rf,
+        ...p
+      } = ROUTE_POLICY[s.route] as {
         offWhen?: string;
+        runtimeFlag?: string | readonly string[];
       };
       expect(p, s.route).toEqual(
         "user" in s.rule ? { user: expect.any(String) } : s.rule,
@@ -460,6 +488,9 @@ const STREAM_SURFACES = new Set([
   "rest stream action",
   "mcp stream_health",
 ]);
+/** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
+const MEMORY_OFF = true;
+const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -474,7 +505,8 @@ const BUS_OFF_ROUTES = new Set([
 /** A surface this world doesn't offer: a bus tool while the bus is off, or a stream surface while artifacts.streams is off. */
 const notOffered = (s: Surface) =>
   (BUS_OFF && BUS_TOOL_SURFACES.has(s.name)) ||
-  (STREAMS_OFF && STREAM_SURFACES.has(s.name));
+  (STREAMS_OFF && STREAM_SURFACES.has(s.name)) ||
+  (MEMORY_OFF && MEMORY_SURFACES.has(s.name));
 
 /**
  * One caller's row on one surface: every artifact, probed. A surface with a
@@ -498,7 +530,9 @@ async function row(
             editorsOnly,
             noThumbnail: s.realCopy === "noThumbnail",
           })
-        : ids[art];
+        : s.fixture === "slides"
+          ? w.slidesIds[art]
+          : ids[art];
       got[art] = await (s.real ?? s.probe)(BASE, cred, id, {
         ...io,
         real: w.artReal,
@@ -967,6 +1001,7 @@ async function probeCell(name: string) {
         JSON.stringify({
           callers: w.creds,
           artifacts: w.ids,
+          slidesArtifacts: w.slidesIds,
           org: target,
           space,
           contentBase: io.contentBase,
@@ -982,6 +1017,27 @@ async function probeCell(name: string) {
 const PING_CELL = "GET /api/v1/bus/ping";
 
 describe("scripts/authz-probe.ts against this world (read-only cells)", () => {
+  it("skips presenter notes without explicit Slides targets", async () => {
+    const lines: string[] = [];
+    const code = await main(
+      ["--base", BASE, "--creds", "world.json"],
+      {},
+      {
+        log: (line) => lines.push(line),
+        fetch: async (request) => {
+          expect(new URL(request.url).pathname).not.toContain(
+            "presenter-notes",
+          );
+          return (await io.fetch?.(request)) as Response;
+        },
+        only: (name) => name === "rest presenter notes",
+        readFile: async () =>
+          JSON.stringify({ callers: w.creds, artifacts: w.ids }),
+      },
+    );
+    expect(code).toBe(0);
+    expect(lines.at(-1)).toBe("0 cells, 0 mismatches");
+  });
   // The role proposal probe makes a real link-verdict RPC. Await its answer
   // under concurrent load so the matrix measures access, not hub latency.
   const verdictBound = lookupBounds.verdict;
@@ -1258,7 +1314,10 @@ describe("CSRF: a cookie write without X-OA-Request", () => {
             return {
               who,
               path: path
-                .replace(":id", w.ids[art])
+                .replace(
+                  ":id",
+                  s.fixture === "slides" ? w.slidesIds[art] : w.ids[art],
+                )
                 .replace(":v", "1")
                 .replace(":col", "c")
                 .replace(":doc", "d")

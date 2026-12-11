@@ -1,16 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   type GrantSummary,
-  getOAuthApi,
+  OAuthAuthorizationServer,
+  type OAuthAuthorizationServerOptions,
   OAuthError,
   type OAuthHelpers,
-  type OAuthProviderOptions,
 } from "@cloudflare/workers-oauth-provider";
-import { MCP_PATH } from "@oa/shared";
+import {
+  MCP_PATH,
+  MEMORY_FLAG,
+  MEMORY_MCP_PATH,
+  normalizeHost,
+} from "@oa/shared";
 import type { Env } from "../env.js";
+import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logWarn } from "../log.js";
 import { type OAuthEnv, oauthEnv } from "./oauth-store.js";
-import { mcpResource } from "./server.js";
+import { issuerOrigin, mcpResource } from "./server.js";
 
 // The provider's configuration and its helpers, without the MCP handler, so
 // services (member changes) can revoke grants without importing the server.
@@ -27,24 +33,50 @@ const TOKEN_KEY = "tok:";
 /** OAuth access-token lifetime (24 h; the provider default is 1 h). */
 export const ACCESS_TOKEN_TTL_S = 86_400;
 
-export type ProviderOptions = OAuthProviderOptions<Env>;
-type Handler = ProviderOptions["defaultHandler"];
+type AuthServerOptions = OAuthAuthorizationServerOptions<Env>;
 
-export function providerOptions(
+const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
+
+/**
+ * True when the Quonfig runtime flag `memory.enabled` is on (#1217, #3947).
+ * Disallows stale snapshots so an expired cache entry fails closed if Quonfig
+ * is unreachable rather than keeping the gated surface open indefinitely.
+ */
+export async function isMemoryEnabled(
   env: Env,
-  apiHandler: NonNullable<ProviderOptions["apiHandler"]>,
-  defaultHandler: Handler,
-): ProviderOptions {
-  const resource = mcpResource(env);
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  user: FlagUser = ANON_FLAG_USER,
+): Promise<boolean> {
+  return (
+    (await runtimeFlags(env, user, ctx, { allowStale: false }))[MEMORY_FLAG] ===
+    true
+  );
+}
+
+/**
+ * The one authorization server for both MCP endpoints (#1217): each endpoint is
+ * its own resource, so a token minted for one is refused at the other. A
+ * request with no `resource` (and any grant or token record from before
+ * resources) belongs to /mcp. When `memoryEnabled` is false (default in prod),
+ * only `/mcp` is configured so OAuth rejects `/memory/mcp` cleanly.
+ */
+export function authServerOptions(
+  env: Env,
+  memoryEnabled = false,
+): AuthServerOptions {
+  const main = mcpResource(env, MCP_PATH);
   return {
-    apiRoute: MCP_PATH,
-    apiHandler,
-    defaultHandler,
+    issuer: issuerOrigin(env),
     authorizeEndpoint: OAUTH.authorize,
     tokenEndpoint: OAUTH.token,
     // Dormant RFC8693 minting is not part of the enrolled canonical writers.
     allowTokenExchangeGrant: false,
     clientRegistrationEndpoint: OAUTH.register,
+    resources: memoryEnabled
+      ? [main, mcpResource(env, MEMORY_MCP_PATH)]
+      : [main],
+    defaultResource: main,
+    legacyGrantResource: main,
     // #3473 (P5): enable OAuth Client ID Metadata Documents (CIMD). Requires
     // the global_fetch_strictly_public compatibility flag for SSRF-safe fetches.
     clientIdMetadataDocumentEnabled: true,
@@ -72,16 +104,9 @@ export function providerOptions(
       if (internal?.reason === "refresh_token_mismatch")
         logWarn("oauth_refresh_mismatch");
     },
-    resourceMetadata: {
-      resource,
-      authorization_servers: [new URL(resource).origin],
-      bearer_methods_supported: ["header"],
-      resource_name: "Open Artifacts",
-    },
   };
 }
 
-const NO_HANDLER = { fetch: () => new Response(null, { status: 404 }) };
 const requestStore = new AsyncLocalStorage<{ raw: Env; store: OAuthEnv }>();
 
 /** Request-private canonical store only; never exposes its raw allocator. */
@@ -97,16 +122,68 @@ export function oauthRequestEnv(env: Env): Env {
   return request?.raw === env ? request.store : env;
 }
 
+/** Original domain bindings for the request-private canonical store. */
+export function oauthRawEnv(env: Env): Env {
+  const request = requestStore.getStore();
+  return request?.store === env ? request.raw : env;
+}
+
+const authServers = new Map<string, OAuthAuthorizationServer<Env>>();
+
+/** This install's authorization server, built once per isolate, (APP_HOST, ENVIRONMENT) and memory-flag state. */
+export function authServer(
+  env: Env,
+  memoryEnabled = false,
+): OAuthAuthorizationServer<Env> {
+  const key = `${env.APP_HOST}|${env.ENVIRONMENT}|${memoryEnabled ? "1" : "0"}`;
+  let s = authServers.get(key);
+  if (!s) {
+    s = new OAuthAuthorizationServer<Env>(
+      authServerOptions(env, memoryEnabled),
+    );
+    authServers.set(key, s);
+  }
+  return s;
+}
+
+// Loopback aliases accepted in dev alongside APP_HOST (matches index.ts LOCAL_HOSTS
+// and server.ts LOOPBACK).
+const DEV_LOOPBACK_HOST = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i;
+
+/**
+ * The request as the authorization and resource servers expect it: on the
+ * issuer's origin. In dev, the Worker may be reached over http on a
+ * non-loopback APP_HOST (while the issuer is https, since OAuth allows http
+ * only on loopback), on an alternate port, or on a loopback alias
+ * (`localhost`, `127.0.0.1`, `[::1]`); the request is rebuilt on the issuer
+ * origin so OAuth discovery, registration and resource requests do not 404.
+ * A no-op everywhere else.
+ */
+export function asIssuerRequest(req: Request, env: Env): Request {
+  if (env.ENVIRONMENT !== "dev") return req;
+  const url = new URL(req.url);
+  const issuer = new URL(issuerOrigin(env));
+  if (url.origin === issuer.origin) return req;
+  const reqHost = normalizeHost(url.hostname);
+  const issuerHost = normalizeHost(issuer.hostname);
+  if (reqHost !== issuerHost && !DEV_LOOPBACK_HOST.test(reqHost)) return req;
+  const rebuilt = new URL(
+    `${issuer.origin}${url.pathname}${url.search}${url.hash}`,
+  );
+  // A body already read (the consent form) is not carried over: the helpers
+  // that take this request read only its URL, method and headers.
+  return req.bodyUsed
+    ? new Request(rebuilt, { method: req.method, headers: req.headers })
+    : new Request(rebuilt, req);
+}
+
 /**
  * OAuth helpers (parse/consent/complete, grants) outside the provider's
  * fetch, on this install's store (oauthEnv). Calls on one helpers object
  * share the store's per-request cache.
  */
-export const oauthApi = (env: Env): OAuthHelpers =>
-  getOAuthApi(
-    providerOptions(env, NO_HANDLER, NO_HANDLER),
-    oauthEnv(oauthRequestEnv(env)),
-  );
+export const oauthApi = (env: Env, memoryEnabled = false): OAuthHelpers =>
+  authServer(env, memoryEnabled).getOAuthApi(oauthEnv(oauthRequestEnv(env)));
 
 /** Upper bound on grant pages walked per revocation (100 grants per page). */
 const MAX_GRANT_PAGES = 10;

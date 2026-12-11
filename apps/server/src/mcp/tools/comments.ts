@@ -4,12 +4,13 @@ import type { CommentThread, Comment as CommentView } from "@oa/shared";
 import { canCtx, capOfCaller } from "../../auth/authz.js";
 import { can, capsReads, isGuestRole } from "../../auth/policy.js";
 import { ApiError } from "../../http/errors.js";
-import { authorizePage } from "../../page-reads/index.js";
+import { authorizePage, recheck } from "../../page-reads/index.js";
 import { placeAskSlot, removeAskSlot } from "../../services/ask-slots.js";
 import {
   getPicture,
   previewForAgent,
 } from "../../services/comment-pictures.js";
+import { setCommentReaction } from "../../services/comment-reactions.js";
 import {
   addReply,
   addThread,
@@ -232,38 +233,41 @@ function compact(
   };
 }
 
+export async function openComments<
+  A extends "comments.read" | "comments.write",
+>(t: ToolEnv, id: string, action: A) {
+  const { env, caller } = t;
+  const proof = await authorizePage(env, caller, id, action);
+  const { level, artifact } = proof;
+  if (artifact.comments !== 1)
+    throw new ApiError(
+      "comments_off",
+      "Comments are off for this artifact. The owner can turn them on in its settings.",
+    );
+  const viewer: CommentViewer = {
+    agent: t.agentNow() ?? null,
+    userId: t.user.id,
+    short: null,
+    guest: isGuestRole(t.user.role),
+    capped: capsReads(capOfCaller(caller)),
+    moderator: can(level, "comments.moderate", canCtx(caller, artifact)),
+    caller,
+  };
+  const who: CommentWho = {
+    kind: "user",
+    id: t.user.id,
+    agent: t.agentNow(),
+  };
+  return { artifact, viewer, who, proof };
+}
+
 export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   const { env, caller } = t;
 
-  /** The REST gate: access for `action`, then comments on (403 comments_off). */
-  async function open<A extends "comments.read" | "comments.write">(
+  const open = <A extends "comments.read" | "comments.write">(
     id: string,
     action: A,
-  ) {
-    // The proof travels to the readers that release page content (page-reads).
-    const proof = await authorizePage(env, caller, id, action);
-    const { level, artifact } = proof;
-    if (artifact.comments !== 1)
-      throw new ApiError(
-        "comments_off",
-        "Comments are off for this artifact. The owner can turn them on in its settings.",
-      );
-    const viewer: CommentViewer = {
-      agent: t.agentNow() ?? null,
-      userId: t.user.id,
-      short: null,
-      guest: isGuestRole(t.user.role),
-      capped: capsReads(capOfCaller(caller)),
-      moderator: can(level, "comments.moderate", canCtx(caller, artifact)),
-      caller,
-    };
-    const who: CommentWho = {
-      kind: "user",
-      id: t.user.id,
-      agent: t.agentNow(),
-    };
-    return { artifact, viewer, who, proof };
-  }
+  ) => openComments(t, id, action);
 
   server.registerTool(
     "list_user_decisions",
@@ -401,7 +405,14 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
           t.user.id,
           "agent",
         );
+        try {
+          await recheck(env, i.id, caller, "comments.enabled");
+        } catch (e) {
+          await hit.body.cancel().catch(() => {});
+          throw e;
+        }
         const preview = await previewForAgent(env, hit);
+        await recheck(env, i.id, caller, "comments.enabled");
         return {
           content: [
             {
@@ -546,6 +557,41 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         threadId: i.threadId,
         comment,
       });
+    }),
+  );
+
+  server.registerTool("react_to_comment", toolConfig("react_to_comment"), (i) =>
+    guard(async () => {
+      const { viewer, who, proof } = await open(i.id, "comments.write");
+      if (who.kind !== "user")
+        throw new ApiError("unauthorized", "Log in to react to comments");
+      if (viewer.guest)
+        throw new ApiError("forbidden", "Guests cannot react to comments");
+      const active = i.remove !== true;
+      const result = await threadOf(
+        setCommentReaction(
+          env,
+          proof,
+          i.threadId,
+          i.commentId,
+          who,
+          viewer,
+          i.emoji,
+          active,
+        ),
+      );
+      return ok(
+        result.reacted
+          ? `Reacted with ${i.emoji} to comment ${i.commentId} on ${i.id}.`
+          : `Removed ${i.emoji} reaction from comment ${i.commentId} on ${i.id}.`,
+        {
+          threadId: i.threadId,
+          commentId: i.commentId,
+          emoji: i.emoji,
+          reacted: result.reacted,
+          ...(result.reactions ? { reactions: result.reactions } : {}),
+        },
+      );
     }),
   );
 

@@ -1,7 +1,14 @@
 // A doc's rendered page (index.html of each version, #1100): static HTML from
 // the schema's JSON, no scripts. Only schema nodes and marks are known; text
 // and attributes are escaped, so a doc can't inject markup.
-import { type DocJSON, isAllowedHref } from "@oa/doc-schema";
+import {
+  cleanChipMentionName,
+  type DocJSON,
+  formatSmartChipDate,
+  isAllowedArtifactId,
+  isAllowedHref,
+  isAllowedIsoDate,
+} from "@oa/doc-schema";
 
 const esc = (s: string) =>
   s
@@ -41,6 +48,10 @@ function wrapMark(m: Mark, inner: string): string {
         : "";
       return `<a href="${href}"${title} rel="noopener noreferrer">${inner}</a>`;
     }
+    case "suggestionInsert":
+      return `<ins class="oa-sug-ins">${inner}</ins>`;
+    case "suggestionDelete":
+      return `<del class="oa-sug-del">${inner}</del>`;
     default:
       return inner;
   }
@@ -48,10 +59,62 @@ function wrapMark(m: Mark, inner: string): string {
 
 const kids = (n: DocJSON) => (n.content ?? []).map(node).join("");
 
+function renderSmartChip(n: DocJSON): string {
+  const attrs = n.attrs ?? {};
+  const kind = attrs.kind;
+  const rawLabel = typeof attrs.label === "string" ? attrs.label.trim() : "";
+  let inner: string;
+  if (kind === "agent") {
+    const name = cleanChipMentionName(
+      rawLabel ||
+        (typeof attrs.agentKey === "string" ? attrs.agentKey : "Agent"),
+    );
+    inner = `<span class="oa-chip oa-chip-agent">@${esc(name || "Agent")}</span>`;
+  } else if (kind === "person") {
+    const name = cleanChipMentionName(
+      rawLabel || (typeof attrs.handle === "string" ? attrs.handle : "Person"),
+    );
+    inner = `<span class="oa-chip oa-chip-person">@${esc(name || "Person")}</span>`;
+  } else if (kind === "artifact") {
+    const title =
+      rawLabel ||
+      (typeof attrs.artifactId === "string" ? attrs.artifactId : "Artifact");
+    const artifactId =
+      typeof attrs.artifactId === "string" &&
+      isAllowedArtifactId(attrs.artifactId)
+        ? attrs.artifactId
+        : null;
+    inner = artifactId
+      ? `<a class="oa-chip oa-chip-art" href="/a/${esc(encodeURIComponent(artifactId))}">${esc(title)}</a>`
+      : `<span class="oa-chip oa-chip-art">${esc(title)}</span>`;
+  } else if (kind === "date") {
+    const iso =
+      typeof attrs.date === "string" && isAllowedIsoDate(attrs.date)
+        ? attrs.date
+        : null;
+    inner = iso
+      ? `<time class="oa-chip oa-chip-date" datetime="${esc(iso)}">${esc(formatSmartChipDate(iso))}</time>`
+      : `<span class="oa-chip oa-chip-date">${esc(rawLabel)}</span>`;
+  } else {
+    inner = `<span class="oa-chip">${esc(rawLabel)}</span>`;
+  }
+  let out = inner;
+  if (attrs.suggestionType === "insert") {
+    out = `<ins class="oa-sug-ins">${out}</ins>`;
+  } else if (attrs.suggestionType === "delete") {
+    out = `<del class="oa-sug-del">${out}</del>`;
+  }
+  const marks = [...(n.marks ?? [])].reverse();
+  for (const m of marks) out = wrapMark(m, out);
+  return out;
+}
+
 function node(n: DocJSON): string {
   switch (n.type) {
     case "text":
       return text(n);
+    case "smartChip":
+      return renderSmartChip(n);
     case "paragraph":
       return `<p>${kids(n)}</p>`;
     case "heading": {
@@ -86,7 +149,7 @@ function node(n: DocJSON): string {
 }
 
 const CSS =
-  ":root{color-scheme:light dark}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}pre{overflow-x:auto;padding:.75rem;background:#8881;border-radius:6px}code{font-family:ui-monospace,monospace}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}ul.tasks{list-style:none;padding-left:0}img{max-width:100%}";
+  ":root{color-scheme:light dark}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}pre{overflow-x:auto;padding:.75rem;background:#8881;border-radius:6px}code{font-family:ui-monospace,monospace}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}ul.tasks{list-style:none;padding-left:0}img{max-width:100%}ins.oa-sug-ins{background:#e3f3e8;color:#157a3a;text-decoration:none;border-bottom:1.5px solid #157a3a;padding:1px 3px;border-radius:3px}del.oa-sug-del{background:#fbe7e3;color:#be2f1c;text-decoration:line-through;padding:1px 3px;border-radius:3px}.oa-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:6px;border:1px solid #8884;font-size:.9em;text-decoration:none;color:inherit}.oa-chip-agent{background:#e7edfc;color:#1d45b8;border-color:#2350d04d}.oa-chip-date{font-family:ui-monospace,monospace;font-size:.85em}";
 
 /** The doc as one standalone HTML page. */
 export function docToHtml(json: DocJSON, title: string): string {
