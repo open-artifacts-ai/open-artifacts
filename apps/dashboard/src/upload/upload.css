@@ -59,6 +59,8 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+  /* A long folder name truncates instead of widening the dialog (#4329). */
+  min-width: 0;
 }
 .up-form label,
 .up-entry-label {

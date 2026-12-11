@@ -19,10 +19,11 @@ const ROOT = "__root__";
 
 /** DoR `.sel-trig[aria-expanded="true"]`: accent border and a 2px accent ring while open. */
 const TRIGGER =
-  "w-full min-w-0 text-[length:var(--oa-text-sm)] data-[state=open]:border-[var(--oa-accent)] data-[state=open]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--oa-accent)_32%,transparent)]";
+  "w-full min-w-0 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:overflow-hidden text-[length:var(--oa-text-sm)] data-[state=open]:border-[var(--oa-accent)] data-[state=open]:shadow-[0_0_0_2px_color-mix(in_srgb,var(--oa-accent)_32%,transparent)]";
 
+/** The item's text span (`*:[span]:last`) shrinks so a long name ellipsizes inside the popover. */
 const ITEM =
-  "py-[7px] text-[length:var(--oa-text-sm)] data-[state=checked]:bg-[var(--oa-accent-soft)] data-[state=checked]:font-semibold data-[state=checked]:text-[var(--oa-accent-fg)] data-[state=checked]:[&_svg]:text-[var(--oa-accent-fg)]";
+  "*:[span]:last:min-w-0 *:[span]:last:flex-1 *:[span]:last:overflow-hidden py-[7px] text-[length:var(--oa-text-sm)] data-[state=checked]:bg-[var(--oa-accent-soft)] data-[state=checked]:font-semibold data-[state=checked]:text-[var(--oa-accent-fg)] data-[state=checked]:[&_svg]:text-[var(--oa-accent-fg)]";
 
 export function FolderPicker({
   value,
@@ -58,7 +59,7 @@ export function FolderPicker({
     ? `No folders in ${spaceName} yet. Artifacts will be saved at the root.`
     : (note ?? help);
   return (
-    <div data-upload-folder-picker="">
+    <div data-upload-folder-picker="" className="min-w-0">
       <span
         id={`${id}-label`}
         className="up-entry-label mb-1 block text-[length:var(--oa-text-sm)] font-medium"
@@ -73,7 +74,10 @@ export function FolderPicker({
         <SelectTrigger aria-labelledby={`${id}-label`} className={TRIGGER}>
           <SelectValue />
         </SelectTrigger>
-        <SelectContent position="popper" className="max-h-[224px]">
+        <SelectContent
+          position="popper"
+          className="max-h-[224px] w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-trigger-width)] [&_[data-radix-select-viewport]]:min-w-0"
+        >
           <SelectItem value={ROOT} textValue={rootLabel} className={ITEM}>
             <LayoutGrid aria-hidden="true" />
             <span className="min-w-0 truncate">{rootLabel}</span>
@@ -97,7 +101,7 @@ export function FolderPicker({
       {helpText && (
         <small
           data-reset-note={note && !empty ? "" : undefined}
-          className="up-help mt-1.5 block text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)]"
+          className="up-help mt-1.5 block text-[length:var(--oa-text-xs)] text-[var(--oa-text-muted)] [overflow-wrap:anywhere]"
         >
           {helpText}
         </small>

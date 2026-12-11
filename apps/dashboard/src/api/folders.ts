@@ -225,6 +225,9 @@ export type FolderPickerOption = {
 /** Folders the picker expands; past this, deeper folders are not listed. */
 export const FOLDER_PICKER_MAX = 200;
 
+/** Children per request when listing a folder's subfolders. */
+const PICKER_CHILDREN_PAGE = 100;
+
 /**
  * #4329: every non-sealed folder of a space, depth first (each folder followed
  * by its subfolders, by name), for the upload dialog's Folder picker. Built
@@ -252,13 +255,19 @@ export function useFolderPickerOptions(
   const kidsOf = new Map<string, Folder[]>();
   const expand: string[] = [];
   const queue = top.map((f) => f.id);
+  // A folder reached twice (a duplicate across pages) is expanded once.
+  const queued = new Set(queue);
   while (queue.length > 0 && expand.length < FOLDER_PICKER_MAX) {
     const id = queue.shift() as string;
     expand.push(id);
     const kids = qc.getQueryData<Folder[]>(fk.pickerChildren(id));
     if (!kids) continue;
     kidsOf.set(id, live(kids));
-    for (const k of live(kids)) queue.push(k.id);
+    for (const k of live(kids)) {
+      if (queued.has(k.id)) continue;
+      queued.add(k.id);
+      queue.push(k.id);
+    }
   }
   useQueries({
     queries: expand.map((id) => ({
@@ -267,18 +276,27 @@ export function useFolderPickerOptions(
       queryKey: fk.pickerChildren(id),
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         guard(async () => {
+          // Children come folders first, then pages. A page that is not
+          // all folders means the folders ran out: never page through the
+          // artifacts that follow.
           const all: Folder[] = [];
           let cursor: string | undefined;
-          do {
+          for (;;) {
             const page = await api.get(
-              withQuery(R.folderChildren(id), { cursor, limit: 100 }),
+              withQuery(R.folderChildren(id), {
+                cursor,
+                limit: PICKER_CHILDREN_PAGE,
+              }),
               FolderChildrenSchema,
               signal,
             );
             all.push(...page.folders);
+            const moreFolders =
+              page.folders.length === PICKER_CHILDREN_PAGE &&
+              page.items.length === 0;
             cursor = page.nextCursor ?? undefined;
-          } while (cursor);
-          return all;
+            if (!cursor || !moreFolders) return all;
+          }
         }),
     })),
   });

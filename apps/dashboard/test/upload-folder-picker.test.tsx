@@ -9,7 +9,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/api/client";
-import { calls, installHarness, mount, seen, server } from "./harness";
+import { arts, calls, installHarness, mount, seen, server } from "./harness";
 
 installHarness();
 
@@ -264,5 +264,106 @@ describe("Create artifact dialog: Folder picker (#4329)", () => {
     expect(d.querySelector("#up-message")).toBeNull();
     expect(await create(posts)).not.toHaveProperty("folderId");
     expect(seen.filter((u) => u.pathname.includes("/folders"))).toEqual([]);
+  });
+
+  describe("subfolder paging stops where the artifacts begin", () => {
+    const Q4 = "FldQ4Launch00001";
+    const sub = (i: number) => ({
+      id: `FldSub${String(i).padStart(10, "0")}`,
+      spaceId: undefined,
+      parentId: Q4,
+      name: `Sub ${String(i).padStart(3, "0")}`,
+      kind: "normal" as const,
+      depth: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      deletedAt: null,
+    });
+    const range = (from: number, n: number) =>
+      Array.from({ length: n }, (_, i) => sub(from + i));
+    /** Serves Q4 Launch's children from `pages`, keyed by cursor ("" first). */
+    const serveQ4 = (pages: Record<string, unknown>) => {
+      const cursors: (string | null)[] = [];
+      server.use(
+        http.get(`*${R.folderChildren(Q4)}`, ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          cursors.push(cursor);
+          const page = pages[cursor ?? ""];
+          return page
+            ? HttpResponse.json(page)
+            : HttpResponse.json({ error: "unexpected" }, { status: 500 });
+        }),
+      );
+      return cursors;
+    };
+    const optionNames = async (count: number) => {
+      const box = await folder();
+      await waitFor(() => expect(box).toBeEnabled());
+      fireEvent.click(box);
+      await waitFor(() =>
+        expect(screen.getAllByRole("option")).toHaveLength(count),
+      );
+      return screen.getAllByRole("option").map((o) => o.textContent);
+    };
+
+    it("a full page of folders fetches the next; a page with artifacts ends it", async () => {
+      withFolders();
+      const cursors = serveQ4({
+        "": { folders: range(0, 100), items: [], nextCursor: "f.more" },
+        "f.more": {
+          folders: range(100, 3),
+          items: arts.slice(0, 2),
+          nextCursor: "artifact-page-2",
+        },
+      });
+      mount("/");
+      await openUpload();
+      // Root, Q4 Launch, its 103 subfolders, then Research Notes.
+      const names = await optionNames(106);
+      expect(names.slice(0, 3)).toEqual([
+        "None (Library root)",
+        "Q4 Launch",
+        "Sub 000",
+      ]);
+      expect(names.slice(-2)).toEqual(["Sub 102", "Research Notes"]);
+      expect(cursors).toEqual([null, "f.more"]);
+    });
+
+    it("a page with fewer folders than the limit is the last, even with a cursor", async () => {
+      withFolders();
+      const cursors = serveQ4({
+        "": {
+          folders: range(0, 2),
+          items: arts.slice(0, 3),
+          nextCursor: "artifact-page-2",
+        },
+      });
+      mount("/");
+      await openUpload();
+      expect(await optionNames(5)).toEqual([
+        "None (Library root)",
+        "Q4 Launch",
+        "Sub 000",
+        "Sub 001",
+        "Research Notes",
+      ]);
+      expect(cursors).toEqual([null]);
+    });
+
+    it("exactly a page of folders, then artifacts: one more request, not a page of artifacts more", async () => {
+      withFolders();
+      const cursors = serveQ4({
+        "": { folders: range(0, 100), items: [], nextCursor: "p." },
+        "p.": {
+          folders: [],
+          items: arts.slice(0, 2),
+          nextCursor: "artifact-page-2",
+        },
+      });
+      mount("/");
+      await openUpload();
+      expect(await optionNames(103)).toHaveLength(103);
+      expect(cursors).toEqual([null, "p."]);
+    });
   });
 });
