@@ -1355,6 +1355,7 @@ describe("import skill part and MCP resource (#1627)", () => {
     );
     expect(md).not.toContain("/_oa/react-v1/");
     expect(md).not.toContain("importKey: ");
+    expect(md).not.toContain("importKey");
     expect(md).not.toContain("chunked upload");
     expect(md).toContain("react/jsx-runtime");
     expect(md).toContain('data-type="module" data-presets="react,typescript"');
@@ -1387,7 +1388,10 @@ describe("import skill part and MCP resource (#1627)", () => {
     ])
       expect(md, lib).toContain(lib);
     expect(md).toContain("importKey");
+    expect(md).toContain("Where `publish_artifact` accepts `importKey`");
     expect(md).toContain("chunked upload");
+    // TODO(#4425): the library list above mirrors the runtime package at
+    // packages/react-runtime; once that PR lands, derive the list from it.
     expect(md).not.toContain("@babel/standalone");
     expect(md).not.toContain("\u2014");
     expect(md).not.toMatch(/<!--\/?if:/);

@@ -236,6 +236,7 @@ export const AuditActionSchema = z.enum([
   "artifact.delete",
   "artifact.undelete",
   "artifact.purge",
+  "artifact.agent_relinked",
   "folder.make",
   "folder.rename",
   "folder.move",

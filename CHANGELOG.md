@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.436.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.0...v0.436.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **inbox:** polish bundle — stale ask waitingSince, dead Done, Approvals clarity, spinner, URL sync, Snooze ([#4389](https://github.com/open-artifacts-ai/open-artifacts/issues/4389)) ([#4417](https://github.com/open-artifacts-ai/open-artifacts/issues/4417)) ([48668f8](https://github.com/open-artifacts-ai/open-artifacts/commit/48668f8facf798282d4ebb276b0a321883683e18))
+
+## [0.436.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.435.0...v0.436.0) (2026-12-11)
+
+
+### Features
+
+* **asks:** add inline 2-step Withdraw control to Ask cards ([#4401](https://github.com/open-artifacts-ai/open-artifacts/issues/4401)) ([#4408](https://github.com/open-artifacts-ai/open-artifacts/issues/4408)) ([c6beafd](https://github.com/open-artifacts-ai/open-artifacts/commit/c6beafd00efc45c590c83f42cdb162c7f6b82637))
+* **viewer:** click-to-relink agent behind artifacts.relink_agent ([#4286](https://github.com/open-artifacts-ai/open-artifacts/issues/4286)) ([#4397](https://github.com/open-artifacts-ai/open-artifacts/issues/4397)) ([7d1c931](https://github.com/open-artifacts-ai/open-artifacts/commit/7d1c93119bb3136994f043144270241f51606dec))
+
 ## [0.435.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.434.0...v0.435.0) (2026-12-11)
 
 

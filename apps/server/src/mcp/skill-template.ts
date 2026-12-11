@@ -380,7 +380,7 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs, code and live dat
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or retire it with \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` edits text only.
 - Check \`list_user_decisions\` on that page first; a meaning match is never a yes.
 - Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). If \`ask.answer.workChoice\` is true on your card, follow the named teammate's pick for this work choice only. See picks in \`ask.picks\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
-- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\`. When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
+- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\` (surfaces in Inbox Approvals). When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
 - On a link warning or \`author.linked: false\`, tell your user answers will not reach this session. Run \`oa-bus doctor\`. Have them open \`/mcp\` then Reconnect (or restart the session). Catch up via \`list_comments\` (\`answeredSince\`, \`compact: true\`).
 
 ## Comments and approvals
@@ -587,7 +587,7 @@ Move the user's existing artifacts into ${T("host")} directly from their chat hi
 - If past-chat search returns multiple versions or edits of the same artifact, publish the oldest version first with \`publish_artifact\`, then publish each later version to the same \`id\` with a short \`message\` so version history stays at one URL.
 - If past-chat search returns only the latest version, publish that latest version and tell the user only the latest version was available.
 - Keep inline \`content\` under ${INLINE}; for larger files use the upload flow in ${T("origin")}/skill/files.md.
-<!--if:reactRuntime-->- Pass \`importKey: "<chat id or title>/<artifact name>"\` on \`publish_artifact\`: publishing again with the same key updates the same artifact instead of making a copy, so a re-run is safe. Where the tool accepts chunked upload, use it for files over 128 KB instead of \`curl -T\`; shell-less clients (Claude on the web, desktop Chat and mobile) have no \`curl\`.
+<!--if:reactRuntime-->- Where \`publish_artifact\` accepts \`importKey\`, pass \`importKey: "<chat id or title>/<artifact name>"\`: publishing again with the same key updates the same artifact instead of making a copy, so a re-run is safe. Where the tool accepts chunked upload, use it for files over 128 KB instead of \`curl -T\`; shell-less clients (Claude on the web, desktop Chat and mobile) have no \`curl\`.
 <!--/if:reactRuntime-->
 
 ### 3. Map formats (React becomes a working page)
@@ -629,7 +629,7 @@ Move the user's existing artifacts into ${T("host")} directly from their chat hi
   - Markdown that contains raw HTML tags (\`<div>\`, \`<img>\`, \`<details>\` and so on) publishes as \`format: "html"\`, not \`"markdown"\`, or the tags are lost.
   - Images the user uploaded to the chat (\`blob:\` URLs, "uploaded file" references) are not in the artifact's source and cannot be moved from search results. Publish without them, leave a visible note in the page where each one was, and list them in the report.
 - **Never publish a partial copy.** If past-chat search returned only an excerpt, a summary, or code you had to reconstruct, do not publish it. Send that artifact to the fallback in step 1 (open that chat and say "move this artifact to Open Artifacts") and list it in the report.
-- **Before every publish, check:** no \`localStorage\` or \`sessionStorage\` left (or the in-memory wrapper is in place); no \`/api/placeholder/\`; no unresolved \`@/\` imports; each SVG has \`xmlns\` and \`viewBox\`; each artifact has a stable \`importKey\` (see step 2).
+- **Before every publish, check:** no \`localStorage\` or \`sessionStorage\` left (or the in-memory wrapper is in place); no \`/api/placeholder/\`; no unresolved \`@/\` imports; each SVG has \`xmlns\` and \`viewBox\`<!--if:reactRuntime-->; each artifact has a stable \`importKey\` where \`publish_artifact\` accepts it (see step 2)<!--/if:reactRuntime-->.
 
 ### 4. Report back
 
