@@ -36,7 +36,7 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { RadioIcon, Settings } from "lucide-react";
+import { RadioIcon, Settings, Sparkles } from "lucide-react";
 import {
   type ChangeEvent,
   type DragEvent,
@@ -61,6 +61,7 @@ import { isEmbed, isFullPath } from "../embed";
 import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
 import {
@@ -132,6 +133,15 @@ const I = {
       strokeWidth={1.5}
       absoluteStrokeWidth
       aria-hidden="true"
+    />
+  ),
+  memory: (
+    <Sparkles
+      size={15}
+      strokeWidth={1.9}
+      absoluteStrokeWidth
+      aria-hidden="true"
+      className="oa-memory-icon"
     />
   ),
 };
@@ -757,6 +767,7 @@ function Sidebar({
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
+  const memoryEnabled = useFlag("memory.enabled");
   const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
   return (
     <ShSidebar variant="inset">
@@ -845,6 +856,14 @@ function Sidebar({
                         label="Agents"
                       />
                     )}
+                    {memoryEnabled && (
+                      <Link
+                        to="/memory"
+                        active={on("/memory")}
+                        icon={I.memory}
+                        label="Memory"
+                      />
+                    )}
                   </>
                 )}
               </SidebarMenu>
@@ -857,12 +876,10 @@ function Sidebar({
             <SidebarGroup>
               <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
-                  <FolderTree
-                    activeFolderId={activeFolderId}
-                    ancestorIds={ancestorIds}
-                  />
-                </SidebarMenu>
+                <FolderTree
+                  activeFolderId={activeFolderId}
+                  ancestorIds={ancestorIds}
+                />
               </SidebarGroupContent>
             </SidebarGroup>
           </nav>
