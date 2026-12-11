@@ -3,6 +3,7 @@ import {
   type CommentList,
   type FolderDetail,
   MCP_PATH,
+  MEMORY_LIMITS,
   MEMORY_MCP_PATH,
   newId,
   type OAuthClient,
@@ -117,7 +118,7 @@ describe("Shared Memory UI server (#3846): consent template and helper", () => {
     ).toEqual({
       reaches_state: "populated",
       global_label: "Global memory",
-      global_summary: "14 items · 4 always-on (920 / 1,500 chars)",
+      global_summary: "14 items · 4 always-on (920 / 80,000 chars)",
       projects_label: "Project folders (5)",
       projects_summary: "alpha, beta, gamma +2 more · 38 items",
       reaches_guard:
@@ -215,7 +216,10 @@ describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
     expect(populated.r.status).toBe(200);
     expect(populated.body).toContain('data-consent-reaches="populated"');
     expect(populated.body).toContain("Global memory");
-    expect(populated.body).toContain("1 item · 0 always-on (0 / 1,500 chars)");
+    expect(populated.body).toContain(
+      `1 item · 0 always-on (0 / ${MEMORY_LIMITS.alwaysOnChars.toLocaleString("en-US")} chars)`,
+    );
+    expect(populated.body).toContain("(0 / 80,000 chars)");
     expect(populated.body).toContain("Project folders (2)");
     expect(populated.body).toContain("open-artifacts, quonfig · 2 items");
     expect(populated.body).toContain(
@@ -551,9 +555,11 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     const onDetail = (await onDetailRes.json()) as FolderDetail;
     expect(onDetail.memory).toBeDefined();
     expect(onDetail.memory?.scope).toBe("global");
-    expect(onDetail.memory?.alwaysOnLimit).toBe(1500);
+    expect(onDetail.memory?.alwaysOnLimit).toBe(MEMORY_LIMITS.alwaysOnChars);
+    expect(onDetail.memory?.alwaysOnLimit).toBe(80_000);
     expect(onDetail.memory?.itemLimit).toBe(100);
-    expect(onDetail.memory?.bytesLimit).toBe(25600);
+    expect(onDetail.memory?.bytesLimit).toBe(MEMORY_LIMITS.globalBytes);
+    expect(onDetail.memory?.bytesLimit).toBe(262_144);
     expect(onDetail.memory?.itemCount).toBe(1);
     expect(onDetail.memory?.bytes).toBeGreaterThan(0);
 
@@ -730,7 +736,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
       ruleText: "No em dashes: Never use em dashes in replies.",
       ruleChars: expectedChars,
       currentAlwaysOnChars: 0,
-      maxAlwaysOnChars: 1500,
+      maxAlwaysOnChars: MEMORY_LIMITS.alwaysOnChars,
       options: {
         always: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${proposal?.proposalId}`,
         regular: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposal?.proposalId}`,
@@ -779,7 +785,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     const consent = await consentPage(consentUrl, m.cookie, memEnv());
     expect(consent.r.status).toBe(200);
     expect(consent.body).toContain(
-      `1 item · 1 always-on (${expectedChars} / 1,500 chars)`,
+      `1 item · 1 always-on (${expectedChars} / 80,000 chars)`,
     );
 
     const topRes = await app.fetch(
@@ -838,7 +844,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
       ruleText: "Use pnpm: Always run pnpm, not npm.",
       ruleChars: "- Use pnpm: Always run pnpm, not npm.".length,
       currentAlwaysOnChars: expectedChars,
-      maxAlwaysOnChars: 1500,
+      maxAlwaysOnChars: MEMORY_LIMITS.alwaysOnChars,
       options: {
         always: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${second.alwaysOnProposal?.proposalId}`,
         regular: `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${second.alwaysOnProposal?.proposalId}`,

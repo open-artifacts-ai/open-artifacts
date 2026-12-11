@@ -657,7 +657,7 @@ export type LoadedAlwaysOnItem = {
 /**
  * Loads THIS user's active, non-expired always-on global memory items for
  * per-request `/memory/mcp` instructions (never cached across users).
- * Orders hot/recent first, keeps items within the 1,500-char L0 budget,
+ * Orders hot/recent first, keeps items within the `MEMORY_LIMITS.alwaysOnChars` L0 budget,
  * and records L0 hit/usage tracking.
  */
 export async function loadAlwaysOnForInstructions(
@@ -925,7 +925,7 @@ function buildMemoryMetaStmts(
 
 /**
  * Refuses if an always-on candidate exceeds the L0 block budget that keeps the
- * complete `/memory/mcp` instructions (preamble + L0 rules) within 1,500 chars.
+ * complete `/memory/mcp` instructions (preamble + L0 rules) within `MEMORY_LIMITS.alwaysOnChars`.
  */
 async function checkAlwaysOnCap(
   env: Env,

@@ -11,8 +11,18 @@ export interface MemoryAlwaysOnAskProps {
   question?: string;
   ruleText: string;
   ruleChars: number;
+  /** The Global Always-on chars stored when the card was made (its snapshot). */
   currentAlwaysOnChars: number;
+  /** The cap stored when the card was made; a decided card keeps showing it. */
   maxAlwaysOnChars?: number;
+  /**
+   * #4335: the live Global Always-on chars (React Query). An open card
+   * measures against it; a decided card keeps its stored snapshot. Undefined
+   * while loading, so the card falls back to the snapshot.
+   */
+  liveAlwaysOnChars?: number;
+  /** #4335: the live cap (the folder meta's `alwaysOnLimit`). */
+  liveMaxAlwaysOnChars?: number;
   initialPick?: AlwaysOnProposalChoice | null;
   disabled?: boolean;
   sending?: boolean;
@@ -35,8 +45,10 @@ export function MemoryAlwaysOnAskCard({
   question = "Add this rule to your Always-on global memory?",
   ruleText,
   ruleChars,
-  currentAlwaysOnChars,
-  maxAlwaysOnChars = MEMORY_LIMITS.alwaysOnChars,
+  currentAlwaysOnChars: snapshotChars,
+  maxAlwaysOnChars: snapshotMax = MEMORY_LIMITS.alwaysOnChars,
+  liveAlwaysOnChars,
+  liveMaxAlwaysOnChars,
   initialPick = null,
   disabled = false,
   sending = false,
@@ -55,6 +67,15 @@ export function MemoryAlwaysOnAskCard({
   const [error, setError] = useState<string | null>(null);
   const isPending = pending || sending;
 
+  // #4335: an open card follows the live budget, so a decision on another
+  // card (or an edit of Global memory) updates its diff and over-cap state at
+  // once. A decided card keeps the numbers it was decided on.
+  const open = picked === null;
+  const isLive = open && liveAlwaysOnChars !== undefined;
+  const currentAlwaysOnChars = isLive ? liveAlwaysOnChars : snapshotChars;
+  const maxAlwaysOnChars = open
+    ? (liveMaxAlwaysOnChars ?? MEMORY_LIMITS.alwaysOnChars)
+    : snapshotMax;
   const nextChars =
     currentAlwaysOnChars + (currentAlwaysOnChars > 0 ? 1 : 0) + ruleChars;
   const overCap = nextChars > maxAlwaysOnChars;
@@ -118,6 +139,8 @@ export function MemoryAlwaysOnAskCard({
       aria-label="Always-on memory rule proposal"
       data-ask=""
       data-memory-always-on-ask=""
+      data-memory-budget={isLive ? "live" : "snapshot"}
+      data-memory-over-cap={overCap ? "" : undefined}
     >
       <div className="oa-mem-ask-meta">
         <span

@@ -2,6 +2,7 @@ import {
   GITHUB_EVENT_KINDS,
   GITHUB_FOLLOW_KINDS,
   GITHUB_REPO_VISIBILITIES,
+  MEMORY_LIMITS,
   RoleSchema,
   SpaceKindSchema,
   SpaceRoleSchema,
@@ -1594,7 +1595,9 @@ export const memoryProjects = sqliteTable(
 /**
  * #1218: the byte total of one sealed folder's memory, recomputed in the same
  * batch as each save so the CHECK refuses a total over the cap at commit. The
- * migration declares this table WITHOUT ROWID.
+ * migration declares this table WITHOUT ROWID. The cap is
+ * `MEMORY_LIMITS.globalBytes` (= `projectBytes`, 262,144 since migration
+ * 0092_memory_scope_cap_256k; a test pins the migration to it).
  */
 export const memoryScopes = sqliteTable(
   "memory_scopes",
@@ -1605,7 +1608,10 @@ export const memoryScopes = sqliteTable(
     bytes: integer("bytes").notNull(),
   },
   (t) => [
-    check("memory_scope_cap", sql`${t.bytes} >= 0 and ${t.bytes} <= 25600`),
+    check(
+      "memory_scope_cap",
+      sql`${t.bytes} >= 0 and ${t.bytes} <= ${sql.raw(String(MEMORY_LIMITS.globalBytes))}`,
+    ),
   ],
 );
 

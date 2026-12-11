@@ -198,7 +198,8 @@ export async function findMemoryAlwaysOnProposalByCard(
  * only if the memory item is still live, sealed, owned by the user, still at
  * `proposal.version`, AND still titled `proposal.title` — enforced ATOMICALLY
  * inside the UPDATE/INSERT SQL so a race or dashboard rename/restore can NEVER
- * activate wording the owner never approved. Enforces the 1,500-char complete
+ * activate wording the owner never approved. Enforces the live
+ * `MEMORY_LIMITS.alwaysOnChars` complete
  * `/memory/mcp` instructions cap by demoting the coldest existing always-on
  * entries if needed (never truncating a rule).
  */
@@ -280,7 +281,7 @@ export async function confirmMemoryAlwaysOnProposal(
     );
   }
 
-  // Check existing active always-on items so complete instructions never exceed 1,500 chars.
+  // Check existing active always-on items so complete instructions never exceed MEMORY_LIMITS.alwaysOnChars.
   // Coldest items (oldest last_used_at, fewest hits, oldest created_at) demote to L1 if needed.
   // page-read-ok: own-rows the owner's own active always-on memory items
   const { results: active } = await env.DB.prepare(
@@ -335,7 +336,7 @@ export async function confirmMemoryAlwaysOnProposal(
 
   // Enforce BOTH exact wording (`a.current_version = p.version AND a.title = p.title`),
   // live SQLite expiry (`mm_cand.expires_at > cast(round(unixepoch('subsec') * 1000) as integer)` —
-  // never a stale JS timestamp captured before R2 reads), AND the 1,500-char L0
+  // never a stale JS timestamp captured before R2 reads), AND the MEMORY_LIMITS.alwaysOnChars L0
   // instructions budget (`candidateLen + sum(active + 1) <= maxBlockChars`,
   // excluding items atomically demoted in this same batch) INSIDE the confirmation
   // UPDATE SQL WHERE clause so concurrent approvals or mid-flight expiry can
@@ -448,7 +449,7 @@ export async function confirmMemoryAlwaysOnProposal(
   if ((results[0]?.meta?.changes ?? 0) === 0) {
     // Re-read the artifact and proposal to report whether it was deleted,
     // edited/renamed mid-flight, expired, already confirmed idempotently,
-    // lost the atomic L0 1,500-char budget race, or was already decided.
+    // lost the atomic L0 always-on char budget race, or was already decided.
     // page-read-ok: own-rows checks live version, title, TTL, and always-on state after atomic confirmation no-op
     const latest = await env.DB.prepare(
       `select a.current_version as version, a.title as title, mm.expires_at as expiresAt,

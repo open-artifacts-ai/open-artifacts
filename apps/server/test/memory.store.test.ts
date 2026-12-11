@@ -471,9 +471,10 @@ describe("close matches", () => {
 });
 
 describe("size caps", () => {
-  it("an item over 4096 bytes (multibyte counted as bytes) is too_large; nothing is written", async () => {
+  it("an item over 16 KB (multibyte counted as bytes) is too_large; nothing is written", async () => {
     const u = await person("big");
-    const body = "é".repeat(2100); // 4200 bytes
+    expect(MEMORY_LIMITS.itemBytes).toBe(16_384);
+    const body = "é".repeat(8300); // 16,600 bytes
     const e = await err(
       save(u, { ...uniq(1), body, project: "github.com/o/big" }),
     );
@@ -481,31 +482,48 @@ describe("size caps", () => {
     expect((e.details as { limit: number }).limit).toBe(
       MEMORY_LIMITS.itemBytes,
     );
-    expect((e.details as { bytes: number }).bytes).toBeGreaterThan(4096);
+    expect((e.details as { bytes: number }).bytes).toBeGreaterThan(
+      MEMORY_LIMITS.itemBytes,
+    );
     expect(await n("select 1 from folders where space_id = ?", u.id)).toBe(0);
     expect(
       await n("select 1 from memory_projects where user_id = ?", u.id),
     ).toBe(0);
   });
 
-  it("a scope over 25600 is memory_full with the 3 largest; an update counts in place; scopes are independent", async () => {
+  it("an item past the old 4 KB cap and up to 16 KB saves", async () => {
+    const u = await person("mid");
+    // 4,200 bytes: too_large under the old 4,096 cap.
+    const mid = await save(u, { ...uniq(1), body: "é".repeat(2100) });
+    expect(mid.version).toBe(1);
+    // Exactly the item cap, counting title and summary.
+    const t = uniq(2);
+    const exact = await save(u, {
+      ...t,
+      body: "x".repeat(
+        MEMORY_LIMITS.itemBytes - utf8(t.title) - utf8(t.summary),
+      ),
+    });
+    expect(exact.version).toBe(1);
+  });
+
+  it("a scope over 256 KB is memory_full with the 3 largest; an update counts in place; scopes are independent", async () => {
     const u = await person("full");
-    const body = "x".repeat(3000);
-    const ids: string[] = [];
-    for (let i = 0; i < 8; i++)
-      ids.push((await save(u, { ...uniq(i), body })).id);
-    // 8 * ~3030 = ~24240 of 25600. A ninth does not fit.
-    const e = await err(save(u, { ...uniq(9), body }));
+    expect(MEMORY_LIMITS.globalBytes).toBe(262_144);
+    const { ids, next, body } = await fillScope(u, 100);
+    // Past the old 25,600 cap by a wide margin, and still saving.
+    expect(ids.length).toBeGreaterThan(10);
+    const e = await err(save(u, { ...uniq(next), body, confirmNew: true }));
     expect(e.code).toBe("memory_full");
     const d = e.details as {
       totalBytes: number;
       limit: number;
       largest: { id: string; bytes: number }[];
     };
-    expect(d.limit).toBe(25600);
-    expect(d.totalBytes).toBeGreaterThan(25600);
+    expect(d.limit).toBe(MEMORY_LIMITS.globalBytes);
+    expect(d.totalBytes).toBeGreaterThan(MEMORY_LIMITS.globalBytes);
     expect(d.largest).toHaveLength(3);
-    // Largest by bytes then id: all equal-ish here, so check the order is non-increasing.
+    // Largest by bytes then id: check the order is non-increasing.
     const bytes = d.largest.map((l) => l.bytes);
     expect([...bytes].sort((x, y) => y - x)).toEqual(bytes);
     // An in-place update of an existing item to the same size still fits.
@@ -519,7 +537,7 @@ describe("size caps", () => {
     expect(u2.version).toBe(2);
     // The project scope is separate and still empty.
     const p = await save(u, {
-      ...uniq(10),
+      ...uniq(next + 1),
       body,
       project: "github.com/o/free",
     });
@@ -776,17 +794,50 @@ const liveBytes = async (folderId: string) =>
       .first<{ b: number }>()
   )?.b as number;
 
+const utf8 = (t: string) => new TextEncoder().encode(t).length;
+
+/**
+ * Fills a member's global memory scope until exactly `room` bytes are left
+ * under `MEMORY_LIMITS.globalBytes`: items of `body`, then one filler item.
+ * Returns the ids in save order, the root folder and the next free uniq index.
+ */
+async function fillScope(u: Member, room: number, body = "x".repeat(15_000)) {
+  const cap = MEMORY_LIMITS.globalBytes;
+  const ids: string[] = [];
+  let i = 0;
+  const one = async (b: string) => {
+    const t = uniq(i++);
+    ids.push((await save(u, { ...t, body: b, confirmNew: true })).id);
+  };
+  await one(body);
+  const f = (await ensureMemoryRoot(ON, u.id)).id as string;
+  // Stop once one filler (1 KB to body + 1 KB, always within the item cap)
+  // brings the scope to exactly `room` bytes under the cap.
+  while (cap - (await liveBytes(f)) - room > body.length + 1064)
+    await one(body);
+  const t = uniq(i);
+  const filler =
+    cap - (await liveBytes(f)) - room - utf8(t.title) - utf8(t.summary);
+  expect(filler).toBeGreaterThan(0);
+  expect(filler).toBeLessThanOrEqual(MEMORY_LIMITS.itemBytes);
+  await one("f".repeat(filler));
+  expect(cap - (await liveBytes(f))).toBe(room);
+  return { ids, f, next: i, body };
+}
+
 describe("scope cap at commit", () => {
-  const body = "x".repeat(3000);
+  const CAP = MEMORY_LIMITS.globalBytes;
   const root = async (u: Member) =>
     (await ensureMemoryRoot(ON, u.id)).id as string;
 
   it("two creates that each fit but not together: one saves, one is memory_full, the total stays within the cap", async () => {
     const u = await person("race-new");
-    for (let i = 0; i < 7; i++) await save(u, { ...uniq(i), body });
+    // 12,000 bytes left: one 8 KB item fits, two do not.
+    const { ids, f } = await fillScope(u, 12_000);
+    const body = "x".repeat(8_000);
     const held = gated(2);
     const out = await Promise.allSettled(
-      [20, 21].map((i) =>
+      [40, 41].map((i) =>
         saveMemory(
           held,
           u,
@@ -797,10 +848,11 @@ describe("scope cap at commit", () => {
     );
     const lost = oneLoses(out);
     expect(lost.code).toBe("memory_full");
-    expect(lost.details).toMatchObject({ limit: 25600 });
-    const f = await root(u);
-    expect(await n("select 1 from artifacts where folder_id = ?", f)).toBe(8);
-    expect(await liveBytes(f)).toBeLessThanOrEqual(25600);
+    expect(lost.details).toMatchObject({ limit: CAP });
+    expect(await n("select 1 from artifacts where folder_id = ?", f)).toBe(
+      ids.length + 1,
+    );
+    expect(await liveBytes(f)).toBeLessThanOrEqual(CAP);
     expect(await scopeBytes(f)).toBe(await liveBytes(f));
     // The lost save left no page, version or file behind.
     expect(
@@ -808,14 +860,13 @@ describe("scope cap at commit", () => {
         "select 1 from versions where artifact_id in (select id from artifacts where folder_id = ?)",
         f,
       ),
-    ).toBe(8);
+    ).toBe(ids.length + 1);
   });
 
   it("two updates that each fit but together grow past the cap: one wins, one is memory_full", async () => {
     const u = await person("race-grow");
-    const ids: string[] = [];
-    for (let i = 0; i < 8; i++)
-      ids.push((await save(u, { ...uniq(i), body })).id);
+    // 1,000 bytes left: each item may grow by 700, not both.
+    const { ids, f } = await fillScope(u, 1_000);
     const held = gated(2);
     const out = await Promise.allSettled(
       [0, 1].map((i) =>
@@ -824,8 +875,7 @@ describe("scope cap at commit", () => {
           u,
           {
             ...uniq(i),
-            summary: "a summary",
-            body: "y".repeat(3900),
+            body: "y".repeat(15_700),
             id: ids[i],
             expectedVersion: 1,
           } as never,
@@ -835,8 +885,7 @@ describe("scope cap at commit", () => {
     );
     const lost = oneLoses(out);
     expect(lost.code).toBe("memory_full");
-    const f = await root(u);
-    expect(await liveBytes(f)).toBeLessThanOrEqual(25600);
+    expect(await liveBytes(f)).toBeLessThanOrEqual(CAP);
     expect(await scopeBytes(f)).toBe(await liveBytes(f));
     // The loser's version was never written.
     expect(
@@ -849,20 +898,17 @@ describe("scope cap at commit", () => {
 
   it("a single update that grows the scope past the cap is memory_full and changes nothing", async () => {
     const u = await person("grow-one");
-    const ids: string[] = [];
-    // 8 * ~3166 = ~25330 of 25600: one item growing to 4000 passes the cap.
-    for (let i = 0; i < 8; i++)
-      ids.push((await save(u, { ...uniq(i), body: "x".repeat(3150) })).id);
+    // 500 bytes left: one 15,000-byte item growing to 16,000 passes the cap.
+    const { ids, f } = await fillScope(u, 500);
     const e = await err(
       save(u, {
         ...uniq(0),
         id: ids[0],
         expectedVersion: 1,
-        body: "z".repeat(4000),
+        body: "z".repeat(16_000),
       }),
     );
     expect(e.code).toBe("memory_full");
-    const f = await root(u);
     expect(
       await n(
         "select 1 from artifacts where folder_id = ? and current_version > 1",
@@ -874,13 +920,13 @@ describe("scope cap at commit", () => {
 
   it("a forgotten item frees its bytes for the next save", async () => {
     const u = await person("free");
-    const ids: string[] = [];
-    for (let i = 0; i < 8; i++)
-      ids.push((await save(u, { ...uniq(i), body })).id);
-    expect((await err(save(u, { ...uniq(9), body }))).code).toBe("memory_full");
+    const { ids, next, body } = await fillScope(u, 100);
+    expect(
+      (await err(save(u, { ...uniq(next), body, confirmNew: true }))).code,
+    ).toBe("memory_full");
     await forgetMemory(ON, u, { id: ids[0] as string, expectedVersion: 1 });
-    await save(u, { ...uniq(9), body });
-    expect(await scopeBytes(await root(u))).toBeLessThanOrEqual(25600);
+    await save(u, { ...uniq(next), body, confirmNew: true });
+    expect(await scopeBytes(await root(u))).toBeLessThanOrEqual(CAP);
   });
 });
 
@@ -889,6 +935,7 @@ describe("scope cap at commit", () => {
 describe("the scope cap holds on every write path", () => {
   const app = createApp();
   const body = "x".repeat(3000);
+  const CAP = MEMORY_LIMITS.globalBytes;
   const root = async (u: Member) =>
     (await ensureMemoryRoot(ON, u.id)).id as string;
   const live = (id: string) =>
@@ -896,17 +943,14 @@ describe("the scope cap holds on every write path", () => {
 
   it("undelete of a forgotten item into a scope that filled up is refused, and the item stays in the trash", async () => {
     const u = await person("undel");
-    const ids: string[] = [];
-    for (let i = 0; i < 8; i++)
-      ids.push((await save(u, { ...uniq(i), body })).id);
+    const { ids, f, next, body: full } = await fillScope(u, 100);
     await forgetMemory(ON, u, { id: ids[0] as string, expectedVersion: 1 });
-    await save(u, { ...uniq(9), body });
+    await save(u, { ...uniq(next), body: full, confirmNew: true });
     const e = await err(undelete(ON, u, ids[0] as string));
     expect(e.code).toBe("memory_full");
     expect(await live(ids[0] as string)).toBe(0);
-    const f = await root(u);
     expect(await scopeBytes(f)).toBe(await liveBytes(f));
-    expect(await scopeBytes(f)).toBeLessThanOrEqual(25600);
+    expect(await scopeBytes(f)).toBeLessThanOrEqual(CAP);
     // With room again, the same undelete works.
     await forgetMemory(ON, u, { id: ids[1] as string, expectedVersion: 1 });
     await undelete(ON, u, ids[0] as string);
@@ -916,24 +960,25 @@ describe("the scope cap holds on every write path", () => {
 
   it("restoring a larger old version past the cap is refused and adds no version", async () => {
     const u = await person("restore");
-    const big = await save(u, { ...uniq(0), body: "b".repeat(3900) });
-    for (let i = 1; i < 7; i++) await save(u, { ...uniq(i), body });
+    const { ids, f } = await fillScope(u, 500);
+    const big = ids[0] as string;
+    // Shrink the first item, then take the room it freed (less 500 bytes).
+    await save(u, { ...uniq(0), id: big, expectedVersion: 1, body: "tiny" });
+    const t = uniq(60);
+    const room = CAP - (await liveBytes(f)) - 500;
     await save(u, {
-      ...uniq(0),
-      id: big.id,
-      expectedVersion: 1,
-      body: "tiny",
+      ...t,
+      body: "r".repeat(room - utf8(t.title) - utf8(t.summary)),
+      confirmNew: true,
     });
-    for (let i = 7; i < 9; i++) await save(u, { ...uniq(i), body });
-    const f = await root(u);
     const before = await scopeBytes(f);
     const e = await err(
-      restoreVersion(ON, mintRequestCaller(callerOf(u)), big.id, 1, null),
+      restoreVersion(ON, mintRequestCaller(callerOf(u)), big, 1, null),
     );
     expect(e.code).toBe("memory_full");
-    expect(
-      await n("select 1 from versions where artifact_id = ?", big.id),
-    ).toBe(2);
+    expect(await n("select 1 from versions where artifact_id = ?", big)).toBe(
+      2,
+    );
     expect(await scopeBytes(f)).toBe(before);
     expect(await scopeBytes(f)).toBe(await liveBytes(f));
   });
@@ -1002,11 +1047,8 @@ describe("the scope cap holds on every write path", () => {
   it("a session REST version write and a PATCH on a memory page past the cap are refused", async () => {
     const { cookie, userId } = await login(`rest-${tag}@x.com`, "member");
     const u = (await getUser(env, userId)) as Member;
-    const ids: string[] = [];
-    // 8 * ~3166 = ~25330 of 25600: one item growing to 4000 passes the cap.
-    for (let i = 0; i < 8; i++)
-      ids.push((await save(u, { ...uniq(i), body: "x".repeat(3150) })).id);
-    const f = await root(u);
+    // 300 bytes left: a 15,000-byte item growing to 16,000 passes the cap.
+    const { ids, f } = await fillScope(u, 300);
     const before = await scopeBytes(f);
     const v = await api(
       app,
@@ -1014,7 +1056,7 @@ describe("the scope cap holds on every write path", () => {
       cookie,
       {
         method: "POST",
-        body: { files: { "memory.md": "z".repeat(4000) } },
+        body: { files: { "memory.md": "z".repeat(16_000) } },
       },
       ON,
     );

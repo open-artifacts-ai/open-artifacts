@@ -36,6 +36,14 @@ kept as written on 11-03 except where noted.
   question.
 - 2026-12-04, project keys are lower-cased in full (lead's call), so one
   repo never gets two keys.
+- 2026-12-11, Leo's directive: the always-on budget is 20,000 tokens
+  (80,000 characters), one item is 16 KB and each global or project scope is
+  256 KB. `MEMORY_LIMITS` in `packages/shared/src/memory.ts` is the one
+  source; the D1 `memory_scope_cap` CHECK widens with it (migration 0092).
+  The memory connection's instructions can now pass the 2,000-character cap
+  of the main connection (#3473). A client that caps or skips instructions
+  sees the always-on titles in `load_memory` only, and reads their text with
+  `memory_read`.
 
 ## Goal
 
@@ -174,13 +182,16 @@ Each item carries, in artifact fields:
 
 Silent truncation drops rules, so caps refuse instead of cut:
 
-- Always-on global set: 1,500 characters, measured on the rendered block
-  (changed 2026-12-03; it was 3,000). Instructions are capped at 2,000
-  characters since #3473, and the preamble plus this block stay under it.
-- Project memory: 25 KB of text per project, returned in full by
+All numbers below are `MEMORY_LIMITS` (`packages/shared/src/memory.ts`);
+code, UI and tests derive from it and never repeat the numbers.
+
+- Always-on global set: 80,000 characters (20,000 tokens), measured on the
+  rendered block (changed 2026-12-11; it was 1,500, and 3,000 before
+  2026-12-03).
+- Project memory: 256 KB of text per project, returned in full by
   `load_memory`.
-- Global (not always-on): 25 KB, returned as an index by `load_memory`.
-- One item: 4 KB.
+- Global (not always-on): 256 KB, returned as an index by `load_memory`.
+- One item: 16 KB.
 
 A save past a cap fails with `memory_full` and names what to merge or
 forget.
@@ -332,7 +343,7 @@ Input:
   expectedVersion?: number,  // required with id
   title: string,             // 1..80
   summary: string,           // 1..200, one line
-  body: string,              // markdown, up to 4 KB
+  body: string,              // markdown, up to 16 KB (MEMORY_LIMITS.itemBytes)
   alwaysOn?: boolean,        // global only
   confirmNew?: boolean       // create although close matches exist
 }
@@ -365,7 +376,7 @@ Errors:
   save again with expectedVersion = currentVersion."
 - `similar_exists`: `structuredContent { closeMatches }`. Message: "Update one
   of these with id and expectedVersion, or pass confirmNew: true."
-- `project_unbound` (see step 3), `name_taken`, `memory_full`, `too_large` (item over 4 KB),
+- `project_unbound` (see step 3), `name_taken`, `memory_full`, `too_large` (item over 16 KB),
   `bad_request` (`alwaysOn` with a project, `expectedVersion` missing with
   `id`), `not_found`.
 

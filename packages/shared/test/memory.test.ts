@@ -205,78 +205,96 @@ describe("checkMemoryCaps", () => {
     bytes,
     scope,
   });
-  it("limits are the agreed numbers", () => {
+  const ITEM = MEMORY_LIMITS.itemBytes;
+  const SCOPE = MEMORY_LIMITS.projectBytes;
+  it("limits are the agreed numbers (Leo's 2026-12-11 directive: 20,000 tokens always-on)", () => {
     expect(MEMORY_LIMITS).toEqual({
-      alwaysOnChars: 1500,
-      itemBytes: 4096,
-      projectBytes: 25600,
-      globalBytes: 25600,
+      alwaysOnChars: 80_000,
+      itemBytes: 16_384,
+      projectBytes: 262_144,
+      globalBytes: 262_144,
       scopeItems: 100,
       titleMax: 80,
       summaryMax: 200,
     });
+    // 20,000 tokens at 4 chars per token; 16 KB per item; 256 KB per scope.
+    expect(MEMORY_LIMITS.alwaysOnChars).toBe(20_000 * 4);
+    expect(MEMORY_LIMITS.itemBytes).toBe(16 * 1024);
+    expect(MEMORY_LIMITS.globalBytes).toBe(256 * 1024);
+    expect(MEMORY_LIMITS.projectBytes).toBe(MEMORY_LIMITS.globalBytes);
+    // A scope holds exactly 16 full-size items.
+    expect(SCOPE / ITEM).toBe(16);
   });
   it("ok at the boundaries", () => {
-    expect(checkMemoryCaps([], cand(4096))).toEqual({
+    expect(checkMemoryCaps([], cand(ITEM))).toEqual({
       ok: true,
-      totalBytes: 4096,
+      totalBytes: ITEM,
     });
-    expect(checkMemoryCaps([item("a", 25600 - 10)], cand(10)).ok).toBe(true);
+    expect(checkMemoryCaps([item("a", SCOPE - 10)], cand(10)).ok).toBe(true);
+    expect(
+      checkMemoryCaps([item("a", SCOPE - 10)], cand(10, "global")).ok,
+    ).toBe(true);
   });
   it("too_large past one item, even when the scope is empty", () => {
-    expect(checkMemoryCaps([], cand(4097))).toEqual({
+    expect(checkMemoryCaps([], cand(ITEM + 1))).toEqual({
       ok: false,
       code: "too_large",
-      bytes: 4097,
-      limit: 4096,
+      bytes: ITEM + 1,
+      limit: 16_384,
     });
+    // The old 4 KB cap no longer refuses a 4,097-byte item.
+    expect(checkMemoryCaps([], cand(4097)).ok).toBe(true);
   });
   it("memory_full names the largest items, biggest first, and truncates nothing", () => {
     const existing = [
-      item("a", 4000),
-      item("b", 4096),
+      item("a", 16_000),
+      ...Array.from({ length: 15 }, (_, i) => item(`f${i}`, ITEM - 1)),
+      item("b", ITEM),
       item("c", 100),
-      item("d", 4000),
-      item("e", 4000),
-      item("f", 4000),
-      item("g", 4000),
-      item("h", 1500),
     ];
+    const total = existing.reduce((n, i) => n + i.bytes, 0) + 100;
     const r = checkMemoryCaps(existing, cand(100));
     expect(r).toMatchObject({
       ok: false,
       code: "memory_full",
-      totalBytes: 25796,
+      totalBytes: total,
     });
     if (r.ok || r.code !== "memory_full") throw new Error("expected full");
-    expect(r.largest.map((i) => i.id)).toEqual(["b", "a", "d"]);
-    expect(r.limit).toBe(25600);
+    expect(r.largest.map((i) => i.id)).toEqual(["b", "f0", "f1"]);
+    expect(r.limit).toBe(262_144);
   });
   it("an update counts the new size in place of the old", () => {
-    const existing = [item("a", 4000), item("b", 4000), item("c", 4000)];
-    const full = [
-      ...existing,
-      item("d", 4000),
-      item("e", 4000),
-      item("f", 4000),
-      item("g", 1600),
-    ];
-    // 25600 in total: replacing "a" with the same size still fits.
-    expect(checkMemoryCaps(full, cand(4000), "a").ok).toBe(true);
+    // 16 full items: exactly the 262,144-byte scope cap.
+    const full = Array.from({ length: 16 }, (_, i) =>
+      item(i === 0 ? "a" : `x${String(i).padStart(2, "0")}`, ITEM),
+    );
+    expect(full.reduce((n, i) => n + i.bytes, 0)).toBe(SCOPE);
+    // Replacing "a" with the same size still fits.
+    expect(checkMemoryCaps(full, cand(ITEM), "a").ok).toBe(true);
     // A new item does not fit.
     expect(checkMemoryCaps(full, cand(1)).ok).toBe(false);
-    // Growing "g" by one byte does not fit; shrinking "a" makes room.
-    expect(checkMemoryCaps(full, cand(1601), "g").ok).toBe(false);
+    // Shrinking "a" makes room.
     expect(checkMemoryCaps(full, cand(1), "a").ok).toBe(true);
+    // 10 bytes short of the cap: "g" may grow by 10, not by 11.
+    const nearly = [...full.slice(0, -1), item("g", ITEM - 10)];
+    expect(checkMemoryCaps(nearly, cand(ITEM), "g").ok).toBe(true);
+    expect(checkMemoryCaps(nearly, cand(11)).ok).toBe(false);
     // The replaced item is never named as one to merge.
-    const r = checkMemoryCaps(full, cand(1601), "g");
+    const r = checkMemoryCaps([...nearly, item("h", 20)], cand(ITEM), "g");
     if (r.ok || r.code !== "memory_full") throw new Error("expected full");
     expect(r.largest.map((i) => i.id)).not.toContain("g");
   });
   it("global scope uses the global cap", () => {
-    expect(checkMemoryCaps([item("a", 25600)], cand(1, "global")).ok).toBe(
-      false,
-    );
+    expect(
+      checkMemoryCaps([item("a", MEMORY_LIMITS.globalBytes)], cand(1, "global"))
+        .ok,
+    ).toBe(false);
+    expect(
+      checkMemoryCaps(
+        [item("a", MEMORY_LIMITS.globalBytes - 1)],
+        cand(1, "global"),
+      ),
+    ).toEqual({ ok: true, totalBytes: MEMORY_LIMITS.globalBytes });
   });
   it("enforces the 100-item per-scope limit alongside the byte cap", () => {
     const ninetyNine = Array.from({ length: 99 }, (_, i) =>
@@ -288,7 +306,7 @@ describe("checkMemoryCaps", () => {
       totalBytes: 1000,
     });
     const hundred = [...ninetyNine, item("m099", 10)];
-    // 101st new item is rejected cleanly with memory_full even when bytes are well below 25,600
+    // 101st new item is rejected cleanly with memory_full even when bytes are well below the byte cap
     const over = checkMemoryCaps(hundred, cand(10, "global"));
     expect(over).toMatchObject({
       ok: false,
