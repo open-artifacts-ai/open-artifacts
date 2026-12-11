@@ -16,6 +16,8 @@ export default defineConfig({
   // shard. Safe here: no mock spec shares state across its tests (no serial
   // describes, no beforeAll).
   fullyParallel: true,
+  // #3706: retry transient browser/Vite flakes once in CI (still logged as flaky).
+  retries: process.env.CI ? 1 : 0,
   use: { baseURL: `http://localhost:${port}`, browserName: "chromium" },
   webServer: {
     command: `pnpm exec vite --port ${port} --strictPort`,
