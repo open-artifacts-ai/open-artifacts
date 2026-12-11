@@ -7,6 +7,7 @@ import {
   isId,
   normalizePath,
   PDF_EXPORT_FLAG,
+  REACT_RUNTIME_FLAG,
   type Role,
   viewerPath,
 } from "@oa/shared";
@@ -343,6 +344,19 @@ async function isPrintCssEnabled(
   return flags[PDF_EXPORT_FLAG];
 }
 
+/** #4263: `artifacts.react_runtime`, which also lets Markdown show raster data: images. */
+async function isReactRuntimeOn(
+  c: Context<CEnv>,
+  viewer: ContentViewer | null,
+): Promise<boolean> {
+  const flags = await runtimeFlags(
+    c.env,
+    { id: viewer?.uid ?? "anon", role: "guest", email: "" },
+    contentExecCtx(c),
+  );
+  return flags[REACT_RUNTIME_FLAG] === true;
+}
+
 /**
  * Static renderer page for markdown/code/pdf/image; only escaped metadata
  * inline. An image page also carries oa-content-type (the entry's served
@@ -357,6 +371,7 @@ function renderPage(
   language: string | null,
   printCss = false,
   origin = "",
+  dataImages = false,
 ) {
   // An image page names the served type of its one file (the entry).
   const kind = format === "image" ? imageKind(entry) : null;
@@ -375,7 +390,7 @@ function renderPage(
 <meta name="oa-entry" content="${esc(entry)}">
 <meta name="oa-format" content="${esc(format)}">
 <meta name="oa-language" content="${esc(language ?? "")}">
-${imageMeta}${runtimeTag}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
+${dataImages ? '<meta name="oa-data-images" content="1">\n' : ""}${imageMeta}${runtimeTag}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
 </head><body></body></html>
 `;
 }
@@ -650,9 +665,10 @@ async function serve(
     return serveFile(c, e, cache, e.contentType, mode === "dl", false, viewer);
   }
   if (format !== "html" && format !== "design" && format !== "slides") {
-    const [oa, printCss] = await Promise.all([
+    const [oa, printCss, dataImages] = await Promise.all([
       loadOa(c.env),
       isPrintCssEnabled(c, viewer),
+      isReactRuntimeOn(c, viewer),
     ]);
     const page = renderPage(
       oa,
@@ -661,6 +677,7 @@ async function serve(
       data.language,
       printCss,
       appOrigin(c.env),
+      format === "markdown" && dataImages,
     );
     return new Response(page ?? RENDERER_MISSING, {
       status: page ? 200 : 503,

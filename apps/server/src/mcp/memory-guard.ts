@@ -96,6 +96,11 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   request_signatures: { targets: ["id"] },
   withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId", "attachTo"] },
+  // #4263: the target was checked when the upload was created; this only appends bytes to it.
+  append_upload_chunk: {
+    exempt:
+      "appends bytes to an upload create_upload already authorized and guarded; names no artifact",
+  },
   // #4363: the link row on the parent; neither page may be a memory item.
   attach_artifact: { targets: ["parentId", "artifactId"] },
   detach_artifact: { targets: ["parentId", "artifactId"] },

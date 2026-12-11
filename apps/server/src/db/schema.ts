@@ -440,6 +440,8 @@ export const artifacts = sqliteTable(
      * folder grids until promoted (0); readers of a live parent read it.
      */
     attachmentOnly: integer("attachment_only").notNull().default(0),
+    /** #4263: optional publish_artifact importKey, unique per (owner_id, import_key). */
+    importKey: text("import_key"),
   },
   (t) => [
     // Partial indexes only (#248): every index entry is a billed D1 row write,
@@ -1244,6 +1246,21 @@ export const uploads = sqliteTable("uploads", {
   // Client-declared checksum; digest is populated only after R2 verifies the PUT.
   expectedSha256: text("expected_sha256"),
 });
+
+/** #4263: chunks of a shell-less MCP upload, joined on the last chunk. */
+export const uploadChunks = sqliteTable(
+  "upload_chunks",
+  {
+    uploadId: text("upload_id")
+      .notNull()
+      .references(() => uploads.id, { onDelete: "cascade" }),
+    idx: integer("idx").notNull(),
+    r2Key: text("r2_key").notNull(),
+    size: integer("size").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.uploadId, t.idx] })],
+);
 
 // ids handed out by create_upload before the first publish
 export const reservedArtifacts = sqliteTable("reserved_artifacts", {

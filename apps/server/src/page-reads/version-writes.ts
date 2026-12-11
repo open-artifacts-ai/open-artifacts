@@ -94,6 +94,7 @@ import { requireSpaces } from "../services/spaces.js";
 import { MAX_ATTACHMENTS_PER_PAGE } from "./attachments.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
+import { artifactByImportKey } from "./import-keys.js";
 import { clearMemoryAlwaysOnStmts, versionWrittenGuard } from "./memory.js";
 import {
   isScopeCap,
@@ -571,6 +572,37 @@ export async function publishNative(
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
   const newComments = commentsSettingOf(input.comments);
+  // #4263 importKey: refused while artifacts.react_runtime is off; a key this
+  // owner already bound publishes a new version of that artifact.
+  const importKey = input.importKey;
+  let importHit: string | null = null;
+  if (importKey !== undefined) {
+    if (design)
+      throw new ApiError("bad_request", "importKey is not for Design.", {
+        path: "importKey",
+        reason: "not_for_design",
+      });
+    const { requireImportKeys } = await import("../services/import-keys.js");
+    await requireImportKeys(env, callerOf(user), ctx);
+    const hit = await artifactByImportKey(env, user.id, importKey);
+    if (hit?.trashed)
+      throw new ApiError(
+        "conflict",
+        `importKey belongs to ${hit.id}, which is in the trash. Restore it with undelete_artifact, then publish again.`,
+        { path: "importKey", reason: "import_key_trashed", id: hit.id },
+      );
+    if (hit) {
+      if (input.id !== undefined && input.id !== hit.id)
+        throw new ApiError(
+          "conflict",
+          `importKey already belongs to ${hit.id}. Publish with id ${hit.id} (create_upload with artifactId ${hit.id} for uploads) to add a version, or use another importKey.`,
+          { path: "importKey", reason: "import_key_taken", id: hit.id },
+        );
+      importHit = hit.id;
+      input = { ...input, id: hit.id };
+      mode = "any";
+    }
+  }
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = design?.creationId ?? newId();
@@ -629,6 +661,12 @@ export async function publishNative(
           "Slides are disabled on this install.",
         );
       create = false;
+      if (importKey !== undefined && importHit === null)
+        throw new ApiError(
+          "bad_request",
+          "importKey binds when an artifact is created. Leave id out (or use a reserved id) to create it, or drop importKey to publish a version.",
+          { path: "importKey", reason: "import_key_on_existing" },
+        );
       prevOwnerId = a.ownerId;
       prevTitle = a.title;
       prevSlug = a.slug;
@@ -1012,8 +1050,8 @@ export async function publishNative(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only, import_key)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${skipCreateWg ? "" : guard}${reservationGuard}`,
         )
@@ -1043,6 +1081,7 @@ export async function publishNative(
           now,
           folderIn,
           attach ? 1 : 0,
+          importKey ?? null,
           ...(links ? [spaceId] : []),
           ...role.params,
           ...(folderIn ? [folderIn, spaceId] : []),
@@ -1327,6 +1366,16 @@ export async function publishNative(
       if (version === undefined) throw e;
     }
     if (isScopeCap(e)) throw scopeFullRefusal("this version");
+    if (
+      importKey !== undefined &&
+      (msg.includes("artifacts.import_key") ||
+        msg.includes("idx_artifacts_owner_import_key"))
+    )
+      throw new ApiError(
+        "conflict",
+        "importKey was claimed by another publish at the same time. Publish again: it will add a version to that artifact.",
+        { path: "importKey", reason: "import_key_taken" },
+      );
     if (msg.includes("UNIQUE constraint failed: artifacts.id"))
       throw new ApiError(
         "conflict",

@@ -295,6 +295,14 @@ const API = [
   "memoryFolderMeta",
   "widenBounds",
   "withMemoryShapeGuard",
+  "artifactByImportKey",
+  "chunkParts",
+  "dropChunk",
+  "importKeysOf",
+  "joinedChunks",
+  "loadChunkUpload",
+  "purgeUploadChunks",
+  "putChunk",
 ].sort();
 
 /** The only files outside src/page-reads/ allowed to import page-reads/caller.ts. */
