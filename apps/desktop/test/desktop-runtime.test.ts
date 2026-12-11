@@ -13,6 +13,11 @@ import {
   PARTITION_LOCAL_PAGES,
   PARTITION_SERVERS,
 } from "@oa/desktop-core";
+import {
+  type NativeWatcherLike,
+  OfflineSyncError,
+  type RemoteSyncClient,
+} from "@oa/local-sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   computeContentViewBounds,
@@ -521,5 +526,299 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       }),
     ).resolves.toMatchObject({ url: "https://team.selfhosted.example/a/doc2" });
     second.runtime.stop();
+  });
+
+  it("fails closed when Quonfig desktop.local_sync is off and wires live @oa/local-sync engine when on (#4270 Slice D2b-1)", async () => {
+    const dataDir = makeTempDir("oa-desktop-d2b1-");
+    const syncFolder = join(dataDir, "Team Notes");
+    mkdirSync(syncFolder, { recursive: true });
+    writeFileSync(join(syncFolder, "memo.md"), "# Team Memo\n", "utf8");
+
+    const buildTestRuntime = (opts: {
+      flagOn: boolean;
+      flagThrows?: boolean;
+      dbName: string;
+    }) => {
+      const ipcHandlers = new Map<
+        string,
+        (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+      >();
+      const encryptedStore = new Map<string, Buffer>();
+      const trayMenus: Array<readonly { id: string; label?: string }[]> = [];
+      const stateChangedEvents: unknown[] = [];
+      let offlineMode = false;
+      const published: Array<{ relPath: string; text: string }> = [];
+      let listCalls = 0;
+
+      const remoteClient: RemoteSyncClient = {
+        async listRemoteFiles() {
+          listCalls += 1;
+          if (offlineMode) throw new OfflineSyncError("Network unreachable");
+          return published.map((p, idx) => ({
+            artifactId: `art_${idx + 1}`,
+            relPath: p.relPath,
+            format: "doc" as const,
+            remoteFormat: "markdown",
+            version: 1,
+            contentHash: null,
+          }));
+        },
+        async fetchRemoteContent({ artifactId }) {
+          if (offlineMode) throw new OfflineSyncError("Network unreachable");
+          const bytes = Buffer.from("# Remote\n", "utf8");
+          return {
+            artifactId,
+            version: 1,
+            contentHash: "deadbeef",
+            bytes,
+          };
+        },
+        async publishFile({ relPath, bytes }) {
+          if (offlineMode) throw new OfflineSyncError("Network unreachable");
+          published.push({
+            relPath,
+            text: Buffer.from(bytes).toString("utf8"),
+          });
+          return {
+            artifactId: `art_${published.length}`,
+            version: 1,
+            contentHash: "cafebabe",
+          };
+        },
+      };
+
+      const fetchCalls: Array<{ url: string; auth?: string }> = [];
+      const fetchFn = vi.fn(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          const url = String(input);
+          const headers = init?.headers as Record<string, string> | undefined;
+          fetchCalls.push({ url, auth: headers?.Authorization });
+          if (opts.flagThrows) {
+            throw new Error("Network down");
+          }
+          return new Response(
+            JSON.stringify({
+              flags: { "desktop.local_sync": opts.flagOn },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        },
+      );
+
+      const watcherClosers: Array<ReturnType<typeof vi.fn>> = [];
+      const runtime = createDesktopRuntime({
+        homeUrl: "https://open-artifacts.app/",
+        allowedInstanceOrigins: ["https://open-artifacts.app"],
+        syncDbPath: join(dataDir, opts.dbName),
+        platform: "darwin",
+        ipcMain: {
+          handle(channel, handler) {
+            ipcHandlers.set(channel, handler);
+          },
+        },
+        windowHost: {
+          minimize: vi.fn(),
+          maximize: vi.fn(),
+          close: vi.fn(),
+          focus: vi.fn(),
+          getContentBounds: () => ({ width: 1200, height: 800 }),
+          sendToChrome: (channel, payload) => {
+            if (channel === "app:state-changed") {
+              stateChangedEvents.push(payload);
+            }
+          },
+        },
+        createView: (): HostWebContentsViewAdapter => ({
+          loadURL: vi.fn(),
+          onWillNavigate: () => {},
+          onWillRedirect: () => {},
+          onWillFrameNavigate: () => {},
+          setWindowOpenHandler: () => {},
+          setBounds: vi.fn(),
+          setVisible: vi.fn(),
+          destroy: vi.fn(),
+        }),
+        dialog: {
+          showOpenDialog: async () => ({
+            canceled: false,
+            filePaths: [syncFolder],
+          }),
+        },
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+          decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+        },
+        tokenStore: {
+          get: (k) => encryptedStore.get(k) ?? null,
+          set: (k, v) => encryptedStore.set(k, v),
+          delete: (k) => encryptedStore.delete(k),
+        },
+        shell: {
+          openExternal: vi.fn(),
+          showItemInFolder: vi.fn(),
+        },
+        appHost: {
+          quitNow: vi.fn(),
+          restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+        },
+        trayHost: {
+          updateMenu: (items) => {
+            trayMenus.push(items);
+          },
+        },
+        signInRunner: async (origin) => ({
+          sessionToken: "tok_live_d2b1",
+          instanceOrigin: origin,
+        }),
+        detectConnectorsFn: async () => [],
+        connectConnectorFn: async (id) => ({
+          ok: true,
+          id,
+          status: "connected",
+          configPath: null,
+          changed: true,
+        }),
+        remoteSyncClient: remoteClient,
+        fetchFn: fetchFn as unknown as typeof fetch,
+        syncEngineOptions: {
+          remotePollIntervalMs: 0,
+          watchFn: (): NativeWatcherLike => {
+            const close = vi.fn();
+            watcherClosers.push(close);
+            return { close, on: vi.fn() };
+          },
+        },
+      });
+
+      return {
+        runtime,
+        ipcHandlers,
+        fetchCalls,
+        published,
+        trayMenus,
+        stateChangedEvents,
+        watcherClosers,
+        getListCalls: () => listCalls,
+        setOffline: (next: boolean) => {
+          offlineMode = next;
+        },
+      };
+    };
+
+    // 1. Flag OFF: fail closed — zero remoteSyncClient calls across sign-in, add, resume, retry.
+    const off = buildTestRuntime({ flagOn: false, dbName: "off.sqlite" });
+    off.runtime.start();
+    await off.ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+      instanceOrigin: "https://open-artifacts.app",
+    });
+    const offPicked = (await off.ipcHandlers.get("folders:pick-and-add")?.(
+      VALID_EVENT,
+      {},
+    )) as { folder: { id: string; status: string } };
+    expect(offPicked.folder.status).toBe("syncing");
+    await off.ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
+      folderId: offPicked.folder.id,
+    });
+    await off.ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+      folderId: offPicked.folder.id,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(off.getListCalls()).toBe(0);
+    expect(off.published).toHaveLength(0);
+    off.runtime.stop();
+
+    // 2. Flag ON: resolves /api/v1/me with Bearer token, uploads added folder, handles pause/resume/offline/sign-out.
+    const on = buildTestRuntime({ flagOn: true, dbName: "on.sqlite" });
+    on.runtime.start();
+    await on.ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+      instanceOrigin: "https://open-artifacts.app",
+    });
+    // Wait for async flag resolution to finish.
+    await vi.waitFor(() => {
+      expect(on.fetchCalls.length).toBeGreaterThanOrEqual(1);
+    });
+    expect(on.fetchCalls[0]).toEqual({
+      url: "https://open-artifacts.app/api/v1/me",
+      auth: "Bearer tok_live_d2b1",
+    });
+
+    const onPicked = (await on.ipcHandlers.get("folders:pick-and-add")?.(
+      VALID_EVENT,
+      {},
+    )) as { folder: { id: string } };
+
+    await vi.waitFor(() => {
+      expect(on.published.length).toBe(1);
+    });
+    expect(on.published[0]?.relPath).toBe("memo.md");
+    expect(on.published[0]?.text).toBe("# Team Memo\n");
+
+    await vi.waitFor(async () => {
+      const listed = (await on.ipcHandlers.get("folders:list")?.(
+        VALID_EVENT,
+        {},
+      )) as Array<{ id: string; status: string; syncedCount: number }>;
+      expect(listed[0]?.status).toBe("synced");
+      expect(listed[0]?.syncedCount).toBe(1);
+    });
+
+    // Offline error propagates to app:status().offline === true and tray menu.
+    on.setOffline(true);
+    await on.ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+      folderId: onPicked.folder.id,
+    });
+    await vi.waitFor(async () => {
+      const appStatus = (await on.ipcHandlers.get("app:status")?.(
+        VALID_EVENT,
+        {},
+      )) as { offline: boolean };
+      expect(appStatus.offline).toBe(true);
+    });
+
+    // Back online -> retry recovers offline === false.
+    on.setOffline(false);
+    await on.ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+      folderId: onPicked.folder.id,
+    });
+    await vi.waitFor(async () => {
+      const appStatus = (await on.ipcHandlers.get("app:status")?.(
+        VALID_EVENT,
+        {},
+      )) as { offline: boolean };
+      expect(appStatus.offline).toBe(false);
+    });
+
+    // Tray toggle-pause pauses live sync engine & closes watcher; resume restarts it.
+    await on.runtime.handleTrayAction("toggle-pause");
+    const pausedList = (await on.ipcHandlers.get("folders:list")?.(
+      VALID_EVENT,
+      {},
+    )) as Array<{ id: string; status: string }>;
+    expect(pausedList[0]?.status).toBe("paused");
+    expect(on.watcherClosers.some((fn) => fn.mock.calls.length > 0)).toBe(true);
+
+    await on.ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
+      folderId: onPicked.folder.id,
+    });
+    await vi.waitFor(async () => {
+      const resumedList = (await on.ipcHandlers.get("folders:list")?.(
+        VALID_EVENT,
+        {},
+      )) as Array<{ id: string; status: string }>;
+      expect(resumedList[0]?.status).toBe("synced");
+    });
+
+    // Sign-out stops live sync engine cleanly so further retries make zero remote calls.
+    const callsBeforeSignOut = on.getListCalls();
+    await on.ipcHandlers.get("auth:sign-out")?.(VALID_EVENT, {});
+    await on.ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+      folderId: onPicked.folder.id,
+    });
+    await Promise.resolve();
+    expect(on.getListCalls()).toBe(callsBeforeSignOut);
+
+    on.runtime.stop();
   });
 });
