@@ -212,11 +212,102 @@ export function createAskSlots(
     });
   };
 
+  /** #4373: collect visible position:sticky / position:fixed elements. */
+  const findOccluders = (): { el: Element; rect: DOMRect; pos: string }[] => {
+    const out: { el: Element; rect: DOMRect; pos: string }[] = [];
+    const all = document.querySelectorAll("*");
+    for (let i = 0; i < all.length; i++) {
+      const el = all[i];
+      const style = getComputedStyle(el);
+      const pos = style.position;
+      if (pos !== "sticky" && pos !== "fixed") continue;
+      if (
+        style.display === "none" ||
+        style.visibility === "hidden" ||
+        Number.parseFloat(style.opacity) === 0
+      )
+        continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      out.push({ el, rect, pos });
+    }
+    return out;
+  };
+
+  /**
+   * #4373: how many px of `slotRect` a sticky/fixed bar occludes at top and
+   * bottom. An occluder must horizontally overlap the slot, not contain it
+   * (ancestors don't occlude), and sit above it in hit-test order at the
+   * overlap edge.
+   */
+  const measureClip = (
+    slotEl: Element,
+    slotRect: DOMRect,
+    occluders: { el: Element; rect: DOMRect; pos: string }[],
+  ): { clipTop: number; clipBottom: number } => {
+    if (slotRect.width === 0 || slotRect.height === 0 || occluders.length === 0)
+      return { clipTop: 0, clipBottom: 0 };
+
+    let clipTop = 0;
+    let clipBottom = 0;
+    const midX = slotRect.left + slotRect.width / 2;
+
+    for (const occ of occluders) {
+      if (occ.el.contains(slotEl) || slotEl.contains(occ.el)) continue;
+      if (occ.rect.right <= slotRect.left || occ.rect.left >= slotRect.right)
+        continue;
+
+      const topOverlap = occ.rect.bottom - slotRect.top;
+      const bottomOverlap = slotRect.bottom - occ.rect.top;
+      if (topOverlap <= 0 && bottomOverlap <= 0) continue;
+
+      if (topOverlap > clipTop && occ.rect.top < slotRect.top) {
+        const probeY = slotRect.top + 1;
+        if (
+          typeof document.elementsFromPoint === "function" &&
+          hitsAbove(midX, probeY, occ.el, slotEl)
+        ) {
+          clipTop = Math.max(clipTop, clamp(topOverlap, 0, slotRect.height));
+        }
+      }
+      if (bottomOverlap > clipBottom && occ.rect.bottom > slotRect.bottom) {
+        const probeY = slotRect.bottom - 1;
+        if (
+          typeof document.elementsFromPoint === "function" &&
+          hitsAbove(midX, probeY, occ.el, slotEl)
+        ) {
+          clipBottom = Math.max(
+            clipBottom,
+            clamp(bottomOverlap, 0, slotRect.height),
+          );
+        }
+      }
+    }
+    return { clipTop, clipBottom };
+  };
+
+  /** True when `occluder` sits above `slot` in hit-test order at (x, y). */
+  const hitsAbove = (
+    x: number,
+    y: number,
+    occluder: Element,
+    slot: Element,
+  ): boolean => {
+    const stack = document.elementsFromPoint(x, y);
+    for (const el of stack) {
+      if (el === occluder || occluder.contains(el)) return true;
+      if (el === slot || slot.contains(el)) return false;
+    }
+    return false;
+  };
+
   // Measure the cached slots so ordinary scroll events skip DOM discovery.
   const report = (force: boolean) => {
     if (ended || (bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
+    const occluders = findOccluders();
     const list = tracked.map(({ el, slot }) => {
       const r = el.getBoundingClientRect();
+      const { clipTop, clipBottom } = measureClip(el, r, occluders);
       return {
         ...slot,
         rect: {
@@ -224,6 +315,10 @@ export function createAskSlots(
           y: clamp(r.top, -100_000, 100_000),
           width: clamp(r.width, 0, 100_000),
           height: clamp(r.height, 0, 100_000),
+          ...(clipTop > 0 ? { clipTop: clamp(clipTop, 0, 100_000) } : {}),
+          ...(clipBottom > 0
+            ? { clipBottom: clamp(clipBottom, 0, 100_000) }
+            : {}),
         },
       };
     });

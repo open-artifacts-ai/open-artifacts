@@ -196,10 +196,21 @@ function usePlacement(
         if (!popup) {
           el.style.transform = `translate3d(${marker.kind ? x : Math.round(x)}px, ${marker.kind ? rect.y : Math.round(rect.y)}px, 0)`;
         }
-        el.style.visibility = visible ? "visible" : "hidden";
-        el.style.pointerEvents = visible ? "auto" : "none";
-        if (marker.kind) el.toggleAttribute("inert", !visible);
-        if (!visible) onHidden?.();
+        // #4373: clip the overlay behind sticky/fixed bars inside the iframe.
+        const ct = rect.clipTop ?? 0;
+        const cb = rect.clipBottom ?? 0;
+        const fullyOccluded =
+          ct + cb >= (rect.height || height) - 1 && (ct > 0 || cb > 0);
+        if (!popup && !refChip && (ct > 0 || cb > 0)) {
+          el.style.clipPath = `inset(${ct}px 0px ${cb}px 0px)`;
+        } else {
+          el.style.clipPath = "";
+        }
+        const show = visible && !fullyOccluded;
+        el.style.visibility = show ? "visible" : "hidden";
+        el.style.pointerEvents = show ? "auto" : "none";
+        if (marker.kind) el.toggleAttribute("inert", !show);
+        if (!show) onHidden?.();
       };
       const unwatch = store.watch(marker, position);
       const observer =
