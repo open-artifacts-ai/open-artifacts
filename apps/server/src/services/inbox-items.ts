@@ -42,7 +42,7 @@ import { pushOn } from "./web-push.js";
  * the list can hold.
  */
 const SHOWN_KINDS_SQL = sql.raw(
-  SHOWN_INBOX_KINDS.map((k) => `'${k}'`).join(", "),
+  SHOWN_INBOX_KINDS.map((k: string) => `'${k}'`).join(", "),
 );
 
 /** Person-mention Needs-you items one sender may cause per day (#2770). */
@@ -624,6 +624,8 @@ export type InboxOpts = {
   skipBus?: boolean;
   /** Return only unread updates (`read_at IS NULL`) for the bell popover. */
   unreadOnly?: boolean;
+  /** #4378: when 'everything', reply+share items are promoted to Needs you at read time. */
+  interrupt?: "everything" | "mentions" | "none";
 };
 /** The sealed-page filter for the artifacts table, when asked for. */
 export const unsealed = (opts?: InboxOpts) =>
@@ -640,7 +642,20 @@ const mineOn = (caller: Me, level: "needs_you" | "update", opts?: InboxOpts) =>
         ),
     unsealed(opts),
     eq(inboxItems.userId, caller.user.id),
-    eq(inboxItems.level, level),
+    // #4378: when interrupt === 'everything', reply+share items stored as
+    // 'update' are promoted into Needs you at read time and excluded from
+    // Updates, with no migration. Otherwise each level reads its own rows.
+    level === "needs_you" && opts?.interrupt === "everything"
+      ? or(
+          eq(inboxItems.level, "needs_you"),
+          and(eq(inboxItems.level, "update"), sql`kind in ('reply', 'share')`),
+        )
+      : level === "update" && opts?.interrupt === "everything"
+        ? and(
+            eq(inboxItems.level, "update"),
+            sql`kind not in ('reply', 'share')`,
+          )
+        : eq(inboxItems.level, level),
     sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
   );
 
@@ -785,6 +800,38 @@ export async function mentionsOfMe(
     .from(inboxItems)
     .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
     .where(and(mineOn(caller, "needs_you", opts), isNull(inboxItems.readAt)))
+    .orderBy(inboxItems.createdAt, inboxItems.id)
+    .limit(200)) as ItemRow[];
+}
+
+/**
+ * #4378: unread reply+share items stored as 'update' that are dynamically
+ * promoted into Needs you when interrupt === 'everything'. Oldest first,
+ * capped at 200.
+ */
+export async function promotedItems(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<ItemRow[]> {
+  return (await getDb(env)
+    .select(cols)
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .where(
+      and(
+        or(
+          and(sql`kind = 'share'`, listFilterSql(caller, "all")),
+          listFilterSql(caller, "all", false, undefined, undefined, true),
+        ),
+        unsealed(opts),
+        eq(inboxItems.userId, caller.user.id),
+        eq(inboxItems.level, "update"),
+        isNull(inboxItems.readAt),
+        sql`kind in ('reply', 'share')`,
+        sql`${artifacts.deletedAt} is null and (kind = 'share' or comments = 1)`,
+      ),
+    )
     .orderBy(inboxItems.createdAt, inboxItems.id)
     .limit(200)) as ItemRow[];
 }

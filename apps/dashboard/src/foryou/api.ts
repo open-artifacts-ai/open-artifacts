@@ -411,7 +411,10 @@ export const useSavePrefs = () => {
     onError: (_e, _p, ctx) => {
       if (ctx?.prev) qc.setQueryData(prefsKey, ctx.prev);
     },
-    onSuccess: (p) => qc.setQueryData(prefsKey, p),
+    onSuccess: (p, _v, ctx) => {
+      qc.setQueryData(prefsKey, p);
+      if (ctx?.prev?.interrupt !== p.interrupt) invalidateAllInbox(qc);
+    },
   });
 };
 

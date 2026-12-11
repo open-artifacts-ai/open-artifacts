@@ -8,6 +8,7 @@ import {
   isNull,
   lt,
   lte,
+  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -54,7 +55,10 @@ export type InboxSearchUpdateRow = {
 };
 
 type UserCaller = Extract<RequestCaller, { kind: "user" }>;
-type ReadOpts = { excludeMemory?: boolean };
+type ReadOpts = {
+  excludeMemory?: boolean;
+  interrupt?: "everything" | "mentions" | "none";
+};
 
 /**
  * ACL-scoped update rows for `who` (up to MAX_SEARCH_UPDATES, newest first),
@@ -94,6 +98,9 @@ export async function readInboxUpdateRows(
         ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
+        opts?.interrupt === "everything"
+          ? notInArray(inboxItems.kind, ["reply", "share"])
+          : undefined,
         eq(inboxItems.userId, who.user.id),
         eq(inboxItems.level, "update"),
         isNull(artifacts.deletedAt),

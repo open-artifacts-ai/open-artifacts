@@ -250,8 +250,7 @@ function DeviceBanner({
   const subs = usePushSubscriptions(pushKey !== null && supported);
   const meId = useMeId();
   const qc = useQueryClient();
-  // The banner and this browser's device row are the same setting: the row the
-  // server lists for this browser. Nothing here turns it on without a click.
+  const patch = usePatchSubscription();
   const mine = thisSubscription(subs.data, meId);
   const on = !!mine;
   const [busy, setBusy] = useState(false);
@@ -282,6 +281,25 @@ function DeviceBanner({
     }
   };
 
+  const turnItOff = () => {
+    if (!mine) return;
+    patch.mutate(
+      { id: mine.id, body: { needsYou: false } },
+      {
+        onError: () =>
+          toast({ title: "Couldn't turn off notifications.", tone: "danger" }),
+        onSuccess: () => {
+          void navigator.serviceWorker
+            ?.getRegistration()
+            .then((r) => r?.pushManager.getSubscription())
+            .then((s) => s?.unsubscribe())
+            .catch(() => false);
+          toast({ title: "Notifications turned off for this computer." });
+        },
+      },
+    );
+  };
+
   const title = {
     on: "On for this computer",
     off: "Off on this computer",
@@ -290,9 +308,11 @@ function DeviceBanner({
   }[state_];
   const line = {
     on: `${thisBrowser()}. ${
-      prefs.interrupt === "none"
-        ? "Nothing interrupts you while Nothing is chosen."
-        : `Asks and @-mentions pop up here.`
+      prefs.interrupt === "everything"
+        ? "Everything for you pops up here."
+        : prefs.interrupt === "none"
+          ? "Nothing interrupts you while Nothing is chosen."
+          : "Asks and @-mentions pop up here."
     }`,
     off: `${thisBrowser()}. Turn it on to hear about ${level} as ${
       prefs.interrupt === "everything" ? "it happens" : "they happen"
@@ -336,14 +356,19 @@ function DeviceBanner({
         </div>
         <div className="flex flex-none items-center gap-2">
           {state_ === "on" && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={state.kind === "sending"}
-              onClick={() => void send()}
-            >
-              Send a test
-            </Button>
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={state.kind === "sending"}
+                onClick={() => void send()}
+              >
+                Send a test
+              </Button>
+              <Button variant="outline" size="sm" onClick={turnItOff}>
+                Turn off
+              </Button>
+            </>
           )}
           {state_ === "off" && pushKey !== null && (
             <Button size="sm" disabled={busy} onClick={() => void turnItOn()}>
@@ -375,17 +400,17 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
     {
       value: "everything",
       title: "Everything for me",
-      line: "Asks, @-mentions, replies in my threads and shares.",
+      line: "Asks, @-mentions, replies in threads I’m part of, and shares.",
     },
     {
       value: "mentions",
       title: "Asks and @-mentions",
-      line: "Asks, and when someone @-mentions you.",
+      line: "Asks, and when a person or agent @-mentions you. Other replies and shares go to Updates.",
     },
     {
       value: "none",
-      title: "Nothing",
-      line: "No interruptions.",
+      title: "Nothing (Inbox only)",
+      line: "No push notifications. Asks and @-mentions still show in Inbox > Needs you.",
     },
   ] as const;
   return (
@@ -393,7 +418,14 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
       <b id="oa-interrupt" className="block font-semibold">
         Notify me about
       </b>
-      <div className="mt-1 grid gap-1">
+      <p className={`m-0 mt-0.5 mb-2 ${MUTED_SM}`}>
+        Controls what shows up in{" "}
+        <b className="font-medium text-[var(--oa-text)]">
+          Inbox&nbsp;&gt;&nbsp;Needs you
+        </b>{" "}
+        and sends notifications.
+      </p>
+      <div className="grid gap-1">
         {options.map((o) => (
           <label
             key={o.value}
@@ -423,9 +455,6 @@ function Level({ prefs }: { prefs: NotificationPrefs }) {
           </label>
         ))}
       </div>
-      <p className={`m-0 mt-1 ${MUTED_SM}`}>
-        Everything always lands in your Inbox.
-      </p>
     </section>
   );
 }

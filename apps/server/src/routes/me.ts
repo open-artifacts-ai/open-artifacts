@@ -133,9 +133,12 @@ async function toMe(
   const memoryOpts = { excludeMemory: !interactiveSession(c) };
   if (who0.kind === "user") {
     try {
+      // #4378: read prefs once for both counts so promotion is consistent.
+      const prefs = await getPrefs(c.env, who0.user.id);
+      const enriched = { ...memoryOpts, interrupt: prefs.interrupt } as const;
       me.inbox = {
-        needsYou: await needsYouCount(c.env, who0, memoryOpts),
-        unreadUpdates: await unreadUpdateCount(c.env, who0, memoryOpts),
+        needsYou: await needsYouCount(c.env, who0, enriched),
+        unreadUpdates: await unreadUpdateCount(c.env, who0, enriched),
       };
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
