@@ -210,13 +210,13 @@ export async function inspectDesign(
   );
 }
 
-const htmlDisabled = () =>
+export const htmlDisabled = () =>
   new ApiError("bad_request", "HTML Artboards are not enabled.", {
     reason: "design_html_artboards_disabled",
   });
 
 /** Identity of every HTML board plus its file, so a flag-off commit can tell an edit from a pass-through. */
-function htmlBoardSignature(native?: DesignSource["native"]) {
+export function htmlBoardSignature(native?: DesignSource["native"]) {
   const files = native?.html?.value ?? {};
   return JSON.stringify(
     (native?.layout.value ?? [])

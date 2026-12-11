@@ -1109,6 +1109,7 @@ export function DesignCanvas({
       workbenchRoot ||
       !page ||
       !selectionBoard ||
+      isDesignHtmlArtboard(selectionBoard) ||
       containsInstance(selectionBoard.elements)
     )
       return;
@@ -3668,6 +3669,7 @@ export function DesignCanvas({
               }
               duplicateDisabled={
                 !selectionBoard ||
+                isDesignHtmlArtboard(selectionBoard) ||
                 containsInstance(selectionBoard.elements) ||
                 !canEdit ||
                 boardLimit ||

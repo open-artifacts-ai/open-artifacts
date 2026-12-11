@@ -442,7 +442,7 @@ export async function captureDesignBoard(
       DESIGN_PREVIEW_LIMITS.navigationMs,
       null,
       await signCapture(env, id, version, now, THUMB.urlTtlSec),
-      viewport,
+      htmlSrc ? { ...viewport, html: true } : viewport,
     );
     if (result?.geometry)
       return { bytes: result.bytes, geometry: result.geometry };
@@ -534,7 +534,7 @@ async function shoot(
   ready: string | null,
   /** The CAPTURE_HEADER value; sent only on main-frame documents under `url`'s prefix. */
   captureValue: string,
-  viewport?: { width: number; height: number },
+  viewport?: { width: number; height: number; html?: boolean },
 ): Promise<{ bytes: Uint8Array; geometry?: BoardGeometry } | null> {
   const origin = new URL(url).origin;
   const capture: Capture = {

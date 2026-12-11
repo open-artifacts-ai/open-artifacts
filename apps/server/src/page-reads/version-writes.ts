@@ -1623,6 +1623,18 @@ export async function restoreVersionWithOpts(
             },
           );
         const native = { ...target.native, elements };
+        const { htmlBoardSignature, htmlDisabled } = await import(
+          "../services/design.js"
+        );
+        const { isDesignHtmlArtboardsEnabled } = await import(
+          "../services/design-enabled.js"
+        );
+        // Restore must not add or remove HTML Artboards while the flag is off.
+        if (
+          htmlBoardSignature(current.native) !== htmlBoardSignature(native) &&
+          !(await isDesignHtmlArtboardsEnabled(env, who, ctx))
+        )
+          throw htmlDisabled();
         const htmlIssue = validateDesignHtmlArtboards(native, {
           allowOrphans: true,
         });

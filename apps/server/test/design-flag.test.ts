@@ -479,9 +479,9 @@ it("HTML Artboards: both flags create from a bundle and from shorthand, served s
     const index = await (
       await contentCall(new URL("design/index.html", url).pathname)
     ).text();
-    expect(index).toContain(
-      `sandbox="allow-scripts allow-forms" src="${boards[0]?.src}"`,
-    );
+    // The Preview links to the file: a framed copy would be refused by its frame-ancestors.
+    expect(index).not.toContain("<iframe");
+    expect(index).toContain(`<a href="${boards[0]?.src}"`);
   }
 });
 
@@ -581,4 +581,48 @@ it("HTML Artboards: flag off passes unchanged boards through and refuses add or 
     (await contentCall(new URL("design/artboards/hero.html", url).pathname))
       .status,
   ).toBe(200);
+});
+
+it("HTML Artboards: flag-off restore cannot add HTML boards back", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const read = async (e: Env) =>
+    DesignSnapshotSchema.parse(
+      await (await api(app, designPath(id), owner.cookie, {}, e)).json(),
+    );
+  const v1 = await read(both);
+  const removed = structuredClone(v1.native?.layout.value ?? []);
+  if (removed[0]) removed[0].boards = [];
+  const removedWrite = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "layout",
+          revision: v1.native?.layout.revision ?? null,
+          value: removed,
+        },
+      ],
+    },
+    both,
+  );
+  expect(removedWrite.status, await removedWrite.clone().text()).toBe(200);
+  const before = await env.DB.prepare(
+    "select current_version from artifacts where id=?",
+  )
+    .bind(id)
+    .first("current_version");
+  const refused = await post(R.restoreVersion(id, 1), undefined, on);
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({
+    error: { details: { reason: "design_html_artboards_disabled" } },
+  });
+  expect(
+    await env.DB.prepare("select current_version from artifacts where id=?")
+      .bind(id)
+      .first("current_version"),
+  ).toBe(before);
 });
