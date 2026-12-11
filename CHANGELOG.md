@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.419.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.1...v0.419.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **bus:** expire stale 'working' status after 15 min without a refresh (Refs [#4138](https://github.com/open-artifacts-ai/open-artifacts/issues/4138), slice 1) ([#4315](https://github.com/open-artifacts-ai/open-artifacts/issues/4315)) ([f51f762](https://github.com/open-artifacts-ai/open-artifacts/commit/f51f76288be558e6a39f957e567478431372ce77))
+
 ## [0.419.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.0...v0.419.1) (2026-12-11)
 
 
