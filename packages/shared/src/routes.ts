@@ -182,6 +182,19 @@ export const R = {
    * OAuth grant or any Authorization header (agents never change pins).
    */
   artifactPin: (id: string) => `${A}/${seg(id)}/pin`,
+  /**
+   * #4363 attachments (404 while `artifacts.attachments` is off). GET ->
+   * AttachmentList: the page's attachments, for anyone who can read the page
+   * (an attachment the caller cannot open is a stub with no title or format).
+   * POST AttachArtifactInput -> AttachmentItem (201 new, 200 already
+   * attached: the label is updated): needs edit on the page and read on the
+   * attached one; 400 `{ reason: "self_attach" }`; 403 sealed_folder for a
+   * memory page; 404 for a page the caller cannot see or one in the trash.
+   */
+  artifactAttachments: (id: string) => `${A}/${seg(id)}/attachments`,
+  /** #4363 DELETE -> 204: detaches (the link only; the attached page stays). Idempotent; needs edit on the page. */
+  artifactAttachment: (id: string, attachedId: string) =>
+    `${A}/${seg(id)}/attachments/${seg(attachedId)}`,
   /** GET -> AskSlot[]; the asks this viewer may see in the page's slots (#2426 B, #2536). */
   askSlots: (id: string) => `${A}/${seg(id)}/ask-slots`,
   /** PUT PlaceAskBody / DELETE (#2536): place or remove an ask in a page's [data-oa-ask] slot. */

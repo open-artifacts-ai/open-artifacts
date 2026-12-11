@@ -42,6 +42,7 @@ describe("runtime flag registry (#3947)", () => {
       "desktop.app",
       "desktop.local_sync",
       "library.pins",
+      "artifacts.attachments",
       "share.panel_v2",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(

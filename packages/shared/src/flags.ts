@@ -53,6 +53,10 @@ import { z } from "zod";
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
  * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
  * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
+ * the attachment routes 404, `attachTo` and the attach tools are refused,
+ * no attachment fields are returned and no read access is inherited from an
+ * attachment's parent (fail closed).
  * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
  * with names, handles and guest tooltips, compact role dropdowns, plain-English
  * interactive page permissions, and a sticky Copy link footer.
@@ -87,6 +91,8 @@ export const DESKTOP_APP_FLAG = "desktop.app" as const;
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 /** Runtime flag key for per-user Library pins (#3929). */
 export const LIBRARY_PINS_FLAG = "library.pins" as const;
+/** Runtime flag key for document attachments on artifacts (#4363). */
+export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 /** Runtime flag key for redesigned Share panel (#4281). */
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 
@@ -115,6 +121,7 @@ export const RUNTIME_FLAGS = [
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
   LIBRARY_PINS_FLAG,
+  ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
 ] as const;
 
@@ -169,6 +176,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
   [LIBRARY_PINS_FLAG]: false,
+  [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
 };
 
@@ -203,6 +211,7 @@ export const RuntimeFlagsSchema = z.object({
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
+  [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
 });
 
@@ -373,6 +382,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
+  [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
 };
 
