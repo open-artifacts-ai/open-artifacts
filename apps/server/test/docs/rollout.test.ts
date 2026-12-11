@@ -93,30 +93,72 @@ describe("Docs creation rollout versus stored-doc capability", () => {
     expect(after.reservation).toBeNull();
   });
 
-  it("skill creation copy and cache identity track rollout without removing edit_doc", async () => {
-    DOC_SWITCH.creation = true;
-    const e = {
-      ...env,
-      SKILL_MD: "1",
-      QUONFIG_SDK_KEY: undefined,
-      FLAG_OVERRIDES: "docs.enabled=false",
-    };
-    const off = await api(app, "/skill/tools.md", null, {}, e);
-    expect(off.status).toBe(200);
-    const offText = await off.text();
-    expect(offText).toContain("New Docs creation is off.");
-    expect(offText).toContain("### edit_doc");
-    const on = await api(
-      app,
-      "/skill/tools.md",
-      null,
-      { headers: { "if-none-match": off.headers.get("etag") ?? "" } },
-      { ...e, FLAG_OVERRIDES: "docs.enabled" },
-    );
-    expect(on.status).toBe(200);
-    expect(on.headers.get("etag")).not.toBe(off.headers.get("etag"));
-    expect(await on.text()).not.toContain("New Docs creation is off.");
-  });
+  it.each(["files", "tools", "import"] as const)(
+    "%s creation guidance and cache identity track rollout",
+    async (part) => {
+      DOC_SWITCH.creation = true;
+      const e = {
+        ...env,
+        SKILL_MD: "1",
+        QUONFIG_SDK_KEY: undefined,
+        FLAG_OVERRIDES: "docs.enabled=false",
+      };
+      const off = await api(app, `/skill/${part}.md`, null, {}, e);
+      expect(off.status).toBe(200);
+      const offText = await off.text();
+      expect(offText).toContain("New Docs creation is off.");
+      if (part === "tools") expect(offText).toContain("### edit_doc");
+      const on = await api(
+        app,
+        `/skill/${part}.md`,
+        null,
+        { headers: { "if-none-match": off.headers.get("etag") ?? "" } },
+        { ...e, FLAG_OVERRIDES: "docs.enabled" },
+      );
+      expect(on.status).toBe(200);
+      expect(on.headers.get("etag")).not.toBe(off.headers.get("etag"));
+      expect(await on.text()).not.toContain("New Docs creation is off.");
+    },
+  );
+
+  it.each(["setup", "agents", "live-data"] as const)(
+    "%s remains rollout-neutral with consistent ETags",
+    async (part) => {
+      DOC_SWITCH.creation = true;
+      const e = {
+        ...env,
+        SKILL_MD: "1",
+        QUONFIG_SDK_KEY: undefined,
+        FLAG_OVERRIDES: "docs.enabled=false",
+      };
+      const url = `/skill/${part}.md`;
+      const off = await api(app, url, null, {}, e);
+      expect(off.status).toBe(200);
+      const offText = await off.text();
+      expect(offText).not.toContain("New Docs creation is off.");
+      const onEnv = { ...e, FLAG_OVERRIDES: "docs.enabled" };
+      const on = await api(app, url, null, {}, onEnv);
+      expect(on.status).toBe(200);
+      expect(await on.text()).toBe(offText);
+      expect(on.headers.get("etag")).toBe(off.headers.get("etag"));
+      const unchanged = await api(
+        app,
+        url,
+        null,
+        { headers: { "if-none-match": off.headers.get("etag") ?? "" } },
+        onEnv,
+      );
+      expect(unchanged.status).toBe(304);
+      const backOff = await api(
+        app,
+        url,
+        null,
+        { headers: { "if-none-match": on.headers.get("etag") ?? "" } },
+        e,
+      );
+      expect(backOff.status).toBe(304);
+    },
+  );
 
   it("requires both rollout and switch/preview for every plan", async () => {
     for (const PLAN of [undefined, "free", "paid"] as const)

@@ -367,6 +367,9 @@ export async function renderSkillPart(
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
   const features = formatFeaturesOf(env, resolvedFlags);
+  // These parts deliberately do not evaluate rollout flags or vary their cache.
+  // Omit creation-state guidance rather than treating unknown flags as off.
+  if (!flagAware) delete features.docCreation;
   const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
