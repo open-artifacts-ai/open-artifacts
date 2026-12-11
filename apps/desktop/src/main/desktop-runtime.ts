@@ -157,6 +157,12 @@ export interface DesktopRuntimeOptions {
   >;
   /** Optional fetch implementation for runtime flag checks and HTTP sync client. */
   fetchFn?: typeof fetch;
+  /**
+   * Interval in ms between periodic `desktop.local_sync` re-checks while signed in
+   * (supports runtime kill-switch enforcement and offline-start recovery). Defaults
+   * to `DEFAULT_FLAG_POLL_INTERVAL_MS` (5 minutes); set to `0` to disable polling.
+   */
+  flagPollIntervalMs?: number;
 }
 
 export interface DesktopRuntime {
@@ -173,6 +179,7 @@ export interface DesktopRuntime {
 const DEFAULT_TOKEN_KEY = "session_token";
 const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync";
 const FLAG_FETCH_TIMEOUT_MS = 10_000;
+export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
 
 async function fetchDesktopLocalSyncFlag(
   instanceOrigin: string,
@@ -308,7 +315,12 @@ export function createDesktopRuntime(
   const folderSnapshots = new Map<string, FolderSyncSnapshot>();
   let liveSyncEngine: FolderSyncEngine | null = null;
   let liveSyncActiveOrigin: string | null = null;
-  let liveSyncGeneration = 0;
+  let flagCheckGeneration = 0;
+  let liveSyncEngineGeneration = 0;
+  const pendingRetryFolderIds = new Set<string>();
+  let flagPollTimer: ReturnType<typeof setInterval> | null = null;
+  const flagPollIntervalMs =
+    opts.flagPollIntervalMs ?? DEFAULT_FLAG_POLL_INTERVAL_MS;
 
   const getStoredSessionToken = (): string | null => {
     if (!opts.safeStorage.isEncryptionAvailable()) return null;
@@ -322,10 +334,22 @@ export function createDesktopRuntime(
     }
   };
 
-  const remoteSyncClient: RemoteSyncClient =
+  const createRemoteClientForEngine = (
+    engineOrigin: string,
+    engineGen: number,
+  ): RemoteSyncClient =>
     opts.remoteSyncClient ??
     createHttpRemoteSyncClient({
-      getToken: () => getStoredSessionToken(),
+      getToken: () => {
+        if (
+          stopped ||
+          engineGen !== liveSyncEngineGeneration ||
+          engineOrigin !== currentInstanceOrigin
+        ) {
+          return null;
+        }
+        return getStoredSessionToken();
+      },
       allowDevHttp: opts.allowDevHttp,
       platform,
       fetchFn: opts.fetchFn,
@@ -335,14 +359,23 @@ export function createDesktopRuntime(
     offline = [...folderSnapshots.values()].some((s) => s.status === "offline");
   };
 
+  const clearFlagPollTimer = (): void => {
+    if (flagPollTimer !== null) {
+      clearInterval(flagPollTimer);
+      flagPollTimer = null;
+    }
+  };
+
   const stopLiveSync = (): void => {
-    liveSyncGeneration += 1;
+    flagCheckGeneration += 1;
+    liveSyncEngineGeneration += 1;
     if (liveSyncEngine) {
       liveSyncEngine.stopAll();
       liveSyncEngine = null;
     }
     liveSyncActiveOrigin = null;
     folderSnapshots.clear();
+    pendingRetryFolderIds.clear();
     offline = false;
   };
 
@@ -370,27 +403,27 @@ export function createDesktopRuntime(
     if (stopped) return;
     const token = getStoredSessionToken();
     if (!token) {
+      clearFlagPollTimer();
       stopLiveSync();
       return;
     }
 
     const origin = currentInstanceOrigin;
-    const gen = ++liveSyncGeneration;
+    const checkGen = ++flagCheckGeneration;
     const enabled = await resolveLocalSyncEnabled(origin, token);
     if (
       stopped ||
-      gen !== liveSyncGeneration ||
+      checkGen !== flagCheckGeneration ||
       origin !== currentInstanceOrigin
     ) {
       return;
     }
+    const retryIds = [...pendingRetryFolderIds];
+    pendingRetryFolderIds.clear();
+
     if (!enabled) {
       if (liveSyncEngine) {
-        liveSyncEngine.stopAll();
-        liveSyncEngine = null;
-        liveSyncActiveOrigin = null;
-        folderSnapshots.clear();
-        offline = false;
+        stopLiveSync();
         notifyStateChanged();
       }
       return;
@@ -400,15 +433,23 @@ export function createDesktopRuntime(
       liveSyncEngine?.stopAll();
       folderSnapshots.clear();
       offline = false;
-      liveSyncActiveOrigin = origin;
+      const engineGen = ++liveSyncEngineGeneration;
+      const engineOrigin = origin;
+      liveSyncActiveOrigin = engineOrigin;
       liveSyncEngine = createFolderSyncEngine({
         store: syncStore,
-        remote: remoteSyncClient,
-        instanceOrigin: origin,
+        remote: createRemoteClientForEngine(engineOrigin, engineGen),
+        instanceOrigin: engineOrigin,
         platform,
         ...opts.syncEngineOptions,
         onSnapshot: (snap) => {
-          if (stopped || gen !== liveSyncGeneration) return;
+          if (
+            stopped ||
+            engineGen !== liveSyncEngineGeneration ||
+            engineOrigin !== currentInstanceOrigin
+          ) {
+            return;
+          }
           folderSnapshots.set(snap.folderId, snap);
           syncOfflineState();
           notifyStateChanged();
@@ -417,16 +458,44 @@ export function createDesktopRuntime(
     }
 
     const activeEngine = liveSyncEngine;
+    const justStarted = new Set<string>();
     for (const rec of syncStore.listFolders(origin)) {
       if (!rec.paused && !activeEngine.getSnapshot(rec.folderId)) {
+        justStarted.add(rec.folderId);
         void activeEngine.startFolder(rec.folderId);
       }
     }
+    for (const fid of retryIds) {
+      if (justStarted.has(fid)) continue;
+      const rec = syncStore.getFolder(origin, fid);
+      if (rec && !rec.paused) {
+        void activeEngine.syncNow(fid);
+      }
+    }
+  };
+
+  const ensureFlagPollTimer = (): void => {
+    if (
+      stopped ||
+      flagPollTimer !== null ||
+      flagPollIntervalMs <= 0 ||
+      opts.localSyncEnabled !== undefined ||
+      !getStoredSessionToken()
+    ) {
+      return;
+    }
+    flagPollTimer = setInterval(() => {
+      if (!stopped) {
+        void startOrRefreshLiveSync();
+      }
+    }, flagPollIntervalMs);
+    flagPollTimer.unref?.();
   };
 
   const stopOnce = (): void => {
     if (stopped) return;
     stopped = true;
+    clearFlagPollTimer();
     stopLiveSync();
     opts.busSupervisor?.stop();
     syncStore.close();
@@ -682,18 +751,22 @@ export function createDesktopRuntime(
         if (!opts.safeStorage.isEncryptionAvailable()) {
           throw new Error("OS keychain encryption is unavailable");
         }
-        const encrypted = opts.safeStorage.encryptString(result.sessionToken);
-        opts.tokenStore.set(tokenKey, encrypted);
-        currentInstanceOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
+        const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
           allowDevHttp: opts.allowDevHttp,
         });
+        const encrypted = opts.safeStorage.encryptString(result.sessionToken);
+        stopLiveSync();
+        opts.tokenStore.set(tokenKey, encrypted);
+        currentInstanceOrigin = nextOrigin;
         opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
+        ensureFlagPollTimer();
         notifyStateChanged();
         void startOrRefreshLiveSync();
         return { ok: true, instanceOrigin: currentInstanceOrigin };
       },
       getInstanceOrigin: () => currentInstanceOrigin,
       onSignOut: () => {
+        clearFlagPollTimer();
         stopLiveSync();
         notifyStateChanged();
       },
@@ -818,13 +891,11 @@ export function createDesktopRuntime(
       retry: (folderId) => {
         const rec = syncStore.getFolder(currentInstanceOrigin, folderId);
         if (!rec) return { ok: false };
-        if (liveSyncEngine) {
-          void liveSyncEngine.syncNow(folderId);
-        } else {
-          scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
-          if (opts.localSyncEnabled !== false && getStoredSessionToken()) {
-            void startOrRefreshLiveSync();
-          }
+        scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
+        if (opts.localSyncEnabled !== false && getStoredSessionToken()) {
+          pendingRetryFolderIds.add(folderId);
+          ensureFlagPollTimer();
+          void startOrRefreshLiveSync();
         }
         notifyStateChanged();
         return { ok: true };
@@ -941,6 +1012,7 @@ export function createDesktopRuntime(
       opts.busSupervisor?.start();
       syncBoundsAndVisibility();
       refreshTrayMenu();
+      ensureFlagPollTimer();
       void startOrRefreshLiveSync();
     },
     stop() {
