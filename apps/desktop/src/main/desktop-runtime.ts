@@ -9,7 +9,13 @@ import {
   normalizeInstanceOrigin,
 } from "@oa/desktop-core";
 import {
+  createFolderSyncEngine,
+  createHttpRemoteSyncClient,
+  type FolderSyncEngine,
+  type FolderSyncEngineOptions,
+  type FolderSyncSnapshot,
   openSyncStateStore,
+  type RemoteSyncClient,
   type SkipReason,
   type SyncStateStore,
   scanSyncedFolder,
@@ -125,6 +131,38 @@ export interface DesktopRuntimeOptions {
   detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
   connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
   flushDirtyTabs?: (dirtyTabs: readonly DesktopTabSummary[]) => Promise<void>;
+  /**
+   * Optional static override for Quonfig `desktop.local_sync`. When omitted,
+   * the runtime queries `GET <instanceOrigin>/api/v1/me` with the stored Bearer
+   * PAT and fails closed (`false`) unless `flags["desktop.local_sync"] === true`.
+   */
+  localSyncEnabled?: boolean;
+  /** Optional custom async resolver for `desktop.local_sync`. */
+  resolveLocalSyncEnabled?: (args: {
+    instanceOrigin: string;
+    token: string;
+  }) => Promise<boolean>;
+  /** Optional injected RemoteSyncClient (defaults to `createHttpRemoteSyncClient`). */
+  remoteSyncClient?: RemoteSyncClient;
+  /** Optional tuning/watcher overrides for `createFolderSyncEngine`. */
+  syncEngineOptions?: Pick<
+    FolderSyncEngineOptions,
+    | "debounceMs"
+    | "pollIntervalMs"
+    | "remotePollIntervalMs"
+    | "baseRetryMs"
+    | "maxRetryMs"
+    | "watchFn"
+    | "now"
+  >;
+  /** Optional fetch implementation for runtime flag checks and HTTP sync client. */
+  fetchFn?: typeof fetch;
+  /**
+   * Interval in ms between periodic `desktop.local_sync` re-checks while signed in
+   * (supports runtime kill-switch enforcement and offline-start recovery). Defaults
+   * to `DEFAULT_FLAG_POLL_INTERVAL_MS` (5 minutes); set to `0` to disable polling.
+   */
+  flagPollIntervalMs?: number;
 }
 
 export interface DesktopRuntime {
@@ -139,6 +177,44 @@ export interface DesktopRuntime {
 }
 
 const DEFAULT_TOKEN_KEY = "session_token";
+const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync";
+const FLAG_FETCH_TIMEOUT_MS = 10_000;
+export const DEFAULT_FLAG_POLL_INTERVAL_MS = 5 * 60_000;
+
+type LocalSyncFlagState = "on" | "off" | "unknown";
+
+async function fetchDesktopLocalSyncFlag(
+  instanceOrigin: string,
+  token: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<LocalSyncFlagState> {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort("timeout"),
+    FLAG_FETCH_TIMEOUT_MS,
+  );
+  try {
+    const res = await fetchImpl(new URL("/api/v1/me", instanceOrigin).href, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+      },
+      redirect: "error",
+      signal: controller.signal,
+    });
+    if (res.status === 401 || res.status === 403) return "off";
+    if (!res.ok) return "unknown";
+    const body = (await res.json()) as {
+      flags?: Record<string, unknown>;
+    };
+    return body?.flags?.[DESKTOP_LOCAL_SYNC_FLAG] === true ? "on" : "off";
+  } catch {
+    return "unknown";
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function skipReasonLabel(reason: SkipReason): string {
   switch (reason) {
@@ -233,15 +309,218 @@ export function createDesktopRuntime(
   };
 
   let viewVisible = true;
-  const offline = false;
+  let offline = false;
   const pendingDecisions = 0;
   let pendingView: HostWebContentsViewAdapter | null = null;
   let stopped = false;
   let quitting = false;
 
+  const folderSnapshots = new Map<string, FolderSyncSnapshot>();
+  let liveSyncEngine: FolderSyncEngine | null = null;
+  let liveSyncActiveOrigin: string | null = null;
+  let flagCheckGeneration = 0;
+  let liveSyncEngineGeneration = 0;
+  const pendingRetryFolderIds = new Set<string>();
+  let flagPollTimer: ReturnType<typeof setInterval> | null = null;
+  const flagPollIntervalMs =
+    opts.flagPollIntervalMs ?? DEFAULT_FLAG_POLL_INTERVAL_MS;
+
+  const getStoredSessionToken = (): string | null => {
+    if (!opts.safeStorage.isEncryptionAvailable()) return null;
+    const encrypted = opts.tokenStore.get(tokenKey);
+    if (!encrypted) return null;
+    try {
+      const token = opts.safeStorage.decryptString(encrypted).trim();
+      return token.length > 0 ? token : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const createRemoteClientForEngine = (
+    engineOrigin: string,
+    engineGen: number,
+  ): RemoteSyncClient =>
+    opts.remoteSyncClient ??
+    createHttpRemoteSyncClient({
+      getToken: () => {
+        if (
+          stopped ||
+          engineGen !== liveSyncEngineGeneration ||
+          engineOrigin !== currentInstanceOrigin
+        ) {
+          return null;
+        }
+        return getStoredSessionToken();
+      },
+      allowDevHttp: opts.allowDevHttp,
+      platform,
+      fetchFn: opts.fetchFn,
+    });
+
+  const syncOfflineState = (): void => {
+    offline = [...folderSnapshots.values()].some((s) => s.status === "offline");
+  };
+
+  const clearFlagPollTimer = (): void => {
+    if (flagPollTimer !== null) {
+      clearInterval(flagPollTimer);
+      flagPollTimer = null;
+    }
+  };
+
+  const stopLiveSync = (): void => {
+    flagCheckGeneration += 1;
+    liveSyncEngineGeneration += 1;
+    if (liveSyncEngine) {
+      liveSyncEngine.stopAll();
+      liveSyncEngine = null;
+    }
+    liveSyncActiveOrigin = null;
+    folderSnapshots.clear();
+    pendingRetryFolderIds.clear();
+    offline = false;
+  };
+
+  const resolveLocalSyncEnabled = async (
+    origin: string,
+    token: string,
+  ): Promise<LocalSyncFlagState> => {
+    if (opts.localSyncEnabled !== undefined) {
+      return opts.localSyncEnabled ? "on" : "off";
+    }
+    if (opts.resolveLocalSyncEnabled) {
+      try {
+        return (await opts.resolveLocalSyncEnabled({
+          instanceOrigin: origin,
+          token,
+        }))
+          ? "on"
+          : "off";
+      } catch {
+        return "unknown";
+      }
+    }
+    return fetchDesktopLocalSyncFlag(origin, token, opts.fetchFn);
+  };
+
+  const startOrRefreshLiveSync = async (): Promise<void> => {
+    if (stopped) return;
+    const token = getStoredSessionToken();
+    if (!token) {
+      clearFlagPollTimer();
+      stopLiveSync();
+      return;
+    }
+
+    const origin = currentInstanceOrigin;
+    const checkGen = ++flagCheckGeneration;
+    const flagState = await resolveLocalSyncEnabled(origin, token);
+    if (
+      stopped ||
+      checkGen !== flagCheckGeneration ||
+      origin !== currentInstanceOrigin
+    ) {
+      return;
+    }
+    const retryIds = [...pendingRetryFolderIds];
+    pendingRetryFolderIds.clear();
+
+    if (flagState === "off") {
+      if (liveSyncEngine) {
+        stopLiveSync();
+        notifyStateChanged();
+      }
+      return;
+    }
+
+    if (flagState === "unknown") {
+      // Fail closed on cold start (never start a new engine on unknown),
+      // but preserve an already-running engine & offline indicator during transient outages.
+      if (!liveSyncEngine || liveSyncActiveOrigin !== origin) {
+        return;
+      }
+      for (const fid of retryIds) {
+        const rec = syncStore.getFolder(origin, fid);
+        if (rec && !rec.paused) {
+          if (liveSyncEngine.getSnapshot(fid)) {
+            void liveSyncEngine.syncNow(fid);
+          } else {
+            void liveSyncEngine.startFolder(fid);
+          }
+        }
+      }
+      return;
+    }
+
+    if (!liveSyncEngine || liveSyncActiveOrigin !== origin) {
+      liveSyncEngine?.stopAll();
+      folderSnapshots.clear();
+      offline = false;
+      const engineGen = ++liveSyncEngineGeneration;
+      const engineOrigin = origin;
+      liveSyncActiveOrigin = engineOrigin;
+      liveSyncEngine = createFolderSyncEngine({
+        store: syncStore,
+        remote: createRemoteClientForEngine(engineOrigin, engineGen),
+        instanceOrigin: engineOrigin,
+        platform,
+        ...opts.syncEngineOptions,
+        onSnapshot: (snap) => {
+          if (
+            stopped ||
+            engineGen !== liveSyncEngineGeneration ||
+            engineOrigin !== currentInstanceOrigin
+          ) {
+            return;
+          }
+          folderSnapshots.set(snap.folderId, snap);
+          syncOfflineState();
+          notifyStateChanged();
+        },
+      });
+    }
+
+    const activeEngine = liveSyncEngine;
+    const justStarted = new Set<string>();
+    for (const rec of syncStore.listFolders(origin)) {
+      if (!rec.paused && !activeEngine.getSnapshot(rec.folderId)) {
+        justStarted.add(rec.folderId);
+        void activeEngine.startFolder(rec.folderId);
+      }
+    }
+    for (const fid of retryIds) {
+      if (justStarted.has(fid)) continue;
+      const rec = syncStore.getFolder(origin, fid);
+      if (rec && !rec.paused) {
+        void activeEngine.syncNow(fid);
+      }
+    }
+  };
+
+  const ensureFlagPollTimer = (): void => {
+    if (
+      stopped ||
+      flagPollTimer !== null ||
+      flagPollIntervalMs <= 0 ||
+      opts.localSyncEnabled !== undefined ||
+      !getStoredSessionToken()
+    ) {
+      return;
+    }
+    flagPollTimer = setInterval(() => {
+      if (!stopped) {
+        void startOrRefreshLiveSync();
+      }
+    }, flagPollIntervalMs);
+    flagPollTimer.unref?.();
+  };
+
   const stopOnce = (): void => {
     if (stopped) return;
     stopped = true;
+    clearFlagPollTimer();
+    stopLiveSync();
     opts.busSupervisor?.stop();
     syncStore.close();
   };
@@ -376,6 +655,28 @@ export function createDesktopRuntime(
     if (stopped) return [];
     const records = syncStore.listFolders(currentInstanceOrigin);
     return records.map((rec) => {
+      const liveSnap = liveSyncEngine
+        ? folderSnapshots.get(rec.folderId)
+        : undefined;
+      if (liveSnap) {
+        const status: DesktopFolderSummary["status"] =
+          liveSnap.status === "offline" ? "error" : liveSnap.status;
+        return {
+          id: rec.folderId,
+          name: rec.displayName,
+          localPath: rec.rootPath,
+          syncedCount: liveSnap.syncedCount,
+          status,
+          errorMessage:
+            liveSnap.status === "offline"
+              ? (liveSnap.errorMessage ?? "Offline — queued for sync")
+              : liveSnap.errorMessage,
+          skippedFiles: liveSnap.skippedFiles.map((s) => ({
+            path: s.relPath,
+            reason: skipReasonLabel(s.reason),
+          })),
+        };
+      }
       const cached =
         folderScanCache.get(rec.folderId) ??
         scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
@@ -474,16 +775,25 @@ export function createDesktopRuntime(
         if (!opts.safeStorage.isEncryptionAvailable()) {
           throw new Error("OS keychain encryption is unavailable");
         }
-        const encrypted = opts.safeStorage.encryptString(result.sessionToken);
-        opts.tokenStore.set(tokenKey, encrypted);
-        currentInstanceOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
+        const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
           allowDevHttp: opts.allowDevHttp,
         });
+        const encrypted = opts.safeStorage.encryptString(result.sessionToken);
+        stopLiveSync();
+        opts.tokenStore.set(tokenKey, encrypted);
+        currentInstanceOrigin = nextOrigin;
         opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
+        ensureFlagPollTimer();
         notifyStateChanged();
+        void startOrRefreshLiveSync();
         return { ok: true, instanceOrigin: currentInstanceOrigin };
       },
       getInstanceOrigin: () => currentInstanceOrigin,
+      onSignOut: () => {
+        clearFlagPollTimer();
+        stopLiveSync();
+        notifyStateChanged();
+      },
     },
     connectors: {
       detect: () => opts.detectConnectorsFn(),
@@ -554,6 +864,9 @@ export function createDesktopRuntime(
           })),
         };
         folderScanCache.set(folderId, cached);
+        if (liveSyncEngine && liveSyncActiveOrigin === currentInstanceOrigin) {
+          void liveSyncEngine.startFolder(folderId);
+        }
         notifyStateChanged();
         return {
           id: folderId,
@@ -566,8 +879,11 @@ export function createDesktopRuntime(
       },
       list: () => listFolderSummaries(),
       remove: (folderId) => {
+        liveSyncEngine?.stopFolder(folderId);
+        folderSnapshots.delete(folderId);
         syncStore.removeFolder(currentInstanceOrigin, folderId);
         folderScanCache.delete(folderId);
+        syncOfflineState();
         notifyStateChanged();
         return { ok: true };
       },
@@ -578,12 +894,21 @@ export function createDesktopRuntime(
         return { ok: true };
       },
       pause: (folderId) => {
-        syncStore.setFolderPaused(currentInstanceOrigin, folderId, true);
+        if (liveSyncEngine) {
+          liveSyncEngine.pauseFolder(folderId);
+        } else {
+          syncStore.setFolderPaused(currentInstanceOrigin, folderId, true);
+        }
+        syncOfflineState();
         notifyStateChanged();
         return { ok: true };
       },
       resume: (folderId) => {
-        syncStore.setFolderPaused(currentInstanceOrigin, folderId, false);
+        if (liveSyncEngine) {
+          void liveSyncEngine.resumeFolder(folderId);
+        } else {
+          syncStore.setFolderPaused(currentInstanceOrigin, folderId, false);
+        }
         notifyStateChanged();
         return { ok: true };
       },
@@ -591,6 +916,11 @@ export function createDesktopRuntime(
         const rec = syncStore.getFolder(currentInstanceOrigin, folderId);
         if (!rec) return { ok: false };
         scanAndCacheFolderSafe(rec.folderId, rec.rootPath);
+        if (opts.localSyncEnabled !== false && getStoredSessionToken()) {
+          pendingRetryFolderIds.add(folderId);
+          ensureFlagPollTimer();
+          void startOrRefreshLiveSync();
+        }
         notifyStateChanged();
         return { ok: true };
       },
@@ -676,12 +1006,21 @@ export function createDesktopRuntime(
       const records = syncStore.listFolders(currentInstanceOrigin);
       const allPaused = records.length > 0 && records.every((r) => r.paused);
       for (const rec of records) {
-        syncStore.setFolderPaused(
-          currentInstanceOrigin,
-          rec.folderId,
-          !allPaused,
-        );
+        if (liveSyncEngine) {
+          if (allPaused) {
+            void liveSyncEngine.resumeFolder(rec.folderId);
+          } else {
+            liveSyncEngine.pauseFolder(rec.folderId);
+          }
+        } else {
+          syncStore.setFolderPaused(
+            currentInstanceOrigin,
+            rec.folderId,
+            !allPaused,
+          );
+        }
       }
+      syncOfflineState();
       notifyStateChanged();
       return;
     }
@@ -697,6 +1036,8 @@ export function createDesktopRuntime(
       opts.busSupervisor?.start();
       syncBoundsAndVisibility();
       refreshTrayMenu();
+      ensureFlagPollTimer();
+      void startOrRefreshLiveSync();
     },
     stop() {
       stopOnce();
