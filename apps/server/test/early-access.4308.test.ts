@@ -202,14 +202,15 @@ describe("the catalog (GET)", () => {
 
   it("drops a flag once it graduates to GA (compiled on)", async () => {
     const flags = DEFAULT_RUNTIME_FLAGS as Record<string, boolean>;
-    flags["folders.enabled"] = true;
+    const saved = flags["slides.enabled"];
+    flags["slides.enabled"] = true;
     try {
       const v = await view(await api(app, PATH, owner, {}, ON()));
-      expect(v.features.map((f) => f.key)).not.toContain("folders.enabled");
-      const p = await patch(owner, { flags: { "folders.enabled": true } });
+      expect(v.features.map((f) => f.key)).not.toContain("slides.enabled");
+      const p = await patch(owner, { flags: { "slides.enabled": true } });
       expect(p.status).toBe(400);
     } finally {
-      flags["folders.enabled"] = false;
+      flags["slides.enabled"] = saved;
     }
   });
 
@@ -306,7 +307,7 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
   });
 
   it("writes one audit row with the changed flags", async () => {
-    await view(await patch(owner, { flags: { "folders.enabled": true } }));
+    await view(await patch(owner, { flags: { "design.enabled": true } }));
     const row = await env.DB.prepare(
       "select actor_id, target_type, target_id, detail from audit_events where action = 'settings.early_access_updated' and actor_id = ?1 order by at desc limit 1",
     )
@@ -323,7 +324,7 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
       target_id: "early_access",
     });
     expect(JSON.parse(row?.detail ?? "{}")).toEqual({
-      flags: { "folders.enabled": true },
+      flags: { "design.enabled": true },
     });
   });
 
@@ -470,7 +471,7 @@ describe("the prefs cache", () => {
         LABS_FLAGS_KEY,
         JSON.stringify({
           autoEnroll: false,
-          enabled: ["folders.enabled"],
+          enabled: ["artifacts.slug_urls"],
           disabled: [],
         }),
       )
@@ -480,7 +481,7 @@ describe("the prefs cache", () => {
     // ...until the TTL passes.
     t += 1;
     expect((await readLabsPrefs(env, { now })).enabled).toEqual([
-      "folders.enabled",
+      "artifacts.slug_urls",
     ]);
   });
 
@@ -507,10 +508,10 @@ describe("the prefs cache", () => {
   it("keys entries by D1 binding, so two databases never share one", async () => {
     await storePrefs({
       autoEnroll: false,
-      enabled: ["folders.enabled"],
+      enabled: ["artifacts.slug_urls"],
       disabled: [],
     });
-    expect((await readLabsPrefs(env)).enabled).toEqual(["folders.enabled"]);
+    expect((await readLabsPrefs(env)).enabled).toEqual(["artifacts.slug_urls"]);
     const other = {
       prepare: () => ({
         bind: () => ({
@@ -527,7 +528,7 @@ describe("the prefs cache", () => {
     expect((await readLabsPrefs({ DB: other })).enabled).toEqual([
       "design.enabled",
     ]);
-    expect((await readLabsPrefs(env)).enabled).toEqual(["folders.enabled"]);
+    expect((await readLabsPrefs(env)).enabled).toEqual(["artifacts.slug_urls"]);
   });
 
   it("reads a malformed row as no opt-ins, and drops unknown keys", async () => {
@@ -630,7 +631,7 @@ describe("hosted: Quonfig precedence", () => {
     expect(r.source["slides.enabled"]).toBe("kill");
     expect(r.flags["slides.manual_edit"]).toBe(false);
     // Other opted-in features stay on.
-    expect(r.flags["folders.enabled"]).toBe(true);
+    expect(r.flags["design.enabled"]).toBe(true);
   });
 
   it("a kill switch can target one install only", async () => {
@@ -807,7 +808,7 @@ describe("PostHog: labs_flag_toggled", () => {
     await patchEarlyAccess(
       posthogEnv({ POSTHOG_KEY: undefined }),
       OWNER_USER,
-      { flags: { "folders.enabled": true } },
+      { flags: { "design.enabled": true } },
       userActor(ownerId),
       ctx,
     );
@@ -816,7 +817,7 @@ describe("PostHog: labs_flag_toggled", () => {
     await patchEarlyAccess(
       posthogEnv(),
       OWNER_USER,
-      { flags: { "folders.enabled": true } },
+      { flags: { "design.enabled": true } },
       userActor(ownerId),
       ctx,
     );
