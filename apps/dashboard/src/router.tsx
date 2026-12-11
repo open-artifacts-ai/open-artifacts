@@ -27,10 +27,13 @@ import { AgentsPage } from "./bus/AgentsPage";
 import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
-import { DecisionsPage } from "./decisions/DecisionsPage";
 import { FolderView } from "./folders/FolderView";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
-import { type InboxUrlSearch, normalizePageParam } from "./inbox/searchModel";
+import {
+  type InboxUrlSearch,
+  legacyDecisionsSearch,
+  normalizePageParam,
+} from "./inbox/searchModel";
 import { AppLayout } from "./layout/AppLayout";
 import { useDocumentTitle } from "./layout/useDocumentTitle";
 import { Archived } from "./library/Archived";
@@ -234,15 +237,20 @@ const inbox = createRoute({
   },
 });
 
-/** #2456 Phase 2 Slice A: dedicated Decisions view, gated behind Quonfig `asks.phase2`. */
+/**
+ * #4358: the top-level Decisions page folded into Inbox > Decisions. Old
+ * /decisions links and bookmarks land on /inbox?tab=decisions, their query
+ * carried over (see `legacyDecisionsSearch`).
+ */
 const decisions = createRoute({
   getParentRoute: () => root,
   path: "/decisions",
-  component: function DecisionsRoute() {
-    const on = useFlagState("asks.phase2");
-    if (on === null) return null;
-    if (!on) return <NotFound />;
-    return <DecisionsPage />;
+  beforeLoad: ({ search }) => {
+    throw redirect({
+      to: "/inbox",
+      search: legacyDecisionsSearch(search as Record<string, unknown>),
+      replace: true,
+    } as never);
   },
 });
 

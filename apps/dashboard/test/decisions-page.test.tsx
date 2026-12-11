@@ -129,50 +129,78 @@ describe("filterDecisions unit tests (#2456 Phase 2)", () => {
   });
 });
 
-describe("Decisions sidebar item & page (#2456 Phase 2)", () => {
-  it("kill-switch: hides Decisions sidebar link and fails closed on /decisions when asks.phase2 is false", async () => {
-    let fetched = false;
+describe("Decisions folded into Inbox (#4358)", () => {
+  it.each([true, false])(
+    "shows no Decisions sidebar link with asks.phase2=%s",
+    async (on) => {
+      server.use(
+        http.get(`*${R.me}`, () => {
+          const me = structuredClone(fixtures.me);
+          me.flags = { ...me.flags, "asks.phase2": on };
+          return HttpResponse.json(me);
+        }),
+      );
+      mount("/");
+      await screen.findByRole("link", { name: /Inbox/ });
+      const primary = screen.getByRole("navigation", { name: "Primary" });
+      expect(
+        within(primary).queryByRole("link", { name: /Decisions/ }),
+      ).toBeNull();
+      expect(document.querySelector('a[href="/decisions"]')).toBeNull();
+    },
+  );
+
+  it("redirects /decisions to /inbox?tab=decisions", async () => {
+    withPhase2();
+    const router = mount("/decisions");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/inbox"));
+    expect(router.state.location.search).toEqual({ tab: "decisions" });
+  });
+
+  it("carries q over and maps the old filter and page filter into tokens", async () => {
+    withPhase2();
+    const router = mount(
+      "/decisions?q=queue&filter=changed&page=Release%20plan&utm=x",
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe("/inbox"));
+    expect(router.state.location.search).toEqual({
+      tab: "decisions",
+      q: 'is:changed queue page:"Release plan"',
+    });
+  });
+
+  it("redirects even when asks.phase2 is off, instead of Page not found", async () => {
     server.use(
       http.get(`*${R.me}`, () => {
         const me = structuredClone(fixtures.me);
         me.flags = { ...me.flags, "asks.phase2": false };
         return HttpResponse.json(me);
       }),
-      http.get(`*${R.meDecisions}`, () => {
-        fetched = true;
-        return HttpResponse.json({ items: [] });
+    );
+    const router = mount("/decisions?filter=open");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/inbox"));
+    expect(router.state.location.search).toEqual({
+      tab: "decisions",
+      q: "is:open",
+    });
+    expect(screen.queryByRole("heading", { name: /not found/i })).toBeNull();
+  });
+
+  it("legacy Inbox (search off) Decisions tab keeps search, filter chips, page filter, 'Was: ...' pick history, and home links", async () => {
+    withPhase2();
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = {
+          ...me.flags,
+          "asks.phase2": true,
+          "inbox.search_v2": false,
+        };
+        return HttpResponse.json(me);
       }),
     );
-    mount("/");
-    await screen.findByRole("link", { name: /Inbox/ });
-    const primary = screen.getByRole("navigation", { name: "Primary" });
-    expect(
-      within(primary).queryByRole("link", { name: /Decisions/ }),
-    ).toBeNull();
-
-    mount("/decisions");
-    await screen.findByRole("heading", { name: /not found/i });
-    expect(fetched).toBe(false);
-  });
-
-  it("shows Decisions top-level sidebar item when asks.phase2 is true", async () => {
-    withPhase2();
-    const router = mount("/");
-    const primary = await screen.findByRole("navigation", { name: "Primary" });
-    const link = await within(primary).findByRole("link", {
-      name: "Decisions",
-    });
-    expect(link).toHaveAttribute("href", "/decisions");
-    fireEvent.click(link);
-    await waitFor(() =>
-      expect(router.state.location.pathname).toBe("/decisions"),
-    );
-  });
-
-  it("renders search, filter chips, page filter, 'Was: ...' pick history, and home links", async () => {
-    withPhase2();
-    mount("/decisions");
-    await screen.findByRole("heading", { level: 1, name: "Decisions" });
+    mount("/inbox?tab=decisions");
+    await screen.findByRole("heading", { level: 1, name: "Inbox" });
 
     const list = await screen.findByRole("list", { name: "Decisions" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(3);

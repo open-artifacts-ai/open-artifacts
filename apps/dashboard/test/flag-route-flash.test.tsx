@@ -168,43 +168,28 @@ describe("flag-gated routes do not flash 404 while /me is loading (#4189)", () =
     expect(gets.filter((c) => c.path.includes("/folders"))).toEqual([]);
   });
 
-  it("/decisions waits for /me and renders DecisionsPage without flashing Page not found", async () => {
-    server.use(
-      http.get(`*${R.meDecisions}`, () => HttpResponse.json({ items: [] })),
-    );
-    const me = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "asks.phase2": true })),
-    );
-    const watcher = watchForNotFound();
-    try {
-      mount("/decisions");
-      await me.requested;
-
-      expect(screen.queryByText(/page not found/i)).toBeNull();
-      expect(watcher.saw()).toBe(false);
-
-      me.release();
-
-      await screen.findByRole("heading", { level: 1, name: "Decisions" });
-      expect(watcher.saw()).toBe(false);
-    } finally {
-      watcher.disconnect();
-    }
-  });
-
-  it("/decisions fails closed to Page not found when asks.phase2 is false", async () => {
-    const me = deferMe(() =>
-      HttpResponse.json(meWithFlags({ "asks.phase2": false })),
-    );
-    mount("/decisions");
-    await me.requested;
-
-    expect(screen.queryByText(/page not found/i)).toBeNull();
-
-    me.release();
-
-    await screen.findByRole("heading", { level: 1, name: "Page not found" });
-  });
+  it.each([true, false])(
+    "/decisions redirects to Inbox > Decisions without flashing Page not found (asks.phase2=%s, #4358)",
+    async (on) => {
+      const me = deferMe(() =>
+        HttpResponse.json(meWithFlags({ "asks.phase2": on })),
+      );
+      const watcher = watchForNotFound();
+      try {
+        const router = mount("/decisions");
+        await waitFor(() =>
+          expect(router.state.location.pathname).toBe("/inbox"),
+        );
+        expect(router.state.location.search).toEqual({ tab: "decisions" });
+        expect(watcher.saw()).toBe(false);
+        me.release();
+        await screen.findByRole("heading", { level: 1, name: "Inbox" });
+        expect(watcher.saw()).toBe(false);
+      } finally {
+        watcher.disconnect();
+      }
+    },
+  );
 
   it("/a/:id/v/:v/presenter waits for /me and mounts PresenterConsole without flashing Page not found", async () => {
     const baseArtifact = fixtures.artifacts[0];

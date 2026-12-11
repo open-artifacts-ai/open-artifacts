@@ -27,15 +27,19 @@ export type InboxSearchState = {
 };
 
 export type InboxViewDef = {
-  id: Extract<InboxSearchScope, "needs_you" | "updates">;
+  id: Extract<InboxSearchScope, "needs_you" | "updates" | "decisions">;
   label: string;
-  legacyTab: Extract<InboxTab, "needs-you" | "updates">;
+  legacyTab: InboxTab;
 };
 
-/** Flat Inbox v2/v3 tabs: Needs you & Updates only (Decisions stays once in AppLayout sidebar). */
+/**
+ * Inbox tabs. #4358 folds the old top-level Decisions page into a third tab
+ * (design of record fLCuN8YEirGdSwqj); the left rail no longer links it.
+ */
 export const INBOX_VIEWS: readonly InboxViewDef[] = [
   { id: "needs_you", label: "Needs you", legacyTab: "needs-you" },
   { id: "updates", label: "Updates", legacyTab: "updates" },
+  { id: "decisions", label: "Decisions", legacyTab: "decisions" },
 ] as const;
 
 export type InboxPresetDef = {
@@ -116,9 +120,14 @@ export function toInboxUrlSearch(
   state: InboxSearchState,
 ): Record<string, string | number> {
   const out: Record<string, string | number> = {};
+  // #4358: the Decisions tab's address is /inbox?tab=decisions (the target of
+  // the old /decisions route), not ?scope=decisions.
+  if (state.scope === "decisions") out.tab = "decisions";
   const trimmedQ = state.q.trim();
   if (trimmedQ) out.q = trimmedQ;
-  if (state.scope !== "needs_you") out.scope = state.scope;
+  if (state.scope !== "needs_you" && state.scope !== "decisions") {
+    out.scope = state.scope;
+  }
   if (state.group !== "date") out.group = state.group;
   if (state.page > 1) out.page = state.page;
   return out;
@@ -708,4 +717,89 @@ export function writePinnedSavedFilterIds(
   } catch {
     // Ignore restricted/quota storage failures cleanly.
   }
+}
+
+// --------------------------------------------------------------- decisions tab
+
+/** #4358: quick status pills on Inbox > Decisions, each tied to one `is:` value. */
+export type DecisionPill = "all" | "open" | "decided" | "changed";
+
+export const DECISION_PILLS: readonly {
+  id: DecisionPill;
+  label: string;
+  query: string;
+}[] = [
+  { id: "all", label: "All", query: "" },
+  { id: "open", label: "Open asks", query: "is:open" },
+  { id: "decided", label: "Decided", query: "is:decided" },
+  { id: "changed", label: "Changed", query: "is:changed" },
+] as const;
+
+const PILL_IS_VALUES = new Set(["open", "decided", "changed"]);
+
+function isPillToken(
+  tok: ReturnType<typeof parseInboxQuery>["tokens"][number],
+): boolean {
+  return (
+    tok.kind === "qualifier" &&
+    tok.qualifier === "is" &&
+    !tok.negated &&
+    PILL_IS_VALUES.has(tok.value.toLowerCase())
+  );
+}
+
+/** The pill a query selects: its first positive `is:open|decided|changed`, else All. */
+export function decisionPillOf(q: string): DecisionPill {
+  for (const tok of parseInboxQuery(q).tokens) {
+    if (isPillToken(tok) && tok.kind === "qualifier") {
+      return tok.value.toLowerCase() as DecisionPill;
+    }
+  }
+  return "all";
+}
+
+/** Swap the query's status token for `pill`'s, keeping every other token. */
+export function applyDecisionPill(q: string, pill: DecisionPill): string {
+  const kept = parseInboxQuery(q).tokens.filter((tok) => !isPillToken(tok));
+  const rest = formatInboxQuery({ tokens: kept });
+  const head = DECISION_PILLS.find((p) => p.id === pill)?.query ?? "";
+  return [head, rest].filter(Boolean).join(" ");
+}
+
+/** Split a chip label such as `page:"Q4 Roadmap"` into its key and value parts. */
+export function chipParts(label: string): { key: string; value: string } {
+  const colon = label.indexOf(":");
+  if (colon <= 0) return { key: "", value: label };
+  return { key: label.slice(0, colon), value: label.slice(colon + 1) };
+}
+
+const LEGACY_DECISION_FILTERS: Readonly<Record<string, string>> = {
+  open: "is:open",
+  mine: "is:decided",
+  decided: "is:decided",
+  changed: "is:changed",
+};
+
+/**
+ * #4358: where an old /decisions link lands. Always the Inbox Decisions tab.
+ * `q` carries over, the old `filter` pill becomes its `is:` token, and the old
+ * page filter (`page`, an artifact title or id) becomes a `page:` token. The
+ * Decisions tab pages with "Show more", so a numeric `page` is dropped, as is
+ * anything else the Inbox does not read.
+ */
+export function legacyDecisionsSearch(
+  raw: Record<string, unknown>,
+): InboxUrlSearch {
+  let q = typeof raw.q === "string" ? raw.q.trim() : "";
+  const filter =
+    typeof raw.filter === "string"
+      ? LEGACY_DECISION_FILTERS[raw.filter.toLowerCase()]
+      : undefined;
+  if (filter) q = applyDecisionPill(q, decisionPillOf(filter));
+  const pageFilter =
+    typeof raw.page === "string" ? raw.page.trim().slice(0, 200) : "";
+  if (pageFilter && !/^\d+$/.test(pageFilter)) {
+    q = [q, formatQualifierToken("page", pageFilter)].filter(Boolean).join(" ");
+  }
+  return { tab: "decisions", ...(q && { q }) };
 }

@@ -555,7 +555,7 @@ for (const vp of [
           name: /Approve production deploy for v0\.42\.1/,
         }),
       ).toBeVisible();
-      // Flat v3 layout checks: zero nested second rail, zero always-on shortcuts bar, no duplicate Decisions tab, contextual Save filter hidden when query empty.
+      // Flat v3 layout checks: zero nested second rail, zero always-on shortcuts bar, one Decisions tab (#4358), contextual Save filter hidden when query empty.
       await expect(page.locator(".oa-ib-rail")).toHaveCount(0);
       await expect(page.locator(".oa-ib-frame")).toHaveCount(0);
       await expect(page.locator(".oa-ib-shortcuts-hint")).toHaveCount(0);
@@ -563,12 +563,12 @@ for (const vp of [
       const inboxTabs = page
         .getByRole("tablist", { name: "Inbox views" })
         .getByRole("tab");
-      await expect(inboxTabs).toHaveCount(2);
+      await expect(inboxTabs).toHaveCount(3);
       await expect(
         page
           .getByRole("tablist", { name: "Inbox views" })
           .getByRole("tab", { name: /Decisions/i }),
-      ).toHaveCount(0);
+      ).toHaveCount(1);
       // Live-vs-away fold is collapsed by default.
       const awayToggle = page.locator("[data-inbox-away-toggle]");
       await expect(awayToggle).toHaveAttribute("aria-expanded", "false");

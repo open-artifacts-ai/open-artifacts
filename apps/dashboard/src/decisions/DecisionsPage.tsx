@@ -3,7 +3,7 @@ import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
 import { agoText, safePath } from "../foryou/model";
-import { askerLabel } from "../inbox/InboxPage";
+import { askerLabel } from "../inbox/askerLabel";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
@@ -68,8 +68,22 @@ function useOpenHref() {
   };
 }
 
-export function DecisionsPage() {
+/**
+ * Full decision history with client-side filters. Since #4358 it no longer has
+ * its own route: it renders inside the legacy Inbox's Decisions tab when
+ * `inbox.search_v2` is off (`embedded`), and Inbox > Decisions replaces it
+ * when search is on.
+ */
+export function DecisionsPage({ embedded = false }: { embedded?: boolean }) {
+  return embedded ? <DecisionsBody embedded /> : <DecisionsStandalone />;
+}
+
+function DecisionsStandalone() {
   useDocumentTitle("Decisions");
+  return <DecisionsBody embedded={false} />;
+}
+
+function DecisionsBody({ embedded }: { embedded: boolean }) {
   const openHref = useOpenHref();
   const q = useDecisions(true);
   const [filter, setFilter] = useState<DecisionFilter>("all");
@@ -110,14 +124,18 @@ export function DecisionsPage() {
   );
 
   return (
-    <div className={MEASURE} data-decisions-page="">
-      <div className="flex items-center gap-[var(--oa-space-3)]">
-        <h1 className="text-[length:var(--oa-text-xl)] font-semibold">
-          Decisions
-        </h1>
-      </div>
+    <div className={embedded ? undefined : MEASURE} data-decisions-page="">
+      {!embedded && (
+        <div className="flex items-center gap-[var(--oa-space-3)]">
+          <h1 className="text-[length:var(--oa-text-xl)] font-semibold">
+            Decisions
+          </h1>
+        </div>
+      )}
 
-      <div className="mt-[var(--oa-space-3)] mb-[var(--oa-space-3)] flex flex-col gap-2 sm:flex-row sm:items-center">
+      <div
+        className={`${embedded ? "" : "mt-[var(--oa-space-3)] "}mb-[var(--oa-space-3)] flex flex-col gap-2 sm:flex-row sm:items-center`}
+      >
         <input
           type="search"
           value={query}

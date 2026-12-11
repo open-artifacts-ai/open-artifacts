@@ -175,6 +175,10 @@ import { createFolderMock } from "./folders.js";
 import { createForYouMock, type ForYouVariant } from "./for-you.js";
 import { createGithubMock, type GithubMockOptions } from "./github.js";
 import { createHostedMock, type HostedMockOptions } from "./hosted.js";
+import {
+  createInboxDecisionsMock,
+  type InboxDecisionsMockMode,
+} from "./inbox-decisions.js";
 import { createPasskeyMock, type PasskeyMockState } from "./passkeys.js";
 
 export type MockOptions = {
@@ -208,6 +212,8 @@ export type MockOptions = {
   commentWithdrawn?: boolean;
   /** #2381 S2: seed decided asks on "Landing page": resolved, replaced, passkey-verified, changed. */
   commentDecisions?: boolean;
+  /** #4358: seed Inbox > Decisions (`seed`), or fail its list call with a 503 (`fail`). */
+  inboxDecisions?: InboxDecisionsMockMode;
   /** #2263: with commentAsks, also seed a passkey-confirm ask; the mode is what the server answers. */
   commentPasskey?: "ok" | "none" | "cooling" | "expired" | "many";
   /** #1822: the "Landing page" artifact carries agent-authored comments. */
@@ -636,6 +642,9 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     Boolean(
       (me.flags as Record<string, boolean> | undefined)?.[INBOX_SEARCH_V2_FLAG],
     );
+  const inboxDecisions = opts.inboxDecisions
+    ? createInboxDecisionsMock(opts.inboxDecisions)
+    : null;
   // #4308: Early Access prefs, and the beta flags turned on above the workspace.
   let labs: LabsPrefs = {
     autoEnroll: opts.earlyAccess?.autoEnroll ?? false,
@@ -1491,6 +1500,11 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       const parsed = InboxSearchQuerySchema.safeParse(searchParamsOf(request));
       if (!parsed.success) return badRequest("Invalid inbox search");
       const q = parsed.data;
+      const seeded = inboxDecisions?.search(q);
+      if (seeded === "fail") {
+        return err("storage_unavailable", "Inbox search is unavailable");
+      }
+      if (seeded) return HttpResponse.json(seeded);
       const res: InboxSearchResponse = {
         items: [],
         ...(q.group === "page" ? { groups: [] } : {}),
@@ -1508,6 +1522,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (!inboxSearchV2On()) return notFound();
       const parsed = InboxFacetsQuerySchema.safeParse(searchParamsOf(request));
       if (!parsed.success) return badRequest("Invalid inbox facets");
+      const seeded = inboxDecisions?.facets(parsed.data);
+      if (seeded) return HttpResponse.json(seeded);
       const res: InboxFacetsResponse = {
         kind: parsed.data.kind,
         q: parsed.data.q,

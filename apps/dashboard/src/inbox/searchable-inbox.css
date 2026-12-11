@@ -115,7 +115,7 @@
   justify-content: space-between;
   gap: 8px;
   box-shadow: inset 0 -1px 0 var(--oa-divider);
-  margin-bottom: 12px;
+  margin-bottom: 16px;
   min-width: 0;
 }
 
@@ -137,18 +137,19 @@
   display: none;
 }
 
+/* #4358: Needs you | Updates | Decisions, per design of record fLCuN8YEirGdSwqj. */
 .oa-ib-tab-btn {
   position: relative;
-  height: 34px;
+  height: 36px;
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px;
+  gap: 7px;
+  padding: 0 12px;
   border: 0;
   background: transparent;
   color: var(--oa-text-muted);
-  font: 500 13px / 1 var(--oa-font-sans);
+  font: 550 13.5px / 1 var(--oa-font-sans);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -165,16 +166,18 @@
 
 .oa-ib-tab-btn[aria-selected="true"] {
   color: var(--oa-text);
+  font-weight: 600;
 }
 
 .oa-ib-tab-btn[aria-selected="true"]::after {
   content: "";
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 8px;
+  right: 8px;
   bottom: 0;
   height: 2px;
-  background: var(--oa-text);
+  border-radius: 2px 2px 0 0;
+  background: var(--oa-accent);
 }
 
 .oa-ib-tab-badge {
@@ -187,8 +190,13 @@
   border-radius: 999px;
   background: var(--oa-sunken);
   color: var(--oa-text-2);
-  font: 500 11px / 1 var(--oa-font-mono);
+  font: 600 11px / 1 var(--oa-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.oa-ib-tab-badge.gold {
+  background: color-mix(in srgb, var(--oa-for-you-gold) 16%, transparent);
+  color: color-mix(in srgb, var(--oa-for-you-gold) 78%, var(--oa-text));
 }
 
 .oa-ib-saved-wrap {
@@ -1610,7 +1618,7 @@
     height: 40px;
   }
   .oa-ib-tab-btn {
-    padding: 0 8px;
+    padding: 0 10px;
   }
   .oa-ib-saved-wrap {
     position: static;
