@@ -1896,22 +1896,19 @@ describe("withdraw ask on placed cards (#4401)", () => {
       http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
         HttpResponse.json([currentSlot()]),
       ),
-      http.post(
-        `*${R.commentWithdraw(OWNED, "t-mine", "c-mine")}`,
-        () => {
-          withdrawn = true;
-          return HttpResponse.json({
-            id: "c-mine",
-            body: "Ship it Friday?",
-            author: meAuthor,
-            createdAt: "2026-11-05T10:00:00Z",
-            editedAt: null,
-            typed: false,
-            can: { edit: false, delete: false },
-            ask: currentSlot().ask,
-          });
-        },
-      ),
+      http.post(`*${R.commentWithdraw(OWNED, "t-mine", "c-mine")}`, () => {
+        withdrawn = true;
+        return HttpResponse.json({
+          id: "c-mine",
+          body: "Ship it Friday?",
+          author: meAuthor,
+          createdAt: "2026-11-05T10:00:00Z",
+          editedAt: null,
+          typed: false,
+          can: { edit: false, delete: false },
+          ask: currentSlot().ask,
+        });
+      }),
     );
     mount(viewerPath(OWNED));
     await report(["mine"]);

@@ -8094,9 +8094,7 @@ describe("withdraw ask button (#4401)", () => {
     );
     fireEvent.click(c.querySelector("[data-withdraw-ask]") as HTMLElement);
     expect(within(c).getByText("Withdraw ask?")).toBeInTheDocument();
-    expect(
-      c.querySelector("[data-withdraw-confirm]"),
-    ).not.toBeNull();
+    expect(c.querySelector("[data-withdraw-confirm]")).not.toBeNull();
     const cancel = c.querySelector("[data-withdraw-cancel]") as HTMLElement;
     fireEvent.click(cancel);
     await waitFor(() =>

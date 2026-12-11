@@ -645,7 +645,8 @@ function SlotFooter({
     !slot.ask.closed &&
     !slot.ask.withdrawn &&
     !slot.ask.replacedBy &&
-    !slot.ask.answer;
+    !slot.ask.answer &&
+    !slot.ask.memoryProposal;
   const contextLink = here ? (
     <button
       type="button"
@@ -667,7 +668,9 @@ function SlotFooter({
     </a>
   );
   return (
-    <div className={`m-0 flex flex-wrap items-center justify-between gap-2 ${TXT}`}>
+    <div
+      className={`m-0 flex flex-wrap items-center justify-between gap-2 ${TXT}`}
+    >
       {contextLink}
       {canWithdraw && (
         <WithdrawSlotControl
@@ -684,7 +687,11 @@ function WithdrawSlotControl({
   artifactId,
   threadId,
   commentId,
-}: { artifactId: string; threadId: string; commentId: string }) {
+}: {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+}) {
   const [confirming, setConfirming] = useState(false);
   const withdraw = useWithdrawAsk(artifactId);
   const errCtx = useCommentErrorCtx();

@@ -2081,7 +2081,8 @@ export function AskBlock({
     !ask.closed &&
     !ask.withdrawn &&
     !ask.replacedBy &&
-    !ask.answer;
+    !ask.answer &&
+    !ask.memoryProposal;
   const withdrawControl = canWithdraw ? (
     <WithdrawAskControl
       artifactId={artifactId}
