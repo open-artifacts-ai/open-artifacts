@@ -66,6 +66,7 @@ import {
   readAsksParam,
 } from "../library/NeedsMyAnswer";
 import { Empty, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
+import { ViewToggle } from "../library/ViewToggle";
 import {
   type LibraryView,
   resolveLibraryView,
@@ -563,8 +564,12 @@ export function FolderView({ folderId }: { folderId: string }) {
     );
   }
 
-  const totalCount = subfolders.length + pages.length;
-  const countLabel = `${totalCount} ${totalCount === 1 ? "artifact" : "artifacts"}`;
+  const countLabel =
+    subfolders.length > 0 && pages.length > 0
+      ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"} · ${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`
+      : subfolders.length > 0
+        ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"}`
+        : `${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`;
 
   return (
     <section className={PAGE} data-folder-view={folder.id}>
@@ -850,7 +855,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           )}
           <span className="flex-1" />
           <div className="ml-auto flex items-center gap-2">
-            {/* ViewToggle import removed from legacy path to match the new toolbar */}
+            <ViewToggle view={view} onView={setView} label="Folder layout" />
           </div>
         </div>
       )}

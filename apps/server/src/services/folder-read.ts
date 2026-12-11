@@ -204,9 +204,14 @@ export async function listFolderChildren(
   let pageCursor: string | undefined;
   let room = q.limit;
   const c = q.cursor;
-  // #4339: filtered to open asks for the caller, the folder lists only its
-  // direct pages that match (no subfolders), so an empty page reads as none.
-  if (wantsAsksForMe(q)) {
+  // #4339 / #4382: when filtering artifacts (asks, format, audience, agent),
+  // list only direct matching pages (no subfolders), so an empty result reads as none.
+  const artifactFiltered =
+    wantsAsksForMe(q) ||
+    q.format !== undefined ||
+    q.audience !== undefined ||
+    q.agent !== undefined;
+  if (artifactFiltered) {
     if (c !== undefined && c !== PAGES_START && !c.startsWith("f."))
       pageCursor = c;
   } else if (c === undefined || c.startsWith("f.")) {

@@ -209,10 +209,20 @@ const folder = createRoute({
   getParentRoute: () => root,
   path: "/f/$folderId",
   validateSearch: (s: Record<string, unknown>) => {
+    const format = FormatSchema.safeParse(s.format);
     const view = parseLibraryView(s.view);
+    const sort =
+      s.sort === "updated" || s.sort === "created" || s.sort === "title"
+        ? s.sort
+        : undefined;
+    const audience = AudienceFilterSchema.safeParse(s.audience);
     return {
+      ...(format.success && { format: format.data }),
+      ...(str(s.agent) && { agent: str(s.agent) }),
+      ...(audience.success && { audience: audience.data }),
+      ...(sort && { sort }),
       ...(view && { view }),
-      // #4339: "Needs my answer" at every folder depth.
+      // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
       ...(s.asks === "for_me" && { asks: "for_me" as const }),
     };
   },

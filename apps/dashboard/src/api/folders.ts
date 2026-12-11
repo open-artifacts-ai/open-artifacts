@@ -209,6 +209,9 @@ export function useFolderChildren(
   const { foldersEnabled, retry, guard } = useFolderQueryGate();
   const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
   // #4382: filters, sort and asks each partition the cache under the children prefix.
+  const hasFilter = Boolean(
+    opts.format || opts.audience || opts.agent || opts.sort || opts.asks,
+  );
   const filterKey = [
     opts.format ?? "",
     opts.audience ?? "",
@@ -216,7 +219,7 @@ export function useFolderChildren(
     opts.sort ?? "",
     opts.asks ?? "",
   ].join("|");
-  const queryKey = filterKey
+  const queryKey = hasFilter
     ? [...fk.children(id ?? ""), filterKey]
     : fk.children(id ?? "");
   return useInfiniteQuery({

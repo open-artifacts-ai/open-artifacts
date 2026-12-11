@@ -1562,7 +1562,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       const router = mount("/f/FldQ4Launch00001");
 
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
-      const group = screen.getByRole("group", { name: "Folder layout" });
+      const group = screen.getByRole("group", { name: "View layout" });
       const gridBtn = within(group).getByRole("button", { name: "Grid view" });
       const listBtn = within(group).getByRole("button", { name: "List view" });
 
@@ -1815,9 +1815,9 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         );
       });
 
-      // Exactly one Select button exists and it sits inline inside [data-folder-actions] with zero extra row at rest.
+      // #4382: Select sits in Row 2 LibraryToolbarV2 ([data-library-toolbar-v2]) alongside Filter/Sort/View.
       const actions = document.querySelector(
-        "[data-folder-actions]",
+        "[data-library-toolbar-v2]",
       ) as HTMLElement;
       expect(actions).toBeTruthy();
       const allSelectBtns = screen.getAllByRole("button", { name: "Select" });
@@ -1903,7 +1903,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       });
 
       const actions = document.querySelector(
-        "[data-folder-actions]",
+        "[data-library-toolbar-v2]",
       ) as HTMLElement;
       fireEvent.click(within(actions).getByRole("button", { name: "Select" }));
       const bar = screen.getByRole("group", { name: "Selection actions" });
