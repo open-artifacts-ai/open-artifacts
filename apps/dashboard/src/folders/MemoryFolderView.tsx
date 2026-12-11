@@ -828,6 +828,8 @@ export function MemoryFolderView({
           <div
             className={`oa-mem-global-zone${dropTargetId === folder.parentId ? " oa-mem-drop-target" : ""}`}
             data-memory-global-drop=""
+            role="group"
+            aria-label="Move to Global memories"
             onDragOver={(e) =>
               handleDragOver(
                 e as unknown as DragEvent,

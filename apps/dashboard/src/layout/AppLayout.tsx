@@ -716,12 +716,11 @@ function Link({
             <span
               data-inbox-count={countLabel ? undefined : ""}
               data-nav-count={countLabel ? "" : undefined}
-              role={countLabel ? "img" : undefined}
-              aria-label={countLabel ? `${count} ${countLabel}` : undefined}
               title={countLabel ? `${count} ${countLabel}` : undefined}
               className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
             >
               {count}
+              {countLabel && <span className="sr-only"> {countLabel}</span>}
             </span>
           )}
           {typeof attention === "string" ? (

@@ -638,7 +638,8 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     mount(`/f/${MEMORY_ROOT_ID}`);
     await waitFor(() => expect(railBadge()).not.toBeNull());
     expect(railBadge()).toHaveTextContent("2");
-    expect(railBadge()).toHaveAttribute("aria-label", "2 pending approval");
+    expect(railBadge()).toHaveAttribute("title", "2 pending approval");
+    expect(railBadge()).toHaveTextContent("2 pending approval");
   });
 
   it("hides the badge when nothing is pending", async () => {
