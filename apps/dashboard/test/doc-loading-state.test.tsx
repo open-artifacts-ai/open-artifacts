@@ -151,19 +151,31 @@ describe("Docs loading state (#4276)", () => {
       );
     });
 
-    it("retry returns to skeleton and clears timeout", async () => {
+    it("retry returns to skeleton and clears timeout even before reconnect syncs", async () => {
       const p = fakeProviders();
       render(<DocEditor {...base} canEdit makeProvider={p.make} />);
 
       await settle(LOAD_TIMEOUT_MS + 10);
+      expect(document.querySelector(".oa-doc-hairline")).toBeNull();
 
       const retry = document.querySelector("[data-doc-retry]") as HTMLElement;
       expect(retry).toBeTruthy();
+
+      const last = p.made.last;
+      expect(last).toBeTruthy();
+      const reconnectSpy = vi
+        .spyOn(last as NonNullable<typeof last>, "connect")
+        .mockImplementation(() => {});
 
       act(() => retry.click());
       await settle(10);
 
       expect(document.querySelector(".oa-doc-timeout")).toBeNull();
+      expect(document.querySelector(".oa-doc-skel")).toBeTruthy();
+
+      await settle(LOAD_TIMEOUT_MS + 10);
+      expect(document.querySelector(".oa-doc-timeout")).toBeTruthy();
+      reconnectSpy.mockRestore();
     });
   });
 

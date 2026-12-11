@@ -971,12 +971,23 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 }
 
 /* #4276: Docs loading state — skeleton, hairline, timeout, and dimming. */
+.oa-doc {
+  --oa-skel-a: #eceef1;
+  --oa-skel-b: #f6f7f9;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-doc {
+    --oa-skel-a: #24282e;
+    --oa-skel-b: #2d323a;
+  }
+}
+:root[data-theme="dark"] .oa-doc {
+  --oa-skel-a: #24282e;
+  --oa-skel-b: #2d323a;
+}
 .oa-doc[data-loading] .oa-doc-toolbar {
   opacity: 0.42;
   pointer-events: none;
-}
-.oa-doc[data-loading] .oa-doc-toolbar[role="toolbar"] {
-  /* also mark as disabled for a11y */
 }
 .oa-doc[data-loading] .oa-doc-bottom-dock,
 .oa-doc[data-loading] .oa-float-pill {

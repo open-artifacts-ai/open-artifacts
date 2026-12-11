@@ -721,7 +721,9 @@ function Loaded({
     ],
   );
   const [askOpen, setAskOpen] = useState(false);
-  const loadingPhase = useDocLoadingPhase(snap.synced);
+  const { phase: loadingPhase, retry: retryLoading } = useDocLoadingPhase(
+    snap.synced,
+  );
   const showConnecting = useShowConnecting(loadingPhase);
   const loading = loadingPhase !== null;
   const showBottomBar =
@@ -803,7 +805,10 @@ function Loaded({
           {loading && loadingPhase && (
             <DocLoadingSkeleton
               phase={loadingPhase}
-              onRetry={() => room.reconnect()}
+              onRetry={() => {
+                retryLoading();
+                room.reconnect();
+              }}
             />
           )}
           {!loading && onCommentSelection && (

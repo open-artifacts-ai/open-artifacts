@@ -9,10 +9,14 @@ const FADE_IN_MS = 180;
 
 export type DocLoadingPhase = "grace" | "skeleton" | "timeout";
 
-export function useDocLoadingPhase(synced: boolean): DocLoadingPhase | null {
+export function useDocLoadingPhase(synced: boolean): {
+  phase: DocLoadingPhase | null;
+  retry: () => void;
+} {
   const [phase, setPhase] = useState<DocLoadingPhase | null>(
     synced ? null : "grace",
   );
+  const [attempt, setAttempt] = useState(0);
   const syncedOnce = useRef(synced);
   if (synced) syncedOnce.current = true;
 
@@ -22,15 +26,26 @@ export function useDocLoadingPhase(synced: boolean): DocLoadingPhase | null {
       return;
     }
 
-    setPhase("grace");
-    const skelTimer = setTimeout(() => setPhase("skeleton"), SKELETON_GRACE_MS);
-    const timeoutTimer = setTimeout(() => setPhase("timeout"), LOAD_TIMEOUT_MS);
+    if (attempt === 0) {
+      setPhase("grace");
+      const skelTimer = setTimeout(
+        () => setPhase("skeleton"),
+        SKELETON_GRACE_MS,
+      );
+      const timeoutTimer = setTimeout(
+        () => setPhase("timeout"),
+        LOAD_TIMEOUT_MS,
+      );
+      return () => {
+        clearTimeout(skelTimer);
+        clearTimeout(timeoutTimer);
+      };
+    }
 
-    return () => {
-      clearTimeout(skelTimer);
-      clearTimeout(timeoutTimer);
-    };
-  }, []);
+    setPhase("skeleton");
+    const timeoutTimer = setTimeout(() => setPhase("timeout"), LOAD_TIMEOUT_MS);
+    return () => clearTimeout(timeoutTimer);
+  }, [attempt]);
 
   useEffect(() => {
     if (synced) {
@@ -39,14 +54,20 @@ export function useDocLoadingPhase(synced: boolean): DocLoadingPhase | null {
     }
   }, [synced]);
 
-  return syncedOnce.current ? null : phase;
+  const retry = () => {
+    if (syncedOnce.current) return;
+    setPhase("skeleton");
+    setAttempt((n) => n + 1);
+  };
+
+  return { phase: syncedOnce.current ? null : phase, retry };
 }
 
 export function useShowConnecting(phase: DocLoadingPhase | null): boolean {
   const [show, setShow] = useState(false);
 
   useEffect(() => {
-    if (phase === "skeleton" || phase === "timeout") {
+    if (phase === "skeleton") {
       const t = setTimeout(
         () => setShow(true),
         LOADER_DELAY_MS - SKELETON_GRACE_MS,
@@ -66,17 +87,6 @@ export function DocLoadingSkeleton({
   phase: DocLoadingPhase;
   onRetry: () => void;
 }) {
-  const [retrying, setRetrying] = useState(false);
-
-  const handleRetry = () => {
-    setRetrying(true);
-    onRetry();
-  };
-
-  useEffect(() => {
-    if (phase !== "timeout" && retrying) setRetrying(false);
-  }, [phase, retrying]);
-
   if (phase === "grace") {
     return (
       <div
@@ -99,7 +109,7 @@ export function DocLoadingSkeleton({
           type="button"
           variant="outline"
           size="sm"
-          onClick={handleRetry}
+          onClick={onRetry}
           data-doc-retry=""
         >
           {RetryIcon}
