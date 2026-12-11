@@ -636,7 +636,7 @@ function Link({
     : null;
   const activeDrop = canDropRoot && dnd.dragging ? dropState : null;
   const handleDragOver = (e: DragEvent<HTMLLIElement>) => {
-    if (!dropInfo || !dnd.isDragging()) return;
+    if (!dropInfo || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     const res = dnd.validateDrop(dropInfo);
@@ -656,7 +656,7 @@ function Link({
     setDropState(null);
   };
   const handleDrop = (e: DragEvent<HTMLLIElement>) => {
-    if (!dropInfo || !dnd.isDragging()) return;
+    if (!dropInfo || !dnd.ownsDrag(e)) return;
     e.preventDefault();
     e.stopPropagation();
     setDropState(null);

@@ -10,13 +10,23 @@ import {
 } from "@oa/ui/shadcn";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { filesFromDrop, filterIgnored } from "./collect";
+import { isExternalFileDrag } from "./fileDrag";
 import { convertHeicPhotos } from "./heic";
 import { KINDS_LINE } from "./openable";
 import { UploadDialog } from "./UploadDialog";
 import "./upload.css";
 import { toast } from "../layout/toast";
 
-const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes("Files");
+/**
+ * #4332: how long dragover may go quiet before the overlay is taken as stale.
+ * Browsers may space dragovers up to ~550ms while the pointer holds still
+ * (HTML spec: 350ms ± 200ms), so this sits well clear of that; a dragover
+ * after it fires brings the overlay straight back.
+ */
+export const DRAG_SILENCE_MS = 1500;
+
+const overPopover = (e: DragEvent) =>
+  e.target instanceof Element && !!e.target.closest("[data-upload-popover]");
 
 const UploadIcon = () => (
   <svg
@@ -142,35 +152,43 @@ export function DropZone({
     // dragover fires continuously during a drag; silence means the drag ended unseen.
     const arm = () => {
       clearTimeout(stuck);
-      stuck = setTimeout(reset, 400);
+      stuck = setTimeout(reset, DRAG_SILENCE_MS);
     };
-    const enter = (e: DragEvent) => {
-      if (!hasFiles(e)) return;
-      if (
-        popoverOpenRef.current &&
-        e.target instanceof Element &&
-        e.target.closest("[data-upload-popover]")
-      )
-        return;
-      e.preventDefault();
-      depth++;
+    const show = () => {
       arm();
       setDragging(true);
       root.classList.add("oa-file-drag");
     };
+    // #4332: the open popover is its own drop target, so no overlay over it;
+    // the event is still cancelled first, or Chrome may take the drop.
+    const onPopover = (e: DragEvent) =>
+      popoverOpenRef.current && overPopover(e);
+    const enter = (e: DragEvent) => {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      if (onPopover(e)) return;
+      depth++;
+      show();
+    };
     const leave = (e: DragEvent) => {
-      if (!hasFiles(e)) return;
+      if (!isExternalFileDrag(e)) return;
       if (--depth <= 0) reset();
     };
     const over = (e: DragEvent) => {
-      if (!hasFiles(e)) return;
+      if (!isExternalFileDrag(e)) return;
       e.preventDefault();
       if (depth > 0) arm();
+      else if (!onPopover(e)) {
+        // The drag is still over the page after a silence reset or a
+        // miscounted leave: bring the overlay back rather than drop blind.
+        depth = 1;
+        show();
+      }
     };
     // Pointer events never fire mid-drag, so one means the overlay is stale.
     const stale = () => depth > 0 && reset();
     const drop = (e: DragEvent) => {
-      if (!hasFiles(e) || !e.dataTransfer) return;
+      if (!isExternalFileDrag(e) || !e.dataTransfer) return;
       e.preventDefault();
       reset();
       if (busy.current)
@@ -430,25 +448,27 @@ export function DropZone({
           />
         </span>
       )}
-      {dragging && (
-        <div className="up-drop" role="presentation">
-          <div className="up-zone">
-            <div className="up-icon">
-              <UploadIcon />
-            </div>
-            <h2>Drop files to create an artifact</h2>
-            <p>
-              One file makes one artifact; several files dropped together make
-              one multi-file artifact.
-            </p>
-            <p className="up-kinds">{KINDS_LINE}</p>
-            <div className="up-foot">
-              Up to 25 MB per file and 100 MB per drop · Visibility starts as
-              Private
-            </div>
+      {/* #4332: always mounted, only hidden. Chrome sends `drop` to the node
+          hovered at the last drag update; unmounting this mid-drag (a pause,
+          a reset) would aim the drop at a detached node no listener hears,
+          and Chrome would open the file in the tab. */}
+      <div className="up-drop" role="presentation" hidden={!dragging}>
+        <div className="up-zone">
+          <div className="up-icon">
+            <UploadIcon />
+          </div>
+          <h2>Drop files to create an artifact</h2>
+          <p>
+            One file makes one artifact; several files dropped together make one
+            multi-file artifact.
+          </p>
+          <p className="up-kinds">{KINDS_LINE}</p>
+          <div className="up-foot">
+            Up to 25 MB per file and 100 MB per drop · Visibility starts as
+            Private
           </div>
         </div>
-      )}
+      </div>
       {!button && enabled && (
         <input
           ref={filePicker}
