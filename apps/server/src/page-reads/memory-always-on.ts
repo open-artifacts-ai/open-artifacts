@@ -198,17 +198,21 @@ export async function findMemoryAlwaysOnProposalByCard(
  * only if the memory item is still live, sealed, owned by the user, still at
  * `proposal.version`, AND still titled `proposal.title` — enforced ATOMICALLY
  * inside the UPDATE/INSERT SQL so a race or dashboard rename/restore can NEVER
- * activate wording the owner never approved. Enforces the live
- * `MEMORY_LIMITS.alwaysOnChars` complete
- * `/memory/mcp` instructions cap by demoting the coldest existing always-on
- * entries if needed (never truncating a rule).
+ * activate wording the owner never approved. Enforces the workspace's
+ * effective Always-on limit (`opts.maxBlockChars`, #4336; default
+ * `MEMORY_LIMITS.alwaysOnChars`) by demoting the coldest existing always-on
+ * entries if needed (never truncating a rule). When the existing rules alone
+ * are already over the limit (it was lowered below usage), the confirmation
+ * is refused instead: existing rules stay intact until trimmed or the limit
+ * is raised.
  */
 export async function confirmMemoryAlwaysOnProposal(
   env: Env,
   proposal: MemoryAlwaysOnProposalRow,
   now = Date.now(),
+  opts: { maxBlockChars?: number } = {},
 ): Promise<{ artifactId: string; version: number; demotedIds: string[] }> {
-  const maxBlockChars = MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
+  const maxBlockChars = opts.maxBlockChars ?? MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
   // page-read-ok: own-rows the owner's own sealed memory item, its current version, TTL, and live effective always-on status
   const item = await env.DB.prepare(
     `select a.id as id, a.title as title, a.current_version as version, v.manifest as manifest,
@@ -323,6 +327,20 @@ export async function confirmMemoryAlwaysOnProposal(
       b.createdAt - a.createdAt ||
       a.id.localeCompare(b.id),
   );
+
+  // #4336: over the limit already (lowered below usage): never demote existing
+  // rules to make room; refuse until trimmed or the limit is raised.
+  const existingChars = activeLens.reduce(
+    (sum, row, idx) => sum + row.len + (idx > 0 ? 1 : 0),
+    0,
+  );
+  if (existingChars > maxBlockChars) {
+    throw new ApiError(
+      "memory_full",
+      `Always-on memory is already ${existingChars} of ${maxBlockChars} characters. Trim an existing always-on rule or raise the limit in Settings > Experimental first.`,
+      { totalChars: existingChars, limit: maxBlockChars, overCap: true },
+    );
+  }
 
   let usedChars = candidateLen;
   const demotedIds: string[] = [];

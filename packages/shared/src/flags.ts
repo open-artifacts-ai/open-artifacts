@@ -396,10 +396,34 @@ export const EarlyAccessFeatureSchema = z.object({
 });
 export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
 
+/**
+ * Settings > Experimental's Always-on limit panel (GET/PATCH
+ * R.settingsEarlyAccess, #4336; present only while `memory.enabled` is on).
+ * `defaultLimit` is the install ceiling (Quonfig, else compiled); `usageChars`
+ * and `usageCount` are the caller's own live Global Always-on usage.
+ */
+export const MemoryAlwaysOnLimitViewSchema = z.object({
+  limit: z.number().int().min(1),
+  defaultLimit: z.number().int().min(1),
+  min: z.number().int().min(1),
+  max: z.number().int().min(1),
+  override: z.number().int().nullable(),
+  usageChars: z.number().int().min(0),
+  usageCount: z.number().int().min(0),
+});
+export type MemoryAlwaysOnLimitView = z.infer<
+  typeof MemoryAlwaysOnLimitViewSchema
+>;
+
 /** GET R.settingsEarlyAccess (Owner/Admin; 404 while labs.early_access is off). */
 export const EarlyAccessViewSchema = z.object({
   autoEnroll: z.boolean(),
   features: z.array(EarlyAccessFeatureSchema),
+  /**
+   * #4336: the Memory Always-on character limit panel, present only while
+   * `memory.enabled` is on for this workspace (absent: fail closed).
+   */
+  memoryAlwaysOn: MemoryAlwaysOnLimitViewSchema.optional(),
 });
 export type EarlyAccessView = z.infer<typeof EarlyAccessViewSchema>;
 
@@ -412,6 +436,12 @@ export const EarlyAccessPatchSchema = z
   .object({
     autoEnroll: z.boolean().optional(),
     flags: z.record(z.string(), z.boolean()).optional(),
+    /**
+     * #4336: the workspace's Always-on character limit, a whole number in
+     * `[MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, install ceiling]` (400 otherwise);
+     * `null` resets it to the install default. 400 while `memory.enabled` is off.
+     */
+    memoryAlwaysOnLimit: z.number().int().nullable().optional(),
   })
   .strict();
 export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;

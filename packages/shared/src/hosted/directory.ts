@@ -300,6 +300,7 @@ export const AuditActionSchema = z.enum([
   "invite.accept",
   "settings.change",
   "settings.early_access_updated",
+  "settings.memory_always_on_limit_updated",
   "audit.export",
   "ask.approve",
   "ask.withdraw",

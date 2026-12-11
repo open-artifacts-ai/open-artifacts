@@ -131,6 +131,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "site.delete": "security",
   "settings.change": "security",
   "settings.early_access_updated": "security",
+  "settings.memory_always_on_limit_updated": "security",
   "features.change": "security",
 
   // Plan
@@ -875,6 +876,12 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   },
   "features.change": () => "Changed enabled workspace features",
   "settings.early_access_updated": () => "Updated Early Access features",
+  "settings.memory_always_on_limit_updated": (e) => {
+    const to = num(e.detail?.to);
+    return to !== null
+      ? `Set the Always-on memory limit to ${to.toLocaleString("en-US")} characters`
+      : "Reset the Always-on memory limit to the default";
+  },
 
   // Plan
   "plan.change": (e) => {

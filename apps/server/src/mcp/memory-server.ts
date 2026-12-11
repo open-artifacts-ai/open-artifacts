@@ -2,6 +2,7 @@ import { type CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import {
   ForgetMemoryInputSchema,
   LoadMemoryInputSchema,
+  MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_MCP_PATH,
   type Member,
   MemoryReadInputSchema,
@@ -14,6 +15,7 @@ import {
 import { withAccessCache } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { offlineFlags } from "../flags/index.js";
+import { memoryAlwaysOnCeiling } from "../flags/memory-limit.js";
 import { ApiError, isD1QuotaError, isStorageFailure } from "../http/errors.js";
 import { logError } from "../log.js";
 import type { RequestCaller } from "../page-reads/index.js";
@@ -103,7 +105,13 @@ export async function loadPerUserAlwaysOn(
 ): Promise<AlwaysOnItem[]> {
   if (!(await wantsMemoryInstructions(req))) return [];
   if (!(await isMemoryEnabled(env, ctx, user))) return [];
-  return await loadAlwaysOnForInstructions(env, user.id, ctx, { credential });
+  // #4336: budget at the install ceiling, never a workspace override lowered
+  // below usage, so lowering the limit never stops an existing rule loading.
+  const maxChars = await memoryAlwaysOnCeiling(env, user, ctx);
+  return await loadAlwaysOnForInstructions(env, user.id, ctx, {
+    credential,
+    maxChars,
+  });
 }
 
 function memoryErrorResult(e: unknown): CallToolResult {
@@ -180,8 +188,11 @@ function memoryResult(
  * `memory_search`, `memory_read`) gated behind Quonfig `memory.enabled`.
  */
 export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
-  const hotAlwaysOn = selectHotAlwaysOn(ctx.alwaysOn ?? []);
-  const instructions = memoryInstructions({ alwaysOn: hotAlwaysOn });
+  // #4336: `ctx.alwaysOn` was budgeted at the install ceiling when loaded
+  // (loadPerUserAlwaysOn); the hard max here only keeps a bad value bounded.
+  const maxChars = MEMORY_ALWAYS_ON_LIMIT_BOUNDS.hardMax;
+  const hotAlwaysOn = selectHotAlwaysOn(ctx.alwaysOn ?? [], maxChars);
+  const instructions = memoryInstructions({ alwaysOn: hotAlwaysOn, maxChars });
   const server = new McpServer(
     { name: "open-artifacts-memory", version: VERSION },
     {

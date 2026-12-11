@@ -1,7 +1,6 @@
 import {
   ASK_QUESTION_MAX,
   COMMENT_BODY_MAX,
-  MEMORY_LIMITS,
   type Member,
   type MemoryAlwaysOnProposalRef,
   type MemorySource,
@@ -11,6 +10,7 @@ import {
 } from "@oa/shared";
 import { authorize, callerOf } from "../auth/authz.js";
 import type { Env } from "../env.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
@@ -146,7 +146,10 @@ export async function attachAlwaysOnConfirmCard(args: {
     caller: args.caller,
   };
 
-  const currentSummary = await memoryConsentSummary(env, user.id);
+  const [currentSummary, alwaysOnLimit] = await Promise.all([
+    memoryConsentSummary(env, user.id),
+    resolveMemoryAlwaysOnLimit(env, user),
+  ]);
   const ruleText = body.trim() ? `${title}: ${body.trim()}` : title;
   const ruleChars = `- ${title}: ${body}`.length;
 
@@ -213,7 +216,7 @@ export async function attachAlwaysOnConfirmCard(args: {
           ruleText,
           ruleChars,
           currentAlwaysOnChars: currentSummary.alwaysOnChars,
-          maxAlwaysOnChars: MEMORY_LIMITS.alwaysOnChars,
+          maxAlwaysOnChars: alwaysOnLimit.limit,
           options: {
             always: confirmOptionId,
             regular: rejectOptionId,
@@ -370,7 +373,16 @@ export async function memoryAlwaysOnDecision(
             "Shared memory is not enabled on this instance.",
           );
         }
-        const res = await confirmMemoryAlwaysOnProposal(env, proposal);
+        // #4336: confirm against the workspace's effective Always-on limit.
+        const { limit } = await resolveMemoryAlwaysOnLimit(env, user, ctx, {
+          allowStale: false,
+        });
+        const res = await confirmMemoryAlwaysOnProposal(
+          env,
+          proposal,
+          Date.now(),
+          { maxBlockChars: limit },
+        );
         return {
           alwaysOn: true,
           artifactId: res.artifactId,

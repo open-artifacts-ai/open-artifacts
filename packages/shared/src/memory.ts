@@ -31,6 +31,71 @@ export const MEMORY_LIMITS = {
   summaryMax: 200,
 } as const;
 
+// ----------------------------------------- configurable always-on limit (#4336)
+
+/**
+ * The typed `int` Quonfig config holding the hosted install's Always-on
+ * default and ceiling (#4336, Layer 1). Absent (self-hosted, offline) or
+ * malformed, the compiled `MEMORY_LIMITS.alwaysOnChars` applies.
+ */
+export const MEMORY_ALWAYS_ON_LIMIT_CONFIG = "memory.always_on_max_chars";
+
+/** The D1 `settings` key of a workspace's Always-on limit override (#4336, Layer 2). */
+export const MEMORY_ALWAYS_ON_LIMIT_SETTING = "memory_always_on_limit";
+
+/**
+ * Safe bounds for the Always-on limit (#4336). `min` is the lowest a
+ * workspace may set; `hardMax` caps any install ceiling, so a bad Quonfig
+ * value can never make session instructions unbounded (the global memory
+ * scope holds 256 KB, so more could never load anyway).
+ */
+export const MEMORY_ALWAYS_ON_LIMIT_BOUNDS = {
+  min: 1_500,
+  hardMax: 200_000,
+} as const;
+
+/** The quick presets Settings > Experimental offers (DoR SWC3gmnPxYQoaqVe). */
+export const MEMORY_ALWAYS_ON_LIMIT_PRESETS = [
+  1_500, 10_000, 50_000, 100_000,
+] as const;
+
+/** Approximate tokens for a char count (4 characters per token). */
+export const approxTokens = (chars: number): number => Math.round(chars / 4);
+
+/**
+ * The install ceiling from a raw Quonfig value: a finite integer (a number,
+ * or an int64 sent as a decimal string) clamped into
+ * `[min, hardMax]`; anything else falls back to the compiled default.
+ */
+export function clampAlwaysOnCeiling(raw: unknown): number {
+  const n =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string" && /^-?\d+$/.test(raw.trim())
+        ? Number(raw.trim())
+        : Number.NaN;
+  if (!Number.isSafeInteger(n)) return MEMORY_LIMITS.alwaysOnChars;
+  return Math.min(
+    MEMORY_ALWAYS_ON_LIMIT_BOUNDS.hardMax,
+    Math.max(MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, n),
+  );
+}
+
+/**
+ * The limit a workspace runs at: its override clamped into
+ * `[min, ceiling]`, or the ceiling when it has none.
+ */
+export function effectiveAlwaysOnLimit(
+  ceiling: number,
+  override: number | null,
+): number {
+  if (override === null) return ceiling;
+  return Math.min(
+    ceiling,
+    Math.max(MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min, override),
+  );
+}
+
 /** Extracts the normalized pathname of an OAuth resource URI or path. */
 function resourcePath(raw: string): string {
   const s = raw.trim();

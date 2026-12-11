@@ -61,6 +61,8 @@ import {
   isRuntimeFlagKey,
   LABS_EARLY_ACCESS_FLAG,
   type LabsPrefs,
+  MEMORY_FLAG,
+  type MemoryAlwaysOnLimitView,
   type RuntimeFlagKey,
   type RuntimeFlags,
 } from "../flags.js";
@@ -88,6 +90,12 @@ import {
   usageLimit,
   VERSIONS_PAGE_SIZE,
 } from "../limits.js";
+import {
+  clampAlwaysOnCeiling,
+  effectiveAlwaysOnLimit,
+  MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
+  MEMORY_LIMITS,
+} from "../memory.js";
 import { BUS_MACHINES_PAUSED_HEADER, R, viewerPath } from "../routes.js";
 import {
   ArtifactPatchSchema,
@@ -283,6 +291,21 @@ export type MockOptions = {
    * true shows as locked by rollout. Each PATCH also updates Me.flags.
    */
   earlyAccess?: Partial<LabsPrefs>;
+  /**
+   * #4336: the Memory Always-on limit panel on R.settingsEarlyAccess (shown
+   * while memory.enabled is on): the install ceiling (default
+   * MEMORY_LIMITS.alwaysOnChars), the stored override, and the caller's
+   * Global Always-on usage. `failPatch` makes a limit PATCH answer 500;
+   * `holdPatch` never answers one (the Saving state, for shots).
+   */
+  memoryAlwaysOn?: {
+    ceiling?: number;
+    override?: number | null;
+    usageChars?: number;
+    usageCount?: number;
+    failPatch?: boolean;
+    holdPatch?: boolean;
+  };
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -638,7 +661,31 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       );
     return null;
   };
+  // #4336: the Always-on limit, as services/early-access.ts serves it.
+  const memLimit = {
+    ceiling: clampAlwaysOnCeiling(
+      opts.memoryAlwaysOn?.ceiling ?? MEMORY_LIMITS.alwaysOnChars,
+    ),
+    override: opts.memoryAlwaysOn?.override ?? null,
+    usageChars: opts.memoryAlwaysOn?.usageChars ?? 771,
+    usageCount: opts.memoryAlwaysOn?.usageCount ?? 3,
+  };
+  const memoryAlwaysOnView = (): MemoryAlwaysOnLimitView | undefined => {
+    if (!me.flags[LABS_EARLY_ACCESS_FLAG] || !me.flags[MEMORY_FLAG])
+      return undefined;
+    const limit = effectiveAlwaysOnLimit(memLimit.ceiling, memLimit.override);
+    return {
+      limit,
+      defaultLimit: memLimit.ceiling,
+      min: MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min,
+      max: memLimit.ceiling,
+      override: memLimit.override === null ? null : limit,
+      usageChars: memLimit.usageChars,
+      usageCount: memLimit.usageCount,
+    };
+  };
   const earlyAccessView = () => ({
+    ...(memoryAlwaysOnView() ? { memoryAlwaysOn: memoryAlwaysOnView() } : {}),
     autoEnroll: labs.autoEnroll,
     features: earlyAccessFlagKeys().map((key): EarlyAccessFeature => {
       const entry = betaCatalogEntry(key);
@@ -2950,6 +2997,26 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (refused) return refused;
       const r = await body(request, EarlyAccessPatchSchema);
       if (r.error) return r.error;
+      const nextLimit = r.data.memoryAlwaysOnLimit;
+      if (nextLimit !== undefined) {
+        if (!memoryAlwaysOnView())
+          return badRequest("Shared memory is not enabled on this workspace");
+        const { min } = MEMORY_ALWAYS_ON_LIMIT_BOUNDS;
+        if (
+          nextLimit !== null &&
+          (nextLimit < min || nextLimit > memLimit.ceiling)
+        )
+          return badRequest(
+            `Enter a whole number between ${min.toLocaleString("en-US")} and ${memLimit.ceiling.toLocaleString("en-US")} characters.`,
+          );
+        if (opts.memoryAlwaysOn?.holdPatch) await new Promise(() => {});
+        if (opts.memoryAlwaysOn?.failPatch)
+          return err("internal", "Internal error");
+        memLimit.override =
+          nextLimit === null || nextLimit === memLimit.ceiling
+            ? null
+            : nextLimit;
+      }
       const changes = Object.entries(r.data.flags ?? {});
       for (const [key] of changes)
         if (!isRuntimeFlagKey(key) || !betaCatalogEntry(key))

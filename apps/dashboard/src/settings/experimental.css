@@ -388,3 +388,285 @@
   color: var(--oa-text-muted);
   max-width: 44ch;
 }
+
+/* Memory Always-on character limit (#4336), nested under Shared Memory.
+   Ported from SWC3gmnPxYQoaqVe v1
+   (https://artifacts.leourbina.com/a/SWC3gmnPxYQoaqVe). The warning border is
+   a token the product doesn't have yet; the design's values, light and dark. */
+:root {
+  --xp-warning-border: #dfba6a;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --xp-warning-border: #6e521e;
+  }
+}
+:root[data-theme="dark"] {
+  --xp-warning-border: #6e521e;
+}
+
+.xp-cap {
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  border-radius: 9px;
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin-top: 2px;
+}
+.xp-cap-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.xp-cap-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.xp-cap-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--oa-accent-fg);
+}
+.xp-cap-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+.xp-cap-link:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.xp-cap-link:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.xp-cap-usage {
+  display: grid;
+  gap: 5px;
+}
+.xp-cap-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+.xp-cap-meta strong {
+  color: var(--oa-text);
+  font-weight: 600;
+}
+.xp-cap-meta.over strong {
+  color: var(--oa-warning);
+}
+.xp-meter {
+  height: 5px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--oa-divider);
+  overflow: hidden;
+}
+.xp-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--oa-accent);
+}
+.xp-meter-fill.over {
+  background: var(--oa-warning);
+}
+
+/* Presets */
+.xp-presets {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.xp-preset {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.xp-preset:hover:not(:disabled) {
+  border-color: var(--oa-border-strong);
+  color: var(--oa-text);
+}
+.xp-preset[aria-pressed="true"] {
+  background: var(--oa-accent-soft);
+  border-color: color-mix(in srgb, var(--oa-accent) 60%, transparent);
+  color: var(--oa-accent-fg);
+  font-weight: 600;
+}
+.xp-preset:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.xp-preset:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: 1px;
+}
+.xp-preset small {
+  font-size: 11px;
+  opacity: 0.78;
+  font-weight: 400;
+}
+
+/* Numeric input, token estimate and Save row */
+.xp-cap-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.xp-num {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  width: 172px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  overflow: hidden;
+}
+.xp-num:focus-within {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -1px;
+  border-color: var(--oa-accent);
+}
+.xp-num.err {
+  border-color: var(--oa-danger);
+}
+.xp-num input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0 8px 0 10px;
+  font-family: var(--oa-font-mono);
+  font-size: 13px;
+  color: var(--oa-text);
+  outline: none;
+}
+.xp-num-suf {
+  padding: 0 9px;
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  border-left: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+}
+.xp-tok {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--oa-text-2);
+  font-weight: 500;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  padding: 4px 9px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.xp-cap-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.xp-cap-err {
+  font-size: 12px;
+  color: var(--oa-danger);
+}
+
+/* Notices: warning, info and danger */
+.xp-cap-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.xp-cap-notice > svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin-top: 1px;
+}
+.xp-cap-notice-body {
+  flex: 1;
+  min-width: 0;
+}
+.xp-cap-notice-title {
+  font-weight: 600;
+  display: block;
+  margin-bottom: 1px;
+}
+.xp-cap-notice.warn {
+  background: var(--oa-warning-soft);
+  border: 1px solid var(--xp-warning-border);
+  color: var(--oa-text);
+}
+.xp-cap-notice.warn > svg,
+.xp-cap-notice.warn .xp-cap-notice-title {
+  color: var(--oa-warning);
+}
+.xp-cap-notice.info {
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  color: var(--oa-text-2);
+}
+.xp-cap-notice.info > svg {
+  color: var(--oa-accent-fg);
+}
+.xp-cap-notice.danger {
+  background: var(--oa-danger-soft);
+  border: 1px solid color-mix(in srgb, var(--oa-danger) 40%, transparent);
+  color: var(--oa-text);
+}
+.xp-cap-notice.danger > svg,
+.xp-cap-notice.danger .xp-cap-notice-title {
+  color: var(--oa-danger);
+}
+
+/* 390px: tighter panel, actions on their own line (DoR mobile). */
+@media (max-width: 640px) {
+  .xp-cap {
+    padding: 12px;
+    gap: 11px;
+  }
+  .xp-cap-actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

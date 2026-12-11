@@ -416,13 +416,25 @@ const resolveRaw = (
 const coerceBool = (v: unknown): boolean | undefined =>
   typeof v === "boolean" ? v : undefined;
 
-const evaluateRules = (
+/** A typed config's int value: a safe integer, or an int64 sent as a decimal string. */
+const coerceInt = (v: unknown): number | undefined => {
+  const n =
+    typeof v === "number"
+      ? v
+      : typeof v === "string" && /^-?\d+$/.test(v.trim())
+        ? Number(v.trim())
+        : Number.NaN;
+  return Number.isSafeInteger(n) ? n : undefined;
+};
+
+const evaluateRules = <T>(
   configKey: string,
   rules: readonly FlagRule[],
   contexts: FlagContexts,
   snapshot: FlagSnapshot,
   visited: Set<string>,
-): boolean | undefined => {
+  coerce: (v: unknown) => T | undefined,
+): T | undefined => {
   for (const rule of rules) {
     const matched = matchesAll(
       rule.criteria ?? [],
@@ -431,18 +443,21 @@ const evaluateRules = (
       visited,
     );
     if (matched === undefined) return undefined; // unknown criterion (cycle)
-    if (matched) return coerceBool(resolveRaw(configKey, rule.value, contexts));
+    if (matched) return coerce(resolveRaw(configKey, rule.value, contexts));
   }
   return undefined;
 };
 
-const evaluateConfig = (
+const evaluateConfig = <T = boolean>(
   config: FlagConfig,
   envId: string | undefined,
   contexts: FlagContexts,
   snapshot: FlagSnapshot,
   visited: Set<string>,
-): boolean | undefined => {
+  coerce: (v: unknown) => T | undefined = coerceBool as (
+    v: unknown,
+  ) => T | undefined,
+): T | undefined => {
   // Environment rules first (top-to-bottom), then the default rules.
   if (envId && config.environment?.id === envId) {
     const env = evaluateRules(
@@ -451,6 +466,7 @@ const evaluateConfig = (
       contexts,
       snapshot,
       visited,
+      coerce,
     );
     if (env !== undefined) return env;
   }
@@ -460,8 +476,35 @@ const evaluateConfig = (
     contexts,
     snapshot,
     visited,
+    coerce,
   );
 };
+
+/**
+ * A typed `int` config's value for these contexts (#4336), e.g.
+ * `memory.always_on_max_chars`: `undefined` when the key is absent, is a
+ * segment, matches no rule, or its matched value is not a safe integer (a
+ * float, a boolean, garbage). The caller applies its own fallback and bounds.
+ */
+export function evaluateIntConfig(
+  snapshot: FlagSnapshot,
+  envId: string | undefined,
+  contexts: FlagContexts,
+  key: string,
+): number | undefined {
+  const config = snapshot.configs.find(
+    (c) => c.key === key && c.type !== "segment",
+  );
+  if (!config) return undefined;
+  return evaluateConfig(
+    config,
+    envId,
+    contexts,
+    snapshot,
+    new Set(),
+    coerceInt,
+  );
+}
 
 /**
  * The Quonfig config key of a runtime flag's emergency kill switch (#4308):

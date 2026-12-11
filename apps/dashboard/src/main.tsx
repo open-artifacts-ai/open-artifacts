@@ -1134,6 +1134,27 @@ async function startMocks() {
     commentSignoffViewers: params.get("signoff") === "viewers",
     // &flags=comments.ask_cards_v2 (#3947): runtime feature flags in Me.flags.
     flags: parseFlagOverrides(params.get("flags") ?? undefined),
+    // &flags=labs.early_access=1,memory.enabled=1 (#4336): Settings >
+    // Experimental's Always-on limit; &memlimit=10000 a stored override,
+    // &memusage=14200 the usage, &memceiling=150000 the install ceiling,
+    // &memfail=1 every limit save refused, &memhold=1 every save held.
+    // &ea=memory.enabled (#4308): the workspace's own Early Access opt-ins.
+    ...(params.has("ea") && {
+      earlyAccess: { enabled: (params.get("ea") ?? "").split(",") as never },
+    }),
+    memoryAlwaysOn: {
+      ...(params.has("memlimit") && {
+        override: Number(params.get("memlimit")),
+      }),
+      ...(params.has("memusage") && {
+        usageChars: Number(params.get("memusage")),
+      }),
+      ...(params.has("memceiling") && {
+        ceiling: Number(params.get("memceiling")),
+      }),
+      failPatch: params.get("memfail") === "1",
+      holdPatch: params.get("memhold") === "1",
+    },
     // ?mock=decisions (#2381 S2): decided asks for the Decisions tab.
     commentDecisions: params.get("mock") === "decisions",
     // ?mock=withdrawn (#2511): asks in each withdrawn state.

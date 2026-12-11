@@ -382,7 +382,7 @@ export const R = {
   loginFirstInviteSeen: "/api/v1/settings/login/first-invite-seen",
   /** PUT LoginSeatLimitPut -> LoginSettings: the domain join's seat limit (owner only; audited settings.change). #2580 */
   loginSeatLimit: "/api/v1/settings/login/seat-limit",
-  /** #4308: GET -> EarlyAccessView; PATCH EarlyAccessPatch -> EarlyAccessView. Owner/Admin (403 admins_only otherwise); 404 while labs.early_access is off. Audited settings.early_access_updated. */
+  /** #4308: GET -> EarlyAccessView; PATCH EarlyAccessPatch -> EarlyAccessView. Owner/Admin (403 admins_only otherwise); 404 while labs.early_access is off. Audited settings.early_access_updated; #4336 `memoryAlwaysOnLimit` audited settings.memory_always_on_limit_updated. */
   settingsEarlyAccess: "/api/v1/settings/early-access",
   /**
    * GET -> Usage: today's (UTC) free-plan counts. Also `cpu_limit_hits`

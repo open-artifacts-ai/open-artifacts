@@ -86,6 +86,17 @@ export function applyEarlyAccessLocal(
     }
   }
   const autoEnroll = patch.autoEnroll ?? view.autoEnroll;
+  // #4336: the Always-on limit moves at once; null (or the default) resets.
+  let memoryAlwaysOn = view.memoryAlwaysOn;
+  if (memoryAlwaysOn && patch.memoryAlwaysOnLimit !== undefined) {
+    const next = patch.memoryAlwaysOnLimit;
+    const reset = next === null || next === memoryAlwaysOn.defaultLimit;
+    memoryAlwaysOn = {
+      ...memoryAlwaysOn,
+      limit: reset ? memoryAlwaysOn.defaultLimit : next,
+      override: reset ? null : next,
+    };
+  }
   if (patch.autoEnroll !== undefined)
     // RUNTIME_FLAGS order puts a parent before what requires it.
     for (const f of features) {
@@ -96,7 +107,11 @@ export function applyEarlyAccessLocal(
       });
       f.enabled = autoEnroll && parentsOn;
     }
-  return { autoEnroll, features };
+  return {
+    autoEnroll,
+    features,
+    ...(memoryAlwaysOn ? { memoryAlwaysOn } : {}),
+  };
 }
 
 /**
@@ -120,7 +135,13 @@ export function useEarlyAccessPatch(outside?: (key: string) => boolean) {
         );
       return { before };
     },
-    onSuccess: (view) => qc.setQueryData(qk.earlyAccess, view),
+    onSuccess: (view, patch) => {
+      qc.setQueryData(qk.earlyAccess, view);
+      // #4336: the Memory meter and open always-on proposal cards read the
+      // limit from the Memory folder's detail; refetch it.
+      if (patch.memoryAlwaysOnLimit !== undefined)
+        void qc.invalidateQueries({ queryKey: ["folders", "detail"] });
+    },
     onError: (_e, _patch, ctx) => {
       if (ctx?.before) qc.setQueryData(qk.earlyAccess, ctx.before);
       void qc.invalidateQueries({ queryKey: qk.earlyAccess });

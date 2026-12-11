@@ -37,16 +37,17 @@ export type AlwaysOnItem = {
   hitCount?: number;
 };
 
-/** The always-on rules block would pass the `MEMORY_LIMITS.alwaysOnChars` cap. Refused, never cut short. */
+/** The always-on rules block would pass its cap (`MEMORY_LIMITS.alwaysOnChars` by default). Refused, never cut short. */
 export class AlwaysOnTooLargeError extends Error {
   readonly chars: number;
-  readonly max = MEMORY_ALWAYS_ON_MAX_CHARS;
-  constructor(chars: number) {
+  readonly max: number;
+  constructor(chars: number, max: number = MEMORY_ALWAYS_ON_MAX_CHARS) {
     super(
-      `The always-on memory block is ${chars} characters; the most allowed is ${MEMORY_ALWAYS_ON_MAX_CHARS}.`,
+      `The always-on memory block is ${chars} characters; the most allowed is ${max}.`,
     );
     this.name = "AlwaysOnTooLargeError";
     this.chars = chars;
+    this.max = max;
   }
 }
 
@@ -76,6 +77,7 @@ function sortAlwaysOn(items: readonly AlwaysOnItem[]): AlwaysOnItem[] {
  */
 export function selectHotAlwaysOn(
   items: readonly AlwaysOnItem[],
+  maxChars: number = MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS,
 ): AlwaysOnItem[] {
   const ordered = sortAlwaysOn(items);
   const kept: AlwaysOnItem[] = [];
@@ -83,7 +85,7 @@ export function selectHotAlwaysOn(
   for (const item of ordered) {
     const lineLen = `- ${item.title}: ${item.body}`.length;
     const sep = kept.length > 0 ? 1 : 0;
-    if (chars + sep + lineLen > MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS) continue;
+    if (chars + sep + lineLen > maxChars) continue;
     chars += sep + lineLen;
     kept.push(item);
   }
@@ -98,12 +100,13 @@ export function selectHotAlwaysOn(
  */
 export function renderAlwaysOn(
   items: readonly AlwaysOnItem[],
-  maxChars = MEMORY_ALWAYS_ON_MAX_CHARS,
+  maxChars: number = MEMORY_ALWAYS_ON_MAX_CHARS,
 ): string {
   const block = sortAlwaysOn(items)
     .map((i) => `- ${i.title}: ${i.body}`)
     .join("\n");
-  if (block.length > maxChars) throw new AlwaysOnTooLargeError(block.length);
+  if (block.length > maxChars)
+    throw new AlwaysOnTooLargeError(block.length, maxChars);
   return block;
 }
 
@@ -116,7 +119,12 @@ export function renderAlwaysOn(
  */
 export function memoryInstructions(opts: {
   alwaysOn: readonly AlwaysOnItem[];
+  /** #4336: the install ceiling the rules were loaded under (default `MEMORY_ALWAYS_ON_MAX_CHARS`). */
+  maxChars?: number;
 }): string {
-  const block = renderAlwaysOn(opts.alwaysOn, MEMORY_ALWAYS_ON_MAX_CHARS);
+  const block = renderAlwaysOn(
+    opts.alwaysOn,
+    opts.maxChars ?? MEMORY_ALWAYS_ON_MAX_CHARS,
+  );
   return block ? `${memoryPreamble}\n\n${block}` : memoryPreamble;
 }
