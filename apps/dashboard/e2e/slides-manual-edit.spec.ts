@@ -199,8 +199,7 @@ async function wireSlidesMock(
         if (req.method === "GET" && p === "/api/v1/me") {
           const orig = await realFetch(input, init);
           const data = (await orig.json()) as Record<string, unknown>;
-          meId =
-            (data.user as { id?: string } | undefined)?.id ?? meId;
+          meId = (data.user as { id?: string } | undefined)?.id ?? meId;
           const flags = ((data.flags as Record<string, boolean>) ??
             {}) as Record<string, boolean>;
           return new Response(
@@ -227,9 +226,7 @@ async function wireSlidesMock(
               format: "slides",
               currentVersion,
               comments: true,
-              ...(canEdit
-                ? {}
-                : { access: "viewer", shareRole: "commenter" }),
+              ...(canEdit ? {} : { access: "viewer", shareRole: "commenter" }),
               can: {
                 edit: canEdit,
                 delete: canEdit,
@@ -2307,9 +2304,9 @@ test.describe("Slides Suggesting mode E2E (#4232 slice 3)", () => {
         page.locator("[data-slides-visual-canvas][data-slides-suggesting]"),
       ).toBeVisible();
       // Pending suggestions read inline in Suggesting mode (Docs parity).
-      await expect(
-        page.locator("[data-slides-visual-canvas]"),
-      ).toContainText("Architecture of Color, Made Visible.");
+      await expect(page.locator("[data-slides-visual-canvas]")).toContainText(
+        "Architecture of Color, Made Visible.",
+      );
 
       await openSlidesRail(page);
       const card = page.locator("[data-slide-suggestion='text']");
