@@ -1,0 +1,390 @@
+/* Settings > Experimental (#4308). Ported from the Design of Record,
+   KYp9xQ6zYJd1Jscu v2 (https://artifacts.leourbina.com/a/KYp9xQ6zYJd1Jscu).
+   Cards, the switch and the danger notice reuse SettingsCard's CARD/INSET,
+   spaces/Switch and layout/Notice, as the design's parity notes ask; this file
+   holds only the pieces the design draws on its own. The beta and preview
+   tones are new tokens, light and dark. */
+
+:root {
+  --xp-beta: #6533b8;
+  --xp-beta-soft: #f2ebfe;
+  --xp-preview: #1d45b8;
+  --xp-preview-soft: #e7edfc;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --xp-beta: #c7a6ff;
+    --xp-beta-soft: #2b2142;
+    --xp-preview: #9bb4ff;
+    --xp-preview-soft: #1f2a4a;
+  }
+}
+
+:root[data-theme="dark"] {
+  --xp-beta: #c7a6ff;
+  --xp-beta-soft: #2b2142;
+  --xp-preview: #9bb4ff;
+  --xp-preview-soft: #1f2a4a;
+}
+
+/* The Settings tab's lab icon: lit in the beta tone on the current tab. */
+.xp-tab-icon {
+  width: 13.5px;
+  height: 13.5px;
+  flex: none;
+}
+[aria-current="page"] > .xp-tab-icon {
+  color: var(--xp-beta);
+}
+
+/* Page intro row */
+.xp-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+}
+.xp-intro p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--oa-text-2);
+}
+.xp-active-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--oa-text-muted);
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.xp-active-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--xp-beta);
+}
+
+/* Card heads */
+.xp-head-text {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.xp-card-title {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--oa-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.xp-card-sub {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+}
+
+/* Auto-enroll card */
+.xp-auto-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.xp-auto-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+.xp-auto-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  flex: none;
+  background: var(--xp-beta-soft);
+  color: var(--xp-beta);
+  display: grid;
+  place-items: center;
+  margin-top: 1px;
+}
+.xp-auto-ico svg {
+  width: 17px;
+  height: 17px;
+}
+.xp-auto-note {
+  margin-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--xp-beta);
+  font-weight: 500;
+}
+.xp-auto-note svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+/* The switch sits 1px low, level with the first line of text. */
+.xp-switch > button[role="switch"] {
+  margin-top: 1px;
+}
+
+/* Feature rows */
+.xp-list {
+  display: grid;
+}
+.xp-row {
+  padding: 15px 0;
+  border-top: 1px solid var(--oa-divider);
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.xp-row:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+.xp-row:last-child {
+  padding-bottom: 2px;
+}
+.xp-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.xp-info {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.xp-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.xp-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.xp-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+  max-width: 60ch;
+}
+.xp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+.xp-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.xp-saving {
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.xp-spin {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1.8px solid var(--oa-border);
+  border-top-color: var(--oa-accent);
+  animation: xp-spin 0.75s linear infinite;
+}
+@keyframes xp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .xp-spin {
+    animation-duration: 2.4s;
+  }
+}
+
+/* Pills */
+.xp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.xp-pill-beta {
+  background: var(--xp-beta-soft);
+  color: var(--xp-beta);
+}
+.xp-pill-preview {
+  background: var(--xp-preview-soft);
+  color: var(--xp-preview);
+}
+.xp-pill-dep,
+.xp-pill-lock,
+.xp-pill-optout {
+  border: 1px solid var(--oa-divider);
+  font-weight: 500;
+}
+.xp-pill-dep {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+}
+.xp-pill-lock {
+  background: var(--oa-sunken);
+  color: var(--oa-text-2);
+}
+.xp-pill-optout {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-muted);
+}
+
+/* Send feedback */
+.xp-fb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  font-weight: 500;
+  text-decoration: none;
+}
+.xp-fb:hover {
+  color: var(--oa-accent-fg);
+}
+.xp-fb svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Lock, dependency and paused notes under a row */
+.xp-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+.xp-note svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+.xp-note strong {
+  font-weight: 600;
+}
+.xp-note-warn {
+  color: var(--oa-warning);
+}
+
+/* The calm note after turning something off */
+.xp-safe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: var(--oa-radius-md);
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+.xp-safe-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.xp-safe-left svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--oa-success);
+}
+.xp-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oa-accent-fg);
+}
+.xp-link-btn:hover {
+  text-decoration: underline;
+}
+.xp-link-btn:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* Empty: everything graduated */
+.xp-empty {
+  padding: 28px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.xp-empty-ico {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+  display: grid;
+  place-items: center;
+  margin-bottom: 2px;
+}
+.xp-empty-ico svg {
+  width: 20px;
+  height: 20px;
+}
+.xp-empty h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.xp-empty p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+  max-width: 44ch;
+}
