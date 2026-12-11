@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.421.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.1...v0.421.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **upload:** Chrome never opens a dropped file in the tab ([#4332](https://github.com/open-artifacts-ai/open-artifacts/issues/4332)) ([#4342](https://github.com/open-artifacts-ai/open-artifacts/issues/4342)) ([cd7acdd](https://github.com/open-artifacts-ai/open-artifacts/commit/cd7acdd8a34ef7ecb28713926fb0de0384412df0))
+
 ## [0.421.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.0...v0.421.1) (2026-12-11)
 
 
