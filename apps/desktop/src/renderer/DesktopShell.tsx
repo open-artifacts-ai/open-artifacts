@@ -224,6 +224,7 @@ export function DesktopShell({
           os={os}
           theme={theme}
           mode={localSignInMode}
+          defaultHost={workspaceHost}
           initialCustomUrl={signInCustomUrl}
           serverError={signInServerError}
           onModeChange={setLocalSignInMode}

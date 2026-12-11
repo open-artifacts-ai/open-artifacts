@@ -65,12 +65,21 @@ function detectTheme(): DesktopTheme {
   return "light";
 }
 
-function parseHttpsOriginOrUndefined(value: unknown): string | undefined {
+function parseWorkspaceOriginOrUndefined(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   try {
     const parsed = new URL(value);
-    if (parsed.protocol !== "https:" || !parsed.hostname) return undefined;
-    return parsed.origin;
+    if (!parsed.hostname) return undefined;
+    if (parsed.protocol === "https:") return parsed.origin;
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "[::1]")
+    ) {
+      return parsed.origin;
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -86,7 +95,7 @@ function parseAuthStatus(raw: unknown): {
   const obj = raw as Record<string, unknown>;
   return {
     signedIn: obj.signedIn === true,
-    instanceOrigin: parseHttpsOriginOrUndefined(obj.instanceOrigin),
+    instanceOrigin: parseWorkspaceOriginOrUndefined(obj.instanceOrigin),
   };
 }
 
@@ -535,7 +544,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       quitGuardDirtyTabs={quitGuardDirtyTabs}
       connectors={connectors}
       activeFolder={folders[0]}
-      onStartCloudSignIn={() => handleStartSignIn(DEFAULT_ORIGIN, "default")}
+      onStartCloudSignIn={() => handleStartSignIn(workspaceOrigin, "default")}
       onCancelSignIn={() => {
         setSignInError(null);
         setSignInMode("default");
