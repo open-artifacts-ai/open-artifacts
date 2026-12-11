@@ -183,7 +183,7 @@ describe("Settings > Experimental: tab and route gate", () => {
 
 describe("Settings > Experimental: the page", () => {
   it("draws the default state: intro, count, auto-enroll card and Beta/Preview rows", async () => {
-    serve({ prefs: { enabled: ["folders.enabled"] } });
+    serve({ prefs: { enabled: ["memory.enabled"] } });
     mount("/settings/experimental");
     await loaded();
     expect(document.title).toMatch(/Experimental/);
@@ -205,17 +205,15 @@ describe("Settings > Experimental: the page", () => {
     );
     expect(screen.queryByText(/Auto-enroll is on\./)).toBeNull();
 
-    const folders = await sw("Folders");
-    expect(folders).toHaveAttribute("aria-checked", "true");
-    expect(folders).toHaveAccessibleDescription(/nested folders/);
-    expect(
-      within(row("folders.enabled")).getByText("Beta"),
-    ).toBeInTheDocument();
+    const memory = await sw("Shared Memory");
+    expect(memory).toHaveAttribute("aria-checked", "true");
+    expect(memory).toHaveAccessibleDescription(/shared memory/);
+    expect(within(row("slides.enabled")).getByText("Beta")).toBeInTheDocument();
     expect(
       within(row("design.enabled")).getByText("Preview"),
     ).toBeInTheDocument();
-    const fb = within(row("folders.enabled")).getByRole("link", {
-      name: "Send feedback on Folders",
+    const fb = within(row("memory.enabled")).getByRole("link", {
+      name: "Send feedback on Shared Memory",
     });
     expect(fb.getAttribute("href")).toMatch(/^mailto:.*subject=Feedback/);
   });
@@ -225,32 +223,30 @@ describe("Settings > Experimental: the page", () => {
     const sent = patches();
     const release = holdPatch();
     mount("/settings/experimental");
-    const folders = await sw("Folders");
-    expect(folders).toHaveAttribute("aria-checked", "false");
+    const memory = await sw("Shared Memory");
+    expect(memory).toHaveAttribute("aria-checked", "false");
     const gets = calls("GET");
-    fireEvent.click(folders);
+    fireEvent.click(memory);
     // Optimistic: on, and saving, while the server holds the answer.
-    await waitFor(() =>
-      expect(folders).toHaveAttribute("aria-checked", "true"),
-    );
+    await waitFor(() => expect(memory).toHaveAttribute("aria-checked", "true"));
     expect(
-      within(row("folders.enabled")).getByText("Saving..."),
+      within(row("memory.enabled")).getByText("Saving..."),
     ).toBeInTheDocument();
-    expect(folders).toBeDisabled();
+    expect(memory).toBeDisabled();
     expect(gets.some((c) => c.path === R.me)).toBe(false);
     release();
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toEqual([
-        { flags: { "folders.enabled": true } },
+        { flags: { "memory.enabled": true } },
       ]),
     );
     await waitFor(() => expect(gets.some((c) => c.path === R.me)).toBe(true));
     await waitFor(() =>
-      expect(lastClient.getQueryData<Me>(qk.me)?.flags["folders.enabled"]).toBe(
+      expect(lastClient.getQueryData<Me>(qk.me)?.flags["memory.enabled"]).toBe(
         true,
       ),
     );
-    await waitFor(() => expect(folders).toBeEnabled());
+    await waitFor(() => expect(memory).toBeEnabled());
     expect(screen.queryByText("Saving...")).toBeNull();
   });
 
@@ -268,9 +264,9 @@ describe("Settings > Experimental: the page", () => {
     );
     await waitFor(() => expect(auto).toBeEnabled());
     // Inherited rows say so; the stored opt-out stays off with its pill.
-    expect(await sw("Folders")).toHaveAttribute("aria-checked", "true");
+    expect(await sw("Shared Memory")).toHaveAttribute("aria-checked", "true");
     expect(
-      within(row("folders.enabled")).getByText("Included via Auto-enroll"),
+      within(row("memory.enabled")).getByText("Included via Auto-enroll"),
     ).toBeInTheDocument();
     expect(await sw("E-signatures")).toHaveAttribute("aria-checked", "false");
     expect(
@@ -278,19 +274,19 @@ describe("Settings > Experimental: the page", () => {
     ).toBeInTheDocument();
 
     // Opting one more out.
-    fireEvent.click(await sw("Folders"));
+    fireEvent.click(await sw("Shared Memory"));
     await waitFor(() =>
       expect(sent.map((c) => c.body)).toContainEqual({
-        flags: { "folders.enabled": false },
+        flags: { "memory.enabled": false },
       }),
     );
     await waitFor(() =>
       expect(
-        within(row("folders.enabled")).getByText("Excluded from Auto-enroll"),
+        within(row("memory.enabled")).getByText("Excluded from Auto-enroll"),
       ).toBeInTheDocument(),
     );
     expect(
-      within(row("folders.enabled")).queryByText("Included via Auto-enroll"),
+      within(row("memory.enabled")).queryByText("Included via Auto-enroll"),
     ).toBeNull();
   });
 
@@ -342,18 +338,18 @@ describe("Settings > Experimental: the page", () => {
   });
 
   it("turning a feature off shows that existing items stay safe; turning it back on clears the note", async () => {
-    serve({ prefs: { enabled: ["folders.enabled"] } });
+    serve({ prefs: { enabled: ["memory.enabled"] } });
     mount("/settings/experimental");
-    const folders = await sw("Folders");
-    fireEvent.click(folders);
-    const note = await within(row("folders.enabled")).findByRole("status");
+    const memory = await sw("Shared Memory");
+    fireEvent.click(memory);
+    const note = await within(row("memory.enabled")).findByRole("status");
     expect(note.textContent).toContain(
-      "Turned off for your workspace. Existing folders stay safe and readable.",
+      "Turned off for your workspace. Existing saved memories stay safe and readable.",
     );
-    await waitFor(() => expect(folders).toBeEnabled());
-    fireEvent.click(folders);
+    await waitFor(() => expect(memory).toBeEnabled());
+    fireEvent.click(memory);
     await waitFor(() =>
-      expect(within(row("folders.enabled")).queryByRole("status")).toBeNull(),
+      expect(within(row("memory.enabled")).queryByRole("status")).toBeNull(),
     );
   });
 
@@ -410,8 +406,8 @@ describe("Settings > Experimental: the page", () => {
           lockedBy: "operator",
         }),
         feature({
-          key: "folders.enabled",
-          title: "Folders",
+          key: "slides.enabled",
+          title: "Slides",
           enabled: true,
           lockedBy: "rollout",
         }),
@@ -426,7 +422,7 @@ describe("Settings > Experimental: the page", () => {
     expect(row("memory.enabled").textContent).toContain(
       "Enabled by your server configuration (FLAG_OVERRIDES). Contact your operator to change.",
     );
-    expect(await sw("Folders")).toBeDisabled();
+    expect(await sw("Slides")).toBeDisabled();
     expect(screen.getByText("2 of 2 active")).toBeInTheDocument();
   });
 
@@ -512,27 +508,25 @@ describe("Settings > Experimental: the page", () => {
       ),
     );
     mount("/settings/experimental");
-    const folders = await sw("Folders");
-    fireEvent.click(folders);
+    const memory = await sw("Shared Memory");
+    fireEvent.click(memory);
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Couldn't save experimental setting");
     expect(alert.textContent).toContain(
-      "Couldn't save your change for Folders. Your previous setting was kept.",
+      "Couldn't save your change for Shared Memory. Your previous setting was kept.",
     );
     await waitFor(() =>
-      expect(folders).toHaveAttribute("aria-checked", "false"),
+      expect(memory).toHaveAttribute("aria-checked", "false"),
     );
-    expect(folders).toBeEnabled();
+    expect(memory).toBeEnabled();
 
     fail = false;
     fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-    await waitFor(() =>
-      expect(folders).toHaveAttribute("aria-checked", "true"),
-    );
+    await waitFor(() => expect(memory).toHaveAttribute("aria-checked", "true"));
     expect(sent.map((c) => c.body)).toEqual([
-      { flags: { "folders.enabled": true } },
-      { flags: { "folders.enabled": true } },
+      { flags: { "memory.enabled": true } },
+      { flags: { "memory.enabled": true } },
     ]);
   });
 });
