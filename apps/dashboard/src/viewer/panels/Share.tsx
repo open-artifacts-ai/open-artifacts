@@ -65,6 +65,7 @@ import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
+import { ShareInheritanceNotice } from "../attachments/ShareInheritanceNotice";
 import { ReadableLink } from "./ReadableLink";
 import { ShareV2 } from "./ShareV2";
 import {
@@ -272,9 +273,18 @@ export function Share({
   usedCaps?: ReadonlySet<keyof Capabilities>;
 }) {
   const panelV2 = useFlag("share.panel_v2");
-  if (panelV2)
-    return <ShareV2Wrapper artifact={artifact} usedCaps={usedCaps} />;
-  return <ShareV1 artifact={artifact} usedCaps={usedCaps} />;
+  const attachmentsOn = useFlag("artifacts.attachments");
+  const inner = panelV2 ? (
+    <ShareV2Wrapper artifact={artifact} usedCaps={usedCaps} />
+  ) : (
+    <ShareV1 artifact={artifact} usedCaps={usedCaps} />
+  );
+  return (
+    <>
+      {attachmentsOn && <ShareInheritanceNotice artifact={artifact} />}
+      {inner}
+    </>
+  );
 }
 
 function ShareV1({
