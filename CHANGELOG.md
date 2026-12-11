@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.435.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.434.0...v0.435.0) (2026-12-11)
+
+
+### Features
+
+* **onboarding:** theme-adaptive Claude Desktop visual refresh (v4) ([#4405](https://github.com/open-artifacts-ai/open-artifacts/issues/4405)) ([56d44df](https://github.com/open-artifacts-ai/open-artifacts/commit/56d44df42779c922c0b8793cc589fc3e7cd02f37))
+* **setup:** keep FLAG_OVERRIDES across upgrades as a --var tunable ([#4367](https://github.com/open-artifacts-ai/open-artifacts/issues/4367)) ([#4412](https://github.com/open-artifacts-ai/open-artifacts/issues/4412)) ([db9b85a](https://github.com/open-artifacts-ai/open-artifacts/commit/db9b85a56d3d8bc8cfe8f10eba798e6c049072b9))
+
+## [0.434.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.433.0...v0.434.0) (2026-12-11)
+
+
+### Features
+
+* **docs:** loading skeleton with grace, shimmer hairline and retry timeout ([#4276](https://github.com/open-artifacts-ai/open-artifacts/issues/4276)) ([#4407](https://github.com/open-artifacts-ai/open-artifacts/issues/4407)) ([96a6e0f](https://github.com/open-artifacts-ai/open-artifacts/commit/96a6e0f15bd146291958b2d8a0b197e357b98052))
+* **folders:** full Library 2-row operator parity inside FolderView ([#4382](https://github.com/open-artifacts-ai/open-artifacts/issues/4382)) ([#4399](https://github.com/open-artifacts-ai/open-artifacts/issues/4399)) ([5604af2](https://github.com/open-artifacts-ai/open-artifacts/commit/5604af2c7c46be8eea8b0f180df7c5a024bf7c2a))
+
+## [0.433.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.432.0...v0.433.0) (2026-12-11)
+
+
+### Features
+
+* **dashboard:** left-rail folder tree polish, loading states & always-visible purple-Sparkles Memory nav ([#4374](https://github.com/open-artifacts-ai/open-artifacts/issues/4374), [#4384](https://github.com/open-artifacts-ai/open-artifacts/issues/4384)) ([#4395](https://github.com/open-artifacts-ai/open-artifacts/issues/4395)) ([e22abf5](https://github.com/open-artifacts-ai/open-artifacts/commit/e22abf50679e080f120931b80f723b84c2d39b0d))
+
+## [0.432.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.1...v0.432.0) (2026-12-11)
+
+
+### Features
+
+* **inbox:** unified 3-radio Notifications + Inbox routing and DeviceBanner Turn off ([#4378](https://github.com/open-artifacts-ai/open-artifacts/issues/4378)) ([#4393](https://github.com/open-artifacts-ai/open-artifacts/issues/4393)) ([e5bedde](https://github.com/open-artifacts-ai/open-artifacts/commit/e5bedde883a28d5b0bcf7dc7381db8cadb20ba20))
+* **memory:** pending-approval badges, scope subtitles & owner move controls ([#4383](https://github.com/open-artifacts-ai/open-artifacts/issues/4383)) ([#4402](https://github.com/open-artifacts-ai/open-artifacts/issues/4402)) ([5f7cdf9](https://github.com/open-artifacts-ai/open-artifacts/commit/5f7cdf946af7689bfe3921b44ea13ee0298a7bcd))
+
 ## [0.431.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.0...v0.431.1) (2026-12-11)
 
 

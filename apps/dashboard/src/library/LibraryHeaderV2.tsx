@@ -288,6 +288,10 @@ export type LibraryToolbarV2Props = {
   canSelect?: boolean;
   selecting?: boolean;
   onSelectingChange?: (next: boolean) => void;
+  /** #4382: replaces scope tabs with a custom left element (e.g. folder item count). */
+  leftElement?: React.ReactNode;
+  /** Accessible name for the Filter popover (defaults to "Filter Library"). */
+  filterPopoverLabel?: string;
 };
 
 type ActiveChip = {
@@ -592,7 +596,9 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   return (
     <>
       <div className="libv2-toolbar-row" data-library-toolbar-v2="">
-        {p.authedMember ? (
+        {p.leftElement !== undefined ? (
+          p.leftElement
+        ) : p.authedMember ? (
           <TabsList
             variant="line"
             aria-label="Library scope"
@@ -644,7 +650,7 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
                 sideOffset={6}
                 collisionPadding={12}
                 className="libv2-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
-                aria-label="Filter Library"
+                aria-label={p.filterPopoverLabel ?? "Filter Library"}
                 data-library-filter-popover=""
               >
                 <div className="libv2-popover">{filterPanelBody(false)}</div>

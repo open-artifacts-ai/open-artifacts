@@ -816,8 +816,10 @@ function Row({
     go(e, x.href);
   };
   const urgency = needs && waitMs(x) !== undefined;
+  const isOpenableNeedsYou =
+    x.kind === "mention" || x.kind === "reply" || x.kind === "share";
   const acts =
-    !put && needs && (urgency || x.backFromLater || x.kind === "mention");
+    !put && needs && (urgency || x.backFromLater || isOpenableNeedsYou);
   return (
     <li
       data-for-you-item={x.id}
@@ -897,8 +899,8 @@ function Row({
                   Back from later
                 </span>
               )}
-              {/* A mention's one action: open it where it was said. */}
-              {x.kind === "mention" && href && (
+              {/* A mention or promoted reply/share's one action: open it where it happened. */}
+              {isOpenableNeedsYou && href && (
                 <a
                   href={href}
                   onClick={follow}

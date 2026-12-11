@@ -79,7 +79,6 @@ export function AgentSetupBody({
   return (
     <div className="grid min-w-0 gap-[var(--oa-space-2)] text-left">
       <ClaudeDesktopMiniStrip
-        showTrafficLights={false}
         text={
           <>
             Click <strong>&lt;/&gt;</strong> at top-left · pick any folder
@@ -117,7 +116,6 @@ export function AgentSetupCard() {
           <span className="vo-pill vo-pill-ok">Live @replies</span>
         </div>
         <ClaudeDesktopMiniStrip
-          showTrafficLights={false}
           text={
             <>
               Click <strong>&lt;/&gt;</strong> at top-left · pick any folder

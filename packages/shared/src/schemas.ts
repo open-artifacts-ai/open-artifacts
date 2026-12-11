@@ -496,6 +496,8 @@ export const ArtifactSummarySchema = z.object({
   lastAgent: AgentRefSchema.nullable(),
   /** #2610: the page's publishing agent, GET R.artifact only and members only. */
   pageAgent: PageAgentSchema.optional(),
+  /** #4286: explicitly linked agent override (when artifacts.relink_agent is on), members only. */
+  linkedAgent: PageAgentSchema.nullable().optional(),
   thumbnailUrl: z.string().nullable(),
   /**
    * The version the thumbnail depicts (server capture or client upload);
@@ -557,6 +559,8 @@ export const ArtifactSummarySchema = z.object({
   alwaysOn: z.boolean().optional(),
   /** #3846: character count of a memory item's rule text (used for always-on display). */
   chars: z.number().int().min(0).optional(),
+  /** #4383: true when a memory item has a pending always-on proposal awaiting owner approval. */
+  alwaysOnPending: z.boolean().optional(),
   /**
    * #3929: the caller pinned this page (Library pins). Present on list,
    * folder, search and detail reads for a signed-in caller while
@@ -655,6 +659,12 @@ export const MAX_PINS_PER_FOLDER = 10;
 /** #3929: the 409 pin_limit_reached message. */
 export const PIN_LIMIT_MESSAGE =
   "You can pin up to 10 items per folder. Unpin one first to add another.";
+
+/** #4286: PUT R.artifactLinkedAgent body. */
+export const RelinkAgentBodySchema = z
+  .object({ agentKey: z.string().nullable() })
+  .strict();
+export type RelinkAgentBody = z.infer<typeof RelinkAgentBodySchema>;
 
 /** #3929: POST / DELETE R.artifactPin result. */
 export const ArtifactPinSchema = z.object({
@@ -1038,6 +1048,12 @@ export const MemoryItemMetaSchema = z.object({
   alwaysOn: z.boolean().optional(),
   chars: z.number().int().min(0).optional(),
   bytes: z.number().int().min(0).optional(),
+  /** #4383: true when a pending always-on proposal Ask card exists. */
+  alwaysOnPending: z.boolean().optional(),
+  /** #4383: the Ask card artifact ID for direct linking to the pending proposal. */
+  pendingAskArtifactId: z.string().optional(),
+  /** #4383: the Ask card thread ID for direct linking to the pending proposal. */
+  pendingAskThreadId: z.string().optional(),
 });
 export type MemoryItemMeta = z.infer<typeof MemoryItemMetaSchema>;
 
@@ -1090,10 +1106,15 @@ const folderPageQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 /**
- * GET R.folderChildren query. #4339: `asks=for_me` lists only the folder's
- * direct pages with an open ask for the caller, and no subfolders.
+ * GET R.folderChildren query. #4382: full Library operator parity inside every
+ * folder view — format, audience, agent, sort and asks are the same filters
+ * the Library root accepts, scoped to the folder's direct children.
  */
 export const FolderChildrenQuerySchema = folderPageQuery.extend({
+  format: FormatSchema.optional(),
+  audience: AudienceFilterSchema.optional(),
+  agent: z.string().optional(),
+  sort: ListSortSchema.optional(),
   asks: AsksFilterSchema.optional(),
 });
 export type FolderChildrenQuery = z.infer<typeof FolderChildrenQuerySchema>;

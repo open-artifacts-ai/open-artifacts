@@ -21,6 +21,7 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
+import { useTopFolders } from "./api/folders";
 import { useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
@@ -28,6 +29,7 @@ import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
 import { FolderView } from "./folders/FolderView";
+import { MemoryOnboarding } from "./folders/MemoryOnboarding";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import {
   type InboxUrlSearch,
@@ -205,14 +207,51 @@ function FolderRoute() {
   return <FolderView key={folderId} folderId={folderId} />;
 }
 
+/** #4384: /memory route, gated behind memory.enabled (fail closed when off). */
+function MemoryRoute() {
+  const on = useFlagState("memory.enabled");
+  const topQ = useTopFolders(undefined, { enabled: on === true });
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  const sealed = topQ.data?.pages
+    .flatMap((p) => p.items)
+    .find((f) => f.kind === "sealed");
+  if (topQ.isPending)
+    return (
+      <div className="mx-auto max-w-[960px] p-6" aria-busy="true">
+        <div
+          className="oa-ft-shimmer-line"
+          style={{ width: 160, height: 22 }}
+        />
+        <div
+          className="oa-ft-shimmer-line mt-4"
+          style={{ width: "60%", height: 14 }}
+        />
+      </div>
+    );
+  if (sealed) return <FolderView key={sealed.id} folderId={sealed.id} />;
+  return <MemoryOnboarding />;
+}
+const memory = route("/memory", MemoryRoute);
+
 const folder = createRoute({
   getParentRoute: () => root,
   path: "/f/$folderId",
   validateSearch: (s: Record<string, unknown>) => {
+    const format = FormatSchema.safeParse(s.format);
     const view = parseLibraryView(s.view);
+    const sort =
+      s.sort === "updated" || s.sort === "created" || s.sort === "title"
+        ? s.sort
+        : undefined;
+    const audience = AudienceFilterSchema.safeParse(s.audience);
     return {
+      ...(format.success && { format: format.data }),
+      ...(str(s.agent) && { agent: str(s.agent) }),
+      ...(audience.success && { audience: audience.data }),
+      ...(sort && { sort }),
       ...(view && { view }),
-      // #4339: "Needs my answer" at every folder depth.
+      // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
       ...(s.asks === "for_me" && { asks: "for_me" as const }),
     };
   },
@@ -633,6 +672,7 @@ const routeTree = root.addChildren([
   // two-segment path; the server has already gated it on artifacts.slug_urls.
   route("/@{$handle}/$slug", SlugRoute),
   folder,
+  memory,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
