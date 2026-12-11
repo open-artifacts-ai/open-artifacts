@@ -95,7 +95,10 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   design_undo: { targets: ["id"] },
   request_signatures: { targets: ["id"] },
   withdraw_signature_request: { targets: ["id"] },
-  create_upload: { targets: ["artifactId"] },
+  create_upload: { targets: ["artifactId", "attachTo"] },
+  // #4363: the link row on the parent; neither page may be a memory item.
+  attach_artifact: { targets: ["parentId", "artifactId"] },
+  detach_artifact: { targets: ["parentId", "artifactId"] },
   restore_version: { targets: ["id"] },
   edit_doc: { targets: ["id"] },
   // Also refused by the sealed-folder rule for every caller; this table is the
@@ -223,7 +226,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/pictures": { targets: ID },
   "PUT /api/v1/artifacts/:id/pictures/:pictureId": { exempt: SIGNED_PUT },
   // Body-targeted: `artifactId` is the artifact the upload is for.
-  "POST /api/v1/uploads": { targets: ["body.artifactId"] },
+  "POST /api/v1/uploads": { targets: ["body.artifactId", "body.attachTo"] },
   "PUT /api/v1/uploads/:uploadId": { exempt: SIGNED_PUT },
   "POST /api/v1/artifacts/:id/data/:col/query": { exempt: READ_SHAPED },
   "POST /api/v1/artifacts/:id/pdf": { exempt: READ_SHAPED },
@@ -236,6 +239,13 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "DELETE /api/v1/artifacts/:id/pin": {
     exempt:
       "drops the caller's own pin row, never the page; browser sessions only",
+  },
+  // #4363: the link row on the parent; neither page may be a memory item.
+  "POST /api/v1/artifacts/:id/attachments": {
+    targets: ["param.id", "body.artifactId"],
+  },
+  "DELETE /api/v1/artifacts/:id/attachments/:attachedId": {
+    targets: ["param.id", "param.attachedId"],
   },
   "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },

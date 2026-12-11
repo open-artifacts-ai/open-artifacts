@@ -310,19 +310,30 @@ describe("ci.yml", () => {
     // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
     expect(time.if).toBe("${{ steps.changed.outputs.run == 'true' }}");
   });
-  // P3 T16 (#605): the authz matrix runs in its own job, in parallel, so the
-  // main test job's wall time drops. Required check (repo setting).
-  it("authz-matrix job runs the server authz matrix, gated and unskippable", () => {
-    const job = w.jobs["authz-matrix"];
-    expect(job).toBeDefined();
-    expect(job.if).toBeUndefined();
-    expect(job.needs).toBeUndefined();
-    expect(JSON.stringify(job)).not.toContain("continue-on-error");
-    expect(JSON.stringify(job)).not.toContain("secrets.");
+  // P3 T16 (#605) / #3706: the server authz matrix runs default + hosted suites
+  // in parallel across two shards; `authz-matrix` aggregates them as the
+  // required check (same pattern as `test` and `e2e`).
+  it("authz-matrix-shard runs default + hosted authz suites in parallel and authz-matrix aggregates them", () => {
+    const shard = w.jobs["authz-matrix-shard"];
+    expect(shard).toBeDefined();
+    expect(shard.if).toBeUndefined();
+    expect(shard.needs).toBeUndefined();
+    expect(shard.strategy["fail-fast"]).toBe(false);
+    expect(shard.strategy.matrix.suite).toEqual(["default", "hosted"]);
+    expect(JSON.stringify(shard)).not.toContain("continue-on-error");
+    expect(JSON.stringify(shard)).not.toContain("secrets.");
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
-    const runs = job.steps.map((s: any) => s.run ?? "");
+    const runs = shard.steps.map((s: any) => s.run ?? "");
     expect(runs).toContain("pnpm install --frozen-lockfile");
     expect(runs).toContain("pnpm --filter @oa/server test:authz");
+    expect(runs).toContain("pnpm --filter @oa/server test:authz:hosted");
+    const gate = w.jobs["authz-matrix"];
+    expect(gate).toBeDefined();
+    expect(gate.needs).toEqual(["authz-matrix-shard"]);
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
+    expect(gate.if).toBe("${{ always() }}");
+    expect(JSON.stringify(gate)).not.toContain("continue-on-error");
+    expect(JSON.stringify(gate)).not.toContain("secrets.");
   });
   it("lint job runs actionlint at a pinned version with checksum", () => {
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
@@ -420,9 +431,9 @@ describe("ci.yml", () => {
   });
   it("e2e shards run both Playwright suites locally, in the pinned Playwright image", () => {
     const job = w.jobs["e2e-shard"];
-    // Four shards on every event but a pull request, which runs the one-shard
+    // Eight shards on every event but a pull request, which runs the one-shard
     // smoke (see "pull request smoke" below for the exact expressions).
-    const SHARDS = [1, 2, 3, 4];
+    const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8];
     expect(job["timeout-minutes"]).toBe(25);
     expect(job.strategy["fail-fast"]).toBe(false);
     // Browsers and their OS deps come baked into the image, pinned by digest:
@@ -448,7 +459,7 @@ describe("ci.yml", () => {
     // A mock failure must not skip the real suite; a failed browser install must.
     expect(steps[order[2] as number].id).toBe("install");
     expect(steps[order[5] as number].if).toMatch(
-      /^\$\{\{ !cancelled\(\) && steps\.ro\.outputs\.release_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
+      /^\$\{\{ !cancelled\(\) && steps\.ro\.outputs\.release_only != 'true' && steps\.docs\.outputs\.docs_only != 'true' && steps\.e2e\.outputs\.run != 'false' && steps\.install\.outcome == 'success' \}\}$/,
     );
     // Pull requests may skip the browser suites, decided inside the job by
     // e2e-affected.sh: every step after it runs unless it said exactly
@@ -488,8 +499,8 @@ describe("ci.yml", () => {
       "apps/dashboard/test-results",
     ]);
     expect(uploads[1].if).toBe("failure()");
-    // The spaces suite (one spec, its own server) runs whole in exactly one
-    // shard, 3 of four. The unsharded ui and landing checks in shard 1 only.
+    // Unsharded browser suites spread across shards 1-3 (#3706): ui on 1,
+    // landing on 2, spaces on 3.
     const shardsRunning = (name: string) => {
       const step = steps.find(
         (s) => s.run === `bash scripts/ci/e2e.sh ${name}`,
@@ -501,9 +512,9 @@ describe("ci.yml", () => {
       expect(picks).toHaveLength(1);
       return SHARDS.filter((n) => picks.includes(n));
     };
+    expect(shardsRunning("ui")).toEqual([1]);
+    expect(shardsRunning("landing")).toEqual([2]);
     expect(shardsRunning("spaces")).toEqual([3]);
-    for (const name of ["ui", "landing"])
-      expect(shardsRunning(name)).toEqual([1]);
     // Local wrangler dev only: no secrets, nothing pointing at staging.
     const s = JSON.stringify(job);
     expect(s).not.toContain("secrets.");
@@ -514,17 +525,17 @@ describe("ci.yml", () => {
     expect(ci("e2e.sh")).toContain("PLAYWRIGHT_IMAGE_VERSION");
   });
   // The pull request smoke: pull requests run only the @smoke tests on one
-  // shard; the merge queue and every other event run the whole suite on four.
+  // shard; the merge queue and every other event run the whole suite on eight.
   describe("pull request smoke", () => {
     const job = () => w.jobs["e2e-shard"];
-    it("only the pull_request event gets one shard; anything else gets four", () => {
+    it("only the pull_request event gets one shard; anything else gets eight", () => {
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job().strategy.matrix.shard).toBe(
-        "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4]') }}",
+        "${{ fromJSON(github.event_name == 'pull_request' && '[1]' || '[1, 2, 3, 4, 5, 6, 7, 8]') }}",
       );
       // biome-ignore lint/suspicious/noTemplateCurlyInString: literal workflow expression
       expect(job().env.E2E_SHARD).toBe(
-        "${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 4 }}",
+        "${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 8 }}",
       );
       // Decided inside the job: no job-level if (a skipped job passes a
       // required check), and the aggregate and its name are unchanged.
@@ -688,13 +699,13 @@ describe("ci.yml", () => {
       "e2e",
       "authz-matrix",
     ];
-    // `e2e` and `test` are aggregates (below); their shards do the heavy work.
+    // `e2e`, `test`, and `authz-matrix` are aggregates (below); their shards do the heavy work.
     const HEAVY = [
       "typecheck",
       "test-shard",
       "build",
       "e2e-shard",
-      "authz-matrix",
+      "authz-matrix-shard",
     ];
     // biome-ignore lint/suspicious/noExplicitAny: untyped YAML
     type Step = any;
@@ -707,7 +718,9 @@ describe("ci.yml", () => {
       expect(Object.keys(w.jobs)).toEqual(expect.arrayContaining(REQUIRED));
     });
     it("no required job has a job-level if or needs (a skipped job counts as passing)", () => {
-      for (const j of REQUIRED.filter((j) => j !== "e2e" && j !== "test")) {
+      for (const j of REQUIRED.filter(
+        (j) => j !== "e2e" && j !== "test" && j !== "authz-matrix",
+      )) {
         expect(w.jobs[j].if, `${j} if`).toBeUndefined();
         expect(w.jobs[j].needs, `${j} needs`).toBeUndefined();
       }
@@ -715,6 +728,8 @@ describe("ci.yml", () => {
       expect(w.jobs["test-shard"].needs).toBeUndefined();
       expect(w.jobs["e2e-shard"].if).toBeUndefined();
       expect(w.jobs["e2e-shard"].needs).toBeUndefined();
+      expect(w.jobs["authz-matrix-shard"].if).toBeUndefined();
+      expect(w.jobs["authz-matrix-shard"].needs).toBeUndefined();
       expect(w.jobs.changes).toBeUndefined();
     });
     // The one exception, and why it can't pass by being skipped: `e2e` always

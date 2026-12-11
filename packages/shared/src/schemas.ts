@@ -469,6 +469,16 @@ export const FolderSummarySchema = z.object({
 });
 export type FolderSummary = z.infer<typeof FolderSummarySchema>;
 
+/** #4363: a page an artifact is attached to, as its reader may see it. */
+export const AttachedParentRefSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  format: FormatSchema,
+  /** ISO time the link was made. */
+  attachedAt: z.string(),
+});
+export type AttachedParentRef = z.infer<typeof AttachedParentRefSchema>;
+
 export const ArtifactSummarySchema = z.object({
   archived: z.boolean().optional(),
   id: z.string(),
@@ -553,8 +563,89 @@ export const ArtifactSummarySchema = z.object({
   pinned: z.boolean().optional(),
   /** #3929: when the caller pinned it (ISO), null when not pinned; present exactly when `pinned` is. */
   pinnedAt: z.string().nullable().optional(),
+  /**
+   * #4363: the page was uploaded as an attachment and is kept out of the
+   * Library and folder grids until promoted. Present on detail reads while
+   * `artifacts.attachments` is on; absent while it is off.
+   */
+  attachmentOnly: z.boolean().optional(),
+  /**
+   * #4363: the pages this one is attached to that the caller can read (never
+   * a parent the caller cannot open). Present with `attachmentOnly`.
+   */
+  attachedTo: z.array(AttachedParentRefSchema).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
+
+/** #4363: the longest attachment label. */
+export const ATTACHMENT_LABEL_MAX = 200;
+
+/**
+ * #4363: one attachment of a page (GET R.artifactAttachments). `accessible`
+ * false: the caller cannot open the attached page, so only the link's own
+ * fields are shown (the page's id, the label the parent's editor gave it,
+ * its position and when it was attached), never its title, format or owner.
+ */
+export const AttachmentItemSchema = z.discriminatedUnion("accessible", [
+  z.object({
+    artifactId: z.string(),
+    label: z.string().nullable(),
+    position: z.number().int(),
+    attachedAt: z.string(),
+    accessible: z.literal(true),
+    title: z.string(),
+    format: FormatSchema,
+    visibility: VisibilitySchema,
+    /** Uploaded as an attachment: whoever can read the parent can read it (read-only). */
+    attachmentOnly: z.boolean(),
+  }),
+  z.object({
+    artifactId: z.string(),
+    label: z.string().nullable(),
+    position: z.number().int(),
+    attachedAt: z.string(),
+    accessible: z.literal(false),
+  }),
+]);
+export type AttachmentItem = z.infer<typeof AttachmentItemSchema>;
+
+/** #4363: GET R.artifactAttachments result, by position then attach time. */
+export const AttachmentListSchema = z.object({
+  items: z.array(AttachmentItemSchema),
+});
+export type AttachmentList = z.infer<typeof AttachmentListSchema>;
+
+const attachmentLabel = z.string().trim().min(1).max(ATTACHMENT_LABEL_MAX);
+
+/** #4363: POST R.artifactAttachments body. */
+export const AttachArtifactInputSchema = z.strictObject({
+  /** The page to attach (the caller must be able to read it). */
+  artifactId: IdSchema,
+  /** A short name for the link, shown on the parent. */
+  label: attachmentLabel.optional(),
+});
+export type AttachArtifactInput = z.infer<typeof AttachArtifactInputSchema>;
+
+/** #4363: MCP attach_artifact input. */
+export const AttachArtifactToolInputSchema = z.strictObject({
+  /** The page to attach to (you must be able to edit it). */
+  parentId: IdSchema,
+  /** The page to attach (you must be able to read it). */
+  artifactId: IdSchema,
+  label: attachmentLabel.optional(),
+});
+export type AttachArtifactToolInput = z.infer<
+  typeof AttachArtifactToolInputSchema
+>;
+
+/** #4363: MCP detach_artifact input. */
+export const DetachArtifactToolInputSchema = z.strictObject({
+  parentId: IdSchema,
+  artifactId: IdSchema,
+});
+export type DetachArtifactToolInput = z.infer<
+  typeof DetachArtifactToolInputSchema
+>;
 
 /** #3929: the most pages one person may pin in one folder, or at the Library root. */
 export const MAX_PINS_PER_FOLDER = 10;
@@ -748,6 +839,11 @@ const listQueryObject = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
     filter: z.enum(["needs_answer"]).optional(),
     /** #4163: server-side paginated ordering (default "updated"). */
     sort: ListSortSchema.optional(),
+    /**
+     * #4363: also list pages uploaded as attachments (hidden by default).
+     * Honored only while `artifacts.attachments` is on.
+     */
+    includeAttachments: z.union([z.boolean(), z.stringbool()]).optional(),
   });
 const listAgentVia = {
   /**
@@ -1305,6 +1401,13 @@ export const ArtifactPatchSchema = z
         message:
           "Use lowercase letters, numbers and single hyphens (up to 64 characters).",
       }),
+    /**
+     * #4363: `false` promotes a page uploaded as an attachment into the
+     * Library and folder grids (editors and up, while
+     * `artifacts.attachments` is on). Only `false`: a Library page is never
+     * hidden this way.
+     */
+    attachmentOnly: z.literal(false),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;
@@ -2028,6 +2131,15 @@ export type SettingsPatch = z.infer<typeof SettingsPatchSchema>;
 
 export const UploadCreateInputSchema = z.strictObject({
   artifactId: IdSchema.optional(),
+  /**
+   * #4363: attach the new page to this one (the caller must be able to edit
+   * it). The page published from this upload is kept out of the Library
+   * (attachmentOnly) and readers of the parent can read it. Only without
+   * artifactId; refused while `artifacts.attachments` is off.
+   */
+  attachTo: IdSchema.optional(),
+  /** #4363: the attachment's label on the parent (with attachTo). */
+  label: z.string().trim().min(1).max(200).optional(),
   path: z.string(),
   /** Exact byte size the PUT must match. Omit it and the server measures the bytes at PUT (up to 25 MB). */
   size: z.number().int().positive().optional(),
@@ -2389,6 +2501,8 @@ const searchInputBase = z.strictObject({
   updatedSince: z.string().optional(),
   updatedBefore: z.string().optional(),
   sort: z.enum(["best", "updated"]).optional(),
+  /** #4363: also match pages uploaded as attachments (honored while `artifacts.attachments` is on). */
+  includeAttachments: z.union([z.boolean(), z.stringbool()]).optional(),
 });
 const searchInput = searchInputBase.extend({
   // Preserve the published schema order for connection-scoped searches.
@@ -2615,6 +2729,8 @@ export const GetArtifactResultSchema = z.object({
   content: z.string().optional(),
   downloadUrl: z.string().optional(),
   matches: z.number().int().min(0).optional(),
+  /** #4363: the page's attachments as the caller may see them (while `artifacts.attachments` is on). */
+  attachments: z.array(AttachmentItemSchema).optional(),
 });
 export type GetArtifactResult = z.infer<typeof GetArtifactResultSchema>;
 

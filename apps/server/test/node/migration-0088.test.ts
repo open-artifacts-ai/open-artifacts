@@ -187,8 +187,11 @@ it.each(["fresh install", "upgrade from 0087"])(
           ),
         ]).then((rows) =>
           rows.map(({ results }) =>
-            results.map(({ native_design, ...row }) => {
+            results.map(({ native_design, attachment_only, ...row }) => {
               if (native_design !== undefined) expect(native_design).toBe(0);
+              // #4363: 0094 adds attachment_only (default 0) to every row.
+              if (attachment_only !== undefined)
+                expect(attachment_only).toBe(0);
               return row;
             }),
           ),
