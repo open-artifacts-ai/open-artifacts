@@ -1604,4 +1604,113 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       vi.useRealTimers();
     }
   });
+
+  it("loads persisted custom instance origin on startup and navigates Home tab on custom-server sign-in", async () => {
+    const dataDir = makeTempDir("oa-desktop-home-nav-");
+    const ipcHandlers = new Map<
+      string,
+      (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+    >();
+    const encryptedStore = new Map<string, Buffer>();
+    const loadedUrlsByView: string[][] = [];
+    let persistedOrigin: string | null = "https://artifacts.leourbina.com";
+
+    const runtime = createDesktopRuntime({
+      homeUrl: "https://open-artifacts.app/",
+      allowedInstanceOrigins: ["https://open-artifacts.app"],
+      syncDbPath: join(dataDir, "sync.sqlite"),
+      localSyncEnabled: false,
+      ipcMain: {
+        handle(channel, handler) {
+          ipcHandlers.set(channel, handler);
+        },
+      },
+      windowHost: {
+        minimize: vi.fn(),
+        maximize: vi.fn(),
+        close: vi.fn(),
+        focus: vi.fn(),
+        getContentBounds: () => ({ width: 1200, height: 800 }),
+        sendToChrome: vi.fn(),
+      },
+      createView: (): HostWebContentsViewAdapter => {
+        const urls: string[] = [];
+        loadedUrlsByView.push(urls);
+        return {
+          loadURL: (url) => {
+            urls.push(url);
+          },
+          onWillNavigate: () => {},
+          onWillRedirect: () => {},
+          onWillFrameNavigate: () => {},
+          setWindowOpenHandler: () => {},
+          setBounds: () => {},
+          setVisible: () => {},
+          destroy: () => {},
+        };
+      },
+      dialog: {
+        showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+      },
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+      },
+      tokenStore: {
+        get: (k) => encryptedStore.get(k) ?? null,
+        set: (k, v) => encryptedStore.set(k, v),
+        delete: (k) => encryptedStore.delete(k),
+      },
+      instanceConfigStore: {
+        getInstanceOrigin: () => persistedOrigin,
+        setInstanceOrigin: (origin) => {
+          persistedOrigin = origin;
+        },
+      },
+      shell: {
+        openExternal: vi.fn(),
+        showItemInFolder: vi.fn(),
+      },
+      appHost: {
+        quitNow: vi.fn(),
+        restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      signInRunner: async (origin) => ({
+        sessionToken: "tok_custom_server",
+        instanceOrigin: origin,
+      }),
+      detectConnectorsFn: async () => [],
+      connectConnectorFn: async (id) => ({
+        ok: true,
+        id,
+        status: "connected",
+        configPath: null,
+        changed: true,
+      }),
+    });
+
+    try {
+      // Persisted custom origin overrides default homeUrl on cold start.
+      expect(loadedUrlsByView[0]).toEqual(["https://artifacts.leourbina.com/"]);
+      expect(runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
+        "https://artifacts.leourbina.com/",
+      );
+
+      // Signing in to another custom server immediately navigates the Home view there.
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      expect(persistedOrigin).toBe("https://hq.open-artifacts.app");
+      expect(loadedUrlsByView[0]).toEqual([
+        "https://artifacts.leourbina.com/",
+        "https://hq.open-artifacts.app/",
+      ]);
+      expect(runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
+        "https://hq.open-artifacts.app/",
+      );
+    } finally {
+      runtime.stop();
+    }
+  });
 });

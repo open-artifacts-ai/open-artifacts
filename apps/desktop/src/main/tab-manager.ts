@@ -79,6 +79,7 @@ export interface TabManagerOptions {
 export interface TabManager {
   openTab(url: string, title?: string): DesktopTabSummary;
   openLocalPreview(url: string, title?: string): DesktopTabSummary;
+  navigateHome(url: string): DesktopTabSummary;
   activateTab(tabId: string): boolean;
   closeTab(tabId: string): boolean;
   markTabDirty(tabId: string, dirty: boolean): void;
@@ -92,7 +93,7 @@ export interface TabManager {
 
 interface InternalTab {
   readonly id: string;
-  readonly url: string;
+  url: string;
   readonly title: string;
   readonly zone: Exclude<DesktopZone, "chrome">;
   readonly pinned: boolean;
@@ -299,6 +300,14 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       tabs.push(tab);
       activeTabId = tab.id;
       return toSummary(tab);
+    },
+
+    navigateHome(rawUrl: string): DesktopTabSummary {
+      const url = assertAllowedServerUrl(rawUrl);
+      homeTab.url = url;
+      homeTab.view.loadURL(url);
+      activeTabId = homeTab.id;
+      return toSummary(homeTab);
     },
 
     activateTab(tabId: string): boolean {

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <title>Open Artifacts</title>
+  <defs>
+    <linearGradient id="oa-bg" x1="512" y1="72" x2="512" y2="952" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#171A22"/>
+      <stop offset="1" stop-color="#111318"/>
+    </linearGradient>
+  </defs>
+  <rect x="72" y="72" width="880" height="880" rx="196" fill="url(#oa-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="10"/>
+  <rect x="378" y="226" width="390" height="450" rx="52" fill="#E2E8F0" fill-opacity="0.34"/>
+  <rect x="256" y="348" width="390" height="450" rx="52" fill="#FAFAFC"/>
+  <rect x="322" y="490" width="206" height="34" rx="17" fill="#111318"/>
+  <rect x="322" y="564" width="256" height="28" rx="14" fill="#111318" fill-opacity="0.58"/>
+  <rect x="322" y="626" width="184" height="28" rx="14" fill="#111318" fill-opacity="0.36"/>
+</svg>
