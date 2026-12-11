@@ -496,6 +496,8 @@ export const ArtifactSummarySchema = z.object({
   lastAgent: AgentRefSchema.nullable(),
   /** #2610: the page's publishing agent, GET R.artifact only and members only. */
   pageAgent: PageAgentSchema.optional(),
+  /** #4286: explicitly linked agent override (when artifacts.relink_agent is on), members only. */
+  linkedAgent: PageAgentSchema.nullable().optional(),
   thumbnailUrl: z.string().nullable(),
   /**
    * The version the thumbnail depicts (server capture or client upload);
@@ -657,6 +659,12 @@ export const MAX_PINS_PER_FOLDER = 10;
 /** #3929: the 409 pin_limit_reached message. */
 export const PIN_LIMIT_MESSAGE =
   "You can pin up to 10 items per folder. Unpin one first to add another.";
+
+/** #4286: PUT R.artifactLinkedAgent body. */
+export const RelinkAgentBodySchema = z
+  .object({ agentKey: z.string().nullable() })
+  .strict();
+export type RelinkAgentBody = z.infer<typeof RelinkAgentBodySchema>;
 
 /** #3929: POST / DELETE R.artifactPin result. */
 export const ArtifactPinSchema = z.object({

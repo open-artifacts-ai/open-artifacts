@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.436.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.435.0...v0.436.0) (2026-12-11)
+
+
+### Features
+
+* **asks:** add inline 2-step Withdraw control to Ask cards ([#4401](https://github.com/open-artifacts-ai/open-artifacts/issues/4401)) ([#4408](https://github.com/open-artifacts-ai/open-artifacts/issues/4408)) ([c6beafd](https://github.com/open-artifacts-ai/open-artifacts/commit/c6beafd00efc45c590c83f42cdb162c7f6b82637))
+* **viewer:** click-to-relink agent behind artifacts.relink_agent ([#4286](https://github.com/open-artifacts-ai/open-artifacts/issues/4286)) ([#4397](https://github.com/open-artifacts-ai/open-artifacts/issues/4397)) ([7d1c931](https://github.com/open-artifacts-ai/open-artifacts/commit/7d1c93119bb3136994f043144270241f51606dec))
+
 ## [0.435.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.434.0...v0.435.0) (2026-12-11)
 
 

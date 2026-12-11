@@ -55,6 +55,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "artifact.delete": "pages",
   "artifact.undelete": "pages",
   "artifact.purge": "pages",
+  "artifact.agent_relinked": "pages",
   "folder.make": "pages",
   "folder.rename": "pages",
   "folder.move": "pages",
@@ -532,6 +533,12 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
     return title
       ? `Permanently deleted ${title}`
       : "Permanently deleted a page from Trash";
+  },
+  "artifact.agent_relinked": (e) => {
+    const agent = str(e.detail?.agent);
+    return agent
+      ? `Relinked ${pageName(e)} to ${agent}`
+      : `Unlinked the agent from ${pageName(e)}`;
   },
 
   // Folders (#1499): names are not stored in the row, so the sentence says "a folder".

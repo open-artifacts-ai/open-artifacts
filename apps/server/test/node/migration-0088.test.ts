@@ -187,13 +187,29 @@ it.each(["fresh install", "upgrade from 0087"])(
           ),
         ]).then((rows) =>
           rows.map(({ results }) =>
-            results.map(({ native_design, attachment_only, ...row }) => {
-              if (native_design !== undefined) expect(native_design).toBe(0);
-              // #4363: 0094 adds attachment_only (default 0) to every row.
-              if (attachment_only !== undefined)
-                expect(attachment_only).toBe(0);
-              return row;
-            }),
+            results.map(
+              ({
+                native_design,
+                attachment_only,
+                linked_agent_identity,
+                linked_agent_user_id,
+                linked_agent_updated_at,
+                ...row
+              }) => {
+                if (native_design !== undefined) expect(native_design).toBe(0);
+                // #4363: 0094 adds attachment_only (default 0) to every row.
+                if (attachment_only !== undefined)
+                  expect(attachment_only).toBe(0);
+                // #4286: 0095 adds nullable linked_agent_* override columns.
+                if (linked_agent_identity !== undefined)
+                  expect(linked_agent_identity).toBeNull();
+                if (linked_agent_user_id !== undefined)
+                  expect(linked_agent_user_id).toBeNull();
+                if (linked_agent_updated_at !== undefined)
+                  expect(linked_agent_updated_at).toBeNull();
+                return row;
+              },
+            ),
           ),
         );
       const before = await snapshot();

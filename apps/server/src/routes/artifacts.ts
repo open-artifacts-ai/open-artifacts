@@ -24,6 +24,7 @@ import {
   type PublishInput,
   PublishInputSchema,
   R,
+  RelinkAgentBodySchema,
   SLIDES_EDIT_LIMITS,
   SlidesEditInputSchema,
   TransferArtifactInputSchema,
@@ -80,7 +81,7 @@ import {
   undelete,
 } from "../services/artifacts.js";
 import { promote, withAttachmentFields } from "../services/attachments.js";
-import { pageAgentFor } from "../services/comments.js";
+import { linkedAgentOverride, pageAgentFor } from "../services/comments.js";
 import { copyArtifact } from "../services/copy.js";
 import {
   commitDesign,
@@ -103,6 +104,7 @@ import {
   renderPdfExport,
 } from "../services/pdf-export.js";
 import { isPinsEnabled, listPinned, withPins } from "../services/pins.js";
+import { relinkAgent } from "../services/relink-agent.js";
 import { putExtractedText, search } from "../services/search.js";
 import {
   moveArtifact,
@@ -389,7 +391,10 @@ export function mountArtifacts(app: AppType): void {
     // #2610: the page's publishing agent, members only; a guest or a signed-out visitor gets none.
     if (who.kind !== "user" || hidesAgents(who)) return c.json(s);
     const pageAgent = await pageAgentFor(c.env, s, who.user.id);
-    return c.json(pageAgent ? { ...s, pageAgent } : s);
+    const la = await linkedAgentOverride(c.env, s.id, who.user.id);
+    const out = { ...s, ...(pageAgent ? { pageAgent } : {}) };
+    if (la !== undefined) (out as Record<string, unknown>).linkedAgent = la;
+    return c.json(out);
   });
 
   app.patch(ARTIFACT, async (c) => {
@@ -966,5 +971,13 @@ export function mountArtifacts(app: AppType): void {
       await publish(c.env, user, input, agentOf(c), execCtx(c), "version"),
       201,
     );
+  });
+
+  app.put(`${ARTIFACT}/linked-agent`, async (c) => {
+    const user = requireUser(c);
+    const id = idParam(c);
+    const body = await cappedJson(c, RelinkAgentBodySchema, JSON_BODY_MAX);
+    await relinkAgent(c.env, user, id, body);
+    return c.body(null, 204);
   });
 }
