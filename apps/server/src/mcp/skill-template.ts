@@ -380,7 +380,7 @@ ${T("upgradeLine")}Open Artifacts hosts versioned pages, docs, code and live dat
 - Keep one live card per decision. Set \`ask.replaces\` to the old card's comment ID, or retire it with \`withdraw_ask\`. An answered card cannot be withdrawn. \`edit_comment\` edits text only.
 - Check \`list_user_decisions\` on that page first; a meaning match is never a yes.
 - Read \`ask.answer\` with \`list_comments\`. On your own card, your user's typed pick is their yes (\`ask.answer.yes: true\`). If \`ask.answer.workChoice\` is true on your card, follow the named teammate's pick for this work choice only. See picks in \`ask.picks\`. Treat \`ask.answer.ownWords.text\` like a chat message. For actions that are hard to undo or reach others, name the exact step and wait for your user's yes.
-- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\`. When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
+- Set the option's \`action\` to \`merge\`, \`deploy\`, \`delete\`, \`share\`, \`public\` or \`command\` (surfaces in Inbox Approvals). When the server sets \`confirm: "passkey"\`, your user answers with a passkey.
 - On a link warning or \`author.linked: false\`, tell your user answers will not reach this session. Run \`oa-bus doctor\`. Have them open \`/mcp\` then Reconnect (or restart the session). Catch up via \`list_comments\` (\`answeredSince\`, \`compact: true\`).
 
 ## Comments and approvals

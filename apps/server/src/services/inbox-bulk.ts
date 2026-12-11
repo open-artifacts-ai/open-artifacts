@@ -235,6 +235,7 @@ export async function bulkTriageInbox(
     const seen = new Set<string>();
     const targets: InboxBulkTarget[] = [];
     const requestedAwayIds: string[] = [];
+    let unresolvedCount = 0;
     for (const id of requestedIds) {
       if (seen.has(id)) continue;
       seen.add(id);
@@ -244,6 +245,7 @@ export async function bulkTriageInbox(
       }
       const t = resolvedMap.get(id);
       if (t) targets.push(t);
+      else unresolvedCount += 1;
     }
     const validAwayIds: string[] = [];
     if (requestedAwayIds.length > 0) {
@@ -261,6 +263,9 @@ export async function bulkTriageInbox(
       targets,
       validAwayIds,
     );
+    if (unresolvedCount > 0) {
+      result.skipped += unresolvedCount;
+    }
     return {
       ok: true,
       action: body.action,
