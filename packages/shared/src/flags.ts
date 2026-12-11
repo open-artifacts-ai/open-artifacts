@@ -53,6 +53,9 @@ import { z } from "zod";
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
  * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
  * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
+ * doc image upload and fetch routes 404, the Image trigger is omitted from
+ * the floating bottom bar, and paste/drop ignores images (fail closed).
  * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
  * the attachment routes 404, `attachTo` and the attach tools are refused,
  * no attachment fields are returned and no read access is inherited from an
@@ -90,6 +93,8 @@ export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 export const LIBRARY_PINS_FLAG = "library.pins" as const;
 /** Runtime flag key for document attachments on artifacts (#4363). */
 export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
+/** Runtime flag key for inline images in Docs (#4400). */
+export const DOCS_IMAGES_FLAG = "docs.images" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -117,6 +122,7 @@ export const RUNTIME_FLAGS = [
   DESKTOP_LOCAL_SYNC_FLAG,
   LIBRARY_PINS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
+  DOCS_IMAGES_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -171,6 +177,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
   [LIBRARY_PINS_FLAG]: false,
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
+  [DOCS_IMAGES_FLAG]: false,
 };
 
 /**
@@ -205,6 +212,7 @@ export const RuntimeFlagsSchema = z.object({
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
+  [DOCS_IMAGES_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -375,6 +383,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
+  [DOCS_IMAGES_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

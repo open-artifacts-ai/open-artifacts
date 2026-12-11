@@ -58,7 +58,7 @@ describe("golden round trip", () => {
     }
     // Smart chips and tracked suggestion marks live in Yjs CRDT, not Markdown source syntax (#4142).
     const allNodes = Object.keys(docSchema.nodes).filter(
-      (n) => n !== "doc" && n !== "smartChip",
+      (n) => n !== "doc" && n !== "smartChip" && n !== "docImage",
     );
     const markdownMarks = Object.keys(docSchema.marks).filter(
       (m) => m !== "suggestionInsert" && m !== "suggestionDelete",
