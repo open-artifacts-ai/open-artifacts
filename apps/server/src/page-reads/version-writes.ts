@@ -894,6 +894,36 @@ export async function publishNative(
     (isGuestRole(user.role) || capOfCaller(callerOf(user)) !== null)
   )
     throw notFound();
+  // #4363: validate attachTo BEFORE writing to R2 (materialize) so a revoked
+  // parent, full parent, sealed folder, or disabled flag fails closed without
+  // leaving orphaned R2 objects or silently dropping attachment_only = 1.
+  let attach: { parentId: string; label: string | null } | null = null;
+  if (attachIntent && create && !design) {
+    if (opts.sealedFolderId)
+      throw new ApiError(
+        "sealed_folder",
+        "Memory pages can't hold attachments or be attached",
+      );
+    const { editableParent, requireAttachments } = await import(
+      "../services/attachments.js"
+    );
+    const who = callerOf(user);
+    await requireAttachments(env, who, ctx);
+    await editableParent(env, who, attachIntent.parentId);
+    const held = await db
+      .prepare(
+        "select count(*) as n from artifact_attachments where parent_artifact_id = ?",
+      )
+      .bind(attachIntent.parentId)
+      .first<{ n: number }>();
+    if ((held?.n ?? 0) >= MAX_ATTACHMENTS_PER_PAGE)
+      throw new ApiError(
+        "conflict",
+        `A page can hold up to ${MAX_ATTACHMENTS_PER_PAGE} attachments.`,
+        { reason: "attachment_limit", limit: MAX_ATTACHMENTS_PER_PAGE },
+      );
+    attach = attachIntent;
+  }
   if (restoredFrom === undefined) await requireFreeStorage(env, 1);
   mark();
   const { manifest, written, uploadIds } = await (design
@@ -958,33 +988,6 @@ export async function publishNative(
     ...(memWg ? memWg.params : []),
   ];
 
-  // #4363: a page reserved with attachTo is published as an attachment:
-  // attachment-only, linked to the parent in this batch. The caller must
-  // still be able to edit the parent (and the flag still be on; off, the
-  // page publishes as an ordinary one). Never a memory page or parent.
-  let attach: { parentId: string; label: string | null } | null = null;
-  if (attachIntent && create && !design && !opts.sealedFolderId) {
-    const { editableParent, isAttachmentsEnabled } = await import(
-      "../services/attachments.js"
-    );
-    const who = callerOf(user);
-    if (await isAttachmentsEnabled(env, who, ctx)) {
-      await editableParent(env, who, attachIntent.parentId);
-      const held = await db
-        .prepare(
-          "select count(*) as n from artifact_attachments where parent_artifact_id = ?",
-        )
-        .bind(attachIntent.parentId)
-        .first<{ n: number }>();
-      if ((held?.n ?? 0) >= MAX_ATTACHMENTS_PER_PAGE)
-        throw new ApiError(
-          "conflict",
-          `A page can hold up to ${MAX_ATTACHMENTS_PER_PAGE} attachments.`,
-          { reason: "attachment_limit", limit: MAX_ATTACHMENTS_PER_PAGE },
-        );
-      attach = attachIntent;
-    }
-  }
   const storage = encodeFormat(plan.format);
   const stmts: D1PreparedStatement[] = [...(opts.beforeStatements ?? [])];
   if (create) {
