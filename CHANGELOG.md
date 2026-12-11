@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.431.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.430.0...v0.431.0) (2026-12-11)
+
+
+### Features
+
+* **library:** hide foldered artifacts from top-level Library view + calm organized empty state ([#4372](https://github.com/open-artifacts-ai/open-artifacts/issues/4372)) ([#4390](https://github.com/open-artifacts-ai/open-artifacts/issues/4390)) ([a59e0a5](https://github.com/open-artifacts-ai/open-artifacts/commit/a59e0a58225fb2e4688c32591c8977c6c4b550a5))
+
 ## [0.430.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.429.0...v0.430.0) (2026-12-11)
 
 
