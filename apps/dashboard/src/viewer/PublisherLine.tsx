@@ -623,8 +623,8 @@ export function PublisherLine({
         data-publisher-mode={phone ? "phone" : "desktop"}
         className={
           canRelink
-            ? "w-[332px] max-w-[calc(100vw-16px)] overflow-hidden p-0"
-            : "w-[300px] max-w-[calc(100vw-16px)] p-3"
+            ? "z-[120] w-[332px] max-w-[calc(100vw-16px)] overflow-hidden p-0"
+            : "z-[120] w-[300px] max-w-[calc(100vw-16px)] p-3"
         }
       >
         {canRelink ? (
