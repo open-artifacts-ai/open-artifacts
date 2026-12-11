@@ -1,4 +1,9 @@
 export {
+  APP_PROTOCOL_CSP,
+  type AppProtocolHandlerOptions,
+  createAppProtocolHandler,
+} from "./main/app-protocol.ts";
+export {
   type BusChildHandle,
   type BusSupervisor,
   type BusSupervisorOptions,
@@ -17,6 +22,31 @@ export {
   mergeTomlMcpConfig,
 } from "./main/connector-executor.ts";
 export {
+  type ContentBounds,
+  computeContentViewBounds,
+  createDesktopRuntime,
+  type DesktopAppHost,
+  type DesktopFolderSummary,
+  type DesktopRuntime,
+  type DesktopRuntimeOptions,
+  type DesktopShellHost,
+  type DesktopTrayHost,
+  type DesktopWindowHost,
+  type HostWebContentsViewAdapter,
+  type InstanceConfigStore,
+  TITLEBAR_HEIGHT_PX,
+} from "./main/desktop-runtime.ts";
+export {
+  type BootElectronDesktopOptions,
+  bootElectronDesktop,
+  createFileInstanceConfigStore,
+  createFileTokenStore,
+  type ElectronModuleLike,
+  type ElectronSessionLike,
+  registerDesktopSchemes,
+  setupChromeWindowGuards,
+} from "./main/electron-main.ts";
+export {
   type DesktopIpcHandlers,
   type EncryptedTokenStore,
   type IpcInvokeEvent,
@@ -27,6 +57,9 @@ export {
   type SafeStorageAdapter,
 } from "./main/ipc-router.ts";
 export {
+  type ExchangeDesktopAuthCodeOptions,
+  type ExchangeDesktopAuthCodeResult,
+  exchangeDesktopAuthCode,
   handleDeepLinkCallback,
   type LoopbackOAuthOutcome,
   type LoopbackOAuthSession,
@@ -69,8 +102,11 @@ export {
 export {
   type ChromeDesktopApi,
   type ChromeInvokeFn,
+  type ChromePushChannel,
+  type ChromeSubscribeFn,
   type ContextBridgeLike,
   createChromeBridge,
   exposeChromeBridge,
   type IpcRendererLike,
+  type QuitDecisionAction,
 } from "./preload/chrome-bridge.ts";

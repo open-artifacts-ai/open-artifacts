@@ -60,6 +60,33 @@ const page1 = (title: string, spaceId?: string) => ({
   ...(spaceId ? { spaceId } : {}),
 });
 
+/**
+ * The sidebar's spaces, as folders.enabled draws them (SpaceSwitcher): on
+ * (GA on staging and prod since v0.416), the personal space is "My Artifacts"
+ * in its own nav and shared spaces sit under "Team folders"; off (a kill
+ * switch), all of them sit under "Spaces", the personal one as "Personal".
+ * Waits for whichever rail rendered.
+ */
+async function rail(page: Page) {
+  const nav = (name: string) => page.getByRole("navigation", { name });
+  const team = nav("Team folders");
+  const legacy = nav("Spaces");
+  await expect(team.or(legacy)).toBeVisible();
+  if (await team.isVisible()) {
+    const mine = nav("My Artifacts");
+    return {
+      shared: team,
+      personal: mine.getByRole("link", { name: "My Artifacts", exact: true }),
+      // Every personal-space row a person could see, in either nav.
+      personals: page
+        .getByRole("navigation", { name: /^(My Artifacts|Team folders)$/ })
+        .getByRole("link", { name: /^(My Artifacts|Personal)$/ }),
+    };
+  }
+  const personal = legacy.getByRole("link", { name: "Personal", exact: true });
+  return { shared: legacy, personal, personals: personal };
+}
+
 /** The side panel on one tab (desktop width). */
 async function panel(page: Page, tab: "Details" | "Share") {
   await page.getByRole("button", { name: /^Version: / }).click();
@@ -74,10 +101,15 @@ test("a member sees their spaces in the sidebar", { tag: "@gate" }, async ({
     { spaceId: exec.id, role: "editor" },
   ]);
   await m.page.goto("/");
-  const nav = m.page.getByRole("navigation", { name: "Spaces" });
-  for (const name of ["Personal", eng.name, exec.name])
-    await expect(nav.getByRole("link", { name, exact: true })).toBeVisible();
-  await nav.getByRole("link", { name: exec.name, exact: true }).click();
+  const { shared, personal } = await rail(m.page);
+  await expect(personal).toBeVisible();
+  await expect(personal).toHaveAttribute(
+    "href",
+    `/?space=${encodeURIComponent(m.id)}`,
+  );
+  for (const name of [eng.name, exec.name])
+    await expect(shared.getByRole("link", { name, exact: true })).toBeVisible();
+  await shared.getByRole("link", { name: exec.name, exact: true }).click();
   await expect(
     m.page.getByRole("heading", { level: 1, name: exec.name }),
   ).toBeVisible();
@@ -273,10 +305,19 @@ test("an admin never sees another person's personal space", {
   expect(found).toContain(own);
   expect(found).not.toContain(title);
 
-  // The UI: one Personal (their own), and the member's page nowhere.
+  // The UI: one personal space (their own), the member's nowhere, and the
+  // member's page nowhere.
   await admin.page.goto("/");
-  const nav = admin.page.getByRole("navigation", { name: "Spaces" });
-  await expect(nav.getByRole("link", { name: "Personal" })).toHaveCount(1);
+  const sidebar = await rail(admin.page);
+  await expect(sidebar.personals).toHaveCount(1);
+  await expect(sidebar.personal).toHaveAttribute(
+    "href",
+    `/?space=${encodeURIComponent(admin.id)}`,
+  );
+  // No link anywhere on the page opens the member's personal space.
+  await expect(
+    admin.page.locator(`a[href*="space=${encodeURIComponent(m.id)}"]`),
+  ).toHaveCount(0);
   // Their personal space by id: back to the admin's own Library.
   await admin.page.goto(`/?space=${m.id}`);
   await expect(admin.page).toHaveURL(`${A.app}/`);

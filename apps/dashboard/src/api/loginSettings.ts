@@ -38,6 +38,8 @@ export const LoginWaySchema = z.enum([
   "google_workspace",
   "google_after_code",
   "email_code",
+  // #4256: Cloudflare Access admits them.
+  "access",
 ]);
 export type LoginWay = z.infer<typeof LoginWaySchema>;
 

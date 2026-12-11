@@ -8,11 +8,13 @@ export {
 } from "./auth-handoff.ts";
 export {
   assertNoPlaintextSecrets,
+  CONNECTOR_DOCS_URLS,
   CONNECTOR_IDS,
   CONNECTOR_REGISTRY,
   type ConnectorCategory,
   type ConnectorConfigFormat,
   type ConnectorDefinition,
+  type ConnectorDocsId,
   type ConnectorId,
   type ConnectorPathEnv,
   CorruptConfigError,

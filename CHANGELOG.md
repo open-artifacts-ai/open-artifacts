@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.419.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.418.0...v0.419.0) (2026-12-11)
+
+
+### Features
+
+* **server:** add /auth/desktop/* OAuth/PKCE sign-in endpoints behind Quonfig desktop.app ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4306](https://github.com/open-artifacts-ai/open-artifacts/issues/4306)) ([6064e3f](https://github.com/open-artifacts-ai/open-artifacts/commit/6064e3f692678be49f3886830c57b3a0ebde4c05))
+
+
+### Bug Fixes
+
+* **members:** count Access-reachable invitees on Access-only installs ([#4256](https://github.com/open-artifacts-ai/open-artifacts/issues/4256)) ([#4312](https://github.com/open-artifacts-ai/open-artifacts/issues/4312)) ([cf02211](https://github.com/open-artifacts-ai/open-artifacts/commit/cf0221147d7c3437d74d234d95aa4dc07dbc4786))
+
+## [0.418.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.417.0...v0.418.0) (2026-12-11)
+
+
+### Features
+
+* **local-sync:** live watcher, atomic writer, two-way Yjs sync engine & REST client ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4305](https://github.com/open-artifacts-ai/open-artifacts/issues/4305)) ([0ab2414](https://github.com/open-artifacts-ai/open-artifacts/commit/0ab2414d55ee46fa23bca8d7f755d2f34f8d94d7))
+
+
+### Bug Fixes
+
+* **e2e:** T19 staging sidebar selectors for the GA folders rail ([#4311](https://github.com/open-artifacts-ai/open-artifacts/issues/4311)) ([a953ed2](https://github.com/open-artifacts-ai/open-artifacts/commit/a953ed2bc17c3a553271610ab13bd0dfd727da3d))
+
+## [0.417.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.416.1...v0.417.0) (2026-12-10)
+
+
+### Features
+
+* **desktop:** add Electron host runtime, app://desktop protocol & host IPC (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4300](https://github.com/open-artifacts-ai/open-artifacts/issues/4300)) ([1b5394b](https://github.com/open-artifacts-ai/open-artifacts/commit/1b5394b4619a5e717d0e2b121cddcc1d0e9c4f19))
+
 ## [0.416.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.416.0...v0.416.1) (2026-12-10)
 
 
