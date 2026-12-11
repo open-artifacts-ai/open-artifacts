@@ -981,7 +981,10 @@ test("sticky header inside iframe clips the overlaid ask card (#4373)", async ({
               author: { kind: "agent", name: "Bot", me: false },
               ask: {
                 question: "Approve?",
-                options: [{ id: "y", label: "Yes" }],
+                options: [
+                  { id: "y", label: "Yes" },
+                  { id: "n", label: "No" },
+                ],
                 to: [{ kind: "user", id: "me", name: "Me", me: true }],
                 closed: false,
               },
