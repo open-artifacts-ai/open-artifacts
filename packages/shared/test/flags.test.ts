@@ -44,6 +44,7 @@ describe("runtime flag registry (#3947)", () => {
       "library.pins",
       "artifacts.attachments",
       "share.panel_v2",
+      "artifacts.react_runtime",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
