@@ -989,7 +989,8 @@ describe("GET /skill.md", () => {
     // ETag, distinct from the bare no-spaces template hash, which is what
     // the kill-switched (all flags off) skill still serves.
     const base = `"${VERSION}-free-nospaces-${SKILL_HASH_NO_SPACES}"`;
-    expect(etag).toMatch(new RegExp(`^"${VERSION}-free-nospaces-[0-9a-f]+"$`));
+    expect(etag?.startsWith(`"${VERSION}-free-nospaces-`)).toBe(true);
+    expect(etag).toMatch(/-free-nospaces-[0-9a-f]+"$/);
     expect(etag).not.toBe(base);
     const off = await get(
       `${APP}/skill.md`,

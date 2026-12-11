@@ -1,10 +1,13 @@
 import { expect, test } from "@playwright/test";
 
+// Walks the legacy Library header (Upload files, Mine tab, Agent picker):
+// library.header_v2 is GA, so the spec pins it off.
+
 const theme = "light";
 test("enabled controls show a pointer and remain actionable", async ({
   page,
 }) => {
-  await page.goto("/");
+  await page.goto("/?flags=library.header_v2=false");
   await page.evaluate((value) => {
     document.documentElement.dataset.theme = value;
   }, theme);

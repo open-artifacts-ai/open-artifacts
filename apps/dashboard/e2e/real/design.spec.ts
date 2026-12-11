@@ -1304,11 +1304,13 @@ test("the Library filters native Design separately from a nested HTML artifact",
   await page.goto("/");
   await expect(link(title)).toBeVisible();
   await expect(link(htmlTitle)).toBeVisible();
-  await page
-    .getByRole("radiogroup", { name: "Format" })
-    .getByRole("radio", { name: "Design" })
-    .click();
+  // library.header_v2 is GA: Format lives in the header's Filter popover.
+  await page.locator("[data-library-filter-trigger]").click();
+  const pop = page.locator("[data-library-filter-popover]");
+  await pop.locator("[data-filter-format='design']").click();
   await expect(page).toHaveURL(/format=design/);
+  await page.keyboard.press("Escape");
+  await expect(pop).toBeHidden();
   await expect(link(title)).toBeVisible();
   await expect(link(htmlTitle)).toHaveCount(0);
   await page.goto(viewerPath(html.id));

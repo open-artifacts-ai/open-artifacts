@@ -1399,6 +1399,8 @@ async function startMocks() {
         ...mainHandlers,
       ]),
     );
+  // The default team: none (the agent-asks mock below, unshifted ahead of it, lists them).
+  extra.unshift((await import("./mockTeammates")).emptyTeammatesHandler());
   // #2577 s2 (mock): teammates, memberId on shares, the first-setup question (&asked=1: already answered).
   if (agentAsksOn(params))
     extra.unshift(

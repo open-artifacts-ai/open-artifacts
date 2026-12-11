@@ -13,6 +13,7 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { qk } from "../src/api/queries";
 import { useFlag, useFlagState } from "../src/api/useFlag";
+import { useMe } from "../src/auth/useMe";
 import { setEmbedForTests } from "../src/embed";
 import { installHarness, lastClient, server, wrapper } from "./harness";
 
@@ -78,6 +79,77 @@ describe("useFlag (#3947)", () => {
       wrapper,
     });
     expect(ga.current).toBe(true);
+  });
+
+  describe("fails closed for viewers /me never describes (#4323)", () => {
+    const noRetryWrapper = () => {
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      return ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      );
+    };
+    // useFlag is passive: mount useMe beside it, as the app does.
+    const both = (key: (typeof GA_RUNTIME_FLAGS)[number]) => () => ({
+      me: useMe(),
+      flag: useFlag(key),
+    });
+
+    it("turns every GA flag off for a signed-out viewer (401)", async () => {
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json(
+            { error: { code: "unauthorized", message: "Sign in required" } },
+            { status: 401 },
+          ),
+        ),
+      );
+      for (const key of GA_RUNTIME_FLAGS) {
+        const { result } = renderHook(both(key), {
+          wrapper: noRetryWrapper(),
+        });
+        await waitFor(() => expect(result.current.me.status).toBe("anonymous"));
+        expect(result.current.flag, key).toBe(false);
+      }
+    });
+
+    it("turns a GA flag off when /me fails with no data (500)", async () => {
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json(
+            { error: { code: "internal", message: "Server error" } },
+            { status: 500 },
+          ),
+        ),
+      );
+      const { result } = renderHook(both("comments.ask_cards_v2"), {
+        wrapper: noRetryWrapper(),
+      });
+      await waitFor(() => expect(result.current.me.status).toBe("error"));
+      expect(result.current.flag).toBe(false);
+    });
+
+    it("turns a GA flag off in embed mode", () => {
+      setEmbedForTests(true);
+      const { result } = renderHook(() => useFlag("comments.ask_cards_v2"), {
+        wrapper: noRetryWrapper(),
+      });
+      expect(result.current).toBe(false);
+    });
+
+    it("keeps a GA flag on for a signed-in viewer once /me loads", async () => {
+      server.use(
+        http.get(`*${R.me}`, () =>
+          HttpResponse.json({ ...fixtures.me, flags: DEFAULT_RUNTIME_FLAGS }),
+        ),
+      );
+      const { result } = renderHook(both("comments.ask_cards_v2"), {
+        wrapper: noRetryWrapper(),
+      });
+      await waitFor(() => expect(result.current.me.status).toBe("authed"));
+      expect(result.current.flag).toBe(true);
+    });
   });
 });
 

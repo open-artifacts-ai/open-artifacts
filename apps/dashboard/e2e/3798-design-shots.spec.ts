@@ -121,7 +121,7 @@ for (const width of [1280, 390]) {
 
 test("flag off preserves legacy sign-off summary", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto(`/a/${ID}?mock=deciders`);
+  await page.goto(`/a/${ID}?mock=deciders&flags=comments.ask_cards_v2=false`);
   await page.getByRole("button", { name: /asks? for you$/ }).click();
   const card = page
     .locator("[data-comment]")

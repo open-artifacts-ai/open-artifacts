@@ -33,13 +33,18 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       tag: tag === "light-1280" ? "@smoke" : [],
     }, async ({ page }) => {
       await page.goto("/?mock=newdoc");
-      const newDoc = page.getByRole("button", { name: "New doc" });
-      await expect(newDoc).toBeVisible();
+      // library.header_v2 is GA: a doc starts from the header's "New ▾" menu.
+      const newMenu = page.locator('[data-create-artifact-trigger="header"]');
+      await expect(newMenu).toBeVisible();
       await expect(page.getByText(/Your agents can make docs too/)).toHaveCount(
         0,
       );
       await shot(page, `new-doc-library-${tag}.png`);
-      await newDoc.click();
+      await newMenu.click();
+      await page
+        .getByRole("menu", { name: "Create artifact" })
+        .getByRole("menuitem", { name: /^Doc\b/ })
+        .click();
       await expect(page).toHaveURL(/\/a\/[^/?]+/);
       const prose = page.locator(".ProseMirror");
       const title = page.getByRole("textbox", { name: "Title", exact: true });
@@ -83,9 +88,12 @@ for (const [scheme, width] of [["light", 1280]] as const) {
         name: "Docs need Cloudflare's Workers Paid plan",
       });
       await expect(note).toBeVisible();
+      // The header's "New ▾" menu (library.header_v2 is GA). The Doc item is
       // aria-disabled: Playwright would wait for it to enable; people can press it.
+      await page.locator('[data-create-artifact-trigger="header"]').click();
       await page
-        .getByRole("button", { name: "New doc" })
+        .getByRole("menu", { name: "Create artifact" })
+        .getByRole("menuitem", { name: /^Doc\b/ })
         .click({ force: true });
       await expect(note).toBeFocused();
       await shot(page, `new-doc-gate-${tag}.png`);

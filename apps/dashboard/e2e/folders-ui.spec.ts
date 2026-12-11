@@ -31,7 +31,7 @@ const trackErrors = (page: Page) => {
   return errs;
 };
 
-test("folders.enabled off (default): zero folder UI, zero folder requests, and zero errors", async ({
+test("folders.enabled off (kill-switch): zero folder UI, zero folder requests, and zero errors", async ({
   page,
 }) => {
   const errs = trackErrors(page);
@@ -40,7 +40,7 @@ test("folders.enabled off (default): zero folder UI, zero folder requests, and z
     if (req.url().includes("/api/v1/folders")) folderRequests.push(req.url());
   });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/");
+  await page.goto("/?flags=folders.enabled=false");
   await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
   await expect(page.getByRole("button", { name: /New folder/i })).toHaveCount(
     0,
@@ -63,7 +63,7 @@ test("folders.enabled off on hosted Spaces: Spaces label untouched, no banner, n
     if (req.url().includes("/api/v1/folders")) folderRequests.push(req.url());
   });
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?hosted=1");
+  await page.goto("/?hosted=1&flags=folders.enabled=false");
   await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
   await expect(page.getByRole("navigation", { name: "Spaces" })).toBeVisible();
   await expect(
@@ -144,7 +144,10 @@ for (const scheme of ["light", "dark"] as const) {
     const errs = trackErrors(page);
     await page.emulateMedia({ colorScheme: scheme });
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    // The legacy folder header (New sheet): library.header_v2 is GA, so pin it off.
+    await page.goto(
+      "/f/FldQ4Launch00001?flags=folders.enabled,library.header_v2=false",
+    );
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();
@@ -243,12 +246,15 @@ for (const scheme of ["light", "dark"] as const) {
   test(`folder view grid default + Grid/List picker persistence at desktop 1280px and mobile 390px (${scheme})`, async ({
     page,
   }) => {
+    // The legacy folder header: library.header_v2 is GA, so this test pins it off.
     const errs = trackErrors(page);
     await page.emulateMedia({ colorScheme: scheme });
 
     // Desktop 1280px: defaults to preview grid (ArtifactCard).
     await page.setViewportSize({ width: 1280, height: 900 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto(
+      "/f/FldQ4Launch00001?flags=folders.enabled,library.header_v2=false",
+    );
     await page.evaluate(() => localStorage.removeItem("oa.library.view"));
     await page.reload();
     await expect(
@@ -498,7 +504,9 @@ for (const scheme of ["light", "dark"] as const) {
 
     // Inclusive breakpoint checks at exact 600px (bottom-docked selection bar) and exact 520px (equal 26px header controls).
     await page.setViewportSize({ width: 600, height: 844 });
-    await page.goto("/f/FldQ4Launch00001?flags=folders.enabled");
+    await page.goto(
+      "/f/FldQ4Launch00001?flags=folders.enabled,library.header_v2=false",
+    );
     await expect(
       page.getByRole("heading", { level: 1, name: "Q4 Launch" }),
     ).toBeVisible();

@@ -1,7 +1,8 @@
 // #3796: "Something else…" is the decider's row. Mock 72J9 "Try it" rules: "Only
 // the decider gets them. People weighing in already have replies." and tab
 // "1 Decider", card "Sam sees: weighing in" (no Something else row).
-// PNGs only when DESIGN_SHOTS_DIR is set.
+// PNGs only when DESIGN_SHOTS_DIR is set. The pre-v2 cards: comments.ask_cards_v2
+// is GA, so the spec pins it off.
 import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { openAsks } from "./3804-open";
@@ -27,7 +28,9 @@ for (const w of [1280, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-      await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
+      await page.goto(
+        `/a/${ID}?mock=deciders&ownwords=1&flags=comments.ask_cards_v2=false`,
+      );
       await page.getByRole("button", { name: /asks? for you$/ }).click();
       const card = page
         .locator("[data-comment]")
@@ -69,7 +72,9 @@ for (const w of [1280, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-      await page.goto(`/a/${ID}?mock=deciders&ownwords=1&asks=1`);
+      await page.goto(
+        `/a/${ID}?mock=deciders&ownwords=1&asks=1&flags=comments.ask_cards_v2=false`,
+      );
       await openAsks(page);
       const card = page
         .locator("[data-comment]")

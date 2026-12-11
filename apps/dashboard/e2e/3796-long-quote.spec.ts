@@ -1,6 +1,7 @@
 // #3796 review: a written weigh-in that is one unbroken 250-character link wraps
 // inside the card, in full, with its author, at phone and desktop widths in both
-// themes, under the green written decision and on an open card.
+// themes, under the green written decision and on an open card. The pre-v2
+// cards: comments.ask_cards_v2 is GA, so the spec pins it off.
 import { expect, test } from "@playwright/test";
 import { openAsks } from "./3804-open";
 
@@ -25,7 +26,9 @@ for (const w of [390, 1280]) {
         await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-        await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
+        await page.goto(
+          `/a/${ID}?mock=deciders&viewers=1&longquote=1&flags=comments.ask_cards_v2=false`,
+        );
         const panel = page.getByRole("complementary", { name: "Comments" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
         const folded = page.getByRole("button", {
@@ -131,7 +134,9 @@ for (const w of [390, 1280]) {
         await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
         await page.emulateMedia({ colorScheme: theme });
         await page.setViewportSize({ width: w, height: w < 600 ? 844 : 900 });
-        await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
+        await page.goto(
+          `/a/${ID}?mock=deciders&viewers=1&longquote=1&flags=comments.ask_cards_v2=false`,
+        );
         const panel = page.getByRole("complementary", { name: "Comments" });
         if (w < 600 || !(await panel.isVisible())) await openAsks(page);
         const folded = page.getByRole("button", {
@@ -191,7 +196,9 @@ for (const w of [390, 1280]) {
 test("a short author name sits on one line with its face", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/a/${ID}?mock=deciders&viewers=1&longquote=1`);
+  await page.goto(
+    `/a/${ID}?mock=deciders&viewers=1&longquote=1&flags=comments.ask_cards_v2=false`,
+  );
   await page.getByRole("button", { name: /asks? for you$/ }).click();
   const card = page
     .locator("[data-comment]")

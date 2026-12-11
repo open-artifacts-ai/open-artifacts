@@ -63,7 +63,7 @@ test.describe("library.header_v2 OFF (legacy preserved)", () => {
     }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1280, height: 900 });
-      await page.goto("/?hosted=1");
+      await page.goto("/?hosted=1&flags=library.header_v2=false");
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
 
       await expect(

@@ -11,7 +11,8 @@ import {
 } from "@tanstack/react-query";
 import { useContext } from "react";
 import { useMe } from "../auth/useMe";
-import { api } from "./client";
+import { isEmbed } from "../embed";
+import { ApiClientError, api } from "./client";
 import { DashboardMeSchema } from "./contract";
 import { qk } from "./queries";
 
@@ -31,14 +32,26 @@ function useMePassiveQuery() {
 
 /**
  * A runtime rollout flag, as /me reports it, falling back to the compiled
- * default (GA flags on, the rest off) before /me loads, on an older server, or when rendered
- * outside a QueryClientProvider (e.g. standalone component unit tests). A
- * passive observer: it reads whatever useMe fetched and never fetches itself,
- * so mounting it doesn't refetch a failed (anonymous) /me. PR #3947.
+ * default (GA flags on, the rest off) before /me loads, on an older server, or
+ * when rendered outside a QueryClientProvider (e.g. standalone component unit
+ * tests). A passive observer: it reads whatever useMe fetched and never
+ * fetches itself, so mounting it doesn't refetch a failed (anonymous) /me.
+ * PR #3947.
+ *
+ * Fails closed (`false`) for viewers /me never describes: signed out (401,
+ * even over stale data, as useMe reads it), embed mode, or a failed /me with
+ * no data. The server's flags, and so a GA flag's Quonfig kill-switch, reach
+ * the dashboard only through /me, so the compiled GA default must not turn a
+ * killed feature back on for those viewers. A refetch error over loaded data
+ * keeps that data. #4323.
  */
 export function useFlag(key: RuntimeFlagKey): boolean {
   const q = useMePassiveQuery();
-  return q.data?.flags[key] ?? DEFAULT_RUNTIME_FLAGS[key];
+  if (isEmbed()) return false;
+  if (q.error instanceof ApiClientError && q.error.status === 401) return false;
+  if (q.data) return q.data.flags[key] ?? DEFAULT_RUNTIME_FLAGS[key];
+  if (q.error) return false;
+  return DEFAULT_RUNTIME_FLAGS[key];
 }
 
 /**

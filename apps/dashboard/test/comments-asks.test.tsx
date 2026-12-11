@@ -2999,7 +2999,7 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-signoff-footnote]")).toBeNull();
   });
 
-  it("#3798: signed-out viewer (/me 401) gets the compiled GA default: SignoffRows", async () => {
+  it("#3798: signed-out viewer (/me 401) fails closed to legacy SignoffSummary", async () => {
     server.use(
       http.get("*/api/v1/me", () =>
         HttpResponse.json(
@@ -3043,14 +3043,13 @@ describe("#2381 deciders on the card", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
-    // useFlag falls back to DEFAULT_RUNTIME_FLAGS, where ask_cards_v2 is GA.
-    const samRow = (
-      await within(c).findByText("Check the email", { exact: false })
-    ).closest("[data-signoff-row]") as HTMLElement;
-    expect(samRow).not.toBeNull();
-    expect(samRow).toHaveTextContent("Sam");
-    expect(samRow).toHaveTextContent("Not yet");
-    expect(within(c).queryByText(/Sam · Not yet/)).toBeNull();
+    // useFlag fails closed for a viewer /me never describes, so a GA flag's
+    // kill-switch holds for signed-out viewers too (#4323).
+    expect(await within(c).findByText(/Sam · Not yet/)).toHaveTextContent(
+      "Check the email",
+    );
+    expect(c.querySelector("[data-signoff-head]")).toBeNull();
+    expect(c.querySelector("[data-signoff-row]")).toBeNull();
   });
 
   describe("sign-off card, as each viewer behind comments.ask_cards_v2 (#3798)", () => {
