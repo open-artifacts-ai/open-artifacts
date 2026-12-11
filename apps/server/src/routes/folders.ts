@@ -42,6 +42,7 @@ import {
   undoMergeFolder,
 } from "../services/folders.js";
 import { memoryFolderMeta } from "../services/memory.js";
+import { withPins } from "../services/pins.js";
 import type { AppType } from "./index.js";
 
 // The folders API (#1499 slice 1, PR 3). Literal paths so Hono infers the
@@ -174,11 +175,16 @@ export function mountFolders(app: AppType): void {
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))
       throw notFound();
     const q = query(c, FolderChildrenQuerySchema);
-    return c.json(
-      await listFolderChildren(c.env, callerOf(user), idParam(c), q, {
-        excludeMemory: await excludeMemory(c, user),
-      }),
+    const children = await listFolderChildren(
+      c.env,
+      callerOf(user),
+      idParam(c),
+      q,
+      { excludeMemory: await excludeMemory(c, user) },
     );
+    // #3929: `pinned` and `pinnedAt` on each page while library.pins is on.
+    await withPins(c.env, callerOf(user), children.items, execCtx(c));
+    return c.json(children);
   });
 
   app.post(`${FOLDER}/trash`, async (c) => {

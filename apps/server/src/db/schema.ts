@@ -2300,3 +2300,27 @@ export const desktopAuthCodes = sqliteTable(
     check("desktop_auth_codes_kind_check", inList("kind", ["consent", "code"])),
   ],
 );
+
+/**
+ * #3929: one person's pin on a page (Library pins). Keyed on the page, not
+ * its folder, so a moved page keeps its pin. Never grants access: reads join
+ * the guarded list predicate. The migration declares this table WITHOUT
+ * ROWID and its user index `created_at DESC`, which Drizzle cannot express.
+ */
+export const userArtifactPins = sqliteTable(
+  "user_artifact_pins",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.artifactId] }),
+    index("idx_user_artifact_pins_user_created").on(t.userId, t.createdAt),
+    index("idx_user_artifact_pins_artifact").on(t.artifactId),
+  ],
+);

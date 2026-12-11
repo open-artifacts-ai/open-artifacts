@@ -39,6 +39,7 @@ export const SHAPE = {
   artifacts: 300_000,
   artifact_slug_redirects: 5_000, // #3997: renamed page slug redirects
   user_handle_redirects: 1_000, // #4296: changed @handle redirects
+  user_artifact_pins: 20_000, // #3929: Library pins, a few per person
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
@@ -1601,6 +1602,20 @@ export const RULES: Record<string, Rule> = {
         artifact_id: a.id,
         created_at: c.time(),
       };
+    },
+  },
+  user_artifact_pins: {
+    rows: (c) =>
+      Math.min(
+        c.count("user_artifact_pins"),
+        c.users.length * c.artifacts.length,
+      ),
+    // One distinct (user, page) pair per row: user i mod U, page i div U.
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      const a = c.artifacts[Math.floor(i / c.users.length)];
+      if (!u || !a) return null;
+      return { user_id: u.id, artifact_id: a.id, created_at: c.time() };
     },
   },
   user_handle_redirects: {

@@ -227,6 +227,16 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "PUT /api/v1/uploads/:uploadId": { exempt: SIGNED_PUT },
   "POST /api/v1/artifacts/:id/data/:col/query": { exempt: READ_SHAPED },
   "POST /api/v1/artifacts/:id/pdf": { exempt: READ_SHAPED },
+  // #3929: the caller's own pin row only; the page is never written, and the
+  // handler refuses every token (a person in a browser only).
+  "POST /api/v1/artifacts/:id/pin": {
+    exempt:
+      "writes the caller's own pin row, never the page; browser sessions only",
+  },
+  "DELETE /api/v1/artifacts/:id/pin": {
+    exempt:
+      "drops the caller's own pin row, never the page; browser sessions only",
+  },
   "PUT /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },

@@ -659,6 +659,10 @@ const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/data\/[^/]+\/query$/],
   // #3996: minting a PDF download link is a read-shaped POST for any viewer.
   ["POST", /^\/api\/v1\/artifacts\/[^/]+\/pdf$/],
+  // #3929: a person's own Library pins (every role pins what it can list;
+  // the route needs a browser session and, to pin, a page in their lists).
+  ["POST", /^\/api\/v1\/artifacts\/[^/]+\/pin$/],
+  ["DELETE", /^\/api\/v1\/artifacts\/[^/]+\/pin$/],
   ["DELETE", /^\/api\/v1\/tokens\/[^/]+$/],
   ["DELETE", /^\/api\/v1\/oauth-clients\/[^/]+$/],
   // #1291: revoking one's own bus machine (the route checks ownership).

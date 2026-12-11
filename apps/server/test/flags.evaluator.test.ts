@@ -82,6 +82,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "labs.early_access": false,
       "desktop.app": false,
       "desktop.local_sync": false,
+      "library.pins": false,
     });
   });
 

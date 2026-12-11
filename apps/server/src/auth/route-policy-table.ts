@@ -3,6 +3,7 @@ import {
   type ENV_FEATURE_FLAGS,
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
+  LIBRARY_PINS_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
 } from "@oa/shared";
@@ -441,6 +442,19 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #1499: same-space page filing into/out of a folder (no plan/spaces gate in My Artifacts).
   [`POST ${ARTS}/folder`]: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
+  },
+  // #3929 Library pins (404 while library.pins is off). Pinning: a page the
+  // caller can view, signed in; the handler then needs a person in a browser
+  // (403 human_session_required for any token) and a page in their lists.
+  [`POST ${ARTS}/pin`]: art("view", {
+    ...signedIn,
+    runtimeFlag: LIBRARY_PINS_FLAG,
+  }),
+  // Unpinning drops the caller's own row only, so it needs no page access (a
+  // pin can always go, even after the page did); a browser session as above.
+  [`DELETE ${ARTS}/pin`]: {
+    user: "the caller's own pin row; interactive browser session (the handler)",
+    runtimeFlag: LIBRARY_PINS_FLAG,
   },
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.

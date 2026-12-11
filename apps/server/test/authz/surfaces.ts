@@ -1611,6 +1611,22 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/content-url`],
     read((id) => `${A(id)}/content-url`, 200),
   ),
+  // #3929: pin a page for oneself (gated by library.pins). A real write, but
+  // only the caller's own pin row: idempotent and harmless to access.
+  {
+    ...rest(
+      "rest pin",
+      "pin",
+      [`POST ${ARTS}/pin`],
+      exact(
+        "POST",
+        (id) => `${A(id)}/pin`,
+        () => ({}),
+        (r) => r.status === 200,
+      ),
+    ),
+    mutates: "data",
+  },
   // #3996: server-side PDF export mint (read-shaped POST; gated by artifacts.pdf_export).
   rest(
     "pdf export mint",
@@ -3343,6 +3359,18 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(204),
     },
   },
+  // #3929: dropping a pin the caller does not hold changes nothing (200,
+  // idempotent), so refusal and real mode send the same request.
+  "DELETE /api/v1/artifacts/:id/pin": {
+    refuse: {
+      req: async () => ({ path: `/api/v1/artifacts/${SOME_ID}/pin` }),
+      allow: ok(200),
+    },
+    real: {
+      req: () => ({ path: `/api/v1/artifacts/${SOME_ID}/pin` }),
+      allow: ok(200),
+    },
+  },
   "POST /api/v1/artifacts/:id/folder": {
     refuse: invalid(),
     real: {
@@ -3674,6 +3702,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/folders/:id/shares", U],
   ["DELETE /api/v1/folders/:id/shares/:email", U],
   ["POST /api/v1/artifacts/:id/folder", U],
+  // #3929: unpin drops the caller's own pin row only (no page access needed).
+  ["DELETE /api/v1/artifacts/:id/pin", U],
   ["GET /api/v1/spaces", U, [200]],
   ["POST /api/v1/spaces", org("space.create")],
   ["GET /api/v1/spaces/:id", { user: true, space: "member" }, [200]],

@@ -1,7 +1,16 @@
 import { isId, type ListQuery, type ListSort } from "@oa/shared";
-import { and, asc, desc, eq, inArray, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type { Caller } from "../auth/authz.js";
-import { artifacts, spaces, users } from "../db/schema.js";
+import { artifacts, spaces, userArtifactPins, users } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { listFilterSql } from "./authz-sql.js";
@@ -109,6 +118,36 @@ export function encodeListCursor(
   }
   return b64urlEncodeUtf8(JSON.stringify({ u: row.updatedAt, i: row.id }));
 }
+
+/** #3929: the `?pinned=true` keyset cursor: pin time desc, then page id desc. */
+export function encodePinnedCursor(pinnedAt: number, id: string): string {
+  return b64urlEncodeUtf8(JSON.stringify({ s: "pinned", p: pinnedAt, i: id }));
+}
+
+function parsePinnedCursor(cursor: string): { p: number; i: string } {
+  const v = b64urlDecodeUtf8(cursor, 200);
+  if (
+    !v ||
+    typeof v !== "object" ||
+    Array.isArray(v) ||
+    Object.keys(v).length !== 3 ||
+    (v as { s?: unknown }).s !== "pinned" ||
+    !Number.isSafeInteger((v as { p?: unknown }).p) ||
+    typeof (v as { i?: unknown }).i !== "string" ||
+    !isId((v as { i: string }).i)
+  ) {
+    throw invalidCursor();
+  }
+  const { p, i } = v as { p: number; i: string };
+  return { p, i };
+}
+
+/**
+ * #3929: which pins `?pinned=true` lists: the caller's own, optionally only
+ * those at the Library root (pages in no folder). A folder's pins narrow
+ * through `q.folderId` like any folder list.
+ */
+export type PinnedScope = { userId: string; root?: boolean };
 
 /**
  * Returns the keyset WHERE predicate (when `cursor` is provided) and ORDER BY
@@ -257,10 +296,65 @@ export async function runListBatches<T extends { a: { id: string } }>(
     excludeMemory?: boolean;
     maxRounds?: number;
     batchLimit?: number;
+    /** #3929: list the caller's pins, most recently pinned first. */
+    pinned?: PinnedScope;
   },
 ): Promise<(row: ListCursorRow) => string> {
   const maxRounds = opts?.maxRounds ?? 1;
   const batchLimit = opts?.batchLimit ?? q.limit;
+
+  // #3929: the caller's pins under the same guarded WHERE as the list (so a
+  // trashed, archived or no longer visible page drops out by itself), in pin
+  // order, hydrated by primary key like the title sort.
+  if (opts?.pinned) {
+    const scope = opts.pinned;
+    const after =
+      q.cursor !== undefined ? parsePinnedCursor(q.cursor) : undefined;
+    const pinnedAtById = new Map<string, number>();
+    const cursorFor = (row: ListCursorRow) =>
+      encodePinnedCursor(pinnedAtById.get(row.id) ?? 0, row.id);
+    const pins = await pageDb(env)
+      .select({ id: artifacts.id, at: userArtifactPins.createdAt })
+      .from(userArtifactPins)
+      .innerJoin(artifacts, eq(artifacts.id, userArtifactPins.artifactId))
+      .innerJoin(users, eq(users.id, artifacts.ownerId))
+      .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+      .where(
+        and(
+          eq(userArtifactPins.userId, scope.userId),
+          scope.root ? isNull(artifacts.folderId) : undefined,
+          after
+            ? sql`(${userArtifactPins.createdAt} < ${after.p} or (${userArtifactPins.createdAt} = ${after.p} and ${userArtifactPins.artifactId} < ${after.i}))`
+            : undefined,
+          ...listWhereConditions(caller, q, opts),
+          ...extraConds,
+        ),
+      )
+      .orderBy(
+        desc(userArtifactPins.createdAt),
+        desc(userArtifactPins.artifactId),
+      )
+      .limit(batchLimit + 1);
+    const moreInSql = pins.length > batchLimit;
+    const slice = pins.slice(0, batchLimit);
+    for (const r of slice) pinnedAtById.set(r.id, r.at);
+    const hydrated: T[] = [];
+    for (let i = 0; i < slice.length; i += TITLE_HYDRATE_CHUNK) {
+      const chunk = slice.slice(i, i + TITLE_HYDRATE_CHUNK).map((r) => r.id);
+      hydrated.push(
+        ...(await runQuery(
+          { ...q, cursor: undefined, limit: chunk.length },
+          chunk,
+        )),
+      );
+    }
+    const byId = new Map(hydrated.map((r) => [r.a.id, r]));
+    const ordered = slice
+      .map((c) => byId.get(c.id))
+      .filter((r): r is T => r !== undefined);
+    await onBatch(ordered, moreInSql, 0, cursorFor);
+    return cursorFor;
+  }
 
   if (q.sort === "title") {
     const after =

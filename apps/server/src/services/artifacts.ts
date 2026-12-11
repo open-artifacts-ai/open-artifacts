@@ -4,6 +4,7 @@ import {
   listWhereConditions,
   PIN_CHAT,
   PIN_CHAT_SQL,
+  type PinnedScope,
   runListBatches,
   slidesFilterConditions,
 } from "../page-reads/index.js";
@@ -1301,8 +1302,16 @@ export async function list(
   env: Env,
   caller: Caller,
   qIn: ListQuery,
-  /** `folder`: the folder as already opened for this request (listFolderChildren). */
-  opts?: { maxBytes?: number; folder?: FolderAccess; excludeMemory?: boolean },
+  /**
+   * `folder`: the folder as already opened for this request (listFolderChildren).
+   * `pinned`: #3929, the caller's pins in pin order (the route checks the flag).
+   */
+  opts?: {
+    maxBytes?: number;
+    folder?: FolderAccess;
+    excludeMemory?: boolean;
+    pinned?: PinnedScope;
+  },
 ): Promise<Page<ArtifactSummary>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -1464,6 +1473,7 @@ export async function list(
       excludeMemory: opts?.excludeMemory,
       maxRounds: isAgentScan ? AGENT_SCAN_ROUNDS : 1,
       batchLimit,
+      pinned: opts?.pinned,
     },
   );
   const items: ArtifactSummary[] = [];

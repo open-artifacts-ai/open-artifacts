@@ -123,10 +123,12 @@ export {
   type ListCursorRow,
   listSortSpec,
   listWhereConditions,
+  type PinnedScope,
   runListBatches,
   type TitleCursorRow,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
+export { type PinResult, pinPage } from "./pins.js";
 export { recheck } from "./guard.js";
 export {
   authorizePage,

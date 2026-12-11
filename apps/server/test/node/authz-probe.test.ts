@@ -166,6 +166,7 @@ describe("authz-probe", () => {
       "rest visibility",
       "rest delete",
       "rest undelete",
+      "rest pin",
       "mcp request_signatures",
       "mcp withdraw_signature_request",
       "mcp create_folder",

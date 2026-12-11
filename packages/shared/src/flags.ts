@@ -50,6 +50,9 @@ import { z } from "zod";
  * stored workspace opt-ins are ignored (fail closed).
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270).
  * `desktop.local_sync`: Local folder sync & offline Yjs Doc persistence (#4270).
+ * `library.pins`: per-user pinned artifacts at the top of each folder and the
+ * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
+ * `?pinned=true` 404 and listings carry no pin fields (fail closed).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -79,6 +82,8 @@ export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
 export const DESKTOP_APP_FLAG = "desktop.app" as const;
 /** Runtime flag key for Local folder sync & offline Yjs Doc persistence (#4270). */
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
+/** Runtime flag key for per-user Library pins (#3929). */
+export const LIBRARY_PINS_FLAG = "library.pins" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -104,6 +109,7 @@ export const RUNTIME_FLAGS = [
   LABS_EARLY_ACCESS_FLAG,
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
+  LIBRARY_PINS_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -156,6 +162,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LABS_EARLY_ACCESS_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
+  [LIBRARY_PINS_FLAG]: false,
 };
 
 /**
@@ -188,6 +195,7 @@ export const RuntimeFlagsSchema = z.object({
   [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
+  [LIBRARY_PINS_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -356,6 +364,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
+  [LIBRARY_PINS_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

@@ -30,6 +30,7 @@ import { mountMe } from "./me.js";
 import { mountMembers } from "./members.js";
 import { mountOnboarding } from "./onboarding.js";
 import { mountPasskeys } from "./passkeys.js";
+import { mountPins } from "./pins.js";
 import { mountPush } from "./push.js";
 import { mountSearch } from "./search.js";
 import { mountSettings } from "./settings.js";
@@ -66,6 +67,7 @@ export function mountRoutes(app: AppType): void {
   mountDirectory(app);
   mountGithub(app);
   mountArtifacts(app);
+  mountPins(app);
   mountEsigning(app);
   mountFolders(app);
   mountUploads(app);

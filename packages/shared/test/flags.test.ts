@@ -41,6 +41,7 @@ describe("runtime flag registry (#3947)", () => {
       "labs.early_access",
       "desktop.app",
       "desktop.local_sync",
+      "library.pins",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
