@@ -1,6 +1,6 @@
-/** The box's width: 320px, less on a narrow frame. */
+/** #4381: the box's width: 380px on desktop, clamped to the frame. */
 export const besideWidth = (frameW: number) =>
-  Math.max(220, Math.min(320, frameW - 16));
+  Math.max(220, Math.min(380, frameW - 16));
 
 const MARGIN = 8;
 /** The flag is 30px wide and tall; the box clears it by 10px. */

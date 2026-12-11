@@ -65,6 +65,8 @@ import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
+import { ReadableLink } from "./ReadableLink";
+import { ShareV2 } from "./ShareV2";
 import {
   type NotEmailed,
   notEmailedLine,
@@ -74,6 +76,16 @@ import {
   WORKSPACE_ONLY_ADMIN,
   workspaceOnlyNote,
 } from "./shareRoles";
+
+function ShareV2Wrapper({
+  artifact,
+  usedCaps,
+}: {
+  artifact: ArtifactSummary;
+  usedCaps?: ReadonlySet<keyof Capabilities>;
+}) {
+  return <ShareV2 artifact={artifact} usedCaps={usedCaps} />;
+}
 
 const VIS: Visibility[] = ["private", "team", "public"];
 /**
@@ -259,6 +271,19 @@ export function Share({
   /** #3037: the live data boxes this page's code has used (the frame's calls). */
   usedCaps?: ReadonlySet<keyof Capabilities>;
 }) {
+  const panelV2 = useFlag("share.panel_v2");
+  if (panelV2)
+    return <ShareV2Wrapper artifact={artifact} usedCaps={usedCaps} />;
+  return <ShareV1 artifact={artifact} usedCaps={usedCaps} />;
+}
+
+function ShareV1({
+  artifact,
+  usedCaps,
+}: {
+  artifact: ArtifactSummary;
+  usedCaps?: ReadonlySet<keyof Capabilities>;
+}) {
   const { id } = artifact;
   // #3037: only a page's own code can call the live data boxes.
   const onPage = artifact.format === "html";
@@ -271,6 +296,7 @@ export function Share({
   const publicOff =
     space?.publicLinks === false && artifact.visibility !== "public";
   const foldersEnabled = useFlag("folders.enabled");
+  const slugEnabled = useFlag("artifacts.slug_urls");
   const memoryEnabled = useFlag("memory.enabled");
   const memoryLocked = memoryEnabled && Boolean(artifact.folderSealed);
   const shares = useShares(id, people && !memoryLocked);
@@ -651,6 +677,12 @@ export function Share({
           </div>
         )}
       </section>
+
+      {slugEnabled && (
+        <section>
+          <ReadableLink artifact={artifact} />
+        </section>
+      )}
 
       {people && (
         <section>

@@ -139,6 +139,8 @@ export const UserRefSchema = z.object({
   id: z.string(),
   email: z.string().nullable(),
   name: z.string().nullable(),
+  /** #4281: the owner's @handle, when set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type UserRef = z.infer<typeof UserRefSchema>;
 
@@ -963,6 +965,10 @@ export const ShareSchema = z.object({
   viewOnly: z.boolean().optional(),
   /** #2577: the user id when the address belongs to an existing team member (never an outsider or guest); null otherwise. Absent from older servers. */
   memberId: z.string().nullable().optional(),
+  /** #4281: display name when the address belongs to a known user. Absent from older servers. */
+  name: z.string().nullable().optional(),
+  /** #4281: @handle when the address belongs to a known user with a handle set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type Share = z.infer<typeof ShareSchema>;
 
@@ -979,6 +985,10 @@ export const InheritedShareSchema = z.object({
   role: ShareRoleSchema,
   createdAt: z.string(),
   from: z.object({ id: z.string(), name: z.string() }).optional(),
+  /** #4281: display name when the address belongs to a known user. Absent from older servers. */
+  name: z.string().nullable().optional(),
+  /** #4281: @handle when the address belongs to a known user with a handle set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type InheritedShare = z.infer<typeof InheritedShareSchema>;
 

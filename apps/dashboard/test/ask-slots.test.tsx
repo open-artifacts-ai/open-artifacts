@@ -12,7 +12,14 @@ import { Profiler } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { events, installHarness, mount, server } from "./harness";
 
-type Rect = { x: number; y: number; width: number; height: number };
+type Rect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  clipTop?: number;
+  clipBottom?: number;
+};
 type Opts = {
   iframe: HTMLIFrameElement;
   url: string;
@@ -1946,5 +1953,120 @@ describe("withdraw ask on placed cards (#4401)", () => {
     await waitFor(() =>
       expect(within(el).getByRole("alert")).toBeInTheDocument(),
     );
+  });
+});
+
+describe("clip-path from iframe sticky/fixed occlusion (#4373)", () => {
+  it("applies clip-path: inset(...) when clipTop > 0", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("clipped")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "clipped",
+          rect: { x: 20, y: 100, width: 400, height: 180, clipTop: 30 },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("clipped")).not.toBeNull());
+    expect(card("clipped")?.style.clipPath).toBe("inset(30px 0px 0px 0px)");
+    expect(card("clipped")?.style.visibility).toBe("visible");
+    expect(card("clipped")?.style.pointerEvents).toBe("auto");
+  });
+
+  it("applies clip-path: inset(...) with both clipTop and clipBottom", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("both")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "both",
+          rect: {
+            x: 20,
+            y: 100,
+            width: 400,
+            height: 180,
+            clipTop: 20,
+            clipBottom: 15,
+          },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("both")).not.toBeNull());
+    expect(card("both")?.style.clipPath).toBe("inset(20px 0px 15px 0px)");
+  });
+
+  it("hides fully occluded card when clipTop + clipBottom >= height - 1", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("hidden")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "hidden",
+          rect: {
+            x: 20,
+            y: 100,
+            width: 400,
+            height: 120,
+            clipTop: 120,
+          },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("hidden")).not.toBeNull());
+    expect(card("hidden")?.style.visibility).toBe("hidden");
+    expect(card("hidden")?.style.pointerEvents).toBe("none");
+  });
+
+  it("clears clip-path when clipTop and clipBottom are both 0 or absent", async () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+    serve([slot("unclipped")]);
+    mount(viewerPath(OWNED));
+    await act(async () => {
+      await waitFor(() => expect(opts.length).toBeGreaterThan(0));
+      opts.at(-1)?.onHello();
+      opts.at(-1)?.onAskSlots?.([
+        {
+          key: "unclipped",
+          rect: { x: 20, y: 100, width: 400, height: 180 },
+        },
+      ]);
+    });
+    await waitFor(() => expect(card("unclipped")).not.toBeNull());
+    expect(card("unclipped")?.style.clipPath).toBe("");
+    expect(card("unclipped")?.style.visibility).toBe("visible");
   });
 });

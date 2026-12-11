@@ -343,3 +343,263 @@ describe("forwarded slot wheels", () => {
     windowScroll.mockRestore();
   });
 });
+
+describe("sticky/fixed occlusion clipping (#4373)", () => {
+  const realGCS = window.getComputedStyle.bind(window);
+
+  const mockEFP = (fn: (x: number, y: number) => Element[]) => {
+    (document as any).elementsFromPoint = fn;
+  };
+
+  const mockGCS = (targets: Map<Element, string>) => {
+    vi.stubGlobal("getComputedStyle", (target: Element) => {
+      const base = realGCS(target);
+      const pos = targets.get(target);
+      if (pos) {
+        return {
+          ...base,
+          position: pos,
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+        } as CSSStyleDeclaration;
+      }
+      return base;
+    });
+  };
+
+  afterEach(() => {
+    delete (document as any).elementsFromPoint;
+  });
+
+  it("reports clipTop when a sticky header overlaps the slot from above", () => {
+    const header = document.createElement("header");
+    document.body.append(header);
+    const el = slot("a");
+
+    mockGCS(new Map([[header, "sticky"]]));
+
+    header.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 400,
+        top: 0,
+        bottom: 50,
+        width: 400,
+        height: 50,
+      }) as DOMRect;
+    el.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        right: 310,
+        top: 30,
+        bottom: 130,
+        width: 300,
+        height: 100,
+      }) as DOMRect;
+
+    mockEFP(() => [header, el, document.body]);
+
+    start();
+    frames();
+
+    const slots = lastSlots();
+    expect(slots).toHaveLength(1);
+    expect(slots[0].rect.clipTop).toBe(20);
+    expect(slots[0].rect.clipBottom).toBeUndefined();
+  });
+
+  it("reports clipBottom when a fixed footer overlaps the slot from below", () => {
+    const footer = document.createElement("footer");
+    document.body.append(footer);
+    const el = slot("b");
+
+    mockGCS(new Map([[footer, "fixed"]]));
+
+    footer.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 400,
+        top: 450,
+        bottom: 500,
+        width: 400,
+        height: 50,
+      }) as DOMRect;
+    el.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        right: 310,
+        top: 400,
+        bottom: 480,
+        width: 300,
+        height: 80,
+      }) as DOMRect;
+
+    mockEFP(() => [footer, el, document.body]);
+
+    start();
+    frames();
+
+    const slots = lastSlots();
+    expect(slots).toHaveLength(1);
+    expect(slots[0].rect.clipTop).toBeUndefined();
+    expect(slots[0].rect.clipBottom).toBe(30);
+  });
+
+  it("does not clip when sticky element is an ancestor of the slot", () => {
+    const wrapper = document.createElement("div");
+    document.body.append(wrapper);
+    const el = document.createElement("div");
+    el.setAttribute("data-oa-ask", "nested");
+    wrapper.append(el);
+
+    mockGCS(new Map([[wrapper, "sticky"]]));
+
+    wrapper.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 400,
+        top: 0,
+        bottom: 200,
+        width: 400,
+        height: 200,
+      }) as DOMRect;
+    el.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        right: 310,
+        top: 20,
+        bottom: 120,
+        width: 300,
+        height: 100,
+      }) as DOMRect;
+
+    mockEFP(() => [wrapper, el, document.body]);
+
+    start();
+    frames();
+
+    const slots = lastSlots();
+    expect(slots).toHaveLength(1);
+    expect(slots[0].rect.clipTop).toBeUndefined();
+    expect(slots[0].rect.clipBottom).toBeUndefined();
+  });
+
+  it("does not clip when sticky element has no horizontal overlap", () => {
+    const header = document.createElement("header");
+    document.body.append(header);
+    const el = slot("c");
+
+    mockGCS(new Map([[header, "sticky"]]));
+
+    header.getBoundingClientRect = () =>
+      ({
+        left: 500,
+        right: 900,
+        top: 0,
+        bottom: 50,
+        width: 400,
+        height: 50,
+      }) as DOMRect;
+    el.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        right: 310,
+        top: 30,
+        bottom: 130,
+        width: 300,
+        height: 100,
+      }) as DOMRect;
+
+    mockEFP(() => [header, el, document.body]);
+
+    start();
+    frames();
+
+    const slots = lastSlots();
+    expect(slots).toHaveLength(1);
+    expect(slots[0].rect.clipTop).toBeUndefined();
+    expect(slots[0].rect.clipBottom).toBeUndefined();
+  });
+
+  it("does not clip when sticky element is behind the slot in hit-test order", () => {
+    const header = document.createElement("header");
+    document.body.append(header);
+    const el = slot("d");
+
+    mockGCS(new Map([[header, "fixed"]]));
+
+    header.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 400,
+        top: 0,
+        bottom: 50,
+        width: 400,
+        height: 50,
+      }) as DOMRect;
+    el.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        right: 310,
+        top: 30,
+        bottom: 130,
+        width: 300,
+        height: 100,
+      }) as DOMRect;
+
+    mockEFP(() => [el, header, document.body]);
+
+    start();
+    frames();
+
+    const slots = lastSlots();
+    expect(slots).toHaveLength(1);
+    expect(slots[0].rect.clipTop).toBeUndefined();
+    expect(slots[0].rect.clipBottom).toBeUndefined();
+  });
+
+  it("continues clipping clipTop when slot scrolls past y=0 under a top:0 sticky header", () => {
+    const header = document.createElement("header");
+    document.body.append(header);
+    const el = slot("e");
+
+    mockGCS(new Map([[header, "sticky"]]));
+
+    header.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 400,
+        top: 0,
+        bottom: 56,
+        width: 400,
+        height: 56,
+      }) as DOMRect;
+    el.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        right: 310,
+        top: -20,
+        bottom: 180,
+        width: 300,
+        height: 200,
+      }) as DOMRect;
+
+    const probes: [number, number][] = [];
+    mockEFP((x, y) => {
+      probes.push([x, y]);
+      // Only hit-test inside visible viewport (y >= 0).
+      return y >= 0 && y <= 56 ? [header, el, document.body] : [];
+    });
+
+    start();
+    frames();
+
+    const slots = lastSlots();
+    expect(slots).toHaveLength(1);
+    expect(slots[0].rect.clipTop).toBe(76);
+    expect(slots[0].rect.clipBottom).toBeUndefined();
+    expect(probes.length).toBeGreaterThan(0);
+    expect(probes[0][1]).toBeGreaterThanOrEqual(0);
+  });
+});
