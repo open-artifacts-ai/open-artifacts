@@ -38,6 +38,7 @@ import { z } from "zod";
  * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
+ * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
@@ -60,6 +61,8 @@ export const MEMORY_FLAG = "memory.enabled" as const;
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
+/** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*, #4270). */
+export const DESKTOP_APP_FLAG = "desktop.app" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -82,6 +85,7 @@ export const RUNTIME_FLAGS = [
   LIBRARY_DND_CONTEXT_MENU_FLAG,
   MEMORY_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
+  DESKTOP_APP_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -114,6 +118,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
+  [DESKTOP_APP_FLAG]: false,
 };
 
 /**
@@ -142,6 +147,7 @@ export const RuntimeFlagsSchema = z.object({
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
+  [DESKTOP_APP_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */

@@ -1242,6 +1242,7 @@ const ERASE_WIPES = [
     revoked_at = coalesce(revoked_at, cast(strftime('%s', 'now') as integer) * 1000)
     where user_id = ?1`,
   `delete from bus_device_codes where user_id = ?1`,
+  `delete from desktop_auth_codes where user_id = ?1`,
   `delete from reserved_artifacts where user_id = ?1`,
   // #1218: the words they gave for forgetting a memory item (the users row
   // stays, so the cascade never fires), plus memory metadata and proposals.

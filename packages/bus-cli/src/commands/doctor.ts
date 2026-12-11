@@ -711,10 +711,19 @@ export async function doctor(ctx: Ctx): Promise<number> {
         t3.mcpAuth?.state !== "unauthorized" &&
         t3.tokenCeiling?.state === "limited"
       ) {
+        // #4299: judged against the threads T3 lists, when it names their modes.
+        const above =
+          t3.mcpAuth?.state === "ok" && t3.mcpAuth.aboveCeiling !== undefined
+            ? {
+                count: t3.mcpAuth.aboveCeiling,
+                total: t3.mcpAuth.threadCount,
+              }
+            : undefined;
         const ceilingWarn = formatT3CodeCeilingWarning(
           t3.tokenCeiling,
           t3.token.record.source,
           ctx.busCmd,
+          above,
         );
         if (ceilingWarn) warn([ceilingWarn]);
       }
