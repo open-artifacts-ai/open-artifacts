@@ -332,31 +332,30 @@ function FolderBranch({
         onKeyDown={ctx.enabled ? handleKeyDown : undefined}
       >
         {showCaret ? (
-          isLoading ? (
-            <span
-              className="oa-ft-caret"
-              role="status"
-              aria-label={`Loading ${folder.name}`}
-            >
-              <Loader2 className="oa-ft-spinner size-3" aria-hidden="true" />
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="oa-ft-caret"
-              aria-label={
-                expanded ? `Collapse ${folder.name}` : `Expand ${folder.name}`
-              }
-              aria-expanded={expanded}
-              onClick={toggle}
-            >
-              {expanded ? (
-                <ChevronDown className="size-3" aria-hidden="true" />
-              ) : (
-                <ChevronRight className="size-3" aria-hidden="true" />
-              )}
-            </button>
-          )
+          <button
+            type="button"
+            className="oa-ft-caret"
+            aria-label={
+              expanded ? `Collapse ${folder.name}` : `Expand ${folder.name}`
+            }
+            aria-expanded={expanded}
+            aria-busy={isLoading || undefined}
+            onClick={toggle}
+          >
+            {isLoading ? (
+              <span
+                className="inline-flex items-center justify-center"
+                role="status"
+                aria-label={`Loading ${folder.name}`}
+              >
+                <Loader2 className="oa-ft-spinner size-3" aria-hidden="true" />
+              </span>
+            ) : expanded ? (
+              <ChevronDown className="size-3" aria-hidden="true" />
+            ) : (
+              <ChevronRight className="size-3" aria-hidden="true" />
+            )}
+          </button>
         ) : (
           <span className="oa-ft-caret-spacer" aria-hidden="true" />
         )}
