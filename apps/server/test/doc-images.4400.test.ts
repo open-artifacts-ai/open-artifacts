@@ -136,7 +136,12 @@ describe("docs.images on: upload and fetch", () => {
     expect(r.headers.get("content-type")).toBe("image/png");
     expect(r.headers.get("content-disposition")).toBe("inline");
     expect(r.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(r.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; sandbox",
+    );
+    expect(r.headers.get("cache-control")).toContain("private");
     expect(r.headers.get("cache-control")).toContain("immutable");
+    expect(r.headers.get("cache-control")).not.toContain("public");
   });
 
   it("viewer can read the image", async () => {
