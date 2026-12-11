@@ -85,4 +85,16 @@ describe("doc render images (#4400)", () => {
     ).not.toContain("<figure");
     expect(docToHtml(doc({ imageId: "a" }), "T")).not.toContain("<figure");
   });
+  it("shows pending image suggestions (#4400 S3)", () => {
+    const html = (attrs: Record<string, unknown>) =>
+      docToHtml(doc({ imageId: "a", caption: "Old", ...attrs }), "T", "art_1");
+    expect(html({ suggestionType: "insert" })).toContain(
+      '<figure class="oa-sug-fig oa-sug-fig-insert" data-suggestion="insert" data-width="fit">',
+    );
+    expect(html({ suggestionType: "delete" })).toContain("oa-sug-fig-delete");
+    const cap = html({ suggestionType: "caption", pendingCaption: "New <b>" });
+    expect(cap).toContain(
+      '<figcaption><del class="oa-sug-del">Old</del> <ins class="oa-sug-ins">New &lt;b&gt;</ins></figcaption>',
+    );
+  });
 });

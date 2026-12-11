@@ -5,6 +5,8 @@ import {
   type Schema,
 } from "prosemirror-model";
 import {
+  DOC_IMAGE_NODE,
+  docImageLabel,
   docSchema,
   isAllowedAuthorId,
   isAllowedAuthorKind,
@@ -48,6 +50,18 @@ export interface SuggestionAttrs {
 
 export type SuggestionKind = "insert" | "delete" | "replace";
 
+/** Image suggestion detail on a card (#4400 S3). */
+export interface ImageSuggestionInfo {
+  op: "insert" | "delete" | "caption";
+  /** The image's alt text, or "image" when it has none. */
+  label: string;
+  imageId: string | null;
+  /** The caption now in the doc (caption op). */
+  oldCaption: string;
+  /** The proposed caption; "" clears it (caption op). */
+  newCaption: string;
+}
+
 export interface SuggestionItem {
   suggestionId: string;
   authorId: string;
@@ -57,6 +71,8 @@ export interface SuggestionItem {
   kind: SuggestionKind;
   deletedText: string;
   insertedText: string;
+  /** Present when the suggestion is on a docImage node. */
+  image?: ImageSuggestionInfo;
   /** Start ProseMirror position of the first mark belonging to this suggestion. */
   from: number;
   /** End ProseMirror position of the last mark belonging to this suggestion. */
@@ -120,6 +136,72 @@ function chipSuggestionOf(
   };
 }
 
+function imageSuggestionOf(
+  node: PMNode,
+): { type: "insert" | "delete" | "caption"; attrs: SuggestionAttrs } | null {
+  if (node.type.name !== DOC_IMAGE_NODE) return null;
+  const a = node.attrs as Record<string, unknown>;
+  if (
+    a.suggestionType !== "insert" &&
+    a.suggestionType !== "delete" &&
+    a.suggestionType !== "caption"
+  ) {
+    return null;
+  }
+  if (
+    !isAllowedSuggestionId(a.suggestionId) ||
+    !isAllowedAuthorId(a.authorId) ||
+    !isAllowedAuthorName(a.authorName ?? "") ||
+    !isAllowedAuthorKind(a.authorKind ?? "user") ||
+    !isAllowedCreatedAt(a.createdAt ?? "")
+  ) {
+    return null;
+  }
+  return {
+    type: a.suggestionType,
+    attrs: {
+      suggestionId: a.suggestionId,
+      authorId: a.authorId,
+      authorName: (a.authorName as string) ?? "",
+      authorKind: (a.authorKind as SuggestionAuthorKind) ?? "user",
+      createdAt: (a.createdAt as string) ?? "",
+    },
+  };
+}
+
+function clearImageSuggestionAttrs(
+  attrs: Record<string, unknown>,
+): Record<string, unknown> {
+  // `filename` is the editor's local upload label: a resolved image drops it.
+  return {
+    ...clearChipSuggestionAttrs(attrs),
+    pendingCaption: null,
+    ...("filename" in attrs ? { filename: null } : {}),
+  };
+}
+
+function imageMatches(
+  node: PMNode,
+  suggestionId: string,
+  authorId: string | undefined,
+): ReturnType<typeof imageSuggestionOf> {
+  const sug = imageSuggestionOf(node);
+  if (
+    sug &&
+    sug.attrs.suggestionId === suggestionId &&
+    (authorId === undefined || sug.attrs.authorId === authorId)
+  ) {
+    return sug;
+  }
+  return null;
+}
+
+/** The caption a caption suggestion proposes: null clears it. */
+function pendingCaptionOf(node: PMNode): string | null {
+  const pc = node.attrs.pendingCaption;
+  return typeof pc === "string" && pc.trim() ? pc : null;
+}
+
 function clearChipSuggestionAttrs(
   attrs: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -147,6 +229,7 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
       insertedParts: string[];
       from: number;
       to: number;
+      image?: ImageSuggestionInfo;
     }
   >();
 
@@ -184,6 +267,43 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
   };
 
   doc.descendants((node, pos) => {
+    if (node.type.name === DOC_IMAGE_NODE) {
+      const imgSug = imageSuggestionOf(node);
+      if (imgSug) {
+        const caption =
+          typeof node.attrs.caption === "string" ? node.attrs.caption : "";
+        const info: ImageSuggestionInfo = {
+          op: imgSug.type,
+          label: docImageLabel(node.attrs),
+          imageId:
+            typeof node.attrs.imageId === "string" ? node.attrs.imageId : null,
+          oldCaption: caption,
+          newCaption: pendingCaptionOf(node) ?? "",
+        };
+        byKey.set(
+          suggestionKey(imgSug.attrs.suggestionId, imgSug.attrs.authorId),
+          {
+            attrs: imgSug.attrs,
+            deletedParts:
+              imgSug.type === "delete"
+                ? [info.label]
+                : imgSug.type === "caption"
+                  ? [info.oldCaption]
+                  : [],
+            insertedParts:
+              imgSug.type === "insert"
+                ? [info.label]
+                : imgSug.type === "caption"
+                  ? [info.newCaption]
+                  : [],
+            from: pos,
+            to: pos + node.nodeSize,
+            image: info,
+          },
+        );
+      }
+      return false;
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (chipSug) {
@@ -221,12 +341,18 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
     insertedParts,
     from,
     to,
+    image,
   } of byKey.values()) {
     const deletedText = deletedParts.join("");
     const insertedText = insertedParts.join("");
-    if (!deletedText && !insertedText) continue;
-    const kind: SuggestionKind =
-      deletedText && insertedText
+    if (!image && !deletedText && !insertedText) continue;
+    const kind: SuggestionKind = image
+      ? image.op === "insert"
+        ? "insert"
+        : image.op === "delete"
+          ? "delete"
+          : "replace"
+      : deletedText && insertedText
         ? "replace"
         : insertedText
           ? "insert"
@@ -236,6 +362,7 @@ export function extractSuggestions(doc: PMNode): SuggestionItem[] {
       kind,
       deletedText,
       insertedText,
+      ...(image ? { image } : {}),
       from,
       to,
     });
@@ -255,6 +382,20 @@ function isFullyMarkedSubtree(
   let allMatch = true;
   node.descendants((child) => {
     if (!allMatch) return false;
+    if (child.type.name === DOC_IMAGE_NODE) {
+      const imgSug = imageSuggestionOf(child);
+      if (
+        imgSug &&
+        imgSug.type === kind &&
+        imgSug.attrs.suggestionId === suggestionId &&
+        (authorId === undefined || imgSug.attrs.authorId === authorId)
+      ) {
+        matched = true;
+        return true;
+      }
+      allMatch = false;
+      return false;
+    }
     if (child.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(child);
       if (
@@ -440,6 +581,37 @@ export function applyAcceptSuggestion(
         delRanges.push(hb);
       }
     }
+    if (node.type.name === DOC_IMAGE_NODE) {
+      const imgSug = imageMatches(node, suggestionId, authorId);
+      if (imgSug?.type === "insert") {
+        insChips.push({ pos, attrs: clearImageSuggestionAttrs(node.attrs) });
+      } else if (imgSug?.type === "caption") {
+        insChips.push({
+          pos,
+          attrs: {
+            ...clearImageSuggestionAttrs(node.attrs),
+            caption: pendingCaptionOf(node),
+          },
+        });
+      } else if (imgSug?.type === "delete") {
+        if (
+          parent === tr.doc &&
+          remainingTopBlocks <= 1 &&
+          tr.replaceWith &&
+          schema.nodes.paragraph
+        ) {
+          delRanges.push({
+            from: pos,
+            to: pos + node.nodeSize,
+            replacement: schema.nodes.paragraph.create(),
+          });
+        } else {
+          delRanges.push({ from: pos, to: pos + node.nodeSize });
+          if (parent === tr.doc) remainingTopBlocks--;
+        }
+      }
+      return false;
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (
@@ -563,6 +735,29 @@ export function applyRejectSuggestion(
         insRanges.push(hb);
       }
     }
+    if (node.type.name === DOC_IMAGE_NODE) {
+      const imgSug = imageMatches(node, suggestionId, authorId);
+      if (imgSug?.type === "delete" || imgSug?.type === "caption") {
+        delChips.push({ pos, attrs: clearImageSuggestionAttrs(node.attrs) });
+      } else if (imgSug?.type === "insert") {
+        if (
+          parent === tr.doc &&
+          remainingTopBlocks <= 1 &&
+          tr.replaceWith &&
+          schema.nodes.paragraph
+        ) {
+          insRanges.push({
+            from: pos,
+            to: pos + node.nodeSize,
+            replacement: schema.nodes.paragraph.create(),
+          });
+        } else {
+          insRanges.push({ from: pos, to: pos + node.nodeSize });
+          if (parent === tr.doc) remainingTopBlocks--;
+        }
+      }
+      return false;
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (
@@ -631,6 +826,14 @@ export function applyRejectSuggestion(
  */
 export function projectDocWithoutAuthor(doc: PMNode, authorId: string): PMNode {
   const stripNode = (node: PMNode): PMNode | null => {
+    if (node.type.name === DOC_IMAGE_NODE) {
+      const imgSug = imageSuggestionOf(node);
+      if (imgSug && imgSug.attrs.authorId === authorId) {
+        if (imgSug.type === "insert") return null;
+        return node.type.create(clearImageSuggestionAttrs(node.attrs));
+      }
+      return node;
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const chipSug = chipSuggestionOf(node);
       if (chipSug && chipSug.attrs.authorId === authorId) {
@@ -695,6 +898,41 @@ function MarkSetEqual(a: readonly Mark[], b: readonly Mark[]): boolean {
   return true;
 }
 
+const DOC_IMAGE_SRC_PATH_RE =
+  /^\/api\/v1\/artifacts\/[\w-]{1,64}\/doc\/images\/([\w-]{1,64})$/;
+
+/**
+ * A commenter's own image suggestion must be well shaped: an insert is a
+ * complete image (an imageId, and a src that is that image's route or none,
+ * never an outside URL), a caption suggestion carries its proposal, and a
+ * delete carries nothing else.
+ */
+function imageSuggestionShapeError(
+  node: PMNode,
+  type: "insert" | "delete" | "caption",
+): string | null {
+  const a = node.attrs as Record<string, unknown>;
+  if (type === "caption") {
+    return typeof a.pendingCaption === "string"
+      ? null
+      : "invalid_image_suggestion";
+  }
+  if (a.pendingCaption !== null && a.pendingCaption !== undefined) {
+    return "invalid_image_suggestion";
+  }
+  if (type === "insert") {
+    if (typeof a.imageId !== "string" || !a.imageId) {
+      return "invalid_image_suggestion";
+    }
+    if (a.src !== null && a.src !== undefined) {
+      const m =
+        typeof a.src === "string" ? DOC_IMAGE_SRC_PATH_RE.exec(a.src) : null;
+      if (!m || m[1] !== a.imageId) return "invalid_image_suggestion";
+    }
+  }
+  return null;
+}
+
 export type CommenterValidationResult =
   | { ok: true }
   | { ok: false; reason: string };
@@ -722,6 +960,17 @@ export function validateCommenterDocChange(
   const otherAuthorSuggestionIds = new Set<string>();
   const recordOther = (doc: PMNode) => {
     doc.descendants((node) => {
+      if (node.type.name === DOC_IMAGE_NODE) {
+        const imgSug = imageSuggestionOf(node);
+        if (
+          imgSug &&
+          (imgSug.attrs.authorId !== allowedAuthorId ||
+            imgSug.attrs.authorKind !== allowedAuthorKind)
+        ) {
+          otherAuthorSuggestionIds.add(imgSug.attrs.suggestionId);
+        }
+        return false;
+      }
       if (node.type.name === SMART_CHIP_NODE) {
         const chipSug = chipSuggestionOf(node);
         if (
@@ -755,6 +1004,32 @@ export function validateCommenterDocChange(
   let markError: string | null = null;
   afterDoc.descendants((node) => {
     if (markError) return false;
+    if (node.type.name === DOC_IMAGE_NODE) {
+      const a = node.attrs as Record<string, unknown>;
+      if (a.suggestionType !== null && a.suggestionType !== undefined) {
+        const imgSug = imageSuggestionOf(node);
+        if (!imgSug) {
+          markError = "invalid_suggestion_attrs";
+          return false;
+        }
+        if (imgSug.attrs.authorId === allowedAuthorId) {
+          if (imgSug.attrs.authorKind !== allowedAuthorKind) {
+            markError = "author_kind_mismatch";
+            return false;
+          }
+          if (otherAuthorSuggestionIds.has(imgSug.attrs.suggestionId)) {
+            markError = "suggestion_id_collision";
+            return false;
+          }
+          const bad = imageSuggestionShapeError(node, imgSug.type);
+          if (bad) {
+            markError = bad;
+            return false;
+          }
+        }
+      }
+      return false;
+    }
     if (node.type.name === SMART_CHIP_NODE) {
       const a = node.attrs as Record<string, unknown>;
       if (a.suggestionType !== null && a.suggestionType !== undefined) {

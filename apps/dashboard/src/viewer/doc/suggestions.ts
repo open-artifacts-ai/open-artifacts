@@ -1,6 +1,7 @@
 import {
   applyAcceptSuggestion,
   applyRejectSuggestion,
+  DOC_IMAGE_NODE,
   extractSuggestions,
   isSuggestionMark,
   SMART_CHIP_NODE,
@@ -237,10 +238,33 @@ function applySuggestReplace(
     const slices: {
       from: number;
       to: number;
-      action: "delete" | "markDelete" | "markChipDelete" | "skip";
+      action:
+        | "delete"
+        | "markDelete"
+        | "markChipDelete"
+        | "markImageDelete"
+        | "skip";
       chipAttrs?: Record<string, unknown>;
     }[] = [];
     doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type.name === DOC_IMAGE_NODE) {
+        // An image is only marked when the range covers all of it.
+        if (pos < from || pos + node.nodeSize > to) return false;
+        const st = node.attrs.suggestionType;
+        if (st === "insert" && node.attrs.authorId === author.authorId) {
+          slices.push({ from: pos, to: pos + node.nodeSize, action: "delete" });
+        } else if (st) {
+          slices.push({ from: pos, to: pos + node.nodeSize, action: "skip" });
+        } else {
+          slices.push({
+            from: pos,
+            to: pos + node.nodeSize,
+            action: "markImageDelete",
+            chipAttrs: { ...node.attrs, suggestionType: "delete", ...attrs },
+          });
+        }
+        return false;
+      }
       if (node.type.name === SMART_CHIP_NODE) {
         const sFrom = Math.max(from, pos);
         const sTo = Math.min(to, pos + node.nodeSize);
@@ -283,7 +307,10 @@ function applySuggestReplace(
       const s = slices[i];
       if (!s || s.action === "skip") continue;
       if (s.action === "delete") tr.delete(s.from, s.to);
-      else if (s.action === "markChipDelete" && s.chipAttrs)
+      else if (
+        (s.action === "markChipDelete" || s.action === "markImageDelete") &&
+        s.chipAttrs
+      )
         tr.setNodeMarkup(s.from, undefined, s.chipAttrs);
       else tr.addMark(s.from, s.to, delMark);
     }
@@ -306,6 +333,136 @@ function applySuggestReplace(
   if (tr.docChanged || tr.selectionSet) {
     view.dispatch(tr.scrollIntoView());
   }
+  return true;
+}
+
+function authorAttrs(author: SuggestionAuthor, suggestionId: string) {
+  return {
+    suggestionId,
+    authorId: author.authorId,
+    authorName: author.authorName,
+    authorKind: author.authorKind,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+/** A caption as the schema holds it: trimmed to null when empty. */
+function captionValue(value: string | null | undefined): string | null {
+  const v = (value ?? "").trim();
+  return v ? v : null;
+}
+
+/**
+ * Suggest an image insert (#4400 S3): a tracked docImage block after the
+ * selection's top-level block. The image is already uploaded (`imageId`), so
+ * the node never exists in the doc untracked.
+ */
+export function suggestInsertImage(
+  view: EditorView,
+  image: { imageId: string; src: string; filename?: string | null },
+  author: SuggestionAuthor,
+): boolean {
+  const { state } = view;
+  const type = state.schema.nodes[DOC_IMAGE_NODE];
+  if (!type) return false;
+  const { selection, doc } = state;
+  const at = selection.$to.depth > 0 ? selection.$to.after(1) : selection.to;
+  const node = type.create({
+    imageId: image.imageId,
+    src: image.src,
+    filename: image.filename ?? null,
+    suggestionType: "insert",
+    ...authorAttrs(author, newId()),
+  });
+  const tr = state.tr
+    .setMeta(SUGGESTION_TR_META, true)
+    .insert(Math.min(at, doc.content.size), node);
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+/**
+ * Suggest deleting the image at `pos`: your own pending insert is withdrawn,
+ * an image with another pending suggestion is left alone.
+ */
+export function suggestDeleteImage(
+  view: EditorView,
+  pos: number,
+  author: SuggestionAuthor,
+): boolean {
+  const { state } = view;
+  const node = state.doc.nodeAt(pos);
+  if (!node || node.type.name !== DOC_IMAGE_NODE) return false;
+  const st = node.attrs.suggestionType;
+  const tr = state.tr.setMeta(SUGGESTION_TR_META, true);
+  if (st === "insert" && node.attrs.authorId === author.authorId) {
+    tr.delete(pos, pos + node.nodeSize);
+  } else if (st) {
+    return false;
+  } else {
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      suggestionType: "delete",
+      pendingCaption: null,
+      ...authorAttrs(author, newId()),
+    });
+  }
+  view.dispatch(tr);
+  return true;
+}
+
+/**
+ * Suggest a caption for the image at `pos`. On your own pending insert the
+ * caption is just part of the proposed image; on your own pending caption
+ * suggestion it replaces the proposal (or withdraws it when it matches the
+ * caption again); another suggestion on the image blocks it.
+ */
+export function suggestImageCaption(
+  view: EditorView,
+  pos: number,
+  caption: string,
+  author: SuggestionAuthor,
+): boolean {
+  const { state } = view;
+  const node = state.doc.nodeAt(pos);
+  if (!node || node.type.name !== DOC_IMAGE_NODE) return false;
+  const next = captionValue(caption);
+  const st = node.attrs.suggestionType;
+  const own = node.attrs.authorId === author.authorId;
+  const tr = state.tr.setMeta(SUGGESTION_TR_META, true);
+  if (st === "insert" && own) {
+    tr.setNodeMarkup(pos, undefined, { ...node.attrs, caption: next });
+  } else if (st && !(st === "caption" && own)) {
+    return false;
+  } else if (next === captionValue(node.attrs.caption)) {
+    if (!st) return false;
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      suggestionType: null,
+      suggestionId: null,
+      authorId: null,
+      authorName: "",
+      authorKind: "user",
+      createdAt: "",
+      pendingCaption: null,
+    });
+  } else {
+    tr.setNodeMarkup(pos, undefined, {
+      ...node.attrs,
+      suggestionType: "caption",
+      pendingCaption: next ?? "",
+      ...(st === "caption"
+        ? {
+            suggestionId: node.attrs.suggestionId,
+            authorId: node.attrs.authorId,
+            authorName: node.attrs.authorName,
+            authorKind: node.attrs.authorKind,
+            createdAt: node.attrs.createdAt,
+          }
+        : authorAttrs(author, newId())),
+    });
+  }
+  view.dispatch(tr);
   return true;
 }
 

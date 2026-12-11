@@ -14,6 +14,12 @@ import {
   useState,
 } from "react";
 import { quoteLines } from "../comments/noteQuote";
+import {
+  type SuggestingRuntimeState,
+  suggestDeleteImage,
+  suggestImageCaption,
+  suggestInsertImage,
+} from "./suggestions";
 
 export type DocImageWidth = "fit" | "wide" | "full";
 
@@ -323,11 +329,83 @@ function placeholderPlugin(editor: Editor): Plugin {
   });
 }
 
+/** The window event a failed image suggestion upload raises (#4400 S3). */
+export const DOC_IMAGE_ERROR_EVENT = "oa-doc-image-error";
+
+function notifyImageError(message: string): void {
+  window.dispatchEvent(
+    new CustomEvent(DOC_IMAGE_ERROR_EVENT, { detail: { message } }),
+  );
+}
+
+/** Why a file cannot be an image here, or null (same limits as a direct insert). */
+function fileProblem(file: File): string | null {
+  if (isSvgFile(file))
+    return "SVG files are blocked for security. Upload PNG, JPEG, WebP, or GIF (max 10 MB).";
+  if (!ALLOWED_IMAGE_TYPES.has(file.type))
+    return "Unsupported image format. Upload PNG, JPEG, WebP, or GIF (max 10 MB).";
+  if (file.size > MAX_BYTES) return "Image must be under 10 MB.";
+  return null;
+}
+
+/**
+ * Suggesting mode (#4400 S3): the doc is never edited directly, so the file is
+ * uploaded first and the image enters the doc only as a tracked insert.
+ */
+async function suggestUploadImage(
+  editor: Editor,
+  file: File,
+  artifactId: string,
+): Promise<void> {
+  const problem = fileProblem(file);
+  if (problem) {
+    notifyImageError(problem);
+    return;
+  }
+  try {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await fetch(`/api/v1/artifacts/${artifactId}/doc/images`, {
+      method: "POST",
+      headers: { "X-OA-Request": "1" },
+      credentials: "same-origin",
+      body: form,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw new Error(
+        (body as { message?: string }).message ??
+          `Upload failed (${res.status})`,
+      );
+    }
+    const { imageId } = (await res.json()) as { imageId: string };
+    const state = pasteDropOptions(editor)?.getSuggestingState?.();
+    if (!state || state.mode !== "suggesting") return;
+    suggestInsertImage(
+      editor.view,
+      {
+        imageId,
+        src: `/api/v1/artifacts/${artifactId}/doc/images/${imageId}`,
+        filename: file.name || "image",
+      },
+      state.author,
+    );
+  } catch (err) {
+    notifyImageError(
+      err instanceof Error && err.message ? err.message : "Upload failed",
+    );
+  }
+}
+
 export function insertDocImage(
   editor: Editor,
   file: File,
   artifactId: string,
 ): void {
+  if (pasteDropOptions(editor)?.getSuggestingState?.().mode === "suggesting") {
+    void suggestUploadImage(editor, file, artifactId);
+    return;
+  }
   const filename = file.name || "image";
   if (isSvgFile(file)) {
     addPlaceholder(editor, {
@@ -389,6 +467,14 @@ export const DocImage = Node.create({
       caption: { default: null },
       width: { default: "fit" as DocImageWidth },
       imageId: { default: null },
+      // Tracked suggestions live on the node (#4400 S3), like smartChip.
+      suggestionType: { default: null, rendered: false },
+      suggestionId: { default: null, rendered: false },
+      authorId: { default: null, rendered: false },
+      authorName: { default: "", rendered: false },
+      authorKind: { default: "user", rendered: false },
+      createdAt: { default: "", rendered: false },
+      pendingCaption: { default: null, rendered: false },
     };
   },
 
@@ -427,6 +513,11 @@ export interface DocImagePasteDropOptions {
    * Absent means direct editing (#4400).
    */
   directEditingRef?: { current: boolean };
+  /**
+   * The Docs suggesting state (#4142). In Suggesting mode an image is added,
+   * deleted or captioned as a tracked suggestion instead (#4400 S3).
+   */
+  getSuggestingState?: () => SuggestingRuntimeState;
   /** Hands a quoted image reference to the whole-page comment composer. */
   onCommentRef?: { current: ((quote: string) => void) | null };
 }
@@ -461,6 +552,14 @@ export function docImageSource(alt: string | null, imageId: string): string {
   return `![${alt ?? ""}](oa-doc-image://${imageId})`;
 }
 
+/** Direct editing, or Suggesting mode (where an image is a tracked insert). */
+function canAddImages(opts: DocImagePasteDropOptions): boolean {
+  return (
+    opts.directEditingRef?.current !== false ||
+    opts.getSuggestingState?.().mode === "suggesting"
+  );
+}
+
 export const DocImagePasteDrop = Extension.create<DocImagePasteDropOptions>({
   name: "docImagePasteDrop",
 
@@ -486,7 +585,7 @@ export const DocImagePasteDrop = Extension.create<DocImagePasteDropOptions>({
         props: {
           handlePaste(_view, event) {
             if (!opts.enabledRef.current) return false;
-            if (opts.directEditingRef?.current === false) return false;
+            if (!canAddImages(opts)) return false;
             const files = Array.from(event.clipboardData?.files ?? []);
             const img = files.find(isImageLikeFile);
             if (!img) return false;
@@ -496,7 +595,7 @@ export const DocImagePasteDrop = Extension.create<DocImagePasteDropOptions>({
           handleDrop(view, event) {
             setDropActive(view.dom, false);
             if (!opts.enabledRef.current) return false;
-            if (opts.directEditingRef?.current === false) return false;
+            if (!canAddImages(opts)) return false;
             const files = Array.from(
               (event as DragEvent).dataTransfer?.files ?? [],
             );
@@ -560,6 +659,7 @@ function DocImageView({
   editor,
   updateAttributes,
   deleteNode,
+  getPos,
 }: NodeViewProps) {
   const { alt, caption, width, imageId } = node.attrs as {
     alt: string | null;
@@ -593,6 +693,49 @@ function DocImageView({
 
   const directEditing = opts?.directEditingRef?.current !== false;
   const editable = editor.isEditable && directEditing;
+  // Suggesting mode (#4400 S3): delete and caption become tracked suggestions.
+  const suggestState = opts?.getSuggestingState?.();
+  const suggesting = editor.isEditable && suggestState?.mode === "suggesting";
+  const sug = node.attrs as {
+    suggestionType: "insert" | "delete" | "caption" | null;
+    suggestionId: string | null;
+    authorId: string | null;
+    authorName: string;
+    pendingCaption: string | null;
+  };
+  const sugOwn = Boolean(
+    suggestState && sug.authorId === suggestState.author.authorId,
+  );
+  // An image others have a suggestion on is theirs to resolve; your own
+  // pending insert or caption stays yours to change.
+  const canSuggestImage =
+    controlsOn &&
+    suggesting &&
+    (sug.suggestionType === null ||
+      (sugOwn &&
+        (sug.suggestionType === "insert" || sug.suggestionType === "caption")));
+  // Flag off: no new UI, so a leftover suggestion shows no badge or diff.
+  const viewSug = controlsOn ? sug.suggestionType : null;
+  const [capDraft, setCapDraft] = useState<string | null>(null);
+  const suggestDelete = () => {
+    const pos = getPos();
+    if (suggestState && pos !== undefined) {
+      suggestDeleteImage(editor.view, pos, suggestState.author);
+    }
+  };
+  const commitCaption = () => {
+    const draft = capDraft;
+    setCapDraft(null);
+    const pos = getPos();
+    if (draft !== null && suggestState && pos !== undefined) {
+      suggestImageCaption(
+        editor.view,
+        pos,
+        cleanImageText(draft) ?? "",
+        suggestState.author,
+      );
+    }
+  };
 
   const handleRemove = () => {
     deleteNode();
@@ -663,7 +806,8 @@ function DocImageView({
   };
 
   const canEditImage = controlsOn && editable;
-  const showToolbar = selected && Boolean(src) && (canEditImage || canComment);
+  const showToolbar =
+    selected && Boolean(src) && (canEditImage || canComment || canSuggestImage);
   const tb = (label: string, extra = "") => ({
     type: "button" as const,
     className: `oa-doc-img-tb-btn ${extra}`.trim(),
@@ -673,9 +817,11 @@ function DocImageView({
 
   return (
     <NodeViewWrapper
-      className={`oa-doc-img ${widthClass} ${selected ? "oa-doc-img-selected" : ""}`}
+      className={`oa-doc-img ${widthClass} ${selected ? "oa-doc-img-selected" : ""}${viewSug === "insert" || viewSug === "delete" ? ` oa-doc-img-sug-${viewSug}` : ""}`}
       data-doc-image=""
       data-width={width}
+      data-suggestion-id={viewSug ? sug.suggestionId : undefined}
+      data-author-id={viewSug ? sug.authorId : undefined}
       style={
         dragPx !== null ? { width: dragPx, transition: "none" } : undefined
       }
@@ -737,6 +883,22 @@ function DocImageView({
                 </button>
               </>
             )}
+            {canSuggestImage && sug.suggestionType !== "caption" && (
+              <>
+                <span className="oa-doc-img-tb-sep" aria-hidden="true" />
+                <button
+                  {...tb(
+                    sug.suggestionType === "insert"
+                      ? "Withdraw image suggestion"
+                      : "Suggest delete",
+                    "is-danger",
+                  )}
+                  onClick={suggestDelete}
+                >
+                  Delete
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -745,6 +907,15 @@ function DocImageView({
         ref={boxRef}
         className={`oa-doc-img-box ${selected ? "is-selected" : ""}`}
       >
+        {(viewSug === "insert" || viewSug === "delete") && (
+          <span
+            className={`oa-doc-img-sug-badge ${viewSug === "delete" ? "is-del" : ""}`}
+            contentEditable={false}
+          >
+            {viewSug === "insert" ? "+ Suggested insert" : "- Suggested delete"}
+            {sug.authorName ? ` · ${sug.authorName}` : ""}
+          </span>
+        )}
         {src && <img src={src} alt={alt ?? ""} draggable={false} />}
         {selected && canEditImage && src && (
           <>
@@ -805,7 +976,40 @@ function DocImageView({
         </div>
       )}
 
-      {canEditImage && selected ? (
+      {canSuggestImage && selected ? (
+        <input
+          type="text"
+          className="oa-doc-img-caption-input"
+          aria-label="Suggest a caption"
+          placeholder="Suggest a caption…"
+          maxLength={500}
+          value={
+            capDraft ??
+            (sug.suggestionType === "caption"
+              ? (sug.pendingCaption ?? "")
+              : (caption ?? ""))
+          }
+          onChange={(e) => setCapDraft(e.target.value)}
+          onBlur={commitCaption}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitCaption();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setCapDraft(null);
+            }
+          }}
+        />
+      ) : viewSug === "caption" ? (
+        <figcaption className="oa-doc-img-caption">
+          {caption && <del className="oa-sug-del">{caption}</del>}
+          {caption && sug.pendingCaption ? " " : null}
+          {sug.pendingCaption && (
+            <ins className="oa-sug-ins">{sug.pendingCaption}</ins>
+          )}
+        </figcaption>
+      ) : canEditImage && selected ? (
         <input
           type="text"
           className="oa-doc-img-caption-input"

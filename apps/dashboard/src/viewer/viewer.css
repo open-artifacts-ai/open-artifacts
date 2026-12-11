@@ -4660,3 +4660,31 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   max-height: min(calc(12em + 18px), calc(var(--oa-vvh, 1svh) * 40));
   transition: height 80ms ease-out;
 }
+
+/* Tracked image suggestions (#4400 S3): the DoR's Insert/Delete badges. */
+.oa-doc-img-sug-insert .oa-doc-img-box {
+  border: 2px solid var(--oa-success);
+  box-shadow: 0 0 0 3px var(--oa-success-soft);
+}
+.oa-doc-img-sug-delete .oa-doc-img-box {
+  border: 2px dashed var(--oa-danger);
+}
+.oa-doc-img-sug-delete .oa-doc-img-box img {
+  opacity: 0.62;
+}
+.oa-doc-img-sug-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--oa-success);
+  background: var(--oa-surface);
+  color: var(--oa-success);
+  font: 600 10.5px / 1 var(--oa-font-mono, ui-monospace, monospace);
+}
+.oa-doc-img-sug-badge.is-del {
+  border-color: var(--oa-danger);
+  color: var(--oa-danger);
+}

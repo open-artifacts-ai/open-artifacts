@@ -138,6 +138,7 @@ const API = [
   "discardConfirmTokenEffect",
   "discardMemoryAlwaysOnProposal",
   "distinctGranteeCountSql",
+  "docImageExists",
   "dropAuditOfPage",
   "encodeListCursor",
   "ensureMemoryRoot",

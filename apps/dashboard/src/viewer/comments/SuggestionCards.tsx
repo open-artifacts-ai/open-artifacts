@@ -546,6 +546,37 @@ export function SuggestionCard({
               slide.change
             )}
           </>
+        ) : suggestion.image ? (
+          suggestion.image.op === "caption" ? (
+            <>
+              <strong>Caption:</strong>{" "}
+              {suggestion.image.oldCaption ? (
+                <span className="oa-sug-del">
+                  {suggestion.image.oldCaption}
+                </span>
+              ) : (
+                <em>none</em>
+              )}{" "}
+              &rarr;{" "}
+              {suggestion.image.newCaption ? (
+                <span className="oa-sug-ins">
+                  {suggestion.image.newCaption}
+                </span>
+              ) : (
+                <em>removed</em>
+              )}
+            </>
+          ) : suggestion.image.op === "insert" ? (
+            <>
+              <strong>Insert image:</strong>{" "}
+              <span className="oa-sug-ins">{suggestion.image.label}</span>
+            </>
+          ) : (
+            <>
+              <strong>Delete image:</strong>{" "}
+              <span className="oa-sug-del">{suggestion.image.label}</span>
+            </>
+          )
         ) : suggestion.kind === "replace" ? (
           <>
             <strong>Replace:</strong> &ldquo;

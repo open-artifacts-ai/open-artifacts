@@ -124,3 +124,20 @@ export async function getDocImage(
     size: obj.size,
   };
 }
+
+/**
+ * Whether `imageId` is an image uploaded to `artifactId`: the object sits
+ * under the artifact's own key and was stamped with it (#4400 S3). An edit_doc
+ * image block or a commenter's image suggestion may only name such an image.
+ */
+export async function docImageExists(
+  env: Env,
+  artifactId: string,
+  imageId: string,
+): Promise<boolean> {
+  if (!isId(imageId)) return false;
+  const head = await env.FILES.head(r2Key(artifactId, imageId));
+  if (!head) return false;
+  const stamped = head.customMetadata?.artifactId;
+  return stamped === undefined || stamped === artifactId;
+}
