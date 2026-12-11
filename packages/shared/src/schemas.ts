@@ -976,10 +976,15 @@ const folderPageQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 /**
- * GET R.folderChildren query. #4339: `asks=for_me` lists only the folder's
- * direct pages with an open ask for the caller, and no subfolders.
+ * GET R.folderChildren query. #4382: full Library operator parity inside every
+ * folder view — format, audience, agent, sort and asks are the same filters
+ * the Library root accepts, scoped to the folder's direct children.
  */
 export const FolderChildrenQuerySchema = folderPageQuery.extend({
+  format: FormatSchema.optional(),
+  audience: AudienceFilterSchema.optional(),
+  agent: z.string().optional(),
+  sort: ListSortSchema.optional(),
   asks: AsksFilterSchema.optional(),
 });
 export type FolderChildrenQuery = z.infer<typeof FolderChildrenQuerySchema>;

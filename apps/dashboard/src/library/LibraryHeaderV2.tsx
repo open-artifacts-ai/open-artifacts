@@ -287,6 +287,8 @@ export type LibraryToolbarV2Props = {
   canSelect?: boolean;
   selecting?: boolean;
   onSelectingChange?: (next: boolean) => void;
+  /** #4382: replaces scope tabs with a custom left element (e.g. folder item count). */
+  leftElement?: React.ReactNode;
 };
 
 type ActiveChip = {
@@ -591,7 +593,9 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   return (
     <>
       <div className="libv2-toolbar-row" data-library-toolbar-v2="">
-        {p.authedMember ? (
+        {p.leftElement !== undefined ? (
+          p.leftElement
+        ) : p.authedMember ? (
           <TabsList
             variant="line"
             aria-label="Library scope"

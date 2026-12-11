@@ -3,12 +3,15 @@ import {
   AccessChangePreviewSchema,
   type ArtifactSummary,
   ArtifactSummarySchema,
+  type AudienceFilter,
   type Folder,
   FolderChildrenSchema,
   FolderDetailSchema,
   FolderSchema,
   type FolderShareInput,
+  type Format,
   InheritedSharesSchema,
+  type ListSort,
   type MakeFolderInput,
   type MergeFolderInput,
   type MergeFolderResult,
@@ -187,16 +190,34 @@ export function useFolder(
   });
 }
 
+/** #4382: folder children filter/sort params matching Library operator parity. */
+export type FolderChildrenOpts = {
+  enabled?: boolean;
+  limit?: number;
+  format?: Format;
+  audience?: AudienceFilter;
+  agent?: string;
+  sort?: ListSort;
+  asks?: "for_me";
+};
+
 /** Direct children of a folder (subfolders then pages). */
 export function useFolderChildren(
   id: string | undefined,
-  opts: { enabled?: boolean; limit?: number; asks?: "for_me" } = {},
+  opts: FolderChildrenOpts = {},
 ) {
   const { foldersEnabled, retry, guard } = useFolderQueryGate();
   const enabled = foldersEnabled && Boolean(id) && (opts.enabled ?? true);
-  // #4339: the filtered list caches apart, under the same children prefix.
-  const queryKey = opts.asks
-    ? [...fk.children(id ?? ""), opts.asks]
+  // #4382: filters, sort and asks each partition the cache under the children prefix.
+  const filterKey = [
+    opts.format ?? "",
+    opts.audience ?? "",
+    opts.agent ?? "",
+    opts.sort ?? "",
+    opts.asks ?? "",
+  ].join("|");
+  const queryKey = filterKey
+    ? [...fk.children(id ?? ""), filterKey]
     : fk.children(id ?? "");
   return useInfiniteQuery({
     enabled,
@@ -209,6 +230,10 @@ export function useFolderChildren(
           withQuery(R.folderChildren(id as string), {
             cursor: pageParam,
             limit: opts.limit ?? 100,
+            format: opts.format,
+            audience: opts.audience,
+            agent: opts.agent,
+            sort: opts.sort,
             asks: opts.asks,
           }),
           FolderChildrenSchema,
