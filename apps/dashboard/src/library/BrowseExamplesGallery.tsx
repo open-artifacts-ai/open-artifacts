@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 
 import { toast } from "../layout/toast";
-import { ExampleCard } from "./ExampleCard";
+import { ExampleCard, ExampleThumb } from "./ExampleCard";
 import {
   buildExampleHtml,
   EXAMPLES_BY_ROLE,
@@ -75,24 +75,6 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
     [navigate, onClose, qc],
   );
 
-  function ThumbIcon({ type }: { type: string }) {
-    const labels: Record<string, [string, string]> = {
-      checklist: ["☑", "Interactive checklist"],
-      doc: ["📝", "Collaborative doc"],
-      slides: ["📊", "Slide deck"],
-      calc: ["🧮", "Calculator app"],
-    };
-    const [emoji, label] = labels[type] ?? ["📄", "Template"];
-    return (
-      <div className="ex-thumb-inner">
-        <span className="ex-thumb-label" aria-hidden="true">
-          {emoji}
-        </span>
-        <span>{label}</span>
-      </div>
-    );
-  }
-
   return (
     <>
       <div
@@ -157,7 +139,7 @@ export function BrowseExamplesGallery({ onClose }: { onClose: () => void }) {
                 copied={!!copiedIds[ex.id]}
                 onPreview={() => setPreviewEx(ex)}
                 onCopy={() => void copyToLibrary(ex)}
-                thumb={<ThumbIcon type={ex.thumb} />}
+                thumb={<ExampleThumb type={ex.thumb} />}
               />
             ))}
           </div>

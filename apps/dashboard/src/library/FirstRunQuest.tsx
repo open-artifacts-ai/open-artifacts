@@ -136,7 +136,7 @@ export function FirstRunQuest({
               Bring or create your first artifact
             </div>
             <div className="q-step-desc">
-              Copy an example above or ask your AI to publish something.
+              Copy an example below or ask your AI to publish something.
             </div>
             {!quest.create && (
               <div className="q-step-foot">

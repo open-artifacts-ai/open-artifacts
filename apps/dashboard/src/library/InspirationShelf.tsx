@@ -6,7 +6,7 @@ import { api } from "../api/client";
 
 import { toast } from "../layout/toast";
 import { copyText } from "../settings/ui";
-import { ExampleCard } from "./ExampleCard";
+import { ExampleCard, ExampleThumb } from "./ExampleCard";
 import { FirstRunQuest } from "./FirstRunQuest";
 import {
   buildExampleHtml,
@@ -40,24 +40,6 @@ function writeQuest(s: QuestState) {
   } catch {
     /* ignore */
   }
-}
-
-function ThumbIcon({ type }: { type: string }) {
-  const labels: Record<string, [string, string]> = {
-    checklist: ["☑", "Interactive checklist"],
-    doc: ["📝", "Collaborative doc"],
-    slides: ["📊", "Slide deck"],
-    calc: ["🧮", "Calculator app"],
-  };
-  const [emoji, label] = labels[type] ?? ["📄", "Template"];
-  return (
-    <div className="ex-thumb-inner">
-      <span className="ex-thumb-label" aria-hidden="true">
-        {emoji}
-      </span>
-      <span>{label}</span>
-    </div>
-  );
 }
 
 export function InspirationShelf({
@@ -128,6 +110,18 @@ export function InspirationShelf({
 
   return (
     <div className="insp-shelf" data-testid="inspiration-shelf">
+      {/* First-Run Quest (DoR AQkeqV6bhh1EEmKU: top of empty Library shelf) */}
+      {questVisible && (
+        <FirstRunQuest
+          quest={quest}
+          onDismiss={() => setQuest({ ...quest, dismissed: true })}
+          onCopyExample={() => {
+            const first = examples[0];
+            if (first) void copyToLibrary(first);
+          }}
+        />
+      )}
+
       {/* Role pills + examples */}
       <section
         style={{ display: "flex", flexDirection: "column", gap: 12 }}
@@ -163,7 +157,7 @@ export function InspirationShelf({
               copied={!!copiedIds[ex.id]}
               onPreview={() => setPreviewEx(ex)}
               onCopy={() => void copyToLibrary(ex)}
-              thumb={<ThumbIcon type={ex.thumb} />}
+              thumb={<ExampleThumb type={ex.thumb} />}
             />
           ))}
         </div>
@@ -302,18 +296,6 @@ export function InspirationShelf({
           Works with any AI app
         </span>
       </div>
-
-      {/* First-Run Quest */}
-      {questVisible && (
-        <FirstRunQuest
-          quest={quest}
-          onDismiss={() => setQuest({ ...quest, dismissed: true })}
-          onCopyExample={() => {
-            const first = examples[0];
-            if (first) void copyToLibrary(first);
-          }}
-        />
-      )}
 
       {/* Preview modal */}
       {previewEx && (
