@@ -597,4 +597,36 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     fireEvent.click(screen.getByRole("button", { name: "Quit anyway" }));
     expect(submitQuitDecision).toHaveBeenCalledWith("quit-anyway");
   });
+
+  it("hydrates saved workspaceOrigin from auth.status() when signed out and passes it to Continue in browser", async () => {
+    const startSignIn = vi.fn().mockResolvedValue({ ok: true });
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: "https://artifacts.leourbina.com",
+        }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByText("artifacts.leourbina.com")).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(startSignIn).toHaveBeenCalledWith("https://artifacts.leourbina.com");
+  });
 });
