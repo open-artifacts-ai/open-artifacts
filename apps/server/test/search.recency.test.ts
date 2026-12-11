@@ -42,19 +42,21 @@ beforeAll(async () => {
 });
 
 describe("search recency decay", () => {
-  it("a recently updated page outranks a 3-week-old page with comparable relevance", async () => {
+  it("a recently updated page outranks a 3-week-old page with slightly denser BM25", async () => {
     const word = `recentrank${tag}`;
     for (let i = 0; i < 4; i++)
       await pub(o, { title: `Filler ${i}`, format: "markdown", content: "x" });
+    // Give `old` denser term frequency so pure BM25 (without recency boost)
+    // would rank `old` strictly ahead of `fresh` instead of tying.
     const old = await pub(o, {
       title: `Notes about ${word}`,
       format: "markdown",
-      content: `${word} details here `.repeat(3),
+      content: `${word} details `.repeat(6),
     });
     const fresh = await pub(o, {
-      title: `Notes about ${word}`,
+      title: `Notes about ${word} overview`,
       format: "markdown",
-      content: `${word} details here `.repeat(3),
+      content: `${word} details here`,
     });
     await env.DB.batch([
       env.DB.prepare("UPDATE artifacts SET updated_at = ? WHERE id = ?").bind(
