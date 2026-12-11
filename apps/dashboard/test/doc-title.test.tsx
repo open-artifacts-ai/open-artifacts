@@ -294,8 +294,10 @@ describe("doc viewer title", () => {
     );
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
 
-    // Once the room grants editing, queued body focus is applied immediately.
+    // Once the room grants editing and completes initial sync, queued body focus is applied immediately.
     act(() => roomFactory.current.made.last?.connect(false));
+    expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
+    act(() => roomFactory.current.made.last?.completeSync());
     await waitFor(() =>
       expect(document.querySelector(".ProseMirror")).toHaveFocus(),
     );
@@ -378,13 +380,14 @@ describe("doc viewer title", () => {
     });
     await waitFor(() => expect(roomFactory.current.made.last).not.toBeNull());
 
-    // Render a real focusable link inside .ProseMirror before editing is granted.
+    // Sync the doc (editor becomes visible) while editing is still not granted,
+    // and render a real focusable link inside .ProseMirror before editing is granted.
     act(() => {
-      const ydoc = (
-        roomFactory.current.made.last as NonNullable<
-          typeof roomFactory.current.made.last
-        >
-      ).doc;
+      const p = roomFactory.current.made.last as NonNullable<
+        typeof roomFactory.current.made.last
+      >;
+      p.completeSync();
+      const ydoc = p.doc;
       const frag = ydoc.getXmlFragment("default");
       const para = new Y.XmlElement("paragraph");
       const linkText = new Y.XmlText();
