@@ -60,7 +60,9 @@ installClock(async () => {
   // y-prosemirror batches awareness metadata in a module-level queue with a
   // zero-delay timer. Flush it before restoring the clock so the next test
   // cannot inherit a queue whose dispatch timer was discarded.
-  await settle(0);
+  await act(async () => {
+    await vi.runOnlyPendingTimersAsync();
+  });
 });
 
 const editors: Editor[] = [];
