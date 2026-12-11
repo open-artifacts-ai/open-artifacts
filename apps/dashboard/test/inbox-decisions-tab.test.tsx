@@ -464,9 +464,10 @@ describe("Inbox > Decisions tab (#4358)", () => {
         q: "is:decided",
       }),
     );
-    expect(
-      screen.getByRole("button", { name: /^Decided/ }),
-    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^Decided/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     expect(input).toHaveValue("");
 
     fireEvent.focus(input);
