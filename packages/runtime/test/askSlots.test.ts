@@ -558,4 +558,48 @@ describe("sticky/fixed occlusion clipping (#4373)", () => {
     expect(slots[0].rect.clipTop).toBeUndefined();
     expect(slots[0].rect.clipBottom).toBeUndefined();
   });
+
+  it("continues clipping clipTop when slot scrolls past y=0 under a top:0 sticky header", () => {
+    const header = document.createElement("header");
+    document.body.append(header);
+    const el = slot("e");
+
+    mockGCS(new Map([[header, "sticky"]]));
+
+    header.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        right: 400,
+        top: 0,
+        bottom: 56,
+        width: 400,
+        height: 56,
+      }) as DOMRect;
+    el.getBoundingClientRect = () =>
+      ({
+        left: 10,
+        right: 310,
+        top: -20,
+        bottom: 180,
+        width: 300,
+        height: 200,
+      }) as DOMRect;
+
+    const probes: [number, number][] = [];
+    mockEFP((x, y) => {
+      probes.push([x, y]);
+      // Only hit-test inside visible viewport (y >= 0).
+      return y >= 0 && y <= 56 ? [header, el, document.body] : [];
+    });
+
+    start();
+    frames();
+
+    const slots = lastSlots();
+    expect(slots).toHaveLength(1);
+    expect(slots[0].rect.clipTop).toBe(76);
+    expect(slots[0].rect.clipBottom).toBeUndefined();
+    expect(probes.length).toBeGreaterThan(0);
+    expect(probes[0][1]).toBeGreaterThanOrEqual(0);
+  });
 });
