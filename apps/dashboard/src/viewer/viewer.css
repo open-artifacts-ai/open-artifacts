@@ -972,8 +972,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 
 /* #4276: Docs loading state — skeleton, hairline, timeout, and dimming. */
 .oa-doc {
-  --oa-skel-a: #eceef1;
-  --oa-skel-b: #f6f7f9;
+  --oa-skel-a: #dde1e7;
+  --oa-skel-b: #eaedf1;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .oa-doc {
