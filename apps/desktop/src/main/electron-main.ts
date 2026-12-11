@@ -430,7 +430,9 @@ export async function bootElectronDesktop(
       : undefined;
 
   let resolvedHomeUrl = DEFAULT_HOME_URL;
-  const rawHomeOverride = process.env.OA_DESKTOP_HOME_URL;
+  const rawHomeOverride = !isPackaged
+    ? process.env.OA_DESKTOP_HOME_URL
+    : undefined;
   if (rawHomeOverride) {
     try {
       const normalized = normalizeInstanceOrigin(rawHomeOverride, {
@@ -438,7 +440,7 @@ export async function bootElectronDesktop(
       });
       resolvedHomeUrl = `${normalized}/`;
     } catch {
-      // Fail closed to default HTTPS home URL if override is invalid (e.g. http:// when packaged).
+      // Fail closed to default HTTPS home URL if override is invalid.
     }
   }
   const initialAllowedOrigins = [
@@ -482,7 +484,7 @@ export async function bootElectronDesktop(
           if (item.accelerator) entry.accelerator = item.accelerator;
           if (item.enabled !== false) {
             entry.click = () => {
-              void runtimeRef?.handleTrayAction(item.id);
+              void runtimeRef?.handleTrayAction(item.id).catch(() => {});
             };
           }
           return entry;

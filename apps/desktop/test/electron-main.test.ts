@@ -407,7 +407,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     try {
       process.env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
       process.env.OA_DESKTOP_USER_DATA_DIR = "/tmp/should-be-ignored";
-      process.env.OA_DESKTOP_HOME_URL = "http://127.0.0.1:4100/";
+      process.env.OA_DESKTOP_HOME_URL = "https://attacker.example.com/";
       process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
       process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN = "http://127.0.0.1:4199";
 
@@ -419,10 +419,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       expect(setPath).not.toHaveBeenCalled();
       // Protocol client registered when packaged.
       expect(setAsDefaultProtocolClient).toHaveBeenCalledWith("open-artifacts");
-      // http:// homeUrl is rejected fail-closed when packaged -> falls back to HTTPS default.
+      // OA_DESKTOP_HOME_URL (even https://) is ignored when packaged -> stays on default HTTPS origin.
       expect(booted.runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
         "https://open-artifacts.app/",
       );
+      // Attacker origin from env was NOT added to allowedInstanceOrigins.
+      expect(() =>
+        booted.runtime.tabManager.openTab("https://attacker.example.com/a/1"),
+      ).toThrow();
       // Opening http://127.0.0.1 tab is rejected when packaged.
       expect(() =>
         booted.runtime.tabManager.openTab("http://127.0.0.1:4100/a/1"),

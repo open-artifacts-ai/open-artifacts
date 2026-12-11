@@ -56,15 +56,15 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     let nowMs = 1_000_000;
 
     const sup = createBusSupervisor({
-      execPath: "/Applications/OpenArtifacts/OpenArtifacts",
+      execPath: process.execPath,
       resourcesDir,
       entryRelPath,
-      busHome: "/Users/leo/.oa-bus",
+      busHome: join(resourcesDir, "..", ".oa-bus"),
       args: ["daemon"],
-      platform: "darwin",
+      platform: process.platform,
       parentEnv: {
-        PATH: "/usr/bin:/bin",
-        HOME: "/Users/leo",
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: join(resourcesDir, ".."),
         OPENAI_API_KEY: "should-be-stripped",
       },
       maxRestarts: 2,
@@ -152,13 +152,16 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     let nextId = 1;
 
     const sup = createBusSupervisor({
-      execPath: "/Applications/OpenArtifacts/OpenArtifacts",
+      execPath: process.execPath,
       resourcesDir,
       entryRelPath,
-      busHome: "/Users/leo/.oa-bus",
+      busHome: join(resourcesDir, "..", ".oa-bus"),
       args: ["daemon"],
-      platform: "darwin",
-      parentEnv: { PATH: "/usr/bin", HOME: "/Users/leo" },
+      platform: process.platform,
+      parentEnv: {
+        PATH: process.env.PATH ?? "/usr/bin",
+        HOME: join(resourcesDir, ".."),
+      },
       stopKillTimeoutMs: 5_000,
       scheduleTimer: (fn, delayMs) => {
         const id = nextId++;
@@ -231,13 +234,16 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     let spawnCount = 0;
 
     const sup = createBusSupervisor({
-      execPath: "/Applications/OpenArtifacts/OpenArtifacts",
+      execPath: process.execPath,
       resourcesDir,
       entryRelPath,
-      busHome: "/Users/leo/.oa-bus",
+      busHome: join(resourcesDir, "..", ".oa-bus"),
       args: ["daemon"],
-      platform: "darwin",
-      parentEnv: { PATH: "/usr/bin", HOME: "/Users/leo" },
+      platform: process.platform,
+      parentEnv: {
+        PATH: process.env.PATH ?? "/usr/bin",
+        HOME: join(resourcesDir, ".."),
+      },
       scheduleTimer: (fn, delayMs) => {
         const id = nextId++;
         timers.set(id, { delayMs, fn });

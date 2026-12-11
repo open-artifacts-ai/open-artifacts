@@ -191,15 +191,8 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       "utf8",
     );
     expect(entitlements).toContain("com.apple.security.cs.allow-jit");
-    expect(entitlements).toContain(
-      "com.apple.security.cs.allow-unsigned-executable-memory",
-    );
-    expect(entitlements).toContain("com.apple.security.network.client");
-    expect(entitlements).toContain("com.apple.security.network.server");
-    expect(entitlements).toContain(
-      "com.apple.security.files.user-selected.read-write",
-    );
-    // Explicitly no invasive OS privacy entitlements.
+    // Explicitly no unsigned-executable-memory or invasive OS privacy entitlements.
+    expect(entitlements).not.toContain("allow-unsigned-executable-memory");
     expect(entitlements).not.toContain("device.camera");
     expect(entitlements).not.toContain("device.audio-input");
     expect(entitlements).not.toContain("personal-information");

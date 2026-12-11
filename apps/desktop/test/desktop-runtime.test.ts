@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -207,151 +208,160 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       }),
     });
 
-    runtime.start();
-    expect(busStart).toHaveBeenCalledTimes(1);
-    expect(createdViews[0]?.prefs.partition).toBe(PARTITION_SERVERS);
-    expect(createdViews[0]?.prefs.preload).toBeUndefined();
-    expect(createdViews[0]?.bounds).toEqual({
-      x: 0,
-      y: 40,
-      width: 1280,
-      height: 800,
-    });
+    try {
+      runtime.start();
+      expect(busStart).toHaveBeenCalledTimes(1);
+      expect(createdViews[0]?.prefs.partition).toBe(PARTITION_SERVERS);
+      expect(createdViews[0]?.prefs.preload).toBeUndefined();
+      expect(createdViews[0]?.bounds).toEqual({
+        x: 0,
+        y: 40,
+        width: 1280,
+        height: 800,
+      });
 
-    // Local preview uses isolated partition with zero preload.
-    runtime.tabManager.openLocalPreview(
-      "http://127.0.0.1:43111/preview.html",
-      "Offline Spec",
-    );
-    const localView = createdViews[1];
-    expect(localView?.prefs.partition).toBe(PARTITION_LOCAL_PAGES);
-    expect(localView?.prefs.preload).toBeUndefined();
+      // Local preview uses isolated partition with zero preload.
+      runtime.tabManager.openLocalPreview(
+        "http://127.0.0.1:43111/preview.html",
+        "Offline Spec",
+      );
+      const localView = createdViews[1];
+      expect(localView?.prefs.partition).toBe(PARTITION_LOCAL_PAGES);
+      expect(localView?.prefs.preload).toBeUndefined();
 
-    // Window controls dispatch to host window.
-    await ipcHandlers.get("window:minimize")?.(VALID_EVENT, {});
-    await ipcHandlers.get("window:maximize")?.(VALID_EVENT, {});
-    await ipcHandlers.get("window:close")?.(VALID_EVENT, {});
-    expect(minimize).toHaveBeenCalledTimes(1);
-    expect(maximize).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledTimes(1);
+      // Window controls dispatch to host window.
+      await ipcHandlers.get("window:minimize")?.(VALID_EVENT, {});
+      await ipcHandlers.get("window:maximize")?.(VALID_EVENT, {});
+      await ipcHandlers.get("window:close")?.(VALID_EVENT, {});
+      expect(minimize).toHaveBeenCalledTimes(1);
+      expect(maximize).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
 
-    // View visibility hides/shows active WebContentsView so chrome overlays are never occluded.
-    await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
-      visible: false,
-    });
-    expect(createdViews.every((v) => !v.visible)).toBe(true);
-    await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
-      visible: true,
-    });
-    expect(createdViews.some((v) => v.visible)).toBe(true);
+      // View visibility hides/shows active WebContentsView so chrome overlays are never occluded.
+      await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
+        visible: false,
+      });
+      expect(createdViews.every((v) => !v.visible)).toBe(true);
+      await ipcHandlers.get("app:set-view-visible")?.(VALID_EVENT, {
+        visible: true,
+      });
+      expect(createdViews.some((v) => v.visible)).toBe(true);
 
-    // Auth sign-in encrypts token in safeStorage without leaking raw token over IPC.
-    await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
-      instanceOrigin: "https://open-artifacts.app",
-    });
-    const authStatus = await ipcHandlers.get("auth:status")?.(VALID_EVENT, {});
-    expect(authStatus).toEqual({
-      signedIn: true,
-      instanceOrigin: "https://open-artifacts.app",
-    });
-    expect(JSON.stringify(authStatus)).not.toContain("tok_live_secret");
+      // Auth sign-in encrypts token in safeStorage without leaking raw token over IPC.
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin: "https://open-artifacts.app",
+      });
+      const authStatus = await ipcHandlers.get("auth:status")?.(
+        VALID_EVENT,
+        {},
+      );
+      expect(authStatus).toEqual({
+        signedIn: true,
+        instanceOrigin: "https://open-artifacts.app",
+      });
+      expect(JSON.stringify(authStatus)).not.toContain("tok_live_secret");
 
-    // Pick & scan local folder via @oa/local-sync: counts memo.md and flags .env.local as skipped.
-    const picked = (await ipcHandlers.get("folders:pick-and-add")?.(
-      VALID_EVENT,
-      {},
-    )) as {
-      canceled: boolean;
-      folder: {
-        id: string;
-        syncedCount: number;
-        skippedFiles: Array<{ path: string; reason: string }>;
+      // Pick & scan local folder via @oa/local-sync: counts memo.md and flags .env.local as skipped.
+      const picked = (await ipcHandlers.get("folders:pick-and-add")?.(
+        VALID_EVENT,
+        {},
+      )) as {
+        canceled: boolean;
+        folder: {
+          id: string;
+          syncedCount: number;
+          skippedFiles: Array<{ path: string; reason: string }>;
+        };
       };
-    };
-    expect(picked.canceled).toBe(false);
-    expect(picked.folder.syncedCount).toBe(1);
-    expect(picked.folder.skippedFiles).toEqual([
-      expect.objectContaining({ path: ".env.local" }),
-    ]);
+      expect(picked.canceled).toBe(false);
+      expect(picked.folder.syncedCount).toBe(1);
+      expect(picked.folder.skippedFiles).toEqual([
+        expect.objectContaining({ path: ".env.local" }),
+      ]);
 
-    // Reveal resolves path strictly by folderId from store (never from renderer).
-    await ipcHandlers.get("folders:reveal")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    expect(revealedPaths).toEqual([syncFolder]);
+      // Reveal resolves path strictly by folderId from store (never from renderer).
+      await ipcHandlers.get("folders:reveal")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      expect(revealedPaths).toEqual([realpathSync.native(syncFolder)]);
 
-    // Pause, resume, retry, and non-destructive unlink keep disk files untouched.
-    await ipcHandlers.get("folders:pause")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    let listed = (await ipcHandlers.get("folders:list")?.(
-      VALID_EVENT,
-      {},
-    )) as Array<{ id: string; status: string }>;
-    expect(listed[0]?.status).toBe("paused");
+      // Pause, resume, retry, and non-destructive unlink keep disk files untouched.
+      await ipcHandlers.get("folders:pause")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      let listed = (await ipcHandlers.get("folders:list")?.(
+        VALID_EVENT,
+        {},
+      )) as Array<{ id: string; status: string }>;
+      expect(listed[0]?.status).toBe("paused");
 
-    await ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    listed = (await ipcHandlers.get("folders:list")?.(
-      VALID_EVENT,
-      {},
-    )) as Array<{ id: string; status: string }>;
-    // Local scan with 1 file pending D2 remote upload reports honest "syncing" (not fake "synced").
-    expect(listed[0]?.status).toBe("syncing");
+      await ipcHandlers.get("folders:resume")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      listed = (await ipcHandlers.get("folders:list")?.(
+        VALID_EVENT,
+        {},
+      )) as Array<{ id: string; status: string }>;
+      // Local scan with 1 file pending D2 remote upload reports honest "syncing" (not fake "synced").
+      expect(listed[0]?.status).toBe("syncing");
 
-    await ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    await ipcHandlers.get("folders:remove")?.(VALID_EVENT, {
-      folderId: picked.folder.id,
-    });
-    expect(existsSync(join(syncFolder, "memo.md"))).toBe(true);
-    expect(await ipcHandlers.get("folders:list")?.(VALID_EVENT, {})).toEqual(
-      [],
-    );
+      await ipcHandlers.get("folders:retry")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      await ipcHandlers.get("folders:remove")?.(VALID_EVENT, {
+        folderId: picked.folder.id,
+      });
+      expect(existsSync(join(syncFolder, "memo.md"))).toBe(true);
+      expect(await ipcHandlers.get("folders:list")?.(VALID_EVENT, {})).toEqual(
+        [],
+      );
 
-    // Connector docs opens strictly pinned static HTTPS URL.
-    await ipcHandlers.get("connectors:open-docs")?.(VALID_EVENT, {
-      connectorId: "claude-desktop",
-    });
-    expect(openedExternalUrls).toContain(CONNECTOR_DOCS_URLS["claude-desktop"]);
+      // Connector docs opens strictly pinned static HTTPS URL.
+      await ipcHandlers.get("connectors:open-docs")?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      });
+      expect(openedExternalUrls).toContain(
+        CONNECTOR_DOCS_URLS["claude-desktop"],
+      );
 
-    // Quit guard on dirty tab hides view, pushes app:quit-guard, handles cancel & quit-anyway.
-    const tab = runtime.tabManager.openTab(
-      "https://open-artifacts.app/a/spec",
-      "Launch Spec",
-    );
-    runtime.tabManager.markTabDirty(tab.id, true);
-    const guardDecision = await runtime.handleCloseAttempt();
-    expect(guardDecision.action).toBe("prompt");
-    expect(sentEvents.some((e) => e.channel === "app:quit-guard")).toBe(true);
-    expect(createdViews.every((v) => !v.visible)).toBe(true);
+      // Quit guard on dirty tab hides view, pushes app:quit-guard, handles cancel & quit-anyway.
+      const tab = runtime.tabManager.openTab(
+        "https://open-artifacts.app/a/spec",
+        "Launch Spec",
+      );
+      runtime.tabManager.markTabDirty(tab.id, true);
+      const guardDecision = await runtime.handleCloseAttempt();
+      expect(guardDecision.action).toBe("prompt");
+      expect(sentEvents.some((e) => e.channel === "app:quit-guard")).toBe(true);
+      expect(createdViews.every((v) => !v.visible)).toBe(true);
 
-    await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
-      decision: "cancel",
-    });
-    expect(quitNow).not.toHaveBeenCalled();
+      await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+        decision: "cancel",
+      });
+      expect(quitNow).not.toHaveBeenCalled();
 
-    // Tray open-workspace focuses window; quit-anyway stops bus & quits cleanly.
-    await runtime.handleTrayAction("open-workspace");
-    expect(focusWindow).toHaveBeenCalledTimes(1);
-    expect(trayMenuUpdated).toBeGreaterThan(0);
+      // Tray open-workspace focuses window; quit-anyway stops bus & quits cleanly.
+      await runtime.handleTrayAction("open-workspace");
+      expect(focusWindow).toHaveBeenCalledTimes(1);
+      expect(trayMenuUpdated).toBeGreaterThan(0);
 
-    await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
-      decision: "quit-anyway",
-    });
-    expect(busStop).toHaveBeenCalledTimes(1);
-    expect(quitNow).toHaveBeenCalledTimes(1);
-
-    // Concurrent/repeated stop & quit-anyway are idempotent (never double-close SQLite).
-    expect(() => runtime.stop()).not.toThrow();
-    await expect(
-      ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+      await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
         decision: "quit-anyway",
-      }),
-    ).resolves.toBeDefined();
-    expect(busStop).toHaveBeenCalledTimes(1);
+      });
+      expect(busStop).toHaveBeenCalledTimes(1);
+      expect(quitNow).toHaveBeenCalledTimes(1);
+
+      // Concurrent/repeated stop & quit-anyway are idempotent (never double-close SQLite).
+      expect(() => runtime.stop()).not.toThrow();
+      await expect(
+        ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
+          decision: "quit-anyway",
+        }),
+      ).resolves.toBeDefined();
+      expect(busStop).toHaveBeenCalledTimes(1);
+    } finally {
+      runtime.stop();
+    }
   });
 
   it("handles missing synced folders without breaking list/tray, rejects duplicates cleanly, persists custom instance origin, and gates restartToUpdate behind quit guard", async () => {

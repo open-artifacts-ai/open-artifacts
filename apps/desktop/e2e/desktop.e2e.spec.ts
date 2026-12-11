@@ -1,5 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import {
   createServer,
   type IncomingMessage,
@@ -28,22 +34,35 @@ interface MockServerHandle {
   readonly server: Server;
   setLocalSyncFlag(enabled: boolean): void;
   readonly meRequests: Array<{ authHeader: string | undefined }>;
-  readonly syncRequests: string[];
+  readonly syncRequests: Array<{
+    method: string;
+    path: string;
+    authHeader: string | undefined;
+  }>;
   waitForMeRequestCount(minCount: number): Promise<void>;
+  waitForSyncRequestCount(minCount: number): Promise<void>;
   close(): Promise<void>;
 }
 
 async function startMockServer(): Promise<MockServerHandle> {
   let localSyncEnabled = false;
   const meRequests: Array<{ authHeader: string | undefined }> = [];
-  const syncRequests: string[] = [];
+  const syncRequests: Array<{
+    method: string;
+    path: string;
+    authHeader: string | undefined;
+  }> = [];
   const meWaiters: Array<{ minCount: number; resolve: () => void }> = [];
+  const syncWaiters: Array<{ minCount: number; resolve: () => void }> = [];
 
-  const notifyMeWaiters = () => {
-    for (let i = meWaiters.length - 1; i >= 0; i -= 1) {
-      const w = meWaiters[i];
-      if (w && meRequests.length >= w.minCount) {
-        meWaiters.splice(i, 1);
+  const notifyWaiters = (
+    waiters: Array<{ minCount: number; resolve: () => void }>,
+    currentCount: number,
+  ) => {
+    for (let i = waiters.length - 1; i >= 0; i -= 1) {
+      const w = waiters[i];
+      if (w && currentCount >= w.minCount) {
+        waiters.splice(i, 1);
         w.resolve();
       }
     }
@@ -92,14 +111,36 @@ async function startMockServer(): Promise<MockServerHandle> {
           },
         }),
       );
-      notifyMeWaiters();
+      notifyWaiters(meWaiters, meRequests.length);
       return;
     }
 
-    if (parsed.pathname.startsWith("/api/v1/sync")) {
-      syncRequests.push(parsed.pathname);
+    if (parsed.pathname.startsWith("/api/v1/artifacts")) {
+      syncRequests.push({
+        method: req.method ?? "GET",
+        path: parsed.pathname,
+        authHeader: req.headers.authorization,
+      });
+      if (req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              id: "art_e2e_1",
+              version: 1,
+              currentVersion: 1,
+              contentHash: "e2e_hash_1",
+            }),
+          );
+          notifyWaiters(syncWaiters, syncRequests.length);
+        });
+        return;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ folders: [], items: [] }));
+      res.end(JSON.stringify({ items: [], nextCursor: null }));
+      notifyWaiters(syncWaiters, syncRequests.length);
       return;
     }
 
@@ -130,6 +171,12 @@ async function startMockServer(): Promise<MockServerHandle> {
       if (meRequests.length >= minCount) return Promise.resolve();
       return new Promise<void>((resolve) => {
         meWaiters.push({ minCount, resolve });
+      });
+    },
+    waitForSyncRequestCount(minCount: number) {
+      if (syncRequests.length >= minCount) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        syncWaiters.push({ minCount, resolve });
       });
     },
     close() {
@@ -248,8 +295,19 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
-  test("2. enforces two-partition isolation (persist:oa-servers vs persist:oa-local-pages), zero preload on views, and blocks file://", async () => {
+  test("2. enforces two-partition isolation (persist:oa-servers vs persist:oa-local-pages), zero preload on views, and blocks off-origin/file:// nav", async () => {
     const mock = await startMockServer();
+    const previewServer = createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(
+        "<!DOCTYPE html><html><head><title>Local Preview</title></head><body><h1>Preview</h1></body></html>",
+      );
+    });
+    await new Promise<void>((resolve) => {
+      previewServer.listen(0, "127.0.0.1", () => resolve());
+    });
+    const previewOrigin = `http://127.0.0.1:${(previewServer.address() as AddressInfo).port}`;
+
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-part-"));
     let app: ElectronApplication | null = null;
     try {
@@ -259,7 +317,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       const win = await getChromeWindow(app);
 
-      // Open a second tab on the allowed mock server via the privileged chrome bridge.
+      // Disallowed origin fails closed via IPC validation; allowed origin opens second tab.
       const tabsBefore = await win.evaluate(async () => {
         const w = window as unknown as {
           oaDesktop: {
@@ -273,7 +331,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           };
         };
         await w.oaDesktop.tabs
-          .open(`${location.protocol}//invalid-ignored`)
+          .open("https://evil.example.com/phish")
           .catch(() => null);
         return w.oaDesktop.tabs.list();
       });
@@ -297,86 +355,150 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       }, tabUrl);
       expect(tabsAfter.visibleTabs.length).toBe(1);
 
-      // Inspect real Chromium sessions & WebContentsViews in main process.
+      // Inspect real Chromium sessions, both server WebContentsViews, real nav guard interception,
+      // and a real WebContentsView in `persist:oa-local-pages`.
       const partitionReport = await app.evaluate(
-        async ({ BrowserWindow, session }, origin) => {
+        async (
+          { BrowserWindow, WebContentsView, session, shell },
+          { origin, localOrigin },
+        ) => {
+          // Capture openExternal calls without opening the host OS browser.
+          const openedExternal: string[] = [];
+          shell.openExternal = async (u: string) => {
+            openedExternal.push(u);
+          };
+
           const bw = BrowserWindow.getAllWindows()[0];
           const children = (bw?.contentView.children ?? []) as Array<{
             webContents: {
               session: unknown;
               getURL(): string;
               isLoading(): boolean;
-              once(event: string, fn: () => void): void;
+              once(event: string, fn: (...args: unknown[]) => void): void;
               executeJavaScript(code: string): Promise<unknown>;
-              loadURL(u: string): Promise<void>;
             };
           }>;
           const serverSession = session.fromPartition("persist:oa-servers");
           const localSession = session.fromPartition("persist:oa-local-pages");
 
+          for (const child of children) {
+            if (child.webContents.isLoading()) {
+              await new Promise<void>((resolve) => {
+                child.webContents.once("did-finish-load", () => resolve());
+              });
+            }
+          }
+
+          const allUseServerSession = children.every(
+            (c) => c.webContents.session === serverSession,
+          );
+          const preloadsInServerViews = await Promise.all(
+            children.map((c) =>
+              c.webContents.executeJavaScript("typeof window.oaDesktop"),
+            ),
+          );
+
+          // Deterministically verify real renderer-initiated off-origin navigation is intercepted
+          // by `will-frame-navigate` (which fires before `will-navigate` in Electron) and prevented.
           const homeView = children[0];
-          if (homeView?.webContents.isLoading()) {
-            await new Promise<void>((resolve) => {
-              homeView.webContents.once("did-finish-load", () => resolve());
-            });
-          }
-
-          const viewUsesServerSession =
-            homeView?.webContents.session === serverSession;
-          const preloadInServerView = homeView
-            ? await homeView.webContents.executeJavaScript(
-                "typeof window.oaDesktop",
-              )
-            : "missing";
-
-          // Attempt renderer-initiated file:// navigation on server WebContentsView — must be blocked.
-          const urlBeforeFileAttempt = homeView?.webContents.getURL() ?? "";
-          let fileNavBlocked = false;
+          let offOriginPrevented = false;
           if (homeView) {
+            const navEventPromise = new Promise<{
+              url: string;
+              prevented: boolean;
+            }>((resolve) => {
+              homeView.webContents.once("will-frame-navigate", (details) => {
+                const d = details as {
+                  url?: string;
+                  defaultPrevented?: boolean;
+                };
+                resolve({
+                  url: String(d.url ?? ""),
+                  prevented: Boolean(d.defaultPrevented),
+                });
+              });
+            });
             await homeView.webContents.executeJavaScript(
-              'try { window.location.href = "file:///etc/hosts"; } catch {}',
+              'window.location.assign("https://evil.example.com/phish")',
             );
-            const urlNow = homeView.webContents.getURL();
-            fileNavBlocked =
-              !urlNow.startsWith("file://") && urlNow.startsWith(origin);
+            const evResult = await navEventPromise;
+            offOriginPrevented =
+              evResult.url === "https://evil.example.com/phish" &&
+              evResult.prevented;
           }
-          const urlAfterFileAttempt = homeView?.webContents.getURL() ?? "";
+          const homeUrlAfterNav = homeView?.webContents.getURL() ?? "";
 
-          // Set cookie in server partition and verify local-pages partition sees zero cookies.
+          // Set cookie in server partition and load a real WebContentsView in `persist:oa-local-pages`.
           await serverSession.cookies.set({
             url: `${origin}/`,
             name: "oa_partition_probe",
             value: "server_only_secret",
           });
+          await serverSession.cookies.set({
+            url: `${localOrigin}/`,
+            name: "oa_cross_partition_probe",
+            value: "must_not_leak",
+          });
+
+          const localView = new WebContentsView({
+            webPreferences: {
+              partition: "persist:oa-local-pages",
+              contextIsolation: true,
+              sandbox: true,
+              nodeIntegration: false,
+            },
+          });
+          await localView.webContents.loadURL(`${localOrigin}/preview.html`);
+          const localViewCookiesJs =
+            await localView.webContents.executeJavaScript("document.cookie");
+          const localViewPreload =
+            await localView.webContents.executeJavaScript(
+              "typeof window.oaDesktop",
+            );
+          localView.webContents.close();
+
           const serverCookies = await serverSession.cookies.get({});
           const localCookies = await localSession.cookies.get({});
 
           return {
             childCount: children.length,
-            viewUsesServerSession,
-            preloadInServerView,
-            urlBeforeFileAttempt,
-            urlAfterFileAttempt,
-            fileNavBlocked,
+            allUseServerSession,
+            preloadsInServerViews,
+            offOriginPrevented,
+            homeUrlAfterNav,
+            openedExternal,
             hasServerProbeCookie: serverCookies.some(
               (c: { name: string }) => c.name === "oa_partition_probe",
             ),
             localCookieCount: localCookies.length,
+            localViewCookiesJs,
+            localViewPreload,
           };
         },
-        mock.origin,
+        { origin: mock.origin, localOrigin: previewOrigin },
       );
 
       expect(partitionReport.childCount).toBe(2);
-      expect(partitionReport.viewUsesServerSession).toBe(true);
-      expect(partitionReport.preloadInServerView).toBe("undefined");
-      expect(partitionReport.fileNavBlocked).toBe(true);
-      expect(partitionReport.urlAfterFileAttempt).not.toMatch(/^file:/);
+      expect(partitionReport.allUseServerSession).toBe(true);
+      expect(partitionReport.preloadsInServerViews).toEqual([
+        "undefined",
+        "undefined",
+      ]);
+      expect(partitionReport.offOriginPrevented).toBe(true);
+      expect(partitionReport.homeUrlAfterNav).toBe(`${mock.origin}/`);
+      expect(partitionReport.openedExternal).toContain(
+        "https://evil.example.com/phish",
+      );
       expect(partitionReport.hasServerProbeCookie).toBe(true);
       expect(partitionReport.localCookieCount).toBe(0);
+      expect(partitionReport.localViewCookiesJs).toBe("");
+      expect(partitionReport.localViewPreload).toBe("undefined");
     } finally {
       if (app) await app.close();
       await mock.close();
+      await new Promise<void>((resolve) =>
+        previewServer.close(() => resolve()),
+      );
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });
@@ -403,11 +525,12 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
-  test("4. verifies live Quonfig desktop.local_sync flag-off fail-closed vs flag-on behavior in Electron", async () => {
+  test("4. verifies live Quonfig desktop.local_sync flag-off fail-closed vs flag-on real sync in Electron", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-flag-"));
     const syncFolderDir = join(userDataDir, "synced-docs");
     mkdirSync(syncFolderDir, { recursive: true });
+    writeFileSync(join(syncFolderDir, "note.md"), "# E2E Live Sync\n", "utf8");
     let app: ElectronApplication | null = null;
     try {
       app = await launchDesktopForTest({
@@ -416,17 +539,22 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       const win = await getChromeWindow(app);
 
-      // Intercept shell.openExternal inside Electron main so OAuth loopback completes locally
-      // without ever launching the user's real OS browser.
-      await app.evaluate(({ shell }) => {
+      // Stub shell.openExternal (completes local OAuth loopback without launching OS browser)
+      // and dialog.showOpenDialog (returns our temp sync folder deterministically).
+      await app.evaluate(({ shell, dialog }, folderPath) => {
         shell.openExternal = async (url: string) => {
           await fetch(url, { redirect: "follow" });
         };
-      });
+        dialog.showOpenDialog = async () => ({
+          canceled: false,
+          filePaths: [folderPath],
+        });
+      }, syncFolderDir);
 
-      // Phase A: desktop.local_sync = false (fail closed).
+      // Phase A: desktop.local_sync = false -> pick a real folder, sign in, trigger retry,
+      // and verify /api/v1/me is queried while ZERO /api/v1/artifacts sync calls fire (fail-closed).
       mock.setLocalSyncFlag(false);
-      const signInOff = await win.evaluate(async (origin) => {
+      const phaseA = await win.evaluate(async (origin) => {
         const w = window as unknown as {
           oaDesktop: {
             auth: {
@@ -438,40 +566,54 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
                 instanceOrigin: string;
               }>;
             };
+            folders: {
+              pickAndAdd: () => Promise<{
+                canceled: boolean;
+                folder?: { id: string };
+              }>;
+              retry: (folderId: string) => Promise<unknown>;
+            };
           };
         };
         const res = await w.oaDesktop.auth.startSignIn(origin);
         const status = await w.oaDesktop.auth.status();
-        return { res, status };
+        const picked = await w.oaDesktop.folders.pickAndAdd();
+        if (picked.folder?.id) {
+          await w.oaDesktop.folders.retry(picked.folder.id);
+        }
+        return { res, status, folderId: picked.folder?.id ?? null };
       }, mock.origin);
 
-      expect(signInOff.res).toEqual({ ok: true, instanceOrigin: mock.origin });
-      expect(signInOff.status).toEqual({
+      expect(phaseA.res).toEqual({ ok: true, instanceOrigin: mock.origin });
+      expect(phaseA.status).toEqual({
         signedIn: true,
         instanceOrigin: mock.origin,
       });
+      expect(phaseA.folderId).toBeTruthy();
 
-      await mock.waitForMeRequestCount(1);
+      // Wait for at least 2 /api/v1/me checks (sign-in + retry) so the runtime has definitely
+      // processed the flag=false responses, and confirm zero /api/v1/artifacts requests fired.
+      await mock.waitForMeRequestCount(2);
       expect(mock.meRequests[0]?.authHeader).toBe("Bearer tok_e2e_live");
       expect(mock.syncRequests.length).toBe(0);
 
-      // Phase B: flip desktop.local_sync = true and re-sign-in to trigger live flag re-evaluation.
+      // Phase B: flip desktop.local_sync = true and call folders.retry(folderId) ->
+      // live @oa/local-sync engine starts and hits GET/POST /api/v1/artifacts with Bearer token!
       mock.setLocalSyncFlag(true);
-      await win.evaluate(async (origin) => {
+      await win.evaluate(async (folderId) => {
         const w = window as unknown as {
           oaDesktop: {
-            auth: {
-              signOut: () => Promise<unknown>;
-              startSignIn: (o: string) => Promise<unknown>;
+            folders: {
+              retry: (id: string) => Promise<unknown>;
             };
           };
         };
-        await w.oaDesktop.auth.signOut();
-        await w.oaDesktop.auth.startSignIn(origin);
-      }, mock.origin);
+        await w.oaDesktop.folders.retry(folderId);
+      }, phaseA.folderId as string);
 
-      await mock.waitForMeRequestCount(2);
-      expect(mock.meRequests[1]?.authHeader).toBe("Bearer tok_e2e_live");
+      await mock.waitForSyncRequestCount(1);
+      expect(mock.syncRequests[0]?.authHeader).toBe("Bearer tok_e2e_live");
+      expect(mock.syncRequests[0]?.path).toContain("/api/v1/artifacts");
     } finally {
       if (app) await app.close();
       await mock.close();

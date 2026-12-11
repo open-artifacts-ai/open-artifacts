@@ -5,6 +5,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -136,6 +137,62 @@ function buildIcnsFromPng(pngPath, icnsOutPath, tmpRoot) {
   }
 }
 
+function signTarget(targetPath, identity, entitlementsPath) {
+  const args = ["--force"];
+  if (identity) {
+    args.push("--options", "runtime", "--timestamp");
+    if (entitlementsPath) {
+      args.push("--entitlements", entitlementsPath);
+    }
+    args.push("--sign", identity, targetPath);
+  } else {
+    args.push("--sign", "-", targetPath);
+  }
+  execFileSync("/usr/bin/codesign", args, { stdio: "inherit" });
+}
+
+/**
+ * Signs nested frameworks, dylibs, and helper apps inside-out before signing the outer
+ * `.app` bundle (avoiding Apple's deprecated `codesign --deep` for Developer ID signing).
+ */
+function signMacAppBundle(appBundlePath, identity, entitlementsPath) {
+  const frameworksDir = join(appBundlePath, "Contents", "Frameworks");
+  if (existsSync(frameworksDir)) {
+    const entries = readdirSync(frameworksDir);
+    // 1. Sign nested frameworks' internal libraries/helpers, then each .framework.
+    for (const entry of entries) {
+      if (!entry.endsWith(".framework")) continue;
+      const fwPath = join(frameworksDir, entry);
+      const versionsA = join(fwPath, "Versions", "A");
+      const helpersDir = join(versionsA, "Helpers");
+      if (existsSync(helpersDir)) {
+        for (const helper of readdirSync(helpersDir)) {
+          signTarget(join(helpersDir, helper), identity, entitlementsPath);
+        }
+      }
+      const libsDir = join(versionsA, "Libraries");
+      if (existsSync(libsDir)) {
+        for (const lib of readdirSync(libsDir)) {
+          if (lib.endsWith(".dylib")) {
+            signTarget(join(libsDir, lib), identity, null);
+          }
+        }
+      }
+      signTarget(fwPath, identity, entitlementsPath);
+    }
+    // 2. Sign standalone .dylibs and Electron Helper .app bundles.
+    for (const entry of entries) {
+      if (entry.endsWith(".dylib")) {
+        signTarget(join(frameworksDir, entry), identity, null);
+      } else if (entry.endsWith(".app")) {
+        signTarget(join(frameworksDir, entry), identity, entitlementsPath);
+      }
+    }
+  }
+  // 3. Sign the outer Open Artifacts.app bundle last.
+  signTarget(appBundlePath, identity, entitlementsPath);
+}
+
 function ensureBuiltDist(desktopRoot) {
   const mainEntry = join(desktopRoot, "dist", "main", "electron-main.mjs");
   const preloadEntry = join(desktopRoot, "dist", "preload", "entry.cjs");
@@ -243,36 +300,16 @@ export async function packageMacApp(opts = {}) {
     );
   }
 
-  // Env-gated Developer ID signing + notarization, or ad-hoc local signing.
-  const identity = process.env.APPLE_SIGNING_IDENTITY?.trim();
+  // Env-gated Developer ID signing (inside-out, no deprecated `--deep`) or ad-hoc local signing.
+  // Note: Electron fuses (EnableNodeOptionsEnvironmentVariable=false, EnableNodeCliInspectArguments=false,
+  // OnlyLoadAppFromAsar=true, keeping RunAsNode=true per Q2) will be applied before signed release distribution.
+  const identity = process.env.APPLE_SIGNING_IDENTITY?.trim() || "";
   const entitlementsPath = join(
     desktopRoot,
     "packaging",
     "entitlements.mac.plist",
   );
-  if (identity) {
-    execFileSync(
-      "/usr/bin/codesign",
-      [
-        "--force",
-        "--deep",
-        "--options",
-        "runtime",
-        "--entitlements",
-        entitlementsPath,
-        "--sign",
-        identity,
-        appBundlePath,
-      ],
-      { stdio: "inherit" },
-    );
-  } else {
-    execFileSync(
-      "/usr/bin/codesign",
-      ["--force", "--deep", "--sign", "-", appBundlePath],
-      { stdio: "inherit" },
-    );
-  }
+  signMacAppBundle(appBundlePath, identity, entitlementsPath);
   execFileSync(
     "/usr/bin/codesign",
     ["--verify", "--deep", "--strict", appBundlePath],
@@ -311,24 +348,16 @@ export async function packageMacApp(opts = {}) {
     rmSync(dmgStageDir, { recursive: true, force: true });
   }
 
-  if (
-    identity &&
-    process.env.APPLE_ID &&
-    process.env.APPLE_TEAM_ID &&
-    process.env.APPLE_APP_SPECIFIC_PASSWORD
-  ) {
+  const notaryProfile = process.env.APPLE_NOTARY_KEYCHAIN_PROFILE?.trim();
+  if (identity && notaryProfile) {
     execFileSync(
       "/usr/bin/xcrun",
       [
         "notarytool",
         "submit",
         dmgPath,
-        "--apple-id",
-        process.env.APPLE_ID,
-        "--team-id",
-        process.env.APPLE_TEAM_ID,
-        "--password",
-        process.env.APPLE_APP_SPECIFIC_PASSWORD,
+        "--keychain-profile",
+        notaryProfile,
         "--wait",
       ],
       { stdio: "inherit" },

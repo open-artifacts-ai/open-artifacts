@@ -1,4 +1,4 @@
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -142,14 +142,29 @@ export async function packageWinApp(opts = {}) {
     copyFileSync(icoSrc, join(bundleResourcesDir, "icon.ico"));
   }
 
-  // Optional env-gated Authenticode signing hook.
-  const signCmd = process.env.WIN_SIGN_COMMAND?.trim();
-  if (signCmd) {
-    execSync(signCmd, {
-      cwd: appOutDir,
-      env: { ...process.env, OA_WIN_EXE_PATH: exePath },
-      stdio: "inherit",
-    });
+  // Optional env-gated Authenticode signing via signtool (fixed argv, zero shell interpolation).
+  // Note: Electron fuses (keeping RunAsNode=true per Q2) will be applied before signed release distribution.
+  const signtoolPath = process.env.WIN_SIGNTOOL_PATH?.trim();
+  const certThumbprint = process.env.WIN_SIGN_THUMBPRINT?.trim();
+  const timestampUrl =
+    process.env.WIN_TIMESTAMP_URL?.trim() || "http://timestamp.digicert.com";
+  if (signtoolPath && certThumbprint) {
+    execFileSync(
+      signtoolPath,
+      [
+        "sign",
+        "/fd",
+        "SHA256",
+        "/sha1",
+        certThumbprint,
+        "/tr",
+        timestampUrl,
+        "/td",
+        "SHA256",
+        exePath,
+      ],
+      { cwd: appOutDir, stdio: "inherit" },
+    );
   }
 
   const zipName = `Open-Artifacts-${version}-win-x64.zip`;
@@ -167,7 +182,7 @@ export async function packageWinApp(opts = {}) {
     zipPath,
     shaPath,
     zipSha256,
-    signed: Boolean(signCmd),
+    signed: Boolean(signtoolPath && certThumbprint),
   };
 }
 
