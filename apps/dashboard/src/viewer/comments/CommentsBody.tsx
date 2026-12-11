@@ -158,9 +158,12 @@ function EscHint({ esc }: { esc: boolean }) {
   return esc && !touch() ? <span> · Esc to cancel</span> : null;
 }
 
-/** Select and Pin tools for images and pdf pages (#1490). */
+/** Select and Pin tools for images and pdf pages (#1490).
+ * #4375: hidden for images — they are always-on pin, no toggle. */
 function Tools({ api }: { api: CommentsApi }) {
   if (!api.pinFormat || !api.canComment) return null;
+  if (api.imageAlwaysPin)
+    return <p className={`${TXT} ${MUTED}`}>{pinHint()}</p>;
   return (
     <div className="flex flex-col gap-1">
       <div className="flex gap-2">
@@ -192,7 +195,8 @@ function Tools({ api }: { api: CommentsApi }) {
   );
 }
 
-/** Over the page while placing a pin when the list is a sheet that closed. */
+/** Over the page while placing a pin when the list is a sheet that closed.
+ * #4375: for images (always-on pin), show the hint but no Select button. */
 export function PinBar() {
   const api = useCommentsApi();
   if (api.mode !== "pin") return null;
@@ -205,9 +209,11 @@ export function PinBar() {
         <span>{pinHint()}</span>
         <EscHint esc={api.pinChosen} />
       </span>
-      <Button size="xs" variant="ghost" onClick={() => api.setMode("select")}>
-        Select
-      </Button>
+      {!api.imageAlwaysPin && (
+        <Button size="xs" variant="ghost" onClick={() => api.setMode("select")}>
+          Select
+        </Button>
+      )}
     </div>
   );
 }
