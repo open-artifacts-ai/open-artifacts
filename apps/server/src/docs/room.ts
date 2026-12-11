@@ -1912,6 +1912,7 @@ export class DocRoom extends DurableObject<Env> {
     const smartChipAttrKeys = new Set(
       Object.keys(docSchema.nodes[SMART_CHIP_NODE]?.spec.attrs ?? {}),
     );
+    const newDocImageItems = new Set<Y.Item | null>();
     const docImageAttrKeys = new Set([
       ...Object.keys(docSchema.nodes[DOC_IMAGE_NODE]?.spec.attrs ?? {}),
       ...DOC_IMAGE_LOCAL_ATTRS,
@@ -1963,6 +1964,7 @@ export class DocRoom extends DurableObject<Env> {
         st.content.type.nodeName === DOC_IMAGE_NODE
       ) {
         docImageStructs.push(st);
+        newDocImageItems.add(st);
       } else if (
         st.origin !== null &&
         (st.content instanceof Y.ContentAny ||
@@ -2116,7 +2118,10 @@ export class DocRoom extends DurableObject<Env> {
               !s.parent._item?.deleted &&
               docImageAttrKeys.has(s.parentSub) &&
               (!DOC_IMAGE_LOCAL_ATTRS.has(s.parentSub) ||
-                isLocalImageAttrValue(readSingleMapValue(s.content)));
+                // Editor-local attrs only on a docImage created in this same
+                // update, never on an existing node (untracked defacement).
+                (newDocImageItems.has(s.parent._item) &&
+                  isLocalImageAttrValue(readSingleMapValue(s.content))));
             if (!isChipAttr && !isImageAttr) {
               return { ok: false, reason: "disallowed_parent_sub" };
             }

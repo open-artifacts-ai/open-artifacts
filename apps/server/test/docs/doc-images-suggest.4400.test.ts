@@ -532,4 +532,30 @@ describe("room: a commenter's image changes", () => {
     await rm.until(() => rm.textFrames.includes(FORBIDDEN_EDIT_FRAME));
     rm.ws.close();
   });
+
+  it("a commenter cannot set editor-local attrs on an existing image", async () => {
+    setFlags(...BOTH);
+    const { id, stub } = await mkDoc();
+    const imageId = await uploaded(owner, id);
+    const r = await postOps(id, {
+      ops: [{ op: "insert", at: "end", markdown: imageMd(imageId) }],
+    });
+    expect(r.status).toBe(200);
+
+    const c = await connectRoom(stub, {
+      actor: `u:${commenter.userId}`,
+      role: "suggest",
+    });
+    const frag = docFragment(c.doc);
+    const img = frag.get(frag.length - 1) as Y.XmlElement;
+    expect(img.nodeName).toBe("docImage");
+    c.doc.transact(() => {
+      img.setAttribute("error", "boom");
+    });
+    await c.until(() => c.textFrames.includes(FORBIDDEN_EDIT_FRAME));
+    c.ws.close();
+    // Fail closed: the room refuses the update (the schema cannot read an
+    // image with editor-local attrs), so the doc stays loadable.
+    expect((await loadRoomPM(stub)).childCount).toBe(3);
+  });
 });
