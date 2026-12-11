@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.435.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.434.0...v0.435.0) (2026-12-11)
+
+
+### Features
+
+* **onboarding:** theme-adaptive Claude Desktop visual refresh (v4) ([#4405](https://github.com/open-artifacts-ai/open-artifacts/issues/4405)) ([56d44df](https://github.com/open-artifacts-ai/open-artifacts/commit/56d44df42779c922c0b8793cc589fc3e7cd02f37))
+* **setup:** keep FLAG_OVERRIDES across upgrades as a --var tunable ([#4367](https://github.com/open-artifacts-ai/open-artifacts/issues/4367)) ([#4412](https://github.com/open-artifacts-ai/open-artifacts/issues/4412)) ([db9b85a](https://github.com/open-artifacts-ai/open-artifacts/commit/db9b85a56d3d8bc8cfe8f10eba798e6c049072b9))
+
 ## [0.434.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.433.0...v0.434.0) (2026-12-11)
 
 
