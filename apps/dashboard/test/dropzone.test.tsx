@@ -12,20 +12,23 @@ const drag = (type: string, types = ["Files"]) =>
   });
 
 describe("library drop zone", () => {
+  // #4332: the overlay stays mounted through a drag and is only hidden.
+  const overlayText = () =>
+    screen.getByText(/Drop files to create an artifact/);
   it("shows the overlay for file drags only, survives nested enter/leave, Esc cancels", async () => {
     mount("/");
     await screen.findByTestId("upload-files");
     drag("dragenter", ["text/plain"]);
-    expect(screen.queryByText(/Drop files/)).toBeNull();
+    expect(overlayText()).not.toBeVisible();
     drag("dragenter");
     drag("dragenter");
     drag("dragleave");
-    expect(screen.getByText(/Drop files to create an artifact/)).toBeVisible();
+    expect(overlayText()).toBeVisible();
     drag("dragleave");
-    expect(screen.queryByText(/Drop files/)).toBeNull();
+    expect(overlayText()).not.toBeVisible();
     drag("dragenter");
     fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByText(/Drop files/)).toBeNull();
+    expect(overlayText()).not.toBeVisible();
   });
 
   it("picking files opens the dialog with the title defaulted from the entry", async () => {

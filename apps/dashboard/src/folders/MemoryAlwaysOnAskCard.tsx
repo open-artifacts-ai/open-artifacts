@@ -1,11 +1,19 @@
-import { MEMORY_LIMITS } from "@oa/shared";
+import { type CommentAuthor, MEMORY_LIMITS } from "@oa/shared";
 import { useRef, useState } from "react";
+import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { Markdown } from "../viewer/comments/Markdown";
 import "./memoryUi.css";
 
 export type AlwaysOnProposalChoice = "always" | "regular" | "discard";
 
 export interface MemoryAlwaysOnAskProps {
   agentName: string;
+  /** The asking comment's author: its real face (animal + palette colour) on the "asks you" line (#4331). */
+  author?: CommentAuthor;
+  /** The "X asks you" line; off inside a comment thread, whose own header says it (#4331, as AskBlock #2486). */
+  from?: boolean;
+  /** The card's own border and padding; off where the thread's card is the box (#4331, as AskBlock #2486). */
+  boxed?: boolean;
   when?: string;
   decidedWhen?: string;
   question?: string;
@@ -30,6 +38,9 @@ export interface MemoryAlwaysOnAskProps {
  */
 export function MemoryAlwaysOnAskCard({
   agentName,
+  author,
+  from = true,
+  boxed = true,
   when = "just now",
   decidedWhen,
   question = "Add this rule to your Always-on global memory?",
@@ -114,45 +125,29 @@ export function MemoryAlwaysOnAskCard({
 
   return (
     <section
-      className="oa-mem-ask-card"
+      className={`oa-mem-ask-card${boxed ? "" : " oa-mem-ask-card-bare"}`}
       aria-label="Always-on memory rule proposal"
       data-ask=""
       data-memory-always-on-ask=""
+      data-boxed={boxed ? "true" : "false"}
     >
-      <div className="oa-mem-ask-meta">
-        <span
-          className="oa-mem-ask-tile"
-          style={{ backgroundColor: "#2b6cb0" }}
-          aria-hidden="true"
-        >
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            width="15"
-            height="15"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M5 9.5V4l3.5 2.5h7L19 4v5.5c0 6-3 10.5-7 10.5s-7-4.5-7-10.5z" />
-            <circle cx="9" cy="10" r="2.2" />
-            <circle cx="15" cy="10" r="2.2" />
-            <path d="m11 13.7 1 1.8 1-1.8" />
-            <path d="M9.5 20.5v1.5M14.5 20.5v1.5" />
-          </svg>
-        </span>
-        <span>
-          <strong>{agentName}</strong> {picked && !isPending ? "asked" : "asks"}{" "}
-          you · {when}
-        </span>
-      </div>
+      {from && (
+        <div className="oa-mem-ask-meta">
+          {author && <AuthorFace a={author} />}
+          <span>
+            <strong>{agentName}</strong>{" "}
+            {picked && !isPending ? "asked" : "asks"} you · {when}
+          </span>
+        </div>
+      )}
 
       <p className="oa-mem-ask-q">{question}</p>
 
       <div className="oa-mem-rule-quote">
-        <span>&ldquo;{ruleText}&rdquo;</span>
+        {/* The comment's safe Markdown subset (#2338): React elements only, never HTML (#4331). */}
+        <div className="oa-mem-rule-text" data-memory-rule-text="">
+          <Markdown body={ruleText} />
+        </div>
         <small>
           Global memory · +{ruleChars.toLocaleString("en-US")} chars (
           {currentAlwaysOnChars.toLocaleString("en-US")} &rarr;{" "}

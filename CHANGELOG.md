@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.422.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.2...v0.422.0) (2026-12-11)
+
+
+### Features
+
+* **settings:** Settings &gt; Experimental page and Early Access toggles ([#4308](https://github.com/open-artifacts-ai/open-artifacts/issues/4308)) ([#4341](https://github.com/open-artifacts-ai/open-artifacts/issues/4341)) ([7a8a36b](https://github.com/open-artifacts-ai/open-artifacts/commit/7a8a36bfc04ac26bcb9d974404a9a70cec5fa4fd))
+
+## [0.421.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.1...v0.421.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **upload:** Chrome never opens a dropped file in the tab ([#4332](https://github.com/open-artifacts-ai/open-artifacts/issues/4332)) ([#4342](https://github.com/open-artifacts-ai/open-artifacts/issues/4342)) ([cd7acdd](https://github.com/open-artifacts-ai/open-artifacts/commit/cd7acdd8a34ef7ecb28713926fb0de0384412df0))
+
+## [0.421.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.421.0...v0.421.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **library:** suppress native drag ghost under the DnD pill ([#4328](https://github.com/open-artifacts-ai/open-artifacts/issues/4328)) ([#4330](https://github.com/open-artifacts-ai/open-artifacts/issues/4330)) ([40d520d](https://github.com/open-artifacts-ai/open-artifacts/commit/40d520d6f4c3e5ab2195aacad067edc55417643a))
+* **memory:** one header and the real agent face on the always-on memory ask card ([#4331](https://github.com/open-artifacts-ai/open-artifacts/issues/4331)) ([#4334](https://github.com/open-artifacts-ai/open-artifacts/issues/4334)) ([db54df2](https://github.com/open-artifacts-ai/open-artifacts/commit/db54df22397b092f694860ab50d53fe30f689f9f))
+
+## [0.421.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.420.0...v0.421.0) (2026-12-11)
+
+
+### Features
+
+* **flags:** workspace Early Access self-enrollment backend (Refs [#4308](https://github.com/open-artifacts-ai/open-artifacts/issues/4308)) ([#4321](https://github.com/open-artifacts-ai/open-artifacts/issues/4321)) ([aa55b63](https://github.com/open-artifacts-ai/open-artifacts/commit/aa55b63118284407d18101eca581a92917240024))
+
 ## [0.420.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.2...v0.420.0) (2026-12-11)
 
 

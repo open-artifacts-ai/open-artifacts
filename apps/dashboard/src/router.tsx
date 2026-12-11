@@ -4,6 +4,7 @@ import {
   FormatSchema,
   InboxSearchGroupSchema,
   InboxSearchScopeSchema,
+  LABS_EARLY_ACCESS_FLAG,
   OwnerIdsSchema,
   type Role,
   SearchQuerySchema,
@@ -46,6 +47,7 @@ import { Connections } from "./settings/Agents";
 import { AuditLog, AuditLogNoAccess } from "./settings/AuditLog";
 import { AgentsSettings } from "./settings/agents/AgentsSettings";
 import { Directory } from "./settings/Directory";
+import { ExperimentalSettings } from "./settings/ExperimentalSettings";
 import { Instance } from "./settings/Instance";
 import { Integrations, type IntegrationsSearch } from "./settings/Integrations";
 import { Login } from "./settings/Login";
@@ -487,6 +489,23 @@ function ConnectionsRoute() {
     </Gate>
   );
 }
+/**
+ * #4308: Settings > Experimental. Not found while labs.early_access is off
+ * (the API 404s too); with it on, owners and admins only, as Instance.
+ */
+function ExperimentalRoute() {
+  const on = useFlagState(LABS_EARLY_ACCESS_FLAG);
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  return (
+    <Gate
+      allow={ADMINS}
+      redirects={{ guest: "/shared", member: "/settings/connections" }}
+    >
+      <ExperimentalSettings />
+    </Gate>
+  );
+}
 const settings = createRoute({
   getParentRoute: () => root,
   id: "settings",
@@ -636,6 +655,11 @@ const routeTree = root.addChildren([
       component: AgentsSettingsRoute,
     }),
     gated("/settings/instance", ADMINS, "/settings/connections", Instance),
+    createRoute({
+      getParentRoute: () => settings,
+      path: "/settings/experimental",
+      component: ExperimentalRoute,
+    }),
     integrations,
     // Owners and admins, also while the plan locks the instance.
     gated("/settings/plan", ADMINS, "/settings/connections", Plan),

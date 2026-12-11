@@ -8,8 +8,14 @@ import { isEmbed, lockToPath } from "./embed";
 import { parseHostedParam } from "./hostedParam";
 import { agentAsksOn, forYouVariant } from "./mockForYou";
 import { router } from "./router";
+import { installFileDropGuard } from "./upload/fileDrag";
 import "./styles.css";
 import "./shadcn.css";
+
+// #4332: before anything renders or awaits, so no moment of the app's life
+// (boot, /me hydration, a route without a DropZone) lets Chrome open a
+// dropped file in the tab.
+installFileDropGuard();
 
 /** Dev-only: serve the API from in-browser MSW handlers. Dead-code-eliminated from production builds. */
 async function startMocks() {

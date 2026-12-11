@@ -131,6 +131,8 @@ export const qk = {
   busRolesCleared: ["bus", "roles", "cleared"] as const,
   busLinks: ["bus", "links"] as const,
   settings: ["settings"] as const,
+  /** #4308: Settings > Experimental (R.settingsEarlyAccess). */
+  earlyAccess: ["early-access"] as const,
   onboarding: ["onboarding"] as const,
   usage: ["usage"] as const,
   spaces: (q?: SpacesQueryInput) => ["spaces", q ?? {}] as const,

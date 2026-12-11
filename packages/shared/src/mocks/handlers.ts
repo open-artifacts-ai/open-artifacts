@@ -51,8 +51,17 @@ import {
   UNSUPPORTED_FORMAT_MESSAGE,
 } from "../errors.js";
 import {
+  betaCatalogEntry,
+  type EarlyAccessFeature,
+  EarlyAccessPatchSchema,
+  earlyAccessFlagKeys,
   FLAG_SLUG_URLS,
+  flagRequires,
   INBOX_SEARCH_V2_FLAG,
+  isRuntimeFlagKey,
+  LABS_EARLY_ACCESS_FLAG,
+  type LabsPrefs,
+  type RuntimeFlagKey,
   type RuntimeFlags,
 } from "../flags.js";
 import { type Format, inferFormat } from "../formats.js";
@@ -275,6 +284,12 @@ export type MockOptions = {
   seedFolders?: boolean;
   /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
   esigning?: boolean | EsigningMockOptions;
+  /**
+   * #4308: the workspace's stored Early Access prefs (R.settingsEarlyAccess,
+   * served while flags["labs.early_access"] is on). A beta flag `flags` sets
+   * true shows as locked by rollout. Each PATCH also updates Me.flags.
+   */
+  earlyAccess?: Partial<LabsPrefs>;
 };
 
 const err = (code: ErrorCode, message: string, details?: unknown) =>
@@ -598,6 +613,66 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     Boolean(
       (me.flags as Record<string, boolean> | undefined)?.[INBOX_SEARCH_V2_FLAG],
     );
+  // #4308: Early Access prefs, and the beta flags turned on above the workspace.
+  let labs: LabsPrefs = {
+    autoEnroll: opts.earlyAccess?.autoEnroll ?? false,
+    enabled: [...(opts.earlyAccess?.enabled ?? [])],
+    disabled: [...(opts.earlyAccess?.disabled ?? [])],
+  };
+  const rolledOut = new Set(
+    earlyAccessFlagKeys().filter((k) => opts.flags?.[k] === true),
+  );
+  const labsOn = (key: RuntimeFlagKey): boolean => {
+    if (rolledOut.has(key)) return true;
+    if (!betaCatalogEntry(key)) return Boolean(me.flags[key]);
+    if (!flagRequires(key).every(labsOn)) return false;
+    if (labs.enabled.includes(key)) return true;
+    if (labs.disabled.includes(key)) return false;
+    return labs.autoEnroll;
+  };
+  const syncLabsFlags = () => {
+    for (const k of earlyAccessFlagKeys()) me.flags[k] = labsOn(k);
+  };
+  if (opts.earlyAccess) syncLabsFlags();
+  const withParents = (key: RuntimeFlagKey): RuntimeFlagKey[] => [
+    ...flagRequires(key).flatMap(withParents),
+    key,
+  ];
+  const withDependents = (key: RuntimeFlagKey): RuntimeFlagKey[] => [
+    key,
+    ...earlyAccessFlagKeys()
+      .filter((k) => flagRequires(k).includes(key))
+      .flatMap(withDependents),
+  ];
+  const earlyAccessGate = () => {
+    if (!me.flags[LABS_EARLY_ACCESS_FLAG]) return notFound();
+    if (me.user.role !== "owner" && me.user.role !== "admin")
+      return err(
+        "admins_only",
+        "Only workspace owners and admins can change this",
+      );
+    return null;
+  };
+  const earlyAccessView = () => ({
+    autoEnroll: labs.autoEnroll,
+    features: earlyAccessFlagKeys().map((key): EarlyAccessFeature => {
+      const entry = betaCatalogEntry(key);
+      return {
+        key,
+        title: entry?.title ?? key,
+        description: entry?.description ?? "",
+        stage: entry?.stage ?? "beta",
+        requires: [...flagRequires(key)],
+        enabled: labsOn(key),
+        choice: labs.enabled.includes(key)
+          ? "on"
+          : labs.disabled.includes(key)
+            ? "off"
+            : null,
+        lockedBy: rolledOut.has(key) ? "rollout" : null,
+      };
+    }),
+  });
   let inboxSavedFilters: InboxSavedFilter[] = [];
   const artifacts: ArtifactSummary[] = f.artifacts;
   const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
@@ -2910,6 +2985,39 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (i < 0) return notFound();
       clients.splice(i, 1);
       return noContent();
+    }),
+    // #4308: Settings > Experimental. 404 while labs.early_access is off,
+    // 403 admins_only for members and guests, as on the server.
+    http.get(
+      "*/api/v1/settings/early-access",
+      () => earlyAccessGate() ?? HttpResponse.json(earlyAccessView()),
+    ),
+    http.patch("*/api/v1/settings/early-access", async ({ request }) => {
+      const refused = earlyAccessGate();
+      if (refused) return refused;
+      const r = await body(request, EarlyAccessPatchSchema);
+      if (r.error) return r.error;
+      const changes = Object.entries(r.data.flags ?? {});
+      for (const [key] of changes)
+        if (!isRuntimeFlagKey(key) || !betaCatalogEntry(key))
+          return badRequest(`${key} is not an Early Access feature`);
+      const enabled = new Set(labs.enabled);
+      const disabled = new Set(labs.disabled);
+      for (const [key, on] of changes) {
+        const k = key as RuntimeFlagKey;
+        for (const x of on ? withParents(k) : withDependents(k)) {
+          if (!betaCatalogEntry(x)) continue;
+          (on ? enabled : disabled).add(x);
+          (on ? disabled : enabled).delete(x);
+        }
+      }
+      labs = {
+        autoEnroll: r.data.autoEnroll ?? labs.autoEnroll,
+        enabled: [...enabled],
+        disabled: [...disabled],
+      };
+      syncLabsFlags();
+      return HttpResponse.json(earlyAccessView());
     }),
     http.get("*/api/v1/settings", () => HttpResponse.json(settings())),
     http.patch("*/api/v1/settings", async ({ request }) => {
