@@ -227,6 +227,7 @@ async function harnessesStep(
       ? { openBrowser: ctx.openBrowser }
       : {}),
     ...(t3codeOauth ? { t3codeOauth: true } : {}),
+    print: (line: string) => say(ctx, line),
     codexApp: ctx.codexApp,
     isolated: isolated(ctx),
   });
