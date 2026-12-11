@@ -72,11 +72,19 @@
   font-size: var(--oa-text-xs);
   color: var(--oa-text-muted);
 }
+/* #4329 DoR: "Folder reset to <Space> root." reads in the accent. */
+.up-help[data-reset-note] {
+  color: var(--oa-accent-fg);
+}
 .up-progress {
   margin: 0;
   color: var(--oa-text-2);
 }
 .up-error {
   margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--oa-danger-soft);
   color: var(--oa-danger);
+  line-height: 1.4;
 }

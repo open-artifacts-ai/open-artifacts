@@ -18,12 +18,15 @@ export function SpacePicker({
   label = "Space",
   help,
   disabled,
+  size = "sm",
 }: {
   value: string | undefined;
   onChange: (id: string) => void;
   label?: string;
   help?: string;
   disabled?: boolean;
+  /** "default" is 36px, the upload dialog's field height (#4329 DoR). */
+  size?: "sm" | "default";
 }) {
   const { spaces, personalSpaceId, cap } = useHosted();
   const id = useId();
@@ -52,7 +55,7 @@ export function SpacePicker({
       <Select value={value ?? ""} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger
           aria-labelledby={`${id}-label`}
-          size="sm"
+          size={size}
           className="w-full text-[length:var(--oa-text-sm)]"
         >
           <SelectValue placeholder="Choose a space" />

@@ -647,7 +647,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       await screen.findByRole("link", { name: "Folder Page 2" });
     });
 
-    it("locks SpacePicker and displays folder badge in UploadDialog when opened from a folder", async () => {
+    it("preselects the open folder in UploadDialog's Folder picker, Space left changeable (#4329)", async () => {
       enableFolders({ hosted: true });
       const file = new File(["# hello"], "notes.md", {
         type: "text/markdown",
@@ -663,16 +663,19 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
       const dlg = await screen.findByRole("dialog", {
         name: "Create artifact",
       });
-      expect(within(dlg).getByText(/Uploading to/i)).toBeInTheDocument();
-      expect(within(dlg).getByText("Q4 Launch")).toBeInTheDocument();
+      expect(within(dlg).queryByText(/Uploading to/i)).not.toBeInTheDocument();
+      expect(
+        within(dlg).getByRole("combobox", { name: "Folder" }),
+      ).toHaveTextContent("Q4 Launch");
       expect(
         within(dlg).getByText("Inherits access from Q4 Launch."),
       ).toBeInTheDocument();
       expect(
         within(dlg).queryByText(/Only you can see it/i),
       ).not.toBeInTheDocument();
-      const spaceTrigger = within(dlg).getByRole("combobox");
-      expect(spaceTrigger).toBeDisabled();
+      expect(
+        within(dlg).getByRole("combobox", { name: "Space" }),
+      ).toBeEnabled();
     });
 
     it("cancels scheduled folder query retries when folders.enabled flips false mid-session", async () => {

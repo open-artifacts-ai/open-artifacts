@@ -32,13 +32,13 @@ const openUpload = async () => {
 };
 const space = () => screen.findByRole("combobox", { name: "Space" });
 
-it("the Space select comes first, with its helper; Personal, then publishable spaces by name", async () => {
+it("the Space select follows Title (#4329 DoR), with its helper; Personal, then publishable spaces by name", async () => {
   mountHosted("/");
   const d = await openUpload();
   const box = await space();
   const fields = [...d.querySelectorAll("label, [role=combobox], input")];
-  expect(fields.indexOf(box)).toBeLessThan(
-    fields.indexOf(within(d).getByLabelText("Title")),
+  expect(fields.indexOf(within(d).getByLabelText("Title"))).toBeLessThan(
+    fields.indexOf(box),
   );
   expect(
     within(d).getByText(
@@ -62,13 +62,13 @@ it("the helper follows the selection: Personal, then a space", async () => {
     ),
   ).toBeVisible();
   expect(
-    within(d).queryByText("People in this space get access by their role."),
+    within(d).queryByText("People in Engineering get access by their role."),
   ).toBeNull();
   fireEvent.click(await space());
   fireEvent.click(await screen.findByRole("option", { name: "Engineering" }));
   expect(
     await within(d).findByText(
-      "People in this space get access by their role.",
+      "People in Engineering get access by their role.",
     ),
   ).toBeVisible();
   expect(
