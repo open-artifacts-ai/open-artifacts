@@ -1,5 +1,7 @@
 import {
+  type AudienceFilter,
   type Folder,
+  type Format,
   LIBRARY_HEADER_V2_FLAG,
   PublishResultSchema,
   R,
@@ -26,7 +28,7 @@ import {
   Plus,
   Upload,
 } from "lucide-react";
-import { type DragEvent, useEffect, useRef, useState } from "react";
+import { type DragEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   useFolder,
@@ -34,23 +36,31 @@ import {
   useRestoreFolder,
   useTrashFolder,
 } from "../api/folders";
+import { useBusAgents, useBusRoles } from "../api/queries";
+import { useMyTeammates } from "../api/teammates";
 import { useFlag } from "../api/useFlag";
 import { artifactPermissions, useHosted } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
+import { canUseBus } from "../bus/access";
 import { LoadError } from "../layout/LoadError";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
 import {
+  buildUnifiedAgentCatalog,
+  isMultiMemberWorkspace,
+  type LibrarySort,
+} from "../library/agentCatalog";
+import {
   CreateArtifactMenu,
   DesignBetaPill,
   useCreateDesign,
 } from "../library/CreateArtifactMenu";
+import { LibraryToolbarV2 } from "../library/LibraryHeaderV2";
 import { LibraryItems } from "../library/LibraryItems";
 import {
-  AsksFilterPopover,
-  NeedsMyAnswerChip,
+  type AsksParam,
   NeedsMyAnswerEmpty,
   needsCount,
   readAsksParam,
@@ -162,6 +172,16 @@ type ActiveDialog =
   | { kind: "share"; folder: Pick<Folder, "id" | "name"> }
   | { kind: "trash"; folder: Pick<Folder, "id" | "name" | "parentId"> };
 
+/** #4382: URL search params matching Library operator parity. */
+type FolderSearch = {
+  view?: LibraryView;
+  asks?: string;
+  format?: string;
+  audience?: string;
+  agent?: string;
+  sort?: string;
+};
+
 export function FolderView({ folderId }: { folderId: string }) {
   const me = useMe();
   const hosted = useHosted();
@@ -172,25 +192,28 @@ export function FolderView({ folderId }: { folderId: string }) {
   const designEnabled = useFlag("design.enabled");
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const navigate = useNavigate();
-  const s = useSearch({ strict: false }) as {
-    view?: LibraryView;
-    asks?: string;
-  };
+  const s = useSearch({ strict: false }) as FolderSearch;
   const view: LibraryView = resolveLibraryView(s.view);
-  const setAsks = (next: "for_me" | undefined) =>
+  const authedMe = me.status === "authed" ? me.me : undefined;
+  const guest = authedMe?.user.role === "guest";
+
+  // #4382: URL-persisted filter/sort state matching Library's exact params.
+  const format = (s.format as Format) || undefined;
+  const audience = (s.audience as AudienceFilter) || undefined;
+  const agent = s.agent || undefined;
+  const sort: LibrarySort = (s.sort as LibrarySort) || "updated";
+
+  const set = (patch: Partial<FolderSearch>) =>
     void navigate({
       to: "/f/$folderId",
       params: { folderId },
-      search: (prev: Record<string, unknown>) => ({ ...prev, asks: next }),
+      search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
     } as never);
   const setView = (next: LibraryView) => {
     writeStoredLibraryView(next);
-    void navigate({
-      to: "/f/$folderId",
-      params: { folderId },
-      search: (prev: Record<string, unknown>) => ({ ...prev, view: next }),
-    } as never);
+    set({ view: next });
   };
+
   const qc = useQueryClient();
   const { isMobile } = useSidebar();
   const filePickerRef = useRef<HTMLInputElement>(null);
@@ -200,16 +223,23 @@ export function FolderView({ folderId }: { folderId: string }) {
   const hiddenSealedFolder = Boolean(
     folder && folder.kind === "sealed" && !memoryEnabled,
   );
-  // #4339: "Needs my answer" in a Filter popover, at every folder depth, for
-  // signed-in members (not guests, as in the Library), never in Memory.
+
+  // #4382: full filter/sort/asks for the folder children query.
   const canFilterAsks =
     headerV2 &&
     me.status === "authed" &&
     me.me.user.role !== "guest" &&
     folder?.kind !== "sealed";
-  const asks = canFilterAsks ? readAsksParam({ asks: s.asks }) : undefined;
+  const asks: AsksParam | undefined = canFilterAsks
+    ? readAsksParam({ asks: s.asks })
+    : undefined;
+
   const childrenQ = useFolderChildren(folderId, {
     enabled: folderQ.isSuccess && !hiddenSealedFolder,
+    format,
+    audience,
+    agent,
+    sort: sort !== "updated" ? sort : undefined,
     asks,
   });
   const trashFolder = useTrashFolder();
@@ -270,8 +300,6 @@ export function FolderView({ folderId }: { folderId: string }) {
     foldersEnabled && !soloPaused && Boolean(can?.createPage);
   const hasFolderMenu = canRename || canMove || canShare || canTrash;
   const hasNewMenu = canCreateFolder || canCreatePage;
-  // Legacy + New (library.header_v2 off): "New design" sits under + New, never
-  // as a standalone button (Design of Record r46pc5wLrD73YuFX).
   const canCreateDesign = designEnabled && canCreatePage;
   const {
     createDesign,
@@ -282,6 +310,56 @@ export function FolderView({ folderId }: { folderId: string }) {
     folderId: folder?.id,
     folderName: folder?.name,
   });
+
+  // #4382: agent catalog for the Filter popover, same as Library root.
+  const needsTeammatesCheck =
+    me.status === "authed" && !guest && authedMe !== undefined;
+  const teammatesQ = useMyTeammates(needsTeammatesCheck);
+  const multiMember = isMultiMemberWorkspace(
+    authedMe,
+    teammatesQ.data?.members.length,
+  );
+  const busEnabled = headerV2 && !guest && canUseBus(authedMe);
+  const busAgentsQ = useBusAgents(busEnabled);
+  const busRolesQ = useBusRoles(busEnabled);
+  const busAgentsError =
+    busEnabled && (busAgentsQ.isError || busRolesQ.isError);
+  const retryBusAgents = () => {
+    if (busAgentsQ.isError) void busAgentsQ.refetch();
+    if (busRolesQ.isError) void busRolesQ.refetch();
+  };
+  const agentCatalog = useMemo(
+    () =>
+      headerV2
+        ? buildUnifiedAgentCatalog({
+            busAgents: busAgentsQ.isError ? undefined : busAgentsQ.data?.agents,
+            busRoles: busRolesQ.isError ? undefined : busRolesQ.data?.roles,
+            busAgentsError: busAgentsQ.isError,
+            busRolesError: busRolesQ.isError,
+            publishers: [],
+            artifactCounts: new Map(),
+            selectedAgent: agent,
+          })
+        : [],
+    [
+      headerV2,
+      busAgentsQ.isError,
+      busAgentsQ.data?.agents,
+      busRolesQ.isError,
+      busRolesQ.data?.roles,
+      agent,
+    ],
+  );
+  const clearAllFilters = () =>
+    set({
+      format: undefined,
+      agent: undefined,
+      audience: undefined,
+      asks: undefined,
+    });
+  const setAsks = (next: AsksParam | undefined) => set({ asks: next });
+
+  const filtered = Boolean(format || agent || asks || audience);
 
   const createNewPage = async () => {
     if (!folder || creatingDoc) return;
@@ -461,8 +539,9 @@ export function FolderView({ folderId }: { folderId: string }) {
     (a) => artifactPermissions(a, hosted).delete,
   );
   const effectiveSelecting = selecting && hasManageablePages;
+  const isSealed = folder.kind === "sealed";
 
-  if (memoryEnabled && folder.kind === "sealed") {
+  if (memoryEnabled && isSealed) {
     return (
       <MemoryFolderView
         folder={folder}
@@ -485,6 +564,13 @@ export function FolderView({ folderId }: { folderId: string }) {
       />
     );
   }
+
+  const countLabel =
+    subfolders.length > 0 && pages.length > 0
+      ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"} · ${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`
+      : subfolders.length > 0
+        ? `${subfolders.length} ${subfolders.length === 1 ? "folder" : "folders"}`
+        : `${pages.length} ${pages.length === 1 ? "artifact" : "artifacts"}`;
 
   return (
     <section className={PAGE} data-folder-view={folder.id}>
@@ -537,11 +623,10 @@ export function FolderView({ folderId }: { folderId: string }) {
         })}
       </nav>
 
-      {/* Header bar: Folder name + overflow menu (Gap 1) + inline Select/Done + Grid/List picker + New menu (DoR v5 Section 5) */}
+      {/* ROW 1: Folder name + ••• + Creation actions (#4382 DoR Row 1) */}
       <div
         className="libv2-folder-header flex flex-wrap items-center gap-2"
         data-folder-header=""
-        data-asks-filter={canFilterAsks ? "" : undefined}
       >
         <div className="libv2-folder-title-wrap flex min-w-0 flex-1 items-center gap-2">
           <FolderIcon
@@ -607,41 +692,47 @@ export function FolderView({ folderId }: { folderId: string }) {
             </DropdownMenu>
           )}
         </div>
-        <div
-          className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
-          data-folder-actions=""
-        >
-          {hasManageablePages && (
-            <button
-              type="button"
-              className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
-              aria-pressed={effectiveSelecting}
-              onClick={() => setSelecting((prev) => !prev)}
-            >
-              {effectiveSelecting ? "Done" : "Select"}
-            </button>
-          )}
-          {canFilterAsks && (
-            <AsksFilterPopover
-              on={Boolean(asks)}
-              count={
-                childrenQ.isSuccess
-                  ? needsCount(pages, Boolean(childrenQ.hasNextPage))
-                  : undefined
-              }
-              onToggle={() => setAsks(asks ? undefined : "for_me")}
-              label="Filter folder"
-            />
-          )}
-          <ViewToggle
-            view={view}
-            onView={setView}
-            label="Folder layout"
-            showLabels
-            size="sm"
-          />
-          {hasNewMenu &&
-            (headerV2 ? (
+        {/* Creation actions: New folder, Upload, + New (or legacy Select + ViewToggle + New when !headerV2) */}
+        {(hasNewMenu || !headerV2) && (
+          <div
+            className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
+            data-folder-actions=""
+          >
+            {!headerV2 && hasManageablePages && (
+              <button
+                type="button"
+                className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
+                aria-pressed={effectiveSelecting}
+                onClick={() => setSelecting((prev) => !prev)}
+              >
+                {effectiveSelecting ? "Done" : "Select"}
+              </button>
+            )}
+            {!headerV2 && (
+              <ViewToggle view={view} onView={setView} label="Folder layout" />
+            )}
+            {headerV2 && canCreateFolder && (
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-mob-xs"
+                onClick={() => setDialog({ kind: "new" })}
+              >
+                <FolderPlus className="size-3.5" aria-hidden="true" />
+                <span className="libv2-mob-hide">New folder</span>
+              </button>
+            )}
+            {headerV2 && canCreatePage && (
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-mob-xs libv2-btn-icon"
+                title="Upload a file"
+                aria-label="Upload a file"
+                onClick={triggerUpload}
+              >
+                <Upload className="size-3.5" aria-hidden="true" />
+              </button>
+            )}
+            {headerV2 && hasNewMenu ? (
               <CreateArtifactMenu
                 trigger="header"
                 docs={canCreatePage ? docs : undefined}
@@ -657,7 +748,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                   canCreateFolder ? () => setDialog({ kind: "new" }) : undefined
                 }
               />
-            ) : isMobile ? (
+            ) : !headerV2 && hasNewMenu && isMobile ? (
               <button
                 type="button"
                 className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
@@ -666,7 +757,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 <Plus className="size-3.5" aria-hidden="true" />
                 New
               </button>
-            ) : (
+            ) : !headerV2 && hasNewMenu ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -711,11 +802,55 @@ export function FolderView({ folderId }: { folderId: string }) {
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-            ))}
-        </div>
+            ) : null}
+          </div>
+        )}
       </div>
 
-      {asks && <NeedsMyAnswerChip onClear={() => setAsks(undefined)} />}
+      {/* ROW 2: Full Library operator strip (#4382 DoR Row 2) */}
+      {headerV2 && (
+        <LibraryToolbarV2
+          authedMember={me.status === "authed" && !guest}
+          inSpace={Boolean(spaceObj)}
+          multiMember={multiMember}
+          format={format}
+          audience={audience}
+          agent={agent}
+          via={undefined}
+          asks={asks}
+          needsCount={
+            childrenQ.isSuccess
+              ? needsCount(pages, Boolean(childrenQ.hasNextPage))
+              : undefined
+          }
+          sort={sort}
+          view={view}
+          agentCatalog={agentCatalog}
+          busAgentsError={busAgentsError}
+          onRetryBusAgents={retryBusAgents}
+          onFormat={(f) => set({ format: f })}
+          onAudience={(a) => set({ audience: a })}
+          onAgent={(a) => set({ agent: a })}
+          onAsks={setAsks}
+          onClearAll={clearAllFilters}
+          onSort={(next) =>
+            set({ sort: next === "updated" ? undefined : next })
+          }
+          onView={setView}
+          canSelect={!isSealed && hasManageablePages}
+          selecting={effectiveSelecting}
+          onSelectingChange={setSelecting}
+          filterPopoverLabel="Filter folder"
+          leftElement={
+            <span
+              className="flex-1 text-[12px] text-muted-foreground"
+              data-folder-count=""
+            >
+              {childrenQ.isSuccess ? countLabel : " "}
+            </span>
+          }
+        />
+      )}
 
       {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
       {canCreatePage && (
@@ -765,7 +900,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         />
       )}
 
-      {isEmpty && !asks && (
+      {isEmpty && !asks && !filtered && (
         <Empty
           icon={<FolderIcon className="size-6" aria-hidden="true" />}
           title="This folder is empty"
@@ -801,6 +936,24 @@ export function FolderView({ folderId }: { folderId: string }) {
                 )}
               </div>
             ) : undefined
+          }
+        />
+      )}
+
+      {isEmpty && !asks && filtered && (
+        <Empty
+          icon={<FolderIcon className="size-6" aria-hidden="true" />}
+          title="No matching artifacts"
+          description="Try removing a filter or clearing all filters."
+          action={
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={clearAllFilters}
+            >
+              Clear filters
+            </Button>
           }
         />
       )}
@@ -969,7 +1122,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         </Button>
       )}
 
-      {/* Mobile bottom sheet for the New menu (Gap 1; legacy path when library.header_v2 is off) */}
+      {/* Mobile bottom sheet for the New menu (legacy path when library.header_v2 is off) */}
       {!headerV2 && foldersEnabled && mobileNewOpen && hasNewMenu && (
         <Modal
           onClose={() => setMobileNewOpen(false)}

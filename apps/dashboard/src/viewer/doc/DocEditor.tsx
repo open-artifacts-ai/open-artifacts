@@ -23,6 +23,11 @@ import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
 import { DocImagePasteDrop } from "./DocImageNode";
+import {
+  DocLoadingSkeleton,
+  useDocLoadingPhase,
+  useShowConnecting,
+} from "./DocLoadingSkeleton";
 import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
@@ -275,11 +280,30 @@ export function DocEditor(props: DocEditorProps) {
   const canWrite =
     (props.canEdit && role !== "read") ||
     (canSuggest && (role === "suggest" || role === "edit"));
+  // #4276: suppress the "Connecting..." title-bar label during the initial
+  // load's first 300ms (LOADER_DELAY_MS) so fast syncs never flicker status.
+  // Once hasSyncedOnce is true the gate is removed permanently.
+  const syncedOnceRef = useRef(false);
+  if (snap.synced) syncedOnceRef.current = true;
+  const [connectingGated, setConnectingGated] = useState(
+    !syncedOnceRef.current,
+  );
+  useEffect(() => {
+    if (syncedOnceRef.current) {
+      setConnectingGated(false);
+      return;
+    }
+    const t = setTimeout(() => setConnectingGated(false), 300);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    if (snap.synced) setConnectingGated(false);
+  }, [snap.synced]);
   // The state belongs to editing. Design: normal saving/saved is quiet (#4139);
   // a doc that ended (deleted, access removed, logged out, save_failed) shows
   // its notice banner instead; any reader (the page says so, or the room's
   // hello, by access or because the room is full) sees "View only".
-  const label: DocLabel | null =
+  const rawLabel: DocLabel | null =
     ended === "not_found" ||
     ended === "access_removed" ||
     ended === "signed_out" ||
@@ -292,6 +316,7 @@ export function DocEditor(props: DocEditorProps) {
           : status === "saving" || status === "saved"
             ? null
             : status;
+  const label = rawLabel === "connecting" && connectingGated ? null : rawLabel;
   useEffect(() => {
     onStatus?.(room ? label : null);
   }, [onStatus, room, label]);
@@ -575,10 +600,15 @@ function Loaded({
     dom.addEventListener("click", onClick);
     return () => dom.removeEventListener("click", onClick);
   }, [editor, suggestingEnabled, onSuggestionClick]);
+  const { phase: loadingPhase, retry: retryLoading } = useDocLoadingPhase(
+    snap.synced,
+  );
+  const showConnecting = useShowConnecting(loadingPhase);
+  const loading = loadingPhase !== null;
   // Connect the imperative body focus handle when the editor can accept focus.
   useEffect(() => {
     focusNowRef.current =
-      editor && editable
+      editor && editable && !loading
         ? () => {
             editor.commands.focus("start");
             return true;
@@ -587,7 +617,7 @@ function Loaded({
     return () => {
       focusNowRef.current = null;
     };
-  }, [editor, editable, focusNowRef]);
+  }, [editor, editable, loading, focusNowRef]);
   // Drop any queued body focus request if the room resolves to read-only or ends.
   useEffect(() => {
     if (snap.role === "read" || snap.ended !== null) {
@@ -595,9 +625,9 @@ function Loaded({
     }
   }, [snap.role, snap.ended, pendingFocusBodyRef]);
   // Apply a queued body focus request (e.g. Enter on a fresh title before the
-  // room granted editing) as soon as the editor becomes editable.
+  // room granted editing or finished initial sync) as soon as the editor is editable and visible.
   useEffect(() => {
-    if (!pendingFocusBodyRef.current || !editor || !editable) return;
+    if (!pendingFocusBodyRef.current || !editor || !editable || loading) return;
     pendingFocusBodyRef.current = false;
     const active = document.activeElement;
     if (
@@ -609,7 +639,7 @@ function Loaded({
       return;
     }
     editor.commands.focus("start");
-  }, [editor, editable, pendingFocusBodyRef]);
+  }, [editor, editable, loading, pendingFocusBodyRef]);
   // The New doc toast is only a nudge: the first key in the body ends it.
   useEffect(() => {
     const dom = editor?.view.dom;
@@ -721,9 +751,13 @@ function Loaded({
       data-bottom-bar={showBottomBar ? "" : undefined}
       data-ask-open={showBottomBar && askOpen ? "" : undefined}
       data-agents-ready={agentsReady ? "" : undefined}
+      data-loading={loading ? "" : undefined}
     >
       {!suggestingEnabled && directEditing && editor && (
         <Toolbar editor={editor} />
+      )}
+      {showConnecting && (
+        <div className="oa-doc-hairline" data-on="" aria-hidden="true" />
       )}
       {message && (
         <div className="oa-doc-error">
@@ -778,7 +812,16 @@ function Loaded({
               {title}
             </div>
           )}
-          {onCommentSelection && (
+          {loading && loadingPhase && (
+            <DocLoadingSkeleton
+              phase={loadingPhase}
+              onRetry={() => {
+                retryLoading();
+                room.reconnect();
+              }}
+            />
+          )}
+          {!loading && onCommentSelection && (
             <SelectionComment
               page={page}
               root={docRoot}
@@ -801,7 +844,12 @@ function Loaded({
             />
           )}
           <SmartChipContext.Provider value={smartChipCtx}>
-            <EditorContent editor={editor} />
+            <div
+              style={loading ? { display: "none" } : undefined}
+              data-doc-editor-wrap=""
+            >
+              <EditorContent editor={editor} />
+            </div>
           </SmartChipContext.Provider>
           {suggestingEnabled && hasQueryClient && (
             <ArtifactAgentsLoader
