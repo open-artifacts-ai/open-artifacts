@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.430.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.429.0...v0.430.0) (2026-12-11)
+
+
+### Features
+
+* **attachments:** document attachments backend behind artifacts.attachments (Refs [#4363](https://github.com/open-artifacts-ai/open-artifacts/issues/4363)) ([#4386](https://github.com/open-artifacts-ai/open-artifacts/issues/4386)) ([19a61f7](https://github.com/open-artifacts-ai/open-artifacts/commit/19a61f77520a0b0c9b9fa8c36bda50f9945ce6fb))
+
 ## [0.429.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.428.0...v0.429.0) (2026-12-11)
 
 
