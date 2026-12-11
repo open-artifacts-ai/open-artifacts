@@ -1,6 +1,7 @@
 import {
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
+  DOCS_IMAGES_FLAG,
   type ENV_FEATURE_FLAGS,
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
@@ -478,6 +479,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   [`PUT ${ARTS}/linked-agent`]: art("publish", {
     ...signedIn,
     runtimeFlag: RELINK_AGENT_FLAG,
+  }),
+  // #4400: doc images (gated by docs.images). Upload: editor/owner (publish);
+  // read: any reader of the page (view).
+  [`POST ${ARTS}/doc/images`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: DOCS_IMAGES_FLAG,
+  }),
+  [`GET ${ARTS}/doc/images/:imageId`]: art("view", {
+    runtimeFlag: DOCS_IMAGES_FLAG,
   }),
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.

@@ -258,6 +258,7 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "PATCH /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "DELETE /api/v1/artifacts/:id/data/:col/:doc": { targets: ID },
   "PUT /api/v1/artifacts/:id/data": { targets: ID },
+  "POST /api/v1/artifacts/:id/doc/images": { targets: ID },
   "POST /api/v1/artifacts/:id/doc/ops": { targets: ID },
   "POST /api/v1/artifacts/:id/doc/versions": { targets: ID },
   "POST /api/v1/artifacts/:id/doc/versions/:v/restore": { targets: ID },
