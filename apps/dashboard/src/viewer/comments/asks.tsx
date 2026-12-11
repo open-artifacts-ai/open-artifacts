@@ -30,6 +30,7 @@ import {
   useCommentErrorCtx,
   useReaskSplit,
   useTakeBackAsk,
+  useWithdrawAsk,
 } from "../../api/comments";
 import { useFlag } from "../../api/useFlag";
 import { AppMark, appName } from "../../bus/AgentApp";
@@ -1384,6 +1385,69 @@ function ReaskSplit({
   );
 }
 
+/** #4401: 2-step inline withdraw control for asks.tsx (Comments drawer). */
+function WithdrawAskControl({
+  artifactId,
+  threadId,
+  commentId,
+}: {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const withdraw = useWithdrawAsk(artifactId);
+  const errCtx = useCommentErrorCtx();
+
+  if (withdraw.isPending) {
+    return (
+      <span className="text-[12px] text-muted-foreground">Withdrawing…</span>
+    );
+  }
+  if (withdraw.isError) {
+    return (
+      <span role="alert" className="text-[12px] text-destructive">
+        {answerError(withdraw.error, errCtx)}
+      </span>
+    );
+  }
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        data-withdraw-ask=""
+        onClick={() => setConfirming(true)}
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2 hover:text-destructive"
+      >
+        Withdraw ask
+      </button>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-[12px]">
+      <span className="text-muted-foreground">Withdraw ask?</span>
+      <button
+        type="button"
+        data-withdraw-confirm=""
+        onClick={() =>
+          withdraw.mutate({ thread: threadId, comment: commentId })
+        }
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] font-medium text-destructive underline underline-offset-2"
+      >
+        Withdraw
+      </button>
+      <button
+        type="button"
+        data-withdraw-cancel=""
+        onClick={() => setConfirming(false)}
+        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[12px] text-muted-foreground underline underline-offset-2"
+      >
+        Cancel
+      </button>
+    </span>
+  );
+}
+
 /** The ask on a comment: question, options, recommendation, and the answer buttons for those it is addressed to. */
 export function AskBlock({
   artifactId,
@@ -2012,6 +2076,19 @@ export function AskBlock({
         I'll decide this
       </button>
     ) : null;
+  const canWithdraw =
+    c.author.me &&
+    !ask.closed &&
+    !ask.withdrawn &&
+    !ask.replacedBy &&
+    !ask.answer;
+  const withdrawControl = canWithdraw ? (
+    <WithdrawAskControl
+      artifactId={artifactId}
+      threadId={thread.id}
+      commentId={c.id}
+    />
+  ) : null;
   const v2TallyNote =
     v2Bars && !decidedCard ? (
       <span data-ask-tally="" className="text-[13px] text-[var(--oa-text-2)]">
@@ -2027,6 +2104,7 @@ export function AskBlock({
       (changing && !!(myPick || ask.answer)) ||
       passInFoot ||
       !!takeBackControl ||
+      !!withdrawControl ||
       !!v2TallyNote);
   const allWeighersPicked =
     weighers.length > 0 &&
@@ -2972,19 +3050,21 @@ export function AskBlock({
                 />
               )}
               {takeBackControl}
+              {withdrawControl}
               {v2TallyNote}
             </div>
           )}
           {askCardsV2 &&
             !hasV2OpenFoot &&
             !showV2WeighedFoot &&
-            (takeBackControl || v2TallyNote) && (
+            (takeBackControl || withdrawControl || v2TallyNote) && (
               <div
                 data-ask-foot=""
                 className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-[var(--oa-text-2)]"
               >
                 {v2TallyNote}
                 {takeBackControl}
+                {withdrawControl}
               </div>
             )}
           {decidedCard && ask.answer && !risky && (
@@ -3056,6 +3136,7 @@ export function AskBlock({
                   </Button>
                 )}
                 {takeBackControl}
+                {withdrawControl}
                 {v2TallyNote}
               </div>
             ) : (

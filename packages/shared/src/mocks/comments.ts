@@ -2449,6 +2449,23 @@ export function createCommentMock({
         return HttpResponse.json(c);
       },
     ),
+    http.post(
+      `${A}/:tid/comments/:cid/withdraw`,
+      async ({ params }) => {
+        const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);
+        if (bad) return bad;
+        const t = list(String(params.id)).find((x) => x.id === params.tid);
+        const c = t?.comments.find((x) => x.id === params.cid);
+        if (!c?.ask) return err("not_found", "Not found");
+        if (!c.author.me) return err("forbidden", "Only the person who asked can withdraw it");
+        if (c.ask.answer) return err("conflict", "That ask is answered");
+        if (c.ask.withdrawn) return HttpResponse.json(c);
+        c.ask.withdrawn = { at: iso() };
+        c.ask.closed = true;
+        emit(String(params.id), open(String(params.id)));
+        return HttpResponse.json(c);
+      },
+    ),
     http.get(base, async ({ params, request }) => {
       await delay(0);
       const bad = guard(params.id);

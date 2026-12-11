@@ -1799,3 +1799,155 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     expect(yesBtn().className).toContain("disabled:opacity-60");
   });
 });
+
+describe("withdraw ask on placed cards (#4401)", () => {
+  const enablePhase2 = () => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": true };
+        return HttpResponse.json(me);
+      }),
+    );
+  };
+  const meAuthor = { kind: "user" as const, id: "me", name: "Me", me: true };
+
+  it("shows Withdraw on same-page ask authored by the current user", async () => {
+    enablePhase2();
+    serve([slot("mine", { author: meAuthor })]);
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    expect(
+      within(el).getByRole("button", { name: "Withdraw" }),
+    ).toBeInTheDocument();
+  });
+
+  it("hides Withdraw when the ask is not authored by me", async () => {
+    enablePhase2();
+    serve([slot("other")]);
+    mount(viewerPath(OWNED));
+    await report(["other"]);
+    const el = await waitFor(() => {
+      const c = card("other");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    expect(within(el).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  });
+
+  it("hides Withdraw on a cross-page card even when authored by me", async () => {
+    enablePhase2();
+    serve([
+      slot("cross", {
+        author: meAuthor,
+        home: { artifactId: HOME, title: "Other page" },
+      }),
+    ]);
+    mount(viewerPath(OWNED));
+    await report(["cross"]);
+    const el = await waitFor(() => {
+      const c = card("cross");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    expect(within(el).queryByRole("button", { name: "Withdraw" })).toBeNull();
+  });
+
+  it("two-step confirm and cancel reverts on slot card", async () => {
+    enablePhase2();
+    serve([slot("mine", { author: meAuthor })]);
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    expect(within(el).getByText("Withdraw ask?")).toBeInTheDocument();
+    expect(
+      within(el).getByRole("button", { name: "Withdraw" }),
+    ).toBeInTheDocument();
+    fireEvent.click(within(el).getByRole("button", { name: "Cancel" }));
+    expect(within(el).queryByText("Withdraw ask?")).toBeNull();
+    expect(
+      within(el).getByRole("button", { name: "Withdraw" }),
+    ).toBeInTheDocument();
+  });
+
+  it("confirming Withdraw calls POST .../withdraw and the slot disappears", async () => {
+    enablePhase2();
+    let withdrawn = false;
+    const currentSlot = () =>
+      slot("mine", {
+        author: meAuthor,
+        ask: ask(
+          withdrawn
+            ? { withdrawn: { at: "2026-11-05T11:00:00Z" }, closed: true }
+            : {},
+        ),
+      });
+    server.use(
+      http.get(`*/api/v1/artifacts/${OWNED}/ask-slots`, () =>
+        HttpResponse.json([currentSlot()]),
+      ),
+      http.post(
+        `*${R.commentWithdraw(OWNED, "t-mine", "c-mine")}`,
+        () => {
+          withdrawn = true;
+          return HttpResponse.json({
+            id: "c-mine",
+            body: "Ship it Friday?",
+            author: meAuthor,
+            createdAt: "2026-11-05T10:00:00Z",
+            editedAt: null,
+            typed: false,
+            can: { edit: false, delete: false },
+            ask: currentSlot().ask,
+          });
+        },
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    await waitFor(() => expect(card("mine")).toBeNull());
+    await waitFor(() => expect(sizes()).toContainEqual(["mine", 0]));
+  });
+
+  it("shows inline error on withdraw failure", async () => {
+    enablePhase2();
+    serve([slot("mine", { author: meAuthor })]);
+    server.use(
+      http.post(`*${R.commentWithdraw(OWNED, "t-mine", "c-mine")}`, () =>
+        HttpResponse.json(
+          { error: { code: "forbidden", message: "Not allowed" } },
+          { status: 403 },
+        ),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    await report(["mine"]);
+    const el = await waitFor(() => {
+      const c = card("mine");
+      if (!c) throw new Error("no card");
+      return c;
+    });
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    fireEvent.click(within(el).getByRole("button", { name: "Withdraw" }));
+    await waitFor(() =>
+      expect(within(el).getByRole("alert")).toBeInTheDocument(),
+    );
+  });
+});

@@ -1118,6 +1118,19 @@ export const useTakeBackAsk = (id: string) =>
     ),
   );
 
+/** #4401: the asker withdraws their open unanswered ask. */
+export const useWithdrawAsk = (id: string) =>
+  useRefetching(id, false, false, (v: { thread: string; comment: string }, x) =>
+    api.send(
+      "POST",
+      R.commentWithdraw(id, v.thread, v.comment),
+      {},
+      CommentSchema,
+      undefined,
+      x,
+    ),
+  );
+
 export const useReaskSplit = (id: string) =>
   useRefetching(
     id,
