@@ -2461,11 +2461,13 @@ test("design collaboration through the Library, properties, MCP and mobile pinne
   // directly, so seed the "sample" template via the idempotent create API.
   const requestId = randomUUID();
   const firstCreate = await page.request.post(DESIGN_CREATE_PATH, {
+    headers: { "X-OA-Request": "1" },
     data: { title: "Release Design", template: "sample", requestId },
   });
   expect(firstCreate.status()).toBe(201);
   const committedId = DesignCommitSchema.parse(await firstCreate.json()).id;
   const retryCreate = await page.request.post(DESIGN_CREATE_PATH, {
+    headers: { "X-OA-Request": "1" },
     data: { title: "Release Design", template: "sample", requestId },
   });
   expect(retryCreate.status()).toBe(201);
