@@ -451,6 +451,7 @@
 }
 
 .oa-mem-item-sub {
+  display: block;
   font-size: 12px;
   color: var(--oa-text-muted);
   overflow-wrap: anywhere;
@@ -695,6 +696,8 @@
 
 /* #4383 Review button */
 .oa-mem-review-btn {
+  display: inline-flex;
+  align-items: center;
   height: 26px;
   padding: 0 9px;
   border-radius: 6px;
@@ -705,6 +708,10 @@
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.oa-mem-review-btn-mobile {
+  display: none;
 }
 
 .oa-mem-review-btn:hover {
@@ -846,5 +853,9 @@
   }
   .oa-mem-review-btn-desktop {
     display: none;
+  }
+  .oa-mem-review-btn-mobile {
+    display: inline-flex;
+    margin-top: 6px;
   }
 }

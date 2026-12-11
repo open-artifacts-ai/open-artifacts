@@ -40,6 +40,7 @@ import {
   verifyEffectStmts,
 } from "./confirm-effect.js";
 import { type FolderAccess, type FolderRow, folderLevel } from "./folders.js";
+import { clearMemoryAlwaysOnStmts } from "./memory.js";
 import {
   type FolderLifecycleRow,
   MAX_FOLDER_DEPTH,
@@ -579,6 +580,7 @@ export async function moveArtifactFolder(
 
   const destId = input.folderId;
   let destSealed = false;
+  let destParentId: string | null = null;
   if (destId !== null) {
     const destAccess = await readFolderWithPlanLift(
       env,
@@ -596,7 +598,10 @@ export async function moveArtifactFolder(
         reason: "folder_space_mismatch",
       });
     }
-    if (isSealedKind(destFolder.kind)) destSealed = true;
+    if (isSealedKind(destFolder.kind)) {
+      destSealed = true;
+      destParentId = destFolder.parentId;
+    }
     if (!destSealed && sourceSealed)
       throw sealedRefusal("page cannot be moved");
     if (destSealed && !sourceSealed) throw sealedRefusal("takes nothing in");
@@ -633,6 +638,10 @@ export async function moveArtifactFolder(
       .run();
     if (!result.meta.changes) throw previewStale();
     await env.DB.batch([
+      // Always-on rules are Global-only: moving into a project subfolder demotes always_on.
+      ...(destParentId !== null
+        ? clearMemoryAlwaysOnStmts(env.DB, artifactId, Date.now())
+        : []),
       audit(
         env,
         "artifact.move",

@@ -3,6 +3,7 @@ import {
   type Folder,
   type FolderDetail,
   MEMORY_LIMITS,
+  R,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -14,7 +15,8 @@ import {
   Lock,
   Trash2,
 } from "lucide-react";
-import { type DragEvent, useCallback, useRef, useState } from "react";
+import { type DragEvent, useCallback, useEffect, useRef, useState } from "react";
+import { api } from "../api/client";
 import { fk, moveArtifactFolderRequest } from "../api/folders";
 import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
@@ -46,6 +48,7 @@ type MemoryItemProps = {
       }
     | undefined;
   isOwner: boolean;
+  parentFolderId: string | null;
   subfolders: readonly Folder[];
   onMoved: (
     item: ArtifactSummary,
@@ -60,12 +63,36 @@ function MemoryItemRow({
   scope,
   itemMeta,
   isOwner,
+  parentFolderId,
   subfolders,
   onMoved,
   onDeleted,
 }: MemoryItemProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        menuRef.current?.contains(target) ||
+        moreBtnRef.current?.contains(target)
+      )
+        return;
+      setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
   const isAlwaysOn =
     scope === "global" && Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
   const isPending = Boolean(p.alwaysOnPending ?? itemMeta?.alwaysOnPending);
@@ -91,11 +118,7 @@ function MemoryItemRow({
   });
 
   const deleteMut = useMutation({
-    mutationFn: () =>
-      fetch(`/api/v1/artifacts/${encodeURIComponent(p.id)}`, {
-        method: "DELETE",
-        credentials: "include",
-      }),
+    mutationFn: () => api.delete(R.artifact(p.id)),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
@@ -187,13 +210,8 @@ function MemoryItemRow({
         {isPending && reviewHref && (
           <AppLink
             href={reviewHref}
-            className="oa-mem-review-btn"
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              marginTop: 6,
-              textDecoration: "none",
-            }}
+            className="oa-mem-review-btn oa-mem-review-btn-mobile"
+            style={{ textDecoration: "none" }}
             data-memory-review-mobile=""
           >
             Review proposal →
@@ -214,16 +232,16 @@ function MemoryItemRow({
         )}
         {isOwner && (
           <button
+            ref={moreBtnRef}
             type="button"
             className={`oa-mem-more-btn${menuOpen ? " is-open" : ""}`}
             aria-label={`Actions for ${p.title}`}
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
             data-memory-more-btn=""
             onClick={(e) => {
               e.stopPropagation();
-              setMenuOpen(!menuOpen);
-            }}
-            onBlur={() => {
-              setTimeout(() => setMenuOpen(false), 200);
+              setMenuOpen((prev) => !prev);
             }}
           >
             •••
@@ -273,12 +291,18 @@ function MemoryItemRow({
                 <span className="oa-mem-rm-sub">Project</span>
               </button>
             ))}
-          {scope === "project" && (
+          {scope === "project" && parentFolderId && (
             <button
               type="button"
               className="oa-mem-rm-item"
               role="menuitem"
               data-memory-menu-move-global=""
+              onClick={() => {
+                setMenuOpen(false);
+                moveMut.mutate(parentFolderId, {
+                  onSuccess: () => onMoved(p, parentFolderId, "Global memories"),
+                });
+              }}
             >
               <span>Move to Global memories</span>
               <span className="oa-mem-rm-sub">Global</span>
@@ -760,6 +784,7 @@ export function MemoryFolderView({
                     scope={scope}
                     itemMeta={itemMeta}
                     isOwner={isOwner}
+                    parentFolderId={folder.parentId}
                     subfolders={subfolders}
                     onMoved={handleMoved}
                     onDeleted={handleDeleted}
@@ -774,7 +799,7 @@ export function MemoryFolderView({
         {toast && (
           <div className="oa-mem-toast" role="status" data-memory-toast="">
             <span>
-              Moved <b>{toast.title}</b> to project <b>{toast.dest}</b>.
+              Moved <b>{toast.title}</b> to <b>{toast.dest}</b>.
             </span>
             <button
               type="button"
