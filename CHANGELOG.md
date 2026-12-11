@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.428.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.427.0...v0.428.0) (2026-12-11)
+
+
+### Features
+
+* **library:** per-user pins backend behind library.pins (Refs [#3929](https://github.com/open-artifacts-ai/open-artifacts/issues/3929)) ([#4365](https://github.com/open-artifacts-ai/open-artifacts/issues/4365)) ([e4ee347](https://github.com/open-artifacts-ai/open-artifacts/commit/e4ee34750fe5544493feb5dff2fcef66ba10d86c))
+
 ## [0.427.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.426.0...v0.427.0) (2026-12-11)
 
 
