@@ -694,12 +694,14 @@ const listQueryObject = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
     filter: z.enum(["needs_answer"]).optional(),
     /** #4163: server-side paginated ordering (default "updated"). */
     sort: ListSortSchema.optional(),
-    /**
-     * Artifacts with any version from this connection (AgentViaSchema). Only
-     * the caller's own grant or token matches; any other is an empty page.
-     */
-    agentVia: AgentViaSchema.optional(),
   });
+const listAgentVia = {
+  /**
+   * Artifacts with any version from this connection (AgentViaSchema). Only
+   * the caller's own grant or token matches; any other is an empty page.
+   */
+  agentVia: AgentViaSchema.optional(),
+};
 const spaceScopeNeedsId: [
   (q: { scope: string; spaceId?: string }) => boolean,
   { message: string; path: string[] },
@@ -710,14 +712,18 @@ const spaceScopeNeedsId: [
 const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
   format: F,
   limit: L,
-) => listQueryObject(format, limit).refine(...spaceScopeNeedsId);
+) =>
+  listQueryObject(format, limit)
+    .extend(listAgentVia)
+    .refine(...spaceScopeNeedsId);
 /** The REST list also takes `asks` (#4339); the MCP tool keeps `filter`. */
 const restListQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
   format: F,
   limit: L,
 ) =>
   listQueryObject(format, limit)
-    .extend({ asks: AsksFilterSchema.optional() })
+    // Keep agentVia last in the published schema key order.
+    .extend({ asks: AsksFilterSchema.optional(), ...listAgentVia })
     .refine(...spaceScopeNeedsId);
 const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
 const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
@@ -2306,7 +2312,7 @@ export type GetArtifactInput = z.infer<typeof GetArtifactInputSchema>;
 export type GetArtifactInputInput = z.input<typeof GetArtifactInputSchema>;
 
 /** GET R.search. spaceId narrows the hits to one space (as the list's). */
-const searchInput = z.strictObject({
+const searchInputBase = z.strictObject({
   q: z.string().trim().max(500).default(""),
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -2324,6 +2330,8 @@ const searchInput = z.strictObject({
   updatedSince: z.string().optional(),
   updatedBefore: z.string().optional(),
   sort: z.enum(["best", "updated"]).optional(),
+});
+const searchInput = searchInputBase.extend({
   // Preserve the published schema order for connection-scoped searches.
   agentVia: AgentViaSchema.optional(),
 });
@@ -2348,8 +2356,12 @@ export function hasSearchCriteria(
   );
 }
 /** The REST search also takes `asks` (#4339); the MCP tool's input is unchanged. */
-export const SearchQuerySchema = searchInput
-  .extend({ asks: AsksFilterSchema.optional() })
+export const SearchQuerySchema = searchInputBase
+  // Preserve the published schema order: agentVia stays last.
+  .extend({
+    asks: AsksFilterSchema.optional(),
+    agentVia: AgentViaSchema.optional(),
+  })
   .refine(hasSearchCriteria, "Enter keywords or choose a filter");
 export type SearchQuery = z.infer<typeof SearchQuerySchema>;
 export type SearchQueryInput = z.input<typeof SearchQuerySchema>;
