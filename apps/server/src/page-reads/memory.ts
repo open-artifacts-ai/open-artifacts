@@ -1661,7 +1661,13 @@ export async function memoryFolderMeta(
     `select a.id as id,
             ${ITEM_BYTES_SQL} as bytes,
             case when ${EFFECTIVE_ALWAYS_ON_SQL} and (mm.expires_at is null or mm.expires_at > ?3) then 1 else 0 end as alwaysOn,
-            mm.always_on_chars as alwaysOnChars
+            mm.always_on_chars as alwaysOnChars,
+            (select p.ask_artifact_id from memory_always_on_proposals p
+              where p.artifact_id = a.id and p.status = 'pending'
+              order by p.created_at desc, p.id desc limit 1) as pendingAskArtifactId,
+            (select p.thread_id from memory_always_on_proposals p
+              where p.artifact_id = a.id and p.status = 'pending'
+              order by p.created_at desc, p.id desc limit 1) as pendingAskThreadId
        from artifacts a
        join versions v on v.artifact_id = a.id and v.version = a.current_version
        left join memory_meta mm on mm.artifact_id = a.id
@@ -1673,6 +1679,8 @@ export async function memoryFolderMeta(
       bytes: number;
       alwaysOn: number;
       alwaysOnChars: number | null;
+      pendingAskArtifactId: string | null;
+      pendingAskThreadId: string | null;
     }>();
 
   const itemCount = itemRows.length;
@@ -1694,6 +1702,13 @@ export async function memoryFolderMeta(
         ? { chars: row.alwaysOnChars }
         : {}),
       bytes: rowBytes,
+      ...(row.pendingAskArtifactId
+        ? {
+            alwaysOnPending: true,
+            pendingAskArtifactId: row.pendingAskArtifactId,
+            pendingAskThreadId: row.pendingAskThreadId ?? undefined,
+          }
+        : {}),
     };
   }
   const alwaysOnChars =
