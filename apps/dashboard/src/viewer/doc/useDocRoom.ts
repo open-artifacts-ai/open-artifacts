@@ -981,8 +981,12 @@ export function createDocRoom(
     // edit socket's edits are kept: a read socket's are dropped by the room
     // (#2490), so they are still unsent.
     if (state && connected) {
-      if (role === "edit" || role === "suggest") {
-        if (pendingHydratedDiff && !ended) {
+      if (role !== "read") {
+        if (
+          pendingHydratedDiff &&
+          !ended &&
+          (role === "edit" || role === "suggest")
+        ) {
           const queued = pendingHydratedDiff;
           pendingHydratedDiff = null;
           if (updateAcks) awaitingAcks++;
@@ -991,8 +995,8 @@ export function createDocRoom(
           clearTimeout(drainTimer);
           drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
         }
-        unsent = false;
-      } else if (role === "read" && !hadEdit) {
+        unsent = pendingHydratedDiff !== null;
+      } else if (!hadEdit) {
         pendingHydratedDiff = null;
         unsent = false;
       }
