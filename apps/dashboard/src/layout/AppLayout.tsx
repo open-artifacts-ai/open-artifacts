@@ -876,12 +876,10 @@ function Sidebar({
             <SidebarGroup>
               <SidebarGroupLabel>My Artifacts</SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
-                  <FolderTree
-                    activeFolderId={activeFolderId}
-                    ancestorIds={ancestorIds}
-                  />
-                </SidebarMenu>
+                <FolderTree
+                  activeFolderId={activeFolderId}
+                  ancestorIds={ancestorIds}
+                />
               </SidebarGroupContent>
             </SidebarGroup>
           </nav>
