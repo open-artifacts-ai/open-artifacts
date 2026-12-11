@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.434.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.433.0...v0.434.0) (2026-12-11)
+
+
+### Features
+
+* **docs:** loading skeleton with grace, shimmer hairline and retry timeout ([#4276](https://github.com/open-artifacts-ai/open-artifacts/issues/4276)) ([#4407](https://github.com/open-artifacts-ai/open-artifacts/issues/4407)) ([96a6e0f](https://github.com/open-artifacts-ai/open-artifacts/commit/96a6e0f15bd146291958b2d8a0b197e357b98052))
+* **folders:** full Library 2-row operator parity inside FolderView ([#4382](https://github.com/open-artifacts-ai/open-artifacts/issues/4382)) ([#4399](https://github.com/open-artifacts-ai/open-artifacts/issues/4399)) ([5604af2](https://github.com/open-artifacts-ai/open-artifacts/commit/5604af2c7c46be8eea8b0f180df7c5a024bf7c2a))
+
 ## [0.433.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.432.0...v0.433.0) (2026-12-11)
 
 
