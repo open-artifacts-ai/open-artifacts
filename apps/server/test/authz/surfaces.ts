@@ -1446,6 +1446,8 @@ export const SURFACES: readonly Surface[] = [
       (id) => `${A(id)}/linked-agent`,
       () => ({ body: { agentKey: null } }),
       status(204),
+    ),
+  ),
   // #4400: doc images (gated by docs.images). Upload: publish (editor/owner,
   // signed in); read: view (any reader of the page). The POST sends an empty
   // JSON body which fails at 400 (unsupported format) after the access check.
