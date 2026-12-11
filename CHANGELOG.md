@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.433.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.432.0...v0.433.0) (2026-12-11)
+
+
+### Features
+
+* **dashboard:** left-rail folder tree polish, loading states & always-visible purple-Sparkles Memory nav ([#4374](https://github.com/open-artifacts-ai/open-artifacts/issues/4374), [#4384](https://github.com/open-artifacts-ai/open-artifacts/issues/4384)) ([#4395](https://github.com/open-artifacts-ai/open-artifacts/issues/4395)) ([e22abf5](https://github.com/open-artifacts-ai/open-artifacts/commit/e22abf50679e080f120931b80f723b84c2d39b0d))
+
 ## [0.432.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.1...v0.432.0) (2026-12-11)
 
 
