@@ -975,6 +975,17 @@ describe("DocEditor", () => {
   });
 
   it("a fresh doc clears the fresh flag without stealing focus and exposes focusBodyRef", async () => {
+    // Tiptap schedules imperative focus on an animation frame. Control that
+    // frame with this test's clock instead of racing real RAF against waitFor.
+    vi.useFakeTimers({
+      toFake: [
+        "setTimeout",
+        "clearTimeout",
+        "Date",
+        "requestAnimationFrame",
+        "cancelAnimationFrame",
+      ],
+    });
     const p = fakeProviders();
     markFresh("A1");
     const focusBodyRef = { current: null as (() => void) | null };
@@ -1000,7 +1011,10 @@ describe("DocEditor", () => {
     await waitFor(() => expect(isFresh("A1")).toBe(false));
     expect(title).toHaveFocus();
     expect(document.querySelector(".ProseMirror")).not.toHaveFocus();
-    act(() => focusBodyRef.current?.());
+    act(() => {
+      focusBodyRef.current?.();
+      vi.advanceTimersToNextFrame();
+    });
     await waitFor(() =>
       expect(document.querySelector(".ProseMirror")).toHaveFocus(),
     );
