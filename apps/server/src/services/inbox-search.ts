@@ -45,6 +45,7 @@ import { listMyDecisions } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
 import { inboxOf } from "./inbox.js";
 import { itemExcerpt } from "./inbox-items.js";
+import { getPrefs } from "./notification-prefs.js";
 import { shownEffectiveName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
@@ -1170,6 +1171,9 @@ async function gatherInboxCandidates(
   const needUpdates = scope === "updates" || scope === "all";
   const needDecisions = scope === "decisions" || scope === "all";
 
+  const prefs = await getPrefs(env, caller.user.id);
+  const enrichedOpts = { ...opts, interrupt: prefs.interrupt } as const;
+
   // Load inboxOf AT MOST ONCE per request and share the in-flight promise with
   // listMyDecisions so scope=all / scope=decisions never double-read inbox_later.
   // Always pass `enrich: false` here: `inbox-search.ts` narrows candidates by
@@ -1180,14 +1184,14 @@ async function gatherInboxCandidates(
         env,
         caller,
         undefined,
-        resolveAgentState ? opts : { ...opts, skipBus: true },
+        resolveAgentState ? enrichedOpts : { ...enrichedOpts, skipBus: true },
       )
     : Promise.resolve(null);
 
   const [inbox, updateRows, decisions] = await Promise.all([
     inboxPromise,
     needUpdates
-      ? readInboxUpdateRows(env, caller, opts)
+      ? readInboxUpdateRows(env, caller, enrichedOpts)
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
     needDecisions
       ? listMyDecisions(env, caller, {

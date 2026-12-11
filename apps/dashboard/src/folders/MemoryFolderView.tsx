@@ -3,14 +3,27 @@ import {
   type Folder,
   type FolderDetail,
   MEMORY_LIMITS,
+  R,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight,
   FileText,
   Folder as FolderIcon,
+  GripVertical,
   Lock,
+  Trash2,
 } from "lucide-react";
+import {
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { api } from "../api/client";
+import { fk, moveArtifactFolderRequest } from "../api/folders";
 import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
@@ -28,8 +41,303 @@ function fillTone(pct: number): "" | " warn" | " danger" {
   return "";
 }
 
+type MemoryItemProps = {
+  p: ArtifactSummary;
+  scope: "global" | "project";
+  itemMeta:
+    | {
+        alwaysOn?: boolean;
+        chars?: number;
+        alwaysOnPending?: boolean;
+        pendingAskArtifactId?: string;
+        pendingAskThreadId?: string;
+      }
+    | undefined;
+  isOwner: boolean;
+  parentFolderId: string | null;
+  subfolders: readonly Folder[];
+  onMoved: (
+    item: ArtifactSummary,
+    destFolderId: string,
+    destName: string,
+  ) => void;
+  onDeleted: (item: ArtifactSummary) => void;
+};
+
+function MemoryItemRow({
+  p,
+  scope,
+  itemMeta,
+  isOwner,
+  parentFolderId,
+  subfolders,
+  onMoved,
+  onDeleted,
+}: MemoryItemProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (
+        menuRef.current?.contains(target) ||
+        moreBtnRef.current?.contains(target)
+      )
+        return;
+      setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
+  const isAlwaysOn =
+    scope === "global" && Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
+  const isPending = Boolean(p.alwaysOnPending ?? itemMeta?.alwaysOnPending);
+  const chars = p.chars ?? itemMeta?.chars;
+  const askArtifactId = itemMeta?.pendingAskArtifactId;
+  const askThreadId = itemMeta?.pendingAskThreadId;
+
+  const reviewHref =
+    askArtifactId && askThreadId
+      ? `/a/${encodeURIComponent(askArtifactId)}?thread=${encodeURIComponent(askThreadId)}`
+      : askArtifactId
+        ? `/a/${encodeURIComponent(askArtifactId)}`
+        : undefined;
+
+  const qc = useQueryClient();
+  const moveMut = useMutation({
+    mutationFn: (destFolderId: string) =>
+      moveArtifactFolderRequest(p.id, { folderId: destFolderId }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: fk.all });
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+    },
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: () => api.send("DELETE", R.artifact(p.id), undefined),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: fk.all });
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      onDeleted(p);
+    },
+  });
+
+  const handleDragStart = useCallback(
+    (e: DragEvent) => {
+      e.dataTransfer.setData("text/plain", p.id);
+      e.dataTransfer.setData("application/x-memory-item", p.id);
+      e.dataTransfer.effectAllowed = "move";
+    },
+    [p.id],
+  );
+
+  return (
+    <li
+      className={`oa-mem-item-row-grid${isPending ? " oa-mem-row-pending" : ""}`}
+      data-memory-item={p.id}
+      data-memory-always-on={isAlwaysOn ? "true" : undefined}
+      data-memory-pending={isPending ? "true" : undefined}
+    >
+      {isOwner ? (
+        <button
+          type="button"
+          className="oa-mem-drag-grip"
+          title={
+            scope === "global"
+              ? "Drag to move to a project"
+              : "Drag to Memory in sidebar for Global"
+          }
+          draggable
+          onDragStart={handleDragStart}
+          tabIndex={0}
+        >
+          <GripVertical size={13} aria-hidden="true" />
+        </button>
+      ) : (
+        <span />
+      )}
+
+      <span className="oa-mem-doc-icon">
+        <FileText size={15} aria-hidden="true" />
+      </span>
+
+      <div style={{ minWidth: 0 }}>
+        <AppLink
+          href={`/a/${encodeURIComponent(p.id)}`}
+          className="oa-mem-item-title-line"
+          style={{ textDecoration: "none", color: "inherit" }}
+        >
+          <span className="oa-mem-item-title">{p.title}</span>
+          {isPending && (
+            <span className="oa-mem-badge-pending" data-memory-pending-badge="">
+              Pending approval
+            </span>
+          )}
+          {!isPending && isAlwaysOn && (
+            <span
+              className="oa-mem-badge oa-mem-badge-memory"
+              data-memory-always-on-badge=""
+            >
+              Always-on
+            </span>
+          )}
+          {!isPending && !isAlwaysOn && (
+            <span
+              className="oa-mem-badge-ondemand"
+              data-memory-ondemand-badge=""
+            >
+              On-demand
+            </span>
+          )}
+        </AppLink>
+        <span className="oa-mem-item-sub" style={{ marginTop: 3 }}>
+          {isAlwaysOn && typeof chars === "number"
+            ? `${chars.toLocaleString("en-US")} chars · `
+            : ""}
+          {p.description ? `${p.description} · ` : ""}
+          {isPending && (
+            <span className="oa-mem-pending-note">
+              Not loaded at session start yet · Always-on proposal waiting on
+              you ·{" "}
+            </span>
+          )}
+          v{p.currentVersion} · Updated {relativeTime(p.updatedAt)}
+        </span>
+        {isPending && reviewHref && (
+          <AppLink
+            href={reviewHref}
+            className="oa-mem-review-btn oa-mem-review-btn-mobile"
+            style={{ textDecoration: "none" }}
+            data-memory-review-mobile=""
+          >
+            Review proposal →
+          </AppLink>
+        )}
+      </div>
+
+      <div className="oa-mem-row-actions">
+        {isPending && reviewHref && (
+          <AppLink
+            href={reviewHref}
+            className="oa-mem-review-btn oa-mem-review-btn-desktop"
+            style={{ textDecoration: "none" }}
+            data-memory-review-btn=""
+          >
+            Review →
+          </AppLink>
+        )}
+        {isOwner && (
+          <button
+            ref={moreBtnRef}
+            type="button"
+            className={`oa-mem-more-btn${menuOpen ? " is-open" : ""}`}
+            aria-label={`Actions for ${p.title}`}
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            data-memory-more-btn=""
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((prev) => !prev);
+            }}
+          >
+            •••
+          </button>
+        )}
+      </div>
+
+      {menuOpen && isOwner && (
+        <div
+          ref={menuRef}
+          className="oa-mem-row-menu"
+          role="menu"
+          aria-label="Memory actions"
+          data-memory-row-menu=""
+        >
+          {isPending && reviewHref && (
+            <>
+              <AppLink
+                href={reviewHref}
+                className="oa-mem-rm-item oa-mem-rm-item-amber"
+                role="menuitem"
+                style={{ textDecoration: "none" }}
+                data-memory-menu-review=""
+              >
+                <span>Review Always-on proposal</span>
+                <span>→</span>
+              </AppLink>
+              <div className="oa-mem-rm-sep" />
+            </>
+          )}
+          {scope === "global" &&
+            subfolders.map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                className="oa-mem-rm-item"
+                role="menuitem"
+                data-memory-menu-move={sub.id}
+                onClick={() => {
+                  setMenuOpen(false);
+                  moveMut.mutate(sub.id, {
+                    onSuccess: () => onMoved(p, sub.id, sub.name),
+                  });
+                }}
+              >
+                <span>Move to {sub.name}</span>
+                <span className="oa-mem-rm-sub">Project</span>
+              </button>
+            ))}
+          {scope === "project" && parentFolderId && (
+            <button
+              type="button"
+              className="oa-mem-rm-item"
+              role="menuitem"
+              data-memory-menu-move-global=""
+              onClick={() => {
+                setMenuOpen(false);
+                moveMut.mutate(parentFolderId, {
+                  onSuccess: () =>
+                    onMoved(p, parentFolderId, "Global memories"),
+                });
+              }}
+            >
+              <span>Move to Global memories</span>
+              <span className="oa-mem-rm-sub">Global</span>
+            </button>
+          )}
+          <div className="oa-mem-rm-sep" />
+          <button
+            type="button"
+            className="oa-mem-rm-item oa-mem-rm-item-danger"
+            role="menuitem"
+            data-memory-menu-delete=""
+            onClick={() => {
+              setMenuOpen(false);
+              deleteMut.mutate();
+            }}
+          >
+            <span>Delete memory</span>
+            <Trash2 size={13} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
 /**
  * #3846 Sealed Library > Memory folder view (DoR K1HXhLzgqsb4pV48).
+ * #4383 Pending approval badge, scope subtitles, owner move controls.
  * Rendered inside FolderView when `memory.enabled` is ON and `folder.kind === "sealed"`.
  */
 export function MemoryFolderView({
@@ -45,6 +353,7 @@ export function MemoryFolderView({
   hasNextPage,
   isFetchingNextPage,
   onLoadMore,
+  isOwner,
 }: {
   folder: FolderDetail;
   spaceLabel: string;
@@ -58,6 +367,7 @@ export function MemoryFolderView({
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
   onLoadMore: () => void;
+  isOwner: boolean;
 }) {
   const meta = folder.memory;
   const scope =
@@ -95,6 +405,79 @@ export function MemoryFolderView({
     !childrenError &&
     subfolders.length === 0 &&
     pages.length === 0;
+
+  const [toast, setToast] = useState<{
+    title: string;
+    dest: string;
+  } | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
+  const handleMoved = useCallback(
+    (item: ArtifactSummary, _destFolderId: string, destName: string) => {
+      setToast({ title: item.title, dest: destName });
+    },
+    [],
+  );
+  const handleDeleted = useCallback((_item: ArtifactSummary) => {}, []);
+
+  const handleDragOver = useCallback((e: DragEvent, folderId: string) => {
+    if (!e.dataTransfer.types.includes("application/x-memory-item")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    setDropTargetId(folderId);
+  }, []);
+
+  const handleDragLeave = useCallback(() => {
+    setDropTargetId(null);
+  }, []);
+
+  const qc = useQueryClient();
+  const dropMut = useMutation({
+    mutationFn: ({
+      artifactId,
+      folderId,
+    }: {
+      artifactId: string;
+      folderId: string;
+    }) => moveArtifactFolderRequest(artifactId, { folderId }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: fk.all });
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+    },
+  });
+
+  const handleDrop = useCallback(
+    (e: DragEvent, folderId: string, folderName: string) => {
+      e.preventDefault();
+      setDropTargetId(null);
+      const artifactId = e.dataTransfer.getData("application/x-memory-item");
+      if (!artifactId) return;
+      const item = pages.find((p) => p.id === artifactId);
+      dropMut.mutate(
+        { artifactId, folderId },
+        {
+          onSuccess: () => {
+            if (item) {
+              setToast({ title: item.title, dest: folderName });
+            }
+          },
+        },
+      );
+    },
+    [pages, dropMut],
+  );
+
+  const sortedPages = [...pages].sort((a, b) => {
+    const aPending = Boolean(
+      a.alwaysOnPending ?? meta?.items?.[a.id]?.alwaysOnPending,
+    );
+    const bPending = Boolean(
+      b.alwaysOnPending ?? meta?.items?.[b.id]?.alwaysOnPending,
+    );
+    if (aPending && !bPending) return -1;
+    if (!aPending && bPending) return 1;
+    return 0;
+  });
 
   return (
     <section
@@ -145,8 +528,7 @@ export function MemoryFolderView({
           })}
         </nav>
 
-        {/* Sealed Memory header bar. No Share button: Memory is private to its
-            owner and never shareable, and the badge already says so. */}
+        {/* Sealed Memory header bar */}
         <div className="oa-mem-folder-bar" data-folder-header="">
           <div className="oa-mem-folder-title-wrap">
             <FolderIcon
@@ -250,7 +632,7 @@ export function MemoryFolderView({
           </div>
         )}
 
-        {/* Error / loading / empty / lists */}
+        {/* Error / loading / empty states */}
         {childrenError && (
           <LoadError
             title="Couldn't load memory contents."
@@ -283,11 +665,15 @@ export function MemoryFolderView({
           </div>
         )}
 
+        {/* Project subfolders (global scope only) */}
         {scope === "global" && subfolders.length > 0 && (
           <>
-            <div className="oa-mem-sub-label">
+            <div className="oa-mem-sub-label" data-memory-projects-label="">
               Projects ({subfolders.length})
             </div>
+            <p className="oa-mem-sec-sub" data-memory-projects-subtitle="">
+              Loaded only when an agent works in that repository or project.
+            </p>
             <ul
               className="oa-mem-item-list"
               aria-label="Project memory folders"
@@ -298,8 +684,15 @@ export function MemoryFolderView({
                 return (
                   <li
                     key={sub.id}
-                    className="oa-mem-item-row oa-mem-item-row-link"
+                    className={`oa-mem-item-row oa-mem-item-row-link${dropTargetId === sub.id ? " oa-mem-drop-target" : ""}`}
                     data-folder-row={sub.id}
+                    onDragOver={(e) =>
+                      handleDragOver(e as unknown as DragEvent, sub.id)
+                    }
+                    onDragLeave={handleDragLeave}
+                    onDrop={(e) =>
+                      handleDrop(e as unknown as DragEvent, sub.id, sub.name)
+                    }
                   >
                     <AppLink
                       href={`/f/${encodeURIComponent(sub.id)}`}
@@ -324,11 +717,30 @@ export function MemoryFolderView({
                           )}
                         </div>
                       </div>
-                      {st && (
-                        <span className="oa-mem-item-right">
-                          {st.itemCount} {st.itemCount === 1 ? "item" : "items"}{" "}
-                          · {formatKb(st.bytes)} KB
+                      {dropTargetId === sub.id ? (
+                        <span
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 6,
+                            padding: "3px 9px",
+                            borderRadius: 999,
+                            background: "var(--oa-accent)",
+                            color: "var(--oa-accent-text)",
+                            fontSize: "11.5px",
+                            fontWeight: 600,
+                          }}
+                        >
+                          Drop to move to {sub.name}
                         </span>
+                      ) : (
+                        st && (
+                          <span className="oa-mem-item-right">
+                            {st.itemCount}{" "}
+                            {st.itemCount === 1 ? "item" : "items"} ·{" "}
+                            {formatKb(st.bytes)} KB
+                          </span>
+                        )
                       )}
                     </AppLink>
                   </li>
@@ -338,13 +750,31 @@ export function MemoryFolderView({
           </>
         )}
 
-        {pages.length > 0 && (
+        {/* Project scope subtitle */}
+        {scope === "project" && projectKey && (
+          <p className="oa-mem-sec-sub" data-memory-project-subtitle="">
+            Loaded only when an agent works in <code>{projectKey}</code>. Use{" "}
+            <code>•••</code> to move a memory back to Global or toggle
+            Always-on.
+          </p>
+        )}
+
+        {/* Memory items list */}
+        {sortedPages.length > 0 && (
           <>
             <div className="oa-mem-sub-label">
               {scope === "global"
                 ? `Global memories (${itemCount > pages.length ? `${pages.length} shown of ${itemCount}` : pages.length})`
                 : `Project memories (${Math.max(itemCount, pages.length)})`}
             </div>
+            {scope === "global" && (
+              <p className="oa-mem-sec-sub" data-memory-global-subtitle="">
+                Available across every agent session and repository you work in.
+                {isOwner
+                  ? " Drag a memory onto a project above (or use •••) to narrow its scope."
+                  : ""}
+              </p>
+            )}
             <ul
               className="oa-mem-item-list"
               aria-label={
@@ -352,53 +782,49 @@ export function MemoryFolderView({
               }
               data-memory-items=""
             >
-              {pages.map((p) => {
+              {sortedPages.map((p) => {
                 const itemMeta = meta?.items?.[p.id];
-                const isAlwaysOn =
-                  scope === "global" &&
-                  Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
-                const chars = p.chars ?? itemMeta?.chars;
                 return (
-                  <li
+                  <MemoryItemRow
                     key={p.id}
-                    className="oa-mem-item-row oa-mem-item-row-link"
-                    data-memory-item={p.id}
-                    data-memory-always-on={isAlwaysOn ? "true" : undefined}
-                  >
-                    <AppLink
-                      href={`/a/${encodeURIComponent(p.id)}`}
-                      className="oa-mem-item-link"
-                    >
-                      <div className="oa-mem-item-left">
-                        <FileText aria-hidden="true" />
-                        <div className="oa-mem-item-text">
-                          <div className="oa-mem-item-title-line">
-                            <span className="oa-mem-item-title">{p.title}</span>
-                            {isAlwaysOn && (
-                              <span
-                                className="oa-mem-badge oa-mem-badge-memory"
-                                data-memory-always-on-badge=""
-                              >
-                                Always-on
-                              </span>
-                            )}
-                          </div>
-                          <span className="oa-mem-item-sub">
-                            {isAlwaysOn && typeof chars === "number"
-                              ? `${chars.toLocaleString("en-US")} chars · `
-                              : ""}
-                            {p.description ? `${p.description} · ` : ""}v
-                            {p.currentVersion} · Updated{" "}
-                            {relativeTime(p.updatedAt)}
-                          </span>
-                        </div>
-                      </div>
-                    </AppLink>
-                  </li>
+                    p={p}
+                    scope={scope}
+                    itemMeta={itemMeta}
+                    isOwner={isOwner}
+                    parentFolderId={folder.parentId}
+                    subfolders={subfolders}
+                    onMoved={handleMoved}
+                    onDeleted={handleDeleted}
+                  />
                 );
               })}
             </ul>
           </>
+        )}
+
+        {/* Toast after move */}
+        {toast && (
+          <div className="oa-mem-toast" role="status" data-memory-toast="">
+            <span>
+              Moved <b>{toast.title}</b> to <b>{toast.dest}</b>.
+            </span>
+            <button
+              type="button"
+              style={{
+                border: "1px solid var(--oa-border)",
+                background: "var(--oa-sunken)",
+                color: "var(--oa-text)",
+                borderRadius: 6,
+                height: 26,
+                padding: "0 9px",
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+              onClick={() => setToast(null)}
+            >
+              Dismiss
+            </button>
+          </div>
         )}
 
         {hasNextPage && (

@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.433.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.432.0...v0.433.0) (2026-12-11)
+
+
+### Features
+
+* **dashboard:** left-rail folder tree polish, loading states & always-visible purple-Sparkles Memory nav ([#4374](https://github.com/open-artifacts-ai/open-artifacts/issues/4374), [#4384](https://github.com/open-artifacts-ai/open-artifacts/issues/4384)) ([#4395](https://github.com/open-artifacts-ai/open-artifacts/issues/4395)) ([e22abf5](https://github.com/open-artifacts-ai/open-artifacts/commit/e22abf50679e080f120931b80f723b84c2d39b0d))
+
+## [0.432.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.1...v0.432.0) (2026-12-11)
+
+
+### Features
+
+* **inbox:** unified 3-radio Notifications + Inbox routing and DeviceBanner Turn off ([#4378](https://github.com/open-artifacts-ai/open-artifacts/issues/4378)) ([#4393](https://github.com/open-artifacts-ai/open-artifacts/issues/4393)) ([e5bedde](https://github.com/open-artifacts-ai/open-artifacts/commit/e5bedde883a28d5b0bcf7dc7381db8cadb20ba20))
+* **memory:** pending-approval badges, scope subtitles & owner move controls ([#4383](https://github.com/open-artifacts-ai/open-artifacts/issues/4383)) ([#4402](https://github.com/open-artifacts-ai/open-artifacts/issues/4402)) ([5f7cdf9](https://github.com/open-artifacts-ai/open-artifacts/commit/5f7cdf946af7689bfe3921b44ea13ee0298a7bcd))
+
+## [0.431.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.0...v0.431.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **viewer:** clip in-page Ask card overlays behind sticky/fixed bars ([#4373](https://github.com/open-artifacts-ai/open-artifacts/issues/4373)) ([#4392](https://github.com/open-artifacts-ai/open-artifacts/issues/4392)) ([41f45b3](https://github.com/open-artifacts-ai/open-artifacts/commit/41f45b3535475102a3ccc097b749d70f6e1186ba))
+
+## [0.431.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.430.0...v0.431.0) (2026-12-11)
+
+
+### Features
+
+* **library:** hide foldered artifacts from top-level Library view + calm organized empty state ([#4372](https://github.com/open-artifacts-ai/open-artifacts/issues/4372)) ([#4390](https://github.com/open-artifacts-ai/open-artifacts/issues/4390)) ([a59e0a5](https://github.com/open-artifacts-ai/open-artifacts/commit/a59e0a58225fb2e4688c32591c8977c6c4b550a5))
+
 ## [0.430.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.429.0...v0.430.0) (2026-12-11)
 
 

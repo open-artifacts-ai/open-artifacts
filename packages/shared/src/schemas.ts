@@ -139,6 +139,8 @@ export const UserRefSchema = z.object({
   id: z.string(),
   email: z.string().nullable(),
   name: z.string().nullable(),
+  /** #4281: the owner's @handle, when set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type UserRef = z.infer<typeof UserRefSchema>;
 
@@ -555,6 +557,8 @@ export const ArtifactSummarySchema = z.object({
   alwaysOn: z.boolean().optional(),
   /** #3846: character count of a memory item's rule text (used for always-on display). */
   chars: z.number().int().min(0).optional(),
+  /** #4383: true when a memory item has a pending always-on proposal awaiting owner approval. */
+  alwaysOnPending: z.boolean().optional(),
   /**
    * #3929: the caller pinned this page (Library pins). Present on list,
    * folder, search and detail reads for a signed-in caller while
@@ -963,6 +967,10 @@ export const ShareSchema = z.object({
   viewOnly: z.boolean().optional(),
   /** #2577: the user id when the address belongs to an existing team member (never an outsider or guest); null otherwise. Absent from older servers. */
   memberId: z.string().nullable().optional(),
+  /** #4281: display name when the address belongs to a known user. Absent from older servers. */
+  name: z.string().nullable().optional(),
+  /** #4281: @handle when the address belongs to a known user with a handle set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type Share = z.infer<typeof ShareSchema>;
 
@@ -979,6 +987,10 @@ export const InheritedShareSchema = z.object({
   role: ShareRoleSchema,
   createdAt: z.string(),
   from: z.object({ id: z.string(), name: z.string() }).optional(),
+  /** #4281: display name when the address belongs to a known user. Absent from older servers. */
+  name: z.string().nullable().optional(),
+  /** #4281: @handle when the address belongs to a known user with a handle set. Absent from older servers. */
+  handle: z.string().nullable().optional(),
 });
 export type InheritedShare = z.infer<typeof InheritedShareSchema>;
 
@@ -1028,6 +1040,12 @@ export const MemoryItemMetaSchema = z.object({
   alwaysOn: z.boolean().optional(),
   chars: z.number().int().min(0).optional(),
   bytes: z.number().int().min(0).optional(),
+  /** #4383: true when a pending always-on proposal Ask card exists. */
+  alwaysOnPending: z.boolean().optional(),
+  /** #4383: the Ask card artifact ID for direct linking to the pending proposal. */
+  pendingAskArtifactId: z.string().optional(),
+  /** #4383: the Ask card thread ID for direct linking to the pending proposal. */
+  pendingAskThreadId: z.string().optional(),
 });
 export type MemoryItemMeta = z.infer<typeof MemoryItemMetaSchema>;
 

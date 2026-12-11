@@ -4407,3 +4407,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     padding: 8px 10px 10px;
   }
 }
+
+/* #4381: the floating pin composer's textarea: 3 lines min, smooth auto-grow to ~180px. */
+[data-pin-beside] [data-oa-field] {
+  min-height: calc(4.5em + 18px);
+  max-height: min(calc(12em + 18px), calc(var(--oa-vvh, 1svh) * 40));
+  transition: height 80ms ease-out;
+}
