@@ -1,10 +1,12 @@
 export const WELCOME_TITLE = "Welcome";
 // The Welcome artifact a new hosted instance is seeded with (#2287; served by
 // apps/server/src/onboarding/welcome.ts, here so the dashboard's tests and shots
-// can load the same page). Ported to Visual Onboarding Instructions v3
-// (Design of Record: yjckoAdbUV3WXQaU): realistic Claude Desktop </> chrome,
-// 4-tab plain-English picker, copyable first prompt, and #connector visible for
-// both owners and members. Light and dark, readable at 390px, no em dashes.
+// can load the same page). Ported to Visual Onboarding Instructions v4
+// (Design of Record: yjckoAdbUV3WXQaU): theme-adaptive Claude Desktop UI (warm
+// alabaster in Light, warm charcoal in Dark), sparkle greeting canvas, rounded
+// composer, 4-tab plain-English picker, copyable first prompt, and #connector
+// visible for both owners and members. Light and dark, readable at 390px, no em
+// dashes.
 
 const esc = (s: string) =>
   s
@@ -26,9 +28,9 @@ export function welcomePage(origin: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Welcome</title>
 <style>
-:root{color-scheme:light dark;--bg:#fff;--fg:#15181c;--fg-2:#454c56;--muted:#5f6670;--line:#e0e3e8;--border:#bec4cd;--soft:#f6f7f9;--accent:#2350d0;--accent-fg:#1d45b8;--accent-soft:#e7edfc;--accent-text:#fff;--ok:#157a3a;--ok-soft:#e3f3e8;--ok-border:#9ad7b0}
-@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15171b;--fg:#e9ebee;--fg-2:#b7bdc6;--muted:#9097a1;--line:#2c3037;--border:#3b414a;--soft:#1e2127;--accent:#7f9cff;--accent-fg:#a3b8ff;--accent-soft:#1f2a4a;--accent-text:#131518;--ok:#5bc77f;--ok-soft:#173022;--ok-border:#2b6442}}
-:root[data-theme=dark]{color-scheme:dark;--bg:#15171b;--fg:#e9ebee;--fg-2:#b7bdc6;--muted:#9097a1;--line:#2c3037;--border:#3b414a;--soft:#1e2127;--accent:#7f9cff;--accent-fg:#a3b8ff;--accent-soft:#1f2a4a;--accent-text:#131518;--ok:#5bc77f;--ok-soft:#173022;--ok-border:#2b6442}
+:root{color-scheme:light dark;--bg:#fff;--fg:#15181c;--fg-2:#454c56;--muted:#5f6670;--line:#e0e3e8;--border:#bec4cd;--soft:#f6f7f9;--accent:#2350d0;--accent-fg:#1d45b8;--accent-soft:#e7edfc;--accent-text:#fff;--ok:#157a3a;--ok-soft:#e3f3e8;--ok-border:#9ad7b0;--cd-canvas:#faf9f5;--cd-sidebar:#f3f1ea;--cd-card:#ffffff;--cd-elevated:#eae7de;--cd-border:#e3e0d6;--cd-border-strong:#d0ccc0;--cd-text:#1f1e1b;--cd-text-2:#5b584f;--cd-text-muted:#848075;--cd-toggle-bg:#e9e6dc;--cd-toggle-active:#ffffff;--cd-terracotta:#d97757;--cd-terracotta-soft:#faece6;--cd-terracotta-border:#e6b39f;--cd-shadow:0 2px 10px rgba(31,30,27,0.05)}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15171b;--fg:#e9ebee;--fg-2:#b7bdc6;--muted:#9097a1;--line:#2c3037;--border:#3b414a;--soft:#1e2127;--accent:#7f9cff;--accent-fg:#a3b8ff;--accent-soft:#1f2a4a;--accent-text:#131518;--ok:#5bc77f;--ok-soft:#173022;--ok-border:#2b6442;--cd-canvas:#21211f;--cd-sidebar:#1b1b19;--cd-card:#2b2b28;--cd-elevated:#343430;--cd-border:#363632;--cd-border-strong:#4a4a44;--cd-text:#f0efe9;--cd-text-2:#b8b6ad;--cd-text-muted:#8b8980;--cd-toggle-bg:#2a2a27;--cd-toggle-active:#3d3d39;--cd-terracotta:#e08263;--cd-terracotta-soft:#3a261e;--cd-terracotta-border:#7a4938;--cd-shadow:0 4px 14px rgba(0,0,0,0.28)}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#15171b;--fg:#e9ebee;--fg-2:#b7bdc6;--muted:#9097a1;--line:#2c3037;--border:#3b414a;--soft:#1e2127;--accent:#7f9cff;--accent-fg:#a3b8ff;--accent-soft:#1f2a4a;--accent-text:#131518;--ok:#5bc77f;--ok-soft:#173022;--ok-border:#2b6442;--cd-canvas:#21211f;--cd-sidebar:#1b1b19;--cd-card:#2b2b28;--cd-elevated:#343430;--cd-border:#363632;--cd-border-strong:#4a4a44;--cd-text:#f0efe9;--cd-text-2:#b8b6ad;--cd-text-muted:#8b8980;--cd-toggle-bg:#2a2a27;--cd-toggle-active:#3d3d39;--cd-terracotta:#e08263;--cd-terracotta-soft:#3a261e;--cd-terracotta-border:#7a4938;--cd-shadow:0 4px 14px rgba(0,0,0,0.28)}
 :root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -56,32 +58,35 @@ pre{margin:0;flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;word
 .copy:hover{border-color:var(--muted)}
 .copy-primary{background:var(--fg);border-color:var(--fg);color:var(--bg)}
 .cd-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.shot-card{border:1px solid var(--border);border-radius:9px;overflow:hidden;background:var(--bg);display:flex;flex-direction:column;min-width:0}
-.shot-hd{padding:8px 11px;border-bottom:1px solid var(--line);background:var(--soft);font-size:12px;font-weight:600;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
-.step-badge{width:19px;height:19px;border-radius:50%;background:var(--accent);color:var(--accent-text);font-size:11px;font-weight:700;display:inline-grid;place-items:center;flex:none}
-.cd-win{background:#181817;color:#ecebe7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;display:grid;grid-template-columns:minmax(0,152px) minmax(0,1fr);min-height:158px;flex:1}
-.cd-side{background:#1f1f1d;border-right:1px solid #2e2e2b;padding:10px 10px 12px;display:grid;gap:9px;align-content:start;min-width:0}
+.shot-card{border:1px solid var(--cd-border);border-radius:10px;overflow:hidden;background:var(--cd-canvas);display:flex;flex-direction:column;min-width:0;box-shadow:var(--cd-shadow)}
+.shot-hd{padding:8px 12px;border-bottom:1px solid var(--line);background:var(--soft);font-size:12px;font-weight:600;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.step-badge{width:18px;height:18px;border-radius:50%;background:var(--accent-soft);color:var(--accent-fg);font-size:11px;font-weight:700;display:inline-grid;place-items:center;flex:none}
+.cd-win{background:var(--cd-canvas);color:var(--cd-text);font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;display:grid;grid-template-columns:minmax(0,152px) minmax(0,1fr);min-height:158px;flex:1}
+.cd-side{background:var(--cd-sidebar);border-right:1px solid var(--cd-border);padding:10px 10px 12px;display:grid;gap:9px;align-content:start;min-width:0}
 .cd-topbar{display:flex;align-items:center;gap:6px;min-width:0}
 .mac-lights{display:flex;align-items:center;gap:5px;flex:none}
 .mac-lights i{width:9px;height:9px;border-radius:50%;display:block}
 .mac-lights .r{background:#ff5f57}.mac-lights .y{background:#febc2e}.mac-lights .g{background:#28c840}
-.cd-toggle{margin-left:auto;display:inline-flex;align-items:center;background:#2a2a28;border:1px solid #3c3c38;border-radius:8px;padding:2px;gap:2px;flex:none}
-.cd-mode-btn{width:28px;height:24px;border-radius:6px;display:grid;place-items:center;color:#9b9a94;position:relative}
-.cd-mode-btn.dim{opacity:0.42}
-.cd-mode-btn.active-code{background:#3a3a37;color:#ffffff;box-shadow:0 0 0 2px #22c55e,0 0 12px rgba(34,197,94,0.45)}
-.cd-new-btn{display:flex;align-items:center;gap:7px;height:28px;padding:0 10px;border-radius:7px;background:#3a3a37;color:#ecebe7;font-size:12px;font-weight:500}
-.cd-side-links{display:grid;gap:5px;padding:0 4px;font-size:11.5px;color:#b8b7b1}
+.cd-toggle{margin-left:auto;display:inline-flex;align-items:center;background:var(--cd-toggle-bg);border:1px solid var(--cd-border-strong);border-radius:8px;padding:2px;gap:2px;flex:none}
+.cd-mode-btn{width:28px;height:22px;border-radius:6px;display:grid;place-items:center;color:var(--cd-text-muted);position:relative}
+.cd-mode-btn.dim{opacity:0.55}
+.cd-mode-btn.active-code{background:var(--cd-toggle-active);color:var(--cd-text);box-shadow:0 1px 2px rgba(0,0,0,0.1),0 0 0 2px var(--cd-terracotta)}
+.cd-new-btn{display:flex;align-items:center;gap:7px;height:28px;padding:0 10px;border-radius:7px;background:var(--cd-elevated);color:var(--cd-text);font-size:12px;font-weight:500}
+.cd-side-links{display:grid;gap:5px;padding:0 4px;font-size:11.5px;color:var(--cd-text-2)}
 .cd-side-links span{display:flex;align-items:center;gap:7px}
-.cd-main-pane{padding:10px 12px 12px;display:grid;align-content:start;gap:9px;background:#161615;min-width:0}
-.cd-callout-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:7px;font-size:11px;font-weight:600;width:fit-content;line-height:1}
-.cd-callout-pill.ok{height:30px;background:#123321;color:#4ade80;border:1px solid #22c55e}
-.cd-callout-pill.no{padding:5px 9px;background:#341a18;color:#fca5a5;border:1px solid #7f1d1d}
-.cd-code-pane{background:#181817;color:#ecebe7;padding:12px;flex:1;display:grid;align-content:center;gap:10px;min-width:0}
-.cd-composer{background:#232321;border:1px solid #3c3c38;border-radius:10px;padding:10px 11px;display:grid;gap:9px}
-.cd-composer code{color:#f2f1ed;font-size:11.5px;display:block}
-.cd-comp-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid #333330;flex-wrap:wrap}
-.cd-folder-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:#1d2b4f;color:#93c5fd;border:1px solid #3b82f6;font-size:11px;font-weight:600}
-.cd-send-btn{width:24px;height:24px;border-radius:6px;background:#d97757;color:#ffffff;display:grid;place-items:center;font-weight:700;font-size:12px}
+.cd-side-links svg{color:var(--cd-text-muted)}
+.cd-main-pane{padding:14px 14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;background:var(--cd-canvas);min-width:0}
+.cd-pointer-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cd-pointer-tag{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;background:var(--cd-terracotta-soft);border:1px solid var(--cd-terracotta-border);color:var(--cd-terracotta);font-size:11.5px;font-weight:600;line-height:1.2}
+.cd-greeting{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:8px 4px}
+.cd-greeting-title{font-family:Georgia,"Iowan Old Style","Times New Roman",serif;font-size:13.5px;font-weight:400;color:var(--cd-text);letter-spacing:-0.01em}
+.cd-greeting-sub{font-size:11px;color:var(--cd-text-muted);line-height:1.4;max-width:210px}
+.cd-code-pane{background:var(--cd-canvas);color:var(--cd-text);padding:16px 14px;flex:1;display:flex;flex-direction:column;justify-content:center;gap:10px;min-width:0}
+.cd-composer{background:var(--cd-card);border:1px solid var(--cd-border-strong);border-radius:13px;padding:11px 12px 10px;display:grid;gap:10px;box-shadow:var(--cd-shadow)}
+.cd-composer code{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;font-size:12px;line-height:1.45;color:var(--cd-text);display:block;overflow-wrap:anywhere}
+.cd-comp-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid var(--cd-border);flex-wrap:wrap}
+.cd-folder-chip{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:7px;background:var(--cd-elevated);color:var(--cd-text);border:1px solid var(--cd-terracotta-border);box-shadow:0 0 0 1px var(--cd-terracotta-soft);font-size:11px;font-weight:600}
+.cd-send-btn{width:24px;height:24px;border-radius:7px;background:var(--cd-terracotta);color:#ffffff;display:grid;place-items:center;font-weight:700;font-size:12px}
 ol.steps{list-style:none;margin:0;padding:0;display:grid;gap:10px}
 .step{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border:1px solid var(--line);border-radius:10px}
 .box{flex:none;width:22px;height:22px;margin-top:1px;border:2px solid var(--line);border-radius:50%;display:grid;place-items:center;color:#fff}
@@ -110,19 +115,21 @@ ol.steps{list-style:none;margin:0;padding:0;display:grid;gap:10px}
 .connector a{color:var(--accent-fg)}
 .chat-prompt-inline{margin-top:8px;display:grid;gap:6px}
 footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-size:14px;color:var(--muted)}
-@media (max-width:680px){.cd-grid,.cd-win{grid-template-columns:minmax(0,1fr)}.cd-side{border-right:0;border-bottom:1px solid #2e2e2b}}
+@media (max-width:680px){.cd-grid,.cd-win{grid-template-columns:minmax(0,1fr)}.cd-side{border-right:0;border-bottom:1px solid var(--cd-border)}}
 @media (max-width:420px){main{padding:24px 14px 40px}h1{font-size:23px}.copy-box{flex-direction:column;align-items:stretch}.copy{width:100%}}
 </style>
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
 <defs>
+<symbol id="ic-claude-spark" viewBox="0 0 24 24"><path fill="#D97757" d="M12 2.5 13.7 9l5.8-3.3-3.3 5.8L22.5 13l-6.3 1.7 3.3 5.8-5.8-3.3L12 23.5l-1.7-6.3-5.8 3.3 3.3-5.8L1.5 13l6.3-1.7-3.3-5.8 5.8 3.3z"/></symbol>
 <symbol id="ic-chat-bubbles" viewBox="0 0 18 18"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M3.2 12.2a4.8 4.8 0 1 1 8.8-2.4c0 .3 0 .6-.1.9M14.8 14.5l-1.4-.5a3.7 3.7 0 1 1 1.6-3.1c0 .9-.3 1.7-.8 2.3l.6 1.3Z"/></symbol>
 <symbol id="ic-code-toggle" viewBox="0 0 18 18"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M6.2 6.2 3.2 9l3 2.8M11.8 6.2l3 2.8-3 2.8M10.2 4.6 7.8 13.4"/></symbol>
 <symbol id="ic-plus" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M8 3.2v9.6M3.2 8h9.6"/></symbol>
 <symbol id="ic-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" d="m10.3 10.3 3 3"/></symbol>
 <symbol id="ic-folder" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.8l1.4 1.6h4.8A1.5 1.5 0 0 1 14 6.1v5.4A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5z"/></symbol>
 <symbol id="ic-projects" viewBox="0 0 16 16"><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" d="M3 6h10l-.8 7H3.8zM4.5 4h7M6 2.2h4"/></symbol>
+<symbol id="ic-layers" viewBox="0 0 16 16"><rect x="3" y="4.5" width="7" height="8.5" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.3"/><path fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" d="M6 3h6a1.4 1.4 0 0 1 1.4 1.4v6.8"/></symbol>
 </defs>
 </svg>
 <main>
@@ -137,7 +144,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
 <div class="panel" role="tabpanel" id="panel-code" aria-labelledby="tab-code">
 <div class="cd-grid">
 <div class="shot-card">
-<div class="shot-hd"><span class="step-badge">1</span><span>Click <code>&lt;/&gt;</code> (Code) at top-left of Claude Desktop</span></div>
+<div class="shot-hd"><span class="step-badge">1</span><span>Click <code>&lt;/&gt;</code> at top-left of Claude Desktop</span></div>
 <div class="cd-win">
 <div class="cd-side">
 <div class="cd-topbar">
@@ -151,20 +158,24 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
 <div class="cd-side-links">
 <span><svg width="12" height="12"><use href="#ic-search"/></svg>Search</span>
 <span><svg width="12" height="12"><use href="#ic-projects"/></svg>Projects</span>
+<span><svg width="12" height="12"><use href="#ic-layers"/></svg>Artifacts</span>
 </div>
 </div>
 <div class="cd-main-pane">
-<span class="cd-callout-pill ok">← Click &lt;/&gt; here</span>
-<span class="cd-callout-pill no">Not Chat bubbles</span>
+<div class="cd-pointer-row"><span class="cd-pointer-tag">← Click &lt;/&gt;</span></div>
+<div class="cd-greeting">
+<svg width="20" height="20"><use href="#ic-claude-spark"/></svg>
+<div class="cd-greeting-title">What are we building?</div>
+</div>
 </div>
 </div>
 </div>
 <div class="shot-card">
-<div class="shot-hd"><span class="step-badge">2</span><span>Pick any folder, paste, and press Enter</span></div>
+<div class="shot-hd"><span class="step-badge">2</span><span>Pick any folder, paste, and send</span></div>
 <div class="cd-code-pane">
 <div class="cd-composer">
 <code>Set up Open Artifacts for me: follow ${o}/llms.txt</code>
-<div class="cd-comp-foot"><span class="cd-folder-chip"><svg width="12" height="12"><use href="#ic-folder"/></svg>Folder: Documents ▾</span><span class="cd-send-btn">↑</span></div>
+<div class="cd-comp-foot"><span class="cd-folder-chip"><svg width="12" height="12"><use href="#ic-folder"/></svg>Documents ▾</span><span class="cd-send-btn">↑</span></div>
 </div>
 </div>
 </div>
@@ -288,7 +299,6 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
   var stalled = document.getElementById("stalled");
   stalled.parentNode.removeChild(stalled);
   function tick(step, on){ step.setAttribute("data-done", String(on)); }
-  // One step: its label is the done line when done, else the title and hint.
   function line(step, done, title, doneText, hint){
     tick(step, done);
     var l = step.querySelector(".label");
@@ -323,8 +333,6 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
     wrap.appendChild(box);
     return wrap;
   }
-  // #2632: a member's own Welcome. The shell says who it's for; the owner's
-  // page keeps #connect-section and #connector visible at the top.
   function greet(w, bus, cm){
     if (!memberDone) {
       var tpl = document.getElementById("member-tpl");
@@ -332,7 +340,6 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
       memberDone = document.getElementById("member-done");
     }
     if (!connectBody) {
-      // The member's screen: the visual guide, setup prompt, and web/mobile chat block live in step 1.
       connectBody = document.createElement("span");
       connectBody.className = "connect-body";
       var panelCode = document.getElementById("panel-code");
@@ -359,9 +366,7 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
   }
   function render(p){
     var w = p.who && p.who.member ? p.who : null;
-    // #2890: a person who never connected the bus sees three steps; an older shell sends no flag: five.
     var bus = p.busConnected !== false;
-    // #2953: "Comment on a page" shows once the shell sends firstComment (null or a page); an older shell sends none.
     var cm = p.firstComment !== undefined;
     if (w) greet(w, bus, cm);
     var nm = p.agentName || D.fallback;
@@ -369,7 +374,6 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
     items.mention.hidden = !bus;
     items.comment.hidden = !cm;
     var cl = line(items.connect, p.agentConnected, "Connect your agent", bus ? "Agent connected" : "Connected via Claude (web / mobile) or ChatGPT", w ? M.connectHint : "");
-    // Step 1 holds the setup visual until connected, then is its done row.
     if (w && !p.agentConnected) cl.appendChild(connectBody);
     line(items.name, !!p.agentNamed, "Name your agent", "Named: " + nm, D.nameHint);
     var needChatPrompt = p.agentConnected && !bus && !p.firstArtifact;
@@ -397,11 +401,9 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
     all.hidden = !done || !!w;
     if (w) {
       memberDone.hidden = !done;
-      // The shell's setupSteps count (one count everywhere); an older shell's answer counts here.
       var n = typeof w.doneAll === "number" ? w.doneAll : typeof w.done === "number" && !cm ? w.done : (bus ? [p.agentConnected, p.agentNamed, p.firstArtifact, cm && p.firstComment, p.mentionReplied, p.askAnswered] : [p.agentConnected, p.firstArtifact, cm && p.firstComment, p.askAnswered]).filter(Boolean).length;
       countLine.textContent = M.count.replace("{n}", function(){ return String(n); }).replace("{t}", String((bus ? 5 : 3) + (cm ? 1 : 0)));
     }
-    // A member keeps polling for the optional sixth step until it's done too.
     return done && (!w || !!w.teammateCommented);
   }
   var finished = false, busy = false, refused = false, started = Date.now();
@@ -418,7 +420,6 @@ footer{margin-top:36px;padding-top:16px;border-top:1px solid var(--line);font-si
     oa.onTheme(set);
   }, function(){});
   if (oa && oa.ready) oa.ready.then(poll, function(){});
-  // Every 5 s for the first minute, then every 15 s; never after a refusal.
   function again(){
     if (finished || refused) return;
     poll();

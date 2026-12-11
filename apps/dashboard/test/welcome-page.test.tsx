@@ -226,22 +226,22 @@ describe("Welcome page", () => {
     expect(copy.textContent).toBe("Copy");
   });
 
-  it("tabs switch across all 4 v3 app panels and copy buttons copy the right text", async () => {
+  it("tabs switch across all 4 v4 app panels and copy buttons copy the right text", async () => {
     const writeText = vi.fn(async (_t: string) => {});
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
       configurable: true,
     });
     await load();
-    // Tab 1 (default): Claude Desktop (</> Code) with realistic </> callout
+    // Tab 1 (default): Claude Desktop (</> Code) with v4 pointer tag + greeting canvas
     expect((document.getElementById("panel-code") as HTMLElement).hidden).toBe(
       false,
     );
     expect(document.getElementById("panel-code")?.textContent).toContain(
-      "← Click </> here",
+      "← Click </>",
     );
     expect(document.getElementById("panel-code")?.textContent).toContain(
-      "Folder: Documents",
+      "Documents ▾",
     );
 
     // Tab 2: Claude (Web / Mobile Chat) with /mcp URL + copyable first prompt
@@ -627,7 +627,7 @@ describe("welcome.html", () => {
   const raw = welcomeHtml("{{x}}");
   const html = welcomeHtml(HOST);
 
-  it("has the approved v3 copy, realistic </> chrome, zero Chat Connector jargon, and no em dashes", () => {
+  it("has the approved v4 copy, theme-adaptive Claude Desktop chrome, zero Chat Connector jargon, and no em dashes", () => {
     for (const t of [
       "This is your Open Artifacts instance. Your agents publish pages here, and you read them, comment, and answer their questions.",
       "Connect your AI app in two minutes so it can publish pages here and hear your comments.",
@@ -635,8 +635,8 @@ describe("welcome.html", () => {
       "Claude (Web / Mobile Chat)",
       "ChatGPT",
       "Claude Code / Cursor",
-      "← Click &lt;/&gt; here",
-      "Folder: Documents",
+      "← Click &lt;/&gt;",
+      "Documents ▾",
       "Using Claude on the web / mobile or ChatGPT instead?",
       "Publish a private starter page on Open Artifacts introducing what we're working on, and add one quick question for me.",
       "Get started",
@@ -657,6 +657,12 @@ describe("welcome.html", () => {
     expect(html).not.toMatch(/chat connector/i);
     expect(html).not.toContain("Leave a comment");
     expect(html).not.toContain("Select this sentence");
+    expect(html).toContain("--cd-canvas");
+    expect(html).toContain("--cd-terracotta");
+    expect(html).toContain("cd-pointer-tag");
+    expect(html).toContain("cd-greeting");
+    expect(html).not.toContain("#181817");
+    expect(html).not.toContain("#1f1f1d");
   });
 
   it("bakes in the origin it is given", () => {
