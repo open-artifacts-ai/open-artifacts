@@ -48,6 +48,7 @@ import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
 import { NotPublic } from "../pages/NotPublic";
+import { BacklinkBar } from "./attachments/BacklinkBar";
 import {
   createBridge,
   type ReportedAskSlot,
@@ -451,6 +452,7 @@ function Viewer({
     (!explicitVersion || effectiveSessionVer === artifact.currentVersion
       ? artifact.format
       : undefined);
+  const attachmentsEnabled = useFlag("artifacts.attachments");
   const designEnabled = useFlag("design.enabled");
   const design = fmt === "design" && designEnabled;
   const slides = fmt === "slides" && slidesOn;
@@ -2673,6 +2675,11 @@ function Viewer({
                     : undefined
                 }
               />
+              {attachmentsEnabled &&
+                artifact.attachedTo &&
+                artifact.attachedTo.length > 0 && (
+                  <BacklinkBar artifact={artifact} />
+                )}
               {canInlineEdit && (
                 <InlineEditBanner
                   active={anyEditActive}
@@ -3420,6 +3427,7 @@ function Viewer({
                 }
                 tab={tab}
                 usedCaps={usedCaps}
+                attachmentsEnabled={attachmentsEnabled}
                 onTab={(t) => setPanel(true, t)}
                 onClose={() => setPanel(false)}
                 returnFocus={

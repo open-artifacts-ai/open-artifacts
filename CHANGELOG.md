@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.437.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.1...v0.437.0) (2026-12-11)
+
+
+### Features
+
+* **flags:** graduate library.dnd_context_menu to GA ([#4403](https://github.com/open-artifacts-ai/open-artifacts/issues/4403)) ([bc13249](https://github.com/open-artifacts-ai/open-artifacts/commit/bc13249a59c6772293efe0219a2bfc1b0fea55ac))
+
 ## [0.436.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.0...v0.436.1) (2026-12-11)
 
 

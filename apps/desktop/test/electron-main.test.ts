@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bootElectronDesktop,
+  type ElectronCookieSetDetails,
   type ElectronModuleLike,
   registerDesktopSchemes,
 } from "../src/main/electron-main.ts";
@@ -497,5 +498,254 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       fn();
     }
     expect(fakeSupervisor.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("installs webSessionCookie into persist:oa-servers BEFORE navigating home, revokes server session on sign-out, preserves saved origin on auth:status, and fails closed on keychain or cookie errors", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const callOrder: string[] = [];
+    const setCookies: Array<{
+      partition: string;
+      details: ElectronCookieSetDetails;
+    }> = [];
+    const removedCookies: Array<{
+      partition: string;
+      url: string;
+      name: string;
+    }> = [];
+    const logoutCalls: Array<{
+      url: string;
+      method: string | undefined;
+      headers: Record<string, string>;
+    }> = [];
+    const storedCookiesByUrl = new Map<
+      string,
+      Array<{ name: string; value: string }>
+    >();
+
+    const OrigView = mock.electron.WebContentsView;
+    mock.electron.WebContentsView = class TrackingWebContentsView extends (
+      OrigView
+    ) {
+      constructor(opts: ConstructorParameters<typeof OrigView>[0]) {
+        super(opts);
+        this.webContents.loadURL = vi.fn(async (url: string) => {
+          callOrder.push(`loadURL:${url}`);
+        });
+      }
+    };
+
+    let shouldFailCookieSet = false;
+    mock.electron.session = {
+      fromPartition: (partition: string) => ({
+        cookies: {
+          get: vi.fn(async (filter: { url?: string }) => {
+            return filter.url ? (storedCookiesByUrl.get(filter.url) ?? []) : [];
+          }),
+          set: vi.fn(async (details: ElectronCookieSetDetails) => {
+            if (shouldFailCookieSet) {
+              throw new Error("chromium_cookie_store_error");
+            }
+            callOrder.push(`cookie.set:${partition}:${details.name}`);
+            setCookies.push({ partition, details });
+            const list = storedCookiesByUrl.get(details.url) ?? [];
+            list.push({ name: details.name, value: details.value });
+            storedCookiesByUrl.set(details.url, list);
+          }),
+          remove: vi.fn(async (url: string, name: string) => {
+            callOrder.push(`cookie.remove:${partition}:${name}`);
+            removedCookies.push({ partition, url, name });
+            const list = (storedCookiesByUrl.get(url) ?? []).filter(
+              (c) => c.name !== name,
+            );
+            storedCookiesByUrl.set(url, list);
+          }),
+        },
+      }),
+    };
+
+    const mockFetch = vi.fn(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        callOrder.push(`fetch:${url}`);
+        logoutCalls.push({
+          url,
+          method: init?.method,
+          headers: (init?.headers ?? {}) as Record<string, string>,
+        });
+        return new Response(null, { status: 204 });
+      },
+    ) as unknown as typeof fetch;
+
+    mock.electron.shell.openExternal = vi.fn(async (authorizeUrl: string) => {
+      const parsed = new URL(authorizeUrl);
+      const redirectUri = parsed.searchParams.get("redirect_uri") ?? "";
+      const state = parsed.searchParams.get("state") ?? "";
+      await fetch(
+        `${redirectUri}?code=test_cookie_code&state=${encodeURIComponent(state)}`,
+      );
+    });
+
+    const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+      sessionToken: "pat_cookie_test",
+      instanceOrigin,
+      webSessionCookie: {
+        name: "__Host-oa_session" as const,
+        value: "signed.cookie.payload",
+        path: "/" as const,
+        httpOnly: true as const,
+        secure: true,
+        sameSite: "lax" as const,
+        maxAgeSeconds: 3600,
+      },
+    }));
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+      fetchFn: mockFetch,
+    });
+    expect(booted).not.toBeNull();
+    callOrder.length = 0;
+
+    // 1. Keychain unavailable fails closed BEFORE installing webSessionCookie.
+    mock.electron.safeStorage.isEncryptionAvailable = () => false;
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.leourbina.com" },
+      ),
+    ).rejects.toThrow(/keychain/i);
+    expect(setCookies).toHaveLength(0);
+    mock.electron.safeStorage.isEncryptionAvailable = () => true;
+
+    // 2. cookies.set failure leaves auth state cleanly signed out and never navigates home.
+    shouldFailCookieSet = true;
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.leourbina.com" },
+      ),
+    ).rejects.toThrow(/chromium_cookie_store_error/);
+    expect(
+      await mock.ipcHandlers.get("auth:status")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      ),
+    ).toEqual({ signedIn: false, instanceOrigin: null });
+    expect(callOrder.some((c) => c.startsWith("loadURL:"))).toBe(false);
+    shouldFailCookieSet = false;
+
+    // 3. Happy path: installs cookie into persist:oa-servers BEFORE navigating home.
+    await mock.ipcHandlers.get("auth:start-sign-in")?.(
+      {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      { instanceOrigin: "https://artifacts.leourbina.com" },
+    );
+
+    expect(setCookies).toHaveLength(1);
+    expect(setCookies[0]?.partition).toBe("persist:oa-servers");
+    expect(setCookies[0]?.details).toEqual(
+      expect.objectContaining({
+        url: "https://artifacts.leourbina.com/",
+        name: "__Host-oa_session",
+        value: "signed.cookie.payload",
+        path: "/",
+        httpOnly: true,
+        secure: true,
+        sameSite: "lax",
+      }),
+    );
+    expect("domain" in (setCookies[0]?.details ?? {})).toBe(false);
+    expect(typeof setCookies[0]?.details.expirationDate).toBe("number");
+
+    const setIdx = callOrder.indexOf(
+      "cookie.set:persist:oa-servers:__Host-oa_session",
+    );
+    const loadIdx = callOrder.indexOf(
+      "loadURL:https://artifacts.leourbina.com/",
+    );
+    expect(setIdx).toBeGreaterThanOrEqual(0);
+    expect(loadIdx).toBeGreaterThan(setIdx);
+
+    // Switching from default origin clears stale cookies on the previous origin.
+    expect(removedCookies).toEqual([
+      {
+        partition: "persist:oa-servers",
+        url: "https://open-artifacts.app/",
+        name: "__Host-oa_session",
+      },
+      {
+        partition: "persist:oa-servers",
+        url: "https://open-artifacts.app/",
+        name: "oa_session",
+      },
+    ]);
+    removedCookies.length = 0;
+    callOrder.length = 0;
+
+    // 4. Sign-out revokes server session via POST /auth/logout BEFORE removing local cookies,
+    // and auth:status preserves the saved instanceOrigin while signedIn=false.
+    await mock.ipcHandlers.get("auth:sign-out")?.(
+      {
+        sender: mock.webContentsObj,
+        senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+      },
+      {},
+    );
+    expect(logoutCalls).toEqual([
+      {
+        url: "https://artifacts.leourbina.com/auth/logout",
+        method: "POST",
+        headers: {
+          Cookie: "__Host-oa_session=signed.cookie.payload",
+          Origin: "https://artifacts.leourbina.com",
+          "Sec-Fetch-Site": "same-origin",
+          "X-OA-Request": "1",
+        },
+      },
+    ]);
+    expect(
+      callOrder.indexOf("fetch:https://artifacts.leourbina.com/auth/logout"),
+    ).toBeLessThan(
+      callOrder.indexOf("cookie.remove:persist:oa-servers:__Host-oa_session"),
+    );
+    expect(removedCookies).toEqual([
+      {
+        partition: "persist:oa-servers",
+        url: "https://artifacts.leourbina.com/",
+        name: "__Host-oa_session",
+      },
+      {
+        partition: "persist:oa-servers",
+        url: "https://artifacts.leourbina.com/",
+        name: "oa_session",
+      },
+    ]);
+    expect(
+      await mock.ipcHandlers.get("auth:status")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+        },
+        {},
+      ),
+    ).toEqual({
+      signedIn: false,
+      instanceOrigin: "https://artifacts.leourbina.com",
+    });
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
   });
 });
