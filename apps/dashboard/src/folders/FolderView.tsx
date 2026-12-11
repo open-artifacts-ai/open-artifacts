@@ -691,13 +691,26 @@ export function FolderView({ folderId }: { folderId: string }) {
             </DropdownMenu>
           )}
         </div>
-        {/* Creation actions: New folder, Upload, + New (hidden on sealed/read-only) */}
-        {hasNewMenu && (
+        {/* Creation actions: New folder, Upload, + New (or legacy Select + ViewToggle + New when !headerV2) */}
+        {(hasNewMenu || !headerV2) && (
           <div
             className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
             data-folder-actions=""
           >
-            {canCreateFolder && (
+            {!headerV2 && hasManageablePages && (
+              <button
+                type="button"
+                className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
+                aria-pressed={effectiveSelecting}
+                onClick={() => setSelecting((prev) => !prev)}
+              >
+                {effectiveSelecting ? "Done" : "Select"}
+              </button>
+            )}
+            {!headerV2 && (
+              <ViewToggle view={view} onView={setView} label="Folder layout" />
+            )}
+            {headerV2 && canCreateFolder && (
               <button
                 type="button"
                 className="libv2-btn libv2-btn-mob-xs"
@@ -707,7 +720,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 <span className="libv2-mob-hide">New folder</span>
               </button>
             )}
-            {canCreatePage && (
+            {headerV2 && canCreatePage && (
               <button
                 type="button"
                 className="libv2-btn libv2-btn-mob-xs libv2-btn-icon"
@@ -718,7 +731,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 <Upload className="size-3.5" aria-hidden="true" />
               </button>
             )}
-            {headerV2 ? (
+            {headerV2 && hasNewMenu ? (
               <CreateArtifactMenu
                 trigger="header"
                 docs={canCreatePage ? docs : undefined}
@@ -734,7 +747,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                   canCreateFolder ? () => setDialog({ kind: "new" }) : undefined
                 }
               />
-            ) : isMobile ? (
+            ) : !headerV2 && hasNewMenu && isMobile ? (
               <button
                 type="button"
                 className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
@@ -743,7 +756,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 <Plus className="size-3.5" aria-hidden="true" />
                 New
               </button>
-            ) : (
+            ) : !headerV2 && hasNewMenu ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -788,7 +801,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-            )}
+            ) : null}
           </div>
         )}
       </div>
@@ -836,29 +849,6 @@ export function FolderView({ folderId }: { folderId: string }) {
             </span>
           }
         />
-      )}
-
-      {/* Legacy operator strip (headerV2 off): Select + ViewToggle only */}
-      {!headerV2 && (
-        <div
-          className="flex flex-wrap items-center gap-2"
-          data-folder-actions-legacy=""
-        >
-          {hasManageablePages && (
-            <button
-              type="button"
-              className={`libv2-btn libv2-btn-mob-xs${effectiveSelecting ? " libv2-btn-accent-soft" : ""}`}
-              aria-pressed={effectiveSelecting}
-              onClick={() => setSelecting((prev) => !prev)}
-            >
-              {effectiveSelecting ? "Done" : "Select"}
-            </button>
-          )}
-          <span className="flex-1" />
-          <div className="ml-auto flex items-center gap-2">
-            <ViewToggle view={view} onView={setView} label="Folder layout" />
-          </div>
-        </div>
       )}
 
       {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
