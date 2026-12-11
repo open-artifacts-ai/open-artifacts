@@ -330,9 +330,10 @@ test("authors and reopens desktop and mobile UI through Canvas and HTTP MCP", as
   test.setTimeout(180_000);
   page.setDefaultTimeout(12_000);
   await page.goto("/");
-  await page.getByRole("button", { name: "New Design" }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Workspace settings");
-  await page.getByRole("button", { name: "Create Design" }).click();
+  await page
+    .locator('[data-library-header-v2] [data-create-artifact-trigger="header"]')
+    .click();
+  await page.locator('[data-create-artifact-item="design"]').click();
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   const id = new URL(page.url()).pathname.split("/")[2];
   const client = new Client({ name: "Design authoring", version: "1.0.0" });
@@ -1324,12 +1325,13 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
   browserName,
 }) => {
   await page.goto("/");
-  const start = page.getByRole("button", { name: "New Design" });
+  await page
+    .locator('[data-library-header-v2] [data-create-artifact-trigger="header"]')
+    .click();
+  const start = page.locator('[data-create-artifact-item="design"]');
   await expect(start.locator("svg.lucide-palette")).toBeVisible();
   const shot = process.env.OA_DESIGN_SCREENSHOTS;
   await start.click();
-  await page.getByLabel("Name", { exact: true }).fill("Release Canvas");
-  await page.getByRole("button", { name: "Create Design" }).click();
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   const id = new URL(page.url()).pathname.split("/")[2];
   const client = new Client({ name: "Canvas Playwright", version: "1.0.0" });
@@ -2455,34 +2457,22 @@ test("design collaboration through the Library, properties, MCP and mobile pinne
   page,
   member,
 }) => {
-  await page.goto("/");
-  await page.getByRole("button", { name: "New Design" }).press("Enter");
-  await page.getByLabel("Name", { exact: true }).fill("Release Design");
-  await page.getByLabel("Template").selectOption("sample");
-  let createRequest: string | undefined;
-  let committedId: string | undefined;
-  await page.route("**/api/v1/design", async (route) => {
-    const { requestId } = route.request().postDataJSON() as {
-      requestId: string;
-    };
-    if (createRequest) {
-      expect(requestId).toBe(createRequest);
-      await route.continue();
-      return;
-    }
-    createRequest = requestId;
-    const committed = await route.fetch();
-    expect(committed.status()).toBe(201);
-    committedId = DesignCommitSchema.parse(await committed.json()).id;
-    await route.abort();
+  // library.header_v2 is GA: "+ New -> New design" creates a blank design
+  // directly, so seed the "sample" template via the idempotent create API.
+  const requestId = randomUUID();
+  const firstCreate = await page.request.post(DESIGN_CREATE_PATH, {
+    data: { title: "Release Design", template: "sample", requestId },
   });
-  const create = page.getByRole("button", { name: "Create Design" });
-  await create.press("Enter");
-  await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
-  await create.press("Enter");
-  await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
-  const id = new URL(page.url()).pathname.split("/")[2] ?? "";
+  expect(firstCreate.status()).toBe(201);
+  const committedId = DesignCommitSchema.parse(await firstCreate.json()).id;
+  const retryCreate = await page.request.post(DESIGN_CREATE_PATH, {
+    data: { title: "Release Design", template: "sample", requestId },
+  });
+  expect(retryCreate.status()).toBe(201);
+  const id = DesignCommitSchema.parse(await retryCreate.json()).id;
   expect(id).toBe(committedId);
+  await page.goto(viewerPath(id));
+  await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   const welcome = artifactFrame(page).frameLocator(
     'iframe[title="welcome board"]',
   );
@@ -3272,12 +3262,12 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
     await page.keyboard.press("Enter");
   };
 
-  await activate(page.getByRole("button", { name: "New Design", exact: true }));
-  await tabTo(page.getByLabel("Name", { exact: true }));
-  await page.keyboard.type("Keyboard catalog");
   await activate(
-    page.getByRole("button", { name: "Create Design", exact: true }),
+    page.locator(
+      '[data-library-header-v2] [data-create-artifact-trigger="header"]',
+    ),
   );
+  await activate(page.locator('[data-create-artifact-item="design"]'));
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   await activate(
     page.getByRole("button", { name: "Artboard and container", exact: true }),
@@ -3855,11 +3845,10 @@ test("authors add and rename pages while recovering a failed save on desktop", a
 }) => {
   await page.setViewportSize({ width: 1280, height: 844 });
   await page.goto("/");
-  await page.getByRole("button", { name: "New Design", exact: true }).click();
-  await page.getByLabel("Name", { exact: true }).fill("Page organization");
   await page
-    .getByRole("button", { name: "Create Design", exact: true })
+    .locator('[data-library-header-v2] [data-create-artifact-trigger="header"]')
     .click();
+  await page.locator('[data-create-artifact-item="design"]').click();
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   const id = new URL(page.url()).pathname.split("/")[2];
   const navigation = page.getByRole("navigation", { name: "Design pages" });
