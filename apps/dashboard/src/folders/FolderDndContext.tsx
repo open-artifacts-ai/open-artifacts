@@ -561,15 +561,28 @@ const FolderDndCtx = createContext<FolderDndContextValue>(NOOP_CTX);
 
 export const useFolderDnd = () => useContext(FolderDndCtx);
 
-let transparentDragImg: HTMLCanvasElement | null = null;
-function getTransparentDragImage(): HTMLCanvasElement | null {
-  if (typeof document === "undefined") return null;
-  if (!transparentDragImg) {
-    const c = document.createElement("canvas");
-    c.width = 1;
-    c.height = 1;
-    transparentDragImg = c;
-  }
+/** 1x1 transparent GIF. CSP `img-src` allows `data:` (apps/server/src/http/middleware.ts). */
+export const TRANSPARENT_DRAG_IMAGE_SRC =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+function createTransparentDragImage(): HTMLImageElement | null {
+  if (typeof Image === "undefined") return null;
+  const img = new Image(1, 1);
+  img.alt = "";
+  img.src = TRANSPARENT_DRAG_IMAGE_SRC;
+  return img;
+}
+
+/**
+ * #4328: `setDragImage` only honors a detached element when it is a loaded
+ * `HTMLImageElement`; Chrome and Safari ignore a detached `<canvas>` and draw
+ * the native drag snapshot over the `.oa-dnd-ghost` pill. Created on module
+ * load so the image has decoded (`complete`) before the first `dragstart`.
+ */
+let transparentDragImg: HTMLImageElement | null = createTransparentDragImage();
+
+export function getTransparentDragImage(): HTMLImageElement | null {
+  if (!transparentDragImg) transparentDragImg = createTransparentDragImage();
   return transparentDragImg;
 }
 
