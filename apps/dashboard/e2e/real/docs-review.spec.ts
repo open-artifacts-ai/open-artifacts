@@ -33,7 +33,12 @@ test("Docs editor saves through the real local room and survives reload", async 
   await page.keyboard.type(" Locally saved proof.");
   await expect.poll(stored).toBeGreaterThan(0);
   await expect(editor).toContainText("Locally saved proof.");
-  await expect(page.locator('.oa-docstate[data-state="saved"]')).toBeVisible();
+  // Main's quiet chrome (#4139) hides normal Saved/Saving. The wire ACK above
+  // proves storage; the reload below independently proves the edit survives.
+  await expect(page.locator(".oa-docstate")).toHaveCount(0);
+  await expect(
+    page.getByRole("status").filter({ hasText: /Saving|Saved/ }),
+  ).toHaveCount(0);
   await page.reload();
   await expect(editor).toContainText("Locally saved proof.");
   await page.screenshot({
