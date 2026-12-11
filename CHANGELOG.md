@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.419.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.0...v0.419.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **bus:** T3 Code project-root cwd, no claude-code twin, rename sync, and --t3code-oauth setup ([#4299](https://github.com/open-artifacts-ai/open-artifacts/issues/4299)) ([#4301](https://github.com/open-artifacts-ai/open-artifacts/issues/4301)) ([16a2246](https://github.com/open-artifacts-ai/open-artifacts/commit/16a2246551cfcbb3d0cf36f31ce496ecc2835de8))
+
 ## [0.419.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.418.0...v0.419.0) (2026-12-11)
 
 
