@@ -4322,6 +4322,20 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   display: inline-block;
 }
 
+/* #4232 Slice 3: Suggesting mode selection (DoR Bms6qWKRAGGem2U9 v3 `.canvas-suggesting`). */
+.canvas-suggesting .oa-slides-cv-el.selected {
+  border-color: #5bc77f;
+  background: rgba(91, 199, 127, 0.08);
+}
+
+.canvas-suggesting .oa-slides-cv-el.selected .oa-slides-h-dot {
+  border-color: #157a3a;
+}
+
+.canvas-suggesting .oa-slides-cv-el.selected .oa-slides-cv-dim-pill {
+  background: #157a3a;
+}
+
 .oa-slides-fb-t {
   font-weight: 700;
   font-size: 13px;
@@ -4520,11 +4534,13 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     pointer-events: auto;
     z-index: 2;
   }
+  /* #4232 Slice 3 (Design sign-off): hug content, centered, as at 1280px. */
   .oa-slides-bottom-dock .oa-float-pill {
-    width: 100%;
-    max-width: 100%;
+    display: flex;
+    width: fit-content;
+    max-width: calc(100% - 16px);
+    margin-inline: auto;
     flex-wrap: nowrap;
-    justify-content: space-between;
     border-radius: 12px;
     gap: 2px;
     padding: 4px 5px;
