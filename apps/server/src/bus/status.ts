@@ -7,6 +7,12 @@
  * Both live in SQLite, so a pending update survives an eviction. Every close
  * clears all five (STATUS_CLEAR in the close statements, clearStatus on a
  * reopen).
+ *
+ * #4138: `status_seen_at` is when the agent last sent any status frame (a
+ * refresh, even one equal to the applied status). A `working` status not
+ * refreshed within WORKING_STATUS_TTL_MS reads as `idle` with no label
+ * (statusFields, statusWire, BusHub.busyOf): `status_at` keeps when the work
+ * started, so a refresh extends the TTL without resetting the busy duration.
  */
 import {
   type AgentStatus,
@@ -19,12 +25,14 @@ import {
   STATUS_WINDOW_MS,
   StatusLabelSchema,
   StatusStateSchema,
+  workingExpired,
+  workingExpiresAt,
 } from "@oa/bus-protocol";
 import { iso } from "./dto.js";
 
 /** SET clause clearing applied/pending status and daemon-set waiting state (no values). */
 export const STATUS_CLEAR =
-  "status = null, status_label = null, status_at = null, status_next = null, status_due = null, waiting_kind = null, waiting_label = null, waiting_since = null, waiting_notified_at = null";
+  "status = null, status_label = null, status_at = null, status_seen_at = null, status_next = null, status_due = null, waiting_kind = null, waiting_label = null, waiting_since = null, waiting_notified_at = null";
 
 /** #3363: wait duration before notifying the owner once per wait. */
 export const WAITING_NOTIFY_MS = 5 * 60_000;
@@ -53,9 +61,10 @@ function set(
   now: number,
 ): void {
   sql.exec(
-    "update agents set status = ?, status_label = ?, status_at = ?, status_next = null, status_due = null where id = ?",
+    "update agents set status = ?, status_label = ?, status_at = ?, status_seen_at = ?, status_next = null, status_due = null where id = ?",
     s.state,
     s.label ?? null,
+    now,
     now,
     agentId,
   );
@@ -67,7 +76,8 @@ function set(
  * window closes (the caller arms the alarm for `due`). An update equal to
  * the applied one (state and cleaned label) is no change: nothing is
  * written but a pending update is dropped (this one supersedes it), and
- * `status_at` keeps when the shown status was first applied.
+ * `status_at` keeps when the shown status was first applied. Every update,
+ * applied or not, refreshes `status_seen_at` (#4138: the `working` TTL).
  */
 export function applyStatus(
   sql: SqlStorage,
@@ -79,15 +89,26 @@ export function applyStatus(
   const next: AgentStatus =
     label === null ? { state: s.state } : { state: s.state, label };
   const row = sql
-    .exec<{ at: number | null; state: string | null; label: string | null }>(
-      "select status_at as at, status as state, status_label as label from agents where id = ? and live = 1",
+    .exec<{
+      at: number | null;
+      seen: number | null;
+      state: string | null;
+      label: string | null;
+    }>(
+      "select status_at as at, status_seen_at as seen, status as state, status_label as label from agents where id = ? and live = 1",
       agentId,
     )
     .toArray()[0];
   if (row === undefined) return { applied: false, due: null };
-  if (row.state === next.state && row.label === label) {
+  // #4138: re-saying an expired `working` starts a new span (fresh status_at).
+  if (
+    row.state === next.state &&
+    row.label === label &&
+    !workingExpired(row.state, row.at, row.seen, now)
+  ) {
     sql.exec(
-      "update agents set status_next = null, status_due = null where id = ? and status_due is not null",
+      "update agents set status_seen_at = ?, status_next = null, status_due = null where id = ?",
+      now,
       agentId,
     );
     return { applied: false, due: null };
@@ -98,9 +119,10 @@ export function applyStatus(
   }
   const due = row.at + STATUS_WINDOW_MS;
   sql.exec(
-    "update agents set status_next = ?, status_due = ? where id = ?",
+    "update agents set status_next = ?, status_due = ?, status_seen_at = ? where id = ?",
     JSON.stringify(next),
     due,
+    now,
     agentId,
   );
   return { applied: false, due };
@@ -170,19 +192,29 @@ export type StatusCols = {
   status?: string | null;
   statusLabel?: string | null;
   statusAt?: number | null;
+  /** #4138: last status frame (refresh), ms; null on rows from before it. */
+  statusSeenAt?: number | null;
 };
 
 /**
  * A row's applied status as REST fields, or {} when it has none or a stored
- * value no longer validates (the agent is still listed).
+ * value no longer validates (the agent is still listed). #4138: a `working`
+ * status expired by `now` (WORKING_STATUS_TTL_MS past its last refresh) reads
+ * as `idle` since it expired, with no label.
  */
-export function statusFields(r: StatusCols): {
+export function statusFields(
+  r: StatusCols,
+  now: number,
+): {
   status?: AgentStatus["state"];
   statusLabel?: string;
   statusAt?: string;
 } {
   const state = StatusStateSchema.safeParse(r.status);
   if (!state.success || typeof r.statusAt !== "number") return {};
+  const expires = workingExpiresAt(state.data, r.statusAt, r.statusSeenAt);
+  if (expires !== null && now >= expires)
+    return { status: "idle", statusAt: iso(expires) };
   const label =
     typeof r.statusLabel === "string" &&
     StatusLabelSchema.safeParse(r.statusLabel).success
@@ -196,12 +228,15 @@ export function statusFields(r: StatusCols): {
 }
 
 /** The same, as roster row (wire) fields. */
-export function statusWire(r: StatusCols): {
+export function statusWire(
+  r: StatusCols,
+  now: number,
+): {
   status?: AgentStatus["state"];
   status_label?: string;
   status_at?: string;
 } {
-  const f = statusFields(r);
+  const f = statusFields(r, now);
   if (f.status === undefined || f.statusAt === undefined) return {};
   return {
     status: f.status,

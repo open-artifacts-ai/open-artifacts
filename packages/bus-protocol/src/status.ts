@@ -65,3 +65,39 @@ export type AgentStatus = z.infer<typeof AgentStatusSchema>;
 
 /** The coalescing window for status updates. */
 export const STATUS_WINDOW_MS = 5000;
+
+/**
+ * #4138: how long a `working` status stays live without a refresh. `set_status`
+ * is manual, so an agent that said `working` and then finished its turn would
+ * otherwise show `working` (and "busy for N hr") forever. Past this, readers
+ * treat it as `idle` with no label.
+ */
+export const WORKING_STATUS_TTL_MS = 15 * 60_000;
+
+/**
+ * #4138: when a `working` status expires (ms): its last refresh (`seenAt`, else
+ * when it was applied, `statusAt`) plus WORKING_STATUS_TTL_MS. Null when the
+ * state is not `working` or no time is known.
+ */
+export function workingExpiresAt(
+  state: unknown,
+  statusAt: unknown,
+  seenAt?: unknown,
+): number | null {
+  if (state !== "working") return null;
+  const n = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+  const fresh = n(seenAt) ?? n(statusAt);
+  return fresh === null ? null : fresh + WORKING_STATUS_TTL_MS;
+}
+
+/** #4138: true when `state` is `working` and it expired by `now`. */
+export function workingExpired(
+  state: unknown,
+  statusAt: unknown,
+  seenAt: unknown,
+  now: number,
+): boolean {
+  const due = workingExpiresAt(state, statusAt, seenAt);
+  return due !== null && now >= due;
+}

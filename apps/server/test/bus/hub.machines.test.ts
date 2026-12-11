@@ -319,14 +319,16 @@ describe("hub machines", () => {
     const busyAt = now - 25 * 60_000;
     await inHub(h, (_, s) => {
       const sql = s.storage.sql;
-      // 1. Live + connected + working (identity lookup)
+      // 1. Live + connected + working (identity lookup); refreshed just now
+      // (#4138), so 25 min of work is still live and keeps its since.
       sql.exec(
-        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at)
-         values ('a-work', ?, 'ns', 'OA Agy Link', 'codex', ?, 'r1', 0, 1, ?, 'id-work', 'working', ?)`,
+        `insert into agents (id, org_id, namespace, name, kind, machine_id, native_ref, global, live, updated_at, identity_id, status, status_at, status_seen_at)
+         values ('a-work', ?, 'ns', 'OA Agy Link', 'codex', ?, 'r1', 0, 1, ?, 'id-work', 'working', ?, ?)`,
         OWNER_ORG_ID,
         onlineId,
         now,
         busyAt,
+        now,
       );
       // 2. Live + connected + idle (no busySince)
       sql.exec(
