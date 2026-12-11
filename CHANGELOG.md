@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.432.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.1...v0.432.0) (2026-12-11)
+
+
+### Features
+
+* **inbox:** unified 3-radio Notifications + Inbox routing and DeviceBanner Turn off ([#4378](https://github.com/open-artifacts-ai/open-artifacts/issues/4378)) ([#4393](https://github.com/open-artifacts-ai/open-artifacts/issues/4393)) ([e5bedde](https://github.com/open-artifacts-ai/open-artifacts/commit/e5bedde883a28d5b0bcf7dc7381db8cadb20ba20))
+* **memory:** pending-approval badges, scope subtitles & owner move controls ([#4383](https://github.com/open-artifacts-ai/open-artifacts/issues/4383)) ([#4402](https://github.com/open-artifacts-ai/open-artifacts/issues/4402)) ([5f7cdf9](https://github.com/open-artifacts-ai/open-artifacts/commit/5f7cdf946af7689bfe3921b44ea13ee0298a7bcd))
+
 ## [0.431.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.431.0...v0.431.1) (2026-12-11)
 
 

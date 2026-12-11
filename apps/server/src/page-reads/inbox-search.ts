@@ -8,6 +8,7 @@ import {
   isNull,
   lt,
   lte,
+  notInArray,
   or,
   sql,
 } from "drizzle-orm";
@@ -54,7 +55,10 @@ export type InboxSearchUpdateRow = {
 };
 
 type UserCaller = Extract<RequestCaller, { kind: "user" }>;
-type ReadOpts = { excludeMemory?: boolean };
+type ReadOpts = {
+  excludeMemory?: boolean;
+  interrupt?: "everything" | "mentions" | "none";
+};
 
 /**
  * ACL-scoped update rows for `who` (up to MAX_SEARCH_UPDATES, newest first),
@@ -94,6 +98,9 @@ export async function readInboxUpdateRows(
         ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
+        opts?.interrupt === "everything"
+          ? notInArray(inboxItems.kind, ["reply", "share"])
+          : undefined,
         eq(inboxItems.userId, who.user.id),
         eq(inboxItems.level, "update"),
         isNull(artifacts.deletedAt),
@@ -845,6 +852,9 @@ export async function readInboxUnreadUpdatesPage(
         ),
         listFilterSql(who, "all"),
         opts?.excludeMemory ? notSealedPageSql() : undefined,
+        opts?.interrupt === "everything"
+          ? notInArray(inboxItems.kind, ["reply", "share"])
+          : undefined,
         eq(inboxItems.userId, who.user.id),
         eq(inboxItems.level, "update"),
         isNull(inboxItems.readAt),
@@ -867,6 +877,90 @@ export async function readInboxUnreadUpdatesPage(
     rows: page,
     next: more && last ? encodeUnreadCursor(last.createdAt, last.id) : null,
   };
+}
+
+/**
+ * #4378: unread reply+share rows stored as 'update' that are dynamically
+ * promoted into Needs you when interrupt === 'everything'. Oldest first,
+ * capped at 200.
+ */
+export async function readPromotedInboxItems(
+  env: Env,
+  who: UserCaller,
+  opts?: ReadOpts,
+): Promise<InboxSearchUpdateRow[]> {
+  requestCallerOf(who);
+  return (await pageDb(env)
+    .select({
+      id: inboxItems.id,
+      kind: inboxItems.kind,
+      artifactId: inboxItems.artifactId,
+      title: artifacts.title,
+      threadId: inboxItems.threadId,
+      commentId: inboxItems.commentId,
+      actor: inboxItems.actor,
+      excerpt: inboxItems.excerpt,
+      agentName: inboxItems.agentName,
+      createdAt: inboxItems.createdAt,
+      readAt: inboxItems.readAt,
+    })
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        readableSql(who),
+        or(
+          eq(inboxItems.kind, "share"),
+          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+        ),
+        listFilterSql(who, "all"),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        eq(inboxItems.userId, who.user.id),
+        eq(inboxItems.level, "update"),
+        isNull(inboxItems.readAt),
+        isNull(artifacts.deletedAt),
+        inArray(inboxItems.kind, ["reply", "share"]),
+      ),
+    )
+    .orderBy(inboxItems.createdAt, inboxItems.id)
+    .limit(200)) as InboxSearchUpdateRow[];
+}
+
+/**
+ * #4378: count of unread reply+share rows promoted into Needs you when
+ * interrupt === 'everything'.
+ */
+export async function countPromotedInboxItems(
+  env: Env,
+  who: UserCaller,
+  opts?: ReadOpts,
+): Promise<number> {
+  requestCallerOf(who);
+  const rows = await pageDb(env)
+    .select({ n: sql<number>`count(*)` })
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        readableSql(who),
+        or(
+          eq(inboxItems.kind, "share"),
+          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+        ),
+        listFilterSql(who, "all"),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        eq(inboxItems.userId, who.user.id),
+        eq(inboxItems.level, "update"),
+        isNull(inboxItems.readAt),
+        isNull(artifacts.deletedAt),
+        inArray(inboxItems.kind, ["reply", "share"]),
+      ),
+    );
+  return rows[0]?.n ?? 0;
 }
 
 /**

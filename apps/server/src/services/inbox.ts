@@ -12,8 +12,10 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
+  countPromotedInboxItems,
   type RequestCaller,
   readInboxUnreadUpdatesPage,
+  readPromotedInboxItems,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -42,6 +44,7 @@ import {
   laterWhen,
   recordLater,
 } from "./inbox-later.js";
+import { getPrefs } from "./notification-prefs.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
 export const NEEDS_YOU_MAX = 200;
@@ -113,6 +116,10 @@ export async function needsYouCount(
   opts?: InboxOpts,
 ): Promise<number> {
   const now = Date.now();
+  // #4378: read the user's interrupt pref for dynamic promotion.
+  const enriched = opts?.interrupt
+    ? opts
+    : { ...opts, interrupt: (await getPrefs(env, caller.user.id)).interrupt };
   // #2762: an item put off and not yet back is not counted (the bell leaves it out).
   const r = await getDb(env)
     .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
@@ -149,6 +156,16 @@ export async function needsYouCount(
         sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${now})`,
       ),
     );
+  // #4378: when interrupt === 'everything', count unread reply+share items
+  // stored as 'update' that are dynamically promoted into Needs you.
+  const promoted =
+    enriched.interrupt === "everything"
+      ? await countPromotedInboxItems(
+          env,
+          caller as Extract<RequestCaller, { kind: "user" }>,
+          enriched,
+        )
+      : 0;
   const machines = (
     await machineUpdateNotices(env, caller.user.id, now)
   ).filter((row) => (away.get(machineItemId(row)) ?? 0) <= now);
@@ -158,6 +175,7 @@ export async function needsYouCount(
     (r[0]?.n ?? 0) +
       shown.length +
       (m[0]?.n ?? 0) +
+      promoted +
       roles.length +
       machines.length,
     NEEDS_YOU_MAX,
@@ -495,43 +513,69 @@ export async function inboxOf(
   cursor?: string,
   opts?: InboxOpts,
 ): Promise<Inbox> {
-  const [asks, requests, roles, mentionRows, page, unread, awayRow] =
-    await Promise.all([
-      needsYou(env, caller, opts),
-      heldRequestItems(env, caller, opts).catch((e) => {
-        logWarn("inbox_held_requests_failed", e);
-        return [] as InboxItem[];
-      }),
-      roleItems(env, caller).catch((e) => {
-        logWarn("inbox_roles_failed", e);
-        return [] as InboxItem[];
-      }),
-      // #2770: people who @mentioned me, still waiting.
-      mentionsOfMe(env, caller, opts).catch((e) => {
-        logWarn("inbox_mentions_failed", e);
-        return [] as ItemRow[];
-      }),
-      opts?.unreadOnly
-        ? readInboxUnreadUpdatesPage(
-            env,
-            caller as Extract<RequestCaller, { kind: "user" }>,
-            cursor,
-            opts,
-          )
-        : updatesPage(env, caller, cursor, opts),
-      unreadUpdateCount(env, caller, opts),
-      // "While you were away": the quiet-hours summary, on the first page only.
-      cursor
-        ? Promise.resolve(null)
-        : awayItem(env, caller, Date.now(), opts).catch((e) => {
-            logWarn("inbox_away_failed", e);
-            return null;
-          }),
-    ]);
+  // #4378: enrich opts with the user's interrupt pref for dynamic promotion.
+  const prefs = await getPrefs(env, caller.user.id);
+  const enriched: InboxOpts = { ...opts, interrupt: prefs.interrupt };
+  const [
+    asks,
+    requests,
+    roles,
+    mentionRows,
+    promotedRows,
+    page,
+    unread,
+    awayRow,
+  ] = await Promise.all([
+    needsYou(env, caller, opts),
+    heldRequestItems(env, caller, opts).catch((e) => {
+      logWarn("inbox_held_requests_failed", e);
+      return [] as InboxItem[];
+    }),
+    roleItems(env, caller).catch((e) => {
+      logWarn("inbox_roles_failed", e);
+      return [] as InboxItem[];
+    }),
+    // #2770: people who @mentioned me, still waiting.
+    mentionsOfMe(env, caller, opts).catch((e) => {
+      logWarn("inbox_mentions_failed", e);
+      return [] as ItemRow[];
+    }),
+    // #4378: when interrupt === 'everything', promote unread reply+share items.
+    prefs.interrupt === "everything"
+      ? readPromotedInboxItems(
+          env,
+          caller as Extract<RequestCaller, { kind: "user" }>,
+          enriched,
+        ).catch((e) => {
+          logWarn("inbox_promoted_failed", e);
+          return [] as ItemRow[];
+        })
+      : Promise.resolve([] as ItemRow[]),
+    opts?.unreadOnly
+      ? readInboxUnreadUpdatesPage(
+          env,
+          caller as Extract<RequestCaller, { kind: "user" }>,
+          cursor,
+          enriched,
+        )
+      : updatesPage(env, caller, cursor, enriched),
+    unreadUpdateCount(env, caller, enriched),
+    // "While you were away": the quiet-hours summary, on the first page only.
+    cursor
+      ? Promise.resolve(null)
+      : awayItem(env, caller, Date.now(), opts).catch((e) => {
+          logWarn("inbox_away_failed", e);
+          return null;
+        }),
+  ]);
   // Waiting agents first, then what needs an approval (asks and requests, oldest first), then the rest.
   const byAge = (a: InboxItem, b: InboxItem) =>
     a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0;
   const mentions = (await itemsOf(env, caller, mentionRows)).map(
+    (i): InboxItem => ({ ...i, level: "needs_you", urgency: "plain" }),
+  );
+  // #4378: promoted reply+share items shown in Needs you as plain urgency.
+  const promoted = (await itemsOf(env, caller, promotedRows)).map(
     (i): InboxItem => ({ ...i, level: "needs_you", urgency: "plain" }),
   );
   const ordered = [
@@ -546,6 +590,7 @@ export async function inboxOf(
         (i) => i.urgency !== "waiting" && i.urgency !== "approval",
       ),
       ...mentions,
+      ...promoted,
       ...(await machineItems(env, caller)),
     ].sort(byAge),
   ];

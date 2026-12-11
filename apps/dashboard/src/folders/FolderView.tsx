@@ -481,6 +481,7 @@ export function FolderView({ folderId }: { folderId: string }) {
         hasNextPage={Boolean(childrenQ.hasNextPage)}
         isFetchingNextPage={childrenQ.isFetchingNextPage}
         onLoadMore={() => void childrenQ.fetchNextPage()}
+        isOwner={isPersonal && folder.spaceId === meId}
       />
     );
   }

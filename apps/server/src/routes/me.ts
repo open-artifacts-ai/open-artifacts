@@ -131,11 +131,15 @@ async function toMe(
   // #2512: the header badge, from one indexed query (no bus lookups). A
   // failure leaves it out: /me still answers.
   const memoryOpts = { excludeMemory: !interactiveSession(c) };
-  if (who0.kind === "user") {
+  const whoReq = requestCaller(c);
+  if (whoReq.kind === "user") {
     try {
+      // #4378: read prefs once for both counts so promotion is consistent.
+      const prefs = await getPrefs(c.env, whoReq.user.id);
+      const enriched = { ...memoryOpts, interrupt: prefs.interrupt } as const;
       me.inbox = {
-        needsYou: await needsYouCount(c.env, who0, memoryOpts),
-        unreadUpdates: await unreadUpdateCount(c.env, who0, memoryOpts),
+        needsYou: await needsYouCount(c.env, whoReq, enriched),
+        unreadUpdates: await unreadUpdateCount(c.env, whoReq, enriched),
       };
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
@@ -481,7 +485,10 @@ export function mountMe(app: AppType): void {
   app.post(R.meInboxReadAll, async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    return c.json({ read: await markAllRead(c.env, user.id) });
+    const prefs = await getPrefs(c.env, user.id);
+    return c.json({
+      read: await markAllRead(c.env, user.id, { interrupt: prefs.interrupt }),
+    });
   });
 
   // Session (CSRF-guarded by csrf() in createApp) or PAT; guests included.
