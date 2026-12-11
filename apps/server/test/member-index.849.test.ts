@@ -24,7 +24,11 @@ import {
   memberIndexTick,
   RATE_BACKOFF_MS,
 } from "../src/services/member-index.js";
-import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
+import {
+  eraseMember,
+  SYSTEM_ACTOR,
+  setUserStatus,
+} from "../src/services/members.js";
 import { direct, TEST_BROKER_KEY } from "./auth-helpers.js";
 
 // The contract's D2 vectors.
@@ -240,6 +244,32 @@ describe("outbox triggers (migration 0096)", () => {
     await env.DB.prepare("delete from member_index_outbox").run();
     await setUserStatus(E, id, "suspended", "directory_suspend", SYSTEM_ACTOR);
     expect(await outbox()).toContain(e);
+  });
+});
+
+describe("outbox on an install that keeps no index", () => {
+  beforeEach(reset);
+
+  it("a cron tick without the gate empties the outbox", async () => {
+    await seed(uniqEmail("p1"));
+    await seed(uniqEmail("p2"));
+    expect((await outbox()).length).toBe(2);
+    // No LOGIN gate: not ready, nothing will ever drain it.
+    await memberIndexTick(E, () => Date.now());
+    expect(await outbox()).toEqual([]);
+  });
+
+  it("erasing a member leaves no row with their old address", async () => {
+    const e = uniqEmail("gone");
+    const id = await seed(e, { status: "removed" });
+    await eraseMember(E, id, SYSTEM_ACTOR);
+    const row = await env.DB.prepare(
+      "select erased_at as at from users where id = ?",
+    )
+      .bind(id)
+      .first<{ at: number | null }>();
+    expect(row?.at).not.toBeNull();
+    expect(await outbox()).not.toContain(e);
   });
 });
 

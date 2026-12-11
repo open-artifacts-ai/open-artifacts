@@ -128,6 +128,9 @@ export function memberIndexReady(env: Env): boolean {
   );
 }
 
+/** Rows an install that keeps no index drops from the outbox per cron tick. */
+const PURGE_BATCH = 1000;
+
 const READ_SETTING = "select value from settings where key = ?1";
 const WRITE_SETTING = `insert into settings (key, value) values (?1, ?2)
   on conflict (key) do update set value = excluded.value`;
@@ -418,7 +421,16 @@ export async function memberIndexTick(
   now: () => number = Date.now,
 ): Promise<void> {
   try {
-    if (!memberIndexReady(env)) return;
+    if (!memberIndexReady(env)) {
+      // No index is kept here, so nothing drains the outbox: its addresses must
+      // not pile up. The first full sync after the index is enabled repairs it.
+      await stmt(
+        env.DB,
+        `delete from member_index_outbox where id in
+           (select id from member_index_outbox order by id limit ${PURGE_BATCH})`,
+      ).run();
+      return;
+    }
     if (await backedOff(env, now())) return;
     let full = await readFull(env);
     // An expired lease means the sync was abandoned: a new gen starts below.

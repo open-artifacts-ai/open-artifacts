@@ -342,6 +342,34 @@ describe("gateway entry: this install's own rules, every call", () => {
     expect(await reason(u, { grantId })).toBe("revoked");
   });
 
+  it("revoked for a grant this install has never seen, issued before the revocation", async () => {
+    const u = await member();
+    const before = Date.now() - 1_000;
+    await revokeAllGrants(G, u.id);
+    // Never called here: no gateway_grants row existed to update.
+    expect(await reason(u, { issuedAt: before })).toBe("revoked");
+    // A grant minted after the revocation is fine.
+    expect(await reason(u, { issuedAt: Date.now() + 5_000 })).toBeUndefined();
+  });
+
+  it("stale_grant for a member erased and re-invited at the same address", async () => {
+    const email = uniq("gw", "a.com");
+    const old = await member({ email });
+    await env.DB.prepare("delete from users where id = ?").bind(old.id).run();
+    // The same address comes back as a new person, created later.
+    await member({ email, createdAt: 50_000 });
+    expect(await reason({ email }, { issuedAt: 40_000 })).toBe("stale_grant");
+    expect(await reason({ email }, { issuedAt: 50_001 })).toBeUndefined();
+  });
+
+  it("policy:outsider_off for an outside guest row (email code rule, outside sharing off)", async () => {
+    const u = await member({
+      email: uniq("gw", "outside.test"),
+      role: "guest",
+    });
+    expect(await reason(u)).toBe("policy:outsider_off");
+  });
+
   it("cannot_connect for a restricted member", async () => {
     // Admitted by the code rule, but a capped caller never connects agents.
     const u = await member({ restricted: true });
@@ -469,6 +497,9 @@ describe("gateway entry: tools/list parity with a token call", () => {
   // sends no outside email while the hosted opt-out list is on (services/shares.ts).
   const LOGIN_DEPENDENT_TOOLS = ["share_artifact"];
 
+  // The PAT call stands in for the dispatch path: the OAuth path and a PAT
+  // build the same server (createServer) from the same user and gates, and an
+  // OAuth grant needs the full authorize flow to mint here.
   it("lists the same tools as a PAT call under the same gates", async () => {
     const u = await member();
     const pat = await createPat(env, u.id, "parity");

@@ -35,6 +35,7 @@ import {
 } from "./analytics.js";
 import { guardMcpEntry, linkOrUnlinked } from "./entry.js";
 import type { MemoryCredential } from "./memory-auth.js";
+import { gatewayCutoffKey } from "./oauth-api.js";
 import { capMcpBody, createServer, mcpHandler } from "./server.js";
 
 /** The one props version this install understands (D8). */
@@ -140,6 +141,12 @@ async function serveGatewayMcpUnguarded(
     (statusChangedAt !== null && p.issuedAt <= statusChangedAt)
   )
     return refused("stale_grant");
+  // 6b. A revocation of all this person's grants reaches a grant this install
+  // has never seen too: nothing minted at or before it is honoured.
+  const cutoff = await stmt(env.DB, "select value from settings where key = ?1")
+    .bind(gatewayCutoffKey(user.id))
+    .first<{ value: string }>();
+  if (cutoff && p.issuedAt <= Number(cutoff.value)) return refused("revoked");
   // 7. The grant is bound to the first person it called as, and can be revoked.
   const now = Date.now();
   await stmt(env.DB, GRANT_INSERT).bind(p.grantId, user.id, now).run();
