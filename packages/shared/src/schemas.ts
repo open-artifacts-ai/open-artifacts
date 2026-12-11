@@ -777,7 +777,15 @@ const restListQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
 ) =>
   listQueryObject(format, limit)
     // Keep agentVia last in the published schema key order.
-    .extend({ asks: AsksFilterSchema.optional(), ...listAgentVia })
+    .extend({
+      asks: AsksFilterSchema.optional(),
+      /**
+       * #4372: only pages in no folder (the Library root). Ignored with
+       * `folderId`. REST only: the MCP tool keeps its cross-folder list.
+       */
+      unfiled: z.union([z.boolean(), z.stringbool()]).optional(),
+      ...listAgentVia,
+    })
     .refine(...spaceScopeNeedsId);
 const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
 const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();

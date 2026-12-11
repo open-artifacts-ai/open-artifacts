@@ -262,6 +262,7 @@ export function SearchBox() {
       <Input
         ref={input}
         type="search"
+        data-library-search=""
         aria-label={scopeName ? `Search in ${scopeName}` : "Search artifacts"}
         placeholder={
           scopeName

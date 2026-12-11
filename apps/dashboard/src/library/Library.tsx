@@ -64,6 +64,7 @@ import { LibraryIcon } from "./icons";
 import {
   LibraryEmptyMatchV2,
   LibraryErrorV2,
+  LibraryOrganizedEmpty,
   LibraryToolbarV2,
 } from "./LibraryHeaderV2";
 import { LibraryItems } from "./LibraryItems";
@@ -218,8 +219,20 @@ export function Library({ scope }: { scope: Scope }) {
       search: (prev: Record<string, unknown>) => ({ ...prev, ...patch }),
     } as never);
 
+  const foldersEnabled = useFlag("folders.enabled");
+  const filtered = Boolean(format || agent || agentVia || asks || audience);
+  const guest = me.status === "authed" && me.me.user.role === "guest";
+  // #4372: the unfiltered Library root (the views that draw the Folders strip)
+  // lists only unfiled pages; a filter, Shared with me, Team, a guest's home
+  // and Search stay cross-folder.
+  const unfiled =
+    foldersEnabled &&
+    !filtered &&
+    !guest &&
+    (scope === "all" || scope === "mine");
   const q = useLibraryQuery({
     scope,
+    unfiled: unfiled || undefined,
     format,
     agent,
     agentVia,
@@ -288,7 +301,6 @@ export function Library({ scope }: { scope: Scope }) {
   }
   const agents = [...seenAgents.current].sort();
   const authedMe = me.status === "authed" ? me.me : null;
-  const guest = authedMe?.user.role === "guest";
   const meId = authedMe?.user.id;
   const org = authedMe?.instance.name ?? "";
   // #4163: Q2 multi-member workspace check + unified Agent catalog (ONLY when flag is on).
@@ -365,7 +377,6 @@ export function Library({ scope }: { scope: Scope }) {
   // stays readable in the empty text.
   const frozen = useFrozen();
   const sentinel = useSentinel(q);
-  const foldersEnabled = useFlag("folders.enabled");
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const dnd = useFolderDnd();
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -396,7 +407,6 @@ export function Library({ scope }: { scope: Scope }) {
     }
   }, [selecting, hasManageableItems]);
 
-  const filtered = Boolean(format || agent || agentVia || asks || audience);
   const canPublishHere =
     personal || myRole === "editor" || myRole === "manager";
   // Personal-root folder creation is permitted for the personal owner even under a plan cap
@@ -469,6 +479,15 @@ export function Library({ scope }: { scope: Scope }) {
     !filtered &&
     scope === "all" &&
     !showRevoked;
+
+  // #4372: "Search all artifacts" focuses the header search, else opens Search.
+  const focusSearch = () => {
+    const box = document.querySelector<HTMLInputElement>(
+      "input[data-library-search]",
+    );
+    if (box && box.offsetParent !== null) box.focus();
+    else go("/search", {});
+  };
 
   const results = (
     <>
@@ -689,6 +708,19 @@ export function Library({ scope }: { scope: Scope }) {
             </Button>
           )}
         </div>
+      )}
+      {q.isSuccess &&
+        unfiled &&
+        topFolders.length > 0 &&
+        items.length === 0 && <LibraryOrganizedEmpty onSearch={focusSearch} />}
+      {/* #4372 (DoR NMA6WY4FvwqGdMzC, state 2): root pages under Folders. */}
+      {unfiled && topFolders.length > 0 && items.length > 0 && (
+        <h2
+          className="m-0 text-[length:var(--oa-text-xs)] font-medium tracking-wide text-muted-foreground uppercase"
+          data-library-unfiled-heading=""
+        >
+          Unfiled artifacts
+        </h2>
       )}
       {items.length > 0 && (
         <LibraryItems

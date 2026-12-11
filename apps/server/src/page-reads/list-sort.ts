@@ -245,6 +245,9 @@ export function listWhereConditions(
     opts?.excludeMemory ? notSealedPageSql() : undefined,
   ];
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
+  // #4372: the Library root lists only unfiled pages (a folder list is its own).
+  if (q.unfiled === true && q.folderId === undefined)
+    conds.push(isNull(artifacts.folderId));
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
   if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
   else if (q.audience === "public")
