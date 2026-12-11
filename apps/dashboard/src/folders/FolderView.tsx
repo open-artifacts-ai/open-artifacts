@@ -826,6 +826,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           canSelect={!isSealed && hasManageablePages}
           selecting={effectiveSelecting}
           onSelectingChange={setSelecting}
+          filterPopoverLabel="Filter folder"
           leftElement={
             <span
               className="flex-1 text-[12px] text-muted-foreground"

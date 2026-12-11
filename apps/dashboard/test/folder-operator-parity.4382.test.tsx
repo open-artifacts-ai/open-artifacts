@@ -38,12 +38,8 @@ describe("FolderView Library operator parity (#4382)", () => {
     expect(
       screen.getByRole("button", { name: /new folder/i }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /filter/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /sort/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /filter/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /sort/i })).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "View layout" }),
     ).toBeInTheDocument();
@@ -62,7 +58,11 @@ describe("FolderView Library operator parity (#4382)", () => {
       http.get(`*${R.folderChildren(FOLDER_ID)}`, ({ request }) => {
         const url = new URL(request.url);
         if (url.searchParams.get("format") === "pdf") {
-          return HttpResponse.json({ folders: [], items: [], nextCursor: null });
+          return HttpResponse.json({
+            folders: [],
+            items: [],
+            nextCursor: null,
+          });
         }
         clearedFetch = true;
         return HttpResponse.json({ folders: [], items: [], nextCursor: null });
@@ -111,12 +111,8 @@ describe("FolderView Library operator parity (#4382)", () => {
     expect(
       screen.queryByRole("button", { name: /new folder/i }),
     ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /filter/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /sort/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /filter/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /sort/i })).toBeInTheDocument();
     expect(
       screen.getByRole("group", { name: "View layout" }),
     ).toBeInTheDocument();

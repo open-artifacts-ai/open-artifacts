@@ -172,8 +172,9 @@ describe("Folder view, every depth", () => {
       expect(screen.queryByRole("link", { name: second.title })).toBeNull(),
     );
     expect(
-      document.querySelector("[data-asks-filter-trigger] [data-filter-count]")
-        ?.textContent,
+      document.querySelector(
+        "[data-library-filter-trigger] [data-filter-count]",
+      )?.textContent,
     ).toBe("1");
     const strip = screen.getByRole("region", { name: "Active filters" });
     expect(strip).toHaveTextContent("Needs my answer");
