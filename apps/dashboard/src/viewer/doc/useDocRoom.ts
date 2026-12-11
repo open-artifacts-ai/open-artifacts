@@ -957,7 +957,8 @@ export function createDocRoom(
           if (error === DOC_TOO_LARGE_CODE) {
             awaitingAcks = 0;
             hydratedAckPosition = 0;
-            if (unacknowledgedHydratedDiff || pendingHydratedDiff) unsent = false;
+            if (unacknowledgedHydratedDiff || pendingHydratedDiff)
+              unsent = false;
             unacknowledgedHydratedDiff = null;
             pendingHydratedDiff = null;
           }
