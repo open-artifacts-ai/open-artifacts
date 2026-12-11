@@ -7,6 +7,6 @@ export default defineConfig({
     setupFiles: ["../../scripts/test/agent-cli-guard.ts"],
     include: ["test/**/*.test.ts"],
     environment: "happy-dom",
-    css: { include: [/runtime\.css/] },
+    css: true,
   },
 });

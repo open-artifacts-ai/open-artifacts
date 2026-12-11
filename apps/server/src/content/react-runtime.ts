@@ -18,41 +18,40 @@ const FILE = /^[A-Za-z0-9._-]+$/;
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 
-/** Per ASSETS binding: the file list from react-v1/manifest.json (fixed per deploy). */
-const manifests = new WeakMap<object, Promise<Set<string>>>();
+/**
+ * Per ASSETS binding: the file list from react-v1/manifest.json (fixed per
+ * deploy). Only a resolved, non-empty set is cached (never a Promise).
+ */
+const manifests = new WeakMap<object, Set<string>>();
+
+async function readManifest(assets: Fetcher): Promise<Set<string>> {
+  const r = await assets.fetch(
+    new Request(new URL(`${REACT_RUNTIME_PREFIX}manifest.json`, ASSET_ORIGIN)),
+  );
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    return new Set<string>();
+  }
+  try {
+    const j = (await r.json()) as { files?: unknown };
+    return new Set(
+      Array.isArray(j.files)
+        ? j.files.filter((f): f is string => typeof f === "string")
+        : [],
+    );
+  } catch {
+    return new Set<string>(); // SPA fallback (index.html): not deployed.
+  }
+}
 
 async function files(env: Env): Promise<Set<string>> {
   const assets = env.ASSETS;
   if (!assets) return new Set();
-  let hit = manifests.get(assets);
-  if (!hit) {
-    hit = (async () => {
-      const r = await assets.fetch(
-        new Request(
-          new URL(`${REACT_RUNTIME_PREFIX}manifest.json`, ASSET_ORIGIN),
-        ),
-      );
-      if (!r.ok) {
-        await r.body?.cancel().catch(() => {});
-        return new Set<string>();
-      }
-      try {
-        const j = (await r.json()) as { files?: unknown };
-        return new Set(
-          Array.isArray(j.files)
-            ? j.files.filter((f): f is string => typeof f === "string")
-            : [],
-        );
-      } catch {
-        return new Set<string>(); // SPA fallback (index.html): not deployed.
-      }
-    })();
-    manifests.set(assets, hit);
-    hit.then((s) => {
-      if (s.size === 0) manifests.delete(assets);
-    });
-  }
-  return hit;
+  const hit = manifests.get(assets);
+  if (hit) return hit;
+  const set = await readManifest(assets);
+  if (set.size > 0) manifests.set(assets, set);
+  return set;
 }
 
 export const isReactRuntimePath = (pathname: string): boolean =>
