@@ -156,6 +156,7 @@ export function ArtifactRow({
             <AppLink
               className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
               href={`/a/${a.id}`}
+              draggable={draggable ? false : undefined}
               onClick={(e) => {
                 e.preventDefault();
                 onToggleSelect?.(e.shiftKey);
@@ -193,6 +194,7 @@ export function ArtifactRow({
               <AppLink
                 className={`${TITLE_LINK} min-w-0 max-w-full truncate`}
                 href={`/a/${a.id}`}
+                draggable={draggable ? false : undefined}
               >
                 {a.title}
               </AppLink>
