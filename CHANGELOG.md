@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.425.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.424.0...v0.425.0) (2026-12-11)
+
+
+### Features
+
+* **flags:** default the 7 verified GA flags on (Quonfig key stays a kill-switch) ([#4323](https://github.com/open-artifacts-ai/open-artifacts/issues/4323)) ([d49704a](https://github.com/open-artifacts-ai/open-artifacts/commit/d49704a61d69178aab7a18edea66c03a2fd17e0a))
+
 ## [0.424.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.423.2...v0.424.0) (2026-12-11)
 
 
