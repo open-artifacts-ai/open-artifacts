@@ -1,4 +1,5 @@
 import {
+  ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
   type ENV_FEATURE_FLAGS,
   INLINE_EDIT_FLAG,
@@ -456,6 +457,21 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     user: "the caller's own pin row; interactive browser session (the handler)",
     runtimeFlag: LIBRARY_PINS_FLAG,
   },
+  // #4363 attachments (404 while artifacts.attachments is off). Listing: any
+  // reader of the page (the handler shows only what each caller may open).
+  // Attaching and detaching: edit on the page; attaching also needs read on
+  // the attached page (share on an attachment-only one: the handler).
+  [`GET ${ARTS}/attachments`]: art("view", {
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  [`POST ${ARTS}/attachments`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
+  [`DELETE ${ARTS}/attachments/:attachedId`]: art("publish", {
+    ...signedIn,
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  }),
   [`POST ${ARTS}/transfer`]: art("transfer", signedIn),
   // #3461: any uncapped signed-in viewer+ may copy into a space they can publish to.
   [`POST ${ARTS}/copy`]: art("copy", signedIn),
@@ -968,6 +984,16 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   publish_artifact: { org: "artifact.create" },
   create_upload: { user: "authorizes the target artifact itself" },
   get_artifact: art("view"),
+  // #4363: the service authorizes edit on parentId and read on artifactId
+  // (share on an attachment-only one); off, a clean disabled error.
+  attach_artifact: {
+    user: "edit on parentId and read on artifactId (the service)",
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  },
+  detach_artifact: {
+    user: "edit on parentId (the service)",
+    runtimeFlag: ARTIFACT_ATTACHMENTS_FLAG,
+  },
   download_pdf: art("view"),
   request_signatures: art("publish", { runtimeFlag: "artifacts.esigning" }),
   signing_status: art("view", { runtimeFlag: "artifacts.esigning" }),

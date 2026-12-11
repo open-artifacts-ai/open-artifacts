@@ -114,6 +114,13 @@ Search indexes each publish asynchronously, so a new version becomes searchable 
 - `get_folder`: a folder's name, your access to it, the path to it, and what is directly inside it.
 - `list_spaces`: lists the spaces you can publish into: your personal space first, then shared spaces where you're an editor or manager. Takes no input.
 
+## Attachments
+
+These tools require attachments to be enabled on the instance. To upload and attach a new file in one flow, reserve it with `create_upload` passing `attachTo` (and optional `label`), upload the bytes, and publish with `publish_artifact`.
+
+- `attach_artifact`: attaches an existing artifact you can read (`artifactId`) to a parent artifact you can edit (`parentId`), with an optional `label`. Attaching an existing Library artifact never widens its access.
+- `detach_artifact`: removes the attachment link between `parentId` and `artifactId`. Leaves the underlying attached artifact intact.
+
 ## E-signing
 
 These tools require e-signing to be enabled on the instance. Only an invited signer using an interactive browser session can sign.

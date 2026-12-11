@@ -100,15 +100,41 @@ export async function createUpload(
     if (!orgCan(user, "artifact.create", { cap: capOfCaller(who) }))
       throw new ApiError("space_forbidden", "You can't create artifacts");
   };
+  // #4363: attachTo makes the new page an attachment of a page the caller
+  // can edit (a new page only; refused while artifacts.attachments is off).
+  // Checked here and again when the page is published from this upload.
+  if (input.attachTo !== undefined) {
+    const { editableParent, requireAttachments } = await import(
+      "./attachments.js"
+    );
+    await requireAttachments(env, who);
+    if (artifactId !== undefined)
+      throw new ApiError(
+        "bad_request",
+        "attachTo is for a new page. Leave artifactId out to reserve one, and attach existing pages with attach_artifact.",
+        { path: "attachTo", reason: "attach_new_only" },
+      );
+    await editableParent(env, who, input.attachTo);
+  } else if (input.label !== undefined)
+    throw new ApiError("bad_request", "label needs attachTo", {
+      path: "label",
+      reason: "label_needs_attach_to",
+    });
   if (artifactId === undefined) {
     mayCreate();
     artifactId = newId();
     stmts.push(
       db
         .prepare(
-          "insert into reserved_artifacts (id, user_id, created_at) values (?, ?, ?)",
+          "insert into reserved_artifacts (id, user_id, created_at, attach_to, attach_label) values (?, ?, ?, ?, ?)",
         )
-        .bind(artifactId, user.id, now),
+        .bind(
+          artifactId,
+          user.id,
+          now,
+          input.attachTo ?? null,
+          input.label ?? null,
+        ),
     );
   } else {
     // A missing id and an unreadable page answer alike (rule 11), whoever
