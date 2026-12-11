@@ -75,4 +75,52 @@ describe("share panel flag gate (#4281)", () => {
     await screen.findByRole("radiogroup", { name: "General access" });
     expect(screen.queryByText("Readable link")).toBeNull();
   });
+
+  it("uses artifact.owner.handle (not viewer me.user.handle) for Readable link", async () => {
+    const me = structuredClone(fixtures.me);
+    me.user.id = "viewer-bob";
+    me.user.handle = "bob";
+    Object.assign(me.flags, {
+      "share.panel_v2": true,
+      "artifacts.slug_urls": true,
+    });
+    const art = structuredClone(
+      fixtures.artifacts.find((a) => a.id === OWNED)!,
+    );
+    art.owner = {
+      id: "owner-alice",
+      email: "alice@acme.com",
+      name: "Alice",
+      handle: "alice",
+    };
+    art.slug = "q4-plan";
+    server.use(
+      http.get(`*${R.me}`, () => HttpResponse.json(me)),
+      http.get(`*${R.artifact(OWNED)}`, () => HttpResponse.json(art)),
+    );
+    mount(panel(OWNED));
+    await screen.findByText("Readable link");
+    expect(screen.getByText("/@alice/")).toBeTruthy();
+    expect(screen.queryByText("/@bob/")).toBeNull();
+  });
+
+  it("V2 footer hides /@handle/slug and copies /a/:id when artifacts.slug_urls is off", async () => {
+    const me = structuredClone(fixtures.me);
+    me.user.handle = "alice";
+    Object.assign(me.flags, {
+      "share.panel_v2": true,
+      "artifacts.slug_urls": false,
+    });
+    const art = structuredClone(
+      fixtures.artifacts.find((a) => a.id === OWNED)!,
+    );
+    art.slug = "q4-plan";
+    server.use(
+      http.get(`*${R.me}`, () => HttpResponse.json(me)),
+      http.get(`*${R.artifact(OWNED)}`, () => HttpResponse.json(art)),
+    );
+    mount(panel(OWNED));
+    await screen.findByText("People with access");
+    expect(screen.queryByText(/\/@alice\/q4-plan/)).toBeNull();
+  });
 });

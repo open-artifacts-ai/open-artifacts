@@ -267,9 +267,9 @@ function InteractivePermissions({
       (artifact.capabilities.viewer ? 1 : 0)
     : 0;
   const reqCount = onPage
-    ? !artifact.capabilities.viewer && usedCaps?.has("viewer")
-      ? 1
-      : 0
+    ? (["db", "storage", "viewer"] as const).filter(
+        (k) => !artifact.capabilities[k] && usedCaps?.has(k),
+      ).length
     : 0;
   const shouldAutoExpand = activeCount > 0 || reqCount > 0;
   const [expanded, setExpanded] = useState(shouldAutoExpand);
@@ -364,21 +364,27 @@ function InteractivePermissions({
                     >
                       Who can update shared data?
                     </label>
-                    <select
-                      id="perm-db-writers"
-                      className="h-[28px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] px-[9px] text-[12px] font-medium"
-                      value={artifact.dataWriters}
-                      disabled={disabled}
-                      onChange={(e) =>
-                        onSave({ dataWriters: e.target.value as DataWriters })
-                      }
-                    >
-                      {WRITERS.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <select
+                        id="perm-db-writers"
+                        className="h-[28px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12px] font-medium"
+                        value={artifact.dataWriters}
+                        disabled={disabled}
+                        onChange={(e) =>
+                          onSave({ dataWriters: e.target.value as DataWriters })
+                        }
+                      >
+                        {WRITERS.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute right-[8px] top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
                 )}
                 {isRequested && cap.key === "viewer" && (
@@ -593,11 +599,13 @@ export function ShareV2({
     );
   };
 
-  const ownerHandle = me?.user.handle ?? artifact.owner.handle ?? null;
-  const link =
-    artifact.slug && ownerHandle
-      ? location.origin + slugPath(ownerHandle, artifact.slug)
-      : location.origin + viewerPath(id);
+  const isOwner = me?.user.id === artifact.owner.id;
+  const ownerHandle =
+    artifact.owner.handle ?? (isOwner ? me?.user.handle : null) ?? null;
+  const useSlugLink = Boolean(slugEnabled && artifact.slug && ownerHandle);
+  const link = useSlugLink
+    ? location.origin + slugPath(ownerHandle as string, artifact.slug as string)
+    : location.origin + viewerPath(id);
 
   const [linkCopied, setLinkCopied] = useState(false);
   const copyTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -623,10 +631,9 @@ export function ShareV2({
       : artifact.visibility === "team"
         ? "Team access"
         : "Restricted";
-  const footMeta =
-    artifact.slug && ownerHandle
-      ? `${accessLabel} · /@${ownerHandle}/${artifact.slug}`
-      : `${accessLabel} · ${shareCount} people`;
+  const footMeta = useSlugLink
+    ? `${accessLabel} · /@${ownerHandle}/${artifact.slug}`
+    : `${accessLabel} · ${shareCount} ${shareCount === 1 ? "person" : "people"}`;
 
   if (memoryLocked) {
     return (
@@ -898,8 +905,11 @@ export function ShareV2({
             {inheritedRows.map((s) => (
               <PersonRow
                 key={`inh:${s.email}:${s.from?.id ?? "hidden"}:${s.role}:${s.createdAt}`}
-                avatar={<UserAvatar name={null} email={s.email} size={32} />}
-                name={null}
+                avatar={
+                  <UserAvatar name={s.name ?? null} email={s.email} size={32} />
+                }
+                name={s.name ?? null}
+                handle={s.handle ?? null}
                 email={s.email}
                 line2={s.from ? `via ${s.from.name}` : "Inherited access"}
                 right={
@@ -953,20 +963,26 @@ export function ShareV2({
         <section className="flex flex-col gap-[8px]">
           <span className={LABEL}>General access</span>
           {vis ? (
-            <select
-              className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] px-[9px] text-[12.5px] font-medium outline-none"
-              value={artifact.visibility}
-              disabled={patch.isPending}
-              onChange={(e) => commitVisibility(e.target.value as Visibility)}
-            >
-              <option value="private" disabled={false}>
-                Restricted (only people added)
-              </option>
-              <option value="team">Team (anyone in {install})</option>
-              <option value="public" disabled={publicOff}>
-                Anyone with the link (Public)
-              </option>
-            </select>
+            <div className="relative">
+              <select
+                className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12.5px] font-medium outline-none"
+                value={artifact.visibility}
+                disabled={patch.isPending}
+                onChange={(e) => commitVisibility(e.target.value as Visibility)}
+              >
+                <option value="private" disabled={false}>
+                  Restricted (only people added)
+                </option>
+                <option value="team">Team (anyone in {install})</option>
+                <option value="public" disabled={publicOff}>
+                  Anyone with the link (Public)
+                </option>
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute right-[8px] top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+            </div>
           ) : (
             <p className="m-0 text-[12.5px]">
               {artifact.visibility === "private"
@@ -988,23 +1004,29 @@ export function ShareV2({
           {artifact.comments !== undefined && (
             <>
               <span className={`${LABEL} mt-[6px]`}>Who can comment</span>
-              <select
-                className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] px-[9px] text-[12.5px] font-medium outline-none"
-                value={commentCurrent}
-                disabled={!vis || patch.isPending}
-                onChange={(e) => {
-                  const opt = commentOptions.find(
-                    (o) => o.value === e.target.value,
-                  );
-                  if (opt) save(opt.patch);
-                }}
-              >
-                {commentOptions.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
+              <div className="relative">
+                <select
+                  className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12.5px] font-medium outline-none"
+                  value={commentCurrent}
+                  disabled={!vis || patch.isPending}
+                  onChange={(e) => {
+                    const opt = commentOptions.find(
+                      (o) => o.value === e.target.value,
+                    );
+                    if (opt) save(opt.patch);
+                  }}
+                >
+                  {commentOptions.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  className="pointer-events-none absolute right-[8px] top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              </div>
             </>
           )}
         </section>

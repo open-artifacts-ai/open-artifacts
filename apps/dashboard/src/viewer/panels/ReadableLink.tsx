@@ -16,7 +16,9 @@ export function ReadableLink({ artifact }: { artifact: ArtifactSummary }) {
   const can = useCan(artifact);
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
-  const handle = me?.user.handle ?? artifact.owner.handle ?? null;
+  const isOwner = me?.user.id === artifact.owner.id;
+  const handle =
+    artifact.owner.handle ?? (isOwner ? me?.user.handle : null) ?? null;
   const slug = artifact.slug;
   const patch = usePatchArtifact(artifact.id);
 
@@ -90,16 +92,27 @@ export function ReadableLink({ artifact }: { artifact: ArtifactSummary }) {
 
   if (!handle) {
     return (
-      <div className="flex flex-col gap-[6px]">
+      <div className="flex flex-col gap-[7px] rounded-[8px] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] p-[10px_11px]">
         <span className="text-[12px] font-semibold text-muted-foreground">
           Readable link
         </span>
         <div className="rounded-[7px] border border-[var(--oa-divider)] bg-[var(--oa-surface)] px-[9px] py-[7px] text-[12px] text-[var(--oa-text-2)]">
-          Set a handle in{" "}
-          <AppLink href="/settings/profile" className="underline">
-            Settings &gt; Profile
-          </AppLink>{" "}
-          to enable readable <code className={MONO}>/@handle/slug</code> links.
+          {isOwner ? (
+            <>
+              Set a handle in{" "}
+              <AppLink href="/settings/profile" className="underline">
+                Settings &gt; Profile
+              </AppLink>{" "}
+              to enable readable <code className={MONO}>/@handle/slug</code>{" "}
+              links.
+            </>
+          ) : (
+            <>
+              The owner hasn&apos;t set a handle yet. Readable{" "}
+              <code className={MONO}>/@handle/slug</code> links appear once they
+              do.
+            </>
+          )}
         </div>
       </div>
     );
@@ -107,7 +120,7 @@ export function ReadableLink({ artifact }: { artifact: ArtifactSummary }) {
 
   if (editing) {
     return (
-      <div className="flex flex-col gap-[6px]">
+      <div className="flex flex-col gap-[7px] rounded-[8px] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] p-[10px_11px]">
         <span className="text-[12px] font-semibold text-muted-foreground">
           Readable link
         </span>
@@ -168,7 +181,7 @@ export function ReadableLink({ artifact }: { artifact: ArtifactSummary }) {
   }
 
   return (
-    <div className="flex flex-col gap-[6px]">
+    <div className="flex flex-col gap-[7px] rounded-[8px] border border-[var(--oa-divider)] bg-[var(--oa-surface-2)] p-[10px_11px]">
       <span className="text-[12px] font-semibold text-muted-foreground">
         Readable link
       </span>
