@@ -1091,7 +1091,12 @@ describe("D1 queries per invocation", () => {
       expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
       counts[mode] = [c.oauthKv().length, c.sqls.length];
     }
-    expect(counts).toEqual({ kv: [0, 1], dual: [1, 2], d1: [1, 2] });
+    // Both resources now JOIN the same enrolled verified-bearer checker:
+    // fresh authority, two user/epoch reads, exact grant and two controls.
+    // This matches /mcp above; Memory is not exempt from ownership checks.
+    expect(counts).toEqual({ kv: [0, 5], dual: [2, 7], d1: [2, 7] });
+    for (const [, total] of Object.values(counts))
+      expect(total).toBeLessThanOrEqual(50);
   });
 });
 

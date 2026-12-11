@@ -17,11 +17,12 @@ beforeEach(async () => {
   await env.DB.prepare("delete from counters where key like 'email:%'").run();
 });
 
-it("admits the entire retention unit before its unchanged main sweep batches", async () => {
+it("admits the entire current-main retention unit before its sweep batches", async () => {
   const report = await runMaintenance(env, { job: "retention", at });
   expect(report.complete).toBe(true);
-  expect(report.census.statements).toBe(18);
-  expect(report.census.d1Calls).toBe(9);
+  // Original idle18/9 plus revoked-session DELETE1 and empty inline-key SELECT1.
+  expect(report.census.statements).toBe(20);
+  expect(report.census.d1Calls).toBe(11);
   expect(report.census.rejected).toBe(0);
   expect(report.held).toBe(0);
 });
