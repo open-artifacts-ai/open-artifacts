@@ -36,9 +36,9 @@ kept as written on 11-03 except where noted.
   question.
 - 2026-12-04, project keys are lower-cased in full (lead's call), so one
   repo never gets two keys.
-- 2026-12-11, Leo's directive: the always-on budget is 20,000 tokens
-  (80,000 characters), one item is 16 KB and each global or project scope is
-  256 KB. `MEMORY_LIMITS` in `packages/shared/src/memory.ts` is the one
+- 2026-12-11, Leo's directive: the always-on budget is 100,000 characters
+  (about 25,000 tokens; first set at 80,000, then rounded up), one item
+  is 16 KB and each global or project scope is 256 KB. `MEMORY_LIMITS` in `packages/shared/src/memory.ts` is the one
   source; the D1 `memory_scope_cap` CHECK widens with it (migration 0092).
   The memory connection's instructions can now pass the 2,000-character cap
   of the main connection (#3473). A client that caps or skips instructions
@@ -185,7 +185,7 @@ Silent truncation drops rules, so caps refuse instead of cut:
 All numbers below are `MEMORY_LIMITS` (`packages/shared/src/memory.ts`);
 code, UI and tests derive from it and never repeat the numbers.
 
-- Always-on global set: 80,000 characters (20,000 tokens), measured on the
+- Always-on global set: 100,000 characters (about 25,000 tokens), measured on the
   rendered block (changed 2026-12-11; it was 1,500, and 3,000 before
   2026-12-03).
 - Project memory: 256 KB of text per project, returned in full by

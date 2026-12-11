@@ -11,13 +11,14 @@ import { IdSchema } from "./schemas.js";
 
 /**
  * The one source of every memory size cap (Leo's 2026-12-11 directive: a
- * 20,000-token always-on budget, about 4 characters per token). Every limit
+ * 100,000-character always-on budget, about 25,000 tokens at 4 characters
+ * per token). Every limit
  * shown, checked or stored (UI meters, ask cards, tool errors, the D1
  * `memory_scope_cap` CHECK) derives from these values.
  */
 export const MEMORY_LIMITS = {
-  /** Characters (not bytes) of the always-on block: 20,000 tokens x 4 chars. */
-  alwaysOnChars: 80_000,
+  /** Characters (not bytes) of the always-on block: 100,000 (~25,000 tokens). */
+  alwaysOnChars: 100_000,
   /** UTF-8 bytes of one item (16 KB). */
   itemBytes: 16_384,
   /** UTF-8 bytes of all items in one project (256 KB). */

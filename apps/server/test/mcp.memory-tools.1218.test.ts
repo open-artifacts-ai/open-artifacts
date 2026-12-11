@@ -705,13 +705,13 @@ describe("#1218 Bitter-Lesson L0/L1/L2: provenance sources, TTL, always-on confi
     });
 
     // A 1,600-char always-on rule (over the old 1,500 cap) now fits the
-    // 80,000-char always-on budget and proposes a confirm card.
+    // 100,000-char always-on budget and proposes a confirm card.
     const midAo = asResult(
       await c.callTool({
         name: "save_memory",
         arguments: {
           title: "Long always-on",
-          summary: "fits the 20k-token L0 budget",
+          summary: "fits the 25k-token L0 budget",
           body: "x".repeat(1600),
           alwaysOn: true,
         },
@@ -3673,12 +3673,18 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
   it("Codex v3 Finding 7: concurrent always-on confirmations enforce the MEMORY_LIMITS.alwaysOnChars L0 budget atomically inside SQL", async () => {
     const u = await login(`m-v3-f7-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
-    // One 16 KB item can't fill the 80,000-char budget, so four confirmed
-    // ~16,000-char filler rules take 64,047 chars first. Then each 9,000-char
-    // rule fits alone (73,056), but A + "\n" + B = 82,065 > 80,000 and they
+    // One 16 KB item can't fill the 100,000-char budget, so five confirmed
+    // 16,000-char filler rules take 80,004 chars first. Then each 12,009-char
+    // rule fits alone (92,014), but A + "\n" + B = 104,024 > 100,000 and they
     // MUST NOT both become always_on = 1!
     const fillerIds: string[] = [];
-    for (const [i, word] of ["Kilo", "Lima", "Mike", "Oscar"].entries()) {
+    for (const [i, word] of [
+      "Kilo",
+      "Lima",
+      "Mike",
+      "November",
+      "Oscar",
+    ].entries()) {
       const filler = await saveMemory(
         memEnv(),
         member,
@@ -3704,8 +3710,8 @@ describe("PR #4228 Codex v3 regression suite (Findings 2, 3, 4, 5, 6, 7, 9)", ()
       expect(done.demotedIds, `filler ${i}`).toEqual([]);
       fillerIds.push(filler.id);
     }
-    const bodyA = "A".repeat(9_000);
-    const bodyB = "B".repeat(9_000);
+    const bodyA = "A".repeat(12_000);
+    const bodyB = "B".repeat(12_000);
     const savedA = await saveMemory(
       memEnv(),
       member,
@@ -4992,10 +4998,10 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     const u = await login(`m-v5-f6-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
 
-    // 1. Fill the 80,000-char budget to 79,017 chars with four confirmed
+    // 1. Fill the 100,000-char budget to 95,018 chars with five confirmed
     //    16,000-char filler rules and one live 15,013-char rule.
     const keptIds: string[] = [];
-    for (const word of ["Papa", "Quebec", "Romeo", "Sierra"]) {
+    for (const word of ["Papa", "Quebec", "Romeo", "Sierra", "Tango"]) {
       const filler = await saveMemory(
         memEnv(),
         member,
@@ -5043,14 +5049,14 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     await confirmMemoryAlwaysOnProposal(memEnv(), liveProp);
 
     // 2. Save a candidate rule with TTL that WOULD demote a live rule if
-    //    confirmed (79,017 + 1 + 1,517 = 80,535 > 80,000).
+    //    confirmed (95,018 + 1 + 5,017 = 100,036 > 100,000).
     const cand = await saveMemoryCore(
       memEnv(),
       member,
       {
         title: "Expiring Cand",
         summary: "expiring soon",
-        body: "E".repeat(1_500),
+        body: "E".repeat(5_000),
         ttl: 3600,
         confirmNew: true,
       },
@@ -5120,18 +5126,18 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     expect(rows.find((r) => r.id === cand.output.id)?.alwaysOn).toBe(0);
   });
 
-  it("Codex v5 Finding 7: MEMORY_LIMITS.alwaysOnChars (80,000-char) always-on rule budget is 100% consistent across save_memory, ask card, confirmation, folder meter, and /memory/mcp instructions", async () => {
+  it("Codex v5 Finding 7: MEMORY_LIMITS.alwaysOnChars (100,000-char) always-on rule budget is 100% consistent across save_memory, ask card, confirmation, folder meter, and /memory/mcp instructions", async () => {
     const u = await login(`m-v5-f7-${tag}@x.com`);
     const member = (await getUser(env, u.userId)) as Member;
     const { token: pat } = await createPat(env, u.userId, "v5-f7-pat");
     const MAX = MEMORY_LIMITS.alwaysOnChars;
-    expect(MAX).toBe(80_000);
+    expect(MAX).toBe(100_000);
 
-    // One item is at most 16 KB, so an exact 80,000-char block takes five
-    // rules: four 16,000-char lines and one 15,996-char line, joined by four
-    // newlines (64,000 + 15,996 + 4 = 80,000).
-    const words = ["Exact", "Fixed", "Level", "Margin", "Notch"];
-    const lineLens = [16_000, 16_000, 16_000, 16_000, 15_996];
+    // One item is at most 16 KB, so an exact 100,000-char block takes seven
+    // rules: six 16,000-char lines and one 3,994-char line, joined by six
+    // newlines (96,000 + 3,994 + 6 = 100,000).
+    const words = ["Exact", "Fixed", "Level", "Margin", "Notch", "Oval", "Pitch"];
+    const lineLens = [16_000, 16_000, 16_000, 16_000, 16_000, 16_000, 3_994];
     expect(lineLens.reduce((a, b) => a + b, 0) + lineLens.length - 1).toBe(MAX);
     const lines: string[] = [];
     for (const [i, word] of words.entries()) {
@@ -5177,7 +5183,7 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
       await close(c);
     }
 
-    // One more rule would pass the 80,000-char budget: refused, never truncated.
+    // One more rule would pass the 100,000-char budget: refused, never truncated.
     await expect(
       saveMemory(
         memEnv(),

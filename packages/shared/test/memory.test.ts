@@ -207,9 +207,9 @@ describe("checkMemoryCaps", () => {
   });
   const ITEM = MEMORY_LIMITS.itemBytes;
   const SCOPE = MEMORY_LIMITS.projectBytes;
-  it("limits are the agreed numbers (Leo's 2026-12-11 directive: 20,000 tokens always-on)", () => {
+  it("limits are the agreed numbers (Leo's 2026-12-11 directive: 100,000 chars always-on)", () => {
     expect(MEMORY_LIMITS).toEqual({
-      alwaysOnChars: 80_000,
+      alwaysOnChars: 100_000,
       itemBytes: 16_384,
       projectBytes: 262_144,
       globalBytes: 262_144,
@@ -217,8 +217,9 @@ describe("checkMemoryCaps", () => {
       titleMax: 80,
       summaryMax: 200,
     });
-    // 20,000 tokens at 4 chars per token; 16 KB per item; 256 KB per scope.
-    expect(MEMORY_LIMITS.alwaysOnChars).toBe(20_000 * 4);
+    // 100,000 chars (~25,000 tokens at 4 chars per token); 16 KB per item;
+    // 256 KB per scope.
+    expect(MEMORY_LIMITS.alwaysOnChars).toBe(25_000 * 4);
     expect(MEMORY_LIMITS.itemBytes).toBe(16 * 1024);
     expect(MEMORY_LIMITS.globalBytes).toBe(256 * 1024);
     expect(MEMORY_LIMITS.projectBytes).toBe(MEMORY_LIMITS.globalBytes);

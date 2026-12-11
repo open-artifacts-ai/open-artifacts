@@ -240,7 +240,7 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
             agentName="Claude Code"
             ruleText="Proposal A"
             ruleChars={15_000}
-            currentAlwaysOnChars={60_000}
+            currentAlwaysOnChars={80_000}
             maxAlwaysOnChars={MAX}
             liveAlwaysOnChars={live}
             liveMaxAlwaysOnChars={MAX}
@@ -252,7 +252,7 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
             agentName="Claude Code"
             ruleText="Proposal B"
             ruleChars={15_000}
-            currentAlwaysOnChars={60_000}
+            currentAlwaysOnChars={80_000}
             maxAlwaysOnChars={MAX}
             liveAlwaysOnChars={live}
             liveMaxAlwaysOnChars={MAX}
@@ -266,12 +266,12 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
       const card = cardOf(id) as HTMLElement;
       expect(card).toHaveAttribute("data-memory-budget", "snapshot");
       expect(
-        within(card).getByText(/60,000 → 75,001 \/ 80,000 chars/),
+        within(card).getByText(/80,000 → 95,001 \/ 100,000 chars/),
       ).toBeInTheDocument();
     }
 
-    // Live: both open cards read 60,000 and fit.
-    view.rerender(cards(60_000, false));
+    // Live: both open cards read 80,000 and fit.
+    view.rerender(cards(80_000, false));
     for (const id of [ART_A, ART_B]) {
       const card = cardOf(id) as HTMLElement;
       expect(card).toHaveAttribute("data-memory-budget", "live");
@@ -283,15 +283,15 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
 
     // A is accepted (decided) and the live chars grow by A's line: B crosses
     // the cap at once; A keeps the numbers it was decided on.
-    view.rerender(cards(75_001, true));
+    view.rerender(cards(95_001, true));
     const b = cardOf(ART_B) as HTMLElement;
     expect(b).toHaveAttribute("data-memory-budget", "live");
     expect(b).toHaveAttribute("data-memory-over-cap");
     expect(
-      within(b).getByText(/75,001 → 90,002 \/ 80,000 chars/),
+      within(b).getByText(/95,001 → 110,002 \/ 100,000 chars/),
     ).toBeInTheDocument();
     expect(
-      within(b).getByText(/Exceeds the 80,000-char limit by 10,002 chars/),
+      within(b).getByText(/Exceeds the 100,000-char limit by 10,002 chars/),
     ).toBeInTheDocument();
     expect(
       within(b).getByRole("button", { name: /Add to Always-on/i }),
@@ -306,7 +306,7 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
     expect(a).toHaveAttribute("data-memory-budget", "snapshot");
     expect(a).not.toHaveAttribute("data-memory-over-cap");
     expect(
-      within(a).getByText(/60,000 → 75,001 \/ 80,000 chars/),
+      within(a).getByText(/80,000 → 95,001 \/ 100,000 chars/),
     ).toBeInTheDocument();
     expect(within(a).getByText(/You decided/)).toBeInTheDocument();
     expect(within(a).queryByText(/Exceeds the/)).toBeNull();
@@ -323,7 +323,7 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
       />,
     );
     expect(
-      within(open.container).getByText(/1,000 → 1,601 \/ 80,000 chars/),
+      within(open.container).getByText(/1,000 → 1,601 \/ 100,000 chars/),
     ).toBeInTheDocument();
     expect(
       within(open.container).getByRole("button", {
@@ -353,11 +353,11 @@ describe("#4335 MemoryAlwaysOnAskCard measures open cards against the live budge
 describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a reload", () => {
   it("reads the live Memory root budget, refetches it after A commits 'always', and B crosses the cap while A stays decided", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
-    let liveChars = 60_000;
+    let liveChars = 80_000;
     let rootFetches = 0;
     const answered: string[] = [];
-    const threadA = proposalThread(ART_A, 60_000, 15_000);
-    const threadB = proposalThread(ART_B, 60_000, 15_000);
+    const threadA = proposalThread(ART_A, 80_000, 15_000);
+    const threadB = proposalThread(ART_B, 80_000, 15_000);
     const commentA = threadA.comments[0];
     if (!commentA?.ask) throw new Error("thread A needs an ask");
     const askA = commentA.ask;
@@ -378,7 +378,7 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
           const body = (await request.json()) as { optionId?: string };
           answered.push(body.optionId ?? "");
           // The server confirms A: Global Always-on grows by "\n" + A's line.
-          liveChars = 60_000 + 1 + 15_000;
+          liveChars = 80_000 + 1 + 15_000;
           return HttpResponse.json({
             ...commentA,
             ask: {
@@ -418,14 +418,14 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
       </QueryClientProvider>,
     );
 
-    // Both open cards switch from the snapshot to the live 60,000 and fit.
+    // Both open cards switch from the snapshot to the live 80,000 and fit.
     await waitFor(() => {
       for (const id of [ART_A, ART_B])
         expect(cardOf(id)).toHaveAttribute("data-memory-budget", "live");
     });
     const b = cardOf(ART_B) as HTMLElement;
     expect(
-      within(b).getByText(/60,000 → 75,001 \/ 80,000 chars/),
+      within(b).getByText(/80,000 → 95,001 \/ 100,000 chars/),
     ).toBeInTheDocument();
     expect(b).not.toHaveAttribute("data-memory-over-cap");
     // Both cards read one shared root query (the Memory folder meter's).
@@ -450,10 +450,10 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
     expect(rootFetches).toBeGreaterThan(fetchesBefore);
     const b2 = cardOf(ART_B) as HTMLElement;
     expect(
-      within(b2).getByText(/75,001 → 90,002 \/ 80,000 chars/),
+      within(b2).getByText(/95,001 → 110,002 \/ 100,000 chars/),
     ).toBeInTheDocument();
     expect(
-      within(b2).getByText(/Exceeds the 80,000-char limit by 10,002 chars/),
+      within(b2).getByText(/Exceeds the 100,000-char limit by 10,002 chars/),
     ).toBeInTheDocument();
     expect(
       within(b2).getByRole("button", { name: /Add to Always-on/i }),
@@ -464,7 +464,7 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
     expect(a2).toHaveAttribute("data-memory-budget", "snapshot");
     expect(a2).not.toHaveAttribute("data-memory-over-cap");
     expect(
-      within(a2).getByText(/60,000 → 75,001 \/ 80,000 chars/),
+      within(a2).getByText(/80,000 → 95,001 \/ 100,000 chars/),
     ).toBeInTheDocument();
     expect(
       await within(a2).findByText(/^Decided .*Claude Code was told\.$/),

@@ -1,7 +1,7 @@
 -- oa:non-additive
 -- oa:verify before: select count(*), coalesce(sum(bytes), 0), coalesce(max(bytes), 0) from memory_scopes, and the sqlite_master sql of memory_scopes reads `bytes <= 25600`. After: the same count, sum and max, every (folder_id, bytes) pair unchanged, the sqlite_master sql reads `bytes <= 262144`, no _oa0092_ table is left, and PRAGMA foreign_key_check(memory_scopes) returns no rows.
 -- Leo's 2026-12-11 directive (#4335 PR) raises MEMORY_LIMITS: 16 KB per item,
--- 256 KB (262,144 bytes) per global or project memory scope, and an 80,000-char
+-- 256 KB (262,144 bytes) per global or project memory scope, and a 100,000-char
 -- always-on block. The scope total is also enforced by the memory_scope_cap
 -- CHECK from 0075, which still says 25,600, so it must widen with the limit.
 --

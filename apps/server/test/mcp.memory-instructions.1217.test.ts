@@ -47,9 +47,9 @@ describe("memory instructions (#1217)", () => {
     ).toBe("- early: 1\n- late: 2");
   });
 
-  it("always-on rules block uses the full MEMORY_LIMITS.alwaysOnChars (80,000-char, 20,000-token) budget while keeping the compact static preamble separate", () => {
+  it("always-on rules block uses the full MEMORY_LIMITS.alwaysOnChars (100,000-char, 25,000-token) budget while keeping the compact static preamble separate", () => {
     const MAX = MEMORY_LIMITS.alwaysOnChars;
-    expect(MAX).toBe(80_000);
+    expect(MAX).toBe(100_000);
     const maxHost = `${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.example.com`;
     expect(maxHost).toHaveLength(194);
     expect(MEMORY_ALWAYS_ON_MAX_CHARS).toBe(MAX);

@@ -477,7 +477,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
     expect(document.querySelector(`a[href="/f/${MEMORY_PROJ_ID}"]`)).toBeNull();
   });
 
-  it("when memory.enabled=true, renders sealed Memory folder banner, 80,000-char always-on meter, Always-on blue badges + char counts, project subfolders, and no Share button", async () => {
+  it("when memory.enabled=true, renders sealed Memory folder banner, 100,000-char always-on meter, Always-on blue badges + char counts, project subfolders, and no Share button", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     const baseRoot = makeSealedRoot();
     const root = makeSealedRoot({
@@ -513,7 +513,7 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       screen.getByText("Private to you, never shared"),
     ).toBeInTheDocument();
     expect(screen.getByText("Always-on rules")).toBeInTheDocument();
-    expect(screen.getByText("920 / 80,000 chars")).toBeInTheDocument();
+    expect(screen.getByText("920 / 100,000 chars")).toBeInTheDocument();
     expect(
       screen.getByRole("progressbar", { name: "Always-on memory characters" }),
     ).toHaveAttribute("aria-valuemax", String(MEMORY_LIMITS.alwaysOnChars));
@@ -841,9 +841,9 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     expect(dupExplicit.discard).toBeUndefined();
   });
 
-  it("blocks Add to Always-on cleanly when adding rule would exceed the 80,000-char limit", () => {
+  it("blocks Add to Always-on cleanly when adding rule would exceed the 100,000-char limit", () => {
     const MAX = MEMORY_LIMITS.alwaysOnChars;
-    expect(MAX).toBe(80_000);
+    expect(MAX).toBe(100_000);
     render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
@@ -854,9 +854,9 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     );
     const alwaysBtn = screen.getByRole("button", { name: /Add to Always-on/i });
     expect(alwaysBtn).toBeDisabled();
-    // 79,960 + 1 newline separator + 98 = 80,059 -> exceeds 80,000 by 59 chars.
+    // 99,960 + 1 newline separator + 98 = 100,059 -> exceeds 100,000 by 59 chars.
     expect(
-      screen.getByText(/Exceeds the 80,000-char limit by 59 chars/),
+      screen.getByText(/Exceeds the 100,000-char limit by 59 chars/),
     ).toBeInTheDocument();
     const regularBtn = screen.getByRole("button", {
       name: /^Save as regular memory/i,
@@ -866,7 +866,7 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
 
   it("Codex v6 Finding 6: projected always-on char total includes the +1 newline separator iff currentAlwaysOnChars > 0", () => {
     const MAX = MEMORY_LIMITS.alwaysOnChars;
-    // When currentAlwaysOnChars === 0, no newline separator is added: 0 + 80,000 = 80,000 (fits).
+    // When currentAlwaysOnChars === 0, no newline separator is added: 0 + 100,000 = 100,000 (fits).
     const first = render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
@@ -881,18 +881,18 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
       }),
     ).not.toBeDisabled();
     expect(
-      within(first.container).getByText(/0 → 80,000 \/ 80,000 chars/),
+      within(first.container).getByText(/0 → 100,000 \/ 100,000 chars/),
     ).toBeInTheDocument();
     first.unmount();
 
     // When currentAlwaysOnChars > 0, joining rules with "\n" adds +1 char:
-    // 60,000 + 1 + 20,000 = 80,001 -> exceeds 80,000 by 1 char (blocked!).
+    // 80,000 + 1 + 20,000 = 100,001 -> exceeds 100,000 by 1 char (blocked!).
     const boundaryOver = render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
         ruleText="Boundary over by 1."
         ruleChars={20_000}
-        currentAlwaysOnChars={60_000}
+        currentAlwaysOnChars={80_000}
       />,
     );
     expect(
@@ -902,23 +902,23 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     ).toBeDisabled();
     expect(
       within(boundaryOver.container).getByText(
-        /Exceeds the 80,000-char limit by 1 chars/,
+        /Exceeds the 100,000-char limit by 1 chars/,
       ),
     ).toBeInTheDocument();
     expect(
       within(boundaryOver.container).getByText(
-        /60,000 → 80,001 \/ 80,000 chars/,
+        /80,000 → 100,001 \/ 100,000 chars/,
       ),
     ).toBeInTheDocument();
     boundaryOver.unmount();
 
-    // 60,000 + 1 + 19,999 = 80,000 -> fits exact limit (enabled!).
+    // 80,000 + 1 + 19,999 = 100,000 -> fits exact limit (enabled!).
     const boundaryFit = render(
       <MemoryAlwaysOnAskCard
         agentName="Claude Code"
         ruleText="Boundary exact fit."
         ruleChars={19_999}
-        currentAlwaysOnChars={60_000}
+        currentAlwaysOnChars={80_000}
       />,
     );
     expect(
@@ -928,7 +928,7 @@ describe("Shared Memory UI (#3846): Tap-confirm always-on Ask card", () => {
     ).not.toBeDisabled();
     expect(
       within(boundaryFit.container).getByText(
-        /60,000 → 80,000 \/ 80,000 chars/,
+        /80,000 → 100,000 \/ 100,000 chars/,
       ),
     ).toBeInTheDocument();
     boundaryFit.unmount();

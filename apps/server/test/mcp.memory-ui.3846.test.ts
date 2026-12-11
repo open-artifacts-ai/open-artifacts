@@ -118,7 +118,7 @@ describe("Shared Memory UI server (#3846): consent template and helper", () => {
     ).toEqual({
       reaches_state: "populated",
       global_label: "Global memory",
-      global_summary: "14 items · 4 always-on (920 / 80,000 chars)",
+      global_summary: "14 items · 4 always-on (920 / 100,000 chars)",
       projects_label: "Project folders (5)",
       projects_summary: "alpha, beta, gamma +2 more · 38 items",
       reaches_guard:
@@ -219,7 +219,7 @@ describe("Shared Memory UI server (#3846): /memory/mcp OAuth consent", () => {
     expect(populated.body).toContain(
       `1 item · 0 always-on (0 / ${MEMORY_LIMITS.alwaysOnChars.toLocaleString("en-US")} chars)`,
     );
-    expect(populated.body).toContain("(0 / 80,000 chars)");
+    expect(populated.body).toContain("(0 / 100,000 chars)");
     expect(populated.body).toContain("Project folders (2)");
     expect(populated.body).toContain("open-artifacts, quonfig · 2 items");
     expect(populated.body).toContain(
@@ -556,7 +556,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     expect(onDetail.memory).toBeDefined();
     expect(onDetail.memory?.scope).toBe("global");
     expect(onDetail.memory?.alwaysOnLimit).toBe(MEMORY_LIMITS.alwaysOnChars);
-    expect(onDetail.memory?.alwaysOnLimit).toBe(80_000);
+    expect(onDetail.memory?.alwaysOnLimit).toBe(100_000);
     expect(onDetail.memory?.itemLimit).toBe(100);
     expect(onDetail.memory?.bytesLimit).toBe(MEMORY_LIMITS.globalBytes);
     expect(onDetail.memory?.bytesLimit).toBe(262_144);
@@ -785,7 +785,7 @@ describe("Shared Memory UI server (#3846): OAuthClient.resource & sealed folder 
     const consent = await consentPage(consentUrl, m.cookie, memEnv());
     expect(consent.r.status).toBe(200);
     expect(consent.body).toContain(
-      `1 item · 1 always-on (${expectedChars} / 80,000 chars)`,
+      `1 item · 1 always-on (${expectedChars} / 100,000 chars)`,
     );
 
     const topRes = await app.fetch(
