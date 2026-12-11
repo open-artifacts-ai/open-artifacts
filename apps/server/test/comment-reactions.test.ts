@@ -509,17 +509,19 @@ describe("comment reactions (#3999 Slice 2A)", () => {
     }
   });
 
-  it("classifies REST route and MCP tool as artifact write targets in memory-guard", () => {
+  it("classifies REST route and MCP tool as thread writes in memory-guard (#4333)", () => {
     const artId = newId();
+    // A reaction writes the page's comment thread, not its content: the
+    // memory guard names nothing, so the owner's agents may react on memory.
     expect(
       memoryTargets(
         "route",
         "POST /api/v1/artifacts/:id/comments/:threadId/:commentId/reactions",
         { params: { id: artId } },
       ),
-    ).toEqual([artId]);
+    ).toEqual([]);
     expect(
       memoryTargets("tool", "react_to_comment", { input: { id: artId } }),
-    ).toEqual([artId]);
+    ).toEqual([]);
   });
 });
