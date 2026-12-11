@@ -320,6 +320,8 @@ function createFakeIdbFactory(
       return tx as unknown as IDBTransaction;
     },
     close: vi.fn(),
+    onversionchange: null as ((ev: Event) => void) | null,
+    onclose: null as ((ev: Event) => void) | null,
   };
 
   return {
@@ -356,11 +358,15 @@ function createFakeIdbFactory(
           onblocked: null,
         } as unknown as IDBOpenDBRequest;
       }
+      db.onversionchange?.(new Event("versionchange"));
       return makeReq(() => {
         stores.clear();
       }) as unknown as IDBOpenDBRequest;
     },
-  } as unknown as IDBFactory;
+    __db: db,
+  } as unknown as IDBFactory & {
+    __db: { close: ReturnType<typeof vi.fn> };
+  };
 }
 
 describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
@@ -897,7 +903,7 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     expireRoom.destroy();
   });
 
-  it("B3: purges cached doc on bad_frame (two 1007 closes) and save_failed (role drop to read)", async () => {
+  it("B3: purges cached doc on bad_frame (two 1007 closes) and preserves cache on save_failed", async () => {
     const seedRoom = async (
       artifactId: string,
       checkAuth?: () => Promise<boolean>,
@@ -943,7 +949,7 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     ).toBe(false);
     rBad.room.destroy();
 
-    // 2. Role dropped to read while signed in with unsent edit -> save_failed -> cache purged.
+    // 2. Role dropped to read while signed in with unsent edit -> save_failed -> cache PRESERVED.
     const rSaveFail = await seedRoom("art_save_fail", async () => true);
     rSaveFail.provider.connect();
     rSaveFail.provider.disconnect();
@@ -956,8 +962,36 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     expect(rSaveFail.room.getSnapshot().ended).toBe("save_failed");
     expect(
       rSaveFail.mem.updates.has(offlineDocKey("u_alice", "art_save_fail")),
-    ).toBe(false);
+    ).toBe(true);
     rSaveFail.room.destroy();
+
+    // 3. Network drop (1006) during sign-in resume with unsent offline edit -> save_failed -> cache PRESERVED.
+    let signedInNow = false;
+    const rResumeDrop = await seedRoom(
+      "art_resume_drop",
+      async () => signedInNow,
+    );
+    rResumeDrop.provider.autoHello = null;
+    rResumeDrop.provider.connect(false);
+    rResumeDrop.provider.close(4401);
+    rResumeDrop.provider.connect(false);
+    rResumeDrop.provider.close(1006);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rResumeDrop.room.getSnapshot().ended).toBe("signed_out");
+    expect(rResumeDrop.room.getSnapshot().endSaved).toBe(false);
+    // User signs back in and resumes, but a 1006 network drop hits before hello.
+    signedInNow = true;
+    rResumeDrop.room.reconnect();
+    rResumeDrop.provider.connect(false);
+    rResumeDrop.provider.close(1006);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rResumeDrop.room.getSnapshot().ended).toBe("save_failed");
+    expect(
+      rResumeDrop.mem.updates.has(offlineDocKey("u_alice", "art_resume_drop")),
+    ).toBe(true);
+    rResumeDrop.room.destroy();
   });
 
   it("S1: sign-out never calls idb.open, never blocks redirect on hanging IDB, and deleteDatabase clears prior cache", async () => {
@@ -1010,6 +1044,10 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     } as unknown as IDBFactory;
     await clearAllOfflineDocCaches(clearWrapped);
     expect(clearOpenSpy).not.toHaveBeenCalled();
+    expect(
+      (popIdb as unknown as { __db: { close: ReturnType<typeof vi.fn> } }).__db
+        .close,
+    ).toHaveBeenCalled();
     expect(await storage.readUpdates("u1:doc")).toEqual([]);
   });
 
@@ -1281,5 +1319,32 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     expect(verifyDoc.getText("t").toString()).toBe("FreshValid");
     verifyHandle.destroy();
     verifyDoc.destroy();
+
+    // Mixed valid + corrupt sibling rows: valid sibling is recovered and corrupt row is repaired away.
+    const mixedKey = offlineDocKey("u_alice", "art_mixed_corrupt");
+    const validSibling = new Y.Doc();
+    validSibling.getText("t").insert(0, "ValidSibling");
+    await corruptStorage.appendUpdate(
+      mixedKey,
+      Y.encodeStateAsUpdate(validSibling),
+    );
+    await corruptStorage.appendUpdate(
+      mixedKey,
+      new Uint8Array([0xff, 0xff, 0xff, 0xff]),
+    );
+    validSibling.destroy();
+
+    const mixedDoc = new Y.Doc();
+    const mixedHandle = attachOfflineDocPersistence(mixedDoc, {
+      userId: "u_alice",
+      artifactId: "art_mixed_corrupt",
+      storage: corruptStorage,
+    });
+    await mixedHandle.ready;
+    await mixedHandle.flush();
+    expect(mixedDoc.getText("t").toString()).toBe("ValidSibling");
+    expect(await corruptStorage.readUpdates(mixedKey)).toHaveLength(1);
+    mixedHandle.destroy();
+    mixedDoc.destroy();
   });
 });

@@ -35,6 +35,7 @@ export interface OfflineDocStorage {
   replaceWithSnapshot(docKey: string, snapshot: Uint8Array): Promise<boolean>;
   deleteDoc(docKey: string): Promise<void>;
   clearAll(): Promise<void>;
+  close?(): void;
 }
 
 export interface IndexedDbDocStorageOptions {
@@ -111,7 +112,13 @@ function openOfflineDb(idb: IDBFactory, dbName: string): Promise<IDBDatabase> {
         meta.createIndex(IDX_BY_UPDATED, "updatedAt", { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+      };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error ?? new Error("IndexedDB open failed"));
   });
 }
@@ -146,29 +153,28 @@ function toUint8Array(raw: unknown): Uint8Array | null {
   return null;
 }
 
+function isValidYjsUpdate(part: Uint8Array): boolean {
+  const probe = new Y.Doc();
+  try {
+    Y.applyUpdate(probe, part);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    probe.destroy();
+  }
+}
+
 function mergeValidUpdates(parts: readonly Uint8Array[]): Uint8Array | null {
   if (parts.length === 0) return null;
   if (parts.length === 1) {
-    try {
-      const only = parts[0] as Uint8Array;
-      Y.mergeUpdates([only]);
-      return only;
-    } catch {
-      return null;
-    }
+    const only = parts[0] as Uint8Array;
+    return isValidYjsUpdate(only) ? only : null;
   }
   try {
     return Y.mergeUpdates([...parts]);
   } catch {
-    const valid: Uint8Array[] = [];
-    for (const part of parts) {
-      try {
-        Y.mergeUpdates([part]);
-        valid.push(part);
-      } catch {
-        // Drop corrupt individual row while retaining valid rows.
-      }
-    }
+    const valid = parts.filter(isValidYjsUpdate);
     if (valid.length === 0) return null;
     try {
       return Y.mergeUpdates(valid);
@@ -202,10 +208,21 @@ export function createIndexedDbDocStorage(
   const getDb = (): Promise<IDBDatabase | null> => {
     if (!idb) return Promise.resolve(null);
     if (!dbPromise) {
-      dbPromise = openOfflineDb(idb, dbName).catch(() => {
-        dbPromise = null;
-        return null;
-      });
+      dbPromise = openOfflineDb(idb, dbName)
+        .then((db) => {
+          db.onversionchange = () => {
+            dbPromise = null;
+            db.close();
+          };
+          db.onclose = () => {
+            dbPromise = null;
+          };
+          return db;
+        })
+        .catch(() => {
+          dbPromise = null;
+          return null;
+        });
     }
     return dbPromise;
   };
@@ -432,6 +449,14 @@ export function createIndexedDbDocStorage(
         // Ignore storage errors.
       }
     },
+
+    close(): void {
+      const pending = dbPromise;
+      dbPromise = null;
+      void pending?.then((db) => {
+        db?.close();
+      });
+    },
   };
 }
 
@@ -496,6 +521,7 @@ export function attachOfflineDocPersistence(
   ydoc: Y.Doc,
   opts: AttachOfflineDocPersistenceOptions,
 ): OfflineDocPersistenceHandle {
+  const ownsStorage = !opts.storage;
   const storage = opts.storage ?? createIndexedDbDocStorage();
   const docKey = offlineDocKey(opts.userId, opts.artifactId);
   const debounceMs = opts.debounceMs ?? PERSIST_DEBOUNCE_MS;
@@ -552,7 +578,18 @@ export function attachOfflineDocPersistence(
       const updates = await storage.readUpdates(docKey);
       if (destroyed || purged || updates.length === 0) return;
       // Validate & merge before mutating ydoc so corrupt rows never leave partial state.
-      const merged = Y.mergeUpdates([...updates]);
+      let merged: Uint8Array | null;
+      let hadCorruptRow = false;
+      try {
+        merged = Y.mergeUpdates([...updates]);
+      } catch {
+        hadCorruptRow = true;
+        merged = mergeValidUpdates(updates);
+      }
+      if (!merged) {
+        void enqueue(() => storage.deleteDoc(docKey));
+        return;
+      }
       const beforeSv = Y.encodeStateVector(ydoc);
       ydoc.transact(() => {
         Y.applyUpdate(ydoc, merged, OFFLINE_CACHE_ORIGIN);
@@ -562,6 +599,13 @@ export function attachOfflineDocPersistence(
         ? null
         : Y.encodeStateAsUpdate(ydoc, beforeSv);
       opts.onHydrated?.(diff);
+      if (hadCorruptRow) {
+        // Rewrite storage to drop the corrupt row while keeping valid sibling rows intact.
+        const repaired = merged;
+        void enqueue(async () => {
+          await storage.replaceWithSnapshot(docKey, repaired);
+        });
+      }
     } catch {
       // Purge corrupt rows so subsequent opens don't repeatedly fail, while keeping
       // persistence enabled for future valid edits in this session.
@@ -587,10 +631,13 @@ export function attachOfflineDocPersistence(
       persistTimer = undefined;
       if (discard) {
         pendingUpdate = null;
-        return;
-      }
-      if (pendingUpdate && !purged) {
+      } else if (pendingUpdate && !purged) {
         void flush();
+      }
+      if (ownsStorage) {
+        void writeChain.finally(() => {
+          storage.close?.();
+        });
       }
     },
   };

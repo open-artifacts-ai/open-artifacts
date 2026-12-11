@@ -557,7 +557,6 @@ export function createDocRoom(
     why === "access_removed" ||
     why === "not_found" ||
     why === "bad_frame" ||
-    why === "save_failed" ||
     (why === "signed_out" && endSaved === true);
   const bindOfflinePersistence = (
     cfg: OfflineDocPersistenceConfig,
