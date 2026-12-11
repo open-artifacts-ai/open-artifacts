@@ -25,6 +25,7 @@ import {
 } from "@playwright/test";
 import { ensureElectronBinary } from "../scripts/ensure-electron.mjs";
 import { stageBusRuntime } from "../scripts/stage-bus.mjs";
+import { buildElectronCookieSetDetails } from "../src/main/electron-main.ts";
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(E2E_DIR);
@@ -34,6 +35,11 @@ interface MockServerHandle {
   readonly server: Server;
   setLocalSyncFlag(enabled: boolean): void;
   readonly meRequests: Array<{ authHeader: string | undefined }>;
+  readonly logoutRequests: Array<{
+    cookie: string | undefined;
+    xOaRequest: string | undefined;
+    origin: string | undefined;
+  }>;
   readonly syncRequests: Array<{
     method: string;
     path: string;
@@ -47,6 +53,11 @@ interface MockServerHandle {
 async function startMockServer(): Promise<MockServerHandle> {
   let localSyncEnabled = false;
   const meRequests: Array<{ authHeader: string | undefined }> = [];
+  const logoutRequests: Array<{
+    cookie: string | undefined;
+    xOaRequest: string | undefined;
+    origin: string | undefined;
+  }> = [];
   const syncRequests: Array<{
     method: string;
     path: string;
@@ -93,9 +104,27 @@ async function startMockServer(): Promise<MockServerHandle> {
           res.end(JSON.stringify({ error: "missing_pkce_params" }));
           return;
         }
-        res.writeHead(200, { "Content-Type": "application/json" });
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Set-Cookie":
+            "oa_session=e2e_live_web_cookie; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600",
+        });
         res.end(JSON.stringify({ session_token: "tok_e2e_live" }));
       });
+      return;
+    }
+
+    if (parsed.pathname === "/auth/logout" && req.method === "POST") {
+      logoutRequests.push({
+        cookie: req.headers.cookie,
+        xOaRequest:
+          typeof req.headers["x-oa-request"] === "string"
+            ? req.headers["x-oa-request"]
+            : undefined,
+        origin: req.headers.origin,
+      });
+      res.writeHead(204, { "Cache-Control": "no-store" });
+      res.end();
       return;
     }
 
@@ -166,6 +195,7 @@ async function startMockServer(): Promise<MockServerHandle> {
       localSyncEnabled = enabled;
     },
     meRequests,
+    logoutRequests,
     syncRequests,
     waitForMeRequestCount(minCount: number) {
       if (meRequests.length >= minCount) return Promise.resolve();
@@ -591,6 +621,100 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       expect(phaseA.folderId).toBeTruthy();
 
+      // Verify POST /auth/desktop/token Set-Cookie was installed into `persist:oa-servers`
+      // (and never leaked into `persist:oa-local-pages`), and verify Chromium accepts
+      // our production `buildElectronCookieSetDetails` host-only `__Host-oa_session` payload.
+      const hostPrefixDetails = buildElectronCookieSetDetails(
+        "https://artifacts.leourbina.com",
+        {
+          name: "__Host-oa_session",
+          value: "e2e_host_prefix_probe",
+          path: "/",
+          httpOnly: true,
+          secure: true,
+          sameSite: "lax",
+          maxAgeSeconds: 3600,
+        },
+      );
+      const cookieAfterSignIn = await app.evaluate(
+        async ({ session }, details) => {
+          const serverSession = session.fromPartition("persist:oa-servers");
+          const serverCookies = await serverSession.cookies.get({
+            name: "oa_session",
+          });
+          const localCookies = await session
+            .fromPartition("persist:oa-local-pages")
+            .cookies.get({});
+
+          await serverSession.cookies.set(details);
+          const hostPrefixStored = await serverSession.cookies.get({
+            url: details.url,
+            name: details.name,
+          });
+          await serverSession.cookies.remove(details.url, details.name);
+          const hostPrefixAfterRemove = await serverSession.cookies.get({
+            url: details.url,
+            name: details.name,
+          });
+
+          return {
+            serverCookies: serverCookies.map(
+              (c: {
+                name: string;
+                value: string;
+                path?: string;
+                httpOnly?: boolean;
+              }) => ({
+                name: c.name,
+                value: c.value,
+                path: c.path,
+                httpOnly: c.httpOnly,
+              }),
+            ),
+            localCookieCount: localCookies.length,
+            hostPrefixStored: hostPrefixStored.map(
+              (c: {
+                name: string;
+                value: string;
+                path?: string;
+                httpOnly?: boolean;
+                secure?: boolean;
+                hostOnly?: boolean;
+              }) => ({
+                name: c.name,
+                value: c.value,
+                path: c.path,
+                httpOnly: c.httpOnly,
+                secure: c.secure,
+                hostOnly: c.hostOnly,
+              }),
+            ),
+            hostPrefixAfterRemoveCount: hostPrefixAfterRemove.length,
+          };
+        },
+        hostPrefixDetails,
+      );
+      expect(cookieAfterSignIn.serverCookies).toEqual([
+        {
+          name: "oa_session",
+          value: "e2e_live_web_cookie",
+          path: "/",
+          httpOnly: true,
+        },
+      ]);
+      expect(cookieAfterSignIn.localCookieCount).toBe(0);
+      expect(cookieAfterSignIn.hostPrefixStored).toEqual([
+        {
+          name: "__Host-oa_session",
+          value: "e2e_host_prefix_probe",
+          path: "/",
+          httpOnly: true,
+          secure: true,
+          hostOnly: true,
+        },
+      ]);
+      expect(cookieAfterSignIn.hostPrefixAfterRemoveCount).toBe(0);
+
       // Wait for at least 2 /api/v1/me checks (sign-in + retry) so the runtime has definitely
       // processed the flag=false responses, and confirm zero /api/v1/artifacts requests fired.
       await mock.waitForMeRequestCount(2);
@@ -614,6 +738,42 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await mock.waitForSyncRequestCount(1);
       expect(mock.syncRequests[0]?.authHeader).toBe("Bearer tok_e2e_live");
       expect(mock.syncRequests[0]?.path).toContain("/api/v1/artifacts");
+
+      // Phase C: sign out revokes the server session via POST /auth/logout,
+      // clears the web session cookie from `persist:oa-servers`, and preserves
+      // the saved instanceOrigin on auth.status().
+      const statusAfterSignOut = await win.evaluate(async () => {
+        const w = window as unknown as {
+          oaDesktop: {
+            auth: {
+              signOut: () => Promise<unknown>;
+              status: () => Promise<{
+                signedIn: boolean;
+                instanceOrigin: string | null;
+              }>;
+            };
+          };
+        };
+        await w.oaDesktop.auth.signOut();
+        return w.oaDesktop.auth.status();
+      });
+      expect(mock.logoutRequests).toEqual([
+        {
+          cookie: "oa_session=e2e_live_web_cookie",
+          xOaRequest: "1",
+          origin: mock.origin,
+        },
+      ]);
+      expect(statusAfterSignOut).toEqual({
+        signedIn: false,
+        instanceOrigin: mock.origin,
+      });
+      const cookiesAfterSignOut = await app.evaluate(async ({ session }) => {
+        return session
+          .fromPartition("persist:oa-servers")
+          .cookies.get({ name: "oa_session" });
+      });
+      expect(cookiesAfterSignOut).toHaveLength(0);
     } finally {
       if (app) await app.close();
       await mock.close();
