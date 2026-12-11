@@ -21,6 +21,11 @@ import { useArtifactAgents } from "../../api/comments";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
+import {
+  DocLoadingSkeleton,
+  useDocLoadingPhase,
+  useShowConnecting,
+} from "./DocLoadingSkeleton";
 import { DocMentionMenu } from "./DocMentionMenu";
 import type { DocSuggestionActions } from "./DocSuggestionsContext";
 import {
@@ -273,11 +278,30 @@ export function DocEditor(props: DocEditorProps) {
   const canWrite =
     (props.canEdit && role !== "read") ||
     (canSuggest && (role === "suggest" || role === "edit"));
+  // #4276: suppress the "Connecting..." title-bar label during the initial
+  // load's first 300ms (LOADER_DELAY_MS) so fast syncs never flicker status.
+  // Once hasSyncedOnce is true the gate is removed permanently.
+  const syncedOnceRef = useRef(false);
+  if (snap.synced) syncedOnceRef.current = true;
+  const [connectingGated, setConnectingGated] = useState(
+    !syncedOnceRef.current,
+  );
+  useEffect(() => {
+    if (syncedOnceRef.current) {
+      setConnectingGated(false);
+      return;
+    }
+    const t = setTimeout(() => setConnectingGated(false), 300);
+    return () => clearTimeout(t);
+  }, []);
+  useEffect(() => {
+    if (snap.synced) setConnectingGated(false);
+  }, [snap.synced]);
   // The state belongs to editing. Design: normal saving/saved is quiet (#4139);
   // a doc that ended (deleted, access removed, logged out, save_failed) shows
   // its notice banner instead; any reader (the page says so, or the room's
   // hello, by access or because the room is full) sees "View only".
-  const label: DocLabel | null =
+  const rawLabel: DocLabel | null =
     ended === "not_found" ||
     ended === "access_removed" ||
     ended === "signed_out" ||
@@ -290,6 +314,7 @@ export function DocEditor(props: DocEditorProps) {
           : status === "saving" || status === "saved"
             ? null
             : status;
+  const label = rawLabel === "connecting" && connectingGated ? null : rawLabel;
   useEffect(() => {
     onStatus?.(room ? label : null);
   }, [onStatus, room, label]);
@@ -696,6 +721,9 @@ function Loaded({
     ],
   );
   const [askOpen, setAskOpen] = useState(false);
+  const loadingPhase = useDocLoadingPhase(snap.synced);
+  const showConnecting = useShowConnecting(loadingPhase);
+  const loading = loadingPhase !== null;
   const showBottomBar =
     suggestingEnabled &&
     Boolean(editor) &&
@@ -711,9 +739,13 @@ function Loaded({
       data-bottom-bar={showBottomBar ? "" : undefined}
       data-ask-open={showBottomBar && askOpen ? "" : undefined}
       data-agents-ready={agentsReady ? "" : undefined}
+      data-loading={loading ? "" : undefined}
     >
       {!suggestingEnabled && directEditing && editor && (
         <Toolbar editor={editor} />
+      )}
+      {showConnecting && (
+        <div className="oa-doc-hairline" data-on="" aria-hidden="true" />
       )}
       {message && (
         <div className="oa-doc-error">
@@ -768,7 +800,13 @@ function Loaded({
               {title}
             </div>
           )}
-          {onCommentSelection && (
+          {loading && loadingPhase && (
+            <DocLoadingSkeleton
+              phase={loadingPhase}
+              onRetry={() => room.reconnect()}
+            />
+          )}
+          {!loading && onCommentSelection && (
             <SelectionComment
               page={page}
               root={docRoot}
@@ -791,7 +829,12 @@ function Loaded({
             />
           )}
           <SmartChipContext.Provider value={smartChipCtx}>
-            <EditorContent editor={editor} />
+            <div
+              style={loading ? { display: "none" } : undefined}
+              data-doc-editor-wrap=""
+            >
+              <EditorContent editor={editor} />
+            </div>
           </SmartChipContext.Provider>
           {suggestingEnabled && hasQueryClient && (
             <ArtifactAgentsLoader
