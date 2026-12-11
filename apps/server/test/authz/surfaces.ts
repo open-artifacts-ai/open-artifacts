@@ -1448,6 +1448,33 @@ export const SURFACES: readonly Surface[] = [
       status(204),
     ),
   ),
+  // #4400: doc images (gated by docs.images). Upload: publish (editor/owner,
+  // signed in); read: view (any reader of the page). The POST sends an empty
+  // JSON body which fails at 400 (unsupported format) after the access check.
+  // The GET probes a fake imageId; the data-level 404 says "Image not found"
+  // vs the auth-layer "Not found", so the probe can tell them apart.
+  rest(
+    "doc image upload",
+    "publish",
+    [`POST ${ARTS}/doc/images`],
+    exact(
+      "POST",
+      (id) => `${A(id)}/doc/images`,
+      () => ({}),
+      (r) => r.status === 400,
+    ),
+  ),
+  rest(
+    "doc image read",
+    "view",
+    [`GET ${ARTS}/doc/images/:imageId`],
+    exact(
+      "GET",
+      (id) => `${A(id)}/doc/images/${SOME_ID}`,
+      () => ({}),
+      (r) => r.status === 404 && (r.message ?? "").includes("Image"),
+    ),
+  ),
   rest(
     "comments post",
     "comments.write",

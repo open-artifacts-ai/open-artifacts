@@ -142,6 +142,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.attachments": false,
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
+      "docs.images": false,
       "artifacts.react_runtime": false,
     });
   });
@@ -748,6 +749,7 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.attachments": false,
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
+      "docs.images": false,
       "artifacts.react_runtime": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
