@@ -7,7 +7,7 @@
 // - The platform never receives an address. The install sends only
 //   h1 = HMAC-SHA256(MEMBER_HASH_KEY, "oa-member-v1:" + normalized address),
 //   lowercase hex; the platform stores a second HMAC of h1.
-// - Triggers on `users` (migration 0096) queue the address a change touched.
+// - Triggers on `users` (migration 0097) queue the address a change touched.
 //   The drain resolves each queued address against the live row and sends one
 //   delta; a full sync (once a day, on the cron tick) repairs any drift.
 // - Rides the LoginGate (ctx.props.LOGIN) like the opt-out list. Inert unless

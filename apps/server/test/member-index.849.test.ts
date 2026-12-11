@@ -175,7 +175,7 @@ describe("what a row is sent as (D7)", () => {
   });
 });
 
-describe("outbox triggers (migration 0096)", () => {
+describe("outbox triggers (migration 0097)", () => {
   beforeEach(reset);
 
   it("an insert and a delete queue the address", async () => {
