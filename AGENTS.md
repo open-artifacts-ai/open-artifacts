@@ -97,6 +97,12 @@ A builder's PR for UI names the design of record for what it changes and lists e
   ship tests covering both flag-off and flag-on behavior. Staging/dev flag
   toggles are autonomous; production flag flips require Leo's explicit pick on
   an ask card (Leo's directive of 2026-12-05).
+- **Feature Flag Runbook (standing rule, 2026-12-11).** Whenever any new
+  feature ships behind a Quonfig flag, immediately: (1) create the flag in
+  Quonfig (default `false`), (2) enable it on `artifacts.leourbina.com` only
+  (`install.host` in `["artifacts.leourbina.com"]` -> `true`), and (3) add it
+  to the Flagged Features tracker (`pCjSJZKaRbqxkPqe`) with an Ask card for
+  testing and rollout sign-off.
 - **Prefer optimistic updates in the frontend.** Interactive frontend mutations (such as Ask card picks, triage actions, toggles, and renames) should update the UI optimistically on click, reconcile directly from the mutation response in `onSuccess`, and roll back cleanly with visible error feedback on server refusal or network error; never spoof server-verified security/action confirmations (Leo's directive of 2026-12-09).
 - **Clean up git worktrees when done.** Every agent that creates a git worktree
   (feature, review, proof, or overlay) must remove it as soon as the work is
