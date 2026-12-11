@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.423.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.423.0...v0.423.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **memory:** live Always-on budget on proposal cards, 100k-char always-on cap, no Share on Memory ([#4335](https://github.com/open-artifacts-ai/open-artifacts/issues/4335)) ([#4343](https://github.com/open-artifacts-ai/open-artifacts/issues/4343)) ([83e8df3](https://github.com/open-artifacts-ai/open-artifacts/commit/83e8df35bf7099e2f91eb353aa1801128998e24a))
+
 ## [0.423.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.422.0...v0.423.0) (2026-12-11)
 
 
