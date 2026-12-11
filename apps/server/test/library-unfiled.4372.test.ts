@@ -198,6 +198,12 @@ describe("unfiled=true (#4372)", () => {
     );
     expect(s.status, await s.clone().text()).toBe(200);
     expect(await all(owner, "scope=shared")).toContain(sharedFiled);
+    // Owner cannot see friend's personal folder, so the shared doc must stay
+    // visible on owner's "All" root while remaining hidden on friend's root.
+    expect(await all(owner, "scope=all&unfiled=true")).toContain(sharedFiled);
+    expect(await all(friend, "scope=all&unfiled=true")).not.toContain(
+      sharedFiled,
+    );
 
     const r = await call(owner, `${R.search}?q=${word}&limit=50`);
     expect(r.status).toBe(200);

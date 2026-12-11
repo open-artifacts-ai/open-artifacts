@@ -1,3 +1,4 @@
+import { normalizeEmail } from "@oa/auth-core";
 import { isId, type ListQuery, type ListSort } from "@oa/shared";
 import {
   and,
@@ -15,7 +16,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { listFilterSql } from "./authz-sql.js";
 import { pageDb } from "./db.js";
-import { inheritedGrantExistsSql } from "./grants.js";
+import { folderRankSql, inheritedGrantExistsSql } from "./grants.js";
 import { notSealedPageSql } from "./sealed.js";
 
 const B64URL = /^[A-Za-z0-9_-]+$/;
@@ -245,9 +246,28 @@ export function listWhereConditions(
     opts?.excludeMemory ? notSealedPageSql() : undefined,
   ];
   if (q.visibility) conds.push(eq(artifacts.visibility, q.visibility));
-  // #4372: the Library root lists only unfiled pages (a folder list is its own).
-  if (q.unfiled === true && q.folderId === undefined)
-    conds.push(isNull(artifacts.folderId));
+  // #4372: the Library root hides only pages filed in a folder the caller can
+  // actually open (their personal folders, shared-space folders where they
+  // hold a space role, or folders shared with them). A directly shared page
+  // filed inside someone else's private folder stays visible on "All".
+  if (q.unfiled === true && q.folderId === undefined) {
+    if (caller.kind !== "user") {
+      conds.push(isNull(artifacts.folderId));
+    } else {
+      const email = normalizeEmail(caller.user.email);
+      const notGuest = caller.user.role !== "guest";
+      conds.push(
+        sql`(${artifacts.folderId} is null or not (
+          coalesce(${artifacts.spaceId}, ${artifacts.ownerId}) = ${me}
+          or (${spaces.kind} = 'shared' and (
+            exists (select 1 from space_members sm where sm.space_id = ${artifacts.spaceId} and sm.user_id = ${me})
+            ${notGuest ? sql`or ${spaces.allMembersRole} is not null` : sql``}
+          ))
+          ${email ? sql`or coalesce(${folderRankSql(email)}, 0) > 0` : sql``}
+        ))`,
+      );
+    }
+  }
   // #3292 S4: "Who can see" audience filter chips (disjoint partition).
   if (q.audience === "team") conds.push(eq(artifacts.visibility, "team"));
   else if (q.audience === "public")
