@@ -5136,7 +5136,15 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
     // One item is at most 16 KB, so an exact 100,000-char block takes seven
     // rules: six 16,000-char lines and one 3,994-char line, joined by six
     // newlines (96,000 + 3,994 + 6 = 100,000).
-    const words = ["Exact", "Fixed", "Level", "Margin", "Notch", "Oval", "Pitch"];
+    const words = [
+      "Exact",
+      "Fixed",
+      "Level",
+      "Margin",
+      "Notch",
+      "Oval",
+      "Pitch",
+    ];
     const lineLens = [16_000, 16_000, 16_000, 16_000, 16_000, 16_000, 3_994];
     expect(lineLens.reduce((a, b) => a + b, 0) + lineLens.length - 1).toBe(MAX);
     const lines: string[] = [];
