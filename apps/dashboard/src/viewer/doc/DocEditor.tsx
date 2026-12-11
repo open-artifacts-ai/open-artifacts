@@ -590,10 +590,15 @@ function Loaded({
     dom.addEventListener("click", onClick);
     return () => dom.removeEventListener("click", onClick);
   }, [editor, suggestingEnabled, onSuggestionClick]);
+  const { phase: loadingPhase, retry: retryLoading } = useDocLoadingPhase(
+    snap.synced,
+  );
+  const showConnecting = useShowConnecting(loadingPhase);
+  const loading = loadingPhase !== null;
   // Connect the imperative body focus handle when the editor can accept focus.
   useEffect(() => {
     focusNowRef.current =
-      editor && editable
+      editor && editable && !loading
         ? () => {
             editor.commands.focus("start");
             return true;
@@ -602,7 +607,7 @@ function Loaded({
     return () => {
       focusNowRef.current = null;
     };
-  }, [editor, editable, focusNowRef]);
+  }, [editor, editable, loading, focusNowRef]);
   // Drop any queued body focus request if the room resolves to read-only or ends.
   useEffect(() => {
     if (snap.role === "read" || snap.ended !== null) {
@@ -610,9 +615,9 @@ function Loaded({
     }
   }, [snap.role, snap.ended, pendingFocusBodyRef]);
   // Apply a queued body focus request (e.g. Enter on a fresh title before the
-  // room granted editing) as soon as the editor becomes editable.
+  // room granted editing or finished initial sync) as soon as the editor is editable and visible.
   useEffect(() => {
-    if (!pendingFocusBodyRef.current || !editor || !editable) return;
+    if (!pendingFocusBodyRef.current || !editor || !editable || loading) return;
     pendingFocusBodyRef.current = false;
     const active = document.activeElement;
     if (
@@ -624,7 +629,7 @@ function Loaded({
       return;
     }
     editor.commands.focus("start");
-  }, [editor, editable, pendingFocusBodyRef]);
+  }, [editor, editable, loading, pendingFocusBodyRef]);
   // The New doc toast is only a nudge: the first key in the body ends it.
   useEffect(() => {
     const dom = editor?.view.dom;
@@ -721,11 +726,6 @@ function Loaded({
     ],
   );
   const [askOpen, setAskOpen] = useState(false);
-  const { phase: loadingPhase, retry: retryLoading } = useDocLoadingPhase(
-    snap.synced,
-  );
-  const showConnecting = useShowConnecting(loadingPhase);
-  const loading = loadingPhase !== null;
   const showBottomBar =
     suggestingEnabled &&
     Boolean(editor) &&
