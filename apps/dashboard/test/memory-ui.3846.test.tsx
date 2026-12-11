@@ -580,10 +580,12 @@ describe("Shared Memory UI (#3846): Sealed Library > Memory folder & locked Shar
       within(header).getByText("Private to you, never shared"),
     ).toBeInTheDocument();
 
-    // Sidebar rail shows lock icon for sealed folder
-    await waitFor(() => {
-      expect(document.querySelector("[data-memory-rail-lock]")).not.toBeNull();
-    });
+    // #4374+#4384: sealed Memory folder is now filtered out of the sidebar tree
+    // (Memory is promoted to Primary nav with a Sparkles icon, no lock icon).
+    expect(document.querySelector("[data-memory-rail-lock]")).toBeNull();
+    expect(
+      document.querySelector(`[data-folder-rail-item="${MEMORY_ROOT_ID}"]`),
+    ).toBeNull();
   });
 
   it("renders project scope meter, scope-full cap warning, and first-run empty state", async () => {

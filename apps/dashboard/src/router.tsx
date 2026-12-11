@@ -21,6 +21,7 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { hasFeature } from "./api/contract";
+import { useTopFolders } from "./api/folders";
 import { useFlagState } from "./api/useFlag";
 import { useMe } from "./auth/useMe";
 import { AgentsPage } from "./bus/AgentsPage";
@@ -28,6 +29,7 @@ import { type AgentsTab, AgentsTabs } from "./bus/AgentsTabs";
 import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
 import { FolderView } from "./folders/FolderView";
+import { MemoryOnboarding } from "./folders/MemoryOnboarding";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import {
   type InboxUrlSearch,
@@ -204,6 +206,21 @@ function FolderRoute() {
   if (!on) return <NotFound />;
   return <FolderView key={folderId} folderId={folderId} />;
 }
+
+/** #4384: /memory route, gated behind memory.enabled (fail closed when off). */
+function MemoryRoute() {
+  const on = useFlagState("memory.enabled");
+  const topQ = useTopFolders(undefined, { enabled: on === true });
+  if (on === null) return null;
+  if (!on) return <NotFound />;
+  const sealed = topQ.data?.pages
+    .flatMap((p) => p.items)
+    .find((f) => f.kind === "sealed");
+  if (topQ.isPending) return null;
+  if (sealed) return <FolderView key={sealed.id} folderId={sealed.id} />;
+  return <MemoryOnboarding />;
+}
+const memory = route("/memory", MemoryRoute);
 
 const folder = createRoute({
   getParentRoute: () => root,
@@ -633,6 +650,7 @@ const routeTree = root.addChildren([
   // two-segment path; the server has already gated it on artifacts.slug_urls.
   route("/@{$handle}/$slug", SlugRoute),
   folder,
+  memory,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),

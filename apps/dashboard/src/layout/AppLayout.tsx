@@ -36,7 +36,7 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { RadioIcon, Settings } from "lucide-react";
+import { RadioIcon, Settings, Sparkles } from "lucide-react";
 import {
   type ChangeEvent,
   type DragEvent,
@@ -132,6 +132,15 @@ const I = {
       strokeWidth={1.5}
       absoluteStrokeWidth
       aria-hidden="true"
+    />
+  ),
+  memory: (
+    <Sparkles
+      size={15}
+      strokeWidth={1.9}
+      absoluteStrokeWidth
+      aria-hidden="true"
+      className="oa-memory-icon"
     />
   ),
 };
@@ -757,6 +766,7 @@ function Sidebar({
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
+  const memoryEnabled = useFlag("memory.enabled");
   const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
   return (
     <ShSidebar variant="inset">
@@ -843,6 +853,14 @@ function Sidebar({
                         active={on("/agents")}
                         icon={I.agents}
                         label="Agents"
+                      />
+                    )}
+                    {memoryEnabled && (
+                      <Link
+                        to="/memory"
+                        active={on("/memory")}
+                        icon={I.memory}
+                        label="Memory"
                       />
                     )}
                   </>

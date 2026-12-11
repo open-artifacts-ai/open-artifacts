@@ -224,7 +224,6 @@ function SpaceLink({
           spaceId={id}
           activeFolderId={activeFolderId}
           ancestorIds={ancestorIds}
-          nested
         />
       )}
     </SidebarMenuItem>

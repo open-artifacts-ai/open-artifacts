@@ -1,18 +1,12 @@
 import type { Folder } from "@oa/shared";
-import {
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarMenuSub,
-  SidebarMenuSubButton,
-  SidebarMenuSubItem,
-  useSidebar,
-} from "@oa/ui/shadcn";
+import { useSidebar } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ChevronDown,
   ChevronRight,
   Folder as FolderIcon,
   FolderOpen,
+  Loader2,
   Lock,
 } from "lucide-react";
 import {
@@ -43,6 +37,7 @@ import {
 } from "../library/ContextMenu";
 import { sharedSpaceName } from "../spaces/label";
 import { type DropTargetInfo, useFolderDnd } from "./FolderDndContext";
+import "./folderTree.css";
 
 const FOLDER_ROUTE_RE = /^\/f\/([^/]+)\/?$/;
 
@@ -76,6 +71,9 @@ export function useActiveFolderPath(path: string) {
   };
 }
 
+/** 16px per depth level, 4px base padding. */
+const padLeft = (depth: number) => 4 + depth * 16;
+
 function FolderBranch({
   folder,
   activeFolderId,
@@ -89,7 +87,6 @@ function FolderBranch({
 }) {
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
-  const memoryEnabled = useFlag("memory.enabled");
   const dnd = useFolderDnd();
   const ctx = useLibraryContextMenu();
   const hosted = useHosted();
@@ -125,12 +122,17 @@ function FolderBranch({
   }, [dnd.dragging, clearSpring]);
 
   const kidsQ = useFolderChildren(folder.id, {
-    enabled: expanded && (memoryEnabled || folder.kind !== "sealed"),
+    enabled: expanded,
   });
   const subfolders = (kidsQ.data?.pages.flatMap((p) => p.folders) ?? []).filter(
-    (f) => memoryEnabled || f.kind !== "sealed",
+    (f) => f.kind !== "sealed",
   );
-  if (!memoryEnabled && folder.kind === "sealed") return null;
+
+  // #4374: once children are loaded and there are 0 subfolders, treat as leaf
+  const isLeaf =
+    kidsQ.isSuccess && subfolders.length === 0 && !kidsQ.hasNextPage;
+  const isLoading = expanded && kidsQ.isPending;
+  const isError = expanded && kidsQ.isError;
 
   const href = `/f/${encodeURIComponent(folder.id)}`;
   const go = (e: MouseEvent) => {
@@ -235,7 +237,6 @@ function FolderBranch({
         setDropState({ kind: "invalid", reason: res.reason });
       }
     }
-    // Spring-expand collapsed folders after 600ms hover (even if "Already here" so user can drop into a nested subfolder!).
     if (
       !expanded &&
       folder.kind !== "sealed" &&
@@ -302,216 +303,200 @@ function FolderBranch({
     }
   };
 
-  const rowClass =
-    dnd.enabled || ctx.enabled
-      ? `flex w-full min-w-0 items-center gap-0.5 oa-dnd-tree-row${
-          activeDrop?.kind === "valid"
-            ? " oa-dnd-tree-over"
-            : activeDrop?.kind === "invalid"
-              ? " oa-dnd-tree-invalid"
-              : isCtxOpen
-                ? " oa-ctx-tree-target"
-                : ""
-        }`
-      : "flex w-full min-w-0 items-center gap-0.5";
+  // #4374: Determine whether to show the caret
+  const showCaret = !isLeaf || isLoading;
 
-  const content = (
-    // biome-ignore lint/a11y/noStaticElementInteractions: drop zone and context-menu delegation wrapper around interactive folder link and chevron button
-    <div
-      className={rowClass}
-      data-drop-target={dnd.enabled ? folder.id : undefined}
-      data-drop-state={activeDrop?.kind}
-      data-ctx-open={isCtxOpen ? "true" : undefined}
-      onDragOver={dnd.enabled ? handleDragOver : undefined}
-      onDragLeave={dnd.enabled ? handleDragLeave : undefined}
-      onDrop={dnd.enabled ? handleDrop : undefined}
-      onContextMenu={ctx.enabled ? handleContextMenu : undefined}
-      onKeyDown={ctx.enabled ? handleKeyDown : undefined}
-    >
-      <button
-        type="button"
-        aria-label={
-          expanded ? `Collapse ${folder.name}` : `Expand ${folder.name}`
-        }
-        aria-expanded={expanded}
-        onClick={toggle}
-        className="grid size-5 flex-none place-items-center rounded-sm text-muted-foreground hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+  // Build unified row classes
+  const dndClasses =
+    activeDrop?.kind === "valid"
+      ? " oa-dnd-tree-over"
+      : activeDrop?.kind === "invalid"
+        ? " oa-dnd-tree-invalid"
+        : isCtxOpen
+          ? " oa-ctx-tree-target"
+          : "";
+
+  return (
+    <li data-folder-rail-item={folder.id}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: drop zone and context-menu delegation wrapper */}
+      <div
+        className={`oa-ft-row${active ? " oa-ft-active" : ""}${dnd.enabled || ctx.enabled ? ` oa-dnd-tree-row${dndClasses}` : ""}`}
+        style={{ paddingLeft: padLeft(depth) }}
+        data-drop-target={dnd.enabled ? folder.id : undefined}
+        data-drop-state={activeDrop?.kind}
+        data-ctx-open={isCtxOpen ? "true" : undefined}
+        onDragOver={dnd.enabled ? handleDragOver : undefined}
+        onDragLeave={dnd.enabled ? handleDragLeave : undefined}
+        onDrop={dnd.enabled ? handleDrop : undefined}
+        onContextMenu={ctx.enabled ? handleContextMenu : undefined}
+        onKeyDown={ctx.enabled ? handleKeyDown : undefined}
       >
-        {expanded ? (
-          <ChevronDown className="size-3.5" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="size-3.5" aria-hidden="true" />
-        )}
-      </button>
-      {depth === 0 ? (
-        <SidebarMenuButton asChild isActive={active} className="min-w-0 flex-1">
-          <a
-            href={href}
-            draggable={false}
-            aria-current={active ? "page" : undefined}
-            onClick={go}
-          >
-            {expanded || active ? (
-              <FolderOpen className="size-4 flex-none" aria-hidden="true" />
-            ) : (
-              <FolderIcon className="size-4 flex-none" aria-hidden="true" />
-            )}
-            <span className="truncate">{folder.name}</span>
-            {memoryEnabled && folder.kind === "sealed" && (
-              <Lock
-                className="ml-auto size-3 flex-none text-muted-foreground"
-                aria-label="Private memory folder"
-                data-memory-rail-lock=""
-              />
-            )}
-          </a>
-        </SidebarMenuButton>
-      ) : (
-        <SidebarMenuSubButton
-          asChild
-          isActive={active}
-          className="min-w-0 flex-1"
-        >
-          <a
-            href={href}
-            draggable={false}
-            aria-current={active ? "page" : undefined}
-            onClick={go}
-          >
-            {expanded || active ? (
-              <FolderOpen className="size-3.5 flex-none" aria-hidden="true" />
-            ) : (
-              <FolderIcon className="size-3.5 flex-none" aria-hidden="true" />
-            )}
-            <span className="truncate">{folder.name}</span>
-            {memoryEnabled && folder.kind === "sealed" && (
-              <Lock
-                className="ml-auto size-3 flex-none text-muted-foreground"
-                aria-label="Private memory folder"
-                data-memory-rail-lock=""
-              />
-            )}
-          </a>
-        </SidebarMenuSubButton>
-      )}
-      {springArmed && !expanded && (
-        <span className="oa-dnd-rail-hint mr-1" data-spring-hint="">
-          Spring 600ms
-        </span>
-      )}
-      {!springArmed && activeDrop?.kind === "invalid" && activeDrop.reason && (
-        <span
-          className="oa-dnd-rail-hint oa-dnd-rail-hint-bad mr-1"
-          data-drop-tag="invalid"
-        >
-          {activeDrop.reason}
-        </span>
-      )}
-    </div>
-  );
-
-  const children = expanded && (subfolders.length > 0 || kidsQ.hasNextPage) && (
-    <SidebarMenuSub className="mr-0 pr-0">
-      {subfolders.map((child) => (
-        <FolderBranch
-          key={child.id}
-          folder={child}
-          activeFolderId={activeFolderId}
-          ancestorIds={ancestorIds}
-          depth={depth + 1}
-        />
-      ))}
-      {kidsQ.hasNextPage && (
-        <SidebarMenuSubItem>
-          <SidebarMenuSubButton asChild className="text-muted-foreground">
+        {showCaret ? (
+          isLoading ? (
+            <span
+              className="oa-ft-caret"
+              role="status"
+              aria-label={`Loading ${folder.name}`}
+            >
+              <Loader2 className="oa-ft-spinner size-3" aria-hidden="true" />
+            </span>
+          ) : (
             <button
               type="button"
-              disabled={kidsQ.isFetchingNextPage}
-              onClick={() => void kidsQ.fetchNextPage()}
+              className="oa-ft-caret"
+              aria-label={
+                expanded ? `Collapse ${folder.name}` : `Expand ${folder.name}`
+              }
+              aria-expanded={expanded}
+              onClick={toggle}
             >
-              {kidsQ.isFetchingNextPage ? "Loading…" : "Load more…"}
+              {expanded ? (
+                <ChevronDown className="size-3" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="size-3" aria-hidden="true" />
+              )}
             </button>
-          </SidebarMenuSubButton>
-        </SidebarMenuSubItem>
-      )}
-    </SidebarMenuSub>
-  );
+          )
+        ) : (
+          <span className="oa-ft-caret-spacer" aria-hidden="true" />
+        )}
+        <a
+          href={href}
+          draggable={false}
+          aria-current={active ? "page" : undefined}
+          className="oa-ft-link"
+          onClick={go}
+        >
+          {expanded || active ? (
+            <FolderOpen className="oa-ft-folder-icon" aria-hidden="true" />
+          ) : (
+            <FolderIcon className="oa-ft-folder-icon" aria-hidden="true" />
+          )}
+          <span className="oa-ft-name" title={folder.name}>
+            {folder.name}
+          </span>
+          {folder.kind === "sealed" && (
+            <Lock
+              className="oa-ft-lock"
+              aria-label="Private memory folder"
+              data-memory-rail-lock=""
+            />
+          )}
+        </a>
+        {springArmed && !expanded && (
+          <span className="oa-dnd-rail-hint mr-1" data-spring-hint="">
+            Spring 600ms
+          </span>
+        )}
+        {!springArmed &&
+          activeDrop?.kind === "invalid" &&
+          activeDrop.reason && (
+            <span
+              className="oa-dnd-rail-hint oa-dnd-rail-hint-bad mr-1"
+              data-drop-tag="invalid"
+            >
+              {activeDrop.reason}
+            </span>
+          )}
+        {activeDrop?.kind === "valid" && (
+          <span className="oa-ft-drop-badge">Drop</span>
+        )}
+      </div>
 
-  if (depth === 0) {
-    return (
-      <SidebarMenuItem data-folder-rail-item={folder.id}>
-        {content}
-        {children}
-      </SidebarMenuItem>
-    );
-  }
-  return (
-    <SidebarMenuSubItem data-folder-rail-item={folder.id}>
-      {content}
-      {children}
-    </SidebarMenuSubItem>
+      {/* Loading shimmer rows */}
+      {isLoading && (
+        <ul className="oa-ft-list" aria-label="Loading subfolders">
+          <li
+            className="oa-ft-skel-row"
+            style={{ paddingLeft: padLeft(depth + 1) + 18 + 2 }}
+          >
+            <span className="oa-ft-skel-ico" />
+            <span className="oa-ft-skel-bar" style={{ width: "62%" }} />
+          </li>
+          <li
+            className="oa-ft-skel-row"
+            style={{ paddingLeft: padLeft(depth + 1) + 18 + 2 }}
+          >
+            <span className="oa-ft-skel-ico" />
+            <span className="oa-ft-skel-bar" style={{ width: "44%" }} />
+          </li>
+        </ul>
+      )}
+
+      {/* Error state: "Couldn't load · Retry" */}
+      {isError && !isLoading && (
+        <div
+          className="oa-ft-err-sub"
+          style={{ paddingLeft: padLeft(depth + 1) + 18 + 2 }}
+        >
+          <span>Couldn't load</span>
+          <button
+            type="button"
+            className="oa-ft-retry-link"
+            onClick={() => void kidsQ.refetch()}
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {/* Expanded children: NO "No subfolders" row for leaf folders (Drive style) */}
+      {expanded && subfolders.length > 0 && (
+        <ul className="oa-ft-list">
+          {subfolders.map((child) => (
+            <FolderBranch
+              key={child.id}
+              folder={child}
+              activeFolderId={activeFolderId}
+              ancestorIds={ancestorIds}
+              depth={depth + 1}
+            />
+          ))}
+        </ul>
+      )}
+      {expanded && kidsQ.hasNextPage && (
+        <div
+          className="oa-ft-load-more"
+          style={{ paddingLeft: padLeft(depth + 1) + 18 + 2 }}
+        >
+          <button
+            type="button"
+            disabled={kidsQ.isFetchingNextPage}
+            onClick={() => void kidsQ.fetchNextPage()}
+          >
+            {kidsQ.isFetchingNextPage ? "Loading…" : "Load more…"}
+          </button>
+        </div>
+      )}
+    </li>
   );
 }
 
 /**
  * Collapsible folder tree for a single space (or personal My Artifacts when spaceId is omitted).
  * Strictly gated by `folders.enabled`: returns null and fires zero requests when off.
+ * #4374: sealed Memory folders are filtered out of the tree (Memory moves to Primary nav).
  */
 export function FolderTree({
   spaceId,
   activeFolderId,
   ancestorIds,
-  nested = false,
 }: {
   spaceId?: string;
   activeFolderId?: string;
   ancestorIds: ReadonlySet<string>;
-  /** True when rendered inside a Space entry as a nested sub-list. */
-  nested?: boolean;
 }) {
   const enabled = useFlag("folders.enabled");
-  const memoryEnabled = useFlag("memory.enabled");
   const topQ = useTopFolders(spaceId, { enabled });
   if (!enabled) return null;
+  // #4374+#4384: filter sealed Memory folders from the tree — Memory is now in Primary nav.
   const folders = (topQ.data?.pages.flatMap((p) => p.items) ?? []).filter(
-    (f) => memoryEnabled || f.kind !== "sealed",
+    (f) => f.kind !== "sealed",
   );
   if (folders.length === 0) return null;
 
-  if (nested) {
-    return (
-      <SidebarMenuSub
-        className="mr-0 pr-0"
-        data-folder-tree={spaceId ?? "personal"}
-      >
-        {folders.map((f) => (
-          <FolderBranch
-            key={f.id}
-            folder={f}
-            activeFolderId={activeFolderId}
-            ancestorIds={ancestorIds}
-            depth={1}
-          />
-        ))}
-        {topQ.hasNextPage && (
-          <SidebarMenuSubItem>
-            <SidebarMenuSubButton asChild className="text-muted-foreground">
-              <button
-                type="button"
-                disabled={topQ.isFetchingNextPage}
-                onClick={() => void topQ.fetchNextPage()}
-              >
-                {topQ.isFetchingNextPage ? "Loading…" : "Load more…"}
-              </button>
-            </SidebarMenuSubButton>
-          </SidebarMenuSubItem>
-        )}
-      </SidebarMenuSub>
-    );
-  }
-
   return (
-    <>
+    <ul className="oa-ft-list" data-folder-tree={spaceId ?? "personal"}>
       {folders.map((f) => (
         <FolderBranch
           key={f.id}
@@ -522,18 +507,16 @@ export function FolderTree({
         />
       ))}
       {topQ.hasNextPage && (
-        <SidebarMenuItem>
-          <SidebarMenuButton asChild className="text-muted-foreground">
-            <button
-              type="button"
-              disabled={topQ.isFetchingNextPage}
-              onClick={() => void topQ.fetchNextPage()}
-            >
-              {topQ.isFetchingNextPage ? "Loading…" : "Load more…"}
-            </button>
-          </SidebarMenuButton>
-        </SidebarMenuItem>
+        <li className="oa-ft-load-more" style={{ paddingLeft: padLeft(0) }}>
+          <button
+            type="button"
+            disabled={topQ.isFetchingNextPage}
+            onClick={() => void topQ.fetchNextPage()}
+          >
+            {topQ.isFetchingNextPage ? "Loading…" : "Load more…"}
+          </button>
+        </li>
       )}
-    </>
+    </ul>
   );
 }
