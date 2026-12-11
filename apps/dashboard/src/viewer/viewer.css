@@ -4289,11 +4289,13 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
     pointer-events: auto;
     z-index: 2;
   }
+  /* #4232 Slice 3 (Design sign-off): hug content, centered, as at 1280px. */
   .oa-slides-bottom-dock .oa-float-pill {
-    width: 100%;
-    max-width: 100%;
+    display: flex;
+    width: fit-content;
+    max-width: calc(100% - 16px);
+    margin-inline: auto;
     flex-wrap: nowrap;
-    justify-content: space-between;
     border-radius: 12px;
     gap: 2px;
     padding: 4px 5px;
