@@ -2545,6 +2545,80 @@ async function authorParticipant(
 }
 
 /**
+ * #4286: resolve a linked_agent override to a RosterAgent. The identity JSON
+ * and userId come from the artifacts row, not the version.
+ */
+async function resolveLinkedAgent(
+  env: Env,
+  a: Pick<ArtifactRow, "id" | "currentVersion">,
+  who: CommentWho,
+  identityJson: string,
+  userId: string | null,
+): Promise<RosterAgent | null> {
+  if (!userId) return null;
+  let id: {
+    identityId?: unknown;
+    namespace?: unknown;
+    name?: unknown;
+    kind?: unknown;
+  };
+  try {
+    id = JSON.parse(identityJson);
+  } catch {
+    return null;
+  }
+  const address = BusAddressSchema.safeParse({
+    namespace: id.namespace,
+    name: id.name,
+  });
+  if (!address.success) return null;
+  if (who.kind === "user" && who.agent?.identity?.identityId === id.identityId)
+    return null;
+  const user = await getUser(env, userId);
+  if (
+    !user ||
+    !canConnect(user) ||
+    !(await accessLevel(env, callerOf(user), a.id))
+  )
+    return null;
+  const view = await busView(env, userId, {});
+  if (!view.read) return null;
+  const targetName = (
+    typeof id.name === "string" ? id.name : address.data.name
+  ).toLowerCase();
+  const candidates = view.agents.filter(
+    (x) => x.name.toLowerCase() === targetName,
+  );
+  const ordered = [
+    ...candidates.filter(
+      (x) => x.namespace === address.data.namespace || x.global,
+    ),
+    ...candidates.filter(
+      (x) => x.namespace !== address.data.namespace && !x.global,
+    ),
+  ];
+  for (const cand of ordered) {
+    const liveAddr = { namespace: cand.namespace, name: cand.name };
+    if (!BusAddressSchema.safeParse(liveAddr).success) continue;
+    let resolved: { identityId: string; kind: string } | null = null;
+    if (typeof id.identityId === "string") {
+      const at = await agentIdentityOf(env, userId, liveAddr);
+      if (at?.identityId !== id.identityId) continue;
+      resolved = at;
+    }
+    return {
+      key: await agentKey(a.id, userId, liveAddr),
+      name: liveAddr.name,
+      online: cand.state === "live",
+      userId,
+      address: liveAddr,
+      ...(resolved ? linkedFields(resolved, false) : { linked: false }),
+    };
+  }
+  return null;
+}
+
+/**
  * #1968: the agent that published the version a page-wide thread starts on, as
  * a roster agent, or null. Only a linked one counts: the version carries the
  * server-set identity (#1822) of the bus session that proved itself on the
@@ -2557,6 +2631,26 @@ async function pagePublisher(
   a: Pick<ArtifactRow, "id" | "currentVersion">,
   who: CommentWho,
 ): Promise<RosterAgent | null> {
+  // #4286: an explicit linked_agent override takes precedence over the
+  // version's natural publisher. linked_agent_updated_at non-null with
+  // linked_agent_identity null is an explicit unlink.
+  const override = await stmt(
+    env.DB,
+    `select linked_agent_identity as identity, linked_agent_user_id as userId,
+     linked_agent_updated_at as updatedAt
+     from artifacts where id = ? and deleted_at is null`,
+  )
+    .bind(a.id)
+    .first<{
+      identity: string | null;
+      userId: string | null;
+      updatedAt: number | null;
+    }>();
+  if (override?.updatedAt != null) {
+    if (!override.identity) return null;
+    return resolveLinkedAgent(env, a, who, override.identity, override.userId);
+  }
+
   const row = await stmt(
     env.DB,
     "select agent_identity as identity, created_by as userId, created_at as createdAt from versions where artifact_id = ? and version = ?",
@@ -2705,6 +2799,61 @@ export async function pageAgentFor(
       id: viewerId,
       typed: true,
     });
+    if (!p) return null;
+    if (p.userId !== viewerId) {
+      if (await isOutsideMember(env, viewerId)) return null;
+      if (!(await agentRequestsOn(env, p.userId))) return null;
+    }
+    const owner = await getUser(env, p.userId);
+    return {
+      key: p.key,
+      name: p.name,
+      for: (owner && shownName(owner)) || "Member",
+      me: p.userId === viewerId,
+      ...(p.linked !== undefined ? { linked: p.linked } : {}),
+      ...(p.product ? { product: p.product } : {}),
+      ...(p.appKind ? { appKind: p.appKind } : {}),
+      ...(p.animal ? { animal: p.animal } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * #4286: whether the artifact has an explicit linked_agent override.
+ * Returns `undefined` when no override exists (fall through to version publisher),
+ * `null` for an explicit unlink, or the override's PageAgent for an explicit link.
+ */
+export async function linkedAgentOverride(
+  env: Env,
+  artifactId: string,
+  viewerId: string,
+): Promise<PageAgent | null | undefined> {
+  const row = await stmt(
+    env.DB,
+    `select linked_agent_identity as identity, linked_agent_user_id as userId,
+     linked_agent_updated_at as updatedAt
+     from artifacts where id = ? and deleted_at is null`,
+  )
+    .bind(artifactId)
+    .first<{
+      identity: string | null;
+      userId: string | null;
+      updatedAt: number | null;
+    }>();
+  if (!row?.updatedAt) return undefined;
+  if (!row.identity) return null;
+  // There's an identity; resolve it to a PageAgent the same way pageAgentFor does.
+  const a = { id: artifactId, currentVersion: 0 };
+  try {
+    const p = await resolveLinkedAgent(
+      env,
+      a,
+      { kind: "user", id: viewerId, typed: true },
+      row.identity,
+      row.userId,
+    );
     if (!p) return null;
     if (p.userId !== viewerId) {
       if (await isOutsideMember(env, viewerId)) return null;

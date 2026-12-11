@@ -53,6 +53,10 @@ import { z } from "zod";
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
  * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
  * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
+ * TitleBar publisher chip without republishing (#4286). Off, the PUT
+ * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
+ * PublisherLine popover.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -84,6 +88,8 @@ export const DESKTOP_APP_FLAG = "desktop.app" as const;
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 /** Runtime flag key for per-user Library pins (#3929). */
 export const LIBRARY_PINS_FLAG = "library.pins" as const;
+/** Runtime flag key for click-to-relink agent on published pages (#4286). */
+export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -110,6 +116,7 @@ export const RUNTIME_FLAGS = [
   DESKTOP_APP_FLAG,
   DESKTOP_LOCAL_SYNC_FLAG,
   LIBRARY_PINS_FLAG,
+  RELINK_AGENT_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -163,6 +170,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DESKTOP_APP_FLAG]: false,
   [DESKTOP_LOCAL_SYNC_FLAG]: false,
   [LIBRARY_PINS_FLAG]: false,
+  [RELINK_AGENT_FLAG]: false,
 };
 
 /**
@@ -196,6 +204,7 @@ export const RuntimeFlagsSchema = z.object({
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
   [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
+  [RELINK_AGENT_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -365,6 +374,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [DESKTOP_APP_FLAG]: { tier: "internal" },
   [DESKTOP_LOCAL_SYNC_FLAG]: { tier: "internal" },
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
+  [RELINK_AGENT_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

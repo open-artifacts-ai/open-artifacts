@@ -318,6 +318,9 @@ export function allocateVersion(
     "updated_at = ?",
     "last_agent_name = ?",
     "last_agent_version = ?",
+    "linked_agent_identity = null",
+    "linked_agent_user_id = null",
+    "linked_agent_updated_at = null",
   ];
   const vals: unknown[] = [
     a.now,
