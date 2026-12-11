@@ -74,6 +74,19 @@ const nodes: Record<string, NodeSpec> = {
   // Inline smart chip (#4142 Slice 3): @Agent, @Person, Doc/Artifact link, or Date.
   // Suggestion tracking lives in node attrs (not marks) because y-prosemirror
   // only preserves marks on Y.XmlText, never on inline Y.XmlElement atoms.
+  docImage: {
+    group: "block",
+    atom: true,
+    selectable: true,
+    draggable: true,
+    attrs: {
+      src: { default: null, validate: validateDocImageSrc },
+      alt: { default: null, validate: validateDocImageText },
+      caption: { default: null, validate: validateDocImageText },
+      width: { default: "fit", validate: validateDocImageWidth },
+      imageId: { default: null, validate: validateDocImageId },
+    },
+  },
   smartChip: {
     inline: true,
     group: "inline",
@@ -160,6 +173,37 @@ const SUGGESTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const AUTHOR_ID_RE = /^[\x21-\x7e]{1,128}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it rejects
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/;
+
+const DOC_IMAGE_WIDTH_VALUES = ["fit", "wide", "full"];
+const DOC_IMAGE_ID_RE = /^[\w-]{1,64}$/;
+
+function validateDocImageSrc(value: unknown): void {
+  if (value !== null && (typeof value !== "string" || value.length > 2048))
+    throw new RangeError("Invalid docImage src");
+}
+
+function validateDocImageText(value: unknown): void {
+  if (
+    value !== null &&
+    (typeof value !== "string" ||
+      value.length > 500 ||
+      CONTROL_CHARS_RE.test(value))
+  )
+    throw new RangeError("Invalid docImage text attribute");
+}
+
+function validateDocImageWidth(value: unknown): void {
+  if (!DOC_IMAGE_WIDTH_VALUES.includes(value as string))
+    throw new RangeError("Invalid docImage width");
+}
+
+function validateDocImageId(value: unknown): void {
+  if (
+    value !== null &&
+    (typeof value !== "string" || !DOC_IMAGE_ID_RE.test(value))
+  )
+    throw new RangeError("Invalid docImage imageId");
+}
 
 /** Valid suggestionId for suggestionInsert / suggestionDelete marks (#4142). */
 export function isAllowedSuggestionId(value: unknown): value is string {

@@ -5,6 +5,7 @@ import {
   COMMENT_BODY_MAX,
   type Comment as CommentRecord,
   type CommentThread,
+  DOCS_IMAGES_FLAG,
 } from "@oa/shared";
 import {
   Button,
@@ -53,8 +54,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useArtifactAgents, useCreateThread } from "../../api/comments";
 import { errorCopy } from "../../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
+import { useFlag } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
 import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
+import { insertDocImage } from "./DocImageNode";
 import { LINK_REFUSED, toAllowedHref } from "./extensions";
 import type { DocMode } from "./suggestions";
 import { ariaShortcut, LINK_KEYS, shortcutText } from "./Toolbar";
@@ -1098,6 +1101,27 @@ export function DocBottomBar({
   const [headingsOpen, setHeadingsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
+  const imagesEnabled = useFlag(DOCS_IMAGES_FLAG);
+  const imgInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImagePick = useCallback(() => {
+    imgInputRef.current?.click();
+  }, []);
+
+  const handleImageFile = useCallback(
+    (file: File) => insertDocImage(editor, file, artifactId),
+    [editor, artifactId],
+  );
+
+  const handleImageInputChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (file) handleImageFile(file);
+      e.target.value = "";
+    },
+    [handleImageFile],
+  );
+
   const askInputRef = useRef<HTMLInputElement>(null);
   const askTriggerRef = useRef<HTMLButtonElement>(null);
   const composerRef = useRef<HTMLElement>(null);
@@ -1285,6 +1309,13 @@ export function DocBottomBar({
         data-keyboard={keyboard ? "" : undefined}
         data-oa-keep-selection=""
       >
+        <input
+          ref={imgInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          className="hidden"
+          onChange={handleImageInputChange}
+        />
         {canAsk && askOpen && (
           <AskAgentComposer
             artifactId={artifactId}
@@ -1519,16 +1550,22 @@ export function DocBottomBar({
                           type="button"
                           className="oa-fb-btn"
                           aria-label="Image"
-                          title="Images — coming soon"
-                          disabled
+                          title={
+                            imagesEnabled
+                              ? "Insert image"
+                              : "Images — coming soon"
+                          }
+                          disabled={!imagesEnabled}
                           data-tool="image"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={handleImagePick}
                         >
                           <ImageIcon className="size-3.5" aria-hidden="true" />
                         </button>
                       </span>
                     </TooltipTrigger>
                     <TooltipContent side="top" sideOffset={8}>
-                      Images — coming soon
+                      {imagesEnabled ? "Insert image" : "Images — coming soon"}
                     </TooltipContent>
                   </Tooltip>
 
