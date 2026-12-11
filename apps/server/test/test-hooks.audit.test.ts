@@ -201,6 +201,13 @@ describe("POST /__test/audit", () => {
   });
 
   it("a hook call shows up, and this call is itself audited", async () => {
+    // Other cases' real calls may share this millisecond. Keep the seeded
+    // future rows, but give this read-before-own-audit case its own real log.
+    await env.DB.prepare(
+      "delete from audit_events where actor_kind='test_hook' and at<?",
+    )
+      .bind(base - 1)
+      .run();
     const since = Date.now();
     const run = `audit-${newId()}`;
     // A prior case can audit its read in this same millisecond. Time alone

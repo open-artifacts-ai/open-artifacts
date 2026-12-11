@@ -338,38 +338,4 @@ export async function putUpload(
     .run();
 }
 
-const SWEEP_BATCH = 500;
-
-/**
- * Deletes unconsumed uploads older than LIMITS.uploadTtlHours (row + R2 object),
- * then reservations that old with no artifact and no remaining upload.
- * Returns the number of uploads deleted.
- */
-export async function sweepUploads(env: Env, now: number): Promise<number> {
-  const cutoff = now - LIMITS.uploadTtlHours * 3600 * 1000;
-  const db = env.DB;
-  const { results } = await db
-    .prepare(
-      "select id, r2_key from uploads where consumed = 0 and created_at < ? limit ?",
-    )
-    .bind(cutoff, SWEEP_BATCH)
-    .all<{ id: string; r2_key: string }>();
-  if (results.length) {
-    await env.FILES.delete(results.map((r) => r.r2_key));
-    await db
-      .prepare(
-        "delete from uploads where id in (select value from json_each(?))",
-      )
-      .bind(JSON.stringify(results.map((r) => r.id)))
-      .run();
-  }
-  await db
-    .prepare(
-      `delete from reserved_artifacts where created_at < ?
-         and not exists (select 1 from artifacts a where a.id = reserved_artifacts.id)
-         and not exists (select 1 from uploads u where u.artifact_id = reserved_artifacts.id)`,
-    )
-    .bind(cutoff)
-    .run();
-  return results.length;
-}
+export { sweepExpiredUploads as sweepUploads } from "../page-reads/index.js";

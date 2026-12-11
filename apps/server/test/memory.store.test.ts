@@ -12,7 +12,7 @@ import {
   undelete,
 } from "../src/services/artifacts.js";
 import { folderName, makeFolder } from "../src/services/folders.js";
-import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
   ensureMemoryRoot,
   forgetMemory,
@@ -21,6 +21,7 @@ import {
   saveMemory,
 } from "../src/services/memory.js";
 import { getUser } from "../src/services/users.js";
+import { completeErasedCutoffFixture } from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 
 // #1218: the memory store over sealed folders. No sleeps: races run with
@@ -728,7 +729,7 @@ describe("erase", () => {
     await env.DB.prepare("update users set status = 'removed' where id = ?")
       .bind(u.id)
       .run();
-    await eraseMember(ON, u.id, SYSTEM_ACTOR);
+    await completeErasedCutoffFixture(ON, u.id, SYSTEM_ACTOR);
     expect(await n("select 1 from artifacts where space_id = ?", u.id)).toBe(0);
     expect(await n("select 1 from folders where space_id = ?", u.id)).toBe(0);
     expect(
@@ -1141,7 +1142,7 @@ describe("forget reason privacy", () => {
     await env.DB.prepare("update users set status = 'removed' where id = ?")
       .bind(u.id)
       .run();
-    await eraseMember(ON, u.id, SYSTEM_ACTOR);
+    await completeErasedCutoffFixture(ON, u.id, SYSTEM_ACTOR);
     expect(
       await n("select 1 from memory_forgets where user_id = ?", u.id),
     ).toBe(0);

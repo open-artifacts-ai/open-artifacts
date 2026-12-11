@@ -15,18 +15,22 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
-import { deleteUser } from "../src/directory/apply.js";
 import type { Env } from "../src/env.js";
 import {
   placeholder,
   restoreMember,
   reviveFromSync,
   SYSTEM_ACTOR,
-  setUserStatus,
 } from "../src/services/members.js";
 import { directoryMode, mySharedSpaces } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
-import { direct, uniq } from "./auth-helpers.js";
+import {
+  completeCutoffRequestFixture,
+  completeDirectoryDeletionFixture as deleteUser,
+  direct,
+  completeStatusCutoffFixture as setUserStatus,
+  uniq,
+} from "./auth-helpers.js";
 import { directEnv, resetDirectory } from "./directory-helpers.js";
 import { errOf, fetchAndWait, login } from "./helpers.js";
 
@@ -63,8 +67,11 @@ const call = (
   );
 const restore = (id: string, cookie: string | null, e: Env = OFF) =>
   call(e, R.memberRestore(id), cookie, { method: "POST" });
+// This helper establishes a completed removal for the restore/erase fixtures.
 const remove = (id: string, cookie: string, e: Env = OFF) =>
-  call(e, R.member(id), cookie, { method: "DELETE" });
+  completeCutoffRequestFixture(e, id, "status", () =>
+    call(e, R.member(id), cookie, { method: "DELETE" }),
+  );
 const row = (id: string) =>
   env.DB.prepare(
     "select role, status, guest_lapsed lapsed, removed_by_sync bySync, restricted_manual rm, session_epoch e, status_changed_at sc from users where id = ?",

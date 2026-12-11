@@ -58,6 +58,7 @@ import { follow } from "../src/services/follows.js";
 import { deferItem } from "../src/services/inbox.js";
 import { deleteShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { establishDeletedShareCutoff } from "./auth-helpers.js";
 import { connectedMachine, FakeHubs } from "./comment-hub.js";
 import { listenEachOther } from "./held-listens.js";
 import { api as baseApi, errOf, login, viewerProof } from "./helpers.js";
@@ -912,7 +913,12 @@ describe("deciders (#2381)", () => {
       askGuest.userId,
       revokedGuest.userId,
     ]);
-    await deleteShare(E, owner.member, s.id, revokedGuest.email);
+    await establishDeletedShareCutoff(
+      E,
+      owner.member,
+      s.id,
+      revokedGuest.email,
+    );
 
     const r = await api(app, R.artifactMentionCandidates(s.id), owner.cookie, {
       method: "POST",

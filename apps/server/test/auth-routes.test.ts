@@ -12,10 +12,11 @@ import { authConfig, NO_BOT_CHECK } from "../src/auth/config.js";
 import { createPat } from "../src/auth/pat.js";
 import { readSession, sessionCookieName } from "../src/auth/session.js";
 import type { Env } from "../src/env.js";
-import * as oauthApi from "../src/mcp/oauth-api.js";
+import { oauthApi } from "../src/mcp/oauth-api.js";
 import * as directory from "../src/services/directory.js";
 import * as identity from "../src/services/identity.js";
 import {
+  completeCutoffRequestFixture,
   direct,
   seedUser,
   TEST_BROKER_KEY,
@@ -25,6 +26,7 @@ import {
 import { backgroundWork } from "./drain.js";
 import { type FakeGoogle, fakeGoogle } from "./fixtures/fake-google.js";
 import { login } from "./helpers.js";
+import { oauthToken } from "./mcp-helpers.js";
 
 // P2 Task 6: providers endpoint, Google routes, Me sign-in fields.
 const app = createApp();
@@ -648,7 +650,11 @@ describe("DELETE R.memberIdentity", () => {
         .bind(provider, crypto.randomUUID(), id, Date.now())
         .run();
       expect(
-        (await del(R.memberIdentity(id, provider), e, admin.cookie)).status,
+        (
+          await completeCutoffRequestFixture(e, id, "identity-reset", () =>
+            del(R.memberIdentity(id, provider), e, admin.cookie),
+          )
+        ).status,
       ).toBe(204);
       expect(
         (
@@ -672,7 +678,11 @@ describe("DELETE R.memberIdentity", () => {
       (await del(R.memberIdentity(target, "google"), e, mem.cookie)).status,
     ).toBe(404);
     expect(
-      (await del(R.memberIdentity(target, "google"), e, admin.cookie)).status,
+      (
+        await completeCutoffRequestFixture(e, target, "identity-reset", () =>
+          del(R.memberIdentity(target, "google"), e, admin.cookie),
+        )
+      ).status,
     ).toBe(204);
     expect(
       (await del(R.memberIdentity(target, "google"), e, admin.cookie)).status,
@@ -706,9 +716,21 @@ describe("DELETE R.memberIdentity", () => {
       );
     expect((await get(R.me, e, cookie)).status).toBe(200);
     expect((await bearer(pat.token)).status).toBe(200);
-    const grants = vi.spyOn(oauthApi, "revokeAllGrants");
+    await oauthToken(
+      email,
+      "Identity reset fixture",
+      { cookie, userId: target },
+      e,
+    );
     expect(
-      (await del(R.memberIdentity(target, "google"), e, admin.cookie)).status,
+      (await oauthApi(e).listUserGrants(target, { limit: 10 })).items,
+    ).toHaveLength(1);
+    expect(
+      (
+        await completeCutoffRequestFixture(e, target, "identity-reset", () =>
+          del(R.memberIdentity(target, "google"), e, admin.cookie),
+        )
+      ).status,
     ).toBe(204);
     const row = await env.DB.prepare(
       "select session_epoch e from users where id = ?",
@@ -718,6 +740,8 @@ describe("DELETE R.memberIdentity", () => {
     expect(row?.e).toBe(1);
     expect((await get(R.me, e, cookie)).status).toBe(401);
     expect((await bearer(pat.token)).status).toBe(401);
-    expect(grants).toHaveBeenCalledWith(expect.anything(), target);
+    expect(
+      (await oauthApi(e).listUserGrants(target, { limit: 10 })).items,
+    ).toEqual([]);
   });
 });

@@ -20,6 +20,10 @@ import {
   createSealedFolder,
   createSealedPage,
 } from "../src/services/folders.js";
+import {
+  type MaintenanceRequest,
+  runMaintenance,
+} from "../src/services/maintenance.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import {
   agentKey,
@@ -1317,9 +1321,38 @@ describe("cron wiring", () => {
       props: {},
     } as unknown as ExecutionContext;
     // 12:00 UTC on a day off the daily slot.
+    const e = bound();
+    const real = e.DIRECTORY_SYNC;
+    if (!real) throw new Error("missing_fixed_maintenance_binding");
+    let tail: Promise<unknown> = Promise.resolve();
+    // Match this fixture's fake AI/vector bindings in the fixed child too.
+    // This proves wiring+real frame effects, not cross-RPC installation;
+    // cron-integrated-ordinary separately uses the real namespace/ledgers.
+    e.DIRECTORY_SYNC = new Proxy(real, {
+      get(target, key) {
+        if (key === "get")
+          return (...args: Parameters<typeof real.get>) => {
+            const stub = target.get(...args);
+            return new Proxy(stub, {
+              get(child, method) {
+                if (method === "maintenance")
+                  return (request: MaintenanceRequest) => {
+                    const work = tail.then(() => runMaintenance(e, request));
+                    tail = work.catch(() => {});
+                    return work;
+                  };
+                const value = Reflect.get(child, method, child);
+                return typeof value === "function" ? value.bind(child) : value;
+              },
+            });
+          };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
     await scheduled(
       { cron, scheduledTime: Date.UTC(2026, 0, 6, 12, 0) },
-      bound(),
+      e,
       ctx,
     );
     await Promise.all(pending);

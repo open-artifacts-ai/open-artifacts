@@ -2,6 +2,7 @@ import { retryingKv } from "../db/retry.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logError, logWarn } from "../log.js";
+import { OAuthEffects, settleOAuthBranches } from "./oauth-effects.js";
 
 // The OAuth provider's store, per install (post-M1 OAuth store move). The
 // library (@cloudflare/workers-oauth-provider, pinned) only ever reads
@@ -150,7 +151,581 @@ export function oauthEnv(env: Env): OAuthEnv {
   // d1 never reads KV, but the marker check past the provider asks whether
   // it is bound (rawKv): record the binding when there is one.
   if (mode === "d1" && kv) bindings.set(store, kv as KVNamespace);
+  // The canonical provider's bounded page API is deliberately separate from
+  // KV list(): dual list's historical sorted merge may walk many KV pages.
+  Object.defineProperty(store, "oauthMaintenancePage", {
+    value: (target: OAuthPageTarget, cursor?: string) =>
+      oauthMaintenancePage(env, target, cursor),
+  });
+  // One tracker per canonical request store, not per isolate or binding.
+  // Keep the original operation start order; watch the actual returned work.
+  const put = store.put.bind(store);
+  const drop = store.delete.bind(store);
+  Object.defineProperty(store, "put", {
+    value: (key: string, value: string, options?: KVNamespacePutOptions) => {
+      const evidence =
+        activeOutcome.get(store) ?? writerOutcomes.get(store)?.get(key);
+      appliedPuts.get(store)?.delete(key);
+      return store.effects.watch(
+        put(key, value, options).then(
+          () => noteOutcome(evidence, key, "put", takeAppliedPut(store, key)),
+          (error) => {
+            noteOutcome(evidence, key, "put", undefined, true);
+            throw error;
+          },
+        ),
+      );
+    },
+  });
+  Object.defineProperty(store, "delete", {
+    value: (key: string) => {
+      const evidence =
+        activeOutcome.get(store) ?? writerOutcomes.get(store)?.get(key);
+      return store.effects.watch(
+        drop(key).then(
+          () => noteOutcome(evidence, key, "delete", true),
+          (error) => {
+            noteOutcome(evidence, key, "delete", undefined, true);
+            throw error;
+          },
+        ),
+      );
+    },
+  });
   return { ...env, OAUTH_KV: store as unknown as KVNamespace };
+}
+
+/** Receipt-owned stores must be constructed from raw bindings, before SQL. */
+export function assertRawAuthorizationBindings(env: Env): void {
+  if (env.OAUTH_KV instanceof StoreBase)
+    throw new TypeError("authorization_receipt_requires_raw_oauth_bindings");
+}
+
+const outcomeBrand: unique symbol = Symbol("authorization store outcome");
+export type AuthorizationStoreOutcome = { readonly [outcomeBrand]: true };
+type OutcomeRecord = {
+  store: StoreBase;
+  owner: string;
+  effectId: string;
+  operation: "put" | "delete";
+  expected: Set<string>;
+  seen: Map<string, boolean | undefined>;
+  failed: boolean;
+};
+const outcomes = new WeakMap<AuthorizationStoreOutcome, OutcomeRecord>();
+const activeOutcome = new WeakMap<StoreBase, AuthorizationStoreOutcome>();
+const writerOutcomes = new WeakMap<
+  StoreBase,
+  Map<string, AuthorizationStoreOutcome>
+>();
+const appliedPuts = new WeakMap<StoreBase, Map<string, boolean | undefined>>();
+function appliedPut(
+  store: StoreBase,
+  key: string,
+  applied: boolean | undefined,
+) {
+  const map = appliedPuts.get(store) ?? new Map<string, boolean | undefined>();
+  map.set(key, applied);
+  appliedPuts.set(store, map);
+}
+function takeAppliedPut(store: StoreBase, key: string) {
+  const map = appliedPuts.get(store),
+    value = map?.get(key);
+  map?.delete(key);
+  return value;
+}
+export function captureAuthorizationStoreOutcome(
+  env: OAuthEnv,
+  target: {
+    owner: string;
+    effectId: string;
+    kind:
+      | "new-grant-put"
+      | "replacement-token-page"
+      | "replacement-grant-delete";
+    userId: string;
+    grantId: string;
+    tokenIds: string[];
+  },
+): AuthorizationStoreOutcome {
+  const store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    activeOutcome.has(store) ||
+    (writerOutcomes.get(store)?.size ?? 0) !== 0 ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(target.owner) ||
+    !target.effectId.startsWith(`oauth:effect:${target.owner}:`) ||
+    !target.userId ||
+    target.userId.includes(":") ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(target.grantId) ||
+    target.tokenIds.length > 2 ||
+    !target.tokenIds.every((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id))
+  )
+    throw new TypeError("invalid canonical outcome target");
+  const expected =
+    target.kind === "replacement-token-page"
+      ? target.tokenIds.map(
+          (id) => `token:${target.userId}:${target.grantId}:${id}`,
+        )
+      : [`grant:${target.userId}:${target.grantId}`];
+  const cap = Object.freeze({ [outcomeBrand]: true as const });
+  outcomes.set(cap, {
+    store,
+    owner: target.owner,
+    effectId: target.effectId,
+    operation: target.kind === "new-grant-put" ? "put" : "delete",
+    expected: new Set(expected),
+    seen: new Map(),
+    failed: false,
+  });
+  activeOutcome.set(store, cap);
+  return cap;
+}
+function noteOutcome(
+  cap: AuthorizationStoreOutcome | undefined,
+  key: string,
+  operation: "put" | "delete",
+  applied: boolean | undefined,
+  failed = false,
+) {
+  if (!cap) return;
+  const record = outcomes.get(cap);
+  if (!record) return;
+  if (
+    record.operation !== operation ||
+    !record.expected.has(key) ||
+    record.seen.has(key)
+  ) {
+    record.failed = true;
+    return;
+  }
+  record.seen.set(key, applied);
+  record.failed ||= failed;
+}
+export function finishAuthorizationStoreOutcome(
+  env: OAuthEnv,
+  cap: AuthorizationStoreOutcome,
+) {
+  const r = outcomes.get(cap);
+  if (
+    !(env.OAUTH_KV instanceof StoreBase) ||
+    !r ||
+    r.store !== env.OAUTH_KV ||
+    activeOutcome.get(r.store) !== cap
+  )
+    throw new TypeError("unowned canonical outcome");
+  activeOutcome.delete(r.store);
+  return closeOutcome(cap, r);
+}
+
+/** Exact retired client action; no generic key/payload/DB authority. */
+export function captureClientRetirementOutcome(
+  env: OAuthEnv,
+  input: { owner: string; effectId: string; clientId: string },
+): AuthorizationStoreOutcome {
+  const store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    activeOutcome.has(store) ||
+    (writerOutcomes.get(store)?.size ?? 0) !== 0 ||
+    Object.keys(input).sort().join(",") !== "clientId,effectId,owner" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(input.owner) ||
+    input.effectId !== `oauth:retire-effect:${input.owner}:client` ||
+    typeof input.clientId !== "string" ||
+    !input.clientId ||
+    input.clientId.length > 256
+  )
+    throw new TypeError("invalid retired client outcome");
+  const cap = Object.freeze({ [outcomeBrand]: true as const });
+  outcomes.set(cap, {
+    store,
+    owner: input.owner,
+    effectId: input.effectId,
+    operation: "delete",
+    expected: new Set([`client:${input.clientId}`]),
+    seen: new Map(),
+    failed: false,
+  });
+  activeOutcome.set(store, cap);
+  return cap;
+}
+
+function closeOutcome(cap: AuthorizationStoreOutcome, r: OutcomeRecord) {
+  outcomes.delete(cap);
+  const settled =
+    !r.failed &&
+    r.seen.size === r.expected.size &&
+    [...r.seen.values()].every((value) => value !== undefined);
+  return {
+    v: 1,
+    owner: r.owner,
+    effectId: r.effectId,
+    method: settled ? ("settled" as const) : ("unknown" as const),
+    authoritative: !settled
+      ? ("unknown" as const)
+      : r.expected.size === 0
+        ? ("not-required" as const)
+        : [...r.seen.values()].some((value) => value === false)
+          ? ("suppressed" as const)
+          : ("applied" as const),
+  };
+}
+
+export type OAuthWriterMutation =
+  | { kind: "client-put" | "client-delete"; clientId: string }
+  | { kind: "grant-put" | "grant-delete"; userId: string; grantId: string }
+  | {
+      kind: "token-put" | "token-delete";
+      userId: string;
+      grantId: string;
+      tokenId: string;
+    };
+
+function writerMutationKey(target: OAuthWriterMutation) {
+  const id = (value: unknown) =>
+    typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+  if (!target || typeof target !== "object")
+    throw new TypeError("invalid canonical writer mutation");
+  let key: string;
+  if (target.kind === "client-put" || target.kind === "client-delete") {
+    if (
+      Object.keys(target).sort().join(",") !== "clientId,kind" ||
+      typeof target.clientId !== "string" ||
+      !target.clientId ||
+      target.clientId.length > 256
+    )
+      throw new TypeError("invalid canonical client effect");
+    key = `client:${target.clientId}`;
+  } else if (target.kind === "grant-put" || target.kind === "grant-delete") {
+    if (
+      Object.keys(target).sort().join(",") !== "grantId,kind,userId" ||
+      !id(target.userId) ||
+      !id(target.grantId)
+    )
+      throw new TypeError("invalid canonical grant effect");
+    key = `grant:${target.userId}:${target.grantId}`;
+  } else if (target.kind === "token-put" || target.kind === "token-delete") {
+    if (
+      !["token-put", "token-delete"].includes(target.kind) ||
+      Object.keys(target).sort().join(",") !== "grantId,kind,tokenId,userId" ||
+      !id(target.userId) ||
+      !id(target.grantId) ||
+      !id(target.tokenId)
+    )
+      throw new TypeError("invalid canonical token effect");
+    key = `token:${target.userId}:${target.grantId}:${target.tokenId}`;
+  } else throw new TypeError("invalid canonical writer mutation");
+  return key;
+}
+export function assertOAuthWriterMutation(target: OAuthWriterMutation): void {
+  writerMutationKey(target);
+}
+
+/** Fixed canonical writer effect, parallel only for disjoint exact keys. */
+export function captureOAuthWriterOutcome(
+  env: OAuthEnv,
+  owner: string,
+  effectId: string,
+  target: OAuthWriterMutation,
+): AuthorizationStoreOutcome {
+  const store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    activeOutcome.has(store) ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(owner) ||
+    !effectId.startsWith(`oauth:writer-effect:${owner}:`)
+  )
+    throw new TypeError("invalid canonical writer outcome owner");
+  const key = writerMutationKey(target);
+  const map =
+    writerOutcomes.get(store) ?? new Map<string, AuthorizationStoreOutcome>();
+  if (map.has(key)) throw new TypeError("overlapping canonical writer effect");
+  const cap = Object.freeze({ [outcomeBrand]: true as const });
+  outcomes.set(cap, {
+    store,
+    owner,
+    effectId,
+    operation: target.kind.endsWith("-put") ? "put" : "delete",
+    expected: new Set([key]),
+    seen: new Map(),
+    failed: false,
+  });
+  map.set(key, cap);
+  writerOutcomes.set(store, map);
+  return cap;
+}
+
+export function finishOAuthWriterOutcome(
+  env: OAuthEnv,
+  cap: AuthorizationStoreOutcome,
+) {
+  const r = outcomes.get(cap),
+    store = env.OAUTH_KV;
+  if (
+    !(store instanceof StoreBase) ||
+    !r ||
+    r.store !== store ||
+    [...r.expected].some((key) => writerOutcomes.get(store)?.get(key) !== cap)
+  )
+    throw new TypeError("unowned canonical writer outcome");
+  for (const key of r.expected) writerOutcomes.get(store)?.delete(key);
+  return closeOutcome(cap, r);
+}
+
+/** Internal receipt seam: drainage does not turn rejected writes into success. */
+export function drainOAuthEffects(env: OAuthEnv) {
+  if (!(env.OAUTH_KV instanceof StoreBase))
+    throw new TypeError("OAuth effect drain requires the canonical store");
+  return env.OAUTH_KV.effects.drain();
+}
+
+/** Internal fixed lifecycle read; no binding/store/SQL capability escapes. */
+export function oauthEffectsFailure(env: OAuthEnv) {
+  if (!(env.OAUTH_KV instanceof StoreBase))
+    throw new TypeError("OAuth failure requires the canonical store");
+  return env.OAUTH_KV.effects.failure();
+}
+
+/** Fresh, canonical mode/copy authority; contains no binding or credential. */
+export async function oauthStoreAuthority(env: Env) {
+  const mode = checkedStoreMode(env);
+  await checkMarkers(env, mode);
+  const snapshot = await readMarkerSnapshot(env.DB),
+    markers = snapshot.markers;
+  validateMarkers(env, mode, rollbackOn(env), markers);
+  const state = parseAuthorityState(snapshot.authority);
+  if (state.mode !== mode || state.rollback !== rollbackOn(env)) {
+    synced.delete(env.DB);
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority changed. Retry the owned work.",
+    );
+  }
+  return {
+    mode,
+    authority: JSON.stringify(
+      state.generation === null
+        ? [mode, rollbackOn(env), markers]
+        : [mode, rollbackOn(env), markers, state.generation],
+    ),
+  };
+}
+
+/** Pure copy-lineage check, not user authority or a claim that cleanup ran. */
+export function oauthCleanupCopySuccessor(
+  previous: string,
+  current: string,
+): boolean {
+  const decode = (text: string) => {
+    const value = JSON.parse(text) as [string, boolean, Markers, string?];
+    if (
+      !Array.isArray(value) ||
+      (value.length !== 3 && value.length !== 4) ||
+      !["kv", "dual", "d1"].includes(value[0]) ||
+      typeof value[1] !== "boolean" ||
+      !value[2] ||
+      Object.keys(value[2]).sort().join(",") !== "backfilled,gen,off" ||
+      typeof value[2].backfilled !== "boolean" ||
+      (value[2].off !== null &&
+        (!Number.isSafeInteger(value[2].off) || value[2].off < 0)) ||
+      (value[2].gen !== null &&
+        (typeof value[2].gen !== "string" ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(value[2].gen))) ||
+      (value.length === 4 &&
+        (typeof value[3] !== "string" ||
+          !/^[A-Za-z0-9_-]{1,128}$/.test(value[3]))) ||
+      JSON.stringify(value) !== text
+    )
+      throw new Error("invalid_oauth_copy_authority");
+    return value;
+  };
+  try {
+    const p = decode(previous),
+      c = decode(current);
+    if (
+      previous === current ||
+      c[0] === "kv" ||
+      !c[2].backfilled ||
+      c[2].gen === null
+    )
+      return false;
+    // An unchanged completed forward copy can enter d1 or retain its earlier
+    // off stamp. Backward/rollback changes must carry a genuinely fresh copy.
+    const forward =
+      !p[1] &&
+      !c[1] &&
+      p[2].backfilled &&
+      p[2].gen === c[2].gen &&
+      (p[0] === c[0] || (p[0] === "dual" && c[0] === "d1"));
+    return forward || p[2].gen !== c[2].gen;
+  } catch {
+    return false;
+  }
+}
+
+type OAuthPageTarget =
+  | { kind: "all-grant-keys" }
+  | { kind: "user-grants" | "user-grant-keys"; userId: string }
+  | { kind: "grant-tokens"; userId: string; grantId: string };
+type OAuthPageCursor = {
+  v: 1;
+  target: OAuthPageTarget;
+  authority: string;
+  phase: "d1" | "kv";
+  after: string;
+};
+export type OAuthMaintenancePage = {
+  records: { key: string; value: string }[];
+  keys?: { key: string; value?: string | null; metadata?: unknown }[];
+  cursor?: string;
+};
+
+/**
+ * Exactly one underlying page, at most two records. This is NOT a snapshot
+ * or a revoke-completion primitive. In dual mode D1 and KV are separate
+ * phases; duplicates are intentional, and an empty filtered KV page keeps
+ * its raw continuation. No widening/snapshot fallback or KV prefix rewalk.
+ * Every step rechecks mode/copy/rollback markers; a changed authority refuses
+ * the old cursor instead of accidentally certifying an incomplete scan.
+ */
+export async function oauthMaintenancePage(
+  env: Env,
+  target: OAuthPageTarget,
+  cursor?: string,
+): Promise<OAuthMaintenancePage> {
+  if (
+    !target ||
+    (target.kind !== "user-grants" &&
+      target.kind !== "user-grant-keys" &&
+      target.kind !== "all-grant-keys" &&
+      target.kind !== "grant-tokens") ||
+    (target.kind !== "all-grant-keys" &&
+      (typeof target.userId !== "string" ||
+        !target.userId ||
+        target.userId.includes(":"))) ||
+    (target.kind === "grant-tokens" &&
+      (typeof target.grantId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(target.grantId))) ||
+    Object.keys(target).sort().join(",") !==
+      (target.kind === "all-grant-keys"
+        ? "kind"
+        : target.kind === "grant-tokens"
+          ? "grantId,kind,userId"
+          : "kind,userId")
+  )
+    throw new TypeError("invalid OAuth maintenance target");
+  const { mode, authority } = await oauthStoreAuthority(env);
+  const prefix =
+    target.kind === "all-grant-keys"
+      ? "grant:"
+      : target.kind !== "grant-tokens"
+        ? `grant:${target.userId}:`
+        : `token:${target.userId}:${target.grantId}:`;
+  let state: OAuthPageCursor = {
+    v: 1,
+    target,
+    authority,
+    phase: mode === "kv" ? "kv" : "d1",
+    after: "",
+  };
+  if (cursor) {
+    const got: unknown = JSON.parse(decodeCursor(cursor));
+    if (
+      !got ||
+      typeof got !== "object" ||
+      Array.isArray(got) ||
+      Object.keys(got).sort().join(",") !== "after,authority,phase,target,v"
+    )
+      throw new TypeError("invalid OAuth maintenance cursor");
+    state = got as OAuthPageCursor;
+    if (
+      state.v !== 1 ||
+      JSON.stringify(state.target) !== JSON.stringify(target) ||
+      state.authority !== authority ||
+      typeof state.after !== "string" ||
+      (state.phase !== "d1" && state.phase !== "kv") ||
+      (mode === "kv" && state.phase !== "kv") ||
+      (mode === "d1" && state.phase !== "d1") ||
+      (state.phase === "d1" &&
+        state.after !== "" &&
+        !state.after.startsWith(prefix))
+    )
+      throw new TypeError("stale or mismatched OAuth maintenance cursor");
+  }
+  const next = (phase: OAuthPageCursor["phase"], after: string) =>
+    encodeCursor(JSON.stringify({ ...state, phase, after }));
+  if (state.phase === "d1") {
+    const result = await stmt(env.DB, RANGE)
+      .bind(prefix, prefixEnd(prefix), state.after, nowS(), 3)
+      .all<Row>();
+    const rows = result.results.slice(0, 2);
+    return {
+      records: rows.map(({ key, value }) => ({ key, value })),
+      ...(target.kind === "user-grant-keys" || target.kind === "all-grant-keys"
+        ? {
+            keys: rows.map((r) => ({
+              key: r.key,
+              value: r.value,
+              ...(toListKey(r).metadata !== undefined
+                ? { metadata: toListKey(r).metadata }
+                : {}),
+            })),
+          }
+        : {}),
+      ...(result.results.length > 2
+        ? { cursor: next("d1", (rows[1] as Row).key) }
+        : mode === "dual"
+          ? { cursor: next("kv", "") }
+          : {}),
+    };
+  }
+  const kv = rawKv(env.OAUTH_KV);
+  if (!kv) throw new OAuthStoreConfigError("bounded OAuth page needs KV");
+  const page = await kv.list({
+    prefix,
+    limit: 2,
+    ...(state.after ? { cursor: state.after } : {}),
+  });
+  const keys = page.keys.map((k) => k.name);
+  // Only dual uses D1 as the authority over KV values. Read the entire
+  // underlying page in one statement (including tombstones), without cache.
+  const known =
+    mode === "dual" && keys.length
+      ? new Map(
+          (
+            await stmt(env.DB, BY_KEYS).bind(JSON.stringify(keys)).all<Row>()
+          ).results.map((r) => [r.key, r]),
+        )
+      : new Map<string, Row>();
+  const records: OAuthMaintenancePage["records"] = [];
+  const listed: NonNullable<OAuthMaintenancePage["keys"]> = [];
+  for (const key of keys) {
+    const row = known.get(key);
+    if (row && !live(row, nowS())) continue;
+    if (target.kind === "user-grant-keys" || target.kind === "all-grant-keys") {
+      const metadata = row
+        ? toListKey(row).metadata
+        : page.keys.find((k) => k.name === key)?.metadata;
+      listed.push({
+        key,
+        ...(row ? { value: row.value } : {}),
+        ...(metadata !== undefined ? { metadata } : {}),
+      });
+      continue;
+    }
+    const value = row
+      ? live(row, nowS())
+        ? row.value
+        : null
+      : await kv.get(key, "text");
+    if (value !== null) records.push({ key, value });
+  }
+  return {
+    records,
+    ...(target.kind === "user-grant-keys" || target.kind === "all-grant-keys"
+      ? { keys: listed }
+      : {}),
+    ...(!page.list_complete ? { cursor: next("kv", page.cursor) } : {}),
+  };
 }
 
 /**
@@ -358,7 +933,9 @@ export function mapStoreError(e: unknown): unknown {
   });
 }
 
-abstract class StoreBase {}
+abstract class StoreBase {
+  readonly effects = new OAuthEffects();
+}
 
 /** The KV binding under a store: dual, kv, and d1 when OAUTH_KV is bound. */
 const bindings = new WeakMap<StoreBase, KVNamespace>();
@@ -543,6 +1120,13 @@ export class D1KvStore extends StoreBase {
       opt?.metadata == null ? null : JSON.stringify(opt.metadata);
     const r = await this.q(() =>
       stmt(this.db, PUT).bind(key, value, expires_at, metadata).run(),
+    );
+    appliedPut(
+      this,
+      key,
+      typeof r.meta.changes === "number" && r.meta.changes >= 0
+        ? r.meta.changes > 0
+        : undefined,
     );
     // No change: a tombstone held the key (PUT), and it stays dead here too.
     this.remember(
@@ -764,15 +1348,16 @@ export class DualKvStore extends StoreBase {
 
   async put(key: string, value: unknown, opt?: PutOpt): Promise<void> {
     if (this.env) await checkMarkers(this.env, "dual");
-    await Promise.all([
+    await settleOAuthBranches([
       this.d1.put(key, value, opt),
       this.kv.put(key, value as string, opt as KVNamespacePutOptions),
     ]);
+    appliedPut(this, key, takeAppliedPut(this.d1, key));
   }
 
   async delete(key: string): Promise<void> {
     if (this.env) await checkMarkers(this.env, "dual");
-    await Promise.all([this.d1.delete(key), this.kv.delete(key)]);
+    await settleOAuthBranches([this.d1.delete(key), this.kv.delete(key)]);
   }
 
   async list(opt?: ListOpt): Promise<ListResult> {
@@ -871,7 +1456,8 @@ class KvModeStore extends StoreBase {
   async put(key: string, value: string, opt?: KVNamespacePutOptions) {
     await checkMarkers(this.env, "kv");
     await this.d1.drop(key);
-    return await this.kv.put(key, value, opt);
+    await this.kv.put(key, value, opt);
+    appliedPut(this, key, true);
   }
   async delete(key: string) {
     await checkMarkers(this.env, "kv");
@@ -897,11 +1483,35 @@ export const KV_WRITES_OFF_KEY = "oauth_kv_writes_off_since";
  */
 export const COPY_GEN_KEY = "oauth_store_copy_gen";
 
-/** Moves only earlier: a later stamp never replaces an earlier one. */
-const STAMP =
-  "insert into settings (key, value) values (?, ?) on conflict(key) do update set value = excluded.value where cast(excluded.value as integer) < cast(settings.value as integer)";
-const CLEAR = "delete from settings where key = ?";
-const MARKERS = "select key, value from settings where key in (?, ?, ?)";
+const AUTHORITY_STATE_KEY = "oauth_store_authority_state";
+const MARKERS = "select key, value from settings where key in (?, ?, ?, ?)";
+type AuthorityState = {
+  v: 1;
+  mode: OAuthStoreMode;
+  rollback: boolean;
+  generation: string | null;
+};
+function parseAuthorityState(raw: string | null): AuthorityState {
+  if (raw === null)
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority is missing. Retry the owned work.",
+    );
+  const s = JSON.parse(raw) as AuthorityState;
+  if (
+    !s ||
+    Object.keys(s).sort().join(",") !== "generation,mode,rollback,v" ||
+    s.v !== 1 ||
+    !["kv", "dual", "d1"].includes(s.mode) ||
+    typeof s.rollback !== "boolean" ||
+    (s.generation !== null &&
+      (typeof s.generation !== "string" ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(s.generation)))
+  )
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority is unknown; it was retained.",
+    );
+  return s;
+}
 
 /**
  * The markers' state; `off` is KV_WRITES_OFF's stamp (epoch ms), `gen` the
@@ -909,21 +1519,50 @@ const MARKERS = "select key, value from settings where key in (?, ?, ?)";
  */
 type Markers = { backfilled: boolean; off: number | null; gen: string | null };
 
-async function readMarkers(db: D1Database): Promise<Markers> {
+async function readMarkerSnapshot(db: D1Database) {
   const got = await stmt(db, MARKERS)
-    .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY, COPY_GEN_KEY)
+    .bind(BACKFILLED_KEY, KV_WRITES_OFF_KEY, COPY_GEN_KEY, AUTHORITY_STATE_KEY)
     .all<{ key: string; value: string }>();
   const m = new Map(got.results.map((r) => [r.key, r.value]));
   const off = Number(m.get(KV_WRITES_OFF_KEY));
-  return {
+  const markers: Markers = {
     backfilled: m.has(BACKFILLED_KEY),
     off: m.has(KV_WRITES_OFF_KEY) && Number.isFinite(off) ? off : null,
     gen: m.get(COPY_GEN_KEY) ?? null,
   };
+  return {
+    markers,
+    authority: m.get(AUTHORITY_STATE_KEY) ?? null,
+    raw: [BACKFILLED_KEY, KV_WRITES_OFF_KEY, COPY_GEN_KEY].map(
+      (k) => m.get(k) ?? null,
+    ),
+  };
+}
+async function readMarkers(db: D1Database): Promise<Markers> {
+  return (await readMarkerSnapshot(db)).markers;
 }
 
 const rollbackOn = (env: Pick<Env, "OAUTH_STORE_ROLLBACK">) =>
   env.OAUTH_STORE_ROLLBACK?.trim() === "1";
+
+/** Pure canonical validity check, also used with a scanner's fresh markers. */
+function validateMarkers(
+  env: Env,
+  mode: OAuthStoreMode,
+  rollback: boolean,
+  m: Markers,
+): void {
+  if (mode !== "d1" && m.off !== null && !rollback)
+    throw new OAuthStoreMarkersError(
+      `OAUTH_STORE=${mode} is refused: this install has served in d1 mode since ${new Date(m.off).toISOString()}, so KV is stale. Set OAUTH_STORE back to d1, or roll back with OAUTH_STORE_ROLLBACK=1 after emptying the OAuth keys from KV (every agent reconnects).`,
+    );
+  // A wrapped d1 store is always truthy; only its raw binding says whether
+  // there are KV values that require a completed copy before first serve.
+  if (mode === "d1" && rawKv(env.OAUTH_KV) && !m.backfilled && m.off === null)
+    throw new OAuthStoreMarkersError(
+      "OAUTH_STORE=d1 is refused: no complete KV -> D1 copy is recorded. Serve with OAUTH_STORE=dual, run the copy to completion, then switch to d1.",
+    );
+}
 
 /**
  * Reads the markers, refuses leaving d1, then writes what `mode` changes:
@@ -946,32 +1585,130 @@ async function syncMarkers(
   env: Env,
   mode: OAuthStoreMode,
   rollback: boolean,
+  requestGeneration: number,
 ): Promise<void> {
-  const db = env.DB;
-  const m = await readMarkers(db);
-  if (mode !== "d1" && m.off !== null && !rollback)
-    throw new OAuthStoreMarkersError(
-      `OAUTH_STORE=${mode} is refused: this install has served in d1 mode since ${new Date(m.off).toISOString()}, so KV is stale. Set OAUTH_STORE back to d1, or roll back with OAUTH_STORE_ROLLBACK=1 after emptying the OAuth keys from KV (every agent reconnects).`,
-    );
-  // The raw binding: past the provider (oauthEnv) OAUTH_KV is d1's store,
-  // always set, so only the binding under it says KV is bound.
-  if (mode === "d1" && rawKv(env.OAUTH_KV) && !m.backfilled && m.off === null)
-    throw new OAuthStoreMarkersError(
-      "OAUTH_STORE=d1 is refused: no complete KV -> D1 copy is recorded. Serve with OAUTH_STORE=dual, run the copy to completion, then switch to d1.",
-    );
-  const writes: D1PreparedStatement[] = [];
-  if (mode === "d1") {
-    if (m.off === null)
-      writes.push(stmt(db, STAMP).bind(KV_WRITES_OFF_KEY, String(Date.now())));
-  } else {
-    if (m.off !== null) writes.push(stmt(db, CLEAR).bind(KV_WRITES_OFF_KEY));
-    if (mode === "kv" && m.backfilled)
-      writes.push(stmt(db, CLEAR).bind(BACKFILLED_KEY));
-    if (mode === "kv" && m.gen !== null)
-      writes.push(stmt(db, CLEAR).bind(COPY_GEN_KEY));
+  const db = env.DB,
+    snapshot = await readMarkerSnapshot(db),
+    m = snapshot.markers;
+  validateMarkers(env, mode, rollback, m);
+  const old =
+    snapshot.authority === null
+      ? null
+      : parseAuthorityState(snapshot.authority);
+  const clear: string[] = [];
+  const stamp = mode === "d1" && m.off === null;
+  if (mode !== "d1") {
+    if (m.off !== null) clear.push(KV_WRITES_OFF_KEY);
+    if (mode === "kv" && m.backfilled) clear.push(BACKFILLED_KEY);
+    if (mode === "kv" && m.gen !== null) clear.push(COPY_GEN_KEY);
   }
-  if (writes.length === 1) await (writes[0] as D1PreparedStatement).run();
-  else if (writes.length > 1) await db.batch(writes);
+  const transition =
+    old !== null && (old.mode !== mode || old.rollback !== rollback);
+  // An already-d1 isolate can have missed another isolate's off stamp.
+  // Keep the original minimum-stamp merge in that same authority; all other
+  // transitions still compare the complete observed marker snapshot.
+  const mergeStamp = stamp && old !== null && !transition;
+  if (old && !transition && !stamp && clear.length === 0) return;
+  // A pristine unchanged legacy baseline retains its three-field identity.
+  // Every actual mode/rollback/marker transition receives a fresh generation;
+  // returning to old config can therefore never revive its receipt identity.
+  const next: AuthorityState = {
+    v: 1,
+    mode,
+    rollback,
+    generation:
+      transition || (stamp && !mergeStamp) || clear.length > 0
+        ? crypto.randomUUID()
+        : (old?.generation ?? null),
+  };
+  const value = JSON.stringify(next);
+  const observed = `((? is null and not exists(select 1 from settings where key=?)) or exists(select 1 from settings where key=? and value=?))
+    and (select value from settings where key=?) is ? and ((select value from settings where key=?) is ? or ?) and (select value from settings where key=?) is ?`;
+  const observedArgs = [
+    snapshot.authority,
+    AUTHORITY_STATE_KEY,
+    AUTHORITY_STATE_KEY,
+    snapshot.authority,
+    BACKFILLED_KEY,
+    snapshot.raw[0],
+    KV_WRITES_OFF_KEY,
+    snapshot.raw[1],
+    mergeStamp ? 1 : 0,
+    COPY_GEN_KEY,
+    snapshot.raw[2],
+  ];
+  // Materialize the authority CAS before either row changes. Its authority
+  // row is never written from a stale snapshot. The monotonic d1 off stamp
+  // must still land after a concurrent non-rollback mode check (#3978), so
+  // an already-settled dual cache cannot hide a later d1 transition. A newer
+  // explicit rollback authority blocks this stamp. Both remain ONE physical
+  // statement; all receipt effects still validate fresh exact authority.
+  const writes = [
+    stamp
+      ? db
+          .prepare(`with observed(ok) as materialized(select ${observed}),
+      entries(key,value) as(values(?,?),(?,?))
+      insert into settings(key,value) select key,value from entries,observed
+      where ok or (key=? and exists(select 1 from settings a where a.key=?
+        and case when json_valid(a.value) then json_extract(a.value,'$.v')=1
+          and json_extract(a.value,'$.mode') in ('kv','dual','d1')
+          and json_extract(a.value,'$.rollback')=0 else 0 end))
+      on conflict(key) do update set value=excluded.value where
+      (excluded.key=? and settings.value is ?) or
+      (excluded.key=? and cast(excluded.value as integer)<cast(settings.value as integer))`)
+          .bind(
+            ...observedArgs,
+            AUTHORITY_STATE_KEY,
+            value,
+            KV_WRITES_OFF_KEY,
+            String(Date.now()),
+            KV_WRITES_OFF_KEY,
+            AUTHORITY_STATE_KEY,
+            AUTHORITY_STATE_KEY,
+            snapshot.authority,
+            KV_WRITES_OFF_KEY,
+          )
+      : db
+          .prepare(`insert into settings(key,value) select ?,? where ${observed}
+      on conflict(key) do update set value=excluded.value where settings.value is ?`)
+          .bind(
+            AUTHORITY_STATE_KEY,
+            value,
+            ...observedArgs,
+            snapshot.authority,
+          ),
+  ];
+  if (clear.length)
+    writes.push(
+      db
+        .prepare(
+          "delete from settings where key in (select value from json_each(?)) and changes()=1",
+        )
+        .bind(JSON.stringify(clear)),
+    );
+  // One real DELETE covers only the fixed canonical marker keys. No hidden
+  // batch members: cold snapshot3 + at most2 members + fresh read3 <=8.
+  const out = await db.batch(writes);
+  // A later local mode transition can supersede this snapshot while it was
+  // in flight. It owns the cache generation; this zero-write completion must
+  // neither overwrite that cache nor claim receipt authority. Every receipt
+  // still obtains a fresh exact authority snapshot before any owned effect.
+  const current = requested.get(db);
+  if (
+    out.every((part) => part.meta.changes === 0) &&
+    current &&
+    current.gen !== requestGeneration
+  )
+    return;
+  if (
+    (stamp
+      ? ![1, 2].includes(out[0]?.meta.changes ?? 0)
+      : out[0]?.meta.changes !== 1) ||
+    (clear.length > 0 && out[1]?.meta.changes !== clear.length)
+  )
+    throw new OAuthStoreMarkersError(
+      "OAuth store authority changed. Retry the owned work.",
+    );
 }
 
 /** This isolate's marker check per database (a refusal is not kept). */
@@ -1004,7 +1741,7 @@ async function checkMarkers(env: Env, mode: OAuthStoreMode): Promise<void> {
     gen = prev.gen;
   }
   try {
-    await syncMarkers(env, mode, rollback);
+    await syncMarkers(env, mode, rollback, gen);
   } catch (err) {
     const cur = requested.get(env.DB);
     if (cur?.gen !== gen) {
@@ -1037,9 +1774,21 @@ export function resetOAuthStoreMarkers(): void {
  * OAuthStoreConfigError on a bad mode, a missing binding, or dual after d1
  * without the override.
  */
-export async function syncStoreMarkers(env: Env): Promise<void> {
+export async function syncStoreMarkers(
+  env: Env,
+  options: { fresh: boolean } = { fresh: false },
+): Promise<void> {
+  if (
+    Object.keys(options).join(",") !== "fresh" ||
+    typeof options.fresh !== "boolean"
+  )
+    throw new TypeError("invalid OAuth marker check");
   const mode = checkedStoreMode(env);
-  if (mode === "kv") return;
+  // The mutation entry starts a new request, never an old cached authority.
+  // Static GETs keep the existing lazy KV behavior. Maintenance stages use
+  // their unchanged bounded cold check, not this HTTP-only refresh.
+  if (options.fresh) synced.delete(env.DB);
+  if (mode === "kv" && !options.fresh) return;
   await checkMarkers(env, mode);
 }
 
@@ -1102,14 +1851,18 @@ const SWEEP_EXPIRED =
  * where a tombstone is what keeps KV's copy of a revoked key dead (a later
  * read, the copy). Returns the rows deleted.
  */
-export async function sweepOAuthStore(env: Env, now: number): Promise<number> {
+export async function sweepOAuthStore(
+  env: Env,
+  now: number,
+  maxQueries = OAUTH_SWEEP_QUERIES,
+): Promise<number> {
   const at = Math.floor(now / 1000);
   const mode = parseOAuthStoreMode(env.OAUTH_STORE);
   const days =
     mode === "d1" ? TOMBSTONE_DAYS : mode === "kv" ? TOMBSTONE_KV_DAYS : null;
   const tombCutoff = days === null ? null : at - days * 86_400;
   let total = 0;
-  for (let i = 0; i < OAUTH_SWEEP_QUERIES; i++) {
+  for (let i = 0; i < maxQueries; i++) {
     const r = await (tombCutoff !== null
       ? stmt(env.DB, SWEEP).bind(at, -tombCutoff, SWEEP_BATCH)
       : stmt(env.DB, SWEEP_EXPIRED).bind(at, SWEEP_BATCH)

@@ -5,6 +5,7 @@ import { createApp } from "../src/app.js";
 import { createPat, verifyPat } from "../src/auth/pat.js";
 import { getDb } from "../src/db/client.js";
 import { artifacts, shares, uploads, versions } from "../src/db/schema.js";
+import { completeCutoffRequestFixture } from "./auth-helpers.js";
 import { login } from "./helpers.js";
 
 const app = createApp();
@@ -324,9 +325,9 @@ describe("members API", () => {
     });
     const { token } = await createPat(env, v.userId, "ci");
 
-    const r = await call(R.member(v.userId), admin.cookie, {
-      method: "DELETE",
-    });
+    const r = await completeCutoffRequestFixture(env, v.userId, "status", () =>
+      call(R.member(v.userId), admin.cookie, { method: "DELETE" }),
+    );
     expect(r.status).toBe(204);
 
     // Their artifact waits in their personal space for a Departed transfer.

@@ -10,13 +10,14 @@ import { captureMovedPages } from "../src/page-reads/index.js";
 import { type ArtifactRuntime, runtimeStub } from "../src/runtime/do.js";
 import { undelete } from "../src/services/artifacts.js";
 import { createSealedFolder, makeFolder } from "../src/services/folders.js";
-import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
   moveArtifact,
   transferArtifact,
   transferPersonal,
 } from "../src/services/spaces.js";
 import { getUser } from "../src/services/users.js";
+import { completeErasedCutoffFixture as eraseMember } from "./auth-helpers.js";
 import { closureProblems, insertShareRow } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 

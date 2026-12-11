@@ -46,3 +46,39 @@ export async function alertOwners(
     ),
   );
 }
+
+/** Fixed single-recipient directory lifecycle delivery, using canonical caps. */
+export async function sendOwnerOffboardAlert(env: Env, recipient: string) {
+  const instance = (await getSettings(env)).name;
+  const outcome: NonNullable<Parameters<typeof sendEmail>[4]["outcome"]> = {};
+  const accepted = await sendEmail(
+    env,
+    null,
+    recipient,
+    () =>
+      directoryAlertEmail({
+        instance,
+        recipient,
+        appHost: env.APP_HOST,
+        why: "owner_offboarded",
+      }),
+    {
+      kind: "directory",
+      instance,
+      refundOnFailure: true,
+      captureErrors: true,
+      outcome,
+    },
+  );
+  return {
+    accepted,
+    // A cap refusal/render skip/definite non-send is safe to retry under the
+    // unchanged canonical caps. Unknown delivery never releases its claim.
+    retryable:
+      !accepted &&
+      (outcome.acceptance === "rejected" ||
+        outcome.limited === true ||
+        outcome.skipped === true),
+    ...(outcome.failure === undefined ? {} : { failure: outcome.failure }),
+  };
+}

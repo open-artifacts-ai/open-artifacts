@@ -1,12 +1,6 @@
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  NIGHTLY_BUDGET,
-  NIGHTLY_FOLDER_QUERIES,
-  NIGHTLY_OTHER_QUERIES,
-  scheduled,
-} from "../src/cron.js";
 import { oauthApi, revokeAllGrants } from "../src/mcp/oauth-api.js";
 import {
   BACKFILLED_KEY,
@@ -30,7 +24,7 @@ import {
   TOMBSTONE_DAYS,
   TOMBSTONE_KV_DAYS,
 } from "../src/mcp/oauth-store.js";
-import { CONFIRM_SWEEP_QUERIES } from "../src/services/confirm-effects.js";
+import { runMaintenance } from "../src/page-reads/index.js";
 import { insertFolder } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
 import {
@@ -366,34 +360,9 @@ beforeEach(async () => {
 /** Any app-host request: a serve, which checks and writes the markers. */
 const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
 
-/**
- * Every D1 query of one nightly cron run here (d1 mode, OAuth backlog),
- * cron.ts's day mark included (O1). 19 before #2650; the email-event sweep
- * (sweepEmailEvents) adds 3: its deletes of expired share_email_pauses, of old
- * share_email_messages and of old share_email_events_seen (one D1 batch,
- * counted per statement). The comment-picture sweep (sweepPictures, #2508)
- * adds 1: its select of unattached pictures past the TTL (nothing to delete
- * here, so no second statement). The Later sweep (sweepInboxLater, #2762)
- * adds 1: one delete. The held-request lapse (lapseHeld, #2577) adds 5: its
- * update of held items past their expiry, its three deletes (lapsed or withdrawn, allowed, empty requests) and the delete of
- * listed deliveries older than 30 days (one D1 batch, counted per statement),
- * on an empty DB too. The held-request reconcile (reconcileHeld, #2851) adds
- * 1: its select of pages noted for it (none on an empty DB, so nothing more).
- * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
- * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
- * github_deliveries, old github_events, and expired github_read_cache, making 33.
- * The chat-picture sweep (#3625) adds one query for expired reservations.
- * The revoked-session sweep (#3874) adds one bounded delete query, making 35.
- * The inline-edit superseded-key sweep (#4143) adds 1 query on an idle night
- * and 2 worst case (SELECT + DELETE when keys are eligible), making
- * NIGHTLY_OTHER_QUERIES = 37 worst case (36 idle). The folder lifecycle (#1499)
- * adds 4 on an idle night: purgeFolders' one leaf select (1), the outbox
- * backstop's one empty check (1), and sweepConfirmEffects' two deletes (2),
- * making 40 idle.
- * Worst case on Free, with work for every one of them, is the slots of cron.ts:
- * 37 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 50.
- */
-const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES - 1 + 4;
+// The scheduler now invokes fixed separately owned frames. Unit tests below
+// account every physical statement of each frame; cron-integrated-ordinary
+// separately exercises the actual RPC boundaries and parent composition.
 
 /** Another isolate: its own marker check (keyed by the DB binding). */
 const isolate = (mode: OAuthStoreMode, over: Record<string, unknown> = {}) =>
@@ -899,7 +868,7 @@ describe("#769 and revocation", () => {
     expect(await rowOf(d)).toBeNull();
   });
 
-  it("the nightly cron: the sweep stays in its slot, and the whole run's D1 queries are counted", async () => {
+  it("the fixed retention frame keeps its sweep slot and accounts every physical D1 statement", async () => {
     // A backlog past one night's slot: expired rows only.
     const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
     await env.DB.prepare(
@@ -908,29 +877,19 @@ describe("#769 and revocation", () => {
       .bind(n, `token:nightly-${tag}:`, nowS() - 10)
       .run();
     const c = countingDb(env.DB);
-    const waits: Promise<unknown>[] = [];
-    const ctx = {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
-      passThroughOnException() {},
-    } as unknown as ExecutionContext;
-    const f = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () => new Response("", { status: 429 }));
-    try {
-      await scheduled(
-        {} as ScheduledController,
-        inMode("d1", { DB: c.db }),
-        ctx,
-      );
-      const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
-      expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
-    } finally {
-      f.mockRestore();
-    }
+    const report = await runMaintenance(inMode("d1", { DB: c.db }), {
+      job: "retention",
+      at: Date.now(),
+    });
+    expect(report.complete).toBe(true);
+    expect(report.errors).toBeUndefined();
+    expect(report.census.rejected).toBe(0);
+    expect(report.held).toBe(0);
+    expect(report.census.statements).toBe(c.sqls.length);
+    expect(report.census.statements).toBeLessThanOrEqual(47);
     expect(c.oauthKv().length).toBe(OAUTH_SWEEP_QUERIES);
     // Every nightly task's queries together, within D1's 50 per invocation.
     expect(c.sqls.length).toBeLessThanOrEqual(50);
-    expect(c.sqls.length).toBe(NIGHTLY_QUERIES);
     const left = await env.DB.prepare(
       "select count(*) n from oauth_kv where key like ?",
     )
@@ -940,38 +899,37 @@ describe("#769 and revocation", () => {
     await sweepOAuthStore(env, Date.now());
   });
 
-  /** One nightly run on Free (d1 mode, the OAuth backlog too) with its D1 counted. */
+  /** Fixed stage unit calls; actual separately metered RPCs have their own integration case. */
   async function nightlyRun() {
     const n = OAUTH_SWEEP_QUERIES * 1000 + 1;
+    const tokenPrefix = `token:nightly-${tag}:${newId()}:`;
     await env.DB.prepare(
       "insert into oauth_kv (key, value, expires_at) with recursive i(x) as (select 1 union all select x + 1 from i where x < ?) select ? || x, '', ? from i",
     )
-      .bind(n, `token:nightly-${tag}:`, nowS() - 10)
+      .bind(n, tokenPrefix, nowS() - 10)
       .run();
     const c = countingDb(env.DB);
-    const waits: Promise<unknown>[] = [];
-    const ctx = {
-      waitUntil: (p: Promise<unknown>) => waits.push(p),
-      passThroughOnException() {},
-    } as unknown as ExecutionContext;
-    const f = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () => new Response("", { status: 429 }));
-    try {
-      await scheduled(
-        {} as ScheduledController,
-        inMode("d1", { DB: c.db }),
-        ctx,
-      );
-      const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
-      expect(settled.every((s) => s.status === "fulfilled")).toBe(true);
-    } finally {
-      f.mockRestore();
+    const reports = [];
+    for (const job of ["purge", "folders", "outbox", "retention"] as const) {
+      const before = c.sqls.length;
+      const report = await runMaintenance(inMode("d1", { DB: c.db }), {
+        job,
+        at: Date.now(),
+      });
+      expect(report.errors).toBeUndefined();
+      expect(report.census.statements).toBe(c.sqls.length - before);
+      expect(report.census.statements).toBeLessThanOrEqual(47);
+      expect(report.census.rejected).toBe(0);
+      expect(report.held).toBe(0);
+      reports.push(report);
     }
+    expect(reports.reduce((total, r) => total + r.census.statements, 0)).toBe(
+      c.sqls.length,
+    );
     await env.DB.prepare("delete from oauth_kv where key like ?")
-      .bind(`token:nightly-${tag}:%`)
+      .bind(`${tokenPrefix}%`)
       .run();
-    return c;
+    return { ...c, reports };
   }
 
   const count = async (sql: string) =>
@@ -1013,24 +971,26 @@ describe("#769 and revocation", () => {
     return a;
   }
 
-  it("the nightly cron on Free with more work than every new slot stays within 50 queries and leaves each remainder", async () => {
-    expect(
-      NIGHTLY_OTHER_QUERIES +
-        CONFIRM_SWEEP_QUERIES +
-        NIGHTLY_FOLDER_QUERIES.free,
-    ).toBe(NIGHTLY_BUDGET.free);
+  it("fixed Free frames with more work than each slot stay within 47 physical statements and leave each remainder", async () => {
     await seedFolderWork();
     const trashed = () =>
       count("select count(*) n from folders where deleted_at is not null");
     const before = await trashed();
     const c = await nightlyRun();
-    expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    expect(c.reports.every((r) => r.census.statements <= 47)).toBe(true);
     // The purge took one level (its slot), the rest waits for tomorrow.
     expect(before - (await trashed())).toBe(1);
-    // The backstop had 1 left (< BACKSTOP_FIXED=2) after the purge's pass,
-    // so it ran zero queries and left the backlog for the alarm.
-    expect(await count("select count(*) n from revoke_outbox")).toBe(200);
-    // The confirm-effects and inline-edit superseded-key sweeps took their rows.
+    // The independent outbox frame now has its own whole-unit admission.
+    // Every acknowledged close is removed; the exact remaining work stays.
+    const outbox = c.reports.find((r) => r.boundary === "outbox");
+    expect(outbox).toBeDefined();
+    expect(await count("select count(*) n from revoke_outbox")).toBe(
+      200 - (outbox?.progress ?? 0),
+    );
+    expect(await count("select count(*) n from revoke_outbox")).toBeGreaterThan(
+      0,
+    );
+    // The sweep took its rows.
     expect(await count("select count(*) n from confirm_effects")).toBe(0);
     expect(
       await count(
@@ -1039,7 +999,7 @@ describe("#769 and revocation", () => {
     ).toBe(0);
   });
 
-  it("a night with nothing to purge gives the backstop one drain run inside its slot, and the rest of the backlog waits", async () => {
+  it("an empty folder purge leaves the independent outbox frame bounded and its backlog durable", async () => {
     await env.DB.prepare("delete from folders").run();
     await env.DB.prepare("delete from revoke_outbox").run();
     await env.DB.prepare(
@@ -1048,7 +1008,7 @@ describe("#769 and revocation", () => {
       .bind(Date.now())
       .run();
     const c = await nightlyRun();
-    expect(c.sqls.length).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
+    expect(c.reports.every((r) => r.census.statements <= 47)).toBe(true);
     // One run of DRAIN_TARGETS.free (40) closed what it could; the rest stays.
     expect(await count("select count(*) n from revoke_outbox")).toBeGreaterThan(
       0,
@@ -1109,10 +1069,12 @@ describe("D1 queries per invocation", () => {
       expect((await mcp(e, a.access_token)).status).toBe(200);
       counts[mode] = [c.oauthKv().length, c.sqls.length];
     }
-    // [oauth_kv queries, every D1 query] for a warm tools/list: the token
-    // read is the only addition; the rest (the member lookup) is the same in
-    // every mode.
-    expect(counts).toEqual({ kv: [0, 1], dual: [1, 2], d1: [1, 2] });
+    // [oauth_kv queries, all submitted SQL]. The coordinated verified bearer
+    // checks issued grant identity/current user epoch and reads current marker
+    // authority on this POST; no cross-request Promise carries those checks.
+    expect(counts).toEqual({ kv: [0, 5], dual: [2, 7], d1: [2, 7] });
+    for (const [, total] of Object.values(counts))
+      expect(total).toBeLessThanOrEqual(50);
   });
 
   it("one /memory/mcp request: the same oauth_kv queries per mode", async () => {
@@ -1129,7 +1091,12 @@ describe("D1 queries per invocation", () => {
       expect((await mcp(e, a.access_token, MEMORY_URL)).status).toBe(200);
       counts[mode] = [c.oauthKv().length, c.sqls.length];
     }
-    expect(counts).toEqual({ kv: [0, 1], dual: [1, 2], d1: [1, 2] });
+    // Both resources now JOIN the same enrolled verified-bearer checker:
+    // fresh authority, two user/epoch reads, exact grant and two controls.
+    // This matches /mcp above; Memory is not exempt from ownership checks.
+    expect(counts).toEqual({ kv: [0, 5], dual: [2, 7], d1: [2, 7] });
+    for (const [, total] of Object.values(counts))
+      expect(total).toBeLessThanOrEqual(50);
   });
 });
 
@@ -1230,7 +1197,7 @@ describe("/healthz oauthStore", () => {
       null,
     );
     expect(c.sqls).toEqual([
-      "select key, value from settings where key in (?, ?, ?)",
+      "select key, value from settings where key in (?, ?, ?, ?)",
     ]);
     expect(await offSince()).toBeNull();
     // The first d1 serve (any app-host request) stamps it.
@@ -1440,31 +1407,42 @@ describe("leaving d1 is refused", () => {
       releaseStamp = r;
     });
 
+    const stampStatements = new WeakSet<D1PreparedStatement>();
     const db = new Proxy(env.DB, {
       get(t, p) {
+        if (p === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            if (
+              statements.some((statement) => stampStatements.has(statement))
+            ) {
+              notifyBeforeStamp();
+              await stampGate;
+            }
+            return t.batch(statements);
+          };
         if (p === "prepare")
           return (sql: string) => {
             const prepared = t.prepare(sql);
             const isMarkerRead = /^select key, value from settings/.test(sql);
-            const isStampWrite = /^insert into settings/.test(sql);
+            const isStampWrite =
+              sql.startsWith("with observed(ok)") &&
+              sql.includes("entries(key,value)");
             if (!isMarkerRead && !isStampWrite) return prepared;
             return new Proxy(prepared, {
               get(st, sp) {
                 if (sp === "bind")
                   return (...args: unknown[]) => {
                     const bound = st.bind(...args);
+                    if (isStampWrite) {
+                      stampStatements.add(bound);
+                      return bound;
+                    }
                     return new Proxy(bound, {
                       get(bt, bp) {
                         if (isMarkerRead && bp === "all")
                           return async () => {
                             markerReads++;
                             return bt.all();
-                          };
-                        if (isStampWrite && bp === "run")
-                          return async () => {
-                            notifyBeforeStamp();
-                            await stampGate;
-                            return bt.run();
                           };
                         const v = Reflect.get(bt, bp);
                         return typeof v === "function" ? v.bind(bt) : v;
@@ -1799,8 +1777,9 @@ describe("copyKvToD1 (the backfill's core)", () => {
     // after this delete.
     expect((await rowOf(`${p}none`))?.expires_at).toBeLessThan(0);
     expect((await rowOf(`${p}keep`))?.value).toBe("K");
-    // The marker read, the backfilled clear, one drop, one batched tombstone.
-    expect(c.sqls.length).toBe(4);
+    // Marker snapshot, authority CAS, fixed marker clear, one drop and one
+    // batched tombstone. Count each physical batch member.
+    expect(c.sqls.length).toBe(5);
     const h = await callWorker(new Request(`${APP}/healthz`), inMode("dual"));
     expect(
       ((await h.json()) as { oauthStore: { backfilled: boolean } }).oauthStore
@@ -2201,6 +2180,7 @@ describe("syncStoreMarkers cross-request resilience", () => {
     const dual2Snapshotted = gate();
     const releaseDual2 = gate();
 
+    const stampStatements = new WeakSet<D1PreparedStatement>();
     const wrapStmt = (
       st: D1PreparedStatement,
       sql: string,
@@ -2208,7 +2188,15 @@ describe("syncStoreMarkers cross-request resilience", () => {
       new Proxy(st, {
         get(t, p) {
           if (p === "bind")
-            return (...a: unknown[]) => wrapStmt(t.bind(...a), sql);
+            return (...a: unknown[]) => {
+              const bound = wrapStmt(t.bind(...a), sql);
+              if (
+                sql.startsWith("with observed(ok)") &&
+                sql.includes("entries(key,value)")
+              )
+                stampStatements.add(bound);
+              return bound;
+            };
           if (p === "all" && sql.includes("from settings"))
             return async (...a: unknown[]) => {
               reads++;
@@ -2225,20 +2213,22 @@ describe("syncStoreMarkers cross-request resilience", () => {
               }
               return result;
             };
-          if (p === "run" && sql.includes("insert into settings"))
-            return async (...a: unknown[]) => {
-              d1BeforeStamp.open();
-              await releaseD1Stamp.done;
-              return (
-                Reflect.get(t, p) as (...x: unknown[]) => Promise<unknown>
-              ).apply(t, a);
-            };
           const v = Reflect.get(t, p);
           return typeof v === "function" ? v.bind(t) : v;
         },
       });
     const db = new Proxy(env.DB, {
       get(t, p) {
+        if (p === "batch")
+          return async (statements: D1PreparedStatement[]) => {
+            if (
+              statements.some((statement) => stampStatements.has(statement))
+            ) {
+              d1BeforeStamp.open();
+              await releaseD1Stamp.done;
+            }
+            return t.batch(statements);
+          };
         if (p === "prepare")
           return (sql: string) => wrapStmt(t.prepare(sql), sql);
         const v = Reflect.get(t, p);

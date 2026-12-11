@@ -17,7 +17,7 @@ import type { Env } from "../src/env.js";
 import { publish, purgeNow } from "../src/services/artifacts.js";
 import { setCachedAskSlots } from "../src/services/ask-slots-cache.js";
 import { addThread } from "../src/services/comments.js";
-import { eraseMember, SYSTEM_ACTOR } from "../src/services/members.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
 import { connect, E as mcpEnv } from "./mcp-helpers.js";
@@ -1230,3 +1230,5 @@ describe("ask slots: the read route", () => {
     expect(noStoreBody[0]?.ask.closed).toBe(true);
   });
 });
+
+import { completeErasedCutoffFixture as eraseMember } from "./auth-helpers.js";

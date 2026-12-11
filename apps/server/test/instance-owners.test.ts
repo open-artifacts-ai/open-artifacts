@@ -2,8 +2,12 @@ import { env } from "cloudflare:workers";
 import { R } from "@oa/shared";
 import { expect, it } from "vitest";
 import { withCap } from "../src/auth/authz.js";
-import { patchMember, removeMember } from "../src/services/members.js";
+import { patchMember } from "../src/services/members.js";
 import { getUser, upsertOnLogin } from "../src/services/users.js";
+import {
+  completeRemovedCutoffFixture as removeMember,
+  settlePostCutoffDemand,
+} from "./auth-helpers.js";
 import { fakeBilling, H, send } from "./billing-helpers.js";
 import { login } from "./helpers.js";
 
@@ -84,14 +88,22 @@ it("keeps the hosted contact and both roles when a co-owner attempts billing han
       })
     ).status,
   ).toBe(409);
+  const removed = await send(props, R.member(second.userId), second.cookie, {
+    method: "DELETE",
+    e,
+  });
+  // Self-removal ends its own credential in the cutoff batch. It cannot
+  // re-authorize a synthetic204 retry; the owned work stays explicitly pending.
+  expect(removed.status).toBe(503);
+  expect((await removed.json<{ error: { code: string } }>()).error.code).toBe(
+    "storage_unavailable",
+  );
+  await settlePostCutoffDemand(e, second.userId, "status");
   expect(
-    (
-      await send(props, R.member(second.userId), second.cookie, {
-        method: "DELETE",
-        e,
-      })
-    ).status,
-  ).toBe(204);
+    await env.DB.prepare("select status from users where id=?")
+      .bind(second.userId)
+      .first("status"),
+  ).toBe("removed");
 });
 
 it("refuses self-removal at the service without a browser session", async () => {

@@ -97,35 +97,11 @@ describe("purgeDeleted", () => {
     // and calls cron's scheduled.
     await worker.scheduled?.({} as ScheduledController, env, ctx);
     expect(waits).toHaveLength(1);
-    const settled = (await waits[0]) as PromiseSettledResult<unknown>[];
+    const settled = await Promise.allSettled(waits);
     f.mockRestore();
-    expect(settled.map((s) => s.status)).toEqual([
-      "fulfilled",
-      "fulfilled",
-      "fulfilled", // sweepSupersededInlineEditKeys (#4143)
-      "fulfilled", // sweepPictures (#2508)
-      "fulfilled", // sweepPictures for chat uploads (#3625)
-      "fulfilled", // sweepInboxLater (#2762)
-      "fulfilled", // sweepEmailEvents (#2650)
-      "fulfilled",
-      "fulfilled", // sweepOAuthStore (expired rows, old tombstones)
-      "fulfilled", // C3: reindexStale
-      "fulfilled", // sweepEmailCounters
-      "fulfilled", // sweepLoginCodes (P2)
-      "fulfilled", // sweepRevokedSessions (#3874)
-      "fulfilled", // checkLatestRelease (B3)
-      "fulfilled", // expirePending (P3 T12 directory confirm)
-      "fulfilled", // sweepAuditEvents (400-day audit retention)
-      "fulfilled", // sweepGithubData (#2619)
-      "fulfilled", // checkGithubAppPermissions (#2619 Step 2; null when unconfigured)
-      "fulfilled", // sendSetupReminders (#2632)
-      "fulfilled", // backfillActivation (#2879)
-      "fulfilled", // lapseHeld (#2577)
-      "fulfilled", // reconcileHeld (#2851)
-      "fulfilled", // kickSync (P3 T13; a no-op with sync off)
-      "fulfilled", // marks the day for RECOVERY_CRON's daily slot (O1)
-      "fulfilled", // sweepConfirmEffects (#1499; purgeFolders and revokeOutboxBackstop run in the first entry, in that order)
-    ]);
+    expect(settled.map((s) => s.status)).toEqual(["fulfilled"]);
+    // The parent drains each real fixed child before resolving, rather than
+    // returning the historical array of unowned sibling task results.
     expect(
       await count("select count(*) n from artifacts where id = ?", gone),
     ).toBe(0);

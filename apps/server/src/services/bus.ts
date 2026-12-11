@@ -2514,14 +2514,17 @@ export async function expireBusRoleProposalsOf(
   env: Env,
   userId: string,
   via: Via,
-): Promise<void> {
+): Promise<{ complete: true } | { complete: false; error: unknown }> {
   try {
-    if (!busOn(env) || !(await hasConnectedMachine(env, userId))) return;
+    if (!busOn(env) || !(await hasConnectedMachine(env, userId)))
+      return { complete: true };
     const hub = busHub(env, userId);
-    if (!hub) return;
+    if (!hub) return { complete: true };
     await expireCredential(env, userId, hub, viaKey(via));
+    return { complete: true };
   } catch (e) {
     logError("bus_credential_expire_failed", e);
+    return { complete: false, error: e };
   }
 }
 

@@ -1,18 +1,18 @@
 import { env } from "cloudflare:workers";
 import { MCP_PATH, MEMORY_FLAG, MEMORY_MCP_PATH, newId, R } from "@oa/shared";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
+import worker from "../src/index.js";
 import * as entry from "../src/mcp/entry.js";
 import { oauthEnv } from "../src/mcp/oauth-store.js";
 import { grantUsage } from "../src/services/agent-usage.js";
 import * as bus from "../src/services/bus.js";
+import { SYSTEM_ACTOR } from "../src/services/members.js";
 import {
-  patchMember,
-  SYSTEM_ACTOR,
-  setUserStatus,
-} from "../src/services/members.js";
+  completeGuestRoleFixture,
+  completeStatusCutoffFixture,
+} from "./auth-helpers.js";
 import { api, login } from "./helpers.js";
 import {
   APP,
@@ -34,7 +34,8 @@ import {
   tokenRequest,
 } from "./mcp-helpers.js";
 
-const app = createApp();
+// Include the real canonical owner/store lifetime, as the main MCP auth suite does.
+const app = worker as Parameters<typeof api>[0];
 const tag = newId().slice(0, 6).toLowerCase();
 
 const memEnv = () => MEMORY_ENV();
@@ -476,7 +477,7 @@ describe("the memory connection (#1217): the same access rules as /mcp", () => {
   it("a suspended member's memory grant is refused", async () => {
     const { member, accessToken } = await memoryToken(`mem-susp-${tag}@x.com`);
     expect((await rpc(MEMORY_URL, `Bearer ${accessToken}`)).status).toBe(200);
-    await setUserStatus(
+    await completeStatusCutoffFixture(
       env,
       member.userId,
       "suspended",
@@ -496,7 +497,7 @@ describe("the memory connection (#1217): the same access rules as /mcp", () => {
 
   it("demotion to guest revokes memory grants too", async () => {
     const { member, accessToken } = await memoryToken(`mem-dem-${tag}@x.com`);
-    await patchMember(
+    await completeGuestRoleFixture(
       env,
       member.userId,
       { role: "guest" } as never,

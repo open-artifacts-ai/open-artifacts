@@ -101,7 +101,7 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
   "directory/sync.ts:SyncEngine.mismatch": "user",
   // P2.5 #16: a confirm that swaps in another Workspace suspends and
   // unbinds the previous one's users (sessions, PATs and grants end).
-  "directory/binding.ts:retireTenant": "user",
+  "directory/retire.ts:retireTenant": "user",
   // P2.5 #5: the reconcile's full restricted_sync recompute caps whoever a
   // restricted group now holds.
   "directory/sync.ts:SyncEngine.recomputeRestricted": "user",

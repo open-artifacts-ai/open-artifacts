@@ -16,11 +16,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
-import {
-  getSettingsKv,
-  removeMember,
-  restoreMember,
-} from "../src/services/members.js";
+import { getSettingsKv, restoreMember } from "../src/services/members.js";
 import { meNotices } from "../src/services/notices.js";
 import { getUser } from "../src/services/users.js";
 import { direct, uniq } from "./auth-helpers.js";
@@ -510,3 +506,5 @@ describe("Me.notices.guestSummary (parity 2)", () => {
     expect((await notices(a.cookie))?.guestShares?.items).toHaveLength(2);
   });
 });
+
+import { establishRemovedCutoff as removeMember } from "./auth-helpers.js";

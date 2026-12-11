@@ -20,6 +20,7 @@ import {
   sha256Hex,
 } from "../util/crypto.js";
 import { audit, userActor } from "./audit.js";
+import { maintenanceFailed } from "./maintenance-budget.js";
 
 export const GITHUB_API_ORIGIN = "https://api.github.com";
 const GITHUB_WEB_ORIGIN = "https://github.com";
@@ -867,16 +868,65 @@ async function persistGithubAppPermissions(
   }
 }
 
+/** Fixed environment-local refusal. Ordinary verification keeps its local batch. */
+export async function refuseGithubInstallation(
+  env: Env,
+  installationId: number,
+  at: number,
+  scheduled = false,
+): Promise<void> {
+  if (scheduled) {
+    if (!env.DIRECTORY_SYNC)
+      throw new Error(
+        "maintenance_unavailable: DIRECTORY_SYNC binding missing",
+      );
+    const report = await env.DIRECTORY_SYNC.get(
+      env.DIRECTORY_SYNC.idFromName("install"),
+    ).maintenance({ job: "github-installation-refusal", installationId, at });
+    if (report.boundary !== "github-installation-refusal" || !report.complete) {
+      maintenanceFailed();
+      throw new AggregateError(
+        report.errors ?? [
+          report.error ?? new Error("github_refusal_maintenance_incomplete"),
+        ],
+        "github_refusal_maintenance_incomplete",
+      );
+    }
+    return;
+  }
+  await env.DB.batch([
+    stmt(
+      env.DB,
+      "update github_repos set suspended_at = ?2, updated_at = ?2 where installation_id = ?1 and suspended_at is null",
+    ).bind(installationId, at),
+    stmt(
+      env.DB,
+      "delete from github_follows where repo in (select repo from github_repos where installation_id = ?1)",
+    ).bind(installationId),
+  ]);
+}
+
 /** Cron timer helper: no-op unless App credentials are configured; catches failures cleanly. */
 export async function checkGithubAppPermissions(
   env: Env,
   now = Date.now(),
 ): Promise<void> {
-  if (!githubReadsConfigured(env)) return;
+  await runGithubPermissionMaintenance(env, now);
+}
+
+/** Same verifier/refusal children, with the original owned error in its result. */
+export async function runGithubPermissionMaintenance(
+  env: Env,
+  now = Date.now(),
+): Promise<{ complete: true } | { complete: false; error: unknown }> {
+  if (!githubReadsConfigured(env)) return { complete: true };
   try {
     await persistGithubAppPermissions(env, undefined, now);
-  } catch (e) {
-    logWarn("github_app_cron_verify_failed", e);
+    return { complete: true };
+  } catch (error) {
+    maintenanceFailed();
+    logWarn("github_app_cron_verify_failed", error);
+    return { complete: false, error };
   }
 }
 

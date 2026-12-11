@@ -109,14 +109,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "<top>": 2,
     },
   },
-  "cron.ts": {
-    tag: "not yet moved",
-    units: {
-      scheduled: 2,
-      run: 4,
-      daily: 1,
-    },
-  },
   "db/client.ts": {
     tag: "declaration",
     reason:
@@ -531,7 +523,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       heldAfterEdit: 5,
       recordHolds: 3,
       reconcileTargets: 3,
-      reconcileHeld: 3,
       recordHoldsOnce: 5,
       itemOf: 1,
       listHeld: 7,
@@ -719,7 +710,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       getPicture: 4,
       deleteWhere: 3,
       deleteCommentPictures: 3,
-      sweepPictures: 9,
     },
   },
   "services/comments.ts": {
@@ -1059,7 +1049,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     units: {
       createUpload: 9,
       putUpload: 13,
-      sweepUploads: 5,
     },
   },
   "services/user-word-recall.ts": {

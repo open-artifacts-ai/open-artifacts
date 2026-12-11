@@ -4,6 +4,7 @@ import type { Env } from "../env.js";
 import { logInfo, logWarn } from "../log.js";
 import { type AuditActor, audit } from "../services/audit.js";
 import { directoryClient } from "./client.js";
+import { settledDirectoryReads } from "./reads.js";
 
 // The directory connection at rest, in P3's directory_state key/value table
 // (no migration; T13's DirectorySync reads the same rows):
@@ -288,7 +289,7 @@ export async function expirePending(
   now = Date.now(),
   o: { cron?: boolean } = {},
 ): Promise<boolean> {
-  const [{ sealed }, p] = await Promise.all([
+  const [{ sealed }, p] = await settledDirectoryReads([
     readBinding(env, "pending"),
     readPendingAny(env),
   ]);
@@ -417,7 +418,8 @@ export async function revokeAtGoogle(
  * the initial pass, health and sync.state), returning what it deleted. Two
  * exceptions: sync.state = customer_mismatch stays as a tombstone, so synced
  * users stay denied after a disconnect (health.ts MISMATCH_TOMBSTONE), and
- * an unfinished tenant.retire stays until the old users are retired.
+ * unfinished tenant retirement and disconnect-notice journals stay until
+ * their exact bounded consumers finish; wiping their children loses work.
  */
 export const wipeState = (env: Env, guard?: SqlGuard) =>
   stmt(
@@ -425,7 +427,9 @@ export const wipeState = (env: Env, guard?: SqlGuard) =>
     `delete from directory_state
       where not (
         (key = 'sync.state' and value = 'customer_mismatch')
-        or key in ('${K.retire}', '${K.retired}')
+        or key in ('${K.retire}', '${K.retired}', 'tenant.retire-journal', 'disconnect.notice')
+        or (key>='tenant.retire-member:' and key<'tenant.retire-member;')
+        or (key>='disconnect.notice.member:' and key<'disconnect.notice.member;')
         or (key = ?1 and ${TOMBSTONED}))${guard ? ` and ${guard.sql}` : ""}
       returning key, value`,
   ).bind(K.prior, ...(guard?.args ?? []));

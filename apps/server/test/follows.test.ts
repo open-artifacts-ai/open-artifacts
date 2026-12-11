@@ -44,9 +44,9 @@ import {
   shouldNotifyFollower,
   unfollow,
 } from "../src/services/follows.js";
-import { eraseMember } from "../src/services/members.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
+import { completeErasedCutoffFixture as eraseMember } from "./auth-helpers.js";
 import { api, login, requestCallerFor as mintTestCaller } from "./helpers.js";
 
 const app = createApp();

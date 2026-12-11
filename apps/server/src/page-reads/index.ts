@@ -219,6 +219,22 @@ export {
   trashFolder,
 } from "./folders-lifecycle.js";
 
+export {
+  sweepExpiredUploads,
+  sweepPendingPictures,
+} from "./maintenance-storage.js";
+export {
+  reconcileHeld,
+  RECONCILE_PAGES,
+  RECONCILE_PREFIX,
+  RECONCILE_TARGETS,
+} from "./held-recovery.js";
+export {
+  type MaintenanceReport,
+  type MaintenanceRequest,
+  runMaintenance,
+  validateMaintenance,
+} from "./maintenance.js";
 export { readPresenterNotes } from "./slides.js";
 
 export {
@@ -277,6 +293,11 @@ export {
   resolveFolderPath,
   suggestFolders,
 } from "./folder-suggest.js";
+export {
+  type DailyMaintenanceResult,
+  runDailyMaintenance,
+  runFixedMaintenanceChild,
+} from "./maintenance-parent.js";
 export {
   CLOSE_MATCHES,
   clearMemoryAlwaysOnOnRename,

@@ -8,12 +8,12 @@ import { ApiError } from "../src/http/errors.js";
 import { publish } from "../src/services/artifacts.js";
 import {
   claimErase,
-  eraseMember,
   purgeSealed,
   restoreMember,
   SYSTEM_ACTOR,
 } from "../src/services/members.js";
 import { getUser } from "../src/services/users.js";
+import { completeErasedCutoffFixture as eraseMember } from "./auth-helpers.js";
 import { hookAfterFirstD1 } from "./d1-hook.js";
 import { insertFolder } from "./folder-fixtures.js";
 import { login } from "./helpers.js";
