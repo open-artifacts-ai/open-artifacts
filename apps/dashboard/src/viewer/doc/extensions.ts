@@ -16,6 +16,7 @@ import {
   renderCaret,
   renderSelection,
 } from "./cursors";
+import { DocImage } from "./DocImageNode";
 import { createDocMentionKeyExtension } from "./DocMentionMenu";
 import { SmartChip } from "./smartChips";
 import {
@@ -253,6 +254,7 @@ export function contentExtensions(opts?: {
     }),
     TaskList,
     TaskItem.configure({ nested: true }),
+    DocImage,
     SmartChip.configure({ renderStyled }),
     SuggestionInsert.configure({ renderStyled }),
     SuggestionDelete.configure({ renderStyled }),

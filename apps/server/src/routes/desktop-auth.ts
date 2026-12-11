@@ -1,8 +1,27 @@
 import { AUTH, DESKTOP_APP_FLAG, newId, newPat } from "@oa/shared";
 import type { Context } from "hono";
+import { getCookie } from "hono/cookie";
 import { canConnect } from "../auth/agents.js";
-import { callerOf, capOfCaller, suspendedMember } from "../auth/authz.js";
+import {
+  callerOf,
+  capOfCaller,
+  isInteractiveAuthMethod,
+  suspendedMember,
+} from "../auth/authz.js";
 import { orgCan } from "../auth/policy.js";
+import {
+  isLinkOnlyProvider,
+  providerGeneration,
+} from "../auth/provider-sessions.js";
+import {
+  isSessionRevoked,
+  readSession,
+  type SessionProvider,
+  sessionCookie,
+  sessionCookieName,
+  signSession,
+} from "../auth/session.js";
+import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { readCapped } from "../http/body.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -18,7 +37,7 @@ import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
 import { audit, userActor } from "../services/audit.js";
 import { getSettings } from "../services/members.js";
-import { getUser } from "../services/users.js";
+import { getUser, getUserWithEpoch } from "../services/users.js";
 import { b64urlEncode, sameKey, sha256Hex } from "../util/crypto.js";
 import { utf8Decoder, utf8Encoder } from "../util/text.js";
 import type { AppType } from "./index.js";
@@ -108,14 +127,22 @@ function redirectNoStore(location: string): Response {
   });
 }
 
-function tokenJson(status: number, body: Record<string, unknown>): Response {
+function tokenJson(
+  status: number,
+  body: Record<string, unknown>,
+  setCookie?: string,
+): Response {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    pragma: "no-cache",
+  });
+  if (setCookie) {
+    headers.append("set-cookie", setCookie);
+  }
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-      pragma: "no-cache",
-    },
+    headers,
   });
 }
 
@@ -148,6 +175,73 @@ interface DesktopAuthRow {
   redirect_uri: string;
   code_challenge: string;
   state: string;
+  session_meta?: string | null;
+}
+
+interface DesktopSessionMeta {
+  p: SessionProvider;
+  t?: string;
+  h?: string;
+  g?: string;
+  a?: number;
+  m?: 1;
+  e: number;
+  s: string;
+}
+
+function canMintWebSessionProvider(
+  env: Pick<Env, "ENVIRONMENT">,
+  provider: string,
+): provider is SessionProvider {
+  return (
+    isInteractiveAuthMethod(provider) ||
+    (env.ENVIRONMENT === "dev" && (provider === "dev" || provider === "test"))
+  );
+}
+
+function parseDesktopSessionMeta(
+  env: Pick<Env, "ENVIRONMENT">,
+  raw: string | null | undefined,
+): DesktopSessionMeta | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (typeof obj.p !== "string" || !canMintWebSessionProvider(env, obj.p)) {
+    return null;
+  }
+  if (obj.t !== undefined && (typeof obj.t !== "string" || !obj.t)) return null;
+  if (obj.h !== undefined && (typeof obj.h !== "string" || !obj.h)) return null;
+  if (obj.g !== undefined && (typeof obj.g !== "string" || !obj.g)) return null;
+  if (
+    obj.a !== undefined &&
+    (typeof obj.a !== "number" || !Number.isFinite(obj.a))
+  ) {
+    return null;
+  }
+  if (obj.m !== undefined && obj.m !== 1) return null;
+  if (typeof obj.e !== "number" || !Number.isSafeInteger(obj.e) || obj.e < 0) {
+    return null;
+  }
+  if (typeof obj.s !== "string" || !obj.s) return null;
+
+  return {
+    p: obj.p,
+    ...(obj.t !== undefined ? { t: obj.t } : {}),
+    ...(obj.p === "google" && obj.h !== undefined ? { h: obj.h } : {}),
+    ...(isLinkOnlyProvider(obj.p) && obj.g !== undefined ? { g: obj.g } : {}),
+    ...(obj.a !== undefined ? { a: obj.a } : {}),
+    ...(obj.m === 1 ? { m: 1 as const } : {}),
+    e: obj.e,
+    s: obj.s,
+  };
 }
 
 /**
@@ -329,12 +423,40 @@ export function mountDesktopAuth(app: AppType): void {
       );
     }
 
+    let sessionMetaJson: string | null = null;
+    if (c.req.header("authorization") === undefined) {
+      const browserSession = await readSession(
+        c.env,
+        getCookie(c, sessionCookieName(c.env)),
+        now,
+      );
+      if (
+        browserSession &&
+        browserSession.uid === freshUser.id &&
+        canMintWebSessionProvider(c.env, browserSession.p)
+      ) {
+        const meta: DesktopSessionMeta = {
+          p: browserSession.p,
+          ...(browserSession.t !== undefined ? { t: browserSession.t } : {}),
+          ...(browserSession.p === "google" && browserSession.h !== undefined
+            ? { h: browserSession.h }
+            : {}),
+          ...(browserSession.g !== undefined ? { g: browserSession.g } : {}),
+          ...(browserSession.a !== undefined ? { a: browserSession.a } : {}),
+          ...(browserSession.m === 1 ? { m: 1 as const } : {}),
+          e: browserSession.e,
+          s: browserSession.sid,
+        };
+        sessionMetaJson = JSON.stringify(meta);
+      }
+    }
+
     const code = randomToken();
     const codeHash = await sha256Hex(code);
     await c.env.DB.prepare(
       `insert into desktop_auth_codes
-        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at)
-       values (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7)`,
+        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, session_meta)
+       values (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
     )
       .bind(
         codeHash,
@@ -344,6 +466,7 @@ export function mountDesktopAuth(app: AppType): void {
         pending.state,
         now,
         now + CODE_TTL_MS,
+        sessionMetaJson,
       )
       .run();
 
@@ -391,7 +514,7 @@ export function mountDesktopAuth(app: AppType): void {
     const row = await c.env.DB.prepare(
       `delete from desktop_auth_codes
        where token_hash = ?1 and kind = 'code' and expires_at > ?2
-       returning user_id, redirect_uri, code_challenge, state`,
+       returning user_id, redirect_uri, code_challenge, state, session_meta`,
     )
       .bind(codeHash, now)
       .first<DesktopAuthRow>();
@@ -409,8 +532,11 @@ export function mountDesktopAuth(app: AppType): void {
       return tokenJson(400, { error: "invalid_grant" });
     }
 
-    const user = await getUser(c.env, row.user_id);
-    if (!user || !canAuthorizeDesktop(user)) {
+    const userWithEpoch = await getUserWithEpoch(c.env, row.user_id, {
+      cookie: true,
+    });
+    const user = userWithEpoch?.user ?? null;
+    if (!user || !userWithEpoch || !canAuthorizeDesktop(user)) {
       return tokenJson(403, { error: "access_denied" });
     }
 
@@ -452,11 +578,45 @@ export function mountDesktopAuth(app: AppType): void {
       });
     }
 
-    return tokenJson(200, {
-      token_type: "Bearer",
-      session_token: pat,
-      access_token: pat,
-      token_id: tokenId,
-    });
+    let webSessionSetCookie: string | undefined;
+    const sessionMeta = parseDesktopSessionMeta(c.env, row.session_meta);
+    if (sessionMeta) {
+      try {
+        const generationOk =
+          !isLinkOnlyProvider(sessionMeta.p) ||
+          (sessionMeta.g !== undefined &&
+            sessionMeta.g === (await providerGeneration(c.env, sessionMeta.p)));
+        const epochOk = sessionMeta.e === userWithEpoch.sessionEpoch;
+        const notRevoked = !(await isSessionRevoked(c.env, sessionMeta.s));
+        if (generationOk && epochOk && notRevoked) {
+          const webSession = await signSession(c.env, user.id, now, {
+            provider: sessionMeta.p,
+            epoch: userWithEpoch.sessionEpoch,
+            ...(sessionMeta.g !== undefined
+              ? { linkGeneration: sessionMeta.g }
+              : {}),
+            ...(sessionMeta.t !== undefined ? { tenant: sessionMeta.t } : {}),
+            ...(sessionMeta.h !== undefined ? { hd: sessionMeta.h } : {}),
+            ...(sessionMeta.a !== undefined ? { authAt: sessionMeta.a } : {}),
+            ...(sessionMeta.m === 1 ? { rowCode: true } : {}),
+          });
+          webSessionSetCookie = sessionCookie(webSession, c.env);
+        }
+      } catch {
+        // Fail closed on disabled link-only provider / invalid session meta:
+        // return the minted PAT without emitting a web session cookie.
+      }
+    }
+
+    return tokenJson(
+      200,
+      {
+        token_type: "Bearer",
+        session_token: pat,
+        access_token: pat,
+        token_id: tokenId,
+      },
+      webSessionSetCookie,
+    );
   });
 }

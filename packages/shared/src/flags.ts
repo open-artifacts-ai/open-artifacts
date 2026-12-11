@@ -53,6 +53,9 @@ import { z } from "zod";
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
  * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
  * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
+ * doc image upload and fetch routes 404, the Image trigger is omitted from
+ * the floating bottom bar, and paste/drop ignores images (fail closed).
  * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
  * the attachment routes 404, `attachTo` and the attach tools are refused,
  * no attachment fields are returned and no read access is inherited from an
@@ -101,6 +104,8 @@ export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 /** Runtime flag key for click-to-relink agent on published pages (#4286). */
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
+/** Runtime flag key for inline images in Docs (#4400). */
+export const DOCS_IMAGES_FLAG = "docs.images" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -134,6 +139,7 @@ export const RUNTIME_FLAGS = [
   ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
   RELINK_AGENT_FLAG,
+  DOCS_IMAGES_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -150,6 +156,7 @@ export const GA_RUNTIME_FLAGS = [
   INBOX_SEARCH_V2_FLAG,
   DOCS_SUGGESTING_FLAG,
   PDF_EXPORT_FLAG,
+  LIBRARY_DND_CONTEXT_MENU_FLAG,
 ] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
@@ -181,7 +188,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [INBOX_SEARCH_V2_FLAG]: true,
   [INLINE_EDIT_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
@@ -191,6 +198,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
+  [DOCS_IMAGES_FLAG]: false,
 };
 
 /**
@@ -228,6 +236,7 @@ export const RuntimeFlagsSchema = z.object({
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
+  [DOCS_IMAGES_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -401,6 +410,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
+  [DOCS_IMAGES_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

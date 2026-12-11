@@ -23,6 +23,11 @@ export const DECISIONS_OPEN_COUNT = [
   { id: "open", query: "is:open", scope: "decisions" as InboxSearchScope },
 ] as const;
 
+/** #4380: eager fetch for the Updates tab badge (unread updates, scope default). */
+const UPDATES_UNREAD_COUNT = [
+  { id: "unread", query: "", scope: "updates" as InboxSearchScope },
+] as const;
+
 /**
  * #4358: Inbox tab bar, `Needs you | Updates | Decisions` (design of record
  * fLCuN8YEirGdSwqj). Needs you and Decisions badges are gold: they count what
@@ -44,9 +49,10 @@ export function InboxTabBar({
   const idPrefix = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const decisionsOpen = useInboxPresetCounts(DECISIONS_OPEN_COUNT, true).open;
+  const updatesUnread = useInboxPresetCounts(UPDATES_UNREAD_COUNT, true).unread;
   const counts: Record<ViewId, number | undefined> = {
     needs_you: needsYouCount,
-    updates: updatesCount,
+    updates: updatesCount ?? updatesUnread,
     decisions: decisionsOpen,
   };
   useEffect(() => {

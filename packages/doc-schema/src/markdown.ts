@@ -511,6 +511,13 @@ const serializer = new MarkdownSerializer(
         }
       }
     },
+    docImage(state, node) {
+      const src = node.attrs.src ?? "";
+      const alt = node.attrs.alt ?? "";
+      state.write(`![${alt}](${src})`);
+      if (node.attrs.caption) state.write(`\n${node.attrs.caption}`);
+      state.closeBlock(node);
+    },
     smartChip(state, node) {
       const attrs = node.attrs as Record<string, unknown>;
       const kind = attrs.kind;

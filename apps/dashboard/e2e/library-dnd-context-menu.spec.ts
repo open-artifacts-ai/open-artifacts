@@ -7,7 +7,7 @@ import path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 
 const FLAGS_ON = "flags=folders.enabled,library.dnd_context_menu";
-const FLAGS_OFF = "flags=folders.enabled";
+const FLAGS_OFF = "flags=folders.enabled,library.dnd_context_menu=false";
 const SHOTS_DIR = process.env.OA_4194_SHOTS_DIR;
 const MOCK_HTML = "/tmp/mock-4194-dnd-menu.html";
 

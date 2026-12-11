@@ -133,7 +133,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "inbox.search_v2": true,
       "artifacts.inline_edit": false,
       "library.header_v2": true,
-      "library.dnd_context_menu": false,
+      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
       "labs.early_access": false,
@@ -143,6 +143,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.attachments": false,
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
+      "docs.images": false,
     });
   });
 });
@@ -739,7 +740,7 @@ describe("GET /api/v1/me flags payload", () => {
       "inbox.search_v2": true,
       "artifacts.inline_edit": false,
       "library.header_v2": true,
-      "library.dnd_context_menu": false,
+      "library.dnd_context_menu": true,
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
       "labs.early_access": false,
@@ -749,6 +750,7 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.attachments": false,
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
+      "docs.images": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());
