@@ -7,7 +7,7 @@ import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { beforeEach, describe, expect, it } from "vitest";
-import { LOGIN_SETTINGS } from "../src/api/loginSettings";
+import { LOGIN_SETTINGS, MEMBERS_REACH } from "../src/api/loginSettings";
 import {
   type LoginScenario,
   loginHandlers,
@@ -17,6 +17,7 @@ import {
 } from "../src/mockLogin";
 import { DOMAIN_AFTER_REAUTH_KEY, joinBody } from "../src/settings/domainJoin";
 import {
+  ACCESS_LINE,
   CANT_LINE,
   DOMAIN_OFF,
   domainList,
@@ -570,8 +571,23 @@ describe("invite rows, per reach (OA Backend's mapping)", () => {
       "sam@globex.io",
       "Outside your domain. Logs in with their own Google account or an email code.",
     ],
+    // #4256: an Access-only install admits them through Cloudflare Access.
+    [["access"], "sam@globex.io", ACCESS_LINE],
+    [["access"], "pat@acme.com", ACCESS_LINE],
+    // Access next to Google or codes keeps the Google and code lines.
+    [
+      ["google", "access"],
+      "pat@acme.com",
+      "At your domain. Logs in with Google.",
+    ],
+    [["google_workspace", "access"], "sam@globex.io", WORKSPACE_ONLY_LINE],
+    [["email_code", "access"], "sam@globex.io", EMAIL_CODE_LINE],
   ] as const)("ways %j", (ways, email, line) => {
     expect(reachLine(email, ways)).toBe(line);
+  });
+  it("an Access install says Cloudflare Access, never Google (#4256)", () => {
+    expect(ACCESS_LINE).toBe("Logs in through Cloudflare Access.");
+    expect(reachLine("sam@globex.io", ["access"])).not.toContain("Google");
   });
   it("a codes-only instance says how they log in (a period, like the others)", () => {
     expect(EMAIL_CODE_LINE).toBe("Logs in with an email code.");
@@ -646,6 +662,38 @@ describe("the invite dialog", () => {
       within(d).getByRole("button", { name: "Send 0 invites" }),
     ).toBeDisabled();
     expect(posts.filter((c) => c.path === R.members)).toHaveLength(0);
+  });
+
+  // #4256: on an Access-only install the server answers ways ["access"]; each
+  // address says Cloudflare Access, is counted, and sends.
+  it("Access-only install: the Access line, no can't-log-in pill, every address sends", async () => {
+    mountHosted("/settings/members", true, undefined, [
+      http.get(`*${MEMBERS_REACH}`, () =>
+        HttpResponse.json({ ways: ["access"] }),
+      ),
+      ...loginHandlers(
+        "owner-on",
+        createHandlers({ hosted: true }),
+        () => false,
+      ),
+    ]);
+    const posts = calls("POST");
+    const d = await openInvite();
+    list(d, "pat@acme.com, sam@globex.io ");
+    expect(await within(d).findAllByText(ACCESS_LINE)).toHaveLength(2);
+    expect(within(d).queryByText(CANT_LINE)).toBeNull();
+    expect(within(d).queryByText("can't log in")).toBeNull();
+    const send = within(d).getByRole("button", { name: "Send 2 invites" });
+    expect(send).toBeEnabled();
+    fireEvent.click(send);
+    await waitFor(() =>
+      expect(
+        posts.filter((c) => c.path === R.members).map((c) => c.body),
+      ).toEqual([
+        { email: "pat@acme.com", role: "member" },
+        { email: "sam@globex.io", role: "member" },
+      ]),
+    );
   });
 
   it("codes off, outside: Google only if Workspace, still sendable", async () => {

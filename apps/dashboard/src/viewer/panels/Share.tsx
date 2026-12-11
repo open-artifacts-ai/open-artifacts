@@ -519,8 +519,9 @@ export function Share({
    * The server's recipient reason first; then an empty `reach.ways`, the same
    * answer from a server that names no reason (a removed member: `ways` [],
    * `signInMethods` [], no recipient, while the box said they'd get a
-   * one-time code). Both lists must be empty: `ways` names guest ways only, so
-   * it is [] on an Access install whose `signInMethods` still admits them.
+   * one-time code). Both lists must be empty: an older server's `ways` named
+   * no Access way, so it was [] on an Access install whose `signInMethods`
+   * still admits them (#4256 adds "access").
    * Absent `reach` is an older server, not an answer about them.
    */
   const cantSignIn =
