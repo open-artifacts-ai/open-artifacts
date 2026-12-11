@@ -526,10 +526,12 @@ export async function inheritedShares(
         createdAt: shareRows.createdAt,
         folderId: shareRows.resourceId,
         folderName: folders.name,
-        uid: users.id,
-        uname: users.name,
-        udisplayName: users.displayName,
-        uhandle: users.handle,
+        uid: sql<string | null>`${users.id}`.as("grantee_uid"),
+        uname: sql<string | null>`${users.name}`.as("grantee_uname"),
+        udisplayName: sql<string | null>`${users.displayName}`.as(
+          "grantee_udisplay_name",
+        ),
+        uhandle: sql<string | null>`${users.handle}`.as("grantee_uhandle"),
       })
       .from(artifacts)
       .innerJoin(folderPaths, eq(folderPaths.folderId, artifacts.folderId))
