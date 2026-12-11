@@ -1328,6 +1328,74 @@ describe("import skill part and MCP resource (#1627)", () => {
     );
   });
 
+  it("v2 teaches sandbox-safe storage, SVG and placeholder rules, anti-truncation and a pre-publish checklist (#4263)", async () => {
+    const md = await skillPart("import");
+    expect(md).toContain("window.openArtifacts.storage");
+    expect(md).toContain("capabilities: { storage: true }");
+    expect(md).toContain("capabilities: { db: true }");
+    expect(md).toContain("SecurityError");
+    expect(md).not.toContain("replace it with `localStorage`");
+    expect(md).not.toMatch(/replace it with `localStorage`/);
+    expect(md).toContain("window.fs.readFile");
+    expect(md).toContain('<input type="file">');
+    expect(md).toContain('xmlns="http://www.w3.org/2000/svg"');
+    expect(md).toContain("<foreignObject>");
+    expect(md).toContain("/api/placeholder/");
+    expect(md).toContain("blob:");
+    expect(md).toContain("Never publish a partial copy");
+    expect(md).toContain("Before every publish, check");
+    expect(md).not.toContain("\u2014");
+    expect(md).not.toMatch(/<!--\/?if:/);
+  });
+
+  it("flag off: import skill keeps the ESM recipe and never mentions the first-party runtime or chunked upload (#4263)", async () => {
+    const md = await skillPart(
+      "import",
+      E({ FLAG_OVERRIDES: "artifacts.react_runtime=false" }),
+    );
+    expect(md).not.toContain("/_oa/react-v1/");
+    expect(md).not.toContain("importKey: ");
+    expect(md).not.toContain("chunked upload");
+    expect(md).toContain("react/jsx-runtime");
+    expect(md).toContain('data-type="module" data-presets="react,typescript"');
+    expect(md).toContain("openArtifacts.theme");
+    expect(md).toContain("--muted-foreground");
+    expect(md).toContain("esm.sh");
+    expect(await skillPart("import")).toBe(md);
+  });
+
+  it("flag on: import skill teaches the /_oa/react-v1/ wrapper, the pre-bundled libraries, ESM fallbacks and importKey (#4263)", async () => {
+    const e = E({ FLAG_OVERRIDES: "artifacts.react_runtime" });
+    const md = await skillPart("import", e);
+    expect(md).toContain(
+      '<script type="module" src="/_oa/react-v1/boot.js"></script>',
+    );
+    expect(md).toContain('<script type="text/oa-jsx">');
+    for (const lib of [
+      "react-dom/client",
+      "react/jsx-runtime",
+      "lucide-react",
+      "recharts",
+      "clsx",
+      "tailwind-merge",
+      "@/lib/utils",
+      "@/components/ui/<name>",
+      "18.3.1",
+      "d3",
+      "three",
+      "katex",
+    ])
+      expect(md, lib).toContain(lib);
+    expect(md).toContain("importKey");
+    expect(md).toContain("chunked upload");
+    expect(md).not.toContain("@babel/standalone");
+    expect(md).not.toContain("\u2014");
+    expect(md).not.toMatch(/<!--\/?if:/);
+    const r = await get(`${APP}/skill/import.md`, {}, e);
+    const off = await get(`${APP}/skill/import.md`);
+    expect(r.headers.get("etag")).not.toBe(off.headers.get("etag"));
+  });
+
   it("registers openartifacts://docs/import on MCP when skill is enabled and hides it when SKILL_MD=off", async () => {
     const u = await login(
       `skill-import-${newId().slice(0, 6).toLowerCase()}@x.com`,

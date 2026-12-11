@@ -58,6 +58,8 @@ export type FormatFeatures = {
   slides?: boolean;
   /** Folders (`folderId`, `suggest_folder`) via `folders.enabled`. */
   folders?: boolean;
+  /** First-party React runtime and import skill v2 via `artifacts.react_runtime`. */
+  reactRuntime?: boolean;
 };
 
 /** Formats section bullet for Collaborative Docs; empty when docs are disabled. */
