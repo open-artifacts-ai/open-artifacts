@@ -12,6 +12,8 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "request_signatures",
   "withdraw_signature_request",
   "create_upload",
+  "attach_artifact",
+  "detach_artifact",
   "create_folder",
   "rename_folder",
   "trash_folder",

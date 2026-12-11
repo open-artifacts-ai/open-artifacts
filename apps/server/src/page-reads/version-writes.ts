@@ -91,6 +91,7 @@ import {
   isSlugUrlsEnabled,
 } from "../services/slugs.js";
 import { requireSpaces } from "../services/spaces.js";
+import { MAX_ATTACHMENTS_PER_PAGE } from "./attachments.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
 import { clearMemoryAlwaysOnStmts, versionWrittenGuard } from "./memory.js";
@@ -535,6 +536,8 @@ export async function publishNative(
   let id: string;
   let create = true;
   let reserved = false;
+  /** #4363: the reservation's attachTo (create_upload), re-checked below. */
+  let attachIntent: { parentId: string; label: string | null } | null = null;
   let capabilities = CAPS;
   /** An existing artifact's sharing before this publish (#681). */
   let prior: { visibility: string; dataWriters: DataWriters } = {
@@ -723,10 +726,12 @@ export async function publishNative(
       if (mode === "version") throw notFound();
       const r = await db
         .prepare(
-          "select 1 from reserved_artifacts where id = ? and user_id = ?",
+          "select attach_to, attach_label from reserved_artifacts where id = ? and user_id = ?",
         )
         .bind(id, user.id)
-        .first();
+        .first<{ attach_to: string | null; attach_label: string | null }>();
+      if (r?.attach_to)
+        attachIntent = { parentId: r.attach_to, label: r.attach_label };
       if (!r) {
         if (mode === "create")
           throw new ApiError(
@@ -892,6 +897,36 @@ export async function publishNative(
     (isGuestRole(user.role) || capOfCaller(callerOf(user)) !== null)
   )
     throw notFound();
+  // #4363: validate attachTo BEFORE writing to R2 (materialize) so a revoked
+  // parent, full parent, sealed folder, or disabled flag fails closed without
+  // leaving orphaned R2 objects or silently dropping attachment_only = 1.
+  let attach: { parentId: string; label: string | null } | null = null;
+  if (attachIntent && create && !design) {
+    if (opts.sealedFolderId)
+      throw new ApiError(
+        "sealed_folder",
+        "Memory pages can't hold attachments or be attached",
+      );
+    const { editableParent, requireAttachments } = await import(
+      "../services/attachments.js"
+    );
+    const who = callerOf(user);
+    await requireAttachments(env, who, ctx);
+    await editableParent(env, who, attachIntent.parentId);
+    const held = await db
+      .prepare(
+        "select count(*) as n from artifact_attachments where parent_artifact_id = ?",
+      )
+      .bind(attachIntent.parentId)
+      .first<{ n: number }>();
+    if ((held?.n ?? 0) >= MAX_ATTACHMENTS_PER_PAGE)
+      throw new ApiError(
+        "conflict",
+        `A page can hold up to ${MAX_ATTACHMENTS_PER_PAGE} attachments.`,
+        { reason: "attachment_limit", limit: MAX_ATTACHMENTS_PER_PAGE },
+      );
+    attach = attachIntent;
+  }
   if (restoredFrom === undefined) await requireFreeStorage(env, 1);
   mark();
   const { manifest, written, uploadIds } = await (design
@@ -980,8 +1015,8 @@ export async function publishNative(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${skipCreateWg ? "" : guard}${reservationGuard}`,
         )
@@ -1010,6 +1045,7 @@ export async function publishNative(
           now,
           now,
           folderIn,
+          attach ? 1 : 0,
           ...(links ? [spaceId] : []),
           ...role.params,
           ...(folderIn ? [folderIn, spaceId] : []),
@@ -1017,6 +1053,30 @@ export async function publishNative(
           ...(reservationGuard ? [id, user.id] : []),
         ),
     );
+    // #4363: the link to the parent, only once the page row exists and while
+    // the parent is live (the edit check ran above).
+    if (attach)
+      stmts.push(
+        db
+          .prepare(
+            `insert into artifact_attachments (id, parent_artifact_id, attached_artifact_id, label, position, attached_by, created_at)
+               select ?, ?, ?, ?, coalesce((select max(x.position) + 1 from artifact_attachments x where x.parent_artifact_id = ?), 0), ?, ?
+               where exists (select 1 from artifacts where id = ?)
+                 and exists (select 1 from artifacts p where p.id = ? and p.deleted_at is null)
+               on conflict (parent_artifact_id, attached_artifact_id) do nothing`,
+          )
+          .bind(
+            newId(),
+            attach.parentId,
+            id,
+            attach.label,
+            attach.parentId,
+            user.id,
+            new Date(now).toISOString(),
+            id,
+            attach.parentId,
+          ),
+      );
     if (reserved)
       stmts.push(
         db

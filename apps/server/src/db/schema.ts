@@ -435,6 +435,11 @@ export const artifacts = sqliteTable(
     deletedVia: text("deleted_via"),
     /** #3997: optional URL-safe slug, unique per owner among live artifacts. */
     slug: text("slug"),
+    /**
+     * #4363: 1 = uploaded as an attachment: kept out of the Library and
+     * folder grids until promoted (0); readers of a live parent read it.
+     */
+    attachmentOnly: integer("attachment_only").notNull().default(0),
     /** #4286: JSON {identityId, namespace, name, kind} of the explicitly linked agent override. */
     linkedAgentIdentity: text("linked_agent_identity"),
     /** #4286: user id of the person whose agent is explicitly linked. */
@@ -1253,6 +1258,10 @@ export const reservedArtifacts = sqliteTable("reserved_artifacts", {
     .notNull()
     .references(() => users.id),
   createdAt: integer("created_at").notNull(),
+  /** #4363: create_upload attachTo: the page this one is attached to at publish. */
+  attachTo: text("attach_to"),
+  /** #4363: that attachment's label. */
+  attachLabel: text("attach_label"),
 });
 
 /**
@@ -2328,5 +2337,46 @@ export const userArtifactPins = sqliteTable(
     primaryKey({ columns: [t.userId, t.artifactId] }),
     index("idx_user_artifact_pins_user_created").on(t.userId, t.createdAt),
     index("idx_user_artifact_pins_artifact").on(t.artifactId),
+  ],
+);
+
+/**
+ * #4363: a page attached to another (document attachments). Detaching
+ * deletes the row only. Inherited read access (an attachment_only page read
+ * through a parent the caller can read, one hop, read-only) is decided in
+ * page-reads/attachments.ts, never from this table alone.
+ */
+export const artifactAttachments = sqliteTable(
+  "artifact_attachments",
+  {
+    id: text("id").primaryKey(),
+    parentArtifactId: text("parent_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    attachedArtifactId: text("attached_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    label: text("label"),
+    position: integer("position").notNull().default(0),
+    attachedBy: text("attached_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    createdAt: text("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("artifact_attachments_parent_attached_unique").on(
+      t.parentArtifactId,
+      t.attachedArtifactId,
+    ),
+    index("idx_artifact_attachments_parent").on(
+      t.parentArtifactId,
+      t.position,
+      t.createdAt,
+    ),
+    index("idx_artifact_attachments_attached").on(t.attachedArtifactId),
+    check(
+      "artifact_attachments_not_self",
+      sql`${t.parentArtifactId} <> ${t.attachedArtifactId}`,
+    ),
   ],
 );

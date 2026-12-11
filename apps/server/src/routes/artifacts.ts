@@ -80,6 +80,7 @@ import {
   softDelete,
   undelete,
 } from "../services/artifacts.js";
+import { promote, withAttachmentFields } from "../services/attachments.js";
 import { linkedAgentOverride, pageAgentFor } from "../services/comments.js";
 import { copyArtifact } from "../services/copy.js";
 import {
@@ -341,6 +342,7 @@ export function mountArtifacts(app: AppType): void {
                 madeByAgent: q.data.madeByAgent,
                 agent: q.data.agent,
                 sort: q.data.sort === "updated" ? "updated" : undefined,
+                includeAttachments: q.data.includeAttachments,
                 excludeMemory,
               },
             ),
@@ -384,6 +386,8 @@ export function mountArtifacts(app: AppType): void {
     const s = await getSummary(c.env, who, idParam(c));
     // #3929: the caller's pin (pinned, pinnedAt) while library.pins is on.
     await withPins(c.env, who, [s], execCtx(c));
+    // #4363: attachmentOnly and the readable parents while artifacts.attachments is on.
+    await withAttachmentFields(c.env, who, s, execCtx(c));
     // #2610: the page's publishing agent, members only; a guest or a signed-out visitor gets none.
     if (who.kind !== "user" || hidesAgents(who)) return c.json(s);
     const pageAgent = await pageAgentFor(c.env, s, who.user.id);
@@ -406,7 +410,12 @@ export function mountArtifacts(app: AppType): void {
     const p = ArtifactPatchSchema.safeParse(raw);
     if (!p.success)
       throw new ApiError("bad_request", "Invalid request body", p.error.issues);
-    return c.json(await patch(c.env, user, id, p.data, execCtx(c)));
+    // #4363: `attachmentOnly: false` promotes an attachment into the Library
+    // (edit on the page; a bad_request while artifacts.attachments is off).
+    const { attachmentOnly, ...rest } = p.data;
+    if (attachmentOnly !== undefined)
+      await promote(c.env, callerOf(user), id, execCtx(c));
+    return c.json(await patch(c.env, user, id, rest, execCtx(c)));
   });
 
   app.delete(ARTIFACT, async (c) => {
