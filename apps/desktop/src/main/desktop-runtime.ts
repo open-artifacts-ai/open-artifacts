@@ -128,6 +128,7 @@ export interface DesktopRuntimeOptions {
   signInRunner: (
     instanceOrigin: string,
   ) => Promise<{ sessionToken: string; instanceOrigin: string }>;
+  onClearSessionCookies?: (instanceOrigin: string) => Promise<void> | void;
   detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
   connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
   flushDirtyTabs?: (dirtyTabs: readonly DesktopTabSummary[]) => Promise<void>;
@@ -791,10 +792,14 @@ export function createDesktopRuntime(
           allowDevHttp: opts.allowDevHttp,
         });
         const encrypted = opts.safeStorage.encryptString(result.sessionToken);
+        const previousOrigin = currentInstanceOrigin;
         stopLiveSync();
         opts.tokenStore.set(tokenKey, encrypted);
         currentInstanceOrigin = nextOrigin;
         opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
+        if (previousOrigin !== nextOrigin) {
+          await opts.onClearSessionCookies?.(previousOrigin);
+        }
         wrappedTabManager.navigateHome(`${currentInstanceOrigin}/`);
         ensureFlagPollTimer();
         notifyStateChanged();
@@ -802,9 +807,10 @@ export function createDesktopRuntime(
         return { ok: true, instanceOrigin: currentInstanceOrigin };
       },
       getInstanceOrigin: () => currentInstanceOrigin,
-      onSignOut: () => {
+      onSignOut: async () => {
         clearFlagPollTimer();
         stopLiveSync();
+        await opts.onClearSessionCookies?.(currentInstanceOrigin);
         notifyStateChanged();
       },
     },

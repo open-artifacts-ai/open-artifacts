@@ -14,6 +14,7 @@ import {
   decideNavigation,
   type HardenedWebPreferences,
   normalizeInstanceOrigin,
+  PARTITION_SERVERS,
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { createAppProtocolHandler } from "./app-protocol.ts";
@@ -28,6 +29,7 @@ import {
 } from "./desktop-runtime.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import {
+  type DesktopWebSessionCookie,
   type ExchangeDesktopAuthCodeOptions,
   type ExchangeDesktopAuthCodeResult,
   exchangeDesktopAuthCode,
@@ -37,7 +39,24 @@ import {
 
 const DEFAULT_HOME_URL = "https://open-artifacts.app/";
 
+export interface ElectronCookieSetDetails {
+  url: string;
+  name: string;
+  value: string;
+  path?: string;
+  secure?: boolean;
+  httpOnly?: boolean;
+  sameSite?: "unspecified" | "no_restriction" | "lax" | "strict";
+  expirationDate?: number;
+}
+
+export interface ElectronCookiesLike {
+  set(details: ElectronCookieSetDetails): Promise<void>;
+  remove(url: string, name: string): Promise<void>;
+}
+
 export interface ElectronSessionLike {
+  cookies?: ElectronCookiesLike;
   setPermissionRequestHandler?(
     handler: (
       webContents: unknown,
@@ -166,6 +185,9 @@ export interface ElectronModuleLike {
   shell: {
     openExternal(url: string): Promise<void>;
     showItemInFolder(fullPath: string): void;
+  };
+  session?: {
+    fromPartition(partition: string): ElectronSessionLike;
   };
   Tray?: new (image: unknown) => ElectronTrayLike;
   Menu?: {
@@ -499,6 +521,29 @@ export async function bootElectronDesktop(
     join(userDataDir, "instance-origin.json"),
     { allowDevHttp },
   );
+  const installWebSessionCookie = async (
+    instanceOrigin: string,
+    cookie: DesktopWebSessionCookie,
+  ): Promise<void> => {
+    const cookies = electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
+    if (!cookies) return;
+    const targetUrl = `${instanceOrigin.replace(/\/$/, "")}/`;
+    const expirationDate =
+      cookie.maxAgeSeconds !== undefined
+        ? Math.floor(Date.now() / 1000) + cookie.maxAgeSeconds
+        : undefined;
+    // Omit `domain` so Chromium stores a host-only cookie (mandatory for __Host-).
+    await cookies.set({
+      url: targetUrl,
+      name: cookie.name,
+      value: cookie.value,
+      path: cookie.path,
+      httpOnly: cookie.httpOnly,
+      secure: cookie.secure,
+      sameSite: cookie.sameSite,
+      ...(expirationDate !== undefined ? { expirationDate } : {}),
+    });
+  };
   let quitting = false;
 
   const runtime = createDesktopRuntime({
@@ -630,16 +675,32 @@ export async function bootElectronDesktop(
         if (!outcome.ok) {
           throw new Error(`Sign-in failed: ${outcome.reason}`);
         }
-        return await exchangeAuthCode({
+        const exchanged = await exchangeAuthCode({
           instanceOrigin: origin,
           allowDevHttp,
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
         });
+        if (exchanged.webSessionCookie) {
+          await installWebSessionCookie(
+            exchanged.instanceOrigin,
+            exchanged.webSessionCookie,
+          );
+        }
+        return exchanged;
       } finally {
         activeDeepLinkHandler = null;
         await session.cancel();
+      }
+    },
+    onClearSessionCookies: async (origin) => {
+      const cookies =
+        electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
+      if (!cookies) return;
+      const targetUrl = `${origin.replace(/\/$/, "")}/`;
+      for (const name of ["__Host-oa_session", "oa_session"]) {
+        await cookies.remove(targetUrl, name).catch(() => {});
       }
     },
     detectConnectorsFn: async () =>

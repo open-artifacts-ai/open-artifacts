@@ -316,6 +316,18 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
 
         if (!auth.signedIn) {
+          if (!auth.instanceOrigin) {
+            const tabsRaw = await Promise.resolve(bridge.tabs.list()).catch(
+              () => null,
+            );
+            const parsedTabs = parseTabBarSnapshot(tabsRaw);
+            const homeOrigin = parseHttpsOriginOrUndefined(
+              parsedTabs?.homeTab.url,
+            );
+            if (homeOrigin) {
+              setWorkspaceOrigin(homeOrigin);
+            }
+          }
           setScreen("signin");
           return;
         }
@@ -535,7 +547,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       quitGuardDirtyTabs={quitGuardDirtyTabs}
       connectors={connectors}
       activeFolder={folders[0]}
-      onStartCloudSignIn={() => handleStartSignIn(DEFAULT_ORIGIN, "default")}
+      onStartCloudSignIn={() => handleStartSignIn(workspaceOrigin, "default")}
       onCancelSignIn={() => {
         setSignInError(null);
         setSignInMode("default");
