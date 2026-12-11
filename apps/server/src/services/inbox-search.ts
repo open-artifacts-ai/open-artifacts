@@ -1830,7 +1830,7 @@ function predictPageGroupedPhase2Candidates(
 export async function searchInbox(
   env: Env,
   caller: MeCaller,
-  query: InboxSearchQuery,
+  query: Omit<InboxSearchQuery, "sort"> & { sort?: InboxSearchSort },
   opts: SearchOpts = {},
   nowMs = Date.now(),
 ): Promise<InboxSearchResponse> {

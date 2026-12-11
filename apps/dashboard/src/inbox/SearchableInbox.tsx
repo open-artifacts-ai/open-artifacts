@@ -28,6 +28,7 @@ import {
   Clock,
   FileText,
   Folder,
+  Loader2,
   Pencil,
   User,
 } from "lucide-react";
@@ -476,19 +477,21 @@ function InboxRow({
         </div>
       )}
       <div className="oa-ib-row-actions">
-        <button
-          type="button"
-          data-inbox-row-done={item.id}
-          className="oa-ib-btn oa-ib-btn-xs"
-          disabled={selectDisabled}
-          aria-label={`Done: ${titleText}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onDone(item.id);
-          }}
-        >
-          Done
-        </button>
+        {!item.id.startsWith("machine:") && (
+          <button
+            type="button"
+            data-inbox-row-done={item.id}
+            className="oa-ib-btn oa-ib-btn-xs"
+            disabled={selectDisabled}
+            aria-label={`Done: ${titleText}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onDone(item.id);
+            }}
+          >
+            Done
+          </button>
+        )}
         <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
           <button
             type="button"
@@ -3001,6 +3004,14 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             onKeyDown={handleInputKeyDown}
           />
           <div className="oa-ib-filter-actions">
+            {isRefetching && (
+              <Loader2
+                data-inbox-search-spinner=""
+                className="oa-ib-search-spinner"
+                size={14}
+                aria-hidden="true"
+              />
+            )}
             {!hasActiveQuery ? (
               <span className="oa-ib-kbd oa-ib-mob-hide" aria-hidden="true">
                 /
@@ -3136,6 +3147,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               type="button"
               data-inbox-preset={preset.id}
               aria-pressed={active}
+              title={
+                preset.id === "approvals"
+                  ? "High-stakes asks authorizing a deploy, delete, share, public change, or prod rollout"
+                  : undefined
+              }
               className={`oa-ib-preset-pill${muted ? " muted" : ""}`}
               onClick={() => handleSelectPreset(preset.id)}
             >

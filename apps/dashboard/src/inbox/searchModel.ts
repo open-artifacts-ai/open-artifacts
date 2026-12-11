@@ -123,7 +123,7 @@ export function resolveInboxSearchState(
 }
 
 export function toInboxUrlSearch(
-  state: InboxSearchState,
+  state: Omit<InboxSearchState, "sort"> & { sort?: InboxSearchSort },
 ): Record<string, string | number> {
   const out: Record<string, string | number> = {};
   if (state.scope === "decisions") out.tab = "decisions";
@@ -133,7 +133,7 @@ export function toInboxUrlSearch(
     out.scope = state.scope;
   }
   if (state.group !== "date") out.group = state.group;
-  if (state.sort !== "newest") out.sort = state.sort;
+  if (state.sort && state.sort !== "newest") out.sort = state.sort;
   if (state.page > 1) out.page = state.page;
   return out;
 }

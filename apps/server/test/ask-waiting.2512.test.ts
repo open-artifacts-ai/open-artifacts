@@ -287,3 +287,14 @@ describe("a non-finite hub time never throws and shows no mark (#2512)", () => {
     expect(item?.urgency).not.toBe("waiting");
   });
 });
+
+describe("waitingSince suppresses stale multi-day asks (#4377)", () => {
+  it("stamps a fresh ask near began but suppresses an 8-day-old ask when agent blocked 19h ago", () => {
+    const now = Date.parse("2026-12-11T18:00:00.000Z");
+    const began = now - 19 * 60 * 60 * 1000;
+    const freshAsk = new Date(now - 20 * 60 * 60 * 1000).toISOString();
+    const staleAsk = new Date(now - 8 * 24 * 60 * 60 * 1000).toISOString();
+    expect(waitingSince(began, freshAsk, now)).toBe(began);
+    expect(waitingSince(began, staleAsk, now)).toBeUndefined();
+  });
+});
