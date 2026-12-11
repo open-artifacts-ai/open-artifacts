@@ -290,6 +290,8 @@ export {
   deletePendingMemoryAlwaysOnProposal,
   discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
+  listRejectedMemoryAlwaysOnCards,
+  type MemoryAlwaysOnCardRef,
   isDiscardedV1ProposalOption,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,

@@ -1,15 +1,27 @@
-import type { Member, SaveMemoryInput, SaveMemoryOutput } from "@oa/shared";
+import type {
+  ForgetMemoryInput,
+  ForgetMemoryOutput,
+  Member,
+  SaveMemoryInput,
+  SaveMemoryOutput,
+} from "@oa/shared";
 import type { Env } from "../env.js";
 import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
-import { type RequestCaller, saveMemoryCore } from "../page-reads/index.js";
+import {
+  forgetMemory as forgetMemoryCore,
+  type RequestCaller,
+  saveMemoryCore,
+} from "../page-reads/index.js";
 import type { AgentAttr } from "./agent-usage.js";
-import { attachAlwaysOnConfirmCard } from "./memory-always-on.js";
+import {
+  attachAlwaysOnConfirmCard,
+  withdrawRejectedMemoryAlwaysOnCards,
+} from "./memory-always-on.js";
 
 export {
   CLOSE_MATCHES,
   ensureMemoryRoot,
   ensureProjectFolder,
-  forgetMemory,
   formatMemoryReaches,
   type LoadedAlwaysOnItem,
   loadAlwaysOnForInstructions,
@@ -56,18 +68,73 @@ export async function saveMemory(
     writeGuard: opts?.writeGuard,
     credential: opts?.credential,
   });
-  if (!res.alwaysOnConfirmNeeded) return res.output;
-  const proposal = await attachAlwaysOnConfirmCard({
-    env,
-    user,
-    agent,
-    caller: opts?.caller,
-    credential: opts?.credential,
-    writeGuard: opts?.writeGuard,
-    ...res.alwaysOnConfirmNeeded,
+  // #4354: an edit rejected every pending always-on proposal on the item in
+  // its D1 batch; withdraw those cards too so none stays open that D1 can
+  // never confirm. With a new proposal, they name its card as the replacement.
+  const supersededAt = res.supersededAt;
+  const withdrawSuperseded = async (replacedBy?: {
+    artifactId: string;
+    threadId: string;
+    commentId: string;
+  }) => {
+    if (supersededAt === undefined) return;
+    await withdrawRejectedMemoryAlwaysOnCards(
+      env,
+      res.output.id,
+      supersededAt,
+      replacedBy,
+    );
+  };
+  if (!res.alwaysOnConfirmNeeded) {
+    await withdrawSuperseded();
+    return res.output;
+  }
+  let proposal: Awaited<ReturnType<typeof attachAlwaysOnConfirmCard>>;
+  try {
+    proposal = await attachAlwaysOnConfirmCard({
+      env,
+      user,
+      agent,
+      caller: opts?.caller,
+      credential: opts?.credential,
+      writeGuard: opts?.writeGuard,
+      ...res.alwaysOnConfirmNeeded,
+    });
+  } catch (error) {
+    await withdrawSuperseded();
+    throw error;
+  }
+  await withdrawSuperseded({
+    artifactId: proposal.artifactId,
+    threadId: proposal.threadId,
+    commentId: proposal.commentId,
   });
   return {
     ...res.output,
     alwaysOnProposal: proposal,
   };
+}
+
+/**
+ * Forgets a memory item; #4354: then withdraws the Ask cards of the pending
+ * always-on proposals the forget rejected, so none stays open on the trashed
+ * page or in the asks list.
+ */
+export async function forgetMemory(
+  env: Env,
+  user: Member,
+  rawInput: ForgetMemoryInput,
+  ctx?: Ctx,
+  opts?: { writeGuard?: MemoryWriteGuard },
+): Promise<ForgetMemoryOutput> {
+  let batchAt: number | undefined;
+  const out = await forgetMemoryCore(env, user, rawInput, ctx, {
+    ...opts,
+    onBatchAt: (at) => {
+      batchAt = at;
+    },
+  });
+  if (batchAt !== undefined)
+    await withdrawRejectedMemoryAlwaysOnCards(env, out.id, batchAt);
+  return out;
 }

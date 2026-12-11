@@ -782,6 +782,53 @@ describe("asks on the comments column", () => {
     expect(await within(c).findByRole("alert")).toHaveTextContent(copy);
   });
 
+  // #4354: a memory Always-on card's 409s say why, instead of "closed".
+  it.each([
+    [
+      "version_conflict",
+      "This memory item changed (now version 2, proposed at version 1). Save again with alwaysOn: true to confirm the latest text.",
+      "This item changed after the ask was posted. Reload to see the latest version.",
+    ],
+    [
+      "memory_full",
+      "Always-on memory is already 5000 of 4000 characters. Trim an existing always-on rule or raise the limit in Settings > Experimental first.",
+      "Always-on memory is already 5000 of 4000 characters. Trim an existing always-on rule or raise the limit in Settings > Experimental first.",
+    ],
+    [
+      "memory_full",
+      "",
+      "Always-on memory is over its limit. Trim an Always-on rule or raise the limit in Settings > Experimental.",
+    ],
+    [
+      "conflict",
+      "This memory item has expired, so it cannot be made always-on.",
+      "This memory item has expired, so it cannot be made always-on.",
+    ],
+    [
+      "conflict",
+      "That thread is resolved",
+      "The agent already closed this ask, so it can't be changed.",
+    ],
+    [
+      "withdrawn",
+      "That ask was withdrawn",
+      "The agent already closed this ask, so it can't be changed.",
+    ],
+  ])("explains a 409 %s (%j) in plain words", async (code, message, copy) => {
+    serveThreads(() => [askThread()]);
+    server.use(
+      http.post(`*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`, () =>
+        HttpResponse.json({ error: { code, message } }, { status: 409 }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Side by side/ }),
+    );
+    expect(await within(c).findByRole("alert")).toHaveTextContent(copy);
+  });
+
   it("collapses a decided, closed ask to one line that toggles, with a reply link", async () => {
     askCardsV2Off();
     serveThreads(() => [

@@ -171,6 +171,7 @@ const API = [
   "listUserDecisions",
   "listFolderShares",
   "listInheritedShares",
+  "listRejectedMemoryAlwaysOnCards",
   "listSortSpec",
   "listTrashedFolders",
   "listWhereConditions",

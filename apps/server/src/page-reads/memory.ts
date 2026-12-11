@@ -852,6 +852,12 @@ const capItems = (items: ScopeItem[]): MemoryCapItem[] =>
 
 export type SaveMemoryCoreResult = {
   output: SaveMemoryOutput;
+  /**
+   * #4354: an edit's D1 batch time, the `decided_at` it stamped on every
+   * pending always-on proposal it rejected, so the caller can withdraw those
+   * now-stale Ask cards in the Comments DO.
+   */
+  supersededAt?: number;
   alwaysOnConfirmNeeded?: {
     artifactId: string;
     version: number;
@@ -1214,6 +1220,7 @@ export async function saveMemoryCore(
     try {
       const expectedVersion = input.expectedVersion as number;
       let capturedPriorSummary: string | null | undefined;
+      let supersededAt: number | undefined;
       // Clear always_on = 0 and reject any superseded pending proposal ATOMICALLY
       // inside publish's single D1 batch (never after publishing new text),
       // gated by the #3895 live member + credential writeGuard.
@@ -1243,8 +1250,9 @@ export async function saveMemoryCore(
                 },
               }
             : {}),
-          afterStatements: ({ now: batchNow, manifest }) =>
-            buildMemoryMetaStmts(env, {
+          afterStatements: ({ now: batchNow, manifest }) => {
+            supersededAt = batchNow;
+            return buildMemoryMetaStmts(env, {
               artifactId: id,
               userId: user.id,
               alwaysOn: 0,
@@ -1257,11 +1265,13 @@ export async function saveMemoryCore(
                 newVersion: expectedVersion + 1,
                 manifest,
               }),
-            }),
+            });
+          },
         },
       );
       const parsedSources = parseStoredSources(nextSources);
       return {
+        ...(supersededAt !== undefined ? { supersededAt } : {}),
         output: {
           id,
           version: r.version,
@@ -1744,7 +1754,15 @@ export async function forgetMemory(
   user: Member,
   rawInput: ForgetMemoryInput,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard },
+  opts?: {
+    writeGuard?: MemoryWriteGuard;
+    /**
+     * #4354: the forget batch's time, the `decided_at` it stamps on the
+     * pending always-on proposals it rejects, so the caller can withdraw
+     * their Ask cards once it commits.
+     */
+    onBatchAt?: (at: number) => void;
+  },
 ): Promise<ForgetMemoryOutput> {
   const input = parse<ForgetMemoryInput>(ForgetMemoryInputSchema, rawInput);
   const it = await memoryItem(env, user.id, input.id);
@@ -1759,23 +1777,26 @@ export async function forgetMemory(
   await softDelete(env, user, input.id, ctx, {
     expectedVersion: input.expectedVersion,
     writeGuard: guard,
-    extraStatements: (at: number) => [
-      env.DB.prepare(
-        `update memory_always_on_proposals
+    extraStatements: (at: number) => {
+      opts?.onBatchAt?.(at);
+      return [
+        env.DB.prepare(
+          `update memory_always_on_proposals
             set status = 'rejected', decided_at = ?1
           where artifact_id = ?2 and user_id = ?3 and status = 'pending'
             and exists (select 1 from artifacts where id = ?2 and deleted_at = ?1 and owner_id is ?3)`,
-      ).bind(at, input.id, user.id),
-      ...(reason
-        ? [
-            env.DB.prepare(
-              `insert into memory_forgets (artifact_id, user_id, reason, at)
+        ).bind(at, input.id, user.id),
+        ...(reason
+          ? [
+              env.DB.prepare(
+                `insert into memory_forgets (artifact_id, user_id, reason, at)
                select ?1, ?2, ?3, ?4
                 where exists (select 1 from artifacts where id = ?1 and deleted_at = ?4 and owner_id is ?2)`,
-            ).bind(input.id, user.id, reason, at),
-          ]
-        : []),
-    ],
+              ).bind(input.id, user.id, reason, at),
+            ]
+          : []),
+      ];
+    },
   });
   return { id: input.id, deleted: true };
 }

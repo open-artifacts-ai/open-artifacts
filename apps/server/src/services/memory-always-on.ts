@@ -26,6 +26,7 @@ import {
   discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
   isDiscardedV1ProposalOption,
+  listRejectedMemoryAlwaysOnCards,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
@@ -86,6 +87,63 @@ function formatProposalBody(args: {
     }
   }
   return clip(lines.join("\n"), COMMENT_BODY_MAX);
+}
+
+/**
+ * #4354: withdraws the Ask cards of the always-on proposals one write rejected
+ * at `decidedAt` (see `listRejectedMemoryAlwaysOnCards`), naming `replacedBy`
+ * when a new confirmation card took their place. Runs after the D1 commit and
+ * never throws: the write already landed, and D1 refuses a pick on a stale
+ * card anyway. A card already answered or gone is left as is; any other DO
+ * failure is logged.
+ */
+export async function withdrawRejectedMemoryAlwaysOnCards(
+  env: Env,
+  artifactId: string,
+  decidedAt: number,
+  replacedBy?: { artifactId: string; threadId: string; commentId: string },
+): Promise<void> {
+  let cards: Awaited<ReturnType<typeof listRejectedMemoryAlwaysOnCards>>;
+  try {
+    cards = await listRejectedMemoryAlwaysOnCards(env, artifactId, decidedAt);
+  } catch (error) {
+    logWarn("memory_always_on_stale_cards_read_failed", error, { artifactId });
+    return;
+  }
+  for (const card of cards) {
+    if (replacedBy && card.commentId === replacedBy.commentId) continue;
+    try {
+      // The card is the server's own, posted for its owner, and the D1
+      // binding is the authority: withdraw it as the owner, with the
+      // server's rollback token the store requires for a memory card.
+      const owner: CommentWho = {
+        kind: "user",
+        id: card.userId,
+        agent: null,
+        typed: true,
+      };
+      await withdrawAsk(
+        env,
+        card.askArtifactId,
+        card.threadId,
+        card.commentId,
+        owner,
+        { userId: card.userId, short: null, agent: null },
+        replacedBy,
+        undefined,
+        MEMORY_PROPOSAL_ROLLBACK,
+      );
+    } catch (error) {
+      const apiErr =
+        error instanceof ApiError ? error : toRuntimeApiError(error);
+      if (apiErr?.code === "already_answered" || apiErr?.code === "not_found")
+        continue;
+      logWarn("memory_always_on_stale_card_withdraw_failed", error, {
+        artifactId,
+        proposalId: card.proposalId,
+      });
+    }
+  }
 }
 
 /**
@@ -158,6 +216,7 @@ export async function attachAlwaysOnConfirmCard(args: {
   const ruleText = body.trim() ? `${title}: ${body.trim()}` : title;
   const ruleChars = `- ${title}: ${body}`.length;
 
+  const createdAt = Date.now();
   // Persist the D1 proposal binding FIRST using pre-allocated thread/comment IDs
   // before posting the answerable Ask card to the DO, so an early confirmation
   // can NEVER race ahead of and miss the D1 binding. Roll back D1 on DO failure.
@@ -174,7 +233,7 @@ export async function attachAlwaysOnConfirmCard(args: {
       askArtifactId: artifactId,
       threadId,
       commentId,
-      createdAt: Date.now(),
+      createdAt,
     },
     { writeGuard },
   );
@@ -234,6 +293,13 @@ export async function attachAlwaysOnConfirmCard(args: {
     if (!first?.ask) {
       throw new Error("Missing always-on memory confirmation card");
     }
+    // #4354: the older pending proposals this one superseded in D1 (same
+    // `createdAt`) give way to this card in the Comments DO too.
+    await withdrawRejectedMemoryAlwaysOnCards(env, artifactId, createdAt, {
+      artifactId,
+      threadId: thread.id,
+      commentId: first.id,
+    });
 
     return {
       proposalId,
