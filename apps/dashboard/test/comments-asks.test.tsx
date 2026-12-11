@@ -8009,3 +8009,151 @@ describe("an @name that notifies no one (#2306)", () => {
     ).toEqual([{ key: "agent:bob" }]);
   });
 });
+
+describe("withdraw ask button (#4401)", () => {
+  const meAuthor = {
+    kind: "user",
+    id: "me",
+    name: "Me",
+    me: true,
+  };
+  const otherAuthor = {
+    kind: "user",
+    id: "owner",
+    name: "Leo",
+    agent: "OA Product",
+    me: false,
+  };
+  const meAskThread = (askOver: object = {}) =>
+    askThread({
+      comments: [
+        {
+          ...askThread({}, askOver).comments[0],
+          author: meAuthor,
+        },
+      ],
+    });
+
+  it("shows Withdraw ask for the asker on an open unanswered ask", async () => {
+    serveThreads(() => [meAskThread()]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    await waitFor(() =>
+      expect(c.querySelector("[data-withdraw-ask]")).not.toBeNull(),
+    );
+    expect(c.querySelector("[data-withdraw-ask]")?.textContent).toBe(
+      "Withdraw ask",
+    );
+  });
+
+  it("hides Withdraw ask for a non-asker viewer", async () => {
+    serveThreads(() => [askThread()]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(c.querySelector("[data-withdraw-ask]")).toBeNull();
+  });
+
+  it("hides Withdraw ask on an already-withdrawn ask", async () => {
+    serveThreads(() => [
+      meAskThread({ withdrawn: { at: "2026-11-05T11:00:00Z" } }),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-withdrawn]")).not.toBeNull(),
+    );
+    expect(c.querySelector("[data-withdraw-ask]")).toBeNull();
+  });
+
+  it("hides Withdraw ask on an answered ask", async () => {
+    serveThreads(() => [
+      meAskThread({
+        answer: {
+          optionId: "a",
+          by: otherAuthor,
+          at: "2026-11-05T11:00:00Z",
+          typed: true,
+          yes: true,
+        },
+      }),
+    ]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText("Which layout?");
+    expect(c.querySelector("[data-withdraw-ask]")).toBeNull();
+  });
+
+  it("two-step confirm: clicking shows confirm and cancel, cancel reverts", async () => {
+    serveThreads(() => [meAskThread()]);
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelector("[data-withdraw-ask]")).not.toBeNull(),
+    );
+    fireEvent.click(c.querySelector("[data-withdraw-ask]") as HTMLElement);
+    expect(within(c).getByText("Withdraw ask?")).toBeInTheDocument();
+    expect(c.querySelector("[data-withdraw-confirm]")).not.toBeNull();
+    const cancel = c.querySelector("[data-withdraw-cancel]") as HTMLElement;
+    fireEvent.click(cancel);
+    await waitFor(() =>
+      expect(c.querySelector("[data-withdraw-ask]")).not.toBeNull(),
+    );
+    expect(within(c).queryByText("Withdraw ask?")).toBeNull();
+  });
+
+  it("confirming Withdraw calls POST .../withdraw and transitions to Withdrawn", async () => {
+    let withdrawn = false;
+    const makeThread = () => {
+      const over = withdrawn
+        ? { withdrawn: { at: "2026-11-05T11:00:00Z" }, closed: true }
+        : {};
+      return meAskThread(over);
+    };
+    serveThreads(() => [makeThread()]);
+    server.use(
+      http.post(`*${R.commentWithdraw(OWNED, "t-ask", "c-ask")}`, () => {
+        withdrawn = true;
+        const t = makeThread();
+        return HttpResponse.json(t.comments[0]);
+      }),
+    );
+    const posts = calls("POST");
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelector("[data-withdraw-ask]")).not.toBeNull(),
+    );
+    fireEvent.click(c.querySelector("[data-withdraw-ask]") as HTMLElement);
+    fireEvent.click(c.querySelector("[data-withdraw-confirm]") as HTMLElement);
+    await waitFor(() =>
+      expect(posts.some((p) => p.path.endsWith("/withdraw"))).toBe(true),
+    );
+    await waitFor(() =>
+      expect(c.querySelector("[data-ask-withdrawn]")).not.toBeNull(),
+    );
+  });
+
+  it("shows inline error on server failure", async () => {
+    serveThreads(() => [meAskThread()]);
+    server.use(
+      http.post(`**/withdraw`, () =>
+        HttpResponse.json(
+          { error: { code: "forbidden", message: "No permission" } },
+          { status: 403 },
+        ),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await waitFor(() =>
+      expect(c.querySelector("[data-withdraw-ask]")).not.toBeNull(),
+    );
+    fireEvent.click(c.querySelector("[data-withdraw-ask]") as HTMLElement);
+    fireEvent.click(c.querySelector("[data-withdraw-confirm]") as HTMLElement);
+    await waitFor(() =>
+      expect(within(c).getByRole("alert")).toBeInTheDocument(),
+    );
+  });
+});
