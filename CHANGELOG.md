@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.424.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.423.2...v0.424.0) (2026-12-11)
+
+
+### Features
+
+* **settings:** configurable Memory Always-on character limit ([#4336](https://github.com/open-artifacts-ai/open-artifacts/issues/4336)) ([#4351](https://github.com/open-artifacts-ai/open-artifacts/issues/4351)) ([67e6e4f](https://github.com/open-artifacts-ai/open-artifacts/commit/67e6e4f054738590694e01db3dba1c5c7f2bb9ea))
+
 ## [0.423.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.423.1...v0.423.2) (2026-12-11)
 
 
