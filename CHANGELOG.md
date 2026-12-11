@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.423.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.423.1...v0.423.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **memory:** allow comment thread writes on sealed Memory items ([#4333](https://github.com/open-artifacts-ai/open-artifacts/issues/4333)) ([#4338](https://github.com/open-artifacts-ai/open-artifacts/issues/4338)) ([7f3e7dd](https://github.com/open-artifacts-ai/open-artifacts/commit/7f3e7dda8f0b03a66232617e2ead477bf3fa6a5a))
+
 ## [0.423.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.423.0...v0.423.1) (2026-12-11)
 
 
