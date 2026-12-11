@@ -96,8 +96,12 @@ export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 /** Runtime flag key for redesigned Share panel (#4281). */
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 
+/** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
+export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
+
 export const RUNTIME_FLAGS = [
   "design.enabled",
+  DESIGN_HTML_ARTBOARDS_FLAG,
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
@@ -153,6 +157,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
  */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "design.enabled": false,
+  [DESIGN_HTML_ARTBOARDS_FLAG]: false,
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   "folders.enabled": true,
@@ -188,6 +193,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
  */
 export const RuntimeFlagsSchema = z.object({
   "design.enabled": z.boolean().default(false),
+  [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
@@ -293,6 +299,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Create collaborative Design artifacts on a native canvas your team and agents edit together.",
     stage: "preview",
   },
+  [DESIGN_HTML_ARTBOARDS_FLAG]: { tier: "internal" },
   "slides.enabled": {
     tier: "beta",
     title: "Slides",

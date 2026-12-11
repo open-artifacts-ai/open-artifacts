@@ -9,6 +9,7 @@ import {
   DesignComponentsSchema,
   type DesignCreateSchema,
   DesignElementIdSchema,
+  DesignHtmlError,
   DesignLabelSchema,
   DesignLayoutSchema,
   type DesignSource,
@@ -17,9 +18,11 @@ import {
   type DesignUndoSchema,
   designAppearanceField,
   designFreeSizingIssue,
+  parseDesignHtmlShorthand,
   projectDesignComponents,
   resolveDesignAppearance,
   validateDesignComponentTransition,
+  validateDesignHtmlArtboards,
   viewerPath,
 } from "@oa/shared";
 import type { z } from "zod";
@@ -38,7 +41,10 @@ import {
   compileDesignComponent,
   componentDependencies,
 } from "./design-components.js";
-import { requireDesignEnabled } from "./design-enabled.js";
+import {
+  isDesignHtmlArtboardsEnabled,
+  requireDesignEnabled,
+} from "./design-enabled.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 type Apply = z.infer<typeof DesignApplySchema>;
@@ -63,14 +69,53 @@ export async function createDesign(
   ctx?: Ctx,
 ) {
   await requireDesignEnabled(env, who, ctx);
-  const { template, pages, styles } = input;
+  const { template, styles, html, files } = input;
+  const usesHtml =
+    html !== undefined ||
+    files !== undefined ||
+    input.pages?.some(({ boards }) =>
+      boards.some(({ kind, src }) => kind === "html" || src !== undefined),
+    );
+  if (usesHtml && !(await isDesignHtmlArtboardsEnabled(env, who, ctx)))
+    throw htmlDisabled();
   const state = await nativeCreateState(env, who, agent, input);
   if (state.receipt) return state.receipt;
+  let pages = input.pages;
+  let htmlFiles = files;
+  if (html !== undefined) {
+    try {
+      const parsed = parseDesignHtmlShorthand(html);
+      htmlFiles = parsed.files;
+      pages = [
+        {
+          id: crypto.randomUUID(),
+          name: "Page 1",
+          boards: parsed.boards.map(
+            ({ name, src, device, position, size }) => ({
+              id: crypto.randomUUID(),
+              name,
+              device,
+              kind: "html" as const,
+              src,
+              position,
+              size,
+              elements: [],
+            }),
+          ),
+        },
+      ];
+    } catch (e) {
+      if (!(e instanceof DesignHtmlError)) throw e;
+      throw new ApiError("bad_request", e.message, { reason: e.reason });
+    }
+  }
   if (styles && pages === undefined)
     throw new ApiError(
       "bad_request",
       "Pass pages when creating a Design with shared styles.",
     );
+  if (htmlFiles !== undefined && pages === undefined)
+    throw new ApiError("bad_request", "Pass pages with HTML Artboard files.");
   const source = initialDesign(pages === undefined ? template : "blank");
   if (pages !== undefined) {
     if (template === "sample")
@@ -79,28 +124,32 @@ export async function createDesign(
     const appearance: NonNullable<DesignSource["native"]>["appearance"] = {};
     const layout = pages.map((page) => ({
       ...page,
-      boards: page.boards.map((board) => ({
-        ...board,
-        background: board.background ?? "transparent",
-        mode: "authoring" as const,
-        elements: board.elements.map(
-          ({ label, appearance: look, ...element }) => {
-            elements[element.id] = {
-              value: label ?? element.kind,
-              revision: crypto.randomUUID(),
-            };
-            if (look || element.kind === "container")
-              appearance[element.id] = {
-                value:
-                  element.kind === "container" && !look?.style
-                    ? { wrap: false, ...look }
-                    : (look ?? {}),
-                revision: crypto.randomUUID(),
-              };
-            return element;
-          },
-        ),
-      })),
+      boards: page.boards.map((board) =>
+        board.kind === "html"
+          ? board
+          : {
+              ...board,
+              background: board.background ?? "transparent",
+              mode: "authoring" as const,
+              elements: board.elements.map(
+                ({ label, appearance: look, ...element }) => {
+                  elements[element.id] = {
+                    value: label ?? element.kind,
+                    revision: crypto.randomUUID(),
+                  };
+                  if (look || element.kind === "container")
+                    appearance[element.id] = {
+                      value:
+                        element.kind === "container" && !look?.style
+                          ? { wrap: false, ...look }
+                          : (look ?? {}),
+                      revision: crypto.randomUUID(),
+                    };
+                  return element;
+                },
+              ),
+            },
+      ),
     }));
     const validated = DesignLayoutSchema.safeParse(layout);
     if (!validated.success)
@@ -115,7 +164,19 @@ export async function createDesign(
       ...(styles && {
         styles: { value: styles, revision: crypto.randomUUID() },
       }),
+      ...(htmlFiles && {
+        html: { value: htmlFiles, revision: crypto.randomUUID() },
+      }),
     };
+    const htmlIssue = validateDesignHtmlArtboards(source.native);
+    if (htmlIssue)
+      throw new ApiError(
+        "bad_request",
+        htmlIssue.reason === "design_html_src_missing"
+          ? `Artboard ${htmlIssue.src} has no file.`
+          : `File ${htmlIssue.src} is not used by an Artboard.`,
+        htmlIssue,
+      );
     validateStyleReferences(source.native);
     validateFreeSizing(source.native);
   }
@@ -146,6 +207,23 @@ export async function inspectDesign(
     env,
     await authorizePage(env, who, id, "version.file"),
     version,
+  );
+}
+
+const htmlDisabled = () =>
+  new ApiError("bad_request", "HTML Artboards are not enabled.", {
+    reason: "design_html_artboards_disabled",
+  });
+
+/** Identity of every HTML board plus its file, so a flag-off commit can tell an edit from a pass-through. */
+function htmlBoardSignature(native?: DesignSource["native"]) {
+  const files = native?.html?.value ?? {};
+  return JSON.stringify(
+    (native?.layout.value ?? [])
+      .flatMap(({ boards }) => boards)
+      .filter(({ kind }) => kind === "html")
+      .map(({ id, src }) => [id, src, src ? files[src] : null])
+      .sort(([a], [b]) => String(a).localeCompare(String(b))),
   );
 }
 
@@ -293,6 +371,7 @@ function applyChanges(
   current: DesignSource & { version: number },
   changes: Change[],
   applying: boolean,
+  htmlEnabled: boolean,
   component?: ReturnType<typeof compileDesignComponent>,
 ) {
   const fields = { ...current.fields };
@@ -326,6 +405,7 @@ function applyChanges(
           );
           for (const { boards } of layout) {
             for (const board of boards) {
+              if (board.kind === "html") continue;
               const old = previous.get(board.id);
               const background =
                 board.background ?? (old ? old.background : "transparent");
@@ -379,6 +459,23 @@ function applyChanges(
     return { field, revision, value: original.value };
   });
   if (native) {
+    // A deleted board keeps its file so undo can restore it; a missing file never commits.
+    const htmlIssue = validateDesignHtmlArtboards(native, {
+      allowOrphans: true,
+    });
+    if (htmlIssue) {
+      if (!applying) throw conflict(current, ["layout"], htmlIssue);
+      throw new ApiError(
+        "bad_request",
+        `Artboard ${htmlIssue.src} has no file.`,
+        htmlIssue,
+      );
+    }
+    if (
+      !htmlEnabled &&
+      htmlBoardSignature(current.native) !== htmlBoardSignature(native)
+    )
+      throw htmlDisabled();
     validateStyleReferences(native, applying ? undefined : current);
     validateFreeSizing(native, applying ? undefined : current);
     if (applying && !component && current.native) {
@@ -482,6 +579,7 @@ export async function commitDesign(
   ctx?: Ctx,
 ) {
   await requireDesignEnabled(env, who, ctx);
+  const htmlEnabled = await isDesignHtmlArtboardsEnabled(env, who, ctx);
   const applying = "baseVersion" in command;
   const op = "componentOp" in command ? command.componentOp : undefined;
   if ("changes" in command)
@@ -630,6 +728,7 @@ export async function commitDesign(
       current,
       changes,
       applying,
+      htmlEnabled,
       component,
     );
     const guardFields = new Set<Field>(

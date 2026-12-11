@@ -5,12 +5,14 @@ import {
   DESIGN_SOURCE,
   DesignComponentError,
   dataWritersWarning,
+  designHtmlBytes,
   type Format,
   type Member,
   newId,
   type PublishResult,
   projectDesignComponents,
   resolveDataWriters,
+  validateDesignHtmlArtboards,
   viewerPath,
 } from "@oa/shared";
 import { SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
@@ -1621,6 +1623,15 @@ export async function restoreVersionWithOpts(
             },
           );
         const native = { ...target.native, elements };
+        const htmlIssue = validateDesignHtmlArtboards(native, {
+          allowOrphans: true,
+        });
+        if (htmlIssue)
+          throw new ApiError(
+            "bad_request",
+            "This version's HTML Artboards are incomplete.",
+            htmlIssue,
+          );
         try {
           projectDesignComponents(native);
         } catch (error) {
@@ -1645,6 +1656,7 @@ export async function restoreVersionWithOpts(
             [DESIGN_SOURCE]: JSON.stringify({ ...target, native }, null, 2),
           },
           retainedRenderBytes,
+          designHtmlBytes(native.html?.value),
         );
         for (const file of files) {
           if (file.path !== DESIGN_SOURCE)

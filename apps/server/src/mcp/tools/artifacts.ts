@@ -243,6 +243,7 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
               size,
               t.caller,
               contentViewer(env, user.id, t.sessionEpoch),
+              board.src,
             );
           }
           properties = {

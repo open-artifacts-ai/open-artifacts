@@ -10,8 +10,10 @@ import {
   designArtboardPreset,
   designBoardPath,
   designElementStyles,
+  designHtmlFilePath,
   designMark,
   type EffectiveDesignNode,
+  isDesignHtmlArtboard,
   projectDesignComponents,
 } from "@oa/shared";
 
@@ -185,6 +187,8 @@ function renderNative(
     [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
     [DESIGN_ASSET]: designMark(source.fields["asset.mark"].value),
   };
+  for (const [src, html] of Object.entries(native.html?.value ?? {}))
+    files[designHtmlFilePath(src)] = html;
   const projection = projectDesignComponents(native);
   const boardList = native.layout.value.flatMap(({ boards }) => boards);
   const hasFreeLayers = (boardId: string) =>
@@ -229,6 +233,11 @@ function renderNative(
   `;
   const sections = native.layout.value.map((designPage) => {
     const boards = designPage.boards.map((board) => {
+      if (isDesignHtmlArtboard(board) && board.size) {
+        // The artboard's own file is the page; it runs sandboxed on the content origin.
+        const name = escapeHtml(board.name);
+        return `<section><h3>${name}</h3><iframe title="${name}" sandbox="allow-scripts allow-forms" src="${escapeHtml(board.src)}" style="display:block;border:0;background:white;width:${board.size.width}px;height:${board.size.height}px"></iframe></section>`;
+      }
       const elements = projection.board(board.id);
       const hybrid = hasFreeLayers(board.id);
       const size = board.size;
@@ -276,7 +285,7 @@ export function designBoardMeasurement(viewport: {
   height: number;
 }) {
   return `(() => {
-    const board = document.querySelector("article[data-device]");
+    const board = document.querySelector("article[data-device], section[data-artboard]");
     if (!board) return null;
     Object.assign(board.style, {
       boxSizing: "border-box", width: "${viewport.width}px",
