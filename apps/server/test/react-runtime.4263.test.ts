@@ -45,7 +45,7 @@ describe("content host /_oa/react-v1/", () => {
     expect(await r.text()).toBe("/*render*/");
   });
 
-  it("serves the entry with a short cache and chunks as immutable, with JS types", async () => {
+  it("serves the entry, chunks and manifest with one short cache, with JS types", async () => {
     const boot = await get("/_oa/react-v1/boot.js", ON);
     expect(boot.status).toBe(200);
     expect(await boot.text()).toBe("/*boot*/");
@@ -61,11 +61,17 @@ describe("content host /_oa/react-v1/", () => {
 
     const chunk = await get(`/_oa/react-v1/${CHUNK}`, ON);
     expect(chunk.status).toBe(200);
+    // v1 is frozen and unhashed: chunks revalidate like the entry, so a cached
+    // boot.js never names a chunk a deploy removed (#4263).
     expect(chunk.headers.get("cache-control")).toBe(
-      "public, max-age=31536000, immutable",
+      "public, max-age=300, must-revalidate",
     );
     expect(chunk.headers.get("content-type")).toBe(
       "text/javascript; charset=utf-8",
+    );
+    const manifest = await get("/_oa/react-v1/manifest.json", ON);
+    expect(manifest.headers.get("cache-control")).toBe(
+      "public, max-age=300, must-revalidate",
     );
     const css = await get("/_oa/react-v1/styles-def456.css", ON);
     expect(css.headers.get("content-type")).toBe("text/css; charset=utf-8");
@@ -119,8 +125,10 @@ describe("custom-domain site /_oa/react-v1/", () => {
     expect(r.headers.get("access-control-allow-origin")).toBe("*");
     expect(r.headers.get("set-cookie")).toBeNull();
     const chunk = await site(`/_oa/react-v1/${CHUNK}`, ON);
+    // v1 is frozen and unhashed: chunks revalidate like the entry, so a cached
+    // boot.js never names a chunk a deploy removed (#4263).
     expect(chunk.headers.get("cache-control")).toBe(
-      "public, max-age=31536000, immutable",
+      "public, max-age=300, must-revalidate",
     );
   });
 

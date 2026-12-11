@@ -1,6 +1,6 @@
 // Builds dist/ for /_oa/react-v1/ (assemble-assets copies it to _oa/react-v1/):
 //   boot.js            entry, fixed name (the one URL pages reference)
-//   <chunk>-<hash>.js  core/ui/icons/charts/transpile/tailwind, immutable
+//   <chunk>.js         core/ui/icons/charts/transpile/tailwind (stable names)
 //   manifest.json      { version, files } - the only files the content host serves
 import { readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -31,7 +31,9 @@ await build({
       output: {
         format: "es",
         entryFileNames: "[name].js",
-        chunkFileNames: "[name]-[hash].js",
+        // v1 is frozen: stable names, no hash (see src/entry.ts); breaking
+        // changes go to react-v2.
+        chunkFileNames: "[name].js",
       },
     },
   },

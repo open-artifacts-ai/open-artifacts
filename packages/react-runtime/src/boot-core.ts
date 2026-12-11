@@ -12,14 +12,29 @@ export type Loaders = {
   icons: () => Promise<Mod>;
   charts: () => Promise<Mod>;
   transpile: () => Promise<{ transpile: (s: string) => string }>;
+  /** Resolves once Tailwind's compiler is loaded and has done its first build. */
   tailwind: () => Promise<unknown>;
 };
+
+/** The longest data-oa-ready waits for Tailwind's first build. */
+export const TAILWIND_WAIT_MS = 3000;
 
 export type BootOptions = {
   loaders: Loaders;
   doc?: Document;
   win?: Window;
+  /** Override TAILWIND_WAIT_MS (tests). */
+  tailwindWaitMs?: number;
 };
+
+/**
+ * sucrase's `import x from "m"` reads `require("m")` through
+ * _interopRequireDefault: without `__esModule` the whole module becomes the
+ * default. A module that carries a real `default` (clsx, React, ...) must say
+ * so, or `import clsx from "clsx"` is a namespace object, not a function.
+ */
+export const withInterop = (m: Mod): Mod =>
+  "default" in m && !("__esModule" in m) ? { ...m, __esModule: true } : m;
 
 const UI_PREFIX = "@/components/ui/";
 
@@ -50,7 +65,7 @@ const KNOWN = [
 /**
  * Runs the first `<script type="text/oa-jsx">`: transpiles it, resolves its
  * imports to the bundled modules, mounts the default export, and sets
- * `data-oa-ready` on <html> after the first commit (or "error" on failure).
+ * `data-oa-ready` on <html> after the first commit and Tailwind's first build, bounded (or "error" on failure).
  * Resolves once ready; never rejects (failures render an overlay).
  */
 export async function boot(opts: BootOptions): Promise<void> {
@@ -127,14 +142,15 @@ export async function boot(opts: BootOptions): Promise<void> {
         );
     }
 
-    // Tailwind's in-browser compiler picks up classes as they render.
-    void opts.loaders.tailwind().catch((e) => console.warn(e));
+    // Tailwind's in-browser compiler picks up classes as they render. Ready
+    // waits for its first build (bounded), so a screenshot has styles.
+    const tailwind = opts.loaders.tailwind().catch((e) => console.warn(e));
 
     const module_: { exports: Record<string, unknown> } = { exports: {} };
     const req = (spec: string) => {
       const m = registry.get(spec);
       if (!m) throw new BootError(`Cannot import "${spec}".`);
-      return m;
+      return withInterop(m);
     };
     new Function("require", "module", "exports", code)(
       req,
@@ -176,11 +192,7 @@ export async function boot(opts: BootOptions): Promise<void> {
     }
     await new Promise<void>((resolve) => {
       const Ready = () => {
-        React.useEffect(() => {
-          if (html.getAttribute("data-oa-ready") !== "error")
-            html.setAttribute("data-oa-ready", "1");
-          resolve();
-        }, []);
+        React.useEffect(() => resolve(), []);
         return null;
       };
       ReactDOMClient.createRoot(host).render(
@@ -192,6 +204,18 @@ export async function boot(opts: BootOptions): Promise<void> {
         ),
       );
     });
+    if (html.getAttribute("data-oa-ready") !== "error") {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        tailwind,
+        new Promise<void>((r) => {
+          timer = setTimeout(r, opts.tailwindWaitMs ?? TAILWIND_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (html.getAttribute("data-oa-ready") !== "error")
+        html.setAttribute("data-oa-ready", "1");
+    }
   } catch (e) {
     fail(e);
   }

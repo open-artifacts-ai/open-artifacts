@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { boot, type Loaders, specifiersOf } from "../src/boot-core";
 
@@ -131,6 +133,62 @@ describe("react-v1 boot", () => {
     expect(html.getAttribute("data-theme")).toBe("light");
     cb?.("dark");
     expect(html.classList.contains("dark")).toBe(true);
+  });
+
+  it("default imports work: clsx is callable, React is the module (sucrase interop)", async () => {
+    page(`
+import clsx from "clsx";
+import React from "react";
+import twMerge from "tailwind-merge";
+import * as NS from "react";
+export default function A() {
+  return React.createElement("p", { "data-testid": "d", className: clsx("a", false, "b") }, typeof clsx + typeof NS.useState + typeof React.useState);
+}`);
+    await boot({ loaders: loaders() });
+    expect(document.documentElement.getAttribute("data-oa-ready")).toBe("1");
+    const p = document.querySelector('[data-testid="d"]');
+    expect(p?.className).toBe("a b");
+    expect(p?.textContent).toBe("functionfunctionfunction");
+  });
+
+  it("data-oa-ready waits for Tailwind's first build, not just the first commit", async () => {
+    page(`export default () => <button data-testid="b">x</button>;`);
+    let built: () => void = () => {};
+    const tailwind = new Promise<void>((r) => {
+      built = r;
+    });
+    const done = boot({ loaders: { ...loaders(), tailwind: () => tailwind } });
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-testid="b"]')).not.toBeNull(),
+    );
+    expect(document.documentElement.getAttribute("data-oa-ready")).toBeNull();
+    built();
+    await done;
+    expect(document.documentElement.getAttribute("data-oa-ready")).toBe("1");
+  });
+
+  it("the Tailwind wait is bounded: a compiler that never builds still ends ready", async () => {
+    page(`export default () => <p>hi</p>;`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await boot({
+      loaders: { ...loaders(), tailwind: () => new Promise(() => {}) },
+      tailwindWaitMs: 5,
+    });
+    expect(document.documentElement.getAttribute("data-oa-ready")).toBe("1");
+    warn.mockRestore();
+  });
+
+  it("v1 output is frozen: unhashed chunk names, v2 for breaking changes", () => {
+    const build = readFileSync(
+      join(process.cwd(), "scripts/build.mjs"),
+      "utf8",
+    );
+    expect(build).toContain('chunkFileNames: "[name].js"');
+    expect(build).not.toMatch(/\[hash\]/);
+    expect(build).toContain("react-v2");
+    const entry = readFileSync(join(process.cwd(), "src/entry.ts"), "utf8");
+    expect(entry).toContain("v1 OUTPUT IS FROZEN");
+    expect(entry).toContain("/_oa/react-v2/");
   });
 
   it("finds the specifiers a transpiled module requires", () => {

@@ -7,11 +7,11 @@ import { runtimeFlags } from "../flags/index.js";
 
 export const REACT_RUNTIME_PREFIX = "/_oa/react-v1/";
 const ASSET_ORIGIN = "https://assets.invalid";
-const IMMUTABLE = "public, max-age=31536000, immutable";
 /**
- * boot.js keeps one fixed URL (pages reference it by name), so a fix to v1
- * must reach pages that already cached it: a short cache, not immutable. Every
- * hashed chunk it loads is immutable.
+ * v1 output is frozen and unhashed (boot.js and its chunks keep fixed names),
+ * so nothing is immutable: every file revalidates after a short cache, and a
+ * cached boot.js never names a chunk a deploy removed. Breaking changes ship
+ * as /_oa/react-v2/.
  */
 const ENTRY_CACHE = "public, max-age=300, must-revalidate";
 const FILE = /^[A-Za-z0-9._-]+$/;
@@ -89,7 +89,7 @@ export async function serveReactRuntime(
     return null;
   }
   const headers = new Headers(extra);
-  headers.set("Cache-Control", name === "boot.js" ? ENTRY_CACHE : IMMUTABLE);
+  headers.set("Cache-Control", ENTRY_CACHE);
   for (const h of ["ETag", "Content-Length"]) {
     const v = r.headers.get(h);
     if (v) headers.set(h, v);
