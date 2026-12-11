@@ -81,6 +81,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "memory.enabled": false,
       "analytics.mcp_tracking": false,
       "desktop.app": false,
+      "desktop.local_sync": false,
     });
   });
 

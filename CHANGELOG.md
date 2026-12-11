@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.420.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.2...v0.420.0) (2026-12-11)
+
+
+### Features
+
+* **analytics:** PostHog MCP analytics schema for /mcp and /memory/mcp ([#4278](https://github.com/open-artifacts-ai/open-artifacts/issues/4278)) ([#4313](https://github.com/open-artifacts-ai/open-artifacts/issues/4313)) ([dcf8391](https://github.com/open-artifacts-ai/open-artifacts/commit/dcf83911ad8b6fbaa8d99583520edb82a16556c1))
+
+
+### Bug Fixes
+
+* **library:** move New design under + New ([#4314](https://github.com/open-artifacts-ai/open-artifacts/issues/4314)) ([#4317](https://github.com/open-artifacts-ai/open-artifacts/issues/4317)) ([765fb89](https://github.com/open-artifacts-ai/open-artifacts/commit/765fb89bdc2fe3cb9569a66156b0a760d2840ff7))
+
+## [0.419.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.1...v0.419.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **bus:** expire stale 'working' status after 15 min without a refresh (Refs [#4138](https://github.com/open-artifacts-ai/open-artifacts/issues/4138), slice 1) ([#4315](https://github.com/open-artifacts-ai/open-artifacts/issues/4315)) ([f51f762](https://github.com/open-artifacts-ai/open-artifacts/commit/f51f76288be558e6a39f957e567478431372ce77))
+
 ## [0.419.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.419.0...v0.419.1) (2026-12-11)
 
 

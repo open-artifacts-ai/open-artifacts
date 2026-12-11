@@ -1,6 +1,7 @@
 // #4251: privacy-safe PostHog tracking hooks for `/mcp` and `/memory/mcp`.
-// Wraps `initialize`, `server/discover`, and `tools/call` on the per-request
-// McpServer (plus authenticated pre-dispatch 400/403 rejections) only when
+// Wraps `initialize`, `server/discover`, `tools/call`, and (#4278)
+// `resources/read` on the per-request McpServer (plus authenticated
+// pre-dispatch 400/403 rejections) only when
 // BOTH `analyticsOn(env)` and Quonfig `analytics.mcp_tracking` are true.
 // When off (the default in prod) or self-hosted, returns immediately with zero
 // wrapping, zero D1 work, and zero network calls.
@@ -24,6 +25,7 @@ import {
   mcpTrackingOn,
   normalizeMcpClientProduct,
   normalizeMcpErrorCode,
+  trackMcpResourceRead,
   trackMcpSessionInitialized,
   trackMcpToolCalled,
 } from "../services/analytics.js";
@@ -41,7 +43,7 @@ type RpcRequest = {
 type RpcExtraCtx = {
   mcpReq?: {
     _meta?: Record<string, unknown>;
-    envelope?: { clientInfo?: { name?: unknown } };
+    envelope?: { clientInfo?: { name?: unknown; version?: unknown } };
   };
   http?: { req?: Request };
 };
@@ -88,6 +90,15 @@ const headerOf = (
 const envelopeClientNameOf = (
   extraCtx: RpcExtraCtx | undefined,
 ): string | undefined => asString(extraCtx?.mcpReq?.envelope?.clientInfo?.name);
+
+/** The request's negotiated protocol version (header first), when known. */
+const protocolVersionOf = (
+  server: McpServer,
+  extraCtx: RpcExtraCtx | undefined,
+): string | undefined =>
+  headerOf(extraCtx, "mcp-protocol-version") ??
+  server.server.getNegotiatedProtocolVersion() ??
+  undefined;
 
 /** Maps the request's credential/via to the strict 3-value `auth_kind` enum. */
 export function authKindOf(
@@ -178,9 +189,13 @@ export function errorCodeFromThrown(e: unknown): McpAnalyticsErrorCode {
     if (code === -32602) {
       if (/^Tool .+ not found$/.test(message)) return "not_found";
       if (/^Tool .+ disabled$/.test(message)) return "forbidden";
+      // #4278: the SDK's ResourceNotFoundError (`resources/read`).
+      if (/^Resource not found: /.test(message)) return "not_found";
+      if (/^Resource (?:template )?.+ disabled$/.test(message))
+        return "forbidden";
       return "invalid_input";
     }
-    if (code === -32601) return "not_found";
+    if (code === -32601 || code === -32002) return "not_found";
     if (code === -32600 || code === -32700) return "invalid_input";
     if (code === -32603) return "internal";
   }
@@ -217,6 +232,10 @@ export function instrumentMcpServer(
       const clientInfo =
         asRecord(params?.clientInfo) ?? asRecord(meta?.[CLIENT_INFO_META_KEY]);
       const resRec = asRecord(res);
+      const clientVersion =
+        asString(clientInfo?.version) ??
+        asString(extraCtx?.mcpReq?.envelope?.clientInfo?.version) ??
+        server.server.getClientVersion()?.version;
       const clientProduct = detectMcpClientProduct({
         clientInfoName:
           asString(clientInfo?.name) ??
@@ -244,12 +263,75 @@ export function instrumentMcpServer(
           clientProduct,
           protocolVersion,
           authKind,
+          clientVersion,
         },
         opts.exec,
       );
       return res;
     };
     wrappedSessionHandlers.add(wrapped);
+    return wrapped;
+  };
+
+  // #4278: `$mcp_resource_read`. Only the URI of a resource this server
+  // registered (a fixed doc URI) is passed on, and the services layer
+  // allowlists it again; the resource body is never read.
+  const registeredResources = (
+    server as unknown as { _registeredResources?: Record<string, unknown> }
+  )._registeredResources;
+  const wrappedReadHandlers = new WeakSet<ReqHandler>();
+  const wrapResourceReadHandler = (handler: ReqHandler): ReqHandler => {
+    if (wrappedReadHandlers.has(handler)) return handler;
+    const wrapped: ReqHandler = async (request, extraCtx) => {
+      const started = Date.now();
+      const params = asRecord(request.params);
+      const rawUri = asString(params?.uri);
+      const resourceUri =
+        rawUri !== undefined &&
+        registeredResources &&
+        Object.hasOwn(registeredResources, rawUri)
+          ? rawUri
+          : undefined;
+      const clientProduct = detectMcpClientProduct({
+        clientInfoName:
+          envelopeClientNameOf(extraCtx) ??
+          server.server.getClientVersion()?.name,
+        meta: asRecord(params?._meta) ?? extraCtx?.mcpReq?._meta,
+        agent: opts.agent,
+        linkKind: opts.linkKind,
+        clientVersion: opts.clientVersion,
+        userAgent: headerOf(extraCtx, "user-agent"),
+      });
+      const track = (status: "ok" | "error", errorCode?: string) =>
+        trackMcpResourceRead(
+          opts.env,
+          opts.flags,
+          {
+            userId: opts.user.id,
+            userRole: opts.user.role,
+            endpoint: opts.endpoint,
+            resourceUri,
+            status,
+            ...(errorCode ? { errorCode } : {}),
+            durationMs: Date.now() - started,
+            clientProduct,
+            authKind,
+            protocolVersion: protocolVersionOf(server, extraCtx),
+          },
+          opts.exec,
+        );
+      try {
+        const res = await handler(request, extraCtx);
+        if (opts.state) opts.state.handled = true;
+        track("ok");
+        return res;
+      } catch (e) {
+        if (opts.state) opts.state.handled = true;
+        track("error", errorCodeFromThrown(e));
+        throw e;
+      }
+    };
+    wrappedReadHandlers.add(wrapped);
     return wrapped;
   };
 
@@ -261,13 +343,22 @@ export function instrumentMcpServer(
   // `serveModern` installs the `server/discover` handler after the server
   // factory returns (`installModernOnlyHandlers`), so intercept late handler
   // registrations to wrap `server/discover` (and `initialize`) automatically.
+  // A resource registered after instrumentation installs `resources/read`
+  // late too (#4278).
   const origSet = handlers.set.bind(handlers);
   handlers.set = (method: string, handler: ReqHandler) => {
     if (method === "initialize" || method === "server/discover") {
       return origSet(method, wrapSessionInitHandler(handler));
     }
+    if (method === "resources/read") {
+      return origSet(method, wrapResourceReadHandler(handler));
+    }
     return origSet(method, handler);
   };
+
+  const readHandler = handlers.get("resources/read");
+  if (readHandler)
+    origSet("resources/read", wrapResourceReadHandler(readHandler));
 
   const callHandler = handlers.get("tools/call");
   if (callHandler) {
@@ -305,6 +396,7 @@ export function instrumentMcpServer(
             durationMs,
             clientProduct,
             authKind,
+            protocolVersion: protocolVersionOf(server, extraCtx),
           },
           opts.exec,
         );
@@ -325,6 +417,7 @@ export function instrumentMcpServer(
             durationMs,
             clientProduct,
             authKind,
+            protocolVersion: protocolVersionOf(server, extraCtx),
           },
           opts.exec,
         );
@@ -404,6 +497,8 @@ export async function trackPreDispatchMcpRejection(
         durationMs,
         clientProduct,
         authKind,
+        rpcMethod: method,
+        protocolVersion: req.headers.get("mcp-protocol-version") ?? undefined,
       },
       opts.exec,
     );

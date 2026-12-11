@@ -22,6 +22,7 @@ import {
   Folder as FolderIcon,
   FolderPlus,
   MoreHorizontal,
+  Palette,
   Plus,
   Upload,
 } from "lucide-react";
@@ -41,7 +42,11 @@ import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AppLink } from "../library/AppLink";
-import { CreateArtifactMenu } from "../library/CreateArtifactMenu";
+import {
+  CreateArtifactMenu,
+  DesignBetaPill,
+  useCreateDesign,
+} from "../library/CreateArtifactMenu";
 import { LibraryItems } from "../library/LibraryItems";
 import { Empty, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
 import { ViewToggle } from "../library/ViewToggle";
@@ -158,6 +163,7 @@ export function FolderView({ folderId }: { folderId: string }) {
   const docsEnabled = useFlag("docs.enabled");
   const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
   const memoryEnabled = useFlag("memory.enabled");
+  const designEnabled = useFlag("design.enabled");
   const dndMenuEnabled = useFlag("library.dnd_context_menu");
   const navigate = useNavigate();
   const s = useSearch({ strict: false }) as { view?: LibraryView };
@@ -240,6 +246,18 @@ export function FolderView({ folderId }: { folderId: string }) {
     foldersEnabled && !soloPaused && Boolean(can?.createPage);
   const hasFolderMenu = canRename || canMove || canShare || canTrash;
   const hasNewMenu = canCreateFolder || canCreatePage;
+  // Legacy + New (library.header_v2 off): "New design" sits under + New, never
+  // as a standalone button (Design of Record r46pc5wLrD73YuFX).
+  const canCreateDesign = designEnabled && canCreatePage;
+  const {
+    createDesign,
+    busy: creatingDesign,
+    folderConfirm: designFolderConfirm,
+  } = useCreateDesign({
+    spaceId: folder?.spaceId && !isPersonal ? folder.spaceId : undefined,
+    folderId: folder?.id,
+    folderName: folder?.name,
+  });
 
   const createNewPage = async () => {
     if (!folder || creatingDoc) return;
@@ -637,6 +655,16 @@ export function FolderView({ folderId }: { folderId: string }) {
                         <FilePlus2 className="mr-2 size-4" aria-hidden="true" />
                         New page
                       </DropdownMenuItem>
+                      {canCreateDesign && (
+                        <DropdownMenuItem
+                          disabled={creatingDesign}
+                          onSelect={() => void createDesign()}
+                        >
+                          <Palette className="mr-2 size-4" aria-hidden="true" />
+                          New design
+                          <DesignBetaPill />
+                        </DropdownMenuItem>
+                      )}
                       <DropdownMenuItem onSelect={triggerUpload}>
                         <Upload className="mr-2 size-4" aria-hidden="true" />
                         Upload a file
@@ -937,6 +965,22 @@ export function FolderView({ folderId }: { folderId: string }) {
                   <FilePlus2 className="size-4" aria-hidden="true" />
                   New page
                 </Button>
+                {canCreateDesign && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="justify-start gap-2"
+                    disabled={creatingDesign}
+                    onClick={() => {
+                      setMobileNewOpen(false);
+                      void createDesign();
+                    }}
+                  >
+                    <Palette className="size-4" aria-hidden="true" />
+                    New design
+                    <DesignBetaPill />
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -951,6 +995,8 @@ export function FolderView({ folderId }: { folderId: string }) {
           </div>
         </Modal>
       )}
+
+      {designFolderConfirm}
 
       {/* Dialogs */}
       {foldersEnabled && dialog?.kind === "new" && (

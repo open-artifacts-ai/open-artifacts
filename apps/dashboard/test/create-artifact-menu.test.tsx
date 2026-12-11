@@ -214,7 +214,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       fireEvent.click(plusBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
       fireEvent.click(
-        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+        within(menu).getByRole("menuitem", { name: /^New design\b/ }),
       );
 
       await waitFor(() =>
@@ -450,7 +450,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
           .map((el) => el.getAttribute("data-create-item")),
       ).toEqual(["upload"]);
       expect(within(menu).queryByText("Slides")).toBeNull();
-      expect(within(menu).queryByText("Design")).toBeNull();
+      expect(within(menu).queryByText("New design")).toBeNull();
       expect(within(menu).queryByText("New folder")).toBeNull();
     });
 
@@ -858,7 +858,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       fireEvent.click(headerBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
       fireEvent.click(
-        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+        within(menu).getByRole("menuitem", { name: /^New design\b/ }),
       );
 
       await waitFor(() =>
@@ -938,7 +938,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       fireEvent.click(headerBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
       fireEvent.click(
-        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+        within(menu).getByRole("menuitem", { name: /^New design\b/ }),
       );
 
       // Must show the access-change confirmation dialog and NEVER auto-submit confirmToken.
@@ -1044,7 +1044,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       fireEvent.click(plusBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
       fireEvent.click(
-        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+        within(menu).getByRole("menuitem", { name: /^New design\b/ }),
       );
 
       const dialog = await screen.findByRole("dialog", {
@@ -1133,7 +1133,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       fireEvent.click(plusBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
       fireEvent.click(
-        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+        within(menu).getByRole("menuitem", { name: /^New design\b/ }),
       );
 
       await waitFor(() =>
@@ -1201,7 +1201,7 @@ describe("CreateArtifactMenu (DoR v2 Vi3h2zUWV3yYwz5R)", () => {
       fireEvent.click(plusBtn);
       const menu = await screen.findByRole("menu", { name: "Create artifact" });
       fireEvent.click(
-        within(menu).getByRole("menuitem", { name: /^Design\b/ }),
+        within(menu).getByRole("menuitem", { name: /^New design\b/ }),
       );
 
       const dialog = await screen.findByRole("dialog", {

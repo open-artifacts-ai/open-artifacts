@@ -40,6 +40,7 @@ import { z } from "zod";
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270).
+ * `desktop.local_sync`: Local folder sync & offline Yjs Doc persistence (#4270).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
@@ -64,6 +65,8 @@ export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 /** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*, #4270). */
 export const DESKTOP_APP_FLAG = "desktop.app" as const;
+/** Runtime flag key for Local folder sync & offline Yjs Doc persistence (#4270). */
+export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
 
 export const RUNTIME_FLAGS = [
   "docs.enabled",
@@ -88,6 +91,7 @@ export const RUNTIME_FLAGS = [
   MEMORY_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
   DESKTOP_APP_FLAG,
+  DESKTOP_LOCAL_SYNC_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -122,6 +126,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [DESKTOP_APP_FLAG]: false,
+  [DESKTOP_LOCAL_SYNC_FLAG]: false,
 };
 
 /**
@@ -152,6 +157,7 @@ export const RuntimeFlagsSchema = z.object({
   [MEMORY_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
   [DESKTOP_APP_FLAG]: z.boolean().default(false),
+  [DESKTOP_LOCAL_SYNC_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */

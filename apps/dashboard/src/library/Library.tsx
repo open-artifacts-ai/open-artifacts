@@ -743,9 +743,8 @@ export function Library({ scope }: { scope: Scope }) {
             )}
           </div>
           <div className="libv2-actions">
-            {canCreate && !frozen && (!space || canPublishHere) && (
-              <NewDesign spaceId={uploadSpace} />
-            )}
+            {/* No standalone New Design here: it lives under + New (Design of
+                Record r46pc5wLrD73YuFX; Leo: "it should be under +New"). */}
             {canCreateFolder && (
               <button
                 type="button"

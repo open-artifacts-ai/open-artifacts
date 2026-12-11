@@ -64,6 +64,7 @@ create table if not exists agents (
   status text,
   status_label text,
   status_at integer,
+  status_seen_at integer,
   status_next text,
   status_due integer,
   waiting_kind text,
@@ -538,6 +539,8 @@ export function migrateHub(sql: SqlStorage, now: number = Date.now()): void {
     ["status", "text"],
     ["status_label", "text"],
     ["status_at", "integer"],
+    // #4138: last status frame (refresh) for the `working` TTL.
+    ["status_seen_at", "integer"],
     ["status_next", "text"],
     ["status_due", "integer"],
     ["waiting_kind", "text"],

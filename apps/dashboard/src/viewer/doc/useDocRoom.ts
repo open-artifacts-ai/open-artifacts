@@ -1,7 +1,19 @@
-import { AUTH, R, retryAfterFromClose } from "@oa/shared";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  AUTH,
+  DESKTOP_LOCAL_SYNC_FLAG,
+  R,
+  retryAfterFromClose,
+} from "@oa/shared";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
+import { useFlag, useMePassiveQuery } from "../../api/useFlag";
+import {
+  attachOfflineDocPersistence,
+  OFFLINE_CACHE_ORIGIN,
+  type OfflineDocPersistenceHandle,
+  type OfflineDocStorage,
+} from "./offlinePersistence";
 
 /** Outgoing doc updates are merged and sent at most this often. */
 export const UPDATE_BATCH_MS = 75;
@@ -252,6 +264,12 @@ export interface RoomProvider {
   ) => void;
 }
 
+export interface OfflineDocPersistenceConfig {
+  readonly userId: string;
+  readonly artifactId: string;
+  readonly storage?: OfflineDocStorage;
+}
+
 export interface DocRoom {
   ydoc: Y.Doc;
   provider: RoomProvider;
@@ -265,6 +283,11 @@ export interface DocRoom {
   onVersion(cb: (e: VersionEvent) => void): () => void;
   /** Transient agent edit range notifications from DocRoom.applyOps (#2118). */
   onAgentEdit(cb: (e: AgentEditEvent) => void): () => void;
+  /**
+   * Attaches offline IndexedDB persistence lazily without tearing down the
+   * WebSocket provider. Returns a detach callback.
+   */
+  attachOfflinePersistence(cfg: OfflineDocPersistenceConfig): () => void;
   /**
    * Close and reopen the socket (the "Try again" beside a full room). After
    * signed_out or save_failed: resume, sending the unsent edits.
@@ -352,6 +375,8 @@ export function createDocRoom(
     onResync?: () => void;
     /** Is the viewer still signed in? (A seam; default: GET /me is not 401.) */
     checkAuth?: () => Promise<boolean>;
+    /** Optional per-user offline Yjs IndexedDB persistence (#4270 Slice D2b). */
+    offlinePersistence?: OfflineDocPersistenceConfig | null;
   } = {},
 ): DocRoom {
   const checkAuth = opts.checkAuth ?? defaultCheckAuth;
@@ -483,7 +508,7 @@ export function createDocRoom(
   let awarenessMs = AWARENESS_MS;
   const sendUpdate = provider._updateHandler;
   const onUpdate = (update: Uint8Array, origin: unknown) => {
-    if (origin === provider) return; // came from the server
+    if (origin === provider || origin === OFFLINE_CACHE_ORIGIN) return;
     buffer = buffer ? Y.mergeUpdates([buffer, update]) : update;
     batchTimer ??= setTimeout(flushUpdates, updateBatchMs);
     publish();
@@ -555,6 +580,73 @@ export function createDocRoom(
   if (sendAwareness) provider.awareness.off("update", sendAwareness as never);
   provider.awareness.on("update", onAwareness);
 
+  let persistence: OfflineDocPersistenceHandle | null = null;
+  let boundUserId: string | null = null;
+  let pendingHydratedDiff: Uint8Array | null = null;
+  const purgeOfflineCache = () => {
+    void persistence?.purge();
+  };
+  const shouldPurgeOnEnd = (why: RoomEnd): boolean =>
+    why === "access_removed" ||
+    why === "not_found" ||
+    why === "bad_frame" ||
+    (why === "signed_out" && endSaved === true);
+  const bindOfflinePersistence = (
+    cfg: OfflineDocPersistenceConfig,
+  ): (() => void) => {
+    if (destroyed) return () => {};
+    if (boundUserId !== null && boundUserId !== cfg.userId) {
+      // Never re-key an existing Y.Doc to a different authenticated user.
+      persistence?.destroy(true);
+      persistence = null;
+      return () => {};
+    }
+    boundUserId = cfg.userId;
+    persistence?.destroy(false);
+    const handle = attachOfflineDocPersistence(ydoc, {
+      userId: cfg.userId,
+      artifactId: cfg.artifactId,
+      storage: cfg.storage,
+      onHydrated: (diff) => {
+        if (
+          destroyed ||
+          ended ||
+          !diff ||
+          diff.byteLength <= 2 ||
+          role === "read"
+        ) {
+          return;
+        }
+        unsent = true;
+        if (connected && role !== null) {
+          if (updateAcks) awaitingAcks++;
+          sendUpdate?.(diff, null);
+          if (synced) {
+            unsent = false;
+            draining = true;
+            clearTimeout(drainTimer);
+            drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+          }
+        } else {
+          pendingHydratedDiff = pendingHydratedDiff
+            ? Y.mergeUpdates([pendingHydratedDiff, diff])
+            : diff;
+        }
+        publish();
+      },
+    });
+    persistence = handle;
+    return () => {
+      if (persistence === handle) {
+        persistence = null;
+      }
+      handle.destroy(false);
+    };
+  };
+  if (opts.offlinePersistence) {
+    bindOfflinePersistence(opts.offlinePersistence);
+  }
+
   // Server error frames are JSON text; y-websocket would parse them as binary.
   const wrapped = new WeakSet<object>();
   const watchSocket = () => {
@@ -571,6 +663,9 @@ export function createDocRoom(
       const stop = (why: RoomEnd) => {
         clearConnectionDelay();
         ended = why;
+        if (shouldPurgeOnEnd(why)) {
+          purgeOfflineCache();
+        }
         provider.disconnect?.();
         publish();
       };
@@ -749,7 +844,23 @@ export function createDocRoom(
               } else endRoom("save_failed");
             });
           }
-          if (role === "edit" || role === "suggest") hadEdit = true;
+          if (role === "edit" || role === "suggest") {
+            hadEdit = true;
+            if (pendingHydratedDiff && connected && !ended) {
+              const queued = pendingHydratedDiff;
+              pendingHydratedDiff = null;
+              if (updateAcks) awaitingAcks++;
+              sendUpdate?.(queued, null);
+              if (synced) {
+                unsent = false;
+                draining = true;
+                clearTimeout(drainTimer);
+                drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+              }
+            }
+          } else {
+            pendingHydratedDiff = null;
+          }
           reason =
             frame.reason === "room_full" || frame.reason === "access"
               ? frame.reason
@@ -833,6 +944,7 @@ export function createDocRoom(
           // (once). The editor is read-only meanwhile and after.
           if (error === DOC_TOO_LARGE_CODE && !resynced) {
             resynced = true;
+            purgeOfflineCache();
             setTimeout(() => {
               if (!destroyed) opts.onResync?.();
             }, 0);
@@ -868,7 +980,23 @@ export function createDocRoom(
     // The sync exchange sends everything written while away, but only an
     // edit socket's edits are kept: a read socket's are dropped by the room
     // (#2490), so they are still unsent.
-    if (state && connected && role !== "read") unsent = false;
+    if (state && connected) {
+      if (role === "edit" || role === "suggest") {
+        if (pendingHydratedDiff && !ended) {
+          const queued = pendingHydratedDiff;
+          pendingHydratedDiff = null;
+          if (updateAcks) awaitingAcks++;
+          sendUpdate?.(queued, null);
+          draining = true;
+          clearTimeout(drainTimer);
+          drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+        }
+        unsent = false;
+      } else if (role === "read" && !hadEdit) {
+        pendingHydratedDiff = null;
+        unsent = false;
+      }
+    }
     publish();
   };
   // Signed in again: reopen the socket. The sync exchange sends what the
@@ -877,6 +1005,9 @@ export function createDocRoom(
   function endRoom(why: RoomEnd) {
     clearConnectionDelay();
     ended = why;
+    if (shouldPurgeOnEnd(why)) {
+      purgeOfflineCache();
+    }
     provider.disconnect?.();
     publish();
   }
@@ -909,6 +1040,7 @@ export function createDocRoom(
       agentEditListeners.add(cb);
       return () => agentEditListeners.delete(cb);
     },
+    attachOfflinePersistence: bindOfflinePersistence,
     reconnect() {
       if (destroyed) return;
       if (ended === "signed_out" || ended === "save_failed") {
@@ -954,6 +1086,9 @@ export function createDocRoom(
       provider.off("sync", onSync);
       listeners.clear();
       versionListeners.clear();
+      persistence?.destroy(discard);
+      persistence = null;
+      pendingHydratedDiff = null;
       provider.destroy();
       ydoc.destroy();
     },
@@ -986,7 +1121,22 @@ export function useDocRoom(
   checkAuth?: () => Promise<boolean>,
 ): { room: DocRoom | null } & DocSnapshot {
   const [room, setRoom] = useState<DocRoom | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: makeProvider and checkAuth are stable seams.
+  const offlineSyncEnabled = useFlag(DESKTOP_LOCAL_SYNC_FLAG);
+  const viewerId = useMePassiveQuery().data?.user?.id ?? null;
+  const prevViewerRef = useRef<string | null>(null);
+  const roomEpochRef = useRef(0);
+  if (
+    viewerId !== null &&
+    prevViewerRef.current !== null &&
+    viewerId !== prevViewerRef.current
+  ) {
+    roomEpochRef.current += 1;
+  }
+  if (viewerId !== null) {
+    prevViewerRef.current = viewerId;
+  }
+  const roomEpoch = roomEpochRef.current;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: makeProvider and checkAuth are stable seams; roomEpoch forces recreation on user switch.
   useEffect(() => {
     let current: DocRoom;
     const open = (error?: string | null) => {
@@ -1009,7 +1159,11 @@ export function useDocRoom(
       current.destroy();
       setRoom(null);
     };
-  }, [artifactId]);
+  }, [artifactId, roomEpoch]);
+  useEffect(() => {
+    if (!room || !offlineSyncEnabled || !viewerId) return;
+    return room.attachOfflinePersistence({ userId: viewerId, artifactId });
+  }, [room, artifactId, offlineSyncEnabled, viewerId]);
   const snap = useSyncExternalStore(
     room ? room.subscribe : none,
     room ? room.getSnapshot : () => IDLE,
