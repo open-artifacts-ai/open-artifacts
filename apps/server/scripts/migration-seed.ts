@@ -86,6 +86,7 @@ export const SHAPE = {
   bus_machines: 20_000,
   bus_machine_updates: 10_000,
   bus_device_codes: 500,
+  desktop_auth_codes: 500,
   login_codes: 2_000,
   revoked_sessions: 5_000, // #3874: revoked browser session tombstones (30-day TTL)
   oauth_kv: 100_000,
@@ -1299,6 +1300,24 @@ export const RULES: Record<string, Rule> = {
         user_id: approved && u ? u.id : null,
         approved_at: approved ? c.time() : null,
         denied_at: null,
+      };
+    },
+  },
+  desktop_auth_codes: {
+    rows: (c) => c.count("desktop_auth_codes"),
+    row(i, c) {
+      const u = c.users[(i * 7) % c.users.length];
+      if (!u) return null;
+      const at = c.time();
+      return {
+        token_hash: `${c.id("da")}${i}`,
+        kind: i % 2 === 0 ? "consent" : "code",
+        user_id: u.id,
+        redirect_uri: `http://127.0.0.1:${40000 + (i % 10000)}/auth/callback`,
+        code_challenge: `${c.id("cc")}${i}`.padEnd(43, "a").slice(0, 43),
+        state: `${c.id("st")}${i}`.padEnd(24, "b").slice(0, 24),
+        created_at: at,
+        expires_at: at + 300_000,
       };
     },
   },

@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.418.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.417.0...v0.418.0) (2026-12-11)
+
+
+### Features
+
+* **local-sync:** live watcher, atomic writer, two-way Yjs sync engine & REST client ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4305](https://github.com/open-artifacts-ai/open-artifacts/issues/4305)) ([0ab2414](https://github.com/open-artifacts-ai/open-artifacts/commit/0ab2414d55ee46fa23bca8d7f755d2f34f8d94d7))
+
+
+### Bug Fixes
+
+* **e2e:** T19 staging sidebar selectors for the GA folders rail ([#4311](https://github.com/open-artifacts-ai/open-artifacts/issues/4311)) ([a953ed2](https://github.com/open-artifacts-ai/open-artifacts/commit/a953ed2bc17c3a553271610ab13bd0dfd727da3d))
+
 ## [0.417.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.416.1...v0.417.0) (2026-12-10)
 
 
