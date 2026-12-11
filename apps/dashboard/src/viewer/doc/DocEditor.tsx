@@ -1,4 +1,4 @@
-import type { ArtifactAgent } from "@oa/shared";
+import { type ArtifactAgent, DOCS_IMAGES_FLAG } from "@oa/shared";
 import { Button } from "@oa/ui/shadcn";
 import { QueryClientContext } from "@tanstack/react-query";
 import { EditorContent, useEditor } from "@tiptap/react";
@@ -18,9 +18,11 @@ import {
 } from "react";
 import type * as Y from "yjs";
 import { useArtifactAgents } from "../../api/comments";
+import { useFlag } from "../../api/useFlag";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
+import { DocImagePasteDrop } from "./DocImageNode";
 import {
   DocLoadingSkeleton,
   useDocLoadingPhase,
@@ -475,9 +477,17 @@ function Loaded({
   const liveAgents =
     suggestingEnabled && hasQueryClient ? agentsState.agents : EMPTY_AGENTS;
   const agentsReady = suggestingEnabled && hasQueryClient && agentsState.ready;
+  const imagesEnabled = useFlag(DOCS_IMAGES_FLAG);
+  const imagesEnabledRef = useRef(imagesEnabled);
+  imagesEnabledRef.current = imagesEnabled;
+
   const extensions = useMemo(
     () => [
       ...contentExtensions({ suggestingEnabled }),
+      DocImagePasteDrop.configure({
+        artifactId,
+        enabledRef: imagesEnabledRef,
+      }),
       ...collabExtensions({
         ydoc: room.ydoc,
         provider: room.provider,
@@ -492,7 +502,7 @@ function Loaded({
           : {}),
       }),
     ],
-    [room, user, outsider, suggestingEnabled, getSuggestingState],
+    [room, user, outsider, suggestingEnabled, getSuggestingState, artifactId],
   );
   const editor = useEditor(
     {

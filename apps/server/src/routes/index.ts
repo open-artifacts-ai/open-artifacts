@@ -24,6 +24,7 @@ import { mountCommentUnsub } from "./comment-unsub.js";
 import { mountComments } from "./comments.js";
 import { mountDesktopAuth } from "./desktop-auth.js";
 import { mountDirectory } from "./directory.js";
+import { mountDocImages } from "./doc-images.js";
 import { mountFolders } from "./folders.js";
 import { mountGithub } from "./github.js";
 import { mountInboxSearch } from "./inbox-search.js";
@@ -70,6 +71,7 @@ export function mountRoutes(app: AppType): void {
   mountArtifacts(app);
   mountPins(app);
   mountAttachments(app);
+  mountDocImages(app);
   mountEsigning(app);
   mountFolders(app);
   mountUploads(app);

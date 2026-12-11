@@ -53,6 +53,9 @@ import { z } from "zod";
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
  * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
  * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
+ * doc image upload and fetch routes 404, the Image trigger is omitted from
+ * the floating bottom bar, and paste/drop ignores images (fail closed).
  * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
  * the attachment routes 404, `attachTo` and the attach tools are refused,
  * no attachment fields are returned and no read access is inherited from an
@@ -101,6 +104,8 @@ export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 /** Runtime flag key for click-to-relink agent on published pages (#4286). */
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
+/** Runtime flag key for inline images in Docs (#4400). */
+export const DOCS_IMAGES_FLAG = "docs.images" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -130,6 +135,7 @@ export const RUNTIME_FLAGS = [
   ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
   RELINK_AGENT_FLAG,
+  DOCS_IMAGES_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -187,6 +193,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
+  [DOCS_IMAGES_FLAG]: false,
 };
 
 /**
@@ -223,6 +230,7 @@ export const RuntimeFlagsSchema = z.object({
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
+  [DOCS_IMAGES_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -395,6 +403,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
+  [DOCS_IMAGES_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
