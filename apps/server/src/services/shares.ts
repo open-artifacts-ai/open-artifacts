@@ -64,6 +64,7 @@ import { getSettings } from "./members.js";
 import { outsideAddress, outsideSharingOn } from "./outside.js";
 import { guestRecipients, shareReach } from "./reach.js";
 import { memberIdOfEmail } from "./teammates.js";
+import { shownEffectiveName } from "./users.js";
 
 export const MAX_SHARES = 200;
 
@@ -115,6 +116,9 @@ export async function listShares(
       ustatus: users.status,
       rm: users.restrictedManual,
       rs: users.restrictedSync,
+      uname: users.name,
+      udisplayName: users.displayName,
+      uhandle: users.handle,
     })
     .from(shares)
     .leftJoin(users, eq(users.email, shares.email))
@@ -152,6 +156,16 @@ export async function listShares(
         })
           ? r.uid
           : null,
+      // #4281: effective display name and @handle for known users.
+      name:
+        r.uid !== null
+          ? shownEffectiveName({
+              name: r.uname ?? "",
+              displayName: r.udisplayName ?? null,
+              email: r.email,
+            })
+          : null,
+      handle: r.uhandle ?? null,
     })),
   );
   return directShares;
