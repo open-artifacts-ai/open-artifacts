@@ -4077,6 +4077,20 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   display: inline-block;
 }
 
+/* #4232 Slice 3: Suggesting mode selection (DoR Bms6qWKRAGGem2U9 v3 `.canvas-suggesting`). */
+.canvas-suggesting .oa-slides-cv-el.selected {
+  border-color: #5bc77f;
+  background: rgba(91, 199, 127, 0.08);
+}
+
+.canvas-suggesting .oa-slides-cv-el.selected .oa-slides-h-dot {
+  border-color: #157a3a;
+}
+
+.canvas-suggesting .oa-slides-cv-el.selected .oa-slides-cv-dim-pill {
+  background: #157a3a;
+}
+
 .oa-slides-fb-t {
   font-weight: 700;
   font-size: 13px;

@@ -381,7 +381,23 @@ export async function checkAnchor(
     throw new ApiError("invalid_anchor", "Invalid anchor", p.error.issues);
   const input = p.data;
   const current = Math.max(1, a.currentVersion);
-  if (input.kind === "note") return { anchor: input, version: current };
+  if (input.kind === "note") {
+    // #4232: a tracked slide edit names its suggestion, slide and element, on a slides page only.
+    if (
+      input.slideEdit &&
+      (!input.suggestionId ||
+        !input.slideId ||
+        !input.elementId ||
+        (await versionFormat(env, a.id, current)) !== "slides")
+    ) {
+      throw new ApiError(
+        "invalid_anchor",
+        "A slide edit needs a slides page, a suggestionId, a slideId and an elementId",
+        [{ path: ["slideEdit"], message: "Not a slide suggestion" }],
+      );
+    }
+    return { anchor: input, version: current };
+  }
   const version = input.version ?? current;
   if (input.kind === "pin") {
     const format = await versionFormat(env, a.id, version);
