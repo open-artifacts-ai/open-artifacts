@@ -825,11 +825,10 @@ export function MemoryFolderView({
 
         {/* #4441: Global drop zone, shown while a project memory is dragged. */}
         {isOwner && memDrag && scope === "project" && folder.parentId && (
+          // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only drop target; the keyboard path is the ••• menu's Move to Global memories.
           <div
             className={`oa-mem-global-zone${dropTargetId === folder.parentId ? " oa-mem-drop-target" : ""}`}
             data-memory-global-drop=""
-            role="group"
-            aria-label="Move to Global memories"
             onDragOver={(e) =>
               handleDragOver(
                 e as unknown as DragEvent,
