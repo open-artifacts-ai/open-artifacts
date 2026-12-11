@@ -22,6 +22,7 @@ import {
   ADAPTER_CAPS,
   type DaemonClient,
   Hello,
+  HelloRefused,
   isMachineToken,
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
@@ -1107,7 +1108,8 @@ type LinkSeen = { key?: string; refused?: boolean };
  * succeed, while writes fail closed on the server with a retryable `not_linked`
  * error until a valid proof is bound on a subsequent call. Once the daemon has
  * confirmed a session's proof, a later transient bind failure still sends that
- * same proof (#4443); only an explicit refusal (a `reason`) withdraws it.
+ * same proof (#4443). Only a missing answer counts as transient: any daemon
+ * answer that does not bind (including a refused hello) withdraws it.
  *
  * Token refreshes are serialized via SingleFlightTokenStore so concurrent
  * sessions never race or invalidate each other's tokens, and revoking the
@@ -1121,8 +1123,8 @@ export class ArtifactsMcpProxy {
   private readonly proofs = new Map<string, string>();
   /**
    * #4443: session keys whose proof the daemon confirmed bound. A later
-   * re-bind that fails transiently (slow or unreachable daemon) still sends
-   * that proof; the server stays the judge of it. An explicit refusal forgets.
+   * re-bind with no answer (slow or unreachable daemon) still sends that
+   * proof; the server stays the judge. Any non-binding answer forgets it.
    */
   private readonly confirmed = new Set<string>();
 
@@ -1211,13 +1213,15 @@ export class ArtifactsMcpProxy {
     // #4443: a slow or unreachable daemon is not a refusal. Keep sending the
     // proof this session already bound instead of none at all.
     const key = seen.key;
-    if (key === undefined) return out;
-    if (seen.refused) {
-      this.confirmed.delete(key);
-      return out;
-    }
+    if (key === undefined || seen.refused) return out;
     const proof = this.confirmed.has(key) ? this.proofs.get(key) : undefined;
     return proof ? { ...out, proof } : out;
+  }
+
+  /** #4443: the daemon answered and did not bind; stop vouching for this session. */
+  private refuse(key: string, seen: LinkSeen): void {
+    seen.refused = true;
+    this.confirmed.delete(key);
   }
 
   private async openLink(
@@ -1292,13 +1296,16 @@ export class ArtifactsMcpProxy {
           this.confirmed.add(session.key);
           return st.late ? { kind } : { proof, kind };
         }
-        // A reason is an explicit refusal (revoked, not_added, wrong_instance).
-        if (r.type === "link_proofed" && r.reason) seen.refused = true;
+        // Any answer but a bind is a refusal, even one that lands late.
+        this.refuse(session.key, seen);
         return { kind };
       } finally {
         clearTimeout(timer);
       }
-    } catch {
+    } catch (e) {
+      // The daemon no longer attests this session: never fall back (#4443).
+      if (e instanceof HelloRefused && seen.key !== undefined)
+        this.refuse(seen.key, seen);
       return kind ? { kind } : {};
     } finally {
       st.client?.close();

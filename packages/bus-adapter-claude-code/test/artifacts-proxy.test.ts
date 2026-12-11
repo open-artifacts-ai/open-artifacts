@@ -14,6 +14,7 @@ import {
   ADAPTER_CAPS,
   type DaemonClient,
   type Hello,
+  HelloRefused,
   LINK_KIND_HEADER,
   LINK_PROOF_HEADER,
 } from "@oa/bus-ipc";
@@ -892,7 +893,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     expect(closedHung).toBe(1);
   });
 
-  it("keeps sending a session's confirmed proof when a later re-bind fails transiently, and drops it on an explicit refusal (#4443)", async () => {
+  it("keeps sending a session's confirmed proof when a later re-bind gets no answer, and drops it on any non-binding answer (#4443)", async () => {
     vi.useFakeTimers();
     const store = new SingleFlightTokenStore({
       getToken: () => "oa_machine_11111111111111111111111111111111",
@@ -911,7 +912,14 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     });
     let current = { key: "claude:s-1", hello: hello("s-1") };
     // What the daemon does on the next link_proof.
-    let mode: "bind" | "hang" | "down" | "unbound" | "revoked" = "bind";
+    let mode:
+      | "bind"
+      | "hang"
+      | "down"
+      | "unbound"
+      | "revoked"
+      | "unattested"
+      | "error" = "bind";
     let n = 0;
     const proxy = new ArtifactsMcpProxy({
       instance: "https://artifacts.example.com",
@@ -921,22 +929,38 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
       random: () => Buffer.alloc(32, ++n),
       connect: async (h) => {
         if (mode === "down") throw new Error("ECONNREFUSED");
+        if (mode === "unattested")
+          throw new HelloRefused({
+            v: 1,
+            id: "hello",
+            type: "error",
+            code: "bad_request",
+            message: "not attested",
+          });
         return fakeDaemonClient({
           caps: [ADAPTER_CAPS.link, ADAPTER_CAPS.linkOrigin],
           onRequest: async () =>
             mode === "hang"
               ? new Promise(() => {})
-              : mode === "unbound"
-                ? { v: 1, id: "1", type: "link_proofed", bound: false }
-                : mode === "revoked"
-                  ? {
-                      v: 1,
-                      id: "1",
-                      type: "link_proofed",
-                      bound: false,
-                      reason: "revoked",
-                    }
-                  : { v: 1, id: "1", type: "link_proofed", bound: true },
+              : mode === "error"
+                ? {
+                    v: 1,
+                    id: "1",
+                    type: "error",
+                    code: "bad_request",
+                    message: "no",
+                  }
+                : mode === "unbound"
+                  ? { v: 1, id: "1", type: "link_proofed", bound: false }
+                  : mode === "revoked"
+                    ? {
+                        v: 1,
+                        id: "1",
+                        type: "link_proofed",
+                        bound: false,
+                        reason: "revoked",
+                      }
+                    : { v: 1, id: "1", type: "link_proofed", bound: true },
         })(h);
       },
       resolveSession: () => current,
@@ -959,7 +983,7 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     // Confirmed bind, then the daemon stalls: the same proof still goes out.
     mode = "bind";
     expect(await call()).toBe(s1);
-    for (const m of ["hang", "down", "unbound"] as const) {
+    for (const m of ["hang", "down"] as const) {
       mode = m;
       expect(await call()).toBe(s1);
     }
@@ -969,12 +993,22 @@ describe("ArtifactsMcpProxy per-session bus linking (#3995)", () => {
     mode = "hang";
     expect(await call()).toBeNull();
 
-    // An explicit refusal forgets the confirmation until a new bind.
+    // Any answer that does not bind (bare or with a reason, an error frame, or
+    // a hello the daemon no longer attests) forgets it until a new bind.
     current = { key: "claude:s-1", hello: hello("s-1") };
-    mode = "revoked";
-    expect(await call()).toBeNull();
-    mode = "hang";
-    expect(await call()).toBeNull();
+    for (const refusal of [
+      "unbound",
+      "revoked",
+      "error",
+      "unattested",
+    ] as const) {
+      mode = "bind";
+      expect(await call()).toBe(s1);
+      mode = refusal;
+      expect(await call()).toBeNull();
+      mode = "hang";
+      expect(await call()).toBeNull();
+    }
     mode = "bind";
     expect(await call()).toBe(s1);
     mode = "hang";
