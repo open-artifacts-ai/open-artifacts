@@ -1,20 +1,16 @@
-import { AUTH, type Me, R, retryAfterFromClose } from "@oa/shared";
 import {
-  QueryClient,
-  QueryClientContext,
-  useQuery,
-} from "@tanstack/react-query";
-import { useContext, useEffect, useState, useSyncExternalStore } from "react";
+  AUTH,
+  DESKTOP_LOCAL_SYNC_FLAG,
+  R,
+  retryAfterFromClose,
+} from "@oa/shared";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
-import { api } from "../../api/client";
-import { DashboardMeSchema } from "../../api/contract";
-import { qk } from "../../api/queries";
-import { useOptionalFlag } from "../../api/useFlag";
+import { useFlag, useMePassiveQuery } from "../../api/useFlag";
 import {
   attachOfflineDocPersistence,
   OFFLINE_CACHE_ORIGIN,
-  OFFLINE_LOCAL_SYNC_FLAG,
   type OfflineDocPersistenceHandle,
   type OfflineDocStorage,
 } from "./offlinePersistence";
@@ -552,13 +548,28 @@ export function createDocRoom(
   provider.awareness.on("update", onAwareness);
 
   let persistence: OfflineDocPersistenceHandle | null = null;
+  let boundUserId: string | null = null;
+  let pendingHydratedDiff: Uint8Array | null = null;
   const purgeOfflineCache = () => {
     void persistence?.purge();
   };
+  const shouldPurgeOnEnd = (why: RoomEnd): boolean =>
+    why === "access_removed" ||
+    why === "not_found" ||
+    why === "bad_frame" ||
+    why === "save_failed" ||
+    (why === "signed_out" && endSaved === true);
   const bindOfflinePersistence = (
     cfg: OfflineDocPersistenceConfig,
   ): (() => void) => {
     if (destroyed) return () => {};
+    if (boundUserId !== null && boundUserId !== cfg.userId) {
+      // Never re-key an existing Y.Doc to a different authenticated user.
+      persistence?.destroy(true);
+      persistence = null;
+      return () => {};
+    }
+    boundUserId = cfg.userId;
     persistence?.destroy(false);
     const handle = attachOfflineDocPersistence(ydoc, {
       userId: cfg.userId,
@@ -566,16 +577,29 @@ export function createDocRoom(
       storage: cfg.storage,
       onHydrated: (diff) => {
         if (
-          !destroyed &&
-          diff &&
-          diff.byteLength > 2 &&
-          connected &&
-          synced &&
-          role !== "read" &&
-          !ended
+          destroyed ||
+          ended ||
+          !diff ||
+          diff.byteLength <= 2 ||
+          role === "read"
         ) {
-          sendUpdate?.(diff, null);
+          return;
         }
+        unsent = true;
+        if (connected && role !== null) {
+          sendUpdate?.(diff, null);
+          if (synced) {
+            unsent = false;
+            draining = true;
+            clearTimeout(drainTimer);
+            drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+          }
+        } else {
+          pendingHydratedDiff = pendingHydratedDiff
+            ? Y.mergeUpdates([pendingHydratedDiff, diff])
+            : diff;
+        }
+        publish();
       },
     });
     persistence = handle;
@@ -605,11 +629,7 @@ export function createDocRoom(
       if (destroyed) return;
       const stop = (why: RoomEnd) => {
         ended = why;
-        if (
-          why === "access_removed" ||
-          why === "not_found" ||
-          (why === "signed_out" && endSaved === true)
-        ) {
+        if (shouldPurgeOnEnd(why)) {
           purgeOfflineCache();
         }
         provider.disconnect?.();
@@ -740,7 +760,22 @@ export function createDocRoom(
               } else endRoom("save_failed");
             });
           }
-          if (role === "edit" || role === "suggest") hadEdit = true;
+          if (role === "edit" || role === "suggest") {
+            hadEdit = true;
+            if (pendingHydratedDiff && connected && !ended) {
+              const queued = pendingHydratedDiff;
+              pendingHydratedDiff = null;
+              sendUpdate?.(queued, null);
+              if (synced) {
+                unsent = false;
+                draining = true;
+                clearTimeout(drainTimer);
+                drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+              }
+            }
+          } else {
+            pendingHydratedDiff = null;
+          }
           reason =
             frame.reason === "room_full" || frame.reason === "access"
               ? frame.reason
@@ -836,7 +871,22 @@ export function createDocRoom(
     // The sync exchange sends everything written while away, but only an
     // edit socket's edits are kept: a read socket's are dropped by the room
     // (#2490), so they are still unsent.
-    if (state && connected && role !== "read") unsent = false;
+    if (state && connected) {
+      if (role !== "read") {
+        if (pendingHydratedDiff && !ended) {
+          const queued = pendingHydratedDiff;
+          pendingHydratedDiff = null;
+          sendUpdate?.(queued, null);
+          draining = true;
+          clearTimeout(drainTimer);
+          drainTimer = setTimeout(pollDrain, DRAIN_POLL_MS);
+        }
+        unsent = false;
+      } else if (!hadEdit) {
+        pendingHydratedDiff = null;
+        unsent = false;
+      }
+    }
     publish();
   };
   // Signed in again: reopen the socket. The sync exchange sends what the
@@ -844,11 +894,7 @@ export function createDocRoom(
   // Stops for good (the socket's close handler has its own stop).
   function endRoom(why: RoomEnd) {
     ended = why;
-    if (
-      why === "access_removed" ||
-      why === "not_found" ||
-      (why === "signed_out" && endSaved === true)
-    ) {
+    if (shouldPurgeOnEnd(why)) {
       purgeOfflineCache();
     }
     provider.disconnect?.();
@@ -926,6 +972,7 @@ export function createDocRoom(
       versionListeners.clear();
       persistence?.destroy(discard);
       persistence = null;
+      pendingHydratedDiff = null;
       provider.destroy();
       ydoc.destroy();
     },
@@ -948,21 +995,6 @@ const IDLE: DocSnapshot = {
 };
 const none = () => () => {};
 
-const EMPTY_QUERY_CLIENT = new QueryClient();
-
-function usePassiveViewerId(): string | null {
-  const client = useContext(QueryClientContext) ?? EMPTY_QUERY_CLIENT;
-  const q = useQuery<Me>(
-    {
-      queryKey: qk.me,
-      queryFn: ({ signal }) => api.get(R.me, DashboardMeSchema, signal),
-      enabled: false,
-    },
-    client,
-  );
-  return q.data?.user?.id ?? null;
-}
-
 /** The room for an artifact: created on mount, destroyed on unmount. */
 export function useDocRoom(
   artifactId: string,
@@ -973,9 +1005,22 @@ export function useDocRoom(
   checkAuth?: () => Promise<boolean>,
 ): { room: DocRoom | null } & DocSnapshot {
   const [room, setRoom] = useState<DocRoom | null>(null);
-  const offlineSyncEnabled = useOptionalFlag(OFFLINE_LOCAL_SYNC_FLAG);
-  const viewerId = usePassiveViewerId();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: makeProvider and checkAuth are stable seams.
+  const offlineSyncEnabled = useFlag(DESKTOP_LOCAL_SYNC_FLAG);
+  const viewerId = useMePassiveQuery().data?.user?.id ?? null;
+  const prevViewerRef = useRef<string | null>(null);
+  const roomEpochRef = useRef(0);
+  if (
+    viewerId !== null &&
+    prevViewerRef.current !== null &&
+    viewerId !== prevViewerRef.current
+  ) {
+    roomEpochRef.current += 1;
+  }
+  if (viewerId !== null) {
+    prevViewerRef.current = viewerId;
+  }
+  const roomEpoch = roomEpochRef.current;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: makeProvider and checkAuth are stable seams; roomEpoch forces recreation on user switch.
   useEffect(() => {
     let current: DocRoom;
     const open = (error?: string | null) => {
@@ -998,7 +1043,7 @@ export function useDocRoom(
       current.destroy();
       setRoom(null);
     };
-  }, [artifactId]);
+  }, [artifactId, roomEpoch]);
   useEffect(() => {
     if (!room || !offlineSyncEnabled || !viewerId) return;
     return room.attachOfflinePersistence({ userId: viewerId, artifactId });

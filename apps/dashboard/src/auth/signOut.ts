@@ -39,7 +39,7 @@ export function useSignOut() {
     }
     clearDisplayNameSkips();
     clearAllCommentDrafts();
-    await clearAllOfflineDocCaches();
+    void clearAllOfflineDocCaches();
     redirect("/sign-in");
   };
 }

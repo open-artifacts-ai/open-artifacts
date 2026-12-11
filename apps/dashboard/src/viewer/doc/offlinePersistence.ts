@@ -1,3 +1,4 @@
+import { DESKTOP_LOCAL_SYNC_FLAG } from "@oa/shared";
 import * as Y from "yjs";
 
 /** IndexedDB database name storing bounded, per-user offline Yjs Doc updates (#4270). */
@@ -12,7 +13,8 @@ const IDX_BY_UPDATED = "by_updated";
 export const OFFLINE_CACHE_ORIGIN = Symbol("oa.offline.doc.cache");
 
 /** Runtime Quonfig flag gating offline Yjs Doc persistence (#4270 Slice D2b). */
-export const OFFLINE_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
+export { DESKTOP_LOCAL_SYNC_FLAG };
+export const OFFLINE_LOCAL_SYNC_FLAG = DESKTOP_LOCAL_SYNC_FLAG;
 
 /** Matches server `DOC_TOO_LARGE` 2 MB ceiling. */
 export const MAX_DOC_CACHE_BYTES = 2 * 1024 * 1024;
@@ -30,7 +32,7 @@ export function offlineDocKey(userId: string, artifactId: string): string {
 export interface OfflineDocStorage {
   readUpdates(docKey: string): Promise<readonly Uint8Array[]>;
   appendUpdate(docKey: string, update: Uint8Array): Promise<number>;
-  replaceWithSnapshot(docKey: string, snapshot: Uint8Array): Promise<void>;
+  replaceWithSnapshot(docKey: string, snapshot: Uint8Array): Promise<boolean>;
   deleteDoc(docKey: string): Promise<void>;
   clearAll(): Promise<void>;
 }
@@ -73,13 +75,17 @@ function requestPromise<T>(req: IDBRequest<T>): Promise<T> {
 }
 
 function txDone(tx: IDBTransaction): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+  const p = new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () =>
       reject(tx.error ?? new Error("IndexedDB transaction error"));
     tx.onabort = () =>
       reject(tx.error ?? new Error("IndexedDB transaction aborted"));
   });
+  // Attach a no-op rejection handler so an earlier requestPromise rejection
+  // followed by tx.onabort never surfaces as an unhandledRejection.
+  p.catch(() => undefined);
+  return p;
 }
 
 function openOfflineDb(idb: IDBFactory, dbName: string): Promise<IDBDatabase> {
@@ -138,6 +144,38 @@ function toUint8Array(raw: unknown): Uint8Array | null {
     return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
   }
   return null;
+}
+
+function mergeValidUpdates(parts: readonly Uint8Array[]): Uint8Array | null {
+  if (parts.length === 0) return null;
+  if (parts.length === 1) {
+    try {
+      const only = parts[0] as Uint8Array;
+      Y.mergeUpdates([only]);
+      return only;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return Y.mergeUpdates([...parts]);
+  } catch {
+    const valid: Uint8Array[] = [];
+    for (const part of parts) {
+      try {
+        Y.mergeUpdates([part]);
+        valid.push(part);
+      } catch {
+        // Drop corrupt individual row while retaining valid rows.
+      }
+    }
+    if (valid.length === 0) return null;
+    try {
+      return Y.mergeUpdates(valid);
+    } catch {
+      return null;
+    }
+  }
 }
 
 /**
@@ -232,8 +270,11 @@ export function createIndexedDbDocStorage(
     async appendUpdate(docKey: string, update: Uint8Array): Promise<number> {
       try {
         const db = await getDb();
-        if (!db || update.byteLength === 0 || update.byteLength > maxDocBytes) {
+        if (!db || update.byteLength === 0) {
           return 0;
+        }
+        if (update.byteLength > maxDocBytes) {
+          return -1;
         }
         const tx = db.transaction([STORE_UPDATES, STORE_META], "readwrite");
         const done = txDone(tx);
@@ -245,8 +286,40 @@ export function createIndexedDbDocStorage(
           | undefined;
         const nextBytes = (existing?.bytes ?? 0) + update.byteLength;
         if (nextBytes > maxDocBytes) {
+          // Compact existing rows + incoming update in-place instead of freezing the cache.
+          const existingRows = (await requestPromise(
+            updatesStore.index(IDX_BY_DOC).getAll(IDBKeyRange.only(docKey)),
+          )) as UpdateRow[];
+          const parts: Uint8Array[] = [];
+          for (const row of existingRows ?? []) {
+            const bytes = toUint8Array(row?.update);
+            if (bytes && bytes.byteLength > 0) parts.push(bytes);
+          }
+          parts.push(new Uint8Array(update));
+          const merged = mergeValidUpdates(parts);
+          if (!merged || merged.byteLength > maxDocBytes) {
+            // Merged state still exceeds cap: preserve existing rows instead of wiping unsent edits.
+            await done;
+            return -1;
+          }
+          await deleteUpdatesByDocKey(updatesStore, docKey);
+          await requestPromise(
+            updatesStore.add({
+              docKey,
+              update: merged,
+            } satisfies UpdateRow),
+          );
+          await requestPromise(
+            metaStore.put({
+              docKey,
+              updatedAt: nextStamp(),
+              bytes: merged.byteLength,
+              updateCount: 1,
+            } satisfies MetaRow),
+          );
+          await evictLru(updatesStore, metaStore, docKey);
           await done;
-          return existing?.updateCount ?? 0;
+          return 1;
         }
 
         const nextCount = (existing?.updateCount ?? 0) + 1;
@@ -275,38 +348,60 @@ export function createIndexedDbDocStorage(
     async replaceWithSnapshot(
       docKey: string,
       snapshot: Uint8Array,
-    ): Promise<void> {
+    ): Promise<boolean> {
       try {
         const db = await getDb();
-        if (!db) return;
+        if (!db) return false;
         const tx = db.transaction([STORE_UPDATES, STORE_META], "readwrite");
         const done = txDone(tx);
         const updatesStore = tx.objectStore(STORE_UPDATES);
         const metaStore = tx.objectStore(STORE_META);
 
-        await deleteUpdatesByDocKey(updatesStore, docKey);
-        if (snapshot.byteLength > 0 && snapshot.byteLength <= maxDocBytes) {
-          await requestPromise(
-            updatesStore.add({
-              docKey,
-              update: new Uint8Array(snapshot),
-            } satisfies UpdateRow),
-          );
-          await requestPromise(
-            metaStore.put({
-              docKey,
-              updatedAt: nextStamp(),
-              bytes: snapshot.byteLength,
-              updateCount: 1,
-            } satisfies MetaRow),
-          );
-          await evictLru(updatesStore, metaStore, docKey);
-        } else {
-          await requestPromise(metaStore.delete(docKey));
+        // Read existing rows in the same transaction so compaction never wipes
+        // another tab's concurrently appended offline edits.
+        const existingRows = (await requestPromise(
+          updatesStore.index(IDX_BY_DOC).getAll(IDBKeyRange.only(docKey)),
+        )) as UpdateRow[];
+        const parts: Uint8Array[] = [];
+        for (const row of existingRows ?? []) {
+          const bytes = toUint8Array(row?.update);
+          if (bytes && bytes.byteLength > 0) parts.push(bytes);
         }
+        if (snapshot.byteLength > 0) {
+          parts.push(new Uint8Array(snapshot));
+        }
+        const merged = mergeValidUpdates(parts);
+        if (
+          !merged ||
+          merged.byteLength === 0 ||
+          merged.byteLength > maxDocBytes
+        ) {
+          // Never delete existing rows when merged snapshot exceeds the cap.
+          await done;
+          return false;
+        }
+
+        await deleteUpdatesByDocKey(updatesStore, docKey);
+        await requestPromise(
+          updatesStore.add({
+            docKey,
+            update: merged,
+          } satisfies UpdateRow),
+        );
+        await requestPromise(
+          metaStore.put({
+            docKey,
+            updatedAt: nextStamp(),
+            bytes: merged.byteLength,
+            updateCount: 1,
+          } satisfies MetaRow),
+        );
+        await evictLru(updatesStore, metaStore, docKey);
         await done;
+        return true;
       } catch {
         // Ignore storage errors (private browsing / quota).
+        return false;
       }
     },
 
@@ -340,18 +435,25 @@ export function createIndexedDbDocStorage(
   };
 }
 
-/** Wipes all offline cached Yjs Docs from IndexedDB (called on explicit sign-out). */
-export async function clearAllOfflineDocCaches(
+/**
+ * Wipes all offline cached Yjs Docs from IndexedDB (called on explicit sign-out).
+ * Uses `deleteDatabase` directly so IndexedDB is never created on flag-off users.
+ */
+export function clearAllOfflineDocCaches(
   idb: IDBFactory | null | undefined = defaultIdbFactory(),
   dbName = OFFLINE_DOC_DB_NAME,
 ): Promise<void> {
-  if (!idb) return;
-  try {
-    const storage = createIndexedDbDocStorage(idb, { dbName });
-    await storage.clearAll();
-  } catch {
-    // Ignore storage errors on sign-out.
-  }
+  if (!idb) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    try {
+      const req = idb.deleteDatabase(dbName);
+      req.onsuccess = () => resolve();
+      req.onerror = () => resolve();
+      req.onblocked = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -374,6 +476,8 @@ export interface AttachOfflineDocPersistenceOptions {
    * if hydration contributed nothing new.
    */
   readonly onHydrated?: (diffFromBefore: Uint8Array | null) => void;
+  /** Invoked when a doc's compacted offline state exceeds `maxDocBytes`. */
+  readonly onCapExceeded?: () => void;
 }
 
 export interface OfflineDocPersistenceHandle {
@@ -417,9 +521,16 @@ export function attachOfflineDocPersistence(
     return enqueue(async () => {
       if (purged) return;
       const count = await storage.appendUpdate(docKey, toWrite);
+      if (count < 0) {
+        opts.onCapExceeded?.();
+        return;
+      }
       if (count >= compactThreshold && !purged && !destroyed) {
         const snapshot = Y.encodeStateAsUpdate(ydoc);
-        await storage.replaceWithSnapshot(docKey, snapshot);
+        const stored = await storage.replaceWithSnapshot(docKey, snapshot);
+        if (!stored) {
+          opts.onCapExceeded?.();
+        }
       }
     });
   };
@@ -440,11 +551,11 @@ export function attachOfflineDocPersistence(
     try {
       const updates = await storage.readUpdates(docKey);
       if (destroyed || purged || updates.length === 0) return;
+      // Validate & merge before mutating ydoc so corrupt rows never leave partial state.
+      const merged = Y.mergeUpdates([...updates]);
       const beforeSv = Y.encodeStateVector(ydoc);
       ydoc.transact(() => {
-        for (const u of updates) {
-          Y.applyUpdate(ydoc, u, OFFLINE_CACHE_ORIGIN);
-        }
+        Y.applyUpdate(ydoc, merged, OFFLINE_CACHE_ORIGIN);
       }, OFFLINE_CACHE_ORIGIN);
       const afterSv = Y.encodeStateVector(ydoc);
       const diff = bytesEqual(beforeSv, afterSv)
@@ -452,7 +563,9 @@ export function attachOfflineDocPersistence(
         : Y.encodeStateAsUpdate(ydoc, beforeSv);
       opts.onHydrated?.(diff);
     } catch {
-      // Never fail room initialization if IndexedDB hydration fails.
+      // Purge corrupt rows so subsequent opens don't repeatedly fail, while keeping
+      // persistence enabled for future valid edits in this session.
+      void enqueue(() => storage.deleteDoc(docKey));
     }
   })();
 

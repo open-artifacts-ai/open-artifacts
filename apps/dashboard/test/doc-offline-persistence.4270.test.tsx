@@ -4,7 +4,10 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { api } from "../src/api/client";
 import { qk } from "../src/api/queries";
+import { RedirectProvider } from "../src/auth/redirect";
+import { useSignOut } from "../src/auth/signOut";
 import {
   attachOfflineDocPersistence,
   COMPACT_UPDATE_THRESHOLD,
@@ -54,11 +57,18 @@ function createMemoryDocStorage(
     },
     async appendUpdate(docKey, update) {
       calls.append += 1;
+      if (update.byteLength > maxDocBytes) return -1;
       const cur = meta.get(docKey) ?? { bytes: 0, updatedAt: 0 };
-      if (cur.bytes + update.byteLength > maxDocBytes) {
-        return updates.get(docKey)?.length ?? 0;
-      }
       const list = updates.get(docKey) ?? [];
+      if (cur.bytes + update.byteLength > maxDocBytes) {
+        const merged = Y.mergeUpdates([...list, update]);
+        if (merged.byteLength > maxDocBytes) {
+          return -1;
+        }
+        updates.set(docKey, [merged]);
+        meta.set(docKey, { bytes: merged.byteLength, updatedAt: ++clock });
+        return 1;
+      }
       list.push(new Uint8Array(update));
       updates.set(docKey, list);
       meta.set(docKey, {
@@ -81,13 +91,14 @@ function createMemoryDocStorage(
     },
     async replaceWithSnapshot(docKey, snapshot) {
       calls.replace += 1;
-      if (snapshot.byteLength > maxDocBytes) {
-        updates.delete(docKey);
-        meta.delete(docKey);
-        return;
+      const existing = updates.get(docKey) ?? [];
+      const merged = Y.mergeUpdates([...existing, snapshot]);
+      if (merged.byteLength === 0 || merged.byteLength > maxDocBytes) {
+        return false;
       }
-      updates.set(docKey, [new Uint8Array(snapshot)]);
-      meta.set(docKey, { bytes: snapshot.byteLength, updatedAt: ++clock });
+      updates.set(docKey, [merged]);
+      meta.set(docKey, { bytes: merged.byteLength, updatedAt: ++clock });
+      return true;
     },
     async deleteDoc(docKey) {
       calls.del += 1;
@@ -105,7 +116,13 @@ function createMemoryDocStorage(
 }
 
 /** Minimal synchronous-request fake IDBFactory to test createIndexedDbDocStorage directly. */
-function createFakeIdbFactory(opts: { failOpenWith?: Error } = {}): IDBFactory {
+function createFakeIdbFactory(
+  opts: {
+    failOpenWith?: Error;
+    failAddWith?: Error;
+    hangDeleteDatabase?: boolean;
+  } = {},
+): IDBFactory {
   type Row = Record<string, unknown>;
   const stores = new Map<string, Map<string | number, Row>>();
   let autoId = 0;
@@ -131,7 +148,11 @@ function createFakeIdbFactory(opts: { failOpenWith?: Error } = {}): IDBFactory {
 
   const makeStore = (
     name: string,
-    txHooks?: { onStart: () => void; onEnd: () => void },
+    txHooks?: {
+      onStart: () => void;
+      onEnd: () => void;
+      onAbort: (err: Error) => void;
+    },
   ) => {
     const map = stores.get(name) ?? new Map<string | number, Row>();
     stores.set(name, map);
@@ -148,11 +169,11 @@ function createFakeIdbFactory(opts: { failOpenWith?: Error } = {}): IDBFactory {
         try {
           req.result = run();
           req.onsuccess?.(new Event("success"));
+          txHooks?.onEnd();
         } catch (err) {
           req.error = err as DOMException;
           req.onerror?.(new Event("error"));
-        } finally {
-          txHooks?.onEnd();
+          txHooks?.onAbort(err instanceof Error ? err : new Error(String(err)));
         }
       });
       return req as unknown as IDBRequest<T>;
@@ -210,6 +231,7 @@ function createFakeIdbFactory(opts: { failOpenWith?: Error } = {}): IDBFactory {
         }),
       add: (val: Row) =>
         trackedReq(() => {
+          if (opts.failAddWith) throw opts.failAddWith;
           const id = ++autoId;
           map.set(id, { ...val, id });
           return id;
@@ -278,12 +300,20 @@ function createFakeIdbFactory(opts: { failOpenWith?: Error } = {}): IDBFactory {
           pending = Math.max(0, pending - 1);
           if (pending === 0) scheduleCompleteCheck();
         },
+        onAbort: (err: Error) => {
+          if (completed) return;
+          completed = true;
+          tx.error = err as unknown as DOMException;
+          queueMicrotask(() => {
+            tx.onabort?.(new Event("abort"));
+          });
+        },
       };
       const tx = {
         oncomplete: null as ((ev: Event) => void) | null,
         onerror: null as ((ev: Event) => void) | null,
         onabort: null as ((ev: Event) => void) | null,
-        error: null,
+        error: null as DOMException | null,
         objectStore: (name: string) => makeStore(name, txHooks),
       };
       scheduleCompleteCheck();
@@ -316,10 +346,20 @@ function createFakeIdbFactory(opts: { failOpenWith?: Error } = {}): IDBFactory {
       });
       return req as unknown as IDBOpenDBRequest;
     },
-    deleteDatabase: () =>
-      makeReq(() => {
+    deleteDatabase: () => {
+      if (opts.hangDeleteDatabase) {
+        return {
+          result: undefined,
+          error: null,
+          onsuccess: null,
+          onerror: null,
+          onblocked: null,
+        } as unknown as IDBOpenDBRequest;
+      }
+      return makeReq(() => {
         stores.clear();
-      }) as unknown as IDBOpenDBRequest,
+      }) as unknown as IDBOpenDBRequest;
+    },
   } as unknown as IDBFactory;
 }
 
@@ -472,7 +512,7 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + PERSIST_DEBOUNCE_MS);
     room1.destroy();
 
-    // Session 2: reopen while STILL offline -> hydrates cached text without marking unsent prematurely,
+    // Session 2: reopen while STILL offline -> hydrates cached text and marks unsent until synced,
     // then reconnects and syncs offline edit cleanly into serverDoc.
     let provider2!: FakeProvider;
     const room2 = createDocRoom(
@@ -758,5 +798,488 @@ describe("offline Yjs Doc persistence (#4270 Slice D2b-2)", () => {
     expect(makeCount).toBe(1);
     expect(openSpy).toHaveBeenCalledTimes(1);
     onHook.unmount();
+  });
+
+  it("B2: tracks hydrated edits as unsent across handshake races and preserves cache on session expiry before sync", async () => {
+    // B2(a): Hydration arrives AFTER connect + hello (edit) + step 1, BEFORE synced === true.
+    const handshakeServer = new Y.Doc();
+    handshakeServer.getText("t").insert(0, "Base ");
+    const cachedDoc = new Y.Doc();
+    Y.applyUpdate(cachedDoc, Y.encodeStateAsUpdate(handshakeServer));
+    cachedDoc.getText("t").insert(5, "HandshakeOffline");
+
+    const waiters: Array<() => void> = [];
+    const delayed = createMemoryDocStorage({
+      delayRead: () =>
+        new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        }),
+    });
+    await delayed.storage.replaceWithSnapshot(
+      offlineDocKey("u_alice", "art_handshake"),
+      Y.encodeStateAsUpdate(cachedDoc),
+    );
+
+    let provider!: FakeProvider;
+    const room = createDocRoom(
+      (ydoc) => {
+        provider = new FakeProvider(ydoc);
+        provider.autoHello = { role: "edit" };
+        provider.server = handshakeServer;
+        return provider;
+      },
+      {
+        offlinePersistence: {
+          userId: "u_alice",
+          artifactId: "art_handshake",
+          storage: delayed.storage,
+        },
+      },
+    );
+
+    // Connect with sync=false (hello received, step 1 exchanged, NOT yet synced).
+    provider.connect(false);
+    Y.applyUpdate(room.ydoc, Y.encodeStateAsUpdate(handshakeServer), provider);
+    expect(room.getSnapshot().synced).toBe(false);
+
+    // Hydration lands while connected but before synced === true.
+    waiters.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(room.getSnapshot().status).toBe("saving");
+    expect(handshakeServer.getText("t").toString()).toBe(
+      "Base HandshakeOffline",
+    );
+
+    provider.completeSync();
+    expect(room.getSnapshot().status).toBe("saved");
+    room.destroy();
+
+    // B2(b): Reopen offline (hydrates unsent edit), then session expires BEFORE sync -> endSaved === false & cache PRESERVED.
+    const memExpire = createMemoryDocStorage();
+    await memExpire.storage.replaceWithSnapshot(
+      offlineDocKey("u_alice", "art_expire_unsent"),
+      Y.encodeStateAsUpdate(cachedDoc),
+    );
+    let expireProvider!: FakeProvider;
+    const expireRoom = createDocRoom(
+      (ydoc) => {
+        expireProvider = new FakeProvider(ydoc);
+        expireProvider.autoHello = null;
+        return expireProvider;
+      },
+      {
+        checkAuth: async () => false,
+        offlinePersistence: {
+          userId: "u_alice",
+          artifactId: "art_expire_unsent",
+          storage: memExpire.storage,
+        },
+      },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(expireRoom.ydoc.getText("t").toString()).toBe(
+      "Base HandshakeOffline",
+    );
+    expireProvider.connect(false);
+    expireProvider.close(4401);
+    expireProvider.connect(false);
+    expireProvider.close(1006);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(expireRoom.getSnapshot().ended).toBe("signed_out");
+    expect(expireRoom.getSnapshot().endSaved).toBe(false);
+    expect(
+      memExpire.updates.has(offlineDocKey("u_alice", "art_expire_unsent")),
+    ).toBe(true);
+    expireRoom.destroy();
+  });
+
+  it("B3: purges cached doc on bad_frame (two 1007 closes) and save_failed (role drop to read)", async () => {
+    const seedRoom = async (
+      artifactId: string,
+      checkAuth?: () => Promise<boolean>,
+    ) => {
+      const mem = createMemoryDocStorage();
+      const seed = new Y.Doc();
+      seed.getText("t").insert(0, "Poisoned offline edit");
+      await mem.storage.replaceWithSnapshot(
+        offlineDocKey("u_alice", artifactId),
+        Y.encodeStateAsUpdate(seed),
+      );
+      let provider!: FakeProvider;
+      const room = createDocRoom(
+        (ydoc) => {
+          provider = new FakeProvider(ydoc);
+          provider.autoHello = { role: "edit" };
+          return provider;
+        },
+        {
+          checkAuth,
+          offlinePersistence: {
+            userId: "u_alice",
+            artifactId,
+            storage: mem.storage,
+          },
+        },
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      return { mem, provider, room };
+    };
+
+    // 1. Two 1007 closes -> bad_frame -> cache purged.
+    const rBad = await seedRoom("art_bad_frame");
+    rBad.provider.connect();
+    rBad.provider.close(1007);
+    await vi.advanceTimersByTimeAsync(0);
+    rBad.provider.close(1007);
+    await Promise.resolve();
+    expect(rBad.room.getSnapshot().ended).toBe("bad_frame");
+    expect(
+      rBad.mem.updates.has(offlineDocKey("u_alice", "art_bad_frame")),
+    ).toBe(false);
+    rBad.room.destroy();
+
+    // 2. Role dropped to read while signed in with unsent edit -> save_failed -> cache purged.
+    const rSaveFail = await seedRoom("art_save_fail", async () => true);
+    rSaveFail.provider.connect();
+    rSaveFail.provider.disconnect();
+    rSaveFail.room.ydoc.getText("t").insert(0, "Rejected ");
+    await vi.advanceTimersByTimeAsync(UPDATE_BATCH_MS + PERSIST_DEBOUNCE_MS);
+    rSaveFail.provider.autoHello = { role: "read" };
+    rSaveFail.provider.connect();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(rSaveFail.room.getSnapshot().ended).toBe("save_failed");
+    expect(
+      rSaveFail.mem.updates.has(offlineDocKey("u_alice", "art_save_fail")),
+    ).toBe(false);
+    rSaveFail.room.destroy();
+  });
+
+  it("S1: sign-out never calls idb.open, never blocks redirect on hanging IDB, and deleteDatabase clears prior cache", async () => {
+    const openSpy = vi.fn();
+    const deleteSpy = vi.fn();
+    const hangingIdb = createFakeIdbFactory({ hangDeleteDatabase: true });
+    const wrappedIdb = {
+      ...hangingIdb,
+      open: (...args: Parameters<IDBFactory["open"]>) => {
+        openSpy();
+        return hangingIdb.open(...args);
+      },
+      deleteDatabase: (...args: Parameters<IDBFactory["deleteDatabase"]>) => {
+        deleteSpy(...args);
+        return hangingIdb.deleteDatabase(...args);
+      },
+    } as unknown as IDBFactory;
+    vi.stubGlobal("indexedDB", wrappedIdb);
+    vi.spyOn(api, "send").mockResolvedValue(undefined as never);
+
+    const redirectSpy = vi.fn();
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(RedirectProvider, { value: redirectSpy }, children);
+    const { result, unmount } = renderHook(() => useSignOut(), { wrapper });
+
+    await act(async () => {
+      await result.current();
+    });
+
+    expect(openSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(redirectSpy).toHaveBeenCalledWith("/sign-in");
+    unmount();
+
+    // Clearing a populated DB via clearAllOfflineDocCaches removes rows without calling idb.open().
+    const popIdb = createFakeIdbFactory();
+    const storage = createIndexedDbDocStorage(popIdb);
+    const seed = new Y.Doc();
+    seed.getText("t").insert(0, "Clear me");
+    await storage.appendUpdate("u1:doc", Y.encodeStateAsUpdate(seed));
+    expect(await storage.readUpdates("u1:doc")).toHaveLength(1);
+
+    const clearOpenSpy = vi.fn();
+    const clearWrapped = {
+      ...popIdb,
+      open: (...args: Parameters<IDBFactory["open"]>) => {
+        clearOpenSpy();
+        return popIdb.open(...args);
+      },
+    } as unknown as IDBFactory;
+    await clearAllOfflineDocCaches(clearWrapped);
+    expect(clearOpenSpy).not.toHaveBeenCalled();
+    expect(await storage.readUpdates("u1:doc")).toEqual([]);
+  });
+
+  it("S2 + S3: compaction merges other tabs' offline rows, overflow compacts in-place, and over-cap preserves existing rows + signals onCapExceeded", async () => {
+    const fakeIdb = createFakeIdbFactory();
+    const sharedStorage = createIndexedDbDocStorage(fakeIdb, {
+      maxDocBytes: 4096,
+      maxDocs: 10,
+    });
+    const docKey = offlineDocKey("u_alice", "art_multitab");
+
+    // S2: Tab A and Tab B edit the same doc offline; Tab A compacts -> MUST preserve Tab B's row.
+    const tabA = new Y.Doc();
+    const tabB = new Y.Doc();
+    const handleA = attachOfflineDocPersistence(tabA, {
+      userId: "u_alice",
+      artifactId: "art_multitab",
+      storage: sharedStorage,
+      compactThreshold: 2,
+    });
+    await handleA.ready;
+
+    tabA.getText("a").insert(0, "FromTabA-1 ");
+    await vi.advanceTimersByTimeAsync(PERSIST_DEBOUNCE_MS);
+
+    // Tab B appends directly to the same IndexedDB key while Tab A doesn't have Tab B's update in memory.
+    tabB.getText("b").insert(0, "FromTabB-Offline");
+    await sharedStorage.appendUpdate(docKey, Y.encodeStateAsUpdate(tabB));
+
+    // Tab A writes again and triggers compaction (>= compactThreshold).
+    tabA.getText("a").insert(11, "FromTabA-2");
+    await vi.advanceTimersByTimeAsync(PERSIST_DEBOUNCE_MS);
+    await handleA.flush();
+    handleA.destroy();
+    tabA.destroy();
+    tabB.destroy();
+
+    const reopened = new Y.Doc();
+    const reopenHandle = attachOfflineDocPersistence(reopened, {
+      userId: "u_alice",
+      artifactId: "art_multitab",
+      storage: sharedStorage,
+    });
+    await reopenHandle.ready;
+    expect(reopened.getText("a").toString()).toBe("FromTabA-1 FromTabA-2");
+    expect(reopened.getText("b").toString()).toBe("FromTabB-Offline");
+    reopenHandle.destroy();
+    reopened.destroy();
+
+    // S3(a): Repeated overwrites whose cumulative raw bytes (~340B) exceed maxDocBytes (180B)
+    // compact in-place instead of freezing at <50 rows.
+    const capIdb = createFakeIdbFactory();
+    const tightStorage = createIndexedDbDocStorage(capIdb, {
+      maxDocBytes: 180,
+      maxDocs: 10,
+    });
+    const editDoc = new Y.Doc();
+    const tightHandle = attachOfflineDocPersistence(editDoc, {
+      userId: "u_alice",
+      artifactId: "art_tight",
+      storage: tightStorage,
+      compactThreshold: 50,
+    });
+    await tightHandle.ready;
+    for (let i = 0; i < 12; i += 1) {
+      const txt = editDoc.getText("t");
+      editDoc.transact(() => {
+        if (txt.length > 0) txt.delete(0, txt.length);
+        txt.insert(0, `v${i}`);
+      });
+      await vi.advanceTimersByTimeAsync(PERSIST_DEBOUNCE_MS);
+    }
+    await tightHandle.flush();
+    tightHandle.destroy();
+    editDoc.destroy();
+
+    const checkTight = new Y.Doc();
+    const checkHandle = attachOfflineDocPersistence(checkTight, {
+      userId: "u_alice",
+      artifactId: "art_tight",
+      storage: tightStorage,
+    });
+    await checkHandle.ready;
+    expect(checkTight.getText("t").toString()).toBe("v11");
+    checkHandle.destroy();
+    checkTight.destroy();
+
+    // S3(b): When merged state genuinely exceeds maxDocBytes, existing unsent rows are PRESERVED and onCapExceeded fires.
+    const tinyIdb = createFakeIdbFactory();
+    const tinyStorage = createIndexedDbDocStorage(tinyIdb, {
+      maxDocBytes: 40,
+      maxDocs: 10,
+    });
+    const capExceeded = vi.fn();
+    const tinyDoc = new Y.Doc();
+    const tinyHandle = attachOfflineDocPersistence(tinyDoc, {
+      userId: "u_alice",
+      artifactId: "art_overcap",
+      storage: tinyStorage,
+      compactThreshold: 50,
+      onCapExceeded: capExceeded,
+    });
+    await tinyHandle.ready;
+    tinyDoc.getText("t").insert(0, "KeepMe");
+    await vi.advanceTimersByTimeAsync(PERSIST_DEBOUNCE_MS);
+    await tinyHandle.flush();
+
+    // Huge edit exceeding 40 bytes -> onCapExceeded fires, and "KeepMe" is NOT deleted!
+    tinyDoc.getText("t").insert(6, "X".repeat(80));
+    await vi.advanceTimersByTimeAsync(PERSIST_DEBOUNCE_MS);
+    await tinyHandle.flush();
+    expect(capExceeded).toHaveBeenCalled();
+
+    // replaceWithSnapshot over cap also preserves existing rows instead of deleting them!
+    const replaced = await tinyStorage.replaceWithSnapshot(
+      offlineDocKey("u_alice", "art_overcap"),
+      Y.encodeStateAsUpdate(tinyDoc),
+    );
+    expect(replaced).toBe(false);
+    tinyHandle.destroy();
+    tinyDoc.destroy();
+
+    const verifyKept = new Y.Doc();
+    const verifyHandle = attachOfflineDocPersistence(verifyKept, {
+      userId: "u_alice",
+      artifactId: "art_overcap",
+      storage: tinyStorage,
+    });
+    await verifyHandle.ready;
+    expect(verifyKept.getText("t").toString()).toBe("KeepMe");
+    verifyHandle.destroy();
+    verifyKept.destroy();
+  });
+
+  it("S4: switching authenticated viewerId in-SPA recreates the room and refuses cross-user re-attach", async () => {
+    const fakeIdb = createFakeIdbFactory();
+    vi.stubGlobal("indexedDB", fakeIdb);
+
+    const qc = new QueryClient();
+    qc.setQueryData(qk.me, {
+      user: {
+        id: "u_alice",
+        email: "a@example.com",
+        name: "Alice",
+        role: "member",
+      },
+      flags: { [OFFLINE_LOCAL_SYNC_FLAG]: true },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: qc }, children);
+
+    const providers: FakeProvider[] = [];
+    const { result, unmount } = renderHook(
+      () =>
+        useDocRoom("art_switch_user", (_id, ydoc) => {
+          const p = new FakeProvider(ydoc);
+          providers.push(p);
+          return p;
+        }),
+      { wrapper },
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(providers).toHaveLength(1);
+    result.current.room?.ydoc.getText("t").insert(0, "AliceSecret");
+
+    // In-SPA user switch Alice -> Bob MUST recreate the room (new Y.Doc & WebSocket).
+    await act(async () => {
+      qc.setQueryData(qk.me, {
+        user: {
+          id: "u_bob",
+          email: "b@example.com",
+          name: "Bob",
+          role: "member",
+        },
+        flags: { [OFFLINE_LOCAL_SYNC_FLAG]: true },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.resolve();
+    });
+    expect(providers).toHaveLength(2);
+    expect(providers[0]?.destroyed).toBe(true);
+    expect(result.current.room?.ydoc.getText("t").toString()).toBe("");
+    unmount();
+
+    // Direct createDocRoom defense-in-depth: refuses re-attach for a different userId.
+    const mem = createMemoryDocStorage();
+    const directRoom = createDocRoom((ydoc) => new FakeProvider(ydoc), {
+      offlinePersistence: {
+        userId: "u_alice",
+        artifactId: "art_direct",
+        storage: mem.storage,
+      },
+    });
+    await Promise.resolve();
+    directRoom.ydoc.getText("t").insert(0, "AliceOnly");
+    directRoom.attachOfflinePersistence({
+      userId: "u_bob",
+      artifactId: "art_direct",
+      storage: mem.storage,
+    });
+    await vi.advanceTimersByTimeAsync(PERSIST_DEBOUNCE_MS);
+    expect(mem.updates.has(offlineDocKey("u_bob", "art_direct"))).toBe(false);
+    directRoom.destroy();
+  });
+
+  it("S5: swallows tx.onabort without unhandledRejection on QuotaExceededError and purges corrupt rows on hydration", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const quotaIdb = createFakeIdbFactory({
+        failAddWith: new Error("QuotaExceededError"),
+      });
+      const quotaStorage = createIndexedDbDocStorage(quotaIdb);
+      const doc = new Y.Doc();
+      doc.getText("t").insert(0, "Overflow quota");
+      const count = await quotaStorage.appendUpdate(
+        "u_alice:art_quota",
+        Y.encodeStateAsUpdate(doc),
+      );
+      expect(count).toBe(0);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(unhandled).toEqual([]);
+      doc.destroy();
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+
+    // Corrupt row in storage is purged on hydration without poisoning future writes.
+    const corruptIdb = createFakeIdbFactory();
+    const corruptStorage = createIndexedDbDocStorage(corruptIdb);
+    const key = offlineDocKey("u_alice", "art_corrupt");
+    await corruptStorage.appendUpdate(
+      key,
+      new Uint8Array([0xff, 0xff, 0xff, 0xff]),
+    );
+    expect(await corruptStorage.readUpdates(key)).toHaveLength(1);
+
+    const doc = new Y.Doc();
+    const handle = attachOfflineDocPersistence(doc, {
+      userId: "u_alice",
+      artifactId: "art_corrupt",
+      storage: corruptStorage,
+    });
+    await handle.ready;
+    await handle.flush();
+    expect(doc.getText("t").toString()).toBe("");
+    expect(await corruptStorage.readUpdates(key)).toEqual([]);
+
+    // Subsequent valid edits still persist cleanly after the corrupt row was purged.
+    doc.getText("t").insert(0, "FreshValid");
+    await vi.advanceTimersByTimeAsync(PERSIST_DEBOUNCE_MS);
+    await handle.flush();
+    handle.destroy();
+    doc.destroy();
+
+    const verifyDoc = new Y.Doc();
+    const verifyHandle = attachOfflineDocPersistence(verifyDoc, {
+      userId: "u_alice",
+      artifactId: "art_corrupt",
+      storage: corruptStorage,
+    });
+    await verifyHandle.ready;
+    expect(verifyDoc.getText("t").toString()).toBe("FreshValid");
+    verifyHandle.destroy();
+    verifyDoc.destroy();
   });
 });
