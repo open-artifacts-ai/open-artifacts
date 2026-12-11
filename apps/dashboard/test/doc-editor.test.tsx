@@ -1832,12 +1832,19 @@ describe("cursor name flags", () => {
     const fake = p.made.last as NonNullable<typeof p.made.last>;
     act(() => fake.connect());
     const ydoc = fake.doc;
-    act(() => {
-      ydoc.getXmlFragment("default").insert(0, [new Y.XmlElement("paragraph")]);
-    });
-    const para = ydoc.getXmlFragment("default").get(0) as Y.XmlElement;
+    // Insert valid text atomically, then wait for the bound editor to render
+    // it before resolving relative cursor positions against its mapping.
+    const para = new Y.XmlElement("paragraph");
     const text = new Y.XmlText("hello world");
-    act(() => para.insert(0, [text]));
+    para.insert(0, [text]);
+    act(() => {
+      ydoc.getXmlFragment("default").insert(0, [para]);
+    });
+    await waitFor(() =>
+      expect(document.querySelector(".ProseMirror")).toHaveTextContent(
+        "hello world",
+      ),
+    );
     const remote = new Y.Doc();
     const { Awareness, encodeAwarenessUpdate, applyAwarenessUpdate } =
       await import("y-protocols/awareness");
@@ -1848,12 +1855,14 @@ describe("cursor name flags", () => {
       i: number,
       user = { name: "Maya Chen", color: "#c2410c", kind: "user" },
     ) => {
-      ra.setLocalState({ user, cursor: { anchor: at(i), head: at(i) } });
-      applyAwarenessUpdate(
-        fake.awareness,
-        encodeAwarenessUpdate(ra, [ra.clientID]),
-        "remote",
-      );
+      act(() => {
+        ra.setLocalState({ user, cursor: { anchor: at(i), head: at(i) } });
+        applyAwarenessUpdate(
+          fake.awareness,
+          encodeAwarenessUpdate(ra, [ra.clientID]),
+          "remote",
+        );
+      });
     };
     const caret = () =>
       document.querySelector<HTMLElement>(
