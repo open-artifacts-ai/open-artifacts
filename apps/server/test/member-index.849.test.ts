@@ -24,6 +24,7 @@ import {
   memberIndexTick,
   RATE_BACKOFF_MS,
 } from "../src/services/member-index.js";
+import { SYSTEM_ACTOR, setUserStatus } from "../src/services/members.js";
 import { direct, TEST_BROKER_KEY } from "./auth-helpers.js";
 
 // The contract's D2 vectors.
@@ -237,9 +238,6 @@ describe("outbox triggers (migration 0096)", () => {
     const e = uniqEmail("dir");
     const id = await seed(e);
     await env.DB.prepare("delete from member_index_outbox").run();
-    const { setUserStatus, SYSTEM_ACTOR } = await import(
-      "../src/services/members.js"
-    );
     await setUserStatus(E, id, "suspended", "directory_suspend", SYSTEM_ACTOR);
     expect(await outbox()).toContain(e);
   });
