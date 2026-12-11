@@ -363,8 +363,10 @@ test.describe("desktop fine-pointer profile (1280x800)", () => {
         .fontSize,
     ).toBe(13.5);
 
-    // Viewer Ask custom textarea.
-    await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
+    // Viewer Ask custom textarea (the pre-v2 card: comments.ask_cards_v2 pinned off).
+    await page.goto(
+      "/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=comments.ask_cards_v2=false",
+    );
     await page
       .getByRole("button", { name: /asks? for you$/ })
       .first()

@@ -1,9 +1,16 @@
 import { z } from "zod";
 
 /**
- * Runtime rollout flags, owned by Quonfig (#3947). Every flag's compiled
- * default is `false`: one turns on only when Quonfig (or FLAG_OVERRIDES, or
- * the legacy FEATURES env) says so.
+ * Runtime rollout flags, owned by Quonfig (#3947). Compiled defaults
+ * (DEFAULT_RUNTIME_FLAGS) are what an install without Quonfig (self-host,
+ * local dev, tests) gets, and what any key absent from a Quonfig snapshot
+ * keeps:
+ *
+ * - GA flags (`GA_RUNTIME_FLAGS`) default to `true`. The key stays a
+ *   kill-switch: Quonfig or FLAG_OVERRIDES=<key>=false still turns it off,
+ *   until a cleanup PR removes the flag and its off path.
+ * - Experimental and rollout flags default to `false`: one turns on only when
+ *   Quonfig (or FLAG_OVERRIDES, or the legacy FEATURES env) says so.
  *
  * Strict separation: billing/entitlements (TIER_FEATURES, PLAN) and security
  * authz stay authoritative and are never overridden by a runtime flag. These
@@ -45,8 +52,9 @@ import { z } from "zod";
  * `desktop.local_sync`: Local folder sync & offline Yjs Doc persistence (#4270).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
-/** Runtime flag key for server-side PDF export (#3996). */
+/** Runtime flag key for legal e-signing (#4005). */
 export const ESIGNING_FLAG = "artifacts.esigning" as const;
+/** Runtime flag key for server-side PDF export (#3996). */
 export const PDF_EXPORT_FLAG = "artifacts.pdf_export" as const;
 /** Runtime flag key for Docs Suggesting mode & Ask Bar upgrades (#4142). */
 export const DOCS_SUGGESTING_FLAG = "docs.suggesting_and_ask_bar" as const;
@@ -100,31 +108,48 @@ export const RUNTIME_FLAGS = [
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
 
+/**
+ * Generally available flags: compiled default `true`, the Quonfig key kept as
+ * a kill-switch until its cleanup PR (Leo's pick, 2026-12-11).
+ */
+export const GA_RUNTIME_FLAGS = [
+  "folders.enabled",
+  "comments.ask_cards_v2",
+  "asks.phase2",
+  LIBRARY_HEADER_V2_FLAG,
+  INBOX_SEARCH_V2_FLAG,
+  DOCS_SUGGESTING_FLAG,
+  PDF_EXPORT_FLAG,
+] as const satisfies readonly RuntimeFlagKey[];
+
 /** Live telemetry streams runtime flag key (#3998). */
 export const STREAMS_FLAG: RuntimeFlagKey = "artifacts.streams";
 
 /** The full evaluated flag set, one boolean per runtime flag. */
 export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
 
-/** Every runtime flag, compiled to its safe default (all off). */
+/**
+ * Every runtime flag's compiled default: GA flags on, everything else off.
+ * Quonfig can still set a GA flag to `false` as a kill-switch.
+ */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "design.enabled": false,
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
-  "folders.enabled": false,
+  "folders.enabled": true,
   "comments.page_chat": false,
-  "comments.ask_cards_v2": false,
+  "comments.ask_cards_v2": true,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
-  "artifacts.pdf_export": false,
+  "artifacts.pdf_export": true,
   "artifacts.streams": false,
-  "asks.phase2": false,
+  "asks.phase2": true,
   "artifacts.slug_urls": false,
   [ESIGNING_FLAG]: false,
-  [DOCS_SUGGESTING_FLAG]: false,
-  [INBOX_SEARCH_V2_FLAG]: false,
+  [DOCS_SUGGESTING_FLAG]: true,
+  [INBOX_SEARCH_V2_FLAG]: true,
   [INLINE_EDIT_FLAG]: false,
-  [LIBRARY_HEADER_V2_FLAG]: false,
+  [LIBRARY_HEADER_V2_FLAG]: true,
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
@@ -136,7 +161,8 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
 /**
  * Me.flags: every runtime flag, present in full (no secret or rule leaks).
  * Newly added flags default to `false` so a newer dashboard talking to the
- * previous server during deploy skew never rejects `/me`.
+ * previous server during deploy skew never rejects `/me`. That holds for GA
+ * flags too: a server that omits a key predates the feature, so it reads off.
  */
 export const RuntimeFlagsSchema = z.object({
   "design.enabled": z.boolean().default(false),

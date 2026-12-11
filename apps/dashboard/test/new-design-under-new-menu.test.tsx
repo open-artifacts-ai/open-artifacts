@@ -178,12 +178,13 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
       expectBetaPill(item);
       // 16px Lucide Palette icon.
       expect(item.querySelector("svg.lucide-palette.size-4")).not.toBeNull();
-      // Existing items keep their places around it.
+      // Existing items keep their places around it (folders is GA, so New
+      // folder sits last).
       expect(
         within(menu)
           .getAllByRole("menuitem")
           .map((el) => el.getAttribute("data-create-item")),
-      ).toEqual(["doc", "design", "upload"]);
+      ).toEqual(["doc", "design", "upload", "folder"]);
 
       fireEvent.click(item);
       await waitFor(() =>
@@ -216,7 +217,11 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
 
   describe("FolderView legacy + New (library.header_v2 off)", () => {
     it("design.enabled=false: the + New dropdown keeps its items and has no New design", async () => {
-      setupMe({ "folders.enabled": true, "design.enabled": false });
+      setupMe({
+        "folders.enabled": true,
+        "library.header_v2": false,
+        "design.enabled": false,
+      });
       mount(`/f/${FOLDER_ID}`);
       await screen.findByRole("heading", { level: 1, name: "Q4 Launch" });
 
@@ -231,7 +236,11 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
     });
 
     it("design.enabled=true: New design with Beta pill sits after New page and creates a design filed into the folder", async () => {
-      setupMe({ "folders.enabled": true, "design.enabled": true });
+      setupMe({
+        "folders.enabled": true,
+        "library.header_v2": false,
+        "design.enabled": true,
+      });
       const posts = captureDesignPosts("DsgFolder0000001");
       const moves = captureFolderMoves("DsgFolder0000001");
       const router = mount(`/f/${FOLDER_ID}`);
@@ -268,7 +277,11 @@ describe("New design under + New (DoR r46pc5wLrD73YuFX)", () => {
 
     it("390px: the legacy + New sheet holds New design with a Beta pill", async () => {
       mockPhoneViewport(390);
-      setupMe({ "folders.enabled": true, "design.enabled": true });
+      setupMe({
+        "folders.enabled": true,
+        "library.header_v2": false,
+        "design.enabled": true,
+      });
       const posts = captureDesignPosts("DsgFolderMob0001");
       captureFolderMoves("DsgFolderMob0001");
       const router = mount(`/f/${FOLDER_ID}`);

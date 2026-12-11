@@ -195,6 +195,21 @@ beforeEach(() => {
   opts.length = 0;
   viewport(1280);
 });
+
+/**
+ * Kill-switch: comments.ask_cards_v2 is GA (on by default). Tests of the
+ * legacy card pin it off; `me` merges extra /me fields (e.g. a guest role).
+ */
+const askCardsV2Off = (me: object = {}) =>
+  server.use(
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json({
+        ...fixtures.me,
+        ...me,
+        flags: { ...DEFAULT_RUNTIME_FLAGS, "comments.ask_cards_v2": false },
+      }),
+    ),
+  );
 afterEach(() => vi.restoreAllMocks());
 
 installClock();
@@ -325,6 +340,7 @@ describe("asks on the comments column", () => {
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
   });
   it("shows a sign-off split and submits a reason with Not yet", async () => {
+    askCardsV2Off();
     const sam = { id: "sam", kind: "user", name: "Sam", me: false };
     const me = { id: "me", kind: "user", name: "Me", me: true };
     serveThreads(() => [
@@ -391,6 +407,7 @@ describe("asks on the comments column", () => {
   });
 
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
+    askCardsV2Off();
     let answered: unknown = null;
     serveThreads(() => [
       askThread(
@@ -554,6 +571,7 @@ describe("asks on the comments column", () => {
   });
 
   it("omits the letter from the decided line when it equals the label", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         { status: "resolved" },
@@ -584,6 +602,7 @@ describe("asks on the comments column", () => {
   });
 
   it("drops the amber once you have picked", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -605,6 +624,7 @@ describe("asks on the comments column", () => {
   });
 
   it("shows 'You picked B · time · Change' and Change reopens the options", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -630,6 +650,7 @@ describe("asks on the comments column", () => {
   });
 
   it("Change, then another option, sends the new answer and locks again once it lands", async () => {
+    askCardsV2Off();
     let picked = "b";
     let sent: unknown;
     serveThreads(() => [
@@ -675,6 +696,7 @@ describe("asks on the comments column", () => {
   });
 
   it("clears an answer error once the ask shows as answered from elsewhere", async () => {
+    askCardsV2Off();
     let answered = false;
     serveThreads(() => [
       askThread(
@@ -761,6 +783,7 @@ describe("asks on the comments column", () => {
   });
 
   it("collapses a decided, closed ask to one line that toggles, with a reply link", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         { status: "resolved" },
@@ -802,6 +825,7 @@ describe("asks on the comments column", () => {
   });
 
   it("a second Reply on the open thread moves the caret back into the box (#3042 review)", async () => {
+    askCardsV2Off();
     // A decided ask keeps its "Reply to ask for a change" link, which opens the
     // reply box of a thread that is already open: the caret has to come back.
     serveThreads(() => [
@@ -957,6 +981,7 @@ describe("#2381 deciders on the card", () => {
   }
 
   it("someone weighing in sees 'who decides', names inside options, and posts a weigh-in", async () => {
+    askCardsV2Off();
     let answered: unknown = null;
     serveThreads(() => [
       askThread(
@@ -994,6 +1019,7 @@ describe("#2381 deciders on the card", () => {
   });
 
   it("#3796: people weighing in get no Something else row, before or after weighing in", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -1072,7 +1098,8 @@ describe("#2381 deciders on the card", () => {
     );
   };
 
-  it("#3795: default prod (comments.ask_cards_v2: false) keeps legacy after-weigh-in line and Send button", async () => {
+  it("#3795: kill-switch: flag off keeps legacy after-weigh-in line and Send button", async () => {
+    askCardsV2Off();
     const weighed = () =>
       serveThreads(() => [
         askThread(
@@ -1097,14 +1124,7 @@ describe("#2381 deciders on the card", () => {
     cleanup();
 
     // Named guest with flag OFF also sees legacy line (no guest clause).
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          user: { ...fixtures.me.user, role: "guest" },
-        }),
-      ),
-    );
+    askCardsV2Off({ user: { ...fixtures.me.user, role: "guest" } });
     weighed();
     mount(viewerPath(OWNED));
     c = await col();
@@ -1223,6 +1243,7 @@ describe("#2381 deciders on the card", () => {
   });
 
   it("keeps 'Something else' open on failed preset submit with ask_cards_v2 off, and closes it on 1-click preset submit with ask_cards_v2 on", async () => {
+    askCardsV2Off();
     // Flag off: failing preset submit leaves the open own-words editor and its draft visible.
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
@@ -1607,7 +1628,8 @@ describe("#2381 deciders on the card", () => {
     expect(picRecBox.className).not.toContain("border-[var(--oa-success-fg)]");
   });
 
-  it("default prod (comments.ask_cards_v2: false): unselected recommended option has no green highlight, while decided option does", async () => {
+  it("kill-switch: flag off (comments.ask_cards_v2: false): unselected recommended option has no green highlight, while decided option does", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         { id: "t-legacy-open" },
@@ -1709,7 +1731,8 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-own-words-box]")).toBeNull();
   });
 
-  it("names the other decider and keeps the weighers on your own ask (flag off default)", async () => {
+  it("names the other decider and keeps the weighers on your own ask (kill-switch: flag off)", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread({}, { to: [me, sam], decider: me, role: "decide", picks: [] }),
       {
@@ -1730,7 +1753,7 @@ describe("#2381 deciders on the card", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
-    // Default prod (comments.ask_cards_v2: false) preserves pre-v2 rendering.
+    // Kill-switch: flag off (comments.ask_cards_v2: false) preserves pre-v2 rendering.
     expect(
       await within(c).findByText("Sam decides; you can weigh in"),
     ).toBeInTheDocument();
@@ -1927,6 +1950,7 @@ describe("#2381 deciders on the card", () => {
   });
 
   it("hides 'can weigh in' in the post-pass decider bar once the ask is closed", async () => {
+    askCardsV2Off();
     const t = askThread(
       {},
       {
@@ -2241,8 +2265,9 @@ describe("#2381 deciders on the card", () => {
     expect(within(c).queryByText(/Maya weighed in/)).toBeNull();
   });
 
-  // #3800: default prod (comments.ask_cards_v2: false) renders bars only — no faces-under-bar row.
-  it("#3800: default prod (comments.ask_cards_v2: false) omits faces under bars", async () => {
+  // #3800: kill-switch: flag off (comments.ask_cards_v2: false) renders bars only — no faces-under-bar row.
+  it("#3800: kill-switch: flag off (comments.ask_cards_v2: false) omits faces under bars", async () => {
+    askCardsV2Off();
     const lee = person("lee", "Lee");
     const dana = person("dana", "Dana");
     serveThreads(() => [
@@ -2835,7 +2860,8 @@ describe("#2381 deciders on the card", () => {
     expect(detailSpan.className).not.toContain("line-clamp");
   });
 
-  it("#3797: flag OFF (default prod) preserves legacy decided-ask fold bar and Reply link", async () => {
+  it("#3797: kill-switch: flag off preserves legacy decided-ask fold bar and Reply link", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -2875,7 +2901,8 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-ask-decided-foot]")).toBeNull();
   });
 
-  it("#3798: flag OFF (default prod) preserves legacy SignoffSummary", async () => {
+  it("#3798: kill-switch: flag off preserves legacy SignoffSummary", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -2972,7 +2999,7 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-signoff-footnote]")).toBeNull();
   });
 
-  it("#3798: signed-out viewer (/me 401) falls back to legacy SignoffSummary", async () => {
+  it("#3798: signed-out viewer (/me 401) fails closed to legacy SignoffSummary", async () => {
     server.use(
       http.get("*/api/v1/me", () =>
         HttpResponse.json(
@@ -3016,6 +3043,8 @@ describe("#2381 deciders on the card", () => {
     ]);
     mount(viewerPath(OWNED));
     const c = await col();
+    // useFlag fails closed for a viewer /me never describes, so a GA flag's
+    // kill-switch holds for signed-out viewers too (#4323).
     expect(await within(c).findByText(/Sam · Not yet/)).toHaveTextContent(
       "Check the email",
     );
@@ -3401,6 +3430,8 @@ describe("#2381 deciders on the card", () => {
   // #3794: the decision tick sits inside the chosen option beside its title, with
   // that option's weigh-ins in the same box, whoever is looking (mock 72J9 "decided").
   describe("the decision tick is inside the chosen option, for every viewer", () => {
+    // The legacy decided card folds to its decision line: kill-switch path.
+    beforeEach(() => askCardsV2Off());
     const answer = (by: ReturnType<typeof person>) => ({
       optionId: "b",
       by,
@@ -4452,6 +4483,7 @@ describe("#2344 the comment body on an ask", () => {
       expect(b.querySelector("a")).toBeNull();
   });
   it("hides the body when it only repeats the question", async () => {
+    askCardsV2Off();
     serveThreads(() => [withBody("Decision: **WHICH** layout!")]);
     mount(viewerPath(OWNED));
     const c = await col();
@@ -4459,6 +4491,7 @@ describe("#2344 the comment body on an ask", () => {
     expect(c.querySelector("[data-ask-body]")).toBeNull();
   });
   it("#3777: flag OFF preserves exact origin/main behavior by hiding body and More when body repeats the question and appends extra text", async () => {
+    askCardsV2Off();
     serveThreads(() => [withBody("Which layout? Check mobile widths first.")]);
     mount(viewerPath(OWNED));
     const c = await col();
@@ -4527,6 +4560,7 @@ describe("#2344 the comment body on an ask", () => {
     expect(c.querySelector("[data-ask-body]")).toBeNull();
   });
   it("a collapsed decided ask hides the body, expanding shows it", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       withBody(
         STEPS,
@@ -5657,6 +5691,7 @@ describe("@ picker details", () => {
   });
 
   it("does not resend the answer already picked", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -6793,6 +6828,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   });
 
   it("sends { ownWords: { text } } with no optionId, the words trimmed; Send waits for words", async () => {
+    askCardsV2Off();
     let sent: unknown = null;
     serveThreads(() => [askThread({}, OWN)]);
     server.use(
@@ -6837,6 +6873,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   ])(
     "says %s in plain words and keeps the box and the words",
     async (reason, copy) => {
+      askCardsV2Off();
       serveThreads(() => [askThread({}, OWN)]);
       server.use(
         http.post(`*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`, () =>
@@ -6878,6 +6915,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   });
 
   it("after sending: 'You answered in your own words' and the text", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},
@@ -6950,6 +6988,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   });
 
   it("Change reopens the box with the earlier words, and sending again posts the new ones", async () => {
+    askCardsV2Off();
     let sent: unknown = null;
     serveThreads(() => [
       askThread(
@@ -7064,6 +7103,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
     ["a reader", undefined, false, false],
   ] as const) {
     it(`#3796: a stored written weigh-in stays beside a written decision for ${who}`, async () => {
+      askCardsV2Off();
       const priya = {
         kind: "user",
         id: "priya",
@@ -7121,6 +7161,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   }
 
   it("wraps a long unbroken written weigh-in inside its row", async () => {
+    askCardsV2Off();
     const priya = {
       kind: "user",
       id: "priya",
@@ -7179,6 +7220,7 @@ describe("#2895 own words: Something else on every ask (PROVISIONAL contract)", 
   });
 
   it("others see it with the person's name", async () => {
+    askCardsV2Off();
     serveThreads(() => [
       askThread(
         {},

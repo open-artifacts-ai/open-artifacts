@@ -28,16 +28,18 @@ test("published artifacts appear; format filter and search narrow them", {
   await page.goto("/");
   for (const t of [notes, script, site]) await expect(link(t)).toBeVisible();
 
-  await page
-    .getByRole("radiogroup", { name: "Format" })
-    .getByRole("radio", { name: "Markdown" })
-    .click();
+  // library.header_v2 is GA: Format lives in the header's Filter popover.
+  await page.locator("[data-library-filter-trigger]").click();
+  const pop = page.locator("[data-library-filter-popover]");
+  await pop.locator("[data-filter-format='markdown']").click();
   await expect(page).toHaveURL(/format=markdown/);
+  await page.keyboard.press("Escape");
+  await expect(pop).toBeHidden();
   await expect(link(notes)).toBeVisible();
   await expect(link(script)).toHaveCount(0);
   await expect(link(site)).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.getByRole("button", { name: "Clear all" }).click();
   await expect(link(script)).toBeVisible();
 
   // Indexing is async (contract C3): reload the results page until the hit lands.

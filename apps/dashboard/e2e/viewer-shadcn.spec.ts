@@ -154,7 +154,8 @@ for (const scheme of ["light"] as const)
       test("upload buttons and the Create artifact dialog", async ({
         page,
       }, info) => {
-        await page.goto("/");
+        // The legacy header's two upload buttons (library.header_v2 pinned off).
+        await page.goto("/?flags=library.header_v2=false");
         const files = page.getByRole("button", { name: "Upload files" });
         await expect(files).toBeVisible();
         await expect(

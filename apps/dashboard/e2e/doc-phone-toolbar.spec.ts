@@ -1,6 +1,8 @@
 // #2753: the phone doc toolbar stays inside the visible area (keyboard open,
 // panned or not), is solid, and hides with the keyboard closed. The keyboard
 // is faked through the visual viewport. Writes PNGs to SHOTS_DIR when set.
+// The legacy phone toolbar: docs.suggesting_and_ask_bar is GA (the floating
+// bottom bar), so the spec pins it off.
 import type { ChildProcess } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { devices, expect, type Page, test } from "@playwright/test";
@@ -27,7 +29,9 @@ for (const scheme of ["light", "dark"] as const) {
 
     const open = async (page: Page, info: Parameters<typeof startRoom>[0]) => {
       room = await startRoom(info, page, ["--hello", "edit"]);
-      await page.goto(`/a/${ID}?mock=doc`);
+      await page.goto(
+        `/a/${ID}?mock=doc&flags=docs.suggesting_and_ask_bar=false`,
+      );
       await expect(page.locator(".ProseMirror")).toBeVisible();
     };
     /** Fakes the keyboard: the visual viewport shrinks by `px` and pans by `top`. */
@@ -132,7 +136,9 @@ test.describe("landscape 844x390", () => {
     );
   test("the viewer", async ({ page }, info) => {
     room = await startRoom(info, page, ["--hello", "edit"]);
-    await page.goto(`/a/${ID}?mock=doc`);
+    await page.goto(
+      `/a/${ID}?mock=doc&flags=docs.suggesting_and_ask_bar=false`,
+    );
     await expect(page.locator(".ProseMirror")).toBeVisible();
     expect(await noSideScroll(page)).toBe(true);
     if (DIR) {

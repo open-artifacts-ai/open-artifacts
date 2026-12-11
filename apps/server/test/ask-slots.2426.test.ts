@@ -138,7 +138,9 @@ describe("ask slots: the read route", () => {
         view === "list"
           ? { items: [], nextOffset: null, asOf: expect.any(String) }
           : [];
-      expect((await api(app, path, owner.cookie, {}, E)).status).toBe(404);
+      // Kill-switch: asks.phase2 is GA (default on); off still 404s.
+      const off = { ...E, FLAG_OVERRIDES: "asks.phase2=false" };
+      expect((await api(app, path, owner.cookie, {}, off)).status).toBe(404);
       expect((await api(app, path, null, {}, on)).status).toBe(404);
       expect(
         await (await api(app, path, viewer.cookie, {}, on)).json(),

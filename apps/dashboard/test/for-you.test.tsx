@@ -671,9 +671,10 @@ describe("an ask opened in the panel", () => {
 
   it("a closed ask shows its decision", async () => {
     const { panel } = await openAsk("Which plan card is shown first?");
+    // comments.ask_cards_v2 (GA): a decided ask stays a card with a Decided footer (#3797).
     expect(
-      panel.querySelector("[data-for-you-ask] [data-ask-decided]"),
-    ).not.toBeNull();
+      panel.querySelector("[data-for-you-ask] [data-ask-decided-foot]"),
+    ).toHaveTextContent(/^Decided /);
   });
 
   it("an update-level ask opens its card too", async () => {

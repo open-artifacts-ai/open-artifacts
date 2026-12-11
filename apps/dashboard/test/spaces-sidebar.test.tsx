@@ -7,9 +7,32 @@ import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { sharedSpaceName } from "../src/spaces/label";
 import { visibilityHint } from "../src/spaces/SpaceMarker";
-import { calls, installHarness, mount, mountHosted } from "./harness";
+import {
+  calls,
+  installHarness,
+  mount,
+  mountHosted as mountHostedBase,
+} from "./harness";
 
 installHarness();
+
+// This file covers the legacy Spaces sidebar: the kill-switch path with
+// folders.enabled off (on, My Artifacts and Team folders replace it).
+const mountHosted = (
+  path: string,
+  opts: Parameters<typeof mountHostedBase>[1] = true,
+  me: (m: Me) => Me = (m) => m,
+  overrides?: Parameters<typeof mountHostedBase>[3],
+) =>
+  mountHostedBase(
+    path,
+    opts,
+    (m) => {
+      const out = me(m);
+      return { ...out, flags: { ...out.flags, "folders.enabled": false } };
+    },
+    overrides,
+  );
 
 // Radix tooltips measure their content; jsdom has no ResizeObserver.
 globalThis.ResizeObserver ??= class {
@@ -188,9 +211,10 @@ it("inside a space: its name and your role; tabs and format filter stay; no chip
   expect(screen.getByRole("tab", { name: "Shared with me" })).toBeVisible();
   const c = await card("Meeting notes");
   expect(within(c).queryByText("Engineering")).toBeNull();
-  // Task 7: a manager can publish here, so the Upload pair shows.
+  // Task 7: a manager can publish here, so Upload shows (library.header_v2's
+  // compact Upload files or folder button).
   expect(
-    await screen.findByRole("button", { name: "Upload files" }),
+    await screen.findByRole("button", { name: "Upload files or folder" }),
   ).toBeVisible();
 });
 
@@ -200,7 +224,7 @@ it("across spaces the heading is Library and Upload stays", async () => {
     await screen.findByRole("heading", { level: 1, name: "Library" }),
   ).toBeVisible();
   expect(
-    await screen.findByRole("button", { name: "Upload files" }),
+    await screen.findByRole("button", { name: "Upload files or folder" }),
   ).toBeVisible();
 });
 

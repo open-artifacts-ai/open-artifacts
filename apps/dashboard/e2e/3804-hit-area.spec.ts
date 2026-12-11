@@ -1,4 +1,5 @@
 // #3804: the whole bordered row (not the picture) picks the option; the corner mark never does.
+// Written for the pre-v2 cards: comments.ask_cards_v2 is GA, so the spec pins it off.
 import { expect, type Page, test } from "@playwright/test";
 import { openAsks } from "./3804-open";
 
@@ -8,7 +9,7 @@ const HERO = "Which hero goes on the landing page?";
 async function open(page: Page, w: number, q: string) {
   await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
   await page.setViewportSize({ width: w, height: 1000 });
-  await page.goto(`/a/${ID}?mock=asks&${q}`);
+  await page.goto(`/a/${ID}?mock=asks&flags=comments.ask_cards_v2=false&${q}`);
   await openAsks(page);
   const card = page.locator("[data-comment]").filter({ hasText: HERO }).first();
   await expect(card).toBeVisible();

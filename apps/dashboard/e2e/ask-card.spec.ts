@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
 
+// The first test asserts the pre-v2 card header ("decides; you can weigh in"):
+// comments.ask_cards_v2 is GA, so it pins the flag off.
+
 for (const width of [1280, 800, 390]) {
   for (const theme of ["light", "dark"] as const) {
     test(`ask headers and recommendations at ${width}px in ${theme}`, async ({
@@ -8,7 +11,9 @@ for (const width of [1280, 800, 390]) {
       await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
       await page.setViewportSize({ width, height: 900 });
       await page.emulateMedia({ colorScheme: theme });
-      await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
+      await page.goto(
+        "/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=comments.ask_cards_v2=false",
+      );
       await page.getByRole("button", { name: /asks? for you$/ }).click();
       // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
       await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(

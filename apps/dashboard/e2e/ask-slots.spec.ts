@@ -554,7 +554,13 @@ test("ask slots refresh immediately within 5s across browser and isolate caches 
       res.end(JSON.stringify(body));
     };
 
-    if (req.method === "GET" && path === R.me) return json(fixtures.me);
+    // The pre-phase2 placed card ("Open the thread to answer."): asks.phase2
+    // is GA, so this test's /me pins it off.
+    if (req.method === "GET" && path === R.me)
+      return json({
+        ...fixtures.me,
+        flags: { ...fixtures.me.flags, "asks.phase2": false },
+      });
     if (req.method === "GET" && path === R.artifact(ID)) return json(landing);
     if (req.method === "GET" && path === R.versions(ID)) return json(versions);
     if (req.method === "GET" && path === R.artifactAgents(ID)) return json([]);

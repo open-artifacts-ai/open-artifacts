@@ -121,7 +121,18 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-describe("ask cards in page slots (#2426 B)", () => {
+describe("ask cards in page slots (#2426 B, kill-switch: asks.phase2 off)", () => {
+  // asks.phase2 is GA; this describe covers the Phase 1 read-only summary
+  // cards that the kill-switch restores.
+  beforeEach(() => {
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "asks.phase2": false };
+        return HttpResponse.json(me);
+      }),
+    );
+  });
   it("draws a card only for a key the server returned, and closes the rest", async () => {
     serve([slot("launch-day")]);
     mount(viewerPath(OWNED));

@@ -386,7 +386,7 @@ describe("auto-injected clean print CSS (#3996)", () => {
 
   it("does not inject print CSS when artifacts.pdf_export is off", async () => {
     const pub = await publish(
-      env as Env,
+      envFlagOff(),
       owner,
       {
         title: "Flag Off Report",
@@ -396,12 +396,12 @@ describe("auto-injected clean print CSS (#3996)", () => {
       },
       null,
     );
-    const prefix = await signContentPrefix(env as Env, pub.id, 1);
+    const prefix = await signContentPrefix(envFlagOff(), pub.id, 1);
     const r = await contentApp.fetch(
       new Request(`http://content.localhost${prefix}__view`, {
         headers: { "Sec-Fetch-Dest": "iframe" },
       }),
-      env as Env,
+      envFlagOff(),
     );
     expect(r.status).toBe(200);
     const html = await r.text();

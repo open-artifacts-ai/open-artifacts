@@ -247,8 +247,9 @@ describe("agentCatalog pure helpers (#4163)", () => {
   });
 });
 
-describe("Library header v2 flag OFF (fail closed)", () => {
+describe("Library header v2 flag OFF (kill-switch, fail closed)", () => {
   it("preserves legacy Library header, stacked filters, and fires zero v2 queries", async () => {
+    withHeaderV2({ "library.header_v2": false });
     mount("/");
     // Wait for /me to resolve (legacy Who can see & tabs mount after /me loads).
     expect(

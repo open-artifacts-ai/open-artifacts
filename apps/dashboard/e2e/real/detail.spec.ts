@@ -19,6 +19,15 @@ const thumbPending = (url: string, status: number) =>
   status === 404 &&
   /\/api\/v1\/artifacts\/[^/]+\/thumbnail$/.test(new URL(url).pathname);
 
+/**
+ * The Library header (library.header_v2, GA) asks for the team list, which the
+ * server serves to an interactive browser session only (interactiveSession).
+ * This suite signs in through the dev login, which is not one, so it answers
+ * 404 here by design; a real sign-in gets the list.
+ */
+const teammatesRefused = (url: string, status: string) =>
+  new URL(url).pathname === "/api/v1/me/teammates" && /404/.test(status);
+
 /** Console errors and failed /api requests seen during the test. */
 function watch(page: Page) {
   const problems: string[] = [];
@@ -27,6 +36,7 @@ function watch(page: Page) {
     // Chrome's "Failed to load resource" line for a pending thumbnail.
     const at = m.location().url;
     if (at && /\/thumbnail(\?|$)/.test(at) && /404/.test(m.text())) return;
+    if (at && teammatesRefused(at, m.text())) return;
     problems.push(`console: ${m.text()}`);
   });
   page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
@@ -40,7 +50,8 @@ function watch(page: Page) {
     if (
       new URL(r.url()).pathname.startsWith("/api/") &&
       r.status() >= 400 &&
-      !thumbPending(r.url(), r.status())
+      !thumbPending(r.url(), r.status()) &&
+      !teammatesRefused(r.url(), String(r.status()))
     )
       problems.push(`${r.status()}: ${r.request().method()} ${r.url()}`);
   });

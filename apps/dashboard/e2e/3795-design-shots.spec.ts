@@ -117,12 +117,14 @@ for (const w of [1280, 390]) {
 }
 
 for (const w of [1280, 390]) {
-  test(`${w} default prod (comments.ask_cards_v2: false): legacy weigh-in line and Send button`, async ({
+  test(`${w} comments.ask_cards_v2 kill-switched off: legacy weigh-in line and Send button`, async ({
     page,
   }) => {
     await page.clock.setFixedTime(new Date("2026-12-03T12:00:00Z"));
     await page.setViewportSize({ width: w, height: w < 600 ? 1600 : 900 });
-    await page.goto(`/a/${ID}?mock=deciders&ownwords=1`);
+    await page.goto(
+      `/a/${ID}?mock=deciders&ownwords=1&flags=comments.ask_cards_v2=false`,
+    );
     if (
       !(await page.getByRole("complementary", { name: "Comments" }).isVisible())
     )

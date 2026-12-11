@@ -343,8 +343,19 @@ describe("picking an option on an ask shows at once", () => {
     c.querySelector<HTMLButtonElement>(
       `[data-option="${id}"]`,
     ) as HTMLButtonElement;
+  // comments.ask_cards_v2 is GA; tests asserting the legacy card's copy
+  // ("You picked A", Send, "1 of 2 Ready") pin the kill-switch off.
+  const askCardsV2Off = () =>
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "comments.ask_cards_v2": false };
+        return HttpResponse.json(me);
+      }),
+    );
 
   it("shows the pick immediately before the server answers, then reconciles directly from the POST response", async () => {
+    askCardsV2Off();
     let answer: ReturnType<typeof pick> | undefined;
     let resolvePost!: (res: Response) => void;
     let getCount = 0;
@@ -444,6 +455,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("changing a pick renders immediately and rolls back to prior pick with error on failure", async () => {
+    askCardsV2Off();
     let resolvePost!: (res: Response) => void;
     serve(() => ask(pick("b")));
     server.use(
@@ -528,6 +540,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("sign-off Ready and Not yet render immediately before POST resolves and roll back on error", async () => {
+    askCardsV2Off();
     let resolvePost!: (res: Response) => void;
     const me = {
       kind: "user" as const,
@@ -615,6 +628,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("own-words answer renders green decided box immediately and rolls back on error", async () => {
+    askCardsV2Off();
     let resolvePost!: (res: Response) => void;
     serve(() => ask());
     server.use(
@@ -660,6 +674,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("rapid pick changes keep the newest pick and never corrupt rollback with stale responses", async () => {
+    askCardsV2Off();
     const pending: Array<(res: Response) => void> = [];
     let currentAnswer: ReturnType<typeof pick> | undefined;
     server.use(
@@ -862,6 +877,7 @@ describe("picking an option on an ask shows at once", () => {
   });
 
   it("a 409 shows the answer the server has, not ours", async () => {
+    askCardsV2Off();
     let answer: ReturnType<typeof pick> | undefined;
     serve(() => ask(answer));
     server.use(

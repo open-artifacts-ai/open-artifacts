@@ -4,10 +4,20 @@ import { R } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { arts, calls, installHarness, mount, page, server } from "./harness";
 
 installHarness();
+
+// The "Who can see" radiogroup is the legacy Library header (kill-switch:
+// library.header_v2 off); v2's Visibility filter is in library-header-v2.test.tsx.
+const legacyMe = {
+  ...fixtures.me,
+  flags: { ...fixtures.me.flags, "library.header_v2": false },
+};
+beforeEach(() => {
+  server.use(http.get(`*${R.me}`, () => HttpResponse.json(legacyMe)));
+});
 
 const ENG = {
   id: "SpEngNpQrSt2uVwX",
@@ -127,7 +137,7 @@ describe("Library: Who can see (#3292 S4)", () => {
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...fixtures.me,
+          ...legacyMe,
           instance: { ...fixtures.me.instance, name: "" },
         }),
       ),
@@ -162,7 +172,7 @@ describe("Library: Who can see (#3292 S4)", () => {
     server.use(
       http.get(`*${R.me}`, () =>
         HttpResponse.json({
-          ...fixtures.me,
+          ...legacyMe,
           user: { ...fixtures.me.user, role: "guest" },
         }),
       ),

@@ -96,7 +96,10 @@ describe("share panel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add" }));
       await screen.findByRole("alert");
     }
-    const puts = seen.filter((u) => u.pathname === R.shares(OWNED));
+    // folders.enabled (GA) also GETs the inherited shares (?inherited=1).
+    const puts = seen.filter(
+      (u) => u.pathname === R.shares(OWNED) && !u.searchParams.has("inherited"),
+    );
     // Only the initial GET of the list.
     expect(puts).toHaveLength(1);
   });

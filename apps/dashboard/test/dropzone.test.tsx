@@ -17,7 +17,7 @@ describe("library drop zone", () => {
     screen.getByText(/Drop files to create an artifact/);
   it("shows the overlay for file drags only, survives nested enter/leave, Esc cancels", async () => {
     mount("/");
-    await screen.findByRole("button", { name: "Upload files" });
+    await screen.findByTestId("upload-files");
     drag("dragenter", ["text/plain"]);
     expect(overlayText()).not.toBeVisible();
     drag("dragenter");

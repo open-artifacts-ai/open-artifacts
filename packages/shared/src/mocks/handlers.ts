@@ -76,6 +76,13 @@ import {
 } from "../hosted/spaces.js";
 import { newId, newPat } from "../ids.js";
 import {
+  InboxFacetsQuerySchema,
+  type InboxFacetsResponse,
+  InboxSearchQuerySchema,
+  type InboxSearchResponse,
+  parseInboxQuery,
+} from "../inbox-query.js";
+import {
   INBOX_SAVED_FILTER_POSITION_MAX,
   INBOX_SAVED_FILTERS_MAX,
   InboxBulkBodySchema,
@@ -281,7 +288,7 @@ export type MockOptions = {
   github?: GithubMockOptions;
   /** #3947: runtime flag overrides merged onto Me.flags (default: DEFAULT_RUNTIME_FLAGS). */
   flags?: Partial<RuntimeFlags> & Record<string, boolean>;
-  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is true). */
+  /** #1499: seed demo folders (defaults to true when flags["folders.enabled"] is passed true; folders are GA, but demo data stays opt-in). */
   seedFolders?: boolean;
   /** #4005: Legal E-Signing mock state (sets Me.flags["artifacts.esigning"] = true when truthy). */
   esigning?: boolean | EsigningMockOptions;
@@ -315,6 +322,14 @@ const err = (code: ErrorCode, message: string, details?: unknown) =>
   );
 const notFound = () => err("not_found", "Not found");
 const badRequest = (m: string) => err("bad_request", m);
+/** A request's query string as a plain object (the last value wins). */
+const searchParamsOf = (request: Request): Record<string, string> => {
+  const out: Record<string, string> = {};
+  new URL(request.url).searchParams.forEach((v, k) => {
+    out[k] = v;
+  });
+  return out;
+};
 const noContent = () => new HttpResponse(null, { status: 204 });
 const iso = () => new Date().toISOString();
 
@@ -1241,7 +1256,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     needle: string,
   ): SearchHit => {
     const base = withShareCount(a, req);
-    const refs = opts.flags?.["folders.enabled"]
+    const refs = me.flags["folders.enabled"]
       ? folders.folderRefsFor(a.id)
       : null;
     return {
@@ -1467,6 +1482,38 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         slugPath: `/@${handle}/${slug}`,
         redirect: false,
       });
+    }),
+    // #4145: inbox search and facets (gated behind inbox.search_v2, GA since
+    // #4323), so VITE_MOCK=1 renders /inbox without unhandled 502s. The mock
+    // holds no search index: every query answers an empty, well-formed page.
+    http.get(`*${R.inboxSearch}`, ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const parsed = InboxSearchQuerySchema.safeParse(searchParamsOf(request));
+      if (!parsed.success) return badRequest("Invalid inbox search");
+      const q = parsed.data;
+      const res: InboxSearchResponse = {
+        items: [],
+        ...(q.group === "page" ? { groups: [] } : {}),
+        total: 0,
+        page: q.page,
+        pageSize: q.limit,
+        hasMore: false,
+        scope: q.scope,
+        group: q.group,
+        parsed: parseInboxQuery(q.q),
+      };
+      return HttpResponse.json(res);
+    }),
+    http.get(`*${R.inboxFacets}`, ({ request }) => {
+      if (!inboxSearchV2On()) return notFound();
+      const parsed = InboxFacetsQuerySchema.safeParse(searchParamsOf(request));
+      if (!parsed.success) return badRequest("Invalid inbox facets");
+      const res: InboxFacetsResponse = {
+        kind: parsed.data.kind,
+        q: parsed.data.q,
+        facets: [],
+      };
+      return HttpResponse.json(res);
     }),
     // #4145 Slice 2/3B: Saved inbox filters CRUD + bulk triage (gated behind inbox.search_v2).
     http.get(`*${R.inboxFilters}`, () => {
@@ -2049,7 +2096,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             dataWriters: a.dataWriters,
           });
         const refs =
-          !isAnon(request) && opts.flags?.["folders.enabled"]
+          !isAnon(request) && me.flags["folders.enabled"]
             ? folders.folderRefsFor(a.id)
             : null;
         return HttpResponse.json({
@@ -2434,7 +2481,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           (x, y) =>
             y.deletedAt.localeCompare(x.deletedAt) || y.id.localeCompare(x.id),
         );
-      const foldersOn = Boolean(opts.flags?.["folders.enabled"]);
+      const foldersOn = Boolean(me.flags["folders.enabled"]);
       const trashedFolders = foldersOn
         ? folders.trashedFolders(spaceId)
         : undefined;

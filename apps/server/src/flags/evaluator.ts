@@ -568,8 +568,8 @@ export function evaluateSnapshotDetailed(
 
 /**
  * Evaluate every runtime flag against a snapshot. A key absent from the
- * snapshot, or whose rules match nothing, keeps its compiled default (all
- * off). Pure and synchronous: no network, no cache, no timers.
+ * snapshot, or whose rules match nothing, keeps its compiled default (GA
+ * flags on, the rest off). Pure and synchronous: no network, no cache, no timers.
  */
 export function evaluateSnapshot(
   snapshot: FlagSnapshot,

@@ -1,7 +1,7 @@
-// #1499 PR: the folders surface is runtime-flagged off in production. This
-// file runs against the default env (no FLAG_OVERRIDES, `folders.enabled`
-// false) and proves every folder surface is a 404 / disabled MCP result, then
-// flips FLAG_OVERRIDES on and proves the same surfaces open cleanly.
+// #1499 PR: folders are GA (`folders.enabled` defaults on) but the key stays a
+// kill-switch. This file sets the kill-switch (FLAG_OVERRIDES
+// `folders.enabled=false`) and proves every folder surface is a 404 / disabled
+// MCP result, then proves the same surfaces open cleanly when it is on.
 import { env } from "cloudflare:workers";
 import { newId, R } from "@oa/shared";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -12,7 +12,10 @@ import { api, errOf, login } from "./helpers.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
 
 const app = createApp();
-const OFF = { ...(env as object), FLAG_OVERRIDES: undefined } as Env;
+const OFF = {
+  ...(env as object),
+  FLAG_OVERRIDES: "folders.enabled=false",
+} as Env;
 const ON = {
   ...(env as object),
   FLAG_OVERRIDES: "folders.enabled=true",

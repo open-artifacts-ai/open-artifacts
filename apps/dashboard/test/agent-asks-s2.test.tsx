@@ -424,7 +424,13 @@ describe("First setup: one question", () => {
     { id: "u_dev", name: "Dev Patel", initials: "DP" },
     { id: "u_ana", name: "Ana Ruiz", initials: "AR" },
   ];
-  const member = (m: Me): Me => ({ ...m, user: { ...m.user, role: "member" } });
+  // library.header_v2 (GA) has the Library read /me/teammates itself for its
+  // Team tab (#4163); pin it off so these see only the first-setup card's reads.
+  const member = (m: Me): Me => ({
+    ...m,
+    user: { ...m.user, role: "member" },
+    flags: { ...m.flags, "library.header_v2": false },
+  });
   const onboarding = (over: object = {}) =>
     http.get("*/api/v1/onboarding", () =>
       HttpResponse.json({

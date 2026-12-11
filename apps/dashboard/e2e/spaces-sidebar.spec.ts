@@ -2,6 +2,8 @@
 // cross-space Library with space chips, and the scoped search; axe, no
 // sideways scroll and the keyboard path. The rest: test/spaces-sidebar.test.tsx
 // and test/spaces-publish.test.tsx (#2711).
+// The pre-folders Spaces section: folders.enabled is GA (team folders), so the
+// spec pins it off.
 import { createRequire } from "node:module";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -38,7 +40,7 @@ const ENG = "SpEngNpQrSt2uVwX";
 
 test("library across spaces: chips; the Spaces section", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?hosted=1");
+  await page.goto("/?hosted=1&flags=folders.enabled=false");
   await page.waitForLoadState("networkidle");
   await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
   const nav = page.getByRole("navigation", { name: "Spaces" });
@@ -56,7 +58,7 @@ test("keyboard: reach a space from the sidebar, then search everywhere", async (
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/?hosted=1");
+  await page.goto("/?hosted=1&flags=folders.enabled=false");
   await page.waitForLoadState("networkidle");
   const eng = page
     .getByRole("navigation", { name: "Spaces" })

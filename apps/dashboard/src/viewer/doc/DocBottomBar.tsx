@@ -1326,7 +1326,7 @@ export function DocBottomBar({
                           <button
                             type="button"
                             className={`oa-fb-btn${headingActive ? " on" : ""}`}
-                            aria-label="Text and headings"
+                            aria-label={`Text and headings: ${headingLabel}`}
                             aria-pressed={headingActive}
                             data-tool="headings"
                             onMouseDown={(e) => e.preventDefault()}

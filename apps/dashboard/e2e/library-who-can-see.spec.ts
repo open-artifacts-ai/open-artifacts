@@ -1,5 +1,6 @@
 // #3292 S4: ONE short happy-path E2E for Library "Who can see" filter chips and
 // column labels at desktop (1280x900) and phone (375x812), light & dark, with axe.
+// The legacy Library header: library.header_v2 is GA, so the spec pins it off.
 import { createRequire } from "node:module";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -48,7 +49,7 @@ test.describe("Library Who can see (#3292 S4)", () => {
     }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 1280, height: 900 });
-      await page.goto("/?hosted=1&view=list");
+      await page.goto("/?hosted=1&view=list&flags=library.header_v2=false");
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
 
       const chips = page.getByRole("radiogroup", { name: "Who can see" });
@@ -115,7 +116,7 @@ test.describe("Library Who can see (#3292 S4)", () => {
     }) => {
       await page.emulateMedia({ colorScheme: scheme });
       await page.setViewportSize({ width: 375, height: 812 });
-      await page.goto("/?hosted=1&view=list");
+      await page.goto("/?hosted=1&view=list&flags=library.header_v2=false");
       await page.getByRole("heading", { level: 1, name: "Library" }).waitFor();
 
       await expect(page.locator("[data-library-list-header]")).toBeHidden();

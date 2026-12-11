@@ -132,15 +132,23 @@ it("inside a view-only space there is no Upload at all", async () => {
   await screen.findByRole("heading", { level: 1, name: "Exec" });
   await screen.findByText("You're a viewer");
   expect(screen.queryByRole("button", { name: "Upload files" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Upload files or folder" }),
+  ).toBeNull();
   expect(screen.queryByTestId("upload-files")).toBeNull();
 });
 
-it("inside a space you can publish to, the header has Upload files and Upload folder", async () => {
+// library.header_v2 (GA): one compact Upload button whose popover offers files
+// or a folder.
+it("inside a space you can publish to, the header's Upload offers files and a folder", async () => {
   mountHosted(`/?space=${ENG}`);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Upload files or folder" }),
+  );
   expect(
-    await screen.findByRole("button", { name: "Upload files" }),
+    await screen.findByRole("button", { name: "Choose files" }),
   ).toBeVisible();
-  expect(screen.getByRole("button", { name: "Upload folder" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Choose folder" })).toBeVisible();
 });
 
 it("spaces off: no Space select and no spaceId", async () => {

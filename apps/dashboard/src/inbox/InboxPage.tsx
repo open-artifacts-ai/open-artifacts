@@ -2,7 +2,7 @@ import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
-import { useFlag } from "../api/useFlag";
+import { useFlagState } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
 import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
@@ -100,7 +100,11 @@ export function InboxPage({
   tab?: InboxTab;
   urlSearch?: InboxUrlSearch;
 }) {
-  const searchV2 = useFlag(INBOX_SEARCH_V2_FLAG);
+  // Wait for /me: the flag's compiled default is on (GA), so useFlag's pre-/me
+  // fallback would mount SearchableInbox, and fire search calls, on a
+  // kill-switched install before /me says off.
+  const searchV2 = useFlagState(INBOX_SEARCH_V2_FLAG);
+  if (searchV2 === null) return null;
   if (searchV2) {
     return <SearchableInbox urlSearch={urlSearch ?? { tab }} />;
   }
