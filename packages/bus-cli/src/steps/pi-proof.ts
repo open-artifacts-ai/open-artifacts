@@ -165,3 +165,5 @@ export function restoreEntry(io: PiEntryIo): boolean {
   rmSync(io.moved, { force: true });
   return put;
 }
+
+export const movedPiOrigin = (io: PiEntryIo) => readMoved(io.moved)?.origin;

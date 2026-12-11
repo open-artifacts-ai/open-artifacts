@@ -1,11 +1,14 @@
+import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
+import { useFlag } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
 import { useInbox, useMarkRead, useReadAll } from "../foryou/api";
 import type { Item as InboxItem } from "../foryou/contract";
 import {
   agoText,
+  askQuestion,
   backText,
   contextLine,
   safePath,
@@ -16,6 +19,8 @@ import { WaitMark } from "../foryou/waiting";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { MEASURE } from "../settings/ui";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
+import { SearchableInbox } from "./SearchableInbox";
+import type { InboxUrlSearch } from "./searchModel";
 
 export type InboxTab = "needs-you" | "updates" | "decisions";
 
@@ -24,15 +29,6 @@ const TAB =
 
 const BADGE =
   "inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--oa-sunken)] px-1.5 font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]";
-
-/** Extracts the question body from an ask item's server-formatted text (`"{name} asks: {question}"`). */
-export function askQuestion(x: InboxItem): string {
-  if (x.actor) {
-    const prefix = `${x.actor.name} asks: `;
-    if (x.text.startsWith(prefix)) return x.text.slice(prefix.length);
-  }
-  return x.text;
-}
 
 /** Who asked: person or agent, and for whom when an agent acts for someone. */
 export function askerLabel(actor: InboxItem["actor"]): string {
@@ -97,7 +93,21 @@ function Avatar({ x }: { x: InboxItem }) {
   );
 }
 
-export function InboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
+export function InboxPage({
+  tab = "needs-you",
+  urlSearch,
+}: {
+  tab?: InboxTab;
+  urlSearch?: InboxUrlSearch;
+}) {
+  const searchV2 = useFlag(INBOX_SEARCH_V2_FLAG);
+  if (searchV2) {
+    return <SearchableInbox urlSearch={urlSearch ?? { tab }} />;
+  }
+  return <LegacyInboxPage tab={tab} />;
+}
+
+function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   useDocumentTitle("Inbox");
   const navigate = useNavigate();
   const openHref = useOpenHref();

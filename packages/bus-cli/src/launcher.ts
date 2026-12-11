@@ -22,7 +22,7 @@ export type TabLaunchSpec =
     }
   | {
       mode: "start";
-      kind: StartableKind;
+      kind: Exclude<StartableKind, "t3code">;
       cwd: string;
       roleName: string;
       firstMessage: string;

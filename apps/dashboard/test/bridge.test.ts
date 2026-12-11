@@ -1,7 +1,10 @@
 import {
   ANON_ID_HEADER,
   type ArtifactSummary,
+  ASK_SLOT_WHEEL_MAX,
   LIMITS,
+  PROTOCOL_ASK_SLOT_WHEEL,
+  PROTOCOL_BLOCK_ANCHORS,
   PROTOCOL_VERSION,
   R,
   ShellToArtifactSchema,
@@ -194,7 +197,7 @@ describe("hello / welcome", () => {
     send({ oa: 1, type: "hello", protocol: PROTOCOL_VERSION, kind: "html" });
     const types = post.mock.calls.map((c) => c[0].type);
     expect(types.slice(0, 2)).toEqual(["welcome", "shell.protocol"]);
-    expect(post.mock.calls[1]?.[0].protocol).toBe(PROTOCOL_VERSION);
+    expect(post.mock.calls[1]?.[0].protocol).toBe(PROTOCOL_BLOCK_ANCHORS);
   });
 
   it("does not announce to a runtime older than the announcement (#2408)", () => {
@@ -647,6 +650,62 @@ describe("comments (#682)", () => {
     );
   });
 
+  it("strips `blockId` from thread anchors and draft for runtimes older than PROTOCOL_BLOCK_ANCHORS (#3999)", () => {
+    const b = mk();
+    const anchorWithBlockId = {
+      kind: "text" as const,
+      version: 1,
+      exact: "a",
+      prefix: "",
+      suffix: "",
+      blockId: "oa-b-pricing-p-1",
+    };
+    const draftWithBlockId = {
+      kind: "text" as const,
+      exact: "draft",
+      prefix: "",
+      suffix: "",
+      blockId: "oa-b-pricing-p-1",
+    };
+    const threads = [{ id: "t1", anchor: anchorWithBlockId }];
+
+    // Before hello: frameProtocol is 0 -> strip blockId (and omit draft since < 3).
+    b.setComments(threads, undefined, draftWithBlockId);
+    const beforeHello = post.mock.calls.at(-1)?.[0];
+    expect(beforeHello.threads[0].anchor).not.toHaveProperty("blockId");
+    expect(beforeHello).not.toHaveProperty("draft");
+
+    // Older runtime (protocol 11): keeps draft, strips blockId from both thread anchor and draft.
+    send({
+      oa: 1,
+      type: "hello",
+      protocol: PROTOCOL_BLOCK_ANCHORS - 1,
+      kind: "html",
+    });
+    b.setComments(threads, undefined, draftWithBlockId);
+    const oldRuntime = post.mock.calls.at(-1)?.[0];
+    expect(oldRuntime.threads[0].anchor).not.toHaveProperty("blockId");
+    expect(oldRuntime.draft).toEqual({
+      kind: "text",
+      exact: "draft",
+      prefix: "",
+      suffix: "",
+    });
+    expect(oldRuntime.draft).not.toHaveProperty("blockId");
+
+    // Current runtime (PROTOCOL_BLOCK_ANCHORS): preserves blockId on both.
+    send({
+      oa: 1,
+      type: "hello",
+      protocol: PROTOCOL_BLOCK_ANCHORS,
+      kind: "html",
+    });
+    b.setComments(threads, undefined, draftWithBlockId);
+    const newRuntime = post.mock.calls.at(-1)?.[0];
+    expect(newRuntime.threads[0].anchor.blockId).toBe("oa-b-pricing-p-1");
+    expect(newRuntime.draft.blockId).toBe("oa-b-pricing-p-1");
+  });
+
   it("hands a mark click to the shell, dropping the old rect key (#3048)", () => {
     const o = withCb();
     // An older runtime still sends the mark's box (#2426 A): the shell no
@@ -661,7 +720,7 @@ describe("comments (#682)", () => {
   describe("ask slots (#2426 B, protocol 8)", () => {
     const rect = { x: 1, y: 2, width: 300, height: 40 };
     const slots = [{ key: "launch-day", rect }];
-    const withSlots = () => {
+    const withSlots = (liveAsks = false) => {
       const onAskSlots = vi.fn();
       const b = createBridge({
         iframe,
@@ -672,12 +731,33 @@ describe("comments (#682)", () => {
         theme: "light",
         onPdfText: vi.fn(),
         onThumb: vi.fn(),
+        liveAsks,
         onAskSlots,
       });
       live.push(b);
       return { b, onAskSlots };
     };
 
+    it.each([false, true])(
+      "negotiates live marker reports with phase2=%s",
+      (enabled) => {
+        const { onAskSlots } = withSlots(enabled);
+        const ref = { ...slots[0], kind: "reference", instance: 1 };
+        send({
+          oa: 1,
+          type: "hello",
+          protocol: PROTOCOL_VERSION,
+          kind: "html",
+        });
+        expect(post.mock.calls[1]?.[0].protocol).toBe(
+          enabled ? PROTOCOL_VERSION : PROTOCOL_BLOCK_ANCHORS,
+        );
+        send({ oa: 1, type: "ask.slots", slots: [ref, ...slots] });
+        expect(onAskSlots).toHaveBeenCalledWith(
+          enabled ? [ref, ...slots] : slots,
+        );
+      },
+    );
     it("takes ask.slots only from a frame that said protocol 8", () => {
       const { onAskSlots } = withSlots();
       send({ oa: 1, type: "hello", protocol: 7, kind: "html" });
@@ -701,6 +781,58 @@ describe("comments (#682)", () => {
         { oa: 1, type: "ask.slotSize", key: "launch-day", h: 120 },
         "*",
       );
+    });
+
+    it("sends only marker identity and bounded wheel input to a supporting runtime", () => {
+      const { b } = withSlots(true);
+      const marker = {
+        key: "gate",
+        kind: "reference" as const,
+        instance: 7,
+        rect,
+      };
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_ASK_SLOT_WHEEL - 1,
+        kind: "html",
+      });
+      post.mockClear();
+      expect(b.scrollAskSlot(marker, 1, 2, 0)).toBe(false);
+      expect(post).not.toHaveBeenCalled();
+      send({
+        oa: 1,
+        type: "hello",
+        protocol: PROTOCOL_ASK_SLOT_WHEEL,
+        kind: "html",
+      });
+      post.mockClear();
+      for (const [x, y, mode] of [
+        [Infinity, 2, 0],
+        [1, NaN, 0],
+        [1, -Infinity, 0],
+        [0, 1, 0.5],
+        [0, 1, 3],
+        [0, 1, NaN],
+      ] as const) {
+        expect(b.scrollAskSlot(marker, x, y, mode)).toBe(false);
+      }
+      expect(post).not.toHaveBeenCalled();
+      for (const deltaMode of [0, 1, 2]) {
+        expect(b.scrollAskSlot(marker, -1e20, 1e20, deltaMode)).toBe(true);
+        expect(post).toHaveBeenLastCalledWith(
+          {
+            oa: 1,
+            type: "ask.slotWheel",
+            key: marker.key,
+            instance: 7,
+            deltaX: -ASK_SLOT_WHEEL_MAX,
+            deltaY: ASK_SLOT_WHEEL_MAX,
+            deltaMode,
+          },
+          "*",
+        );
+      }
     });
 
     it("drops a malformed ask.slots whole: bad key, bad rect, too many, extra field", () => {
@@ -1555,19 +1687,190 @@ describe("the frame can't change the bridge's artifact", () => {
     expect(typeof b.setArtifact).toBe("function");
     expect(Object.keys(b).sort()).toEqual(
       [
+        "applyInlineEditRemotePatch",
         "clearSelection",
         "commentOnSelection",
+        "disableSlides",
         "dispose",
+        "flushInlineEdit",
         "focusComment",
         "print",
         "requestThumbnail",
         "scrollTo",
+        "scrollAskSlot",
         "setAskSlotSize",
         "setArtifact",
         "setComments",
         "setCommentsMode",
+        "setInlineEditMode",
+        "setInlineEditRemoteFocus",
         "setTheme",
+        "slide",
       ].sort(),
     );
   });
+});
+
+it("accepts bounded slide reports only from the active sandboxed load", () => {
+  const onSlideState = vi.fn();
+  const onSlideEscape = vi.fn();
+  const onCommentPositions = vi.fn();
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: ART,
+    version: 1,
+    formatOf: () => "slides",
+    slidesEnabled: () => true,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onSlideState,
+    onSlideEscape,
+    onCommentPositions,
+  });
+  live.push(bridge);
+  const escapeSignal = { oa: 1, type: "slides.escape", protocol: 1 };
+  send(escapeSignal, { source: window });
+  send(escapeSignal, { origin: "https://content.test" });
+  send({ ...escapeSignal, nonce: "stale" }, { raw: true });
+  send({ ...escapeSignal, protocol: 2 });
+  send({ ...escapeSignal, extra: true });
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  send(escapeSignal);
+  expect(onSlideEscape).toHaveBeenCalledOnce();
+  const state = {
+    oa: 1,
+    type: "slides.state",
+    protocol: 1,
+    count: 4,
+    index: 0,
+    step: 0,
+    steps: 0,
+  };
+  send(state, { source: window });
+  send(state, { origin: "https://content.test" });
+  send({ ...state, nonce: "stale" }, { raw: true });
+  send({ ...state, protocol: 2 });
+  send({ ...state, index: 4 });
+  send({ ...state, step: 1 });
+  send({ ...state, href: "https://example.test" });
+  expect(onSlideState).not.toHaveBeenCalled();
+  send(state);
+  expect(onSlideState).toHaveBeenCalledExactlyOnceWith({
+    count: 4,
+    index: 0,
+    step: 0,
+    steps: 0,
+  });
+  bridge.slide("next");
+  expect(post).toHaveBeenLastCalledWith(
+    stamped(frame, { oa: 1, type: "slides.next", protocol: 1 }),
+    "*",
+  );
+  send({ oa: 1, type: "comment.positions", positions: [] });
+  expect(onCommentPositions).not.toHaveBeenCalled();
+  bridge.setCommentsMode("select");
+  expect(post).toHaveBeenLastCalledWith(
+    { oa: 1, type: "comments.mode", mode: "off" },
+    "*",
+  );
+  bridge.dispose();
+  send(state);
+  send(escapeSignal);
+  expect(onSlideEscape).toHaveBeenCalledOnce();
+  expect(onSlideState).toHaveBeenCalledTimes(1);
+});
+
+it("ignores slide state, escape, and commands when slides.enabled is off", () => {
+  const onSlideState = vi.fn();
+  const onSlideEscape = vi.fn();
+  let slidesOn = false;
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: { ...ART, format: "slides" },
+    version: 1,
+    formatOf: () => "slides",
+    slidesEnabled: () => slidesOn,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onSlideState,
+    onSlideEscape,
+  });
+  live.push(bridge);
+  const state = {
+    oa: 1,
+    type: "slides.state",
+    protocol: 1,
+    count: 4,
+    index: 1,
+    step: 0,
+    steps: 0,
+  };
+  const escapeSignal = { oa: 1, type: "slides.escape", protocol: 1 };
+
+  send(state);
+  send(escapeSignal);
+  bridge.slide("next");
+  bridge.disableSlides();
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+
+  slidesOn = true;
+  send(state);
+  send(escapeSignal);
+  bridge.slide("next");
+  expect(onSlideState).toHaveBeenCalledExactlyOnceWith({
+    count: 4,
+    index: 1,
+    step: 0,
+    steps: 0,
+  });
+  expect(onSlideEscape).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenLastCalledWith(
+    stamped(frame, { oa: 1, type: "slides.next", protocol: 1 }),
+    "*",
+  );
+
+  // Mid-session true -> false: proactive disableSlides sends slides.disable once,
+  // and subsequent slide commands/messages are dropped without posting.
+  post.mockClear();
+  onSlideState.mockClear();
+  onSlideEscape.mockClear();
+  slidesOn = false;
+  bridge.disableSlides();
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    stamped(frame, { oa: 1, type: "slides.disable", protocol: 1 }),
+    "*",
+  );
+  post.mockClear();
+  bridge.disableSlides();
+  bridge.slide("next");
+  send(state);
+  send(escapeSignal);
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(onSlideEscape).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+
+  // Re-activating then flipping off without calling disableSlides directly:
+  // a late slides.state is dropped AND triggers one slides.disable teardown.
+  slidesOn = true;
+  bridge.slide("state");
+  post.mockClear();
+  slidesOn = false;
+  send(state);
+  expect(onSlideState).not.toHaveBeenCalled();
+  expect(post).toHaveBeenCalledExactlyOnceWith(
+    stamped(frame, { oa: 1, type: "slides.disable", protocol: 1 }),
+    "*",
+  );
+  post.mockClear();
+  send(state);
+  expect(post).not.toHaveBeenCalled();
+  bridge.dispose();
 });

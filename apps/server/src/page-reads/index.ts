@@ -27,6 +27,7 @@ export {
   sealedSql,
 } from "./sealed.js";
 
+export { listAskCandidates, readableAskHomes } from "./ask-list.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
 export type { RequestCaller } from "./caller.js";
 export {
@@ -53,6 +54,7 @@ export {
   recordChatNoticeOutcome,
   unreadChatMessage,
 } from "./chat.js";
+export { ERASE_USER_WORDS_SQL, listUserDecisions } from "./decisions.js";
 export {
   ancestorLevelsQuery,
   type FolderAccess,
@@ -63,6 +65,7 @@ export {
   folderLevel,
   folderRead,
   folderRefs,
+  folderRefsBatch,
   folderSubtreeSql,
   inheritedShares,
   inTrashedFolder,
@@ -99,7 +102,32 @@ export {
   shareRank,
   shareWordOf,
 } from "./grants.js";
+export {
+  type InboxDecisionActorHint,
+  type InboxMentionRef,
+  clearInboxLaterKeys,
+  type InboxBulkTarget,
+  type InboxSearchUpdateRow,
+  markArtifactInboxUpdatesRead,
+  readInboxBulkTargetsByArtifact,
+  readInboxBulkTargetsByIds,
+  readInboxDecisionActors,
+  readInboxMentionRefs,
+  readInboxUnreadUpdatesPage,
+  readInboxUpdateRows,
+  readVisibleFoldersForPages,
+} from "./inbox-search.js";
+export {
+  compareTitleCursor,
+  encodeListCursor,
+  type ListCursorRow,
+  listSortSpec,
+  listWhereConditions,
+  runListBatches,
+  type TitleCursorRow,
+} from "./list-sort.js";
 export { listensFor } from "./listens.js";
+export { recheck } from "./guard.js";
 export {
   authorizePage,
   callerOfProof,
@@ -118,11 +146,37 @@ export {
 } from "./revoke.js";
 export { storeCall } from "./store-call.js";
 export {
+  askExistsInStore,
+  type InboxSnoozeAskNoticeTarget,
+  isAskUnanswered,
   loadAuditAskThreads,
   readCommentThreads,
+  readInboxAskForSnoozeNotice,
+  releaseAskAnswerLock,
+  reserveAskAnswerLock,
+  setCommentReactionInStore,
   setThreadStatus,
+  toggleCommentReactionInStore,
 } from "./threads.js";
-export { readableTitles } from "./titles.js";
+export {
+  hasArtifactVersion,
+  loadPdfExportRow,
+  type PdfExportRow,
+  readableTitles,
+} from "./titles.js";
+export {
+  commitNativeVersion,
+  copyPage,
+  indexPageVersion,
+  nativeCommandState,
+  nativeCreateState,
+  nativeSnapshot,
+  pageVersions,
+  publishOrdinary,
+  restorePageVersion,
+  saveDocSnapshot,
+} from "./version-api.js";
+export { seedPageSearch, syncPageTitle } from "./version-statement-api.js";
 // biome-ignore assist/source/organizeImports: depends on services/artifacts.ts; must evaluate after grants.js and sealed.js
 export {
   createSealedFolder,
@@ -142,9 +196,19 @@ export {
   RESTORE_ENQUEUE_MAX,
   renameFolder,
   restoreFolder,
+  sealedRoot,
   subtreePages,
   trashFolder,
 } from "./folders-lifecycle.js";
+
+export { readPresenterNotes } from "./slides.js";
+
+export {
+  PIN_CHAT,
+  PIN_CHAT_SQL,
+  slidesFilterConditions,
+} from "./slide-writes.js";
+export { allocateVersion } from "./version-writes.js";
 export {
   CONFIRM_TOKEN_TTL_MS,
   isWideningShareChange,
@@ -152,10 +216,135 @@ export {
   WIDEN_MAX_PAGES,
   widenBounds,
 } from "./confirm-effect.js";
-export { moveArtifactFolder, moveFolder } from "./folder-move.js";
+export {
+  MERGE_UNDO_MAX_ITEMS,
+  MERGE_UNDO_TTL_MS,
+  type MergeFolderServiceResult,
+  mergeFolder,
+  type UndoMergeServiceResult,
+  undoMergeFolder,
+} from "./folder-merge.js";
+export {
+  type MoveOpts,
+  type MovePreviewSnapshot,
+  moveArtifactFolder,
+  moveFolder,
+} from "./folder-move.js";
+export {
+  type AccessChangePersonGain,
+  type AccessChangePersonLoss,
+  type AccessChangePersonRoleShift,
+  cancelFolderMoveConfirm,
+  decodeFolderPathLabel,
+  discardConfirmTokenEffect,
+  type FolderMoveAction,
+  type FolderMoveConfirmRow,
+  findFolderMoveConfirmByCard,
+  markFolderMoveConfirmStatus,
+  type ResolvedAccessChanges,
+  readActorMovePreviews,
+  recordFolderMoveConfirm,
+  resolveConfirmTokenPeople,
+  verifyMovePreviewFresh,
+} from "./folder-move-confirm.js";
 export {
   deleteFolderShare,
   listFolderInheritedShares,
   listFolderShares,
   putFolderShare,
 } from "./folder-shares.js";
+export {
+  AUTO_FILE_MIN_SCORE,
+  deriveSuggestedFolderName,
+  resolveFolderPath,
+  suggestFolders,
+} from "./folder-suggest.js";
+export {
+  CLOSE_MATCHES,
+  clearMemoryAlwaysOnOnRename,
+  clearMemoryAlwaysOnStmts,
+  ensureMemoryRoot,
+  ensureProjectFolder,
+  forgetMemory,
+  formatMemoryReaches,
+  type LoadedAlwaysOnItem,
+  loadAlwaysOnForInstructions,
+  loadMemory,
+  MEMORY_FILE,
+  MEMORY_ROOT_NAME,
+  type MemoryConsentSummary,
+  memoryConsentSummary,
+  memoryFolderMeta,
+  parseStoredSources,
+  projectFolder,
+  projectFolderNames,
+  SAVE_MESSAGE,
+  type SaveMemoryCoreResult,
+  saveMemory,
+  saveMemoryCore,
+  touchMemoryUsage,
+  versionWrittenGuard,
+} from "./memory.js";
+export {
+  confirmMemoryAlwaysOnProposal,
+  deletePendingMemoryAlwaysOnProposal,
+  discardMemoryAlwaysOnProposal,
+  findMemoryAlwaysOnProposalByCard,
+  isDiscardedV1ProposalOption,
+  MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
+  MEMORY_ALWAYS_ON_DISCARD_PREFIX,
+  MEMORY_ALWAYS_ON_REJECT_PREFIX,
+  type MemoryAlwaysOnProposalRow,
+  readMemoryAlwaysOnDiscardState,
+  recordMemoryAlwaysOnProposal,
+  rejectMemoryAlwaysOnProposal,
+} from "./memory-always-on.js";
+export { memoryRead, memorySearch } from "./memory-l2.js";
+export {
+  isScopeCap,
+  scopeCapStatements,
+  scopeFullRefusal,
+} from "./memory-cap.js";
+export { dedupLegacyUserWords } from "./user-words.js";
+export {
+  memoryPredicate,
+  refuseMemoryWrite,
+  withMemoryShapeGuard,
+} from "./memory-guard-check.js";
+export {
+  applyInlineEdit,
+  applyInlineEditSource,
+  assertInlineEditEligible,
+  assertInlineEditSourceEligible,
+  authorizeInlineEdit,
+  buildSignatureRequestCreateStmts,
+  connectInlineEditRoom,
+  INLINE_EDIT_GC_GRACE_MS,
+  isInlineEditEnabled,
+  type OnInlineEditCommitted,
+  persistInlineEditFromRoom,
+  readVersionSnapshotForSigning,
+  type SignatureRequestCreateParams,
+  type SigningManifestFile,
+  type SigningVersionSnapshot,
+  sweepSupersededInlineEditKeys,
+} from "./inline-edit.js";
+export {
+  applySlidesEdit,
+  authorizeSlidesEdit,
+} from "./slides-edit.js";
+export {
+  assignArtifactSlug,
+  clearSlugRedirectIfLiveStmt,
+  deleteTransferredSlugRedirectsStmt,
+  handleChangeStmts,
+  isSlugUniqueConflict,
+  MAX_SLUG_ATTEMPTS,
+  ownerHandleOf,
+  pickRestoreSlug,
+  type PublicPageOg,
+  publicOgForPage,
+  type ResolvedSlugTarget,
+  resolveSlugTarget,
+  setArtifactSlug,
+} from "./slugs.js";

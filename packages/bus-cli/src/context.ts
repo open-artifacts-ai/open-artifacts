@@ -12,9 +12,10 @@ import {
   socketDirProblem,
   unsafeSocketDir,
 } from "@oa/bus-adapter-claude-code";
-import { CODEX_APP } from "@oa/bus-daemon";
+import { CODEX_APP, type WatchFn } from "@oa/bus-daemon";
 import {
   DaemonSilentError,
+  type daemonCancelLaunch,
   type daemonRegisterLaunch,
   type daemonRestoreState,
   daemonStatus,
@@ -22,13 +23,15 @@ import {
   type StatusReply,
   stripTerminalControls,
   systemTool,
+  winProcessArgs,
 } from "@oa/bus-ipc";
 import { BUS_CMD } from "@oa/bus-protocol";
 import { type Copy, copy } from "./copy.ts";
-import { type Deps, realDeps } from "./deps.ts";
+import { type Deps, EXEC_TIMEOUT_MS, makeExec, realDeps } from "./deps.ts";
 import type { TabLaunchSpec, TerminalTarget } from "./launcher.ts";
 import { cliSource, systemService } from "./steps/service.ts";
 import { detectStyle, type Env, type Stream, type Style } from "./term.ts";
+import { findOnPath as resolveOnPath, which as whichOnPath } from "./which.ts";
 
 /** What doctor reports about an installed service that still runs. */
 export type ServiceProblem =
@@ -44,9 +47,12 @@ export type ServiceProblem =
 /** Why no service manager is touched: HOME, the bus home or XDG_CONFIG_HOME is outside the account's home (#2099). */
 export type Isolation = "home" | "bus-home" | "xdg";
 
+/** Supported background service managers across macOS, Linux, and Windows. */
+export type ServiceKind = "launchd" | "systemd" | "task-scheduler";
+
 export type Service = {
   /** The installed service; undefined when none is. */
-  kind?: "launchd" | "systemd";
+  kind?: ServiceKind;
   /**
    * Installs and (re)starts it, or starts the daemon in the background.
    * `running`: a daemon that would not stop holds the socket, and nothing
@@ -62,7 +68,7 @@ export type Service = {
    * without one (`stopped`). `running`: a daemon still answers after.
    */
   remove: () => Promise<{
-    unit?: "launchd" | "systemd";
+    unit?: ServiceKind;
     stopped?: boolean;
     running?: number;
     skipped?: Isolation;
@@ -113,6 +119,8 @@ export type Ctx = Deps & {
   /** OA_BUS_HOME. */
   home: string;
   which: (cmd: string) => boolean;
+  /** Optional resolved executable path lookup (matches `which`, used to carry resolved paths on Windows). */
+  findOnPath?: (cmd: string) => string | undefined;
   service: Service;
   status: (opts: {
     path: string;
@@ -135,8 +143,11 @@ export type Ctx = Deps & {
   /** #3530: injectable seams for `oa-bus restore` and `oa-bus start`. */
   restoreState?: typeof daemonRestoreState;
   registerLaunch?: typeof daemonRegisterLaunch;
+  cancelLaunch?: typeof daemonCancelLaunch;
   checkSessionAvailable?: (session: SavedSessionInfo) => boolean;
   launchTab?: (spec: TabLaunchSpec) => Promise<TerminalTarget>;
+  /** #3880: injectable fs.watch implementation for `oa-bus doctor` probe tests. */
+  fsWatch?: WatchFn;
 };
 
 /** The package's version, set by the bundler (scripts/bundle.mjs). */
@@ -151,37 +162,42 @@ export const VERSION: string =
         ) as { version: string }
       ).version;
 
-const which = (cmd: string) => {
-  try {
-    execFileSync("which", [cmd], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 /**
- * A process's command line: `ps`, else /proc (slim containers lack ps). It
- * decides whether stopDaemon signals a pid, so ps comes from the system dirs.
+ * A process's command line: `Get-CimInstance Win32_Process` on Windows, else
+ * `ps`, else /proc (slim containers lack ps). It decides whether stopDaemon
+ * signals a pid, so tools come from the system dirs.
  */
 export function processArgs(
   pid: number,
-  io = {
-    ps: (pid: number) =>
-      execFileSync(systemTool("ps"), ["-o", "args=", "-p", String(pid)], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      }),
-    proc: (path: string) => readFileSync(path, "utf8"),
+  io?: {
+    platform?: string;
+    win?: (pid: number) => string | undefined;
+    ps?: (pid: number) => string;
+    proc?: (path: string) => string;
   },
 ): string | undefined {
+  const platform = io?.platform ?? process.platform;
+  if (platform.startsWith("win32")) {
+    return (io?.win ?? winProcessArgs)(pid);
+  }
+  const runPs =
+    io?.ps ??
+    ((p: number) =>
+      execFileSync(systemTool("ps"), ["-o", "args=", "-p", String(p)], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }));
+  const readProcFile =
+    io?.proc ?? ((path: string) => readFileSync(path, "utf8"));
   try {
-    return io.ps(pid).trim() || undefined;
+    return runPs(pid).trim() || undefined;
   } catch {}
   try {
     return (
-      io.proc(`/proc/${pid}/cmdline`).split("\0").filter(Boolean).join(" ") ||
-      undefined
+      readProcFile(`/proc/${pid}/cmdline`)
+        .split("\0")
+        .filter(Boolean)
+        .join(" ") || undefined
     );
   } catch {
     return undefined;
@@ -199,6 +215,7 @@ const spawnDaemon = (
   try {
     const child = spawn(cmd, args, {
       detached: true,
+      windowsHide: true,
       stdio: ["ignore", out, err],
       env: { ...process.env, ...opts.env },
     });
@@ -232,6 +249,7 @@ export function realCtx(noColor: boolean): Ctx {
   const style = detectStyle(env, process.stdout, noColor);
   const ctx: Ctx = {
     ...realDeps,
+    exec: makeExec(EXEC_TIMEOUT_MS, { env }),
     print: (line) => process.stdout.write(`${line}\n`),
     stdout: process.stdout,
     stderr: process.stderr,
@@ -240,7 +258,8 @@ export function realCtx(noColor: boolean): Ctx {
     userHome: homedir(),
     // Absolute: the plist and unit must never carry a relative path.
     home: busHome(env),
-    which,
+    which: (cmd) => whichOnPath(cmd, { env }),
+    findOnPath: (cmd) => resolveOnPath(cmd, { env }),
     service: noService,
     status: daemonStatus,
     version: VERSION,
@@ -416,7 +435,8 @@ export const tildeReason = (
 export const tilde = (ctx: Pick<Ctx, "userHome">, path: string) =>
   path === ctx.userHome
     ? "~"
-    : path.startsWith(`${ctx.userHome}/`)
+    : path.startsWith(`${ctx.userHome}/`) ||
+        path.startsWith(`${ctx.userHome}\\`)
       ? `~${path.slice(ctx.userHome.length)}`
       : path;
 

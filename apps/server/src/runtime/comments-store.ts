@@ -2,6 +2,9 @@ import {
   type Anchor,
   type AskOption,
   COMMENT_BODY_MAX,
+  COMMENT_REACTION_EMOJIS,
+  type CommentReactionEmoji,
+  type MemoryProposalMeta,
   newId,
 } from "@oa/shared";
 import {
@@ -33,7 +36,7 @@ create index if not exists comments_thread on comments (thread_id, created_at);
 create table if not exists comment_asks (
   comment_id text primary key, thread_id text not null, question text not null,
   options text not null, recommended text, addressees text not null, answer text,
-  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text
+  shape text, confirm text, decider text, chosen_reason text, handoffs text, replaces text, withdrawn text, signoff_action text, memory_proposal text
 );
 create index if not exists comment_asks_thread on comment_asks (thread_id);
 create table if not exists comment_ask_picks (
@@ -68,6 +71,18 @@ create table if not exists comment_reply_notices (
 create table if not exists comment_limits (
   id integer primary key check (id = 1), day integer not null, n integer not null
 );
+create table if not exists comment_reactions (
+  comment_id text not null, thread_id text not null, actor_key text not null,
+  actor_name text not null, emoji text not null, created_at text not null,
+  primary key (comment_id, actor_key, emoji)
+);
+create index if not exists comment_reactions_thread_comment on comment_reactions (thread_id, comment_id);
+create table if not exists comment_answer_locks (
+  comment_id text primary key, thread_id text not null, lock_id text not null,
+  option_id text not null default '',
+  expires_at integer not null
+);
+create index if not exists comment_answer_locks_thread on comment_answer_locks (thread_id);
 `;
 
 /**
@@ -96,6 +111,8 @@ export type StoredActor = {
   /** Set only on a directly inserted browser comment; old imports preserved typed. */
   typedHere?: true;
   origin?: "copy";
+  /** #3882: mirror reply written by answerAsk for an own-words decision; already indexed as own_words_answer. */
+  ownWordsMirror?: true;
 };
 
 /**
@@ -143,6 +160,8 @@ export type StoredAsk = {
   shape?: "signoff";
   /** #3798: sign-off only; what a Ready does not do. Set once at post time, never changed. */
   signoffAction?: string;
+  /** #3846/#1218: server-authored always-on global memory rule proposal metadata. */
+  memoryProposal?: MemoryProposalMeta;
   question: string;
   options: AskOption[];
   recommended?: { optionId: string; why: string };
@@ -197,6 +216,13 @@ export type StoredTarget = {
   away?: true;
 };
 
+export type StoredReactionRow = {
+  actorKey: string;
+  actorName: string;
+  emoji: CommentReactionEmoji;
+  createdAt: string;
+};
+
 export type StoredComment = {
   id: string;
   body: string;
@@ -219,6 +245,8 @@ export type StoredComment = {
   held?: { key: string; owner: string; state: string; way: string }[];
   /** #2577: the request this reply answers, as verified when it was written (comment_targets kind "askedby"): `commentId` the asking comment in the same thread, `userId` its author. */
   askedBy?: { commentId: string; userId: string };
+  /** #3999: emoji reactions on this comment; absent when empty. */
+  reactions?: StoredReactionRow[];
 };
 
 /** #2577: an agent of another person, as a held delivery needs it: its roster key, name, owner and bus namespace. */
@@ -235,6 +263,8 @@ export type HeldAgent = {
 export type StoredAgent = Extract<StoredParty, { kind: "agent" }>;
 export type NewExtras = {
   reaskSplit?: boolean;
+  /** #3973: verified by the service that the caller is the current live holder of the role that owns `ask.replaces`. */
+  replacesByRole?: boolean;
   ask?: Omit<
     StoredAsk,
     "answer" | "closed" | "history" | "replacedBy" | "withdrawn" | "handoffs"
@@ -494,6 +524,7 @@ type AskRow = {
   replaces: string | null;
   withdrawn: string | null;
   signoff_action: string | null;
+  memory_proposal: string | null;
   status: string;
 };
 export function signoffState(ask: StoredAsk): "waiting" | "ready" | "split" {
@@ -571,6 +602,9 @@ const askOf = (r: AskRow): StoredAsk => ({
   ...(r.shape === "signoff" && r.signoff_action
     ? { signoffAction: r.signoff_action }
     : {}),
+  ...(r.memory_proposal
+    ? { memoryProposal: JSON.parse(r.memory_proposal) as MemoryProposalMeta }
+    : {}),
   question: r.question,
   options: JSON.parse(r.options) as AskOption[],
   ...(r.recommended
@@ -611,7 +645,7 @@ function attachExtras(
   const ids = JSON.stringify(threadIds);
   const byId = new Map(comments.map((c) => [c.id, c]));
   for (const r of sql.exec<AskRow>(
-    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status
+    `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, t.status
      from comment_asks a join comment_threads t on t.id = a.thread_id
      where a.thread_id in (select value from json_each(?))`,
     ids,
@@ -705,6 +739,33 @@ function attachExtras(
   for (const c of comments)
     for (const m of [...(c.mentions ?? []), ...(c.asked ?? [])])
       if (m.state === "queued" && away.has(`${c.id}\n${m.key}`)) m.away = true;
+  // #3999: attach reactions ordered by creation time.
+  const allowedEmojis: ReadonlySet<string> = new Set(COMMENT_REACTION_EMOJIS);
+  for (const r of sql.exec<{
+    comment_id: string;
+    actor_key: string;
+    actor_name: string;
+    emoji: string;
+    created_at: string;
+  }>(
+    `select comment_id, actor_key, actor_name, emoji, created_at
+     from comment_reactions
+     where thread_id in (select value from json_each(?))
+     order by created_at asc, actor_key asc`,
+    ids,
+  )) {
+    const c = byId.get(r.comment_id);
+    if (!c || !allowedEmojis.has(r.emoji)) continue;
+    c.reactions = [
+      ...(c.reactions ?? []),
+      {
+        actorKey: r.actor_key,
+        actorName: r.actor_name,
+        emoji: r.emoji as CommentReactionEmoji,
+        createdAt: r.created_at,
+      },
+    ];
+  }
 }
 
 /** `c` with its ask and mentions read back. */
@@ -744,6 +805,7 @@ function checkReplaces(
   commentId: string,
   old: string,
   reaskSplit = false,
+  replacesByRole = false,
 ): void {
   const refuse = (code: string, why: string): never => {
     throw new Error(`oa:${code}:${why}`);
@@ -773,7 +835,14 @@ function checkReplaces(
     !next.agent &&
     original.kind === "user" &&
     original.ref === next.ref;
-  if (!next || (!same(original, next) && !askerReasking))
+  const roleSuccessor =
+    replacesByRole &&
+    next?.kind === "user" &&
+    original.kind === "user" &&
+    original.ref === next.ref &&
+    !!original.agent &&
+    !!next.agent;
+  if (!next || (!same(original, next) && !askerReasking && !roleSuccessor))
     refuse("bad_request", "`replaces` must be an ask you posted yourself");
   const taken = sql
     .exec<{ n: number }>(
@@ -874,12 +943,18 @@ export function insertExtras(
       )
         throw new Error("oa:conflict:Only an open split can be re-asked");
     }
-    checkReplaces(sql, commentId, x.ask.replaces, x.reaskSplit);
+    checkReplaces(
+      sql,
+      commentId,
+      x.ask.replaces,
+      x.reaskSplit,
+      x.replacesByRole,
+    );
   }
   if (x.ask)
     sql.exec(
-      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action)
-       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into comment_asks (comment_id, thread_id, question, options, recommended, addressees, confirm, decider, chosen_reason, replaces, shape, signoff_action, memory_proposal)
+       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       commentId,
       threadId,
       x.ask.question,
@@ -892,6 +967,7 @@ export function insertExtras(
       x.ask.replaces ?? null,
       x.ask.shape ?? null,
       x.ask.shape === "signoff" ? (x.ask.signoffAction ?? null) : null,
+      x.ask.memoryProposal ? JSON.stringify(x.ask.memoryProposal) : null,
     );
   const put = (kind: "mention" | "asker" | "asked", p: StoredAgent) =>
     sql.exec(
@@ -1798,6 +1874,8 @@ export function deleteExtras(
   );
   sql.exec(`delete from comment_asks where ${col} = ?`, v);
   sql.exec(`delete from comment_targets where ${col} = ?`, v);
+  sql.exec(`delete from comment_reactions where ${col} = ?`, v);
+  sql.exec(`delete from comment_answer_locks where ${col} = ?`, v);
 }
 
 /** Written answers can be extended even on action asks. A fixed risky pick stays fixed. */
@@ -1886,10 +1964,18 @@ export function askRow(
   sql: SqlStorage,
   threadId: string,
   commentId: string,
-): { ask: StoredAsk; status: string; author: string; legacy: boolean } | null {
+): {
+  ask: StoredAsk;
+  status: string;
+  author: string;
+  legacy: boolean;
+  editedAt: string | null;
+} | null {
   const r = sql
-    .exec<AskRow & { status: string; author: string }>(
-      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, t.status, c.author
+    .exec<
+      AskRow & { status: string; author: string; edited_at: string | null }
+    >(
+      `select a.comment_id, a.question, a.shape, a.options, a.recommended, a.addressees, a.answer, a.confirm, a.decider, a.chosen_reason, a.handoffs, a.replaces, a.withdrawn, a.signoff_action, a.memory_proposal, t.status, c.author, c.edited_at
        from comment_asks a join comment_threads t on t.id = a.thread_id join comments c on c.id = a.comment_id
        where a.comment_id = ? and a.thread_id = ?`,
       commentId,
@@ -1919,6 +2005,168 @@ export function askRow(
     status: r.status,
     author,
     legacy: rows.length === 0 && ask.history.length > 0,
+    editedAt: r.edited_at,
+  };
+}
+
+/** Default TTL for a durable confirmation reservation lock (5 minutes — exceeds Worker/D1 execution window; released in `finally` on normal exit). */
+export const ANSWER_LOCK_TTL_MS = 5 * 60_000;
+
+/** Acquires a durable exclusive confirmation lock on an ask comment, or returns null if already locked. */
+export function acquireAnswerLock(
+  sql: SqlStorage,
+  threadId: string,
+  commentId: string,
+  optionId: string,
+  nowMs: number,
+  ttlMs = ANSWER_LOCK_TTL_MS,
+): string | null {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const existing = sql
+    .exec<{ lock_id: string }>(
+      "select lock_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (existing) return null;
+  const lockId = newId();
+  sql.exec(
+    "insert into comment_answer_locks (comment_id, thread_id, lock_id, option_id, expires_at) values (?, ?, ?, ?, ?)",
+    commentId,
+    threadId,
+    lockId,
+    optionId,
+    nowMs + ttlMs,
+  );
+  return lockId;
+}
+
+/** Returns the active confirmation lock token and optionId on `commentId`, or null if unlocked/expired. */
+export function getActiveAnswerLock(
+  sql: SqlStorage,
+  commentId: string,
+  nowMs: number,
+): { lockId: string; optionId: string } | null {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const row = sql
+    .exec<{ lock_id: string; option_id: string }>(
+      "select lock_id, option_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  return row ? { lockId: row.lock_id, optionId: row.option_id } : null;
+}
+
+/** Releases a previously acquired confirmation lock if `lockId` matches. Never deletes another caller's lock. */
+export function releaseAnswerLock(
+  sql: SqlStorage,
+  commentId: string,
+  lockId: string,
+): void {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and lock_id = ?",
+    commentId,
+    lockId,
+  );
+}
+
+/** Whether `lockId` still holds an unexpired confirmation lock on `commentId` for the exact nonempty `optionId`. */
+export function holdsAnswerLock(
+  sql: SqlStorage,
+  commentId: string,
+  lockId: string,
+  nowMs: number,
+  optionId: string,
+): boolean {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const row = sql
+    .exec<{ lock_id: string; option_id: string | null }>(
+      "select lock_id, option_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (
+    !row ||
+    row.lock_id !== lockId ||
+    !optionId ||
+    !row.option_id ||
+    row.option_id !== optionId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/** Whether `commentId` has an active confirmation lock (excluding `exceptLockId`). */
+export function isAnswerLocked(
+  sql: SqlStorage,
+  commentId: string,
+  nowMs: number,
+  exceptLockId?: string,
+): boolean {
+  sql.exec(
+    "delete from comment_answer_locks where comment_id = ? and expires_at <= ?",
+    commentId,
+    nowMs,
+  );
+  const row = sql
+    .exec<{ lock_id: string }>(
+      "select lock_id from comment_answer_locks where comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (!row) return false;
+  return exceptLockId === undefined || row.lock_id !== exceptLockId;
+}
+
+/** Whether any comment in `threadId` currently has an active confirmation lock. */
+export function isThreadAnswerLocked(
+  sql: SqlStorage,
+  threadId: string,
+  nowMs: number,
+): boolean {
+  sql.exec(
+    "delete from comment_answer_locks where thread_id = ? and expires_at <= ?",
+    threadId,
+    nowMs,
+  );
+  return (
+    sql
+      .exec<{ x: number }>(
+        "select 1 as x from comment_answer_locks where thread_id = ? limit 1",
+        threadId,
+      )
+      .toArray().length > 0
+  );
+}
+
+/** #3973: author and creation time of one ask comment on this artifact, or null. */
+export function askCommentMeta(
+  sql: SqlStorage,
+  commentId: string,
+): { author: StoredActor; createdAt: string } | null {
+  const row = sql
+    .exec<{ author: string; created_at: string }>(
+      "select c.author as author, c.created_at as created_at from comment_asks a join comments c on c.id = a.comment_id where a.comment_id = ?",
+      commentId,
+    )
+    .toArray()[0];
+  if (!row) return null;
+  return {
+    author: JSON.parse(row.author) as StoredActor,
+    createdAt: row.created_at,
   };
 }
 
@@ -1970,6 +2218,8 @@ export function insertThread(
   sql: SqlStorage,
   now: string,
   t: {
+    threadId?: string;
+    commentId?: string;
     actor: StoredActor;
     anchor: Anchor;
     version: number;
@@ -1977,7 +2227,7 @@ export function insertThread(
     extras?: NewExtras;
   },
 ): StoredThread {
-  const id = newId();
+  const id = t.threadId ?? newId();
   sql.exec(
     `insert into comment_threads (id, anchor, version, status, created_at, activity_at)
      values (?, ?, ?, 'open', ?, ?)`,
@@ -1987,7 +2237,7 @@ export function insertThread(
     now,
     now,
   );
-  const c = insertComment(sql, now, id, t.actor, t.body);
+  const c = insertComment(sql, now, id, t.actor, t.body, t.commentId);
   if (t.extras) insertExtras(sql, id, c.id, t.extras);
   return getThread(sql, id) as StoredThread;
 }
@@ -1998,8 +2248,9 @@ export function insertComment(
   threadId: string,
   actor: StoredActor,
   body: string,
+  commentId?: string,
 ): StoredComment {
-  const id = newId();
+  const id = commentId ?? newId();
   const author =
     actor.typed && actor.kind === "user" && !actor.agent
       ? { ...actor, typedHere: true as const }
@@ -2104,7 +2355,12 @@ export function importThreads(
       t.activityAt,
     );
     for (const c of t.comments) {
-      const { typed: _typed, typedHere: _typedHere, ...attribution } = c.author;
+      const {
+        typed: _typed,
+        typedHere: _typedHere,
+        ownWordsMirror: _ownWordsMirror,
+        ...attribution
+      } = c.author;
       sql.exec(
         `insert into comments (id, thread_id, body, author, created_at, edited_at, deleted_at)
          values (?, ?, ?, ?, ?, null, ?)`,

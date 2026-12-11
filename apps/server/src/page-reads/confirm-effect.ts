@@ -113,6 +113,17 @@ export type ConfirmOp =
       itemId: string;
       sourceId: string;
       destinationId: string;
+      itemName: string;
+      sourcePath: string;
+      destPath: string;
+      rootSpaceName: string;
+    }
+  | {
+      action: "folder.merge";
+      actorId: string;
+      itemId: string;
+      sourceId: string;
+      destinationId: string;
     }
   | {
       action: "artifact.move_folder";
@@ -120,6 +131,11 @@ export type ConfirmOp =
       itemId: string;
       sourceId: string;
       destinationId: string;
+      itemVersion: number;
+      itemTitle: string;
+      sourcePath: string;
+      destPath: string;
+      rootSpaceName: string;
     };
 
 export type SizeBoundTarget = {
@@ -142,7 +158,7 @@ export function isWideningShareChange(
   return true;
 }
 
-const ROLE_RANK: Record<ShareRole, number> = {
+export const ROLE_RANK: Record<ShareRole, number> = {
   viewer: 1,
   commenter: 2,
   editor: 3,
@@ -160,6 +176,33 @@ const canonicalOpJson = (op: ConfirmOp): string => {
       op.granteeId,
       op.role,
       op.priorRow,
+    ]);
+  }
+  if (op.action === "folder.move") {
+    return JSON.stringify([
+      op.action,
+      op.actorId,
+      op.itemId,
+      op.sourceId,
+      op.destinationId,
+      op.itemName,
+      op.sourcePath,
+      op.destPath,
+      op.rootSpaceName,
+    ]);
+  }
+  if (op.action === "artifact.move_folder") {
+    return JSON.stringify([
+      op.action,
+      op.actorId,
+      op.itemId,
+      op.sourceId,
+      op.destinationId,
+      op.itemVersion,
+      op.itemTitle,
+      op.sourcePath,
+      op.destPath,
+      op.rootSpaceName,
     ]);
   }
   return JSON.stringify([
@@ -199,7 +242,10 @@ export function requireInteractiveCommit(opts: { interactive: boolean }): void {
   const cred = currentCred();
   if (
     !opts.interactive ||
-    (cred !== null && (cred.kind === "oauth_grant" || cred.kind === "pat"))
+    (cred !== null &&
+      (cred.kind === "oauth_grant" ||
+        cred.kind === "pat" ||
+        cred.kind === "machine"))
   ) {
     throw confirmInApp();
   }
@@ -266,6 +312,108 @@ export async function verifyConfirmToken(
   const expectedHash = await hashConfirmOp(expectedOp);
   if (parsed.h !== expectedHash) throw previewStale();
   return { tokenId: parsed.tid, opHash: expectedHash };
+}
+
+/**
+ * Verifies the HMAC signature on `token` and extracts its `tokenId` and `exp`
+ * without requiring the full `ConfirmOp` (internal to `page-reads/`).
+ */
+export async function parseConfirmTokenId(
+  env: Env,
+  token: string,
+): Promise<{ tokenId: string; exp: number } | null> {
+  const dot = token.indexOf(".");
+  if (dot <= 0 || dot === token.length - 1 || token.indexOf(".", dot + 1) >= 0)
+    return null;
+  const body = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  const key = await deriveKey(env, "oa:confirm-token");
+  if (!(await hmacVerify(key, body, sig))) return null;
+  const rawBytes = b64urlDecode(body);
+  if (!rawBytes) return null;
+  try {
+    const parsed = JSON.parse(dec.decode(rawBytes)) as TokenPayload;
+    if (
+      !parsed ||
+      typeof parsed.tid !== "string" ||
+      typeof parsed.exp !== "number"
+    )
+      return null;
+    return { tokenId: parsed.tid, exp: parsed.exp };
+  } catch {
+    return null;
+  }
+}
+
+/** Removes stored preview rows for `tokenId` (e.g. cancelled or aborted Ask card). */
+export async function deleteConfirmEffect(
+  env: Env,
+  tokenId: string,
+): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("delete from confirm_effects where token_id = ?").bind(
+      tokenId,
+    ),
+    env.DB.prepare(
+      "delete from confirm_effect_members where token_id = ?",
+    ).bind(tokenId),
+  ]);
+}
+
+/**
+ * Read-only check mirroring `verifyEffectStmts`: returns true iff the `__meta`
+ * sentinel is present & unexpired and every effect part matches the stored
+ * `confirm_effects` rows both ways (`EXCEPT` each way).
+ */
+export async function isStoredEffectFresh(
+  env: Env,
+  tokenId: string,
+  opHash: string,
+  parts: EffectParts,
+  now: number = Date.now(),
+): Promise<boolean> {
+  const cutoff = now - CONFIRM_TOKEN_TTL_MS;
+  const metaStmt = env.DB.prepare(
+    `select 1 as ok from confirm_effects
+     where token_id = ? and principal = ? and resource_kind = 'account'
+       and resource_id = ? and before = ? and created_at >= ?
+     limit 1`,
+  ).bind(tokenId, META_PRINCIPAL, META_RESOURCE, opHash, cutoff);
+
+  const diffStmts = parts.map((p) =>
+    env.DB.prepare(
+      `select 1 as diff where exists (
+         select principal, resource_kind, resource_id, before, after from (${p.frag.sql})
+         except
+         select principal, resource_kind, resource_id, before, after
+         from confirm_effects where token_id = ? and resource_kind = ? and principal <> ?
+       ) or exists (
+         select principal, resource_kind, resource_id, before, after
+         from confirm_effects where token_id = ? and resource_kind = ? and principal <> ?
+         except
+         select principal, resource_kind, resource_id, before, after from (${p.frag.sql})
+       )`,
+    ).bind(
+      ...p.frag.params,
+      tokenId,
+      p.kind,
+      META_PRINCIPAL,
+      tokenId,
+      p.kind,
+      META_PRINCIPAL,
+      ...p.frag.params,
+    ),
+  );
+
+  const results = await env.DB.batch<{ ok?: number; diff?: number }>([
+    metaStmt,
+    ...diffStmts,
+  ]);
+  if (!results[0]?.results?.length) return false;
+  for (let i = 1; i < results.length; i++) {
+    if (results[i]?.results?.length) return false;
+  }
+  return true;
 }
 
 /**
@@ -465,6 +613,7 @@ const ALL_POLICY_ACTIONS_MAP: Record<PolicyAction, true> = {
   transfer: true,
   "data.seed": true,
   anonId: true,
+  "presenter.notes": true,
 };
 
 /**
@@ -520,8 +669,10 @@ function pageActionBitExpr(
     case "data.read":
     case "events":
     case "subscribe":
-    case "comments.read":
       rule = "1 = 1";
+      break;
+    case "comments.read":
+      rule = `(${effLvl} <> 'viewer' or ${r} <> 1 or inh = 1)`;
       break;
     case "comments.write":
       rule = `(case when ${effCap} is not null then (${effCap} = 'guest' and ${c} = 1) else (${effLvl} <> 'viewer' or ${r} <> 1 or inh = 1) end)`;
@@ -557,6 +708,9 @@ function pageActionBitExpr(
     case "data.reset":
     case "move":
       rule = `(${effCap} is null and ${effLvl} in ('manager','owner'))`;
+      break;
+    case "presenter.notes":
+      rule = `((${effCap} is null or ${effCap} = 'plan') and ${effLvl} <> 'viewer')`;
       break;
     case "anonId":
       return "'0'";
@@ -599,7 +753,7 @@ const WRAP_PAGE_VECTORS = (
     ${raw(UNCAPPED_LEVEL_OVER_COLS("r_b", "v", "tm"))} as ulvl_b,
     ${raw(UNCAPPED_LEVEL_OVER_COLS("r_a", "v", "tm"))} as ulvl_a,
     ${raw(TRASH_LEVEL_OVER_COLS)} as tlvl,
-    case when sr > 0 or v = 'public' or (v = 'team' and tm = 1) then 1 else 0 end as inh
+    case when sr > 0 or v = 'public' or (v = 'team' and tm = 1 and (cap is null or cap = 'plan')) then 1 else 0 end as inh
     from ar1),
   ar3 as materialized (select *,
     ${raw(CAPPED_LEVEL_EXPR("ulvl_b"))} as lvl_b,
@@ -919,9 +1073,236 @@ export function folderMoveEffectSql(args: {
     group by al.owner_id, al.member_id, a.id
   ) dl where dl.before <> dl.after`;
 
+  // Snapshot every folder and page inside the moved subtree under `account`
+  // (`principal = '__state'`) so any concurrent subfolder/page edit, rename,
+  // trash, restore, or addition between preview and commit invalidates the
+  // token without polluting `folder`/`artifact` principal effect rows.
+  const subtreeStateFrag = q`with cfg as (
+    select ${folderId} as folder_id, ${spaceId} as space_id
+  )
+  select '__state' as principal, 'account' as resource_kind, 'f:' || f.id as resource_id,
+    json_object('p', f.parent_id, 'n', f.name, 'd', f.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.folder_id
+  join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id
+  union all
+  select '__state' as principal, 'account' as resource_kind, 'a:' || a.id as resource_id,
+    json_object('f', a.folder_id, 'v', a.current_version, 't', a.title, 'd', a.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.folder_id
+  join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
+
   return [
     { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
     { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
+    { kind: "account", frag: subtreeStateFrag },
+    { kind: "delivery", frag: deliveryFrag },
+  ];
+}
+
+/**
+ * Per-kind SQL queries producing `(principal, resource_kind, resource_id,
+ * before, after)` for merging normal folder `sourceId` into normal folder
+ * `targetId` within `spaceId`.
+ *
+ * Unlike `folderMoveEffectSql`, `sourceId` itself is soft-trashed (so direct
+ * `share_rows` on `sourceId` stop granting access to `sourceId`, to moved live
+ * artifacts, and to moved live subfolders), while only live direct artifacts
+ * and live direct subfolders (and their descendants) move under `targetId`.
+ * Already-trashed subfolders directly under `sourceId` remain under `sourceId`.
+ */
+export function folderMergeEffectSql(args: {
+  env: Env;
+  sourceId: string;
+  targetId: string;
+  spaceId: string;
+  now?: number;
+  plan?: EffectivePlan | null;
+}): EffectParts {
+  const { env, sourceId, targetId, spaceId } = args;
+  const now = args.now ?? Date.now();
+  const cfg = authConfig(env);
+  const planCtx = planSqlCtxOf(env, args.plan);
+  const guestsRo = cfg.guestsReadOnly ? 1 : 0;
+  const domainsJson = JSON.stringify(cfg.domains);
+
+  const afLiveOrTrashed = (includeTrashedCond?: string) =>
+    includeTrashedCond
+      ? `(af.deleted_at is null or ${includeTrashedCond})`
+      : "af.deleted_at is null";
+
+  const subRankExclSource = (
+    targetCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.source_id and sub.distance > 0 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${targetCol}), 0)`;
+
+  const subCommExclSource = (
+    targetCol: string,
+    emailCol: string,
+    includeTrashedCond?: string,
+  ) =>
+    `exists (select 1 from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.source_id and sub.distance > 0 join folders af on af.id = fp2.ancestor_id and ${afLiveOrTrashed(includeTrashedCond)} and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${targetCol})`;
+
+  const ancRank = (folderCol: string, emailCol: string) =>
+    `coalesce((select max(${ROLE_RANK_CASE("sr.role")}) from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} where fp2.folder_id = ${folderCol}), 0)`;
+
+  const ancComm = (folderCol: string, emailCol: string) =>
+    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' and sr.grantee_id = ${emailCol} and sr.role = 'commenter' where fp2.folder_id = ${folderCol})`;
+
+  const directRank = (artIdCol: string, emailCol: string) =>
+    `coalesce((select ${DIRECT_SHARE_RANK_CASE} from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol}), 0)`;
+
+  const directComm = (artIdCol: string, emailCol: string) =>
+    `exists (select 1 from shares s where s.artifact_id = ${artIdCol} and s.email = ${emailCol} and (${DIRECT_SHARE_ROLE}) = 'commenter')`;
+
+  const pCte = q`with cfg as (
+    select ${sourceId} as source_id, ${targetId} as target_id, ${spaceId} as space_id, ${planCtx.ownerEmail} as owner_email
+  ),
+  moved_folders as materialized (
+    select fp.folder_id
+    from cfg
+    join folders r on r.space_id = cfg.space_id and r.parent_id = cfg.source_id
+      and r.deleted_at is null and r.kind = 'normal'
+    join folder_paths fp on fp.ancestor_id = r.id
+  ),
+  p_emails as (
+    select distinct sr.grantee_id as email from cfg
+    join folder_paths fp on fp.folder_id = cfg.source_id or fp.folder_id = cfg.target_id
+    join folders af on af.id = fp.ancestor_id and af.deleted_at is null and af.space_id = cfg.space_id
+    join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email'
+  ),
+  p as (
+    select pe.email,
+      case when u.id is not null then 'u:' || u.id else 'e:' || pe.email end as principal,
+      ${raw(USER_STATE_EXPR("u"))} as user_state,
+      ${raw(CAP_EXPR("u", guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} as cap,
+      case when u.role in ('owner','admin','member') then 1 else 0 end as is_team,
+      case when sp.kind <> 'shared' and sp.id = u.id then 1 else 0 end as own_personal,
+      case when sp.kind <> 'shared' then 1 else 0 end as personal,
+      ${raw(SPACE_RANK_EXPR("u", "sp"))} as space_rank,
+      coalesce(sp.public_links, 0) as public_links
+    from cfg join spaces sp on sp.id = cfg.space_id join p_emails pe left join users u on u.email = pe.email
+  )`;
+
+  const folderInner = `select p.principal, f.id as rid,
+    0 as d,
+    p.own_personal as own, p.space_rank as sr,
+    ${ancRank("cfg.source_id", "p.email")} as r_b,
+    case when ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    0 as r_a,
+    0 as c_a,
+    p.cap, case when f.kind = 'sealed' then 1 else 0 end as sl, p.public_links as pl, p.user_state as u
+    from cfg cross join p
+    join folders f on f.id = cfg.source_id and f.space_id = cfg.space_id
+    union all
+    select p.principal, f.id as rid,
+    case when f.deleted_at is not null then 1 else 0 end as d,
+    p.own_personal as own, p.space_rank as sr,
+    max(${subRankExclSource("f.id", "p.email", "f.deleted_at is not null")}, ${ancRank("cfg.source_id", "p.email")}) as r_b,
+    case when ${subCommExclSource("f.id", "p.email", "f.deleted_at is not null")} or ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    max(${subRankExclSource("f.id", "p.email", "f.deleted_at is not null")}, ${ancRank("cfg.target_id", "p.email")}) as r_a,
+    case when ${subCommExclSource("f.id", "p.email", "f.deleted_at is not null")} or ${ancComm("cfg.target_id", "p.email")} then 1 else 0 end as c_a,
+    p.cap, case when f.kind = 'sealed' then 1 else 0 end as sl, p.public_links as pl, p.user_state as u
+    from cfg cross join p
+    join moved_folders mf on 1 = 1
+    join folders f on f.id = mf.folder_id and f.space_id = cfg.space_id`;
+
+  const pageInner = `select p.principal, a.id as rid,
+    0 as d,
+    p.own_personal as own, p.personal as ps, p.space_rank as sr,
+    max(${directRank("a.id", "p.email")}, ${ancRank("cfg.source_id", "p.email")}) as r_b,
+    case when ${directComm("a.id", "p.email")} or ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    max(${directRank("a.id", "p.email")}, ${ancRank("cfg.target_id", "p.email")}) as r_a,
+    case when ${directComm("a.id", "p.email")} or ${ancComm("cfg.target_id", "p.email")} then 1 else 0 end as c_a,
+    a.visibility as v,
+    case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
+    p.is_team as tm, p.cap, 0 as sl, p.user_state as u
+    from cfg cross join p
+    join artifacts a on a.folder_id = cfg.source_id and a.space_id = cfg.space_id and a.deleted_at is null
+    union all
+    select p.principal, a.id as rid,
+    case when a.deleted_at is not null then 1 else 0 end as d,
+    p.own_personal as own, p.personal as ps, p.space_rank as sr,
+    max(${directRank("a.id", "p.email")}, max(${subRankExclSource("a.folder_id", "p.email", "a.deleted_at is not null")}, ${ancRank("cfg.source_id", "p.email")})) as r_b,
+    case when ${directComm("a.id", "p.email")} or ${subCommExclSource("a.folder_id", "p.email", "a.deleted_at is not null")} or ${ancComm("cfg.source_id", "p.email")} then 1 else 0 end as c_b,
+    max(${directRank("a.id", "p.email")}, max(${subRankExclSource("a.folder_id", "p.email", "a.deleted_at is not null")}, ${ancRank("cfg.target_id", "p.email")})) as r_a,
+    case when ${directComm("a.id", "p.email")} or ${subCommExclSource("a.folder_id", "p.email", "a.deleted_at is not null")} or ${ancComm("cfg.target_id", "p.email")} then 1 else 0 end as c_a,
+    a.visibility as v,
+    case when a.data_writers = 'viewers' and a.allow_anonymous_writes = 1 then 'viewers' else 'editors' end as dw,
+    p.is_team as tm, p.cap, case when pf.kind = 'sealed' then 1 else 0 end as sl, p.user_state as u
+    from cfg cross join p
+    join moved_folders mf on 1 = 1
+    join folders pf on pf.id = mf.folder_id and pf.space_id = cfg.space_id
+    join artifacts a on a.folder_id = mf.folder_id and a.space_id = cfg.space_id`;
+
+  const guestInAnc = (folderCol: string) =>
+    `exists (select 1 from folder_paths fp2 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = a.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' join users gu on gu.email = sr.grantee_id and gu.role = 'guest' where fp2.folder_id = ${folderCol})`;
+  const pageOpenFixed = `(a.visibility = 'public'
+    or exists (select 1 from space_members sm join users gu on gu.id = sm.user_id where sm.space_id = a.space_id and gu.role = 'guest')
+    or exists (select 1 from shares s join users gu on gu.email = s.email where s.artifact_id = a.id and gu.role = 'guest')
+    or exists (select 1 from folder_paths fp2 join folder_paths sub on sub.folder_id = fp2.ancestor_id and sub.ancestor_id = cfg.source_id and sub.distance > 0 join folders af on af.id = fp2.ancestor_id and af.deleted_at is null and af.space_id = a.space_id join share_rows sr on sr.resource_kind = 'folder' and sr.resource_id = af.id and sr.grantee_kind = 'email' join users gu on gu.email = sr.grantee_id and gu.role = 'guest' where fp2.folder_id = a.folder_id))`;
+
+  const deliveryFrag = q`with cfg as (
+    select ${sourceId} as source_id, ${targetId} as target_id, ${spaceId} as space_id,
+      ${now} as now_ms, ${domainsJson} as domains_json, ${planCtx.ownerEmail} as owner_email
+  ),
+  moved_folders as materialized (
+    select fp.folder_id
+    from cfg
+    join folders r on r.space_id = cfg.space_id and r.parent_id = cfg.source_id
+      and r.deleted_at is null and r.kind = 'normal'
+    join folder_paths fp on fp.ancestor_id = r.id
+  )
+  select principal, 'delivery' as resource_kind, resource_id, before, after from (
+    select
+      'u:' || al.owner_id as principal, al.member_id || '/' || a.id as resource_id,
+      case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRankExclSource("a.folder_id", "su.email")}, ${ancRank("cfg.source_id", "su.email")}))`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInAnc("cfg.source_id"))}) then 'deliver'
+        else 'hold' end as before,
+      case when coalesce(np.agent_requests_off, 0) = 1 then 'off'
+        when ${raw(SCOPE_COVERS_EXPR)} and ${raw(SENDER_INSIDE_EXPR("su", domainsJson === "[]" ? "[]" : "cfg.domains_json"))} and ${raw(SENDER_CAN_EDIT_EXPR("su", "sp", `max(${directRank("a.id", "su.email")}, max(${subRankExclSource("a.folder_id", "su.email")}, ${ancRank("cfg.target_id", "su.email")}))`, guestsRo, planCtx.hasPlanLock, "cfg.owner_email"))} and not (${raw(pageOpenFixed)} or ${raw(guestInAnc("cfg.target_id"))}) then 'deliver'
+        else 'hold' end as after
+    from cfg
+    join spaces sp on sp.id = cfg.space_id
+    join artifacts a on a.space_id = cfg.space_id
+      and ((a.folder_id = cfg.source_id and a.deleted_at is null)
+        or a.folder_id in (select folder_id from moved_folders))
+    join agent_listens al on al.removed_at is null and al.until > cfg.now_ms
+      and (al.scope = 'all' or al.artifact_id = a.id or (al.scope = 'space' and al.space_id = a.space_id))
+    join users su on su.id = al.member_id
+    left join notification_prefs np on np.user_id = al.owner_id
+    group by al.owner_id, al.member_id, a.id
+  ) dl where dl.before <> dl.after`;
+
+  // Snapshot every folder and page inside the merged source subtree under
+  // `account` (`principal = '__state'`) so any concurrent subfolder/page edit,
+  // rename, trash, restore, or addition between preview and commit invalidates
+  // the token without polluting `folder`/`artifact` principal effect rows.
+  const subtreeStateFrag = q`with cfg as (
+    select ${sourceId} as source_id, ${spaceId} as space_id
+  )
+  select '__state' as principal, 'account' as resource_kind, 'f:' || f.id as resource_id,
+    json_object('p', f.parent_id, 'n', f.name, 'd', f.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.source_id
+  join folders f on f.id = fp.folder_id and f.space_id = cfg.space_id
+  union all
+  select '__state' as principal, 'account' as resource_kind, 'a:' || a.id as resource_id,
+    json_object('f', a.folder_id, 'v', a.current_version, 't', a.title, 'd', a.deleted_at) as before,
+    '1' as after
+  from cfg
+  join folder_paths fp on fp.ancestor_id = cfg.source_id
+  join artifacts a on a.folder_id = fp.folder_id and a.space_id = cfg.space_id`;
+
+  return [
+    { kind: "folder", frag: WRAP_FOLDER_VECTORS(pCte, folderInner, planCtx) },
+    { kind: "artifact", frag: WRAP_PAGE_VECTORS(pCte, pageInner, planCtx) },
+    { kind: "account", frag: subtreeStateFrag },
     { kind: "delivery", frag: deliveryFrag },
   ];
 }
@@ -1054,7 +1435,7 @@ export type EffectRow = {
   after: string;
 };
 
-type Vec = {
+export type EffectVec = {
   d?: number;
   sr?: number;
   r?: number;
@@ -1067,15 +1448,19 @@ type Vec = {
   l?: number;
 };
 
+type Vec = EffectVec;
+
 const actBit = (v: Vec, idx: number): number =>
   v.acts && v.acts[idx] === "1" ? 1 : 0;
+
+const COMMENTS_READ_BIT = PAGE_EFFECT_ACTIONS.indexOf("comments.read");
 
 /**
  * Maps an effective resource vector to the ShareRole word that best summarizes
  * the principal's effective capabilities on that resource (accounting for
  * space roles, guest/restricted caps, and commenterPath).
  */
-function effectiveRoleOf(
+export function effectiveRoleOf(
   v: Vec,
   kind: "artifact" | "folder",
 ): ShareRole | null {
@@ -1119,9 +1504,14 @@ export function summarizeEffect(
   const trashedPeople = new Set<string>();
   const trashedPages = new Set<string>();
   const trashedFolders = new Set<string>();
+  const commentReadGainPeople = new Set<string>();
+  const commentReadGainPages = new Set<string>();
+  const commentReadLossPeople = new Set<string>();
+  const commentReadLossPages = new Set<string>();
   let guestReactivated = false;
 
   for (const row of rows) {
+    if (row.principal.startsWith("__")) continue;
     if (row.resource_kind === "delivery") continue;
     const b = JSON.parse(row.before) as Vec;
     const a = JSON.parse(row.after) as Vec;
@@ -1144,7 +1534,8 @@ export function summarizeEffect(
         aRank > bRank ||
         actBit(a, 1) > actBit(b, 1) ||
         actBit(a, 2) > actBit(b, 2) ||
-        actBit(a, 3) > actBit(b, 3);
+        actBit(a, 3) > actBit(b, 3) ||
+        actBit(a, COMMENTS_READ_BIT) > actBit(b, COMMENTS_READ_BIT);
       if (gained) {
         trashedPeople.add(row.principal);
         if (row.resource_kind === "artifact") trashedPages.add(row.resource_id);
@@ -1182,6 +1573,23 @@ export function summarizeEffect(
       bucket.people.add(row.principal);
       if (row.resource_kind === "artifact") bucket.pages.add(row.resource_id);
       else bucket.folders.add(row.resource_id);
+    } else if (
+      bWord !== null &&
+      aWord !== null &&
+      bWord === aWord &&
+      row.resource_kind === "artifact"
+    ) {
+      // #4201: Detect comments.read gain/loss when both sides display as Viewer
+      // (e.g. a capped guest/restricted viewer moving between Viewer and Editor grants).
+      const bRead = actBit(b, COMMENTS_READ_BIT);
+      const aRead = actBit(a, COMMENTS_READ_BIT);
+      if (aRead > bRead) {
+        commentReadGainPeople.add(row.principal);
+        commentReadGainPages.add(row.resource_id);
+      } else if (aRead < bRead) {
+        commentReadLossPeople.add(row.principal);
+        commentReadLossPages.add(row.resource_id);
+      }
     }
   }
 
@@ -1228,6 +1636,20 @@ export function summarizeEffect(
       folders: trashedFolders.size,
     },
     publicLinksLost: { lost: false, pages: 0 },
+    ...(commentReadGainPeople.size > 0 || commentReadLossPeople.size > 0
+      ? {
+          commentReadChanges: {
+            gained: {
+              people: commentReadGainPeople.size,
+              pages: commentReadGainPages.size,
+            },
+            lost: {
+              people: commentReadLossPeople.size,
+              pages: commentReadLossPages.size,
+            },
+          },
+        }
+      : {}),
     ...(guestReactivated ? { guestReactivated: true } : {}),
     ...(opts.overBound ? { overBound: true } : {}),
   };

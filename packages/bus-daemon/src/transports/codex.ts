@@ -6,8 +6,10 @@ import {
   messageHeader,
   neutralizeBody,
   oversizedText,
+  splitWindowsCommandLine,
   stripTerminalControls,
   systemTool,
+  winProcessArgsAsync,
 } from "@oa/bus-ipc";
 import { INSTANCE_SENDER_NAME } from "@oa/bus-protocol";
 import type { AgentRecord } from "../agents.ts";
@@ -196,10 +198,18 @@ const execText = (cmd: string, args: string[]) =>
 
 /**
  * The arguments of process `pid` after argv[0], or undefined when it is gone.
- * Linux reads /proc (exact); elsewhere one `ps -o args=`, split by splitArgv0.
+ * Linux reads /proc (exact); Windows queries `Win32_Process` via CIM; elsewhere
+ * one `ps -o args=`, split by splitArgv0.
  */
-export async function processArgs(pid: number): Promise<string[] | undefined> {
-  if (process.platform === "linux") {
+export async function processArgs(
+  pid: number,
+  platform: string = process.platform,
+): Promise<string[] | undefined> {
+  if (platform.startsWith("win32")) {
+    const cmdLine = await winProcessArgsAsync(pid);
+    return cmdLine ? splitWindowsCommandLine(cmdLine).slice(1) : undefined;
+  }
+  if (platform === "linux") {
     try {
       const raw = await readFile(`/proc/${pid}/cmdline`, "utf8");
       return raw.split("\0").slice(1, -1);

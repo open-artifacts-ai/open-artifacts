@@ -5,7 +5,12 @@ import {
   pinAnchorSchema,
   textAnchorSchema,
 } from "./anchor.js";
-import { IdSchema, PasskeyAssertionSchema } from "./schemas.js";
+import {
+  CommentReactionEmojiSchema,
+  CommentReactionSchema,
+  IdSchema,
+  PasskeyAssertionSchema,
+} from "./schemas.js";
 
 // Comments REST contract (#682): /api/v1/artifacts/:id/comments. The shell and
 // the MSW mocks build against these; the Backend implements the same shapes.
@@ -181,11 +186,30 @@ export const AskPickSchema = z.object({
 });
 export type AskPick = z.infer<typeof AskPickSchema>;
 
+/** #3846: structured metadata on an agent-proposed always-on global memory rule ask. */
+export const MemoryProposalMetaSchema = z.object({
+  kind: z.literal("always_on_memory"),
+  ruleText: z.string().min(1),
+  ruleChars: z.number().int().min(0),
+  currentAlwaysOnChars: z.number().int().min(0),
+  maxAlwaysOnChars: z.number().int().min(1).optional(),
+  options: z
+    .object({
+      always: z.string().min(1),
+      regular: z.string().min(1),
+      discard: z.string().min(1),
+    })
+    .optional(),
+});
+export type MemoryProposalMeta = z.infer<typeof MemoryProposalMetaSchema>;
+
 /** An ask on a comment (#1535). `closed` means the thread is resolved. */
 export const CommentAskSchema = z
   .object({
     question: z.string().min(1).max(ASK_QUESTION_MAX),
     shape: z.literal("signoff").optional(),
+    /** #3846: present only on structured agent-proposed always-on global memory rule asks. */
+    memoryProposal: MemoryProposalMetaSchema.optional(),
     canReask: z.boolean().optional(),
     canSignOff: z.boolean().optional(),
     signoffState: z.enum(["waiting", "split", "ready"]).optional(),
@@ -442,6 +466,8 @@ export const CommentSchema = z.object({
    * agent itself, in this thread. Members only. Absent otherwise (never an error, never a guess).
    */
   askedBy: z.object({ name: z.string() }).optional(),
+  /** #3999: grouped emoji reactions; absent when there are none. */
+  reactions: z.array(CommentReactionSchema).optional(),
 });
 export type Comment = z.infer<typeof CommentSchema>;
 
@@ -778,7 +804,13 @@ export const MENTION_CANDIDATES_MAX = 8;
 export const MentionCandidatesBodySchema = z.strictObject({
   q: z.string().max(MENTION_CANDIDATES_Q_MAX),
   decidersOnly: z.literal(true).optional(),
-  passFor: z.object({ threadId: IdSchema, commentId: IdSchema }).optional(),
+  passFor: z
+    .object({
+      threadId: IdSchema,
+      commentId: IdSchema,
+      rows: z.literal(true).optional(),
+    })
+    .optional(),
   threadId: z.string().min(1).max(64).optional(),
 });
 export type MentionCandidatesBody = z.infer<typeof MentionCandidatesBodySchema>;
@@ -792,7 +824,13 @@ export type MentionCandidate = z.infer<typeof MentionCandidateSchema>;
 export const MentionCandidatesSchema = z.object({
   items: z.array(MentionCandidateSchema).max(MENTION_CANDIDATES_MAX),
 });
+export const PassCandidatesSchema = z.object({
+  items: z.array(
+    CommentAuthorSchema.extend({ guest: z.literal(true).optional() }),
+  ),
+});
 export type MentionCandidates = z.infer<typeof MentionCandidatesSchema>;
+export type PassCandidates = z.infer<typeof PassCandidatesSchema>;
 
 /** MCP list_comments. Bounded like REST: at most 500 threads, 200 replies each (`truncated`). */
 const SinceIso = z.string().datetime({ offset: true });
@@ -895,6 +933,16 @@ export const EditCommentInputSchema = z.strictObject({
   body: z.string(),
 });
 export type EditCommentInput = z.infer<typeof EditCommentInputSchema>;
+
+/** MCP react_to_comment (#3999): toggle or set a curated emoji reaction on a comment. */
+export const ReactToCommentInputSchema = z.strictObject({
+  id: IdSchema,
+  threadId: IdSchema,
+  commentId: key,
+  emoji: CommentReactionEmojiSchema,
+  remove: z.boolean().optional(),
+});
+export type ReactToCommentInput = z.infer<typeof ReactToCommentInputSchema>;
 
 /** MCP resolve_comment: `resolved` false reopens the thread. */
 export const ResolveCommentInputSchema = z.strictObject({

@@ -217,12 +217,22 @@ export type InstanceDirectory = z.infer<typeof InstanceDirectorySchema>;
 
 export const SignInModeSchema = z.enum(["access", "direct"]);
 export type SignInMode = z.infer<typeof SignInModeSchema>;
-export const SignInProviderIdSchema = z.enum(["access", "google", "email"]);
+export const SignInProviderIdSchema = z.enum([
+  "access",
+  "google",
+  "microsoft",
+  "github",
+  "apple",
+  "email",
+]);
 export type SignInProviderId = z.infer<typeof SignInProviderIdSchema>;
 
 /** The order sign-in methods are named in (emails and UI copy). */
 export const SIGN_IN_METHOD_ORDER: readonly SignInProviderId[] = [
   "google",
+  "microsoft",
+  "github",
+  "apple",
   "access",
   "email",
 ];
@@ -375,6 +385,8 @@ export const ArtifactCanSchema = z.object({
   move: z.boolean(),
   /** Live-data and storage writes, role-wise (the artifact still needs the capability). False for guests and restricted members, and for viewers when the artifact's dataWriters is "editors"; other viewers keep it. */
   dataWrite: z.boolean(),
+  /** #4201: may read comments, asks, and page chat (absent: older server or anonymous public viewer). */
+  readComments: z.boolean().optional(),
   /** #682: may comment (absent: the shell derives it from who is viewing). */
   comment: z.boolean().optional(),
   /** #3825: may write in the page's chat (same access check as comment, but not its comments switch; false for guests). Absent on older servers. */

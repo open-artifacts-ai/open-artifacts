@@ -43,6 +43,7 @@ describe("Library", () => {
       if (!first) throw new Error("Expected an owned artifact");
       fireEvent.click(first);
       expect(screen.getByText("1 selected")).toBeVisible();
+      expect(first.closest("article")).not.toHaveAttribute("data-selected");
       expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
       expect(router.state.location.pathname).toBe("/");
       const last = allowed.at(-1);
@@ -53,6 +54,32 @@ describe("Library", () => {
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("checkbox")).toBeNull();
       expect(screen.queryByText("Move to folder…")).toBeNull();
+    },
+  );
+
+  it.each(["list", "grid"])(
+    "root Library %s selection does not set data-selected or hijack title links",
+    async (view) => {
+      const router = mount(`/?view=${view}`);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      const checkboxes = (await screen.findAllByRole(
+        "checkbox",
+      )) as HTMLInputElement[];
+      const first = checkboxes.find((box) => !box.disabled);
+      if (!first) throw new Error("Expected an owned artifact");
+      const article = first.closest("article");
+      expect(article).not.toBeNull();
+      fireEvent.click(first);
+      expect(screen.getByText("1 selected")).toBeVisible();
+      expect(article).not.toHaveAttribute("data-selected");
+
+      // Title link still navigates to the artifact instead of toggling selection.
+      const titleLink = article?.querySelector("a");
+      if (!titleLink) throw new Error("Expected artifact title link");
+      fireEvent.click(titleLink);
+      await waitFor(() =>
+        expect(router.state.location.pathname).toMatch(/^\/a\//),
+      );
     },
   );
 
@@ -194,6 +221,61 @@ describe("Library", () => {
     await waitFor(() =>
       expect(screen.queryByRole("link", { name: "Landing page" })).toBeNull(),
     );
+  });
+
+  it("hides the Slides filter and card/row badge when its runtime flag is off", async () => {
+    const deck = {
+      ...arts[0],
+      title: "Flag-off deck",
+      format: "slides",
+    } as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/artifacts", () =>
+        page([deck, ...arts.slice(1)], null),
+      ),
+    );
+    mount("/");
+    const card = (await link("Flag-off deck")).closest("article");
+    expect(card).not.toBeNull();
+    expect(card).not.toHaveTextContent("Slides");
+    expect(screen.queryByRole("radio", { name: "Slides" })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "List" }));
+    const row = (await link("Flag-off deck")).closest("article");
+    expect(row).not.toBeNull();
+    expect(row).not.toHaveTextContent("Slides");
+  });
+
+  it("offers a Slides filter and labels the matching deck", async () => {
+    server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...fixtures.me,
+          flags: { ...fixtures.me.flags, "slides.enabled": true },
+        }),
+      ),
+    );
+    const deck = {
+      ...arts[0],
+      title: "Demo deck",
+      format: "slides",
+    } as ArtifactSummary;
+    server.use(
+      http.get("*/api/v1/artifacts", ({ request }) => {
+        const format = new URL(request.url).searchParams.get("format");
+        return page(
+          format === "slides" ? [deck] : [deck, ...arts.slice(1)],
+          null,
+        );
+      }),
+    );
+    const router = mount("/");
+    fireEvent.click(await screen.findByRole("radio", { name: "Slides" }));
+    await waitFor(() =>
+      expect(router.state.location.search).toMatchObject({ format: "slides" }),
+    );
+    const card = (await link("Demo deck")).closest("article");
+    expect(card).toHaveTextContent("Slides");
+    await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(1));
   });
 
   it("loads the next page when the sentinel is reached", async () => {

@@ -59,6 +59,7 @@ import { revokeAllGrants } from "../mcp/oauth-api.js";
 import { untouchedWelcomeSql } from "../onboarding/untouched.js";
 import {
   checkNothingLeft,
+  ERASE_USER_WORDS_SQL,
   notSealedSql,
   purgeSealed as purgeSealedImpl,
   SEALED_PURGE_LIMITS,
@@ -1170,6 +1171,7 @@ const ERASE_WIPES = [
   `delete from passkey_settings where user_id = ?1`,
   `delete from notification_prefs where user_id = ?1`,
   `delete from inbox_mutes where user_id = ?1`,
+  `delete from inbox_saved_filters where user_id = ?1`,
   `delete from settings where key = 'inbox:away_read:' || ?1`,
   `delete from agent_grants where user_id = ?1`,
   // #2577: requests held for or from them, and what went straight to their
@@ -1188,6 +1190,12 @@ const ERASE_WIPES = [
     where user_id = ?1`,
   `delete from bus_device_codes where user_id = ?1`,
   `delete from reserved_artifacts where user_id = ?1`,
+  // #1218: the words they gave for forgetting a memory item (the users row
+  // stays, so the cascade never fires), plus memory metadata and proposals.
+  `delete from memory_forgets where user_id = ?1`,
+  `delete from memory_always_on_proposals where user_id = ?1`,
+  `delete from memory_meta where user_id = ?1`,
+  ERASE_USER_WORDS_SQL,
   // #1292: their bus agent addresses (an update never fires the users
   // cascade).
   `delete from follows where user_id = ?1`,
@@ -1196,6 +1204,8 @@ const ERASE_WIPES = [
   `delete from share_notice_agents where user_id = ?1`,
   // #2536: drop ask-slot rows placed by the erased user so no user id lingers.
   `delete from artifact_ask_slots where placed_by = ?1`,
+  // #4296: an erased user's old @handles no longer lead to them.
+  `delete from user_handle_redirects where user_id = ?1`,
   // The users_personal_space trigger copied their name or address into it.
   `update spaces set name = '' where id = ?1 and kind = 'personal'`,
 ].map((w) => `${w} and ${ERASABLE}`);
@@ -1249,7 +1259,7 @@ export async function claimErase(
  * address; 409 member_owns_artifacts { live, deleted }; 409
  * erase_in_progress when a bounded purge of their sealed folders left more
  * (the claim holds, restore is refused, the retry resumes). Idempotent: an
- * erased row resolves with nothing written. The route allows only an
+ * erased row can retry projection and hub cleanup. The route allows only an
  * interactive cookie session; SYSTEM_ACTOR is the test hooks' people purge
  * (#2680), audited as system.
  */
@@ -1272,7 +1282,11 @@ export async function eraseMember(
   )
     throw active();
   // Idempotent, and a retry also finishes a hub wipe that failed (#1291).
-  if (row.erasedAt !== null) return wipeUserBus(env, id);
+  if (row.erasedAt !== null) {
+    // Older erasures could leave indexed words on pages owned by others.
+    await env.DB.prepare(ERASE_USER_WORDS_SQL).bind(id).run();
+    return wipeUserBus(env, id);
+  }
   // Claim first: from here a restore or revive is refused, so nothing purged
   // below can belong to a person who came back. A claim that does not take
   // means they did (or were erased): nothing was touched.

@@ -5,7 +5,7 @@
 // nothing moves (name, role, mail, follows stay with the holder). Only the
 // same session (same agent_ref) reopening gets its name back, silently. Time
 // is BusHub.setTestClock, ahead of real time, reset after each test.
-import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import {
   BUS_CAPS,
   type ClientFrame,
@@ -13,7 +13,7 @@ import {
   type ServerFrame,
 } from "@oa/bus-protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { BusHub, OFFLINE_REAP_MS } from "../../src/bus/hub.js";
+import { BusHub } from "../../src/bus/hub.js";
 import {
   type Daemon,
   daemon,
@@ -516,22 +516,12 @@ describe("a restarted session takes back its own name (#1742)", () => {
     const oldRefs = names.map(() => uniq("old"));
     for (const [i, name] of names.entries())
       expect(await reg(d, oldRefs[i] as string, name, n)).toBe(name);
-    // The machine goes offline; the hub reaps its agents into `away`.
+    // The daemon restarts: every session closes into `away`, then the socket
+    // goes. (#4280: a 24 h offline reap would come after the 1 h
+    // reservation, freeing the names; a restart is within it.)
+    for (const ref of oldRefs) await close(d, ref);
     d.close();
     await d.closed;
-    await eventually(async () => {
-      const r = await sqlOf<{ t: number | null }>(
-        "select disconnected_at as t from machines where id = ?",
-        dm.id,
-      );
-      expect(typeof r[0]?.t).toBe("number");
-    });
-    await setClock(t0 + OFFLINE_REAP_MS);
-    await inHub(async (_, st) => {
-      if ((await st.storage.getAlarm()) === null)
-        await st.storage.setAlarm(t0 + OFFLINE_REAP_MS);
-    });
-    await runDurableObjectAlarm(await hubOf());
     for (const name of names) expect(await awayRows(name)).toHaveLength(1);
     const mail = new Map<string, string>();
     for (const name of names)
@@ -896,6 +886,37 @@ describe("held mail stays with its session (#3208)", () => {
     d.close();
     snd.close();
   });
+
+  it.each(["claude-code", "codex"])(
+    "routes a definitively ended %s chat's session name to the new holder",
+    async (kind) => {
+      const n = ns("ended");
+      const m = await machine("Work");
+      const d = await connect(m.token, [
+        BUS_CAPS.mailbox,
+        BUS_CAPS.sessionsGone,
+      ]);
+      const name = uniq("Lead");
+      expect(await reg(d, "old", name, n, { kind })).toBe(name);
+      d.send({
+        v: 1,
+        id: id("c"),
+        type: "sessions",
+        open: [],
+        closed: ["old"],
+        gone: ["old"],
+      });
+      expect(await reg(d, "fresh", name, n, { kind })).toBe(name);
+      expect(await asksOf("fresh")).toEqual([]);
+      await reg(d, "sender", "Sender", n);
+      const receipt = await send(d, "sender", name);
+      await fence(d);
+      expect(
+        delivers(d).filter((f) => f.msg_id === receipt.msg_id),
+      ).toMatchObject([{ to_ref: "fresh" }]);
+      d.close();
+    },
+  );
 
   it("a starting agy row whose process ended (gone): its mail expires at once as recipient_closed, the sender is told, and a new agy session gets none", async () => {
     await setClock(base());

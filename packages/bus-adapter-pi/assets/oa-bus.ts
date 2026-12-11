@@ -1,12 +1,22 @@
 // Open Artifacts bus extension for Pi and oh-my-pi. Installed by `oa-bus install`; managed file. Do not edit: reinstall overwrites it.
 // Standalone: Pi loads it from its extensions directory, so it imports node built-ins only.
-import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  unlinkSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { promisify } from "node:util";
 
 type Json = Record<string, unknown>;
 
@@ -105,6 +115,8 @@ const SELF_TIMEOUT_MS = 2_000;
 
 const MAX_COLS = 80;
 const RETAIN = "7 days";
+/** #4280: an away agent's mail ends with its reservation. */
+const AWAY_RETAIN = "1 hour";
 
 /**
  * Cuts `value` in the middle, keeping its end, so no line of `text(value)`
@@ -217,7 +229,7 @@ function receiptText(
       if (r.queued === "away" || r.queued === "offline")
         return fitLine(
           (v) =>
-            `○  Offline: queued for ${v}. Not connected; expires within ${RETAIN}.`,
+            `○  Offline: queued for ${v}. Not connected; expires within ${r.queued === "away" ? AWAY_RETAIN : RETAIN}.`,
           to,
         );
       return fitLine(
@@ -502,7 +514,7 @@ const STATUS_COPY = {
   not_registered:
     "This session is not registered on the bus yet. Try again in a moment.",
   bad_frame:
-    "The hub did not accept that request. Ask the user to run npx @open-artifacts/bus doctor.",
+    "The hub did not accept that request. Ask the user to run oa-bus doctor.",
 };
 
 /** The `set_status` result, the state as its raw token. Design-approved. */
@@ -899,7 +911,7 @@ const TOOLS = [
     name: "oabus_self",
     label: "Open Artifacts bus: who am I",
     description:
-      "Your own Open Artifacts bus agent entry and bus name. To become global, ask the user to approve running `npx @open-artifacts/bus global add <your start dir>`, then restart.",
+      "Your own Open Artifacts bus agent entry and bus name. To become global, ask the user to approve running `oa-bus global add <your start dir>`, then restart.",
     parameters: none,
   },
   {
@@ -1008,22 +1020,31 @@ export function canonicalHome(p: string): string {
   }
 }
 
+/** True for a Windows named pipe path (`\\.\pipe\...` or `\\?\pipe\...`). */
+export function isNamedPipePath(path: string): boolean {
+  return /^\\\\[.?]\\pipe\\/i.test(path);
+}
+
 /**
  * Why a socket folder must not be used, or null when it is safe. Another
  * local user could create it first, so it must be ours, a real folder (not a
  * symlink) and 0700. A missing folder is safe: the daemon creates it.
  */
-export function unsafeSocketDir(dir: string): string | null {
+export function unsafeSocketDir(
+  dir: string,
+  platform: string = process.platform,
+): string | null {
   let st: ReturnType<typeof lstatSync>;
   try {
     st = lstatSync(dir);
   } catch {
     return null;
   }
-  if (st.uid !== process.getuid?.()) return NOT_OURS;
+  const isWin = platform.startsWith("win32");
+  if (!isWin && st.uid !== process.getuid?.()) return NOT_OURS;
   if (st.isSymbolicLink()) return "is a symlink";
   if (!st.isDirectory()) return "is not a folder";
-  if ((st.mode & 0o777) !== 0o700)
+  if (!isWin && (st.mode & 0o777) !== 0o700)
     return `is open to other users (mode ${(st.mode & 0o777).toString(8)})`;
   return null;
 }
@@ -1040,7 +1061,7 @@ export function socketBase(
 ): string {
   if (platform !== "linux") return "/tmp";
   try {
-    if (lstatSync(runDir).isDirectory() && !unsafeSocketDir(runDir))
+    if (lstatSync(runDir).isDirectory() && !unsafeSocketDir(runDir, platform))
       return runDir;
   } catch {}
   return "/tmp";
@@ -1057,33 +1078,117 @@ export function shortSocketDir(home: string): string {
 
 const fits = (p: string) => Buffer.byteLength(p) <= MAX_SOCKET_PATH;
 
-/** Where the daemon listens: `<home>/daemon.sock`, unless that is too long for a unix socket. */
-export function daemonSocketPath(home: string): string {
+const normalizeWindowsHome = (home: string): string =>
+  canonicalHome(home).replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase();
+
+/** Per-user 32-byte random secret mixed into Windows named-pipe names to prevent local squatting. */
+export const PIPE_SECRET_FILE = "pipe-secret";
+const PIPE_SECRET_RE = /^[0-9a-f]{64}$/;
+
+/**
+ * Reads `<home>/pipe-secret` without creating or overwriting any files.
+ * Returns `null` when missing or malformed; throws if the path is a symlink or
+ * not a regular file. Only the daemon creates and rotates `pipe-secret`.
+ */
+export function readPipeSecret(home: string): string | null {
+  const file = join(canonicalHome(home), PIPE_SECRET_FILE);
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(file);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw e;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`${file} is not a regular file`);
+  }
+  const text = readFileSync(file, "utf8").trim();
+  return PIPE_SECRET_RE.test(text) ? text : null;
+}
+
+/** Derives the Windows named-pipe path `\\.\pipe\oa-bus-<24hex>` for `home` and `secret`. */
+export function windowsDaemonPipePath(home: string, secret: string): string {
+  const hash = createHash("sha256")
+    .update(`${secret}\0${normalizeWindowsHome(home)}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `\\\\.\\pipe\\oa-bus-${hash}`;
+}
+
+/**
+ * Where the daemon listens: `\\.\pipe\oa-bus-<hash>` on Windows (keyed with
+ * `<home>/pipe-secret`, read-only on clients), else `<home>/daemon.sock` unless
+ * that is too long for a unix socket.
+ */
+export function daemonSocketPath(
+  home: string,
+  platform: string = process.platform,
+  secret?: string,
+): string {
+  if (platform.startsWith("win32")) {
+    const sec = secret ?? readPipeSecret(home);
+    if (!sec) {
+      // No daemon has written pipe-secret yet: return a fresh unguessable
+      // non-existent pipe name so clients fail with ENOENT without creating
+      // pipe-secret or dialing a predictable squat target.
+      return `\\\\.\\pipe\\oa-bus-none-${randomBytes(12).toString("hex")}`;
+    }
+    return windowsDaemonPipePath(home, sec);
+  }
   const plain = join(canonicalHome(home), "daemon.sock");
   return fits(plain) ? plain : join(shortSocketDir(home), "daemon.sock");
 }
 
+/** Windows named-pipe path for a Claude return sink, keyed with the per-user pipe secret. */
+export function claudeReturnPipePath(
+  socketsDir: string,
+  baseName: string,
+  secret: string,
+): string {
+  const hash = createHash("sha256")
+    .update(`${secret}\0${normalizeWindowsHome(socketsDir)}\0${baseName}`)
+    .digest("hex")
+    .slice(0, 24);
+  return `\\\\.\\pipe\\oa-bus-ret-${hash}`;
+}
+
 /** Claude's return sockets (`<8 hex>.sock`): under the home, or the short folder when they would not fit. */
-export function claudeReturnDir(home: string): string {
+export function claudeReturnDir(
+  home: string,
+  platform: string = process.platform,
+): string {
   const dir = join(canonicalHome(home), "claude-return");
+  if (platform.startsWith("win32")) return dir;
   return fits(join(dir, "00000000.sock"))
     ? dir
     : join(shortSocketDir(home), "claude-return");
 }
 
 /** Whether the daemon socket or the Claude return sockets live in the short folder. */
-export function shortDirInUse(home: string): boolean {
+export function shortDirInUse(
+  home: string,
+  platform: string = process.platform,
+): boolean {
+  if (platform.startsWith("win32")) return false;
   const dir = shortSocketDir(home);
-  return [daemonSocketPath(home), claudeReturnDir(home)].some((p) =>
-    p.startsWith(`${dir}/`),
-  );
+  return [
+    daemonSocketPath(home, platform),
+    claudeReturnDir(home, platform),
+  ].some((p) => p.startsWith(`${dir}/`));
 }
 
 /** Why the daemon socket for `home` must not be dialed or bound, or null. */
-export function socketDirProblem(home: string): string | null {
+export function socketDirProblem(
+  home: string,
+  platform: string = process.platform,
+): string | null {
+  if (platform.startsWith("win32")) return null;
+  const sock = daemonSocketPath(home, platform);
+  if (isNamedPipePath(sock)) return null;
   const dir = shortSocketDir(home);
-  if (dirname(daemonSocketPath(home)) !== dir) return null;
-  const why = unsafeSocketDir(dir);
+  if (dirname(sock) !== dir) return null;
+  const why = unsafeSocketDir(dir, platform);
   return why && `${dir} ${why}`;
 }
 // </socket-path>
@@ -1093,8 +1198,36 @@ const home = (): string =>
 
 export const socketPath = (): string => daemonSocketPath(home());
 
-/** `TZ=UTC LC_ALL=C ps -o lstart=`, the form the daemon re-reads to attest this process. */
+/** Process start time in the form the daemon re-reads to attest this process. */
 function procStart(): string | undefined {
+  if (process.platform === "win32") {
+    const pid = process.pid;
+    if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+    const sysRoot = process.env.SystemRoot ?? process.env.WINDIR;
+    const ps = sysRoot
+      ? join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+      : "powershell.exe";
+    try {
+      const out = execFileSync(
+        ps,
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CreationDate) { $p.CreationDate.ToUniversalTime().ToString('o') }`,
+        ],
+        {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+          timeout: 4000,
+          windowsHide: true,
+        },
+      ).trim();
+      return out || undefined;
+    } catch {
+      return undefined;
+    }
+  }
   try {
     return (
       execFileSync("ps", ["-o", "lstart=", "-p", String(process.pid)], {
@@ -1139,8 +1272,10 @@ type Identity = {
   ref: string;
   cwd: string;
   name: string;
-  kind: "pi" | "omp";
+  kind: "pi" | "omp" | "t3code";
   nameChosen: boolean;
+  t3codeThreadId?: string;
+  t3codeProvider?: "pi" | "omp";
 };
 type Link = {
   ref: string;
@@ -1150,7 +1285,7 @@ type Link = {
   /** #1635: tell the daemon the session's new name; false when this daemon does not take it. */
   rename: (name: string, chosen: boolean) => boolean;
   /** #1856: this link's proof hash, to a daemon whose welcome listed `link`; true only when it bound it. */
-  prove: (hash: string) => Promise<boolean>;
+  prove: (hash: string, origin?: string) => Promise<boolean>;
   closed: () => boolean;
   close: () => void;
 };
@@ -1177,12 +1312,32 @@ function open(
 ): Promise<Link> {
   return new Promise((resolve, reject) => {
     // A short socket folder another user could reach is never dialed.
-    const problem = socketDirProblem(home());
+    const busDir = home();
+    const problem = socketDirProblem(busDir);
     if (problem) {
       reject(new Error(problem));
       return;
     }
-    const sock: Socket = connect(socketPath());
+    let sockTarget: string;
+    try {
+      if (
+        process.platform.startsWith("win32") &&
+        readPipeSecret(busDir) === null
+      ) {
+        reject(
+          Object.assign(
+            new Error("the bus daemon is not running (pipe-secret missing)"),
+            { code: "ENOENT" },
+          ),
+        );
+        return;
+      }
+      sockTarget = daemonSocketPath(busDir);
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    const sock: Socket = connect(sockTarget);
     let buffer = "";
     // A multibyte character may be split across chunks.
     const decoder = new StringDecoder("utf8");
@@ -1234,11 +1389,19 @@ function open(
         });
         return true;
       },
-      prove: async (hash) => {
+      prove: async (hash, origin) => {
         const caps = link.welcome.caps;
-        if (ended || !Array.isArray(caps) || !caps.includes("link"))
+        if (
+          ended ||
+          !Array.isArray(caps) ||
+          !caps.includes("link") ||
+          (origin && !caps.includes("link_origin"))
+        )
           return false;
-        const r = await link.request({ type: "link_proof", hash }, PROOF_MS);
+        const r = await link.request(
+          { type: "link_proof", hash, ...(origin ? { origin } : {}) },
+          PROOF_MS,
+        );
         return r.type === "link_proofed" && r.bound === true;
       },
       closed: () => ended,
@@ -1329,9 +1492,33 @@ function open(
         // #1525: and a config file that is pending approval.
         // #1635: and may send a rename.
         // #1856: and may send a link_proof.
-        caps: ["mailbox", "pending", "rename", "follow", "reach", "link"],
-        bind_token: bindTokens.get(id.ref),
-        attest: start ? { proc_start: start } : {},
+        caps: [
+          "mailbox",
+          "pending",
+          "rename",
+          "follow",
+          "reach",
+          "link",
+          "link_origin",
+        ],
+        bind_token: id.kind === "t3code" ? undefined : bindTokens.get(id.ref),
+        attest:
+          id.kind === "t3code" && id.t3codeThreadId
+            ? {
+                session_id: id.t3codeThreadId,
+                ...(start ? { proc_start: start } : {}),
+              }
+            : start
+              ? { proc_start: start }
+              : {},
+        ...(id.kind === "t3code" && id.t3codeThreadId
+          ? {
+              t3code: {
+                thread_id: id.t3codeThreadId,
+                ...(id.t3codeProvider ? { provider: id.t3codeProvider } : {}),
+              },
+            }
+          : {}),
       }),
     );
   });
@@ -1342,6 +1529,332 @@ export const retryDelayMs = (refusals: number): number =>
   refusals <= 1
     ? RECONNECT_MS
     : Math.min(RECONNECT_MS * 2 ** (refusals - 1), MAX_REFUSED_BACKOFF_MS);
+
+type OwnerReader = () => Link | undefined;
+
+// Darwin ps flattens argv and lsof lists all text mappings. Use the system
+// Ruby's standard Fiddle library to read the executable vnode path and argv.
+const darwinBindings = `
+require "fiddle/import"
+module Darwin
+  extend Fiddle::Importer
+  dlload "/usr/lib/libSystem.B.dylib"
+  extern "int proc_pidpath(int, void*, unsigned int)"
+  extern "int sysctl(int*, unsigned int, void*, size_t*, void*, size_t)"
+end
+`;
+
+export const readDarwinProcessInfo = String.raw`
+pid = Integer(ARGV.fetch(0))
+nul = "\0".b
+path = nul * 4096 # PROC_PIDPATHINFO_MAXSIZE
+path_len = Darwin.proc_pidpath(pid, path, path.bytesize)
+abort unless path_len > 0 && path_len < path.bytesize
+mib = [1, 49, pid].pack("i!*") # CTL_KERN, KERN_PROCARGS2, pid
+size = [0].pack("J")
+abort unless Darwin.sysctl(mib, 3, nil, size, nil, 0) == 0
+data = nul * size.unpack1("J")
+abort unless Darwin.sysctl(mib, 3, data, size, nil, 0) == 0
+data = data.byteslice(0, size.unpack1("J"))
+argc = data.unpack1("i!")
+abort unless argc && argc > 0
+# XNU aligns the terminated exec path to the target pointer width before argv.
+# KERN_PROCARGS2 prepends a four-byte argc and strips the 16-byte executable_path= prefix.
+path_end = (data.index(nul, 4) or abort) + 1
+padding = (4 - path_end) % Fiddle::SIZEOF_VOIDP
+start = path_end + padding
+abort unless data.byteslice(path_end, padding) == nul * padding
+abort if start >= data.bytesize || data.getbyte(start) == 0
+offset = start
+argc.times { offset = (data.index(nul, offset) or abort) + 1 }
+STDOUT.binmode
+STDOUT.write(path.byteslice(0, path_len) + nul, data.byteslice(start, offset - start))
+`;
+
+type NodeRuntime = { raw: string; canonical: string };
+
+/** Verify the OS parent and the file open on that child's fd, never its claimed ref. */
+export async function childHoldsMarker(
+  runtime: () => Promise<NodeRuntime>,
+  origin: string,
+  pid: number,
+  fd: number,
+  marker: string,
+): Promise<boolean> {
+  const run = promisify(execFile);
+  try {
+    // bin/node is a launcher which execs the Node currently available; the
+    // installed JS entry is stable even when that runtime moves.
+    // The socket directory can have a symlinked ancestor (macOS /tmp).
+    // Keep the claim filename literal: a symlink in its place is not the held marker.
+    const canonicalMarker = join(
+      realpathSync(dirname(marker)),
+      basename(marker),
+    );
+    const rawHome = home();
+    const homes =
+      process.platform === "darwin"
+        ? [...new Set([rawHome, realpathSync(rawHome)])]
+        : [rawHome];
+    const entries = homes.flatMap((dir) => [
+      join(dir, "bin", "dist", "index.js"),
+      join(dir, "bin", "oa-bus.js"),
+    ]);
+    const flags = [
+      [],
+      ["--instance", origin],
+      ...homes.flatMap((dir) => [
+        ["--home", dir],
+        ["--home", dir, "--instance", origin],
+        ["--instance", origin, "--home", dir],
+      ]),
+    ];
+    const allowed = entries.flatMap((entry) =>
+      [["mcp-artifacts"], ["mcp", "open-artifacts"]].flatMap((cmd) =>
+        flags.map((opts) => [entry, ...cmd, ...opts]),
+      ),
+    );
+    if (process.platform === "linux") {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const parent = Number(
+        stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1],
+      );
+      const argv = readFileSync(`/proc/${pid}/cmdline`, "utf8")
+        .split("\0")
+        .slice(1, -1);
+      return (
+        parent === process.pid &&
+        allowed.some(
+          (args) =>
+            args.length === argv.length && args.every((v, i) => v === argv[i]),
+        ) &&
+        readlinkSync(`/proc/${pid}/fd/${fd}`) === canonicalMarker &&
+        realpathSync(`/proc/${pid}/exe`) === (await runtime()).canonical
+      );
+    }
+    if (process.platform !== "darwin") return false;
+    const { stdout: parent } = await run(
+      "/bin/ps",
+      ["-o", "ppid=", "-p", String(pid)],
+      { timeout: 1000 },
+    );
+    if (Number(parent.trim()) !== process.pid) return false;
+    if (!lstatSync(marker).isFile()) return false;
+    const { stdout } = await run(
+      "/usr/bin/ruby",
+      [
+        "--disable=gems",
+        "-e",
+        darwinBindings + readDarwinProcessInfo,
+        String(pid),
+      ],
+      { timeout: 1000, env: { LC_ALL: "C" }, encoding: "buffer" },
+    );
+    const [executable, argv0, ...args] = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: true,
+    })
+      .decode(stdout)
+      .split("\0");
+    const expected = await runtime();
+    if (
+      executable !== expected.canonical ||
+      ![
+        "node",
+        basename(expected.canonical),
+        expected.raw,
+        expected.canonical,
+      ].includes(argv0) ||
+      args.pop() !== "" ||
+      !allowed.some(
+        (candidate) =>
+          candidate.length === args.length &&
+          candidate.every((value, i) => value === args[i]),
+      )
+    )
+      return false;
+    const { stdout: files } = await run(
+      "/usr/sbin/lsof",
+      ["-a", "-p", String(pid), "-d", String(fd), "-F0fn"],
+      { timeout: 1000, encoding: "buffer" },
+    );
+    return files.equals(
+      Buffer.from(`p${pid}\0\nf${fd}\0n${canonicalMarker}\0\n`),
+    );
+  } catch {
+    return false;
+  }
+}
+
+type ProxyBroker = {
+  owners: Set<OwnerReader>;
+  server: ReturnType<typeof createServer>;
+  closing: boolean;
+  listen: () => void;
+};
+
+function proxyRegistry() {
+  const key = Symbol.for("oa-bus.piProxyRegistry");
+  const global = globalThis as Record<symbol, unknown>;
+  type Registry = { brokers: Map<string, ProxyBroker>; unwatch: () => void };
+  if (global[key]) return global[key] as Registry;
+  const brokers = new Map<string, ProxyBroker>();
+  const close = () => {
+    for (const broker of brokers.values()) {
+      if (broker.server.listening) broker.server.close();
+    }
+  };
+  const signals = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
+  const onSignal = (signal: NodeJS.Signals) => {
+    // Let the host handle interactive signals. Its eventual exit still cleans up.
+    if (process.listenerCount(signal) > 1) return;
+    close();
+    process.off(signal, onSignal);
+    process.kill(process.pid, signal);
+  };
+  process.on("exit", close);
+  for (const signal of signals) process.prependListener(signal, onSignal);
+  const registry: Registry = {
+    brokers,
+    unwatch: () => {
+      process.off("exit", close);
+      for (const signal of signals) process.off(signal, onSignal);
+      delete global[key];
+    },
+  };
+  global[key] = registry;
+  return registry;
+}
+
+/**
+ * Pi's extension owns the daemon binding. Its stdio child may offer a hash over
+ * this private local socket, but can neither claim the ref nor take deliveries.
+ * Multiple extension contexts in a host (e.g. omp subagents) disable the offer.
+ */
+function registerProxyOwner(kind: "pi" | "omp", read: OwnerReader) {
+  const dir = dirname(socketPath());
+  const socket = join(
+    dir,
+    `${kind === "pi" ? "p" : "o"}${process.pid.toString(16)}.s`,
+  );
+  const registry = proxyRegistry();
+  const brokers = registry.brokers;
+  let broker = brokers.get(socket);
+  if (!broker) {
+    const owners = new Set<OwnerReader>();
+    const currentOwner = () =>
+      owners.size === 1 ? owners.values().next().value?.() : undefined;
+    // The launcher resolves Node using the recorded path, PATH, then fallbacks.
+    // Ask it once so a binary merely named node cannot stand in for our runtime.
+    let node: Promise<NodeRuntime> | undefined;
+    const runtime = () => {
+      node ??= promisify(execFile)(
+        join(home(), "bin", "node"),
+        ["-p", "process.execPath"],
+        { timeout: 1500 },
+      )
+        .then(({ stdout }) => {
+          const raw = stdout.replace(/\n$/, "");
+          return { raw, canonical: realpathSync(raw) };
+        })
+        .catch((err: unknown) => {
+          node = undefined;
+          throw err;
+        });
+      return node;
+    };
+    const seed = randomBytes(32);
+    const generation = (ref: string) =>
+      createHmac("sha256", seed).update(ref).digest("hex");
+    const server = createServer({ maxHeaderSize: 4096 }, async (req, res) => {
+      const finish = (code: number, body = "") => {
+        res.writeHead(code, { connection: "close" });
+        res.end(body);
+      };
+      const owner = currentOwner();
+      if (req.url !== "/" || !owner) return finish(409);
+      const gen = generation(owner.ref);
+      if (req.method === "GET") return finish(200, gen);
+      const hash = req.headers["oa-hash"];
+      const salt = req.headers["oa-salt"];
+      const origin = req.headers["oa-origin"];
+      const pid = Number(req.headers["oa-pid"]);
+      const fd = Number(req.headers["oa-fd"]);
+      if (
+        req.method !== "POST" ||
+        req.headers["oa-generation"] !== gen ||
+        typeof hash !== "string" ||
+        !/^[a-f0-9]{64}$/.test(hash) ||
+        typeof salt !== "string" ||
+        !/^[a-f0-9]{16}$/.test(salt) ||
+        typeof origin !== "string" ||
+        !Number.isSafeInteger(pid) ||
+        pid <= 1 ||
+        !Number.isSafeInteger(fd) ||
+        fd < 0
+      )
+        return finish(400);
+      try {
+        const claim = createHash("sha256")
+          .update(JSON.stringify([gen, origin, hash, salt]))
+          .digest("hex");
+        const marker = join(dir, `.pi-proof-${claim}`);
+        if (
+          !(await childHoldsMarker(runtime, origin, pid, fd, marker)) ||
+          currentOwner() !== owner
+        )
+          return finish(403);
+        const bound = await owner.prove(hash, origin);
+        return bound && currentOwner() === owner
+          ? finish(200, "bound")
+          : finish(409);
+      } catch {
+        return finish(409);
+      }
+    });
+    server.on("error", () => {});
+    server.requestTimeout = 3000;
+    server.setTimeout(3000, (s) => s.destroy());
+    server.unref();
+    const listen = () => {
+      try {
+        if (!existsSync(dir)) mkdirSync(dir, { mode: 0o700 });
+        if (unsafeSocketDir(dir)) return;
+        // A previous incarnation of this PID may have died without cleanup.
+        if (existsSync(socket)) {
+          const st = lstatSync(socket);
+          if (!st.isSocket() || st.uid !== process.getuid?.()) return;
+          unlinkSync(socket);
+        }
+        server.listen(socket);
+      } catch {}
+    };
+    broker = { owners, server, closing: false, listen };
+    brokers.set(socket, broker);
+  }
+  // Each registration has its own lease, even when it reads the same session.
+  const owner = () => read();
+  broker.owners.add(owner);
+  const ensureListening = () => {
+    if (!broker.closing && !broker.server.listening) broker.listen();
+  };
+  ensureListening();
+  const release = () => {
+    if (!broker.owners.delete(owner) || broker.owners.size || broker.closing)
+      return;
+    broker.closing = true;
+    broker.server.close(() => {
+      broker.closing = false;
+      if (broker.owners.size) broker.listen();
+      else {
+        brokers.delete(socket);
+        if (!brokers.size) registry.unwatch();
+      }
+    });
+    broker.server.closeAllConnections();
+  };
+  return { ensureListening, release };
+}
 
 export default function oaBus(pi: Pi): void {
   /**
@@ -1812,6 +2325,7 @@ export default function oaBus(pi: Pi): void {
           throw new Error("the Pi session changed");
         }
         current = l;
+        proxyOwner?.ensureListening();
         refusals = 0;
         proveLink(l);
         // Renamed while this hello was in flight (#1635).
@@ -1833,8 +2347,34 @@ export default function oaBus(pi: Pi): void {
     return link;
   };
 
+  const t3ThreadId = (): string | undefined => {
+    const raw = process.env.T3CODE_THREAD_ID?.trim();
+    if (
+      !raw ||
+      raw === "." ||
+      raw === ".." ||
+      !/^[A-Za-z0-9_.-]{1,121}$/.test(raw)
+    )
+      return undefined;
+    return raw;
+  };
+
   const identityOf = (ctx: Ctx): Identity => {
-    const kind = ctx.agent !== undefined ? "omp" : "pi";
+    const baseKind = ctx.agent !== undefined ? "omp" : "pi";
+    const t3Id = t3ThreadId();
+    if (t3Id) {
+      const name = nameOf(ctx.sessionManager.getSessionName?.(), "");
+      return {
+        ref: `t3code:${t3Id}`,
+        cwd: ctx.cwd,
+        name: name || "t3code",
+        kind: "t3code",
+        nameChosen: false,
+        t3codeThreadId: t3Id,
+        t3codeProvider: baseKind,
+      };
+    }
+    const kind = baseKind;
     const ref = ctx.sessionManager.getSessionId();
     const name = nameOf(ctx.sessionManager.getSessionName?.(), "");
     return {
@@ -1931,8 +2471,35 @@ export default function oaBus(pi: Pi): void {
     retryProof();
   });
 
+  const proxySubagents = new Map<string, () => void>();
+  let proxyOwner: ReturnType<typeof registerProxyOwner> | undefined;
+  const readProxyOwner: OwnerReader = () => {
+    if (
+      stopped ||
+      held ||
+      !current ||
+      current.closed() ||
+      current.ref !== identity?.ref
+    )
+      return undefined;
+    return current;
+  };
   pi.on("session_start", async (event, ctx) => {
-    if (subagent(ctx)) return;
+    const ref = ctx.sessionManager.getSessionId();
+    if (subagent(ctx)) {
+      if (!proxySubagents.has(ref))
+        proxySubagents.set(
+          ref,
+          registerProxyOwner("omp", () => undefined).release,
+        );
+      return;
+    }
+    const previousProxy = proxyOwner;
+    proxyOwner = registerProxyOwner(
+      ctx.agent ? "omp" : "pi",
+      !ctx.agent || ctx.mode === "tui" ? readProxyOwner : () => undefined,
+    );
+    previousProxy?.release();
     stopped = false;
     rules = undefined;
     rulesFetch = undefined;
@@ -2009,7 +2576,14 @@ export default function oaBus(pi: Pi): void {
   pi.on("session_switch", switched);
   pi.on("session_branch", switched);
   pi.on("session_shutdown", (_event, ctx) => {
-    if (subagent(ctx)) return;
+    if (subagent(ctx)) {
+      const ref = ctx.sessionManager.getSessionId();
+      proxySubagents.get(ref)?.();
+      proxySubagents.delete(ref);
+      return;
+    }
+    proxyOwner?.release();
+    proxyOwner = undefined;
     stopped = true;
     rules = undefined;
     rulesFetch = undefined;

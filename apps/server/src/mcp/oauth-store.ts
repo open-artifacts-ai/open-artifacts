@@ -153,6 +153,29 @@ export function oauthEnv(env: Env): OAuthEnv {
   return { ...env, OAUTH_KV: store as unknown as KVNamespace };
 }
 
+/**
+ * Builds a brand-new, uncached OAuth store env even if `env` already carries a
+ * per-request `StoreBase` (whose D1 cache lasts 5s). Used by `#3895` live
+ * pre-commit and post-fetch rechecks so mid-flight revocations or expirations
+ * in KV or D1 are always observed immediately. In `dual` mode, enables
+ * `verifyKvOnLive` so a live D1 row NEVER short-circuits the KV lookup and a
+ * KV revocation or expiry is always honored.
+ */
+export function freshOAuthEnv(env: Env): OAuthEnv {
+  const baseKv = rawKv(env.OAUTH_KV);
+  const mode = checkedStoreMode({
+    OAUTH_STORE: env.OAUTH_STORE,
+    OAUTH_KV: baseKv,
+  });
+  if (mode === "dual") {
+    const kv = retryingKv(baseKv) as KVNamespace;
+    const store = new DualKvStore(new D1KvStore(env.DB), kv, env, true);
+    return { ...env, OAUTH_KV: store as unknown as KVNamespace };
+  }
+  const rawEnv: Env = { ...env, OAUTH_KV: baseKv as KVNamespace };
+  return oauthEnv(rawEnv);
+}
+
 // ---------------------------------------------------------------- shared
 
 /** Unix seconds. */
@@ -205,6 +228,24 @@ type ListResult =
 
 const live = (r: { expires_at: number | null }, now: number) =>
   r.expires_at === null || r.expires_at > now;
+
+/** Returns false when a JSON OAuth grant/token payload carries an `expiresAt` <= `now`. */
+function liveJson(raw: string, now: number): boolean {
+  try {
+    const parsed = JSON.parse(raw) as { expiresAt?: unknown } | null;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.expiresAt === "number" &&
+      parsed.expiresAt <= now
+    ) {
+      return false;
+    }
+  } catch {
+    // Non-JSON values have no embedded expiresAt field.
+  }
+  return true;
+}
 
 const typeOf = (opt: GetOpt): GetType => {
   const t = typeof opt === "string" ? opt : (opt?.type ?? "text");
@@ -693,6 +734,7 @@ export class DualKvStore extends StoreBase {
     private readonly d1: D1KvStore,
     private readonly kv: KVNamespace,
     private readonly env?: Env,
+    private readonly verifyKvOnLive = false,
   ) {
     super();
     bindings.set(this, kv);
@@ -700,9 +742,24 @@ export class DualKvStore extends StoreBase {
 
   async get(key: string, opt?: GetOpt): Promise<unknown> {
     const t = typeOf(opt);
+    const now = nowS();
     const r = await this.d1.row(key);
-    if (r) return decode(live(r, nowS()) ? r.value : null, t);
-    return decode(await this.kv.get(key, "text"), t);
+    if (r) {
+      if (!live(r, now)) return null;
+      if (!this.verifyKvOnLive) return decode(r.value, t);
+      // #3895 memory recheck in dual mode: NEVER short-circuit on a live D1
+      // row; verify the grant/token is live and unrevoked/unexpired in KV too.
+      const kvVal = await this.kv.get(key, "text");
+      if (kvVal === null || !liveJson(kvVal, now) || !liveJson(r.value, now)) {
+        return null;
+      }
+      return decode(r.value, t);
+    }
+    const kvVal = await this.kv.get(key, "text");
+    if (this.verifyKvOnLive && (kvVal === null || !liveJson(kvVal, now))) {
+      return null;
+    }
+    return decode(kvVal, t);
   }
 
   async put(key: string, value: unknown, opt?: PutOpt): Promise<void> {

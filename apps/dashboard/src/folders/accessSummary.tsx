@@ -17,6 +17,8 @@ export function hasAccessChanges(p: AccessChangePreview): boolean {
     p.gains.length > 0 ||
     p.losses.people > 0 ||
     p.roleChanges.length > 0 ||
+    (p.commentReadChanges?.gained.people ?? 0) > 0 ||
+    (p.commentReadChanges?.lost.people ?? 0) > 0 ||
     p.trashedOpens.people > 0 ||
     p.publicLinksLost.lost ||
     Boolean(p.guestReactivated)
@@ -34,6 +36,16 @@ export function accessPreviewLines(p: AccessChangePreview): string[] {
   for (const rc of p.roleChanges) {
     lines.push(
       `${plural(rc.people, "person", "people")} will change from ${shareRoleLabel(rc.from)} to ${shareRoleLabel(rc.to)} on ${scopePhrase(rc.pages, rc.folders)}.`,
+    );
+  }
+  if (p.commentReadChanges?.gained.people) {
+    lines.push(
+      `${plural(p.commentReadChanges.gained.people, "person", "people")} will gain comment read access on ${plural(p.commentReadChanges.gained.pages, "page")}.`,
+    );
+  }
+  if (p.commentReadChanges?.lost.people) {
+    lines.push(
+      `${plural(p.commentReadChanges.lost.people, "person", "people")} will lose comment read access on ${plural(p.commentReadChanges.lost.pages, "page")}.`,
     );
   }
   if (p.losses.people > 0) {
@@ -91,6 +103,12 @@ export function folderPreviewError(e: unknown): {
   };
 }
 
+export type PageAccessPreviewEntry = {
+  id: string;
+  title: string;
+  preview: AccessChangePreview;
+};
+
 export function AccessPreviewBox({
   preview,
   heading = "Access changes",
@@ -115,6 +133,77 @@ export function AccessPreviewBox({
       ) : (
         <p className="mt-[var(--oa-space-1)] mb-0 text-muted-foreground">
           No access changes for this action.
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Honest per-page access-change preview for bulk moves (multiple pages).
+ * Because per-page previews carry aggregate counts without recipient identities,
+ * combining them with Math.max would undercount distinct people across pages.
+ * Single-page batches delegate directly to AccessPreviewBox.
+ */
+export function MultiAccessPreviewBox({
+  entries,
+  heading = "Access changes",
+}: {
+  entries: readonly PageAccessPreviewEntry[];
+  heading?: string;
+}) {
+  if (entries.length === 1 && entries[0]) {
+    return <AccessPreviewBox preview={entries[0].preview} heading={heading} />;
+  }
+  const changed = entries.filter((e) => hasAccessChanges(e.preview));
+  const unchangedCount = entries.length - changed.length;
+  return (
+    <div
+      data-access-preview=""
+      data-access-preview-multi=""
+      className="rounded-md border border-border bg-[var(--oa-surface-2)] p-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+    >
+      <p className="m-0 font-medium text-foreground">
+        {heading}
+        {changed.length > 0 ? " (by page)" : ""}
+      </p>
+      {changed.length > 0 ? (
+        <>
+          <p className="mt-[var(--oa-space-1)] mb-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
+            Shown per page so people affected on different pages are never
+            undercounted.
+          </p>
+          <div className="mt-[var(--oa-space-2)] grid max-h-[240px] gap-[var(--oa-space-2)] overflow-y-auto pr-1">
+            {changed.map((entry) => {
+              const lines = accessPreviewLines(entry.preview);
+              return (
+                <div
+                  key={entry.id}
+                  data-access-preview-item={entry.id}
+                  className="rounded border border-border/70 bg-[var(--oa-surface)] px-2.5 py-2"
+                >
+                  <p className="m-0 truncate font-medium text-foreground">
+                    {entry.title}
+                  </p>
+                  <ul className="mt-1 mb-0 list-disc space-y-0.5 pl-4 text-[var(--oa-text-2)]">
+                    {lines.map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+          {unchangedCount > 0 && (
+            <p className="mt-[var(--oa-space-2)] mb-0 text-[length:var(--oa-text-xs)] text-muted-foreground">
+              {plural(unchangedCount, "other page")} will have no access
+              changes.
+            </p>
+          )}
+        </>
+      ) : (
+        <p className="mt-[var(--oa-space-1)] mb-0 text-muted-foreground">
+          No access changes for these pages.
         </p>
       )}
     </div>

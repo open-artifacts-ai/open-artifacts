@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { ApiError } from "../../http/errors.js";
-import { authorizePage } from "../../page-reads/index.js";
+import { authorizePage, recheck } from "../../page-reads/index.js";
 import {
   chatOn,
   getChatPicture,
@@ -40,10 +40,12 @@ export function registerChatTools(server: McpServer, t: ToolEnv): void {
         proof,
         i.messageId,
         undefined,
-        {
-          userId: t.user.id,
-          identityId: t.agentNow()?.identity?.identityId,
-        },
+        t.tokenScope === "read"
+          ? undefined
+          : {
+              userId: t.user.id,
+              identityId: t.agentNow()?.identity?.identityId,
+            },
         t.exec,
       );
       return ok(`Read ${chat.messages.length} chat messages.`, chat);
@@ -55,7 +57,14 @@ export function registerChatTools(server: McpServer, t: ToolEnv): void {
         return chatOffResult();
       await open(i.id, "comments.read");
       const hit = await getChatPicture(t.env, i.id, i.pictureId);
+      try {
+        await recheck(t.env, i.id, t.caller, "chat.enabled");
+      } catch (e) {
+        await hit.body.cancel().catch(() => {});
+        throw e;
+      }
       const preview = await previewForAgent(t.env, hit);
+      await recheck(t.env, i.id, t.caller, "chat.enabled");
       return {
         content: [
           {

@@ -8,6 +8,7 @@ import {
   usePatchArtifact,
   useVersionInfo,
 } from "../../api/queries";
+import { useFlag } from "../../api/useFlag";
 import { useSingleFlight } from "../../api/useSingleFlight";
 import { useCan, useHosted } from "../../auth/permissions";
 import { ConflictNote, isConflict } from "../../layout/ConflictNote";
@@ -29,14 +30,24 @@ const fail = (e: unknown, fallback: string) =>
     tone: "danger",
   });
 
-export function Details({ artifact }: { artifact: ArtifactSummary }) {
+export function Details({
+  artifact,
+  version = artifact.currentVersion,
+}: {
+  artifact: ArtifactSummary;
+  version?: number;
+}) {
   const { id } = artifact;
   const can = useCan(artifact);
   const { features, personalSpaceId } = useHosted();
   const spaces = features.includes("spaces");
   const targets = useMoveTargets(artifact);
   const [moving, setMoving] = useState(false);
-  const info = useVersionInfo(id, artifact.currentVersion).data;
+  const slidesOn = useFlag("slides.enabled");
+  const info = useVersionInfo(id, version).data;
+  const format =
+    info?.format ??
+    (version === artifact.currentVersion ? artifact.format : undefined);
   const patch = usePatchArtifact(id);
   const del = useDeleteArtifact(id);
   const offerUndo = useOfferUndo();
@@ -144,7 +155,7 @@ export function Details({ artifact }: { artifact: ArtifactSummary }) {
       )}
       <dl className="oa-dl">
         <dt>Format</dt>
-        <dd>{artifact.format}</dd>
+        <dd>{format === "slides" ? (slidesOn ? "Slides" : "html") : format}</dd>
         <dt>Entry</dt>
         <dd>{info?.entry ?? "…"}</dd>
         <dt>Files</dt>

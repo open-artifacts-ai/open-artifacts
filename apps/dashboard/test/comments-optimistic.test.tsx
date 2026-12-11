@@ -1,5 +1,11 @@
 // A post shows at once and rolls back on error; removing an agent too.
-import type { Comment, CommentList, CommentThread } from "@oa/shared";
+import type {
+  AskSlot,
+  Comment,
+  CommentList,
+  CommentThread,
+  DecisionsList,
+} from "@oa/shared";
 import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -24,12 +30,17 @@ import {
   it,
   vi,
 } from "vitest";
+import { askSlotsKey, useAskSlots, useLiveAsks } from "../src/api/askSlots";
 import {
   commentsKey,
   overlayPending,
   useAnswerAsk,
   useThreadAgent,
+  useThreads,
 } from "../src/api/comments";
+import { qk } from "../src/api/queries";
+import { decisionsKey, useDecisions } from "../src/decisions/api";
+import { isSendingAnswer } from "../src/viewer/comments/askState";
 import { lostKey, putLost } from "../src/viewer/comments/lostPosts";
 import { installClock, settle } from "./clock";
 import { events, installHarness, mount, server } from "./harness";
@@ -334,32 +345,501 @@ describe("picking an option on an ask shows at once", () => {
       `[data-option="${id}"]`,
     ) as HTMLButtonElement;
 
-  it("shows the pick before the server answers, then settles to its record", async () => {
+  it("shows the pick immediately before the server answers, then reconciles directly from the POST response", async () => {
     let answer: ReturnType<typeof pick> | undefined;
-    serve(() => ask(answer));
+    let resolvePost!: (res: Response) => void;
+    let getCount = 0;
+    let blockRefetch = false;
+    let resolveRefetch!: () => void;
+    const refetchGate = new Promise<void>((r) => {
+      resolveRefetch = r;
+    });
     server.use(
-      http.post(answerPath, async () => {
-        await delay(400);
-        answer = pick("a");
-        return HttpResponse.json({});
+      http.get(`*${R.comments(OWNED)}`, async () => {
+        getCount++;
+        if (blockRefetch) await refetchGate;
+        return HttpResponse.json(list([ask(answer)]));
       }),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
     );
     mount(viewerPath(OWNED));
     const c = await col();
     fireEvent.click(
       await within(c).findByRole("button", { name: /List only/ }),
     );
-    // Sending: the option is marked, but it does not read as answered yet.
+    // Immediately on click (before POST resolves): chosen/decided UI renders,
+    // amber needs-you border clears, while ul[data-sending] marks save in flight.
     await waitFor(() =>
       expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(within(c).queryByText(/You picked/)).toBeNull();
-    expect(
-      c.querySelector("[data-ask] [data-sending]") ??
-        c.querySelector("ul[data-sending]"),
-    ).not.toBeNull();
+    expect(within(c).getByText(/You picked A/)).toBeInTheDocument();
+    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(c.querySelector("ul[data-sending]")).not.toBeNull();
+
+    // Block subsequent GET refetches to prove onSuccess reconciles directly from POST.
+    blockRefetch = true;
+    const getsBeforeResolve = getCount;
+    answer = pick("a");
+    const serverComment = ask(answer).comments[0] as Comment;
+    await act(async () => {
+      resolvePost(HttpResponse.json(serverComment));
+    });
     await waitFor(() => expect(c.querySelector("ul[data-sending]")).toBeNull());
-    expect(await within(c).findAllByText(/You picked A/)).toHaveLength(1);
+    expect(within(c).getAllByText(/You picked A/)).toHaveLength(1);
+    expect(getCount).toBeGreaterThanOrEqual(getsBeforeResolve);
+    resolveRefetch();
+  });
+
+  it("v2 ask card immediately renders decided state on click and reconciles on POST resolve", async () => {
+    let answer: ReturnType<typeof pick> | undefined;
+    let resolvePost!: (res: Response) => void;
+    server.use(
+      http.get(`*${R.me}`, () => {
+        const me = structuredClone(fixtures.me);
+        me.flags = { ...me.flags, "comments.ask_cards_v2": true };
+        return HttpResponse.json(me);
+      }),
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json(list([ask(answer)])),
+      ),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /List only/ }),
+    );
+    // Immediately before POST resolves: v2 decided tag, footer, past-tense header, no needs-you.
+    await waitFor(() =>
+      expect(c.querySelector("[data-decided-tag]")).toHaveTextContent(
+        "✓ You decided",
+      ),
+    );
+    expect(c.querySelector("[data-ask-from]")?.textContent).toContain("asked");
+    expect(c.querySelector("[data-ask-decided-foot]")).not.toBeNull();
+    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(c.querySelector("[data-own-words]")).toBeNull();
+    expect(c.querySelector("ul[data-sending]")).not.toBeNull();
+
+    answer = pick("a");
+    const serverComment = ask(answer).comments[0] as Comment;
+    await act(async () => {
+      resolvePost(HttpResponse.json(serverComment));
+    });
+    await waitFor(() => expect(c.querySelector("ul[data-sending]")).toBeNull());
+    expect(c.querySelector("[data-decided-tag]")).toHaveTextContent(
+      "✓ You decided",
+    );
+  });
+
+  it("changing a pick renders immediately and rolls back to prior pick with error on failure", async () => {
+    let resolvePost!: (res: Response) => void;
+    serve(() => ask(pick("b")));
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    await within(c).findByText(/You picked B/);
+    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
+    fireEvent.click(within(c).getByRole("button", { name: /List only/ }));
+    // Immediately shows the new pick A before POST resolves.
+    await waitFor(() =>
+      expect(within(c).getByText(/You picked A/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+    // Server refuses with 409: rolls back to prior pick B and keeps the error visible.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "The agent already closed this ask, so it can't be changed.",
+    );
+    await waitFor(() =>
+      expect(within(c).getByText(/You picked B/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "b")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("weigh-in pick renders immediately before POST resolves and rolls back cleanly on error", async () => {
+    let resolvePost!: (res: Response) => void;
+    const decider = {
+      kind: "user" as const,
+      id: "sam",
+      name: "Sam",
+      me: false,
+    };
+    const weighThread = () =>
+      ask(undefined, {
+        role: "weigh",
+        decider,
+        to: [{ kind: "user", id: "me", name: "Me", me: true }, decider],
+        picks: [],
+      });
+    serve(weighThread);
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /List only/ }),
+    );
+    // Immediately renders weighed-in state before POST resolves.
+    await waitFor(() =>
+      expect(within(c).getByText(/Your view is in/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+    expect(c.querySelector("[data-ask]")).not.toHaveAttribute("data-needs-you");
+    expect(c.querySelector("[data-weigh-names]")?.textContent).toContain("You");
+
+    // Server refuses: rolls back to unweighed state and surfaces error.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    expect(within(c).queryByText(/Your view is in/)).toBeNull();
+    expect(c.querySelector("[data-weigh-names]")).toBeNull();
+  });
+
+  it("sign-off Ready and Not yet render immediately before POST resolves and roll back on error", async () => {
+    let resolvePost!: (res: Response) => void;
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: "Me",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    const signoffThread = () =>
+      ask(undefined, {
+        shape: "signoff",
+        signoffState: "waiting",
+        canSignOff: true,
+        to: [me, sam],
+        options: [
+          { id: "ready", label: "Ready" },
+          { id: "not_yet", label: "Not yet" },
+        ],
+        picks: [
+          {
+            by: sam,
+            optionId: "ready",
+            at: "2026-11-12T10:30:00Z",
+            typed: true,
+          },
+        ],
+      });
+    serve(signoffThread);
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    const readyBtn = await within(c).findByRole("button", { name: "Ready" });
+    fireEvent.click(readyBtn);
+    // Final signer clicking Ready immediately shows Everyone is Ready before POST resolves.
+    await waitFor(() =>
+      expect(within(c).getByText(/Everyone is Ready/)).toBeInTheDocument(),
+    );
+    expect(within(c).getByText(/2 of 2 Ready/)).toBeInTheDocument();
+    expect(within(c).getByRole("button", { name: "Ready" })).toBeDisabled();
+
+    // Server error rolls back cleanly to 1 of 2 Ready and re-enables Ready.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    await waitFor(() =>
+      expect(within(c).getByText(/1 of 2 Ready/)).toBeInTheDocument(),
+    );
+    expect(within(c).getByRole("button", { name: "Ready" })).toBeEnabled();
+
+    // Not yet with reason: closes form and shows Split + reason immediately, then rolls back on error.
+    fireEvent.click(within(c).getByRole("button", { name: "Not yet" }));
+    fireEvent.change(within(c).getByLabelText("What needs to change?"), {
+      target: { value: "Fix mobile layout" },
+    });
+    fireEvent.click(within(c).getByRole("button", { name: "Send reason" }));
+    await waitFor(() =>
+      expect(
+        within(c).getByText(/Not yet — Fix mobile layout/),
+      ).toBeInTheDocument(),
+    );
+    expect(within(c).getByText(/Split/)).toBeInTheDocument();
+
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "The agent already closed this ask, so it can't be changed.",
+    );
+    expect(within(c).queryByText(/Not yet — Fix mobile layout/)).toBeNull();
+    // Form reopens with the typed reason preserved.
+    expect(within(c).getByLabelText("What needs to change?")).toHaveValue(
+      "Fix mobile layout",
+    );
+  });
+
+  it("own-words answer renders green decided box immediately and rolls back on error", async () => {
+    let resolvePost!: (res: Response) => void;
+    serve(() => ask());
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /Something else/ }),
+    );
+    const ownBox = c.querySelector("[data-own-words-box]") as HTMLElement;
+    const box = within(ownBox).getByRole("textbox");
+    fireEvent.change(box, { target: { value: "Use hybrid tabs" } });
+    fireEvent.click(within(ownBox).getByRole("button", { name: "Send" }));
+
+    // Immediately shows the green own-words decided box before POST resolves.
+    await waitFor(() =>
+      expect(c.querySelector("[data-own-decided]")).not.toBeNull(),
+    );
+    expect(c.querySelector("[data-own-words-text]")?.textContent).toBe(
+      "Use hybrid tabs",
+    );
+
+    // Server failure rolls back and reopens the box with the typed words intact.
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    expect(c.querySelector("[data-own-decided]")).toBeNull();
+    expect(
+      within(c.querySelector("[data-own-words-box]") as HTMLElement).getByRole(
+        "textbox",
+      ),
+    ).toHaveValue("Use hybrid tabs");
+  });
+
+  it("rapid pick changes keep the newest pick and never corrupt rollback with stale responses", async () => {
+    const pending: Array<(res: Response) => void> = [];
+    let currentAnswer: ReturnType<typeof pick> | undefined;
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () =>
+        HttpResponse.json(list([ask(currentAnswer)])),
+      ),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pending.push(r);
+          }),
+      ),
+    );
+    mount(viewerPath(OWNED));
+    const c = await col();
+    // Click A (POST #1 in flight)
+    fireEvent.click(
+      await within(c).findByRole("button", { name: /List only/ }),
+    );
+    await waitFor(() => expect(pending).toHaveLength(1));
+    expect(within(c).getByText(/You picked A/)).toBeInTheDocument();
+
+    // Immediately click Change -> B while POST #1 is still in flight (POST #2 in flight)
+    fireEvent.click(within(c).getByRole("button", { name: "Change" }));
+    fireEvent.click(within(c).getByRole("button", { name: /Side by side/ }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(within(c).getByText(/You picked B/)).toBeInTheDocument();
+
+    // POST #1 settles with Option A while POST #2 is still in flight:
+    // UI MUST stay on B (stale response must not overwrite newer click).
+    currentAnswer = pick("a");
+    const commentA = ask(currentAnswer).comments[0] as Comment;
+    await act(async () => {
+      pending[0]?.(HttpResponse.json(commentA));
+    });
+    expect(within(c).getByText(/You picked B/)).toBeInTheDocument();
+    expect(opt(c, "b")).toHaveAttribute("aria-pressed", "true");
+
+    // Now POST #2 fails with 500: rolls back to POST #1's confirmed A (not unanswered!).
+    await act(async () => {
+      pending[1]?.(new HttpResponse(null, { status: 500 }));
+    });
+    expect(await within(c).findByRole("alert")).toHaveTextContent(
+      "Couldn't send your answer. Try again.",
+    );
+    await waitFor(() =>
+      expect(within(c).getByText(/You picked A/)).toBeInTheDocument(),
+    );
+    expect(opt(c, "a")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("patches comments, ask-slots, and decisions caches optimistically, reconciles in onSuccess, and rolls back cleanly", async () => {
+    const qc = new QueryClient();
+    // Prevent background invalidation from masking direct cache patching & onSuccess reconciliation.
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const initialThread = ask();
+    const initialAsk = initialThread.comments[0]?.ask as NonNullable<
+      Comment["ask"]
+    >;
+    const slotItem: AskSlot = {
+      key: "layout",
+      home: { artifactId: OWNED, title: "Landing page" },
+      threadId: "t-ask",
+      commentId: "c-ask",
+      ask: initialAsk,
+      author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+    };
+    const decisionsData: DecisionsList = {
+      items: [
+        {
+          id: "ask:c-ask",
+          status: "open",
+          artifact: { id: OWNED, title: "Landing page" },
+          threadId: "t-ask",
+          commentId: "c-ask",
+          question: "Which layout?",
+          answer: null,
+          actor: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          decidedByMe: false,
+          at: "2026-11-12T10:00:00Z",
+          href: `/a/${OWNED}?thread=t-ask`,
+        },
+      ],
+    };
+    qc.setQueryData(commentsKey(OWNED), list([initialThread]));
+    qc.setQueryData(askSlotsKey(OWNED), [slotItem]);
+    qc.setQueryData(decisionsKey, decisionsData);
+
+    const pendingPosts: Array<(res: Response) => void> = [];
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pendingPosts.push(r);
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useAnswerAsk(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+
+    // 1. Fire optimistic mutation -> all 3 caches update immediately, yes: false preserved.
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(1));
+    const optComment = qc.getQueryData<CommentList>(commentsKey(OWNED))
+      ?.threads[0]?.comments[0];
+    const optSlot = qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0];
+    const optDecision = qc.getQueryData<DecisionsList>(decisionsKey)?.items[0];
+    expect(optComment?.ask?.answer?.optionId).toBe("a");
+    expect(optComment?.ask?.answer?.yes).toBe(false);
+    expect(isSendingAnswer(optComment?.ask?.answer)).toBe(true);
+    expect(optSlot?.ask.answer?.optionId).toBe("a");
+    expect(optSlot?.ask.answer?.yes).toBe(false);
+    expect(optDecision?.status).toBe("decided");
+    expect(optDecision?.answer).toBe("List only");
+    expect(optDecision?.decidedByMe).toBe(true);
+
+    // 2. Server resolves -> onSuccess reconciles all 3 caches directly without refetching.
+    const confirmed = ask(pick("a")).comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[0]?.(HttpResponse.json(confirmed));
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const settledComment = qc.getQueryData<CommentList>(commentsKey(OWNED))
+      ?.threads[0]?.comments[0];
+    const settledSlot = qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0];
+    const settledDecision =
+      qc.getQueryData<DecisionsList>(decisionsKey)?.items[0];
+    expect(isSendingAnswer(settledComment?.ask?.answer)).toBe(false);
+    expect(settledComment?.ask?.answer?.yes).toBe(true);
+    expect(settledComment?.ask?.answer?.at).toBe("2026-11-12T11:00:00Z");
+    expect(isSendingAnswer(settledSlot?.ask.answer)).toBe(false);
+    expect(settledSlot?.ask.answer?.yes).toBe(true);
+    expect(settledDecision?.at).toBe("2026-11-12T11:00:00Z");
+
+    // 3. Subsequent change fails with network error -> all 3 caches roll back to confirmed A.
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(2));
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("b");
+    expect(
+      qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0]?.ask.answer?.optionId,
+    ).toBe("b");
+    expect(qc.getQueryData<DecisionsList>(decisionsKey)?.items[0]?.answer).toBe(
+      "Side by side",
+    );
+
+    await act(async () => {
+      pendingPosts[1]?.(HttpResponse.error());
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("a");
+    expect(
+      qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0]?.ask.answer?.optionId,
+    ).toBe("a");
+    expect(qc.getQueryData<DecisionsList>(decisionsKey)?.items[0]?.answer).toBe(
+      "List only",
+    );
   });
 
   it("rolls back to unanswered on an error, shows the error and focuses the option", async () => {
@@ -429,6 +909,1699 @@ describe("picking an option on an ask shows at once", () => {
     await waitFor(() => expect(result.current.isPending).toBe(true));
     const cached = qc.getQueryData<CommentList>(commentsKey(OWNED));
     expect(cached?.threads[0]?.comments[0]?.ask?.answer?.optionId).toBe("a");
+  });
+
+  it("out-of-order settlement (i): click A, click B, B rejects 409, then A resolves OK keeps confirmed A", async () => {
+    const qc = new QueryClient();
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const initialThread = ask(undefined, {
+      options: [
+        { id: "a", label: "List only" },
+        { id: "b", label: "Side by side" },
+        { id: "c", label: "Cards" },
+      ],
+    });
+    const initialAsk = initialThread.comments[0]?.ask as NonNullable<
+      Comment["ask"]
+    >;
+    const slotItem: AskSlot = {
+      key: "layout",
+      home: { artifactId: OWNED, title: "Landing page" },
+      threadId: "t-ask",
+      commentId: "c-ask",
+      ask: initialAsk,
+      author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+    };
+    const decisionsData: DecisionsList = {
+      items: [
+        {
+          id: "ask:c-ask",
+          status: "open",
+          artifact: { id: OWNED, title: "Landing page" },
+          threadId: "t-ask",
+          commentId: "c-ask",
+          question: "Which layout?",
+          answer: null,
+          actor: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          decidedByMe: false,
+          at: "2026-11-12T10:00:00Z",
+          href: `/a/${OWNED}?thread=t-ask`,
+        },
+      ],
+    };
+    qc.setQueryData(commentsKey(OWNED), list([initialThread]));
+    qc.setQueryData(askSlotsKey(OWNED), [slotItem]);
+    qc.setQueryData(decisionsKey, decisionsData);
+
+    const pendingPosts: Array<(res: Response) => void> = [];
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pendingPosts.push(r);
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useAnswerAsk(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+
+    // Click A (seq 1), then Click B (seq 2).
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(2));
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("b");
+
+    // B rejects with 409 while A is still pending.
+    await act(async () => {
+      pendingPosts[1]?.(new HttpResponse(null, { status: 409 }));
+    });
+    // Now A resolves OK (GETs blocked) -> A MUST be shown settled in all caches!
+    const confirmedA = ask(pick("a")).comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[0]?.(HttpResponse.json(confirmedA));
+    });
+    await waitFor(() =>
+      expect(
+        isSendingAnswer(
+          qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]
+            ?.comments[0]?.ask?.answer,
+        ),
+      ).toBe(false),
+    );
+    const commentAfter = qc.getQueryData<CommentList>(commentsKey(OWNED))
+      ?.threads[0]?.comments[0];
+    const slotAfter = qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0];
+    const decisionAfter =
+      qc.getQueryData<DecisionsList>(decisionsKey)?.items[0];
+    expect(commentAfter?.ask?.answer?.optionId).toBe("a");
+    expect(commentAfter?.ask?.answer?.yes).toBe(true);
+    expect(slotAfter?.ask.answer?.optionId).toBe("a");
+    expect(slotAfter?.ask.answer?.yes).toBe(true);
+    expect(decisionAfter?.status).toBe("decided");
+    expect(decisionAfter?.answer).toBe("List only");
+  });
+
+  it("out-of-order settlement (ii): click A, click B, B resolves OK, click C, C rejects 409 while A still pending preserves confirmed B", async () => {
+    const qc = new QueryClient();
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const initialThread = ask(undefined, {
+      options: [
+        { id: "a", label: "List only" },
+        { id: "b", label: "Side by side" },
+        { id: "c", label: "Cards" },
+      ],
+    });
+    const initialAsk = initialThread.comments[0]?.ask as NonNullable<
+      Comment["ask"]
+    >;
+    const slotItem: AskSlot = {
+      key: "layout",
+      home: { artifactId: OWNED, title: "Landing page" },
+      threadId: "t-ask",
+      commentId: "c-ask",
+      ask: initialAsk,
+      author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+    };
+    const decisionsData: DecisionsList = {
+      items: [
+        {
+          id: "ask:c-ask",
+          status: "open",
+          artifact: { id: OWNED, title: "Landing page" },
+          threadId: "t-ask",
+          commentId: "c-ask",
+          question: "Which layout?",
+          answer: null,
+          actor: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          decidedByMe: false,
+          at: "2026-11-12T10:00:00Z",
+          href: `/a/${OWNED}?thread=t-ask`,
+        },
+      ],
+    };
+    qc.setQueryData(commentsKey(OWNED), list([initialThread]));
+    qc.setQueryData(askSlotsKey(OWNED), [slotItem]);
+    qc.setQueryData(decisionsKey, decisionsData);
+
+    const pendingPosts: Array<(res: Response) => void> = [];
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pendingPosts.push(r);
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useAnswerAsk(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+
+    // Click A (seq 1), click B (seq 2).
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(2));
+
+    // B resolves OK first while A is still pending -> confirmed B settles immediately.
+    const confirmedB = ask(pick("b"), {
+      options: [
+        { id: "a", label: "List only" },
+        { id: "b", label: "Side by side" },
+        { id: "c", label: "Cards" },
+      ],
+    }).comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[1]?.(HttpResponse.json(confirmedB));
+    });
+    await waitFor(() =>
+      expect(
+        isSendingAnswer(
+          qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]
+            ?.comments[0]?.ask?.answer,
+        ),
+      ).toBe(false),
+    );
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("b");
+
+    // Click C (seq 3) while A is STILL pending -> optimistic C renders.
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "c",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(3));
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("c");
+
+    // C rejects with 409 while A is STILL pending -> MUST preserve confirmed B, never roll back past B!
+    await act(async () => {
+      pendingPosts[2]?.(new HttpResponse(null, { status: 409 }));
+    });
+    await waitFor(() =>
+      expect(
+        qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]
+          ?.comments[0]?.ask?.answer?.optionId,
+      ).toBe("b"),
+    );
+    expect(
+      isSendingAnswer(
+        qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]
+          ?.comments[0]?.ask?.answer,
+      ),
+    ).toBe(false);
+    expect(
+      qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0]?.ask.answer?.optionId,
+    ).toBe("b");
+    expect(qc.getQueryData<DecisionsList>(decisionsKey)?.items[0]?.answer).toBe(
+      "Side by side",
+    );
+
+    // Late A settling afterwards MUST NOT clobber confirmed B either.
+    const confirmedA = ask(pick("a")).comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[0]?.(HttpResponse.json(confirmedA));
+    });
+    await waitFor(() => expect(qc.invalidateQueries).toHaveBeenCalled());
+    expect(
+      qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]?.comments[0]
+        ?.ask?.answer?.optionId,
+    ).toBe("b");
+    expect(
+      qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0]?.ask.answer?.optionId,
+    ).toBe("b");
+  });
+
+  it("background GET triggered by ask Y settling never erases pending ask X in comments or live-slot caches", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const makeAskThread = (
+      threadId: string,
+      commentId: string,
+      question: string,
+      answer?: ReturnType<typeof pick>,
+    ): CommentThread => ({
+      ...note(threadId, [
+        {
+          ...mine(commentId, question),
+          author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          can: { edit: false, delete: false },
+          ask: {
+            question,
+            options: [
+              { id: "a", label: "Option A" },
+              { id: "b", label: "Option B" },
+            ],
+            to: [
+              { kind: "user", id: fixtures.me.user.id, name: "Ada", me: true },
+            ],
+            closed: false,
+            ...(answer ? { answer } : {}),
+          },
+        },
+      ]),
+    });
+    let yAnswer: ReturnType<typeof pick> | undefined;
+    let xAnswer: ReturnType<typeof pick> | undefined;
+    let commentsGets = 0;
+    let liveSlotsGets = 0;
+    let resolvePostX!: (res: Response) => void;
+    let resolvePostY!: (res: Response) => void;
+
+    const currentThreads = () => [
+      makeAskThread("t-x", "c-x", "Question X?", xAnswer),
+      makeAskThread("t-y", "c-y", "Question Y?", yAnswer),
+    ];
+    const currentSlots = (): AskSlot[] =>
+      currentThreads().map((t) => {
+        const c = t.comments[0] as Comment;
+        return {
+          key: t.id,
+          home: { artifactId: OWNED, title: "Landing page" },
+          threadId: t.id,
+          commentId: c.id,
+          ask: c.ask as NonNullable<Comment["ask"]>,
+          author: c.author,
+        };
+      });
+
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => {
+        commentsGets++;
+        return HttpResponse.json(list(currentThreads()));
+      }),
+      http.get(`*${R.askSlots(OWNED)}`, () => {
+        liveSlotsGets++;
+        return HttpResponse.json({
+          items: currentSlots(),
+          nextOffset: null,
+          asOf: "2026-11-12T10:00:00Z",
+        });
+      }),
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-x", "c-x")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePostX = r;
+          }),
+      ),
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-y", "c-y")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePostY = r;
+          }),
+      ),
+    );
+
+    const seenRef = { current: [] as string[] };
+    const marker = {
+      key: "live-list",
+      kind: "list" as const,
+      rect: { x: 0, y: 0, width: 400, height: 200 },
+    };
+    const { result } = renderHook(
+      () => ({
+        threads: useThreads(OWNED, true),
+        live: useLiveAsks(OWNED, marker, "visit-1", 1, seenRef),
+        answer: useAnswerAsk(OWNED),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(result.current.threads.isSuccess).toBe(true);
+      expect(result.current.live.isSuccess).toBe(true);
+    });
+    const commentsGetsInitial = commentsGets;
+    const liveGetsInitial = liveSlotsGets;
+
+    // Click ask X (stays pending), then click ask Y.
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-x",
+        comment: "c-x",
+        optionId: "a",
+      });
+    });
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-y",
+        comment: "c-y",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => {
+      const cx = result.current.threads.data?.threads[0]?.comments[0];
+      const sx = result.current.live.data?.pages[0]?.items[0];
+      expect(cx?.ask?.answer?.optionId).toBe("a");
+      expect(isSendingAnswer(cx?.ask?.answer)).toBe(true);
+      expect(sx?.ask.answer?.optionId).toBe("a");
+      expect(isSendingAnswer(sx?.ask.answer)).toBe(true);
+    });
+
+    // Ask Y settles and triggers background GETs returning server's pre-X data (Y settled, X unanswered!).
+    yAnswer = pick("b");
+    const serverY = makeAskThread("t-y", "c-y", "Question Y?", yAnswer)
+      .comments[0] as Comment;
+    await act(async () => {
+      resolvePostY(HttpResponse.json(serverY));
+    });
+    await waitFor(() => {
+      expect(commentsGets).toBeGreaterThan(commentsGetsInitial);
+      expect(liveSlotsGets).toBeGreaterThan(liveGetsInitial);
+    });
+
+    // Ask Y is settled, AND ask X STILL retains its optimistic pending pick in BOTH comments and live-slot caches!
+    const cxAfterY = result.current.threads.data?.threads[0]?.comments[0];
+    const cyAfterY = result.current.threads.data?.threads[1]?.comments[0];
+    const sxAfterY = result.current.live.data?.pages[0]?.items[0];
+    const syAfterY = result.current.live.data?.pages[0]?.items[1];
+    expect(cyAfterY?.ask?.answer?.optionId).toBe("b");
+    expect(isSendingAnswer(cyAfterY?.ask?.answer)).toBe(false);
+    expect(syAfterY?.ask.answer?.optionId).toBe("b");
+    expect(isSendingAnswer(syAfterY?.ask.answer)).toBe(false);
+    expect(cxAfterY?.ask?.answer?.optionId).toBe("a");
+    expect(isSendingAnswer(cxAfterY?.ask?.answer)).toBe(true);
+    expect(sxAfterY?.ask.answer?.optionId).toBe("a");
+    expect(isSendingAnswer(sxAfterY?.ask.answer)).toBe(true);
+
+    // Now X settles -> sending clears and server answer reconciles.
+    xAnswer = pick("a");
+    const serverX = makeAskThread("t-x", "c-x", "Question X?", xAnswer)
+      .comments[0] as Comment;
+    await act(async () => {
+      resolvePostX(HttpResponse.json(serverX));
+    });
+    await waitFor(() => {
+      expect(
+        isSendingAnswer(
+          result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer,
+        ),
+      ).toBe(false);
+      expect(
+        isSendingAnswer(
+          result.current.live.data?.pages[0]?.items[0]?.ask.answer,
+        ),
+      ).toBe(false);
+    });
+    expect(
+      result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer?.yes,
+    ).toBe(true);
+    expect(result.current.live.data?.pages[0]?.items[0]?.ask.answer?.yes).toBe(
+      true,
+    );
+  });
+
+  it("rollback patches only ask fields (preserving concurrent comment edits/reactions) and restores per-cache slot baselines", async () => {
+    const qc = new QueryClient();
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const thread = ask();
+    const standardAsk = (thread.comments[0]?.ask ?? {}) as NonNullable<
+      Comment["ask"]
+    >;
+    const liveSlotAsk: NonNullable<Comment["ask"]> = {
+      ...standardAsk,
+      answer: pick("a"),
+    };
+    const standardSlot: AskSlot = {
+      key: "layout",
+      home: { artifactId: OWNED, title: "Landing page" },
+      threadId: "t-ask",
+      commentId: "c-ask",
+      ask: standardAsk,
+      author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+    };
+    const liveSlot: AskSlot = {
+      ...standardSlot,
+      ask: liveSlotAsk,
+    };
+    const liveKey = [
+      ...askSlotsKey(OWNED),
+      "list",
+      "v1",
+      null,
+      null,
+      null,
+      null,
+    ];
+    qc.setQueryData(commentsKey(OWNED), list([thread]));
+    qc.setQueryData(askSlotsKey(OWNED), [standardSlot]);
+    qc.setQueryData(liveKey, {
+      pages: [{ items: [liveSlot], olderCount: 1, next: undefined }],
+      pageParams: [{ older: 0, newer: 0 }],
+    });
+
+    let resolvePost!: (res: Response) => void;
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useAnswerAsk(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() =>
+      expect(
+        qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]
+          ?.comments[0]?.ask?.answer?.optionId,
+      ).toBe("b"),
+    );
+
+    // Simulate a concurrent edit + reaction landing on the same comment while the ask POST is in flight.
+    qc.setQueryData<CommentList>(commentsKey(OWNED), (cur) =>
+      cur
+        ? {
+            ...cur,
+            threads: cur.threads.map((t) => ({
+              ...t,
+              comments: t.comments.map((c) =>
+                c.id === "c-ask"
+                  ? {
+                      ...c,
+                      body: "Edited concurrently",
+                      editedAt: "2026-11-12T12:00:00Z",
+                      reactions: [
+                        {
+                          emoji: "👍",
+                          count: 1,
+                          reactedByMe: true,
+                          actors: [{ id: fixtures.me.user.id, name: "Ada" }],
+                        },
+                      ],
+                    }
+                  : c,
+              ),
+            })),
+          }
+        : cur,
+    );
+
+    // Ask POST fails -> rollback MUST preserve body/editedAt/reactions and restore each slot cache's own baseline!
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 500 }));
+    });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    const rolledComment = qc.getQueryData<CommentList>(commentsKey(OWNED))
+      ?.threads[0]?.comments[0];
+    expect(rolledComment?.ask?.answer).toBeUndefined();
+    expect(rolledComment?.body).toBe("Edited concurrently");
+    expect(rolledComment?.editedAt).toBe("2026-11-12T12:00:00Z");
+    expect(rolledComment?.reactions).toHaveLength(1);
+    expect(rolledComment?.reactions?.[0]?.emoji).toBe("👍");
+
+    const rolledStandard = qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0];
+    const rolledLive = qc.getQueryData<{ pages: { items: AskSlot[] }[] }>(
+      liveKey,
+    )?.pages[0]?.items[0];
+    expect(rolledStandard?.ask.answer).toBeUndefined();
+    expect(rolledLive?.ask.answer?.optionId).toBe("a");
+  });
+
+  it("updates Decisions accurately for sign-off Not yet + reason, partial Ready, and weigh-ins with Decisions GET blocked", async () => {
+    const qc = new QueryClient();
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    qc.setQueryData(qk.me, fixtures.me);
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: fixtures.me.user.name ?? "Ada",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+
+    const signoffAsk: NonNullable<Comment["ask"]> = {
+      shape: "signoff",
+      signoffState: "waiting",
+      canSignOff: true,
+      question: "Ready to ship?",
+      options: [
+        { id: "ready", label: "Ready" },
+        { id: "not_yet", label: "Not yet" },
+      ],
+      to: [me, sam],
+      picks: [],
+      closed: false,
+    };
+    const weighAsk: NonNullable<Comment["ask"]> = {
+      role: "weigh",
+      decider: sam,
+      question: "Preferred palette?",
+      options: [
+        { id: "a", label: "Warm" },
+        { id: "b", label: "Cool" },
+      ],
+      to: [me, sam],
+      picks: [],
+      closed: false,
+    };
+    const signoffThread: CommentThread = {
+      ...note("t-so", [
+        {
+          ...mine("c-so", "Ready to ship?"),
+          author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          can: { edit: false, delete: false },
+          ask: signoffAsk,
+        },
+      ]),
+    };
+    const weighThread: CommentThread = {
+      ...note("t-w", [
+        {
+          ...mine("c-w", "Preferred palette?"),
+          author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          can: { edit: false, delete: false },
+          ask: weighAsk,
+        },
+      ]),
+    };
+    qc.setQueryData(commentsKey(OWNED), list([signoffThread, weighThread]));
+    qc.setQueryData<DecisionsList>(decisionsKey, {
+      items: [
+        {
+          id: "ask:c-so",
+          status: "open",
+          artifact: { id: OWNED, title: "Landing page" },
+          threadId: "t-so",
+          commentId: "c-so",
+          question: "Ready to ship?",
+          answer: null,
+          actor: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          decidedByMe: false,
+          at: "2026-11-12T10:00:00Z",
+          href: `/a/${OWNED}?thread=t-so`,
+        },
+        {
+          id: "ask:c-w",
+          status: "open",
+          artifact: { id: OWNED, title: "Landing page" },
+          threadId: "t-w",
+          commentId: "c-w",
+          question: "Preferred palette?",
+          answer: null,
+          actor: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          decidedByMe: false,
+          at: "2026-11-12T10:00:00Z",
+          href: `/a/${OWNED}?thread=t-w`,
+        },
+      ],
+    });
+
+    const pendingSignoff: Array<(res: Response) => void> = [];
+    const pendingWeigh: Array<(res: Response) => void> = [];
+    server.use(
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-so", "c-so")}`,
+        () =>
+          new Promise<Response>((r) => {
+            pendingSignoff.push(r);
+          }),
+      ),
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-w", "c-w")}`,
+        () =>
+          new Promise<Response>((r) => {
+            pendingWeigh.push(r);
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useAnswerAsk(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+
+    // 1. Sign-off "Not yet" with reason -> Decisions updates immediately and on settlement.
+    act(() => {
+      result.current.mutate({
+        thread: "t-so",
+        comment: "c-so",
+        optionId: "not_yet",
+        reason: "Fix mobile layout",
+      });
+    });
+    await waitFor(() => expect(pendingSignoff).toHaveLength(1));
+    expect(
+      qc
+        .getQueryData<DecisionsList>(decisionsKey)
+        ?.items.find((i) => i.commentId === "c-so"),
+    ).toMatchObject({
+      status: "decided",
+      answer: "Not yet — Fix mobile layout",
+      decidedByMe: true,
+    });
+    const settledNotYet: Comment = {
+      ...(signoffThread.comments[0] as Comment),
+      ask: {
+        ...signoffAsk,
+        signoffState: "waiting",
+        picks: [
+          {
+            by: me,
+            optionId: "not_yet",
+            reason: "Fix mobile layout",
+            at: "2026-11-12T11:00:00Z",
+            typed: true,
+          },
+        ],
+      },
+    };
+    await act(async () => {
+      pendingSignoff[0]?.(HttpResponse.json(settledNotYet));
+    });
+    await waitFor(() =>
+      expect(
+        qc
+          .getQueryData<DecisionsList>(decisionsKey)
+          ?.items.find((i) => i.commentId === "c-so")?.at,
+      ).toBe("2026-11-12T11:00:00Z"),
+    );
+    expect(
+      qc
+        .getQueryData<DecisionsList>(decisionsKey)
+        ?.items.find((i) => i.commentId === "c-so"),
+    ).toMatchObject({
+      status: "decided",
+      answer: "Not yet — Fix mobile layout",
+      decidedByMe: true,
+    });
+
+    // 2. Partial sign-off "Ready" (other signer still pending) -> Decisions updates to "Ready".
+    act(() => {
+      result.current.mutate({
+        thread: "t-so",
+        comment: "c-so",
+        optionId: "ready",
+      });
+    });
+    await waitFor(() => expect(pendingSignoff).toHaveLength(2));
+    const settledReady: Comment = {
+      ...(signoffThread.comments[0] as Comment),
+      ask: {
+        ...signoffAsk,
+        signoffState: "waiting",
+        picks: [
+          {
+            by: me,
+            optionId: "ready",
+            at: "2026-11-12T11:05:00Z",
+            typed: true,
+          },
+        ],
+      },
+    };
+    await act(async () => {
+      pendingSignoff[1]?.(HttpResponse.json(settledReady));
+    });
+    await waitFor(() =>
+      expect(
+        qc
+          .getQueryData<DecisionsList>(decisionsKey)
+          ?.items.find((i) => i.commentId === "c-so"),
+      ).toMatchObject({
+        status: "decided",
+        answer: "Ready",
+        decidedByMe: true,
+        at: "2026-11-12T11:05:00Z",
+      }),
+    );
+
+    // 3. Weigh-in removes the open Decisions entry (matching server indexWeighed) and restores it on error.
+    act(() => {
+      result.current.mutate({
+        thread: "t-w",
+        comment: "c-w",
+        optionId: "a",
+      });
+    });
+    await waitFor(() => expect(pendingWeigh).toHaveLength(1));
+    expect(
+      qc
+        .getQueryData<DecisionsList>(decisionsKey)
+        ?.items.find((i) => i.commentId === "c-w"),
+    ).toBeUndefined();
+
+    // Error restores the open weigh-in entry back into Decisions.
+    await act(async () => {
+      pendingWeigh[0]?.(new HttpResponse(null, { status: 500 }));
+    });
+    await waitFor(() =>
+      expect(
+        qc
+          .getQueryData<DecisionsList>(decisionsKey)
+          ?.items.find((i) => i.commentId === "c-w")?.status,
+      ).toBe("open"),
+    );
+
+    // Succeeding weigh-in removes the open entry cleanly even with Decisions GET blocked.
+    act(() => {
+      result.current.mutate({
+        thread: "t-w",
+        comment: "c-w",
+        optionId: "a",
+      });
+    });
+    await waitFor(() => expect(pendingWeigh).toHaveLength(2));
+    const settledWeigh: Comment = {
+      ...(weighThread.comments[0] as Comment),
+      ask: {
+        ...weighAsk,
+        picks: [
+          {
+            by: me,
+            optionId: "a",
+            at: "2026-11-12T11:10:00Z",
+            typed: true,
+          },
+        ],
+      },
+    };
+    await act(async () => {
+      pendingWeigh[1]?.(HttpResponse.json(settledWeigh));
+    });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(
+      qc
+        .getQueryData<DecisionsList>(decisionsKey)
+        ?.items.find((i) => i.commentId === "c-w"),
+    ).toBeUndefined();
+  });
+
+  it("attributes optimistic weigh-in picks to the signed-in human user even when addressed through their agent", async () => {
+    const qc = new QueryClient();
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    qc.setQueryData(qk.me, fixtures.me);
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    const myAgent = {
+      kind: "agent" as const,
+      id: "ag-claude",
+      name: "Claude",
+      me: true,
+    };
+    const agentAddressedThread = ask(undefined, {
+      role: "weigh",
+      decider: sam,
+      to: [myAgent, sam],
+      picks: [],
+    });
+    qc.setQueryData(commentsKey(OWNED), list([agentAddressedThread]));
+
+    let resolvePost!: (res: Response) => void;
+    server.use(
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+    const { result } = renderHook(() => useAnswerAsk(OWNED), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+      ),
+    });
+
+    act(() => {
+      result.current.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    await waitFor(() => expect(result.current.isPending).toBe(true));
+
+    const optPick = qc.getQueryData<CommentList>(commentsKey(OWNED))?.threads[0]
+      ?.comments[0]?.ask?.picks?.[0];
+    expect(optPick?.by).toEqual({
+      kind: "user",
+      id: fixtures.me.user.id,
+      name: fixtures.me.user.name ?? fixtures.me.user.email,
+      me: true,
+    });
+    expect(optPick?.by.kind).toBe("user");
+    expect(optPick?.by.name).not.toBe("Claude");
+
+    resolvePost(new HttpResponse(null, { status: 500 }));
+  });
+
+  it("keeps confirmed B when a stale pre-B background GET resolves while earlier A is still pending", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const pendingPosts: Array<(res: Response) => void> = [];
+    const pendingCommentGets: Array<(res: Response) => void> = [];
+    const pendingSlotGets: Array<(res: Response) => void> = [];
+    let initialLoaded = false;
+
+    const makeSlot = (answer?: ReturnType<typeof pick>): AskSlot => {
+      const c = ask(answer).comments[0] as Comment;
+      return {
+        key: "layout",
+        home: { artifactId: OWNED, title: "Landing page" },
+        threadId: "t-ask",
+        commentId: "c-ask",
+        ask: c.ask as NonNullable<Comment["ask"]>,
+        author: c.author,
+      };
+    };
+
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => {
+        if (!initialLoaded) {
+          initialLoaded = true;
+          return HttpResponse.json(list([ask()]));
+        }
+        return new Promise<Response>((r) => {
+          pendingCommentGets.push(r);
+        });
+      }),
+      http.get(
+        `*${R.askSlots(OWNED)}`,
+        () =>
+          new Promise<Response>((r) => {
+            pendingSlotGets.push(r);
+          }),
+      ),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pendingPosts.push(r);
+          }),
+      ),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ loadSlots }: { loadSlots: boolean }) => ({
+        threads: useThreads(OWNED, true),
+        slots: useAskSlots(OWNED, loadSlots),
+        answer: useAnswerAsk(OWNED),
+      }),
+      {
+        initialProps: { loadSlots: false },
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => expect(result.current.threads.isSuccess).toBe(true));
+
+    // 1. Click A (seq 1), then click B (seq 2). Both POSTs stay in flight.
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(2));
+
+    // 2. Start background GETs while A and B are both pending (a cached comments
+    //    refetch AND an uncached initial ask-slots load).
+    rerender({ loadSlots: true });
+    void qc.refetchQueries({ queryKey: commentsKey(OWNED) });
+    await waitFor(() => {
+      expect(pendingCommentGets).toHaveLength(1);
+      expect(pendingSlotGets).toHaveLength(1);
+    });
+
+    // 3. B succeeds while A is STILL pending -> confirmed B settles immediately.
+    const confirmedB = ask({
+      ...pick("b"),
+      at: "2026-11-12T11:01:00Z",
+    }).comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[1]?.(HttpResponse.json(confirmedB));
+    });
+    await waitFor(() => {
+      const ans =
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer;
+      expect(ans?.optionId).toBe("b");
+      expect(ans?.yes).toBe(true);
+      expect(isSendingAnswer(ans)).toBe(false);
+    });
+
+    // 4. Both pre-B background GETs now resolve with stale pre-B data while A is still pending.
+    await act(async () => {
+      pendingCommentGets[0]?.(HttpResponse.json(list([ask()])));
+      pendingSlotGets[0]?.(HttpResponse.json([makeSlot()]));
+    });
+    await waitFor(() => expect(result.current.slots.isSuccess).toBe(true));
+
+    // Confirmed B MUST stay rendered in both comments and ask-slots caches!
+    const commentAfterPreB =
+      result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer;
+    const slotAfterPreB = result.current.slots.data?.[0]?.ask.answer;
+    expect(commentAfterPreB?.optionId).toBe("b");
+    expect(commentAfterPreB?.yes).toBe(true);
+    expect(isSendingAnswer(commentAfterPreB)).toBe(false);
+    expect(slotAfterPreB?.optionId).toBe("b");
+    expect(slotAfterPreB?.yes).toBe(true);
+    expect(isSendingAnswer(slotAfterPreB)).toBe(false);
+
+    // 5. Even another background comments GET triggered while A is still pending
+    //    returning stale pre-B answer A MUST NOT clobber confirmed B.
+    void qc.refetchQueries({ queryKey: commentsKey(OWNED) });
+    await waitFor(() => expect(pendingCommentGets).toHaveLength(2));
+    await act(async () => {
+      pendingCommentGets[1]?.(
+        HttpResponse.json(
+          list([ask({ ...pick("a"), at: "2026-11-12T11:00:00Z" })]),
+        ),
+      );
+    });
+    const commentAfterStaleA =
+      result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer;
+    expect(commentAfterStaleA?.optionId).toBe("b");
+    expect(commentAfterStaleA?.yes).toBe(true);
+    expect(isSendingAnswer(commentAfterStaleA)).toBe(false);
+
+    // 6. Now A settles -> B remains confirmed and post-settlement GETs carry B.
+    const staleConfirmedA = ask({
+      ...pick("a"),
+      at: "2026-11-12T11:00:00Z",
+    }).comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[0]?.(HttpResponse.json(staleConfirmedA));
+    });
+    await waitFor(() => expect(pendingCommentGets.length).toBeGreaterThan(2));
+    await act(async () => {
+      for (const r of pendingCommentGets.slice(2)) {
+        r(
+          HttpResponse.json(
+            list([ask({ ...pick("b"), at: "2026-11-12T11:01:00Z" })]),
+          ),
+        );
+      }
+      for (const r of pendingSlotGets.slice(1)) {
+        r(
+          HttpResponse.json([
+            makeSlot({ ...pick("b"), at: "2026-11-12T11:01:00Z" }),
+          ]),
+        );
+      }
+    });
+    expect(
+      result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer
+        ?.optionId,
+    ).toBe("b");
+    expect(result.current.slots.data?.[0]?.ask.answer?.optionId).toBe("b");
+  });
+
+  it("preserves both confirmed B and another participant's newer weigh-in when a background GET lands while A is still pending", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: "Me",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    const pat = { kind: "user" as const, id: "pat", name: "Pat", me: false };
+    type PickEntry = NonNullable<NonNullable<Comment["ask"]>["picks"]>[number];
+
+    const makeWeighThread = (picks: PickEntry[]): CommentThread =>
+      ask(undefined, {
+        role: "weigh",
+        decider: sam,
+        to: [me, pat, sam],
+        picks,
+      });
+    const makeWeighSlot = (picks: PickEntry[]): AskSlot => {
+      const c = makeWeighThread(picks).comments[0] as Comment;
+      return {
+        key: "layout",
+        home: { artifactId: OWNED, title: "Landing page" },
+        threadId: "t-ask",
+        commentId: "c-ask",
+        ask: c.ask as NonNullable<Comment["ask"]>,
+        author: c.author,
+      };
+    };
+
+    const pendingPosts: Array<(res: Response) => void> = [];
+    const pendingCommentGets: Array<(res: Response) => void> = [];
+    const pendingSlotGets: Array<(res: Response) => void> = [];
+    let initialCommentsLoaded = false;
+    let initialSlotsLoaded = false;
+
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => {
+        if (!initialCommentsLoaded) {
+          initialCommentsLoaded = true;
+          return HttpResponse.json(list([makeWeighThread([])]));
+        }
+        return new Promise<Response>((r) => {
+          pendingCommentGets.push(r);
+        });
+      }),
+      http.get(`*${R.askSlots(OWNED)}`, () => {
+        if (!initialSlotsLoaded) {
+          initialSlotsLoaded = true;
+          return HttpResponse.json([makeWeighSlot([])]);
+        }
+        return new Promise<Response>((r) => {
+          pendingSlotGets.push(r);
+        });
+      }),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            pendingPosts.push(r);
+          }),
+      ),
+    );
+
+    const { result } = renderHook(
+      () => ({
+        threads: useThreads(OWNED, true),
+        slots: useAskSlots(OWNED, true),
+        answer: useAnswerAsk(OWNED),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(result.current.threads.isSuccess).toBe(true);
+      expect(result.current.slots.isSuccess).toBe(true);
+    });
+
+    // 1. Click A (seq 1), then click B (seq 2). Both POSTs remain in flight.
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "b",
+      });
+    });
+    await waitFor(() => expect(pendingPosts).toHaveLength(2));
+
+    // 2. B succeeds while A is STILL pending -> confirmed B settles immediately.
+    const confirmedBPick: PickEntry = {
+      by: me,
+      optionId: "b",
+      at: "2026-11-12T11:01:00Z",
+      typed: true,
+    };
+    const confirmedBComment = makeWeighThread([confirmedBPick])
+      .comments[0] as Comment;
+    await act(async () => {
+      pendingPosts[1]?.(HttpResponse.json(confirmedBComment));
+    });
+    await waitFor(() => {
+      const picks =
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.picks ?? [];
+      const myPick = picks.find((p) => p.by.me);
+      expect(myPick?.optionId).toBe("b");
+      expect(isSendingAnswer(myPick)).toBe(false);
+    });
+
+    // 3. Background GET resolves while A is still pending containing confirmed B
+    //    (same timestamp as confirmedAsk) PLUS Pat's newer weigh-in.
+    const patWeighIn: PickEntry = {
+      by: pat,
+      optionId: "a",
+      at: "2026-11-12T11:02:00Z",
+      typed: true,
+    };
+    const commentsRefetch1 = qc.refetchQueries({
+      queryKey: commentsKey(OWNED),
+    });
+    const slotsRefetch1 = qc.refetchQueries({ queryKey: askSlotsKey(OWNED) });
+    await waitFor(() => {
+      expect(pendingCommentGets).toHaveLength(1);
+      expect(pendingSlotGets).toHaveLength(1);
+    });
+    await act(async () => {
+      pendingCommentGets[0]?.(
+        HttpResponse.json(
+          list([makeWeighThread([confirmedBPick, patWeighIn])]),
+        ),
+      );
+      pendingSlotGets[0]?.(
+        HttpResponse.json([makeWeighSlot([confirmedBPick, patWeighIn])]),
+      );
+      await Promise.all([commentsRefetch1, slotsRefetch1]);
+    });
+
+    // BOTH confirmed B AND Pat's newer weigh-in MUST be preserved in comments & slots!
+    await waitFor(() => {
+      const commentPicks =
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.picks ?? [];
+      const slotPicks = result.current.slots.data?.[0]?.ask.picks ?? [];
+      expect(commentPicks.find((p) => p.by.me)).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:01:00Z",
+      });
+      expect(commentPicks.find((p) => p.by.id === "pat")).toMatchObject({
+        optionId: "a",
+        at: "2026-11-12T11:02:00Z",
+      });
+      expect(slotPicks.find((p) => p.by.me)).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:01:00Z",
+      });
+      expect(slotPicks.find((p) => p.by.id === "pat")).toMatchObject({
+        optionId: "a",
+        at: "2026-11-12T11:02:00Z",
+      });
+    });
+
+    // 4. Even if a background GET carries a stale pre-B viewer pick A alongside
+    //    an even newer weigh-in from Pat, BOTH confirmed B and Pat's pick survive.
+    const staleAPick: PickEntry = {
+      by: me,
+      optionId: "a",
+      at: "2026-11-12T11:00:00Z",
+      typed: true,
+    };
+    const newerPatWeighIn: PickEntry = {
+      by: pat,
+      optionId: "b",
+      at: "2026-11-12T11:03:00Z",
+      typed: true,
+    };
+    const commentsRefetch2 = qc.refetchQueries({
+      queryKey: commentsKey(OWNED),
+    });
+    await waitFor(() => expect(pendingCommentGets).toHaveLength(2));
+    await act(async () => {
+      pendingCommentGets[1]?.(
+        HttpResponse.json(
+          list([makeWeighThread([staleAPick, newerPatWeighIn])]),
+        ),
+      );
+      await commentsRefetch2;
+    });
+    await waitFor(() => {
+      const mergedPicks =
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.picks ?? [];
+      expect(mergedPicks.find((p) => p.by.me)).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:01:00Z",
+      });
+      expect(mergedPicks.find((p) => p.by.id === "pat")).toMatchObject({
+        optionId: "b",
+        at: "2026-11-12T11:03:00Z",
+      });
+    });
+
+    // Cleanly settle earlier A so no requests remain pending.
+    await act(async () => {
+      pendingPosts[0]?.(
+        HttpResponse.json(makeWeighThread([staleAPick]).comments[0] as Comment),
+      );
+    });
+  });
+
+  it("does not duplicate addToAnswer text when a GET already returns the saved addendum while POST is settling", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const priorAt = "2026-11-12T11:00:00Z";
+    const savedAt = "2026-11-12T11:05:00Z";
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: "Me",
+      me: true,
+    };
+    const makeOwnWordsThread = (
+      at: string,
+      text: string,
+      extraAnswer: Record<string, unknown> = {},
+    ): CommentThread => ({
+      ...note("t-ask", [
+        {
+          ...mine("c-ask", "Which layout?"),
+          author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          can: { edit: false, delete: false },
+          ask: {
+            question: "Which layout?",
+            options: [
+              { id: "a", label: "List only" },
+              { id: "b", label: "Side by side" },
+            ],
+            to: [me],
+            closed: false,
+            canAddToAnswer: true,
+            answer: {
+              ownWords: { text },
+              by: me,
+              at,
+              typed: true,
+              yes: true,
+              ...extraAnswer,
+            },
+          },
+        },
+      ]),
+    });
+
+    let serverThread = makeOwnWordsThread(priorAt, "Ship it");
+    let resolvePost!: (res: Response) => void;
+    let getCount = 0;
+
+    server.use(
+      http.get(`*${R.comments(OWNED)}`, () => {
+        getCount++;
+        return HttpResponse.json(list([serverThread]));
+      }),
+      http.get(`*${R.askSlots(OWNED)}`, () => {
+        const c = serverThread.comments[0] as Comment;
+        return HttpResponse.json([
+          {
+            key: "layout",
+            home: { artifactId: OWNED, title: "Landing page" },
+            threadId: "t-ask",
+            commentId: "c-ask",
+            ask: c.ask as NonNullable<Comment["ask"]>,
+            author: c.author,
+          },
+        ]);
+      }),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+
+    const { result } = renderHook(
+      () => ({
+        threads: useThreads(OWNED, true),
+        slots: useAskSlots(OWNED, true),
+        answer: useAnswerAsk(OWNED),
+      }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    await waitFor(() => {
+      expect(result.current.threads.isSuccess).toBe(true);
+      expect(result.current.slots.isSuccess).toBe(true);
+    });
+
+    // Submit an addendum while POST stays in flight.
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        addToAnswer: priorAt,
+        ownWords: { text: "After staging" },
+      });
+    });
+    await waitFor(() =>
+      expect(
+        result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer
+          ?.ownWords?.text,
+      ).toBe("Ship it\nAfter staging"),
+    );
+
+    // 1. Background GET already carries the server-saved addendum (advanced `at`):
+    //    overlay MUST NOT append "After staging" a second time.
+    serverThread = makeOwnWordsThread(savedAt, "Ship it\nAfter staging");
+    const getsBefore = getCount;
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: commentsKey(OWNED) });
+      await qc.refetchQueries({ queryKey: askSlotsKey(OWNED) });
+    });
+    expect(getCount).toBeGreaterThan(getsBefore);
+    expect(
+      result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer
+        ?.ownWords?.text,
+    ).toBe("Ship it\nAfter staging");
+    expect(result.current.slots.data?.[0]?.ask.answer?.ownWords?.text).toBe(
+      "Ship it\nAfter staging",
+    );
+
+    // 2. Even if a GET carries the exact saved addendum with a colliding timestamp,
+    //    overlay STILL does not duplicate it.
+    serverThread = makeOwnWordsThread(priorAt, "Ship it\nAfter staging");
+    await act(async () => {
+      await qc.refetchQueries({ queryKey: commentsKey(OWNED) });
+    });
+    expect(
+      result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer
+        ?.ownWords?.text,
+    ).toBe("Ship it\nAfter staging");
+
+    // 3. POST resolves cleanly with server-saved addendum.
+    serverThread = makeOwnWordsThread(savedAt, "Ship it\nAfter staging");
+    await act(async () => {
+      resolvePost(HttpResponse.json(serverThread.comments[0] as Comment));
+    });
+    await waitFor(() =>
+      expect(
+        isSendingAnswer(
+          result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer,
+        ),
+      ).toBe(false),
+    );
+    expect(
+      result.current.threads.data?.threads[0]?.comments[0]?.ask?.answer
+        ?.ownWords?.text,
+    ).toBe("Ship it\nAfter staging");
+  });
+
+  it("rolls back a slot cache loaded mid-POST cleanly (not stuck sending) on 409", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    // Block post-settlement invalidations so rollback itself must clear `sending`.
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    const initialThread = ask();
+    const initialAsk = initialThread.comments[0]?.ask as NonNullable<
+      Comment["ask"]
+    >;
+    const rawSlot: AskSlot = {
+      key: "layout",
+      home: { artifactId: OWNED, title: "Landing page" },
+      threadId: "t-ask",
+      commentId: "c-ask",
+      ask: initialAsk,
+      author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+    };
+    qc.setQueryData(commentsKey(OWNED), list([initialThread]));
+
+    let resolvePost!: (res: Response) => void;
+    let resolveSlotGet!: (res: Response) => void;
+    let resolveLiveGet!: (res: Response) => void;
+    server.use(
+      http.get(
+        `*${R.askSlots(OWNED)}`,
+        ({ request }) =>
+          new Promise<Response>((r) => {
+            const url = new URL(request.url);
+            if (url.searchParams.get("view") === "list") {
+              resolveLiveGet = r;
+            } else {
+              resolveSlotGet = r;
+            }
+          }),
+      ),
+      http.post(
+        answerPath,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+
+    const seenRef = { current: [] as string[] };
+    const marker = {
+      key: "live-list",
+      kind: "list" as const,
+      rect: { x: 0, y: 0, width: 400, height: 200 },
+    };
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+    );
+
+    const { result, rerender } = renderHook(
+      ({ loadSlots }: { loadSlots: boolean }) => ({
+        slots: useAskSlots(OWNED, loadSlots),
+        answer: useAnswerAsk(OWNED),
+      }),
+      {
+        initialProps: { loadSlots: false },
+        wrapper,
+      },
+    );
+
+    // 1. Click A before either slot cache has loaded.
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-ask",
+        comment: "c-ask",
+        optionId: "a",
+      });
+    });
+    await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
+    expect(qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))).toBeUndefined();
+
+    // 2. Standard and live slot caches first load WHILE the POST is in flight ->
+    //    pending overlay applies optimistic A (`sending: true`) and captures raw baseline.
+    rerender({ loadSlots: true });
+    const liveHook = renderHook(
+      () => useLiveAsks(OWNED, marker, "visit-mid", 1, seenRef),
+      { wrapper },
+    );
+    await waitFor(() => {
+      expect(resolveSlotGet).toBeTypeOf("function");
+      expect(resolveLiveGet).toBeTypeOf("function");
+    });
+    await act(async () => {
+      resolveSlotGet(HttpResponse.json([rawSlot]));
+      resolveLiveGet(
+        HttpResponse.json({
+          items: [rawSlot],
+          nextOffset: null,
+          asOf: "2026-11-12T10:00:00Z",
+        }),
+      );
+    });
+    await waitFor(() => {
+      expect(result.current.slots.data?.[0]?.ask.answer?.optionId).toBe("a");
+      expect(
+        liveHook.result.current.data?.pages[0]?.items[0]?.ask.answer?.optionId,
+      ).toBe("a");
+    });
+    expect(isSendingAnswer(result.current.slots.data?.[0]?.ask.answer)).toBe(
+      true,
+    );
+    expect(
+      isSendingAnswer(
+        liveHook.result.current.data?.pages[0]?.items[0]?.ask.answer,
+      ),
+    ).toBe(true);
+
+    // 3. Server refuses with 409 -> BOTH mid-flight slot caches roll back to raw unanswered
+    //    baseline with `sending` cleared, without needing a refetch!
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    await waitFor(() => expect(result.current.answer.isError).toBe(true));
+
+    const rolledSlot = qc.getQueryData<AskSlot[]>(askSlotsKey(OWNED))?.[0];
+    const rolledLive = liveHook.result.current.data?.pages[0]?.items[0];
+    expect(rolledSlot?.ask.answer).toBeUndefined();
+    expect(isSendingAnswer(rolledSlot?.ask.answer)).toBe(false);
+    expect(rolledLive?.ask.answer).toBeUndefined();
+    expect(isSendingAnswer(rolledLive?.ask.answer)).toBe(false);
+  });
+
+  it("restores an open weigh-in row when Decisions loads mid-POST and the POST returns 409", async () => {
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    // Block post-settlement invalidations so rollback itself must restore the open row.
+    qc.invalidateQueries = vi.fn(() => Promise.resolve());
+    qc.setQueryData(qk.me, fixtures.me);
+    const me = {
+      kind: "user" as const,
+      id: fixtures.me.user.id,
+      name: fixtures.me.user.name ?? "Ada",
+      me: true,
+    };
+    const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
+    const weighThread: CommentThread = {
+      ...note("t-w", [
+        {
+          ...mine("c-w", "Preferred palette?"),
+          author: { kind: "agent", id: "u1", name: "OA Product", me: false },
+          can: { edit: false, delete: false },
+          ask: {
+            role: "weigh",
+            decider: sam,
+            question: "Preferred palette?",
+            options: [
+              { id: "a", label: "Warm" },
+              { id: "b", label: "Cool" },
+            ],
+            to: [me, sam],
+            picks: [],
+            closed: false,
+          },
+        },
+      ]),
+    };
+    qc.setQueryData(commentsKey(OWNED), list([weighThread]));
+
+    const openWeighRow = {
+      id: "ask:c-w",
+      status: "open" as const,
+      artifact: { id: OWNED, title: "Landing page" },
+      threadId: "t-w",
+      commentId: "c-w",
+      question: "Preferred palette?",
+      answer: null,
+      actor: {
+        kind: "agent" as const,
+        id: "u1",
+        name: "OA Product",
+        me: false,
+      },
+      decidedByMe: false,
+      at: "2026-11-12T10:00:00Z",
+      href: `/a/${OWNED}?thread=t-w`,
+    };
+
+    let resolvePost!: (res: Response) => void;
+    let resolveDecisionsGet!: (res: Response) => void;
+    server.use(
+      http.get(
+        `*${R.meDecisions}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolveDecisionsGet = r;
+          }),
+      ),
+      http.post(
+        `*${R.commentAnswer(OWNED, "t-w", "c-w")}`,
+        () =>
+          new Promise<Response>((r) => {
+            resolvePost = r;
+          }),
+      ),
+    );
+
+    const { result, rerender } = renderHook(
+      ({ loadDecisions }: { loadDecisions: boolean }) => ({
+        decisions: useDecisions(loadDecisions),
+        answer: useAnswerAsk(OWNED),
+      }),
+      {
+        initialProps: { loadDecisions: false },
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+
+    // 1. Weigh in while Decisions cache is not loaded yet.
+    act(() => {
+      result.current.answer.mutate({
+        thread: "t-w",
+        comment: "c-w",
+        optionId: "a",
+      });
+    });
+    await waitFor(() => expect(resolvePost).toBeTypeOf("function"));
+    expect(qc.getQueryData<DecisionsList>(decisionsKey)).toBeUndefined();
+
+    // 2. Decisions first loads mid-POST -> overlay captures raw open row baseline and hides it.
+    rerender({ loadDecisions: true });
+    await waitFor(() => expect(resolveDecisionsGet).toBeTypeOf("function"));
+    await act(async () => {
+      resolveDecisionsGet(HttpResponse.json({ items: [openWeighRow] }));
+    });
+    await waitFor(() => expect(result.current.decisions.isSuccess).toBe(true));
+    expect(
+      qc
+        .getQueryData<DecisionsList>(decisionsKey)
+        ?.items.find((i) => i.commentId === "c-w"),
+    ).toBeUndefined();
+
+    // 3. Server refuses with 409 -> rollback immediately restores the open weigh-in row!
+    await act(async () => {
+      resolvePost(new HttpResponse(null, { status: 409 }));
+    });
+    await waitFor(() => expect(result.current.answer.isError).toBe(true));
+    expect(
+      qc
+        .getQueryData<DecisionsList>(decisionsKey)
+        ?.items.find((i) => i.commentId === "c-w"),
+    ).toEqual(openWeighRow);
   });
 });
 

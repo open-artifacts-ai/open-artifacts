@@ -9,7 +9,7 @@ export const WORKER_MJS = "pdf.worker.222.mjs";
 /** Present in ASSETS and the manifest, but unreachable from the entry. */
 export const ORPHAN_JS = "orphan.444.js";
 export const RUNTIME_JS = "runtime-xyz789.js";
-export const RUNTIME_TAG = `<script src="/_oa/${RUNTIME_JS}"></script>`;
+export const RUNTIME_TAG = `<script src="/_oa/${RUNTIME_JS}" data-oa-app-origin="http://app.localhost"></script>`;
 
 type Files = Record<string, { body: string; type: string }>;
 

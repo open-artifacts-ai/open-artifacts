@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  anchorInputSchema,
   anchorResponseSchema,
   anchorSchema,
   createTextAnchor,
   createTextResolver,
   minSurvivingChars,
+  parseArtifactMessage,
   type Resolution,
   resolveTextAnchor,
+  selectionAnchorSchema,
 } from "../src/index.js";
 
 const DOC =
@@ -655,4 +658,65 @@ describe("Yjs anchor encoding and response preservation", () => {
       ).toBe(false);
     },
   );
+});
+
+describe("optional blockId on text anchors (#3999)", () => {
+  it("omits blockId when absent so serialized anchors stay identical", () => {
+    const a = createTextAnchor(DOC, 4, 9, 1);
+    expect("blockId" in a).toBe(false);
+    expect(anchorSchema.parse(a)).toEqual(a);
+    expect(anchorResponseSchema.parse(a)).toEqual(a);
+  });
+
+  it("accepts valid blockId across anchor schemas and createTextAnchor", () => {
+    for (const blockId of [
+      "sec-pricing",
+      "oa-b-pricing-p-1",
+      "ns:block.v2_0-a",
+      "a".repeat(96),
+    ]) {
+      const a = createTextAnchor(DOC, 4, 9, 1, undefined, blockId);
+      expect(a.blockId).toBe(blockId);
+      expect(anchorSchema.parse(a)).toEqual(a);
+      expect(anchorResponseSchema.parse(a)).toEqual(a);
+      expect(anchorInputSchema.parse(a)).toEqual(a);
+      const { version: _v, ...sel } = a;
+      expect(selectionAnchorSchema.parse(sel)).toEqual(sel);
+    }
+  });
+
+  it("rejects unsafe or invalid blockId values", () => {
+    const base = createTextAnchor(DOC, 4, 9, 1);
+    for (const bad of [
+      "",
+      "has space",
+      '"><script>alert(1)</script>',
+      'foo"]',
+      "bad/slash",
+      "a".repeat(97),
+    ]) {
+      expect(anchorSchema.safeParse({ ...base, blockId: bad }).success).toBe(
+        false,
+      );
+      expect(
+        anchorInputSchema.safeParse({ ...base, blockId: bad }).success,
+      ).toBe(false);
+      // createTextAnchor silently drops invalid blockIds.
+      const built = createTextAnchor(DOC, 4, 9, 1, undefined, bad);
+      expect("blockId" in built).toBe(false);
+    }
+  });
+
+  it("accepts 'block' position state in comment.positions protocol messages", () => {
+    const parsed = parseArtifactMessage({
+      oa: 1,
+      nonce: "n".repeat(16),
+      type: "comment.positions",
+      positions: [{ id: "t1", state: "block", top: 120 }],
+    });
+    expect(parsed).not.toBeNull();
+    expect(
+      parsed?.type === "comment.positions" ? parsed.positions[0]?.state : null,
+    ).toBe("block");
+  });
 });

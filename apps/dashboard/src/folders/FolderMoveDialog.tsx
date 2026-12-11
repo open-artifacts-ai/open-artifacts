@@ -1,17 +1,46 @@
-import type { AccessChangePreview, Folder } from "@oa/shared";
-import { Button, Skeleton } from "@oa/ui/shadcn";
-import { ChevronLeft, ChevronRight, Folder as FolderIcon } from "lucide-react";
-import { useState } from "react";
 import {
+  type AccessChangePreview,
+  AccessChangePreviewSchema,
+  ArtifactSummarySchema,
+  type Folder,
+  R,
+} from "@oa/shared";
+import { Button, Input, Skeleton } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Folder as FolderIcon,
+  FolderPlus,
+  Sparkles,
+} from "lucide-react";
+import { useState } from "react";
+import { z } from "zod";
+import { ApiClientError, api } from "../api/client";
+import {
+  fk,
   isAccessChangePreview,
+  useCreateFolder,
   useFolderChildren,
   useMoveArtifactFolder,
   useMoveFolder,
+  useSuggestFolder,
   useTopFolders,
 } from "../api/folders";
+import { qk } from "../api/queries";
 import { Modal } from "../layout/Modal";
 import { toast } from "../layout/toast";
-import { AccessPreviewBox, folderPreviewError } from "./accessSummary";
+import {
+  AccessPreviewBox,
+  folderPreviewError,
+  MultiAccessPreviewBox,
+  type PageAccessPreviewEntry,
+} from "./accessSummary";
+
+const MoveArtifactFolderResponseSchema = z.union([
+  AccessChangePreviewSchema,
+  ArtifactSummarySchema,
+]);
 
 type Target =
   | {
@@ -29,6 +58,16 @@ type Target =
       spaceId?: string;
       spaceLabel: string;
       currentFolderId?: string | null;
+    }
+  | {
+      kind: "artifacts";
+      items: Array<{
+        id: string;
+        name: string;
+        currentFolderId?: string | null;
+      }>;
+      spaceId?: string;
+      spaceLabel: string;
     };
 
 type Crumb = { id: string | null; name: string; sealed?: boolean };
@@ -45,8 +84,9 @@ export function FolderMoveDialog({
 }: {
   target: Target;
   onClose: () => void;
-  onMoved?: (destFolderId: string | null) => void;
+  onMoved?: (destFolderId: string | null, movedIds?: string[]) => void;
 }) {
+  const qc = useQueryClient();
   const [trail, setTrail] = useState<Crumb[]>([
     { id: null, name: target.spaceLabel },
   ]);
@@ -57,23 +97,79 @@ export function FolderMoveDialog({
   const [preview, setPreview] = useState<{
     destId: string | null;
     destName: string;
-    data: AccessChangePreview;
+    data?: AccessChangePreview;
+    batchEntries?: PageAccessPreviewEntry[];
+    alreadyMovedIds?: string[];
   } | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [error, setError] = useState<{
     stale: boolean;
     message: string;
   } | null>(null);
+  const [creatingNew, setCreatingNew] = useState(false);
+  const [newName, setNewName] = useState("");
 
   const topQ = useTopFolders(target.spaceId, { enabled: current.id === null });
   const kidsQ = useFolderChildren(current.id ?? undefined, {
     enabled: current.id !== null,
   });
+  const suggestTitle =
+    target.kind === "artifact"
+      ? target.name
+      : target.kind === "artifacts"
+        ? target.items[0]?.name
+        : undefined;
+  const suggestQ = useSuggestFolder(
+    { title: suggestTitle, spaceId: target.spaceId, limit: 3 },
+    { enabled: target.kind === "artifact" },
+  );
+  const createFolder = useCreateFolder();
+  const currentArtifactFolderId =
+    target.kind === "artifact" ? target.currentFolderId : undefined;
+  const suggestions = (suggestQ.data?.suggestions ?? []).filter(
+    (s) => s.folder.id !== currentArtifactFolderId,
+  );
+  const suggestedNewName = suggestQ.data?.suggestedNewName ?? null;
 
   const moveFolder = useMoveFolder(target.kind === "folder" ? target.id : "");
   const moveArtifact = useMoveArtifactFolder(
     target.kind === "artifact" ? target.id : "",
   );
-  const busy = moveFolder.isPending || moveArtifact.isPending;
+  const busy =
+    batchBusy ||
+    moveFolder.isPending ||
+    moveArtifact.isPending ||
+    createFolder.isPending;
+
+  const startCreateNew = () => {
+    setError(null);
+    setNewName(suggestedNewName ?? "");
+    setCreatingNew(true);
+  };
+
+  const submitCreateNew = async () => {
+    const trimmed = newName.trim();
+    if (!trimmed) return;
+    setError(null);
+    try {
+      const created = await createFolder.mutateAsync({
+        name: trimmed,
+        ...(current.id ? { parentId: current.id } : {}),
+        ...(current.id === null && target.spaceId
+          ? { spaceId: target.spaceId }
+          : {}),
+      });
+      setCreatingNew(false);
+      setNewName("");
+      setTrail((t) => [
+        ...t,
+        { id: created.id, name: created.name, sealed: false },
+      ]);
+    } catch (err) {
+      const info = folderPreviewError(err);
+      setError({ stale: false, message: info.message });
+    }
+  };
 
   const loading = current.id === null ? topQ.isPending : kidsQ.isPending;
   const listError = current.id === null ? topQ.isError : kidsQ.isError;
@@ -95,8 +191,19 @@ export function FolderMoveDialog({
   const sameAsCurrent =
     target.kind === "folder"
       ? current.id === target.currentParentId
-      : target.currentFolderId !== undefined &&
-        current.id === target.currentFolderId;
+      : target.kind === "artifacts"
+        ? target.items.every(
+            (it) =>
+              it.currentFolderId !== undefined &&
+              current.id === it.currentFolderId,
+          )
+        : target.currentFolderId !== undefined &&
+          current.id === target.currentFolderId;
+
+  const targetDisplayName =
+    target.kind === "artifacts"
+      ? `${target.items.length} ${target.items.length === 1 ? "page" : "pages"}`
+      : target.name;
 
   const openSubfolder = (f: Folder) => {
     if (f.kind === "sealed") return;
@@ -114,6 +221,45 @@ export function FolderMoveDialog({
   const runPreview = async (destId: string | null, destName: string) => {
     setError(null);
     try {
+      if (target.kind === "artifacts") {
+        setBatchBusy(true);
+        const batchEntries: PageAccessPreviewEntry[] = [];
+        const alreadyMovedIds: string[] = [];
+        for (const it of target.items) {
+          const res = await api.send(
+            "POST",
+            R.moveArtifactFolder(it.id),
+            { folderId: destId },
+            MoveArtifactFolderResponseSchema,
+          );
+          if (isAccessChangePreview(res)) {
+            batchEntries.push({ id: it.id, title: it.name, preview: res });
+          } else {
+            alreadyMovedIds.push(it.id);
+          }
+        }
+        if (batchEntries.length > 0) {
+          setPreview({
+            destId,
+            destName,
+            batchEntries,
+            alreadyMovedIds,
+          });
+        } else {
+          for (const id of alreadyMovedIds) {
+            void qc.invalidateQueries({ queryKey: qk.artifact(id) });
+          }
+          void qc.invalidateQueries({ queryKey: fk.all });
+          void qc.invalidateQueries({ queryKey: ["artifacts"] });
+          void qc.invalidateQueries({
+            queryKey: fk.artifactInheritedSharesAll,
+          });
+          toast({ title: `Moved to ${destName}.`, tone: "success" });
+          onMoved?.(destId, alreadyMovedIds);
+          onClose();
+        }
+        return;
+      }
       const res =
         target.kind === "folder"
           ? await moveFolder.mutateAsync({ parentId: destId })
@@ -122,19 +268,118 @@ export function FolderMoveDialog({
         setPreview({ destId, destName, data: res });
       } else {
         toast({ title: `Moved to ${destName}.`, tone: "success" });
-        onMoved?.(destId);
+        onMoved?.(destId, [target.id]);
         onClose();
       }
     } catch (err) {
       const info = folderPreviewError(err);
       setError({ stale: info.stale, message: info.message });
+    } finally {
+      setBatchBusy(false);
     }
   };
 
   const runConfirm = async () => {
-    if (!preview?.data.confirmToken) return;
+    if (!preview) return;
     setError(null);
     try {
+      if (target.kind === "artifacts") {
+        const batchEntries = preview.batchEntries ?? [];
+        const alreadyMovedIds = preview.alreadyMovedIds ?? [];
+        const committable: Array<{
+          entry: PageAccessPreviewEntry;
+          confirmToken: string;
+        }> = [];
+        const failed: Array<{ entry: PageAccessPreviewEntry; error: unknown }> =
+          [];
+        for (const entry of batchEntries) {
+          if (entry.preview.confirmToken) {
+            committable.push({
+              entry,
+              confirmToken: entry.preview.confirmToken,
+            });
+          } else {
+            failed.push({
+              entry,
+              error: new ApiClientError(
+                "preview_stale",
+                "Access changed since this preview was generated. Refresh the preview to continue.",
+                409,
+              ),
+            });
+          }
+        }
+        if (committable.length === 0 && alreadyMovedIds.length === 0) {
+          throw (
+            failed[0]?.error ??
+            new ApiClientError(
+              "preview_stale",
+              "Access changed since this preview was generated. Refresh the preview to continue.",
+              409,
+            )
+          );
+        }
+        setBatchBusy(true);
+        const settled = await Promise.allSettled(
+          committable.map(async ({ entry, confirmToken }) => {
+            const res = await api.send(
+              "POST",
+              R.moveArtifactFolder(entry.id),
+              { folderId: preview.destId, confirmToken },
+              MoveArtifactFolderResponseSchema,
+            );
+            if (isAccessChangePreview(res)) {
+              throw new ApiClientError(
+                "preview_stale",
+                "Access changed since this preview was generated. Refresh the preview to continue.",
+                409,
+              );
+            }
+            return entry;
+          }),
+        );
+        const succeeded: PageAccessPreviewEntry[] = [];
+        settled.forEach((outcome, idx) => {
+          const item = committable[idx]?.entry;
+          if (!item) return;
+          if (outcome.status === "fulfilled") {
+            succeeded.push(outcome.value);
+          } else {
+            failed.push({ entry: item, error: outcome.reason });
+          }
+        });
+        for (const entry of batchEntries) {
+          void qc.invalidateQueries({ queryKey: qk.artifact(entry.id) });
+        }
+        for (const id of alreadyMovedIds) {
+          void qc.invalidateQueries({ queryKey: qk.artifact(id) });
+        }
+        void qc.invalidateQueries({ queryKey: fk.all });
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+        const allMovedIds = [...alreadyMovedIds, ...succeeded.map((s) => s.id)];
+        if (allMovedIds.length === 0) {
+          throw failed[0]?.error ?? new Error("Couldn't move pages.");
+        }
+        const totalCount = alreadyMovedIds.length + batchEntries.length;
+        if (failed.length > 0) {
+          const reason = folderPreviewError(failed[0]?.error).message;
+          toast({
+            title: `Moved ${allMovedIds.length} of ${totalCount} pages; ${failed.length} failed.`,
+            description: reason,
+            tone: "warning",
+          });
+        } else {
+          toast({
+            title: `Moved ${targetDisplayName} to ${preview.destName}.`,
+            tone: "success",
+          });
+        }
+        onMoved?.(preview.destId, allMovedIds);
+        onClose();
+        return;
+      }
+      if (!preview.data?.confirmToken) return;
       const res =
         target.kind === "folder"
           ? await moveFolder.mutateAsync({
@@ -150,18 +395,24 @@ export function FolderMoveDialog({
         return;
       }
       toast({ title: `Moved to ${preview.destName}.`, tone: "success" });
-      onMoved?.(preview.destId);
+      onMoved?.(preview.destId, [target.id]);
       onClose();
     } catch (err) {
       const info = folderPreviewError(err);
       setError({ stale: info.stale, message: info.message });
+    } finally {
+      setBatchBusy(false);
     }
   };
 
   return (
     <Modal
       onClose={onClose}
-      title={`Move "${target.name}"`}
+      title={
+        target.kind === "artifacts"
+          ? `Move ${targetDisplayName}`
+          : `Move "${target.name}"`
+      }
       description={`Choose a destination in ${target.spaceLabel}.`}
       sheetOnPhone
       stickyFooter
@@ -192,7 +443,14 @@ export function FolderMoveDialog({
             ) : (
               <Button
                 type="button"
-                disabled={busy || !preview.data.confirmToken}
+                disabled={
+                  busy ||
+                  (target.kind === "artifacts"
+                    ? !(preview.batchEntries ?? []).some((e) =>
+                        Boolean(e.preview.confirmToken),
+                      )
+                    : !preview.data?.confirmToken)
+                }
                 aria-busy={busy}
                 onClick={() => void runConfirm()}
               >
@@ -221,59 +479,148 @@ export function FolderMoveDialog({
         {preview ? (
           <>
             <p className="m-0 text-[length:var(--oa-text-sm)] text-[var(--oa-text-2)]">
-              Moving <strong>{target.name}</strong> into{" "}
+              Moving <strong>{targetDisplayName}</strong> into{" "}
               <strong>{preview.destName}</strong>.
             </p>
-            <AccessPreviewBox preview={preview.data} />
+            {preview.batchEntries ? (
+              <MultiAccessPreviewBox entries={preview.batchEntries} />
+            ) : (
+              preview.data && <AccessPreviewBox preview={preview.data} />
+            )}
           </>
         ) : (
           <>
-            <nav
-              aria-label="Destination path"
-              className="flex flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)]"
-            >
-              {trail.length > 1 && (
+            {target.kind === "artifact" && suggestions.length > 0 && (
+              <div
+                data-folder-suggestions=""
+                className="grid gap-1.5 rounded-md border border-border bg-[var(--oa-surface-2)] p-2.5"
+              >
+                <div className="flex items-center gap-1.5 text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
+                  <Sparkles className="size-3.5" aria-hidden="true" />
+                  Suggested folders
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {suggestions.map((s) => (
+                    <Button
+                      key={s.folder.id}
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={busy}
+                      title={s.reason}
+                      onClick={() =>
+                        void runPreview(s.folder.id, s.folder.name)
+                      }
+                    >
+                      <FolderIcon className="size-3" aria-hidden="true" />
+                      {s.path}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <nav
+                aria-label="Destination path"
+                className="flex min-w-0 flex-wrap items-center gap-1 text-[length:var(--oa-text-sm)]"
+              >
+                {trail.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="mr-1 size-7"
+                    aria-label="Go up one folder"
+                    onClick={() => goToCrumb(trail.length - 2)}
+                  >
+                    <ChevronLeft className="size-4" aria-hidden="true" />
+                  </Button>
+                )}
+                {trail.map((c, idx) => {
+                  const last = idx === trail.length - 1;
+                  return (
+                    <span
+                      key={c.id ?? "__root"}
+                      className="inline-flex items-center gap-1"
+                    >
+                      {idx > 0 && (
+                        <ChevronRight
+                          className="size-3.5 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                      )}
+                      {last ? (
+                        <span className="font-medium text-foreground">
+                          {c.name}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-[var(--oa-surface-2)] hover:text-foreground"
+                          onClick={() => goToCrumb(idx)}
+                        >
+                          {c.name}
+                        </button>
+                      )}
+                    </span>
+                  );
+                })}
+              </nav>
+              {(target.kind === "artifact" || target.kind === "artifacts") &&
+                !creatingNew && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={busy}
+                    onClick={startCreateNew}
+                  >
+                    <FolderPlus className="size-3.5" aria-hidden="true" />
+                    {suggestedNewName
+                      ? `New "${suggestedNewName}"`
+                      : "New folder"}
+                  </Button>
+                )}
+            </div>
+
+            {creatingNew && (
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="New folder name"
+                  placeholder="Folder name"
+                  value={newName}
+                  autoFocus
+                  disabled={busy}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void submitCreateNew();
+                    } else if (e.key === "Escape") {
+                      setCreatingNew(false);
+                    }
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={busy || !newName.trim()}
+                  onClick={() => void submitCreateNew()}
+                >
+                  Create
+                </Button>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
-                  className="mr-1 size-7"
-                  aria-label="Go up one folder"
-                  onClick={() => goToCrumb(trail.length - 2)}
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => setCreatingNew(false)}
                 >
-                  <ChevronLeft className="size-4" aria-hidden="true" />
+                  Cancel
                 </Button>
-              )}
-              {trail.map((c, idx) => {
-                const last = idx === trail.length - 1;
-                return (
-                  <span
-                    key={c.id ?? "__root"}
-                    className="inline-flex items-center gap-1"
-                  >
-                    {idx > 0 && (
-                      <ChevronRight
-                        className="size-3.5 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {last ? (
-                      <span className="font-medium text-foreground">
-                        {c.name}
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rounded-sm px-1 py-0.5 text-muted-foreground hover:bg-[var(--oa-surface-2)] hover:text-foreground"
-                        onClick={() => goToCrumb(idx)}
-                      >
-                        {c.name}
-                      </button>
-                    )}
-                  </span>
-                );
-              })}
-            </nav>
+              </div>
+            )}
 
             <div className="min-h-[140px] rounded-md border border-border">
               {loading ? (

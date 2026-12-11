@@ -17,6 +17,7 @@ import { evaluateSnapshot, type FlagSnapshot } from "../src/flags/evaluator.js";
 import {
   buildFlagContexts,
   cacheDigest,
+  cachedRuntimeFlags,
   finalizeFlags,
   offlineFlags,
   parseSnapshot,
@@ -113,10 +114,26 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     expect(calls).toBe(0);
     expect(out).toEqual({
       "docs.enabled": false,
+      "design.enabled": false,
+      "slides.enabled": false,
+      "slides.manual_edit": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": true,
       "agents.consolidated_view": false,
+      "auth.readonly_tokens": false,
+      "artifacts.pdf_export": false,
+      "artifacts.streams": false,
+      "asks.phase2": false,
+      "artifacts.slug_urls": false,
+      "artifacts.esigning": false,
+      "docs.suggesting_and_ask_bar": false,
+      "inbox.search_v2": false,
+      "artifacts.inline_edit": false,
+      "library.header_v2": false,
+      "library.dnd_context_menu": false,
+      "memory.enabled": false,
+      "analytics.mcp_tracking": false,
     });
   });
 });
@@ -125,6 +142,7 @@ describe("finalizeFlags / offlineFlags", () => {
   it("keeps FLAG_OVERRIDES above the evaluation and ORs in legacy page_chat", () => {
     const out = finalizeFlags(E({ FLAG_OVERRIDES: "folders.enabled=false" }), {
       ...DEFAULT_RUNTIME_FLAGS,
+      "slides.enabled": false,
       "folders.enabled": true,
     });
     expect(out["folders.enabled"]).toBe(false);
@@ -412,6 +430,155 @@ describe("caching and stale-while-revalidate", () => {
     );
     expect(fresh["folders.enabled"]).toBe(false);
   });
+
+  it("allowStale: false serves fresh TTL cache, awaits refresh when expired, and fails closed if refresh fails", async () => {
+    let t = 0;
+    const now = () => t;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        pending.push(p);
+      },
+    } as Pick<ExecutionContext, "waitUntil">;
+
+    let calls = 0;
+    let mode: "true" | "false" | "error" = "true";
+    const fetchImpl = (async () => {
+      calls++;
+      if (mode === "error") return new Response("", { status: 500 });
+      return new Response(JSON.stringify(snap(mode === "true")), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+    const cache = fakeCache();
+
+    // Cold fetch populates cache with folders=true at t=0.
+    const first = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache, now, allowStale: false },
+    );
+    expect(first["folders.enabled"]).toBe(true);
+    expect(calls).toBe(1);
+    await Promise.all(pending.splice(0));
+
+    // Within 30s TTL: served from fresh memory cache without fetching.
+    t = 15_000;
+    const withinTtl = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache, now, allowStale: false },
+    );
+    expect(withinTtl["folders.enabled"]).toBe(true);
+    expect(calls).toBe(1);
+
+    // Past TTL and upstream flipped to false: MUST await refresh and NEVER serve stale true.
+    t = 31_000;
+    mode = "false";
+    const afterFlip = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache, now, allowStale: false },
+    );
+    expect(afterFlip["folders.enabled"]).toBe(false);
+    expect(calls).toBe(2);
+    await Promise.all(pending.splice(0));
+
+    // Re-seed true at t=31_000, then expire and make upstream fail: MUST fail closed (false), never stale true.
+    resetFlagsMemoryCache();
+    mode = "true";
+    const seeded = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache: fakeCache(), now, allowStale: false },
+    );
+    expect(seeded["folders.enabled"]).toBe(true);
+    await Promise.all(pending.splice(0));
+
+    t = 65_000;
+    mode = "error";
+    const failClosed = await runtimeFlags(
+      E({ QUONFIG_SDK_KEY: "qf_sk_x" }),
+      user,
+      ctx,
+      { fetchImpl, cache: fakeCache(), now, allowStale: false },
+    );
+    expect(failClosed["folders.enabled"]).toBe(false);
+  });
+
+  it("cachedRuntimeFlags never fetches over HTTP on cold or expired caches and serves fresh memory/edge cache", async () => {
+    let t = 1_000;
+    const now = () => t;
+    const cache = fakeCache();
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      // Cold cache with QUONFIG_SDK_KEY set -> zero fetches, fails closed to offlineFlags.
+      const cold = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache, now },
+      );
+      expect(cold).toEqual({ ...DEFAULT_RUNTIME_FLAGS });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Cold cache still honors local FLAG_OVERRIDES without fetching.
+      const coldOverride = await cachedRuntimeFlags(
+        E({
+          QUONFIG_SDK_KEY: "qf_sk_cached_only",
+          FLAG_OVERRIDES: "analytics.mcp_tracking=true",
+        }),
+        user,
+        { cache, now },
+      );
+      expect(coldOverride["analytics.mcp_tracking"]).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Fresh edge cache -> evaluated without fetching and promoted into memory cache.
+      const key = `https://oa-flags.invalid/v1/${await cacheDigest(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+      )}/snapshot`;
+      await cache.put(
+        key,
+        new Response(JSON.stringify({ snapshot: snap(true), at: t }), {
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const fromEdge = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache, now },
+      );
+      expect(fromEdge["folders.enabled"]).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Within TTL -> served from memory cache even with an empty edge cache.
+      t = 15_000;
+      const fromMem = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache: fakeCache(), now },
+      );
+      expect(fromMem["folders.enabled"]).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Past 30s TTL -> fails closed to offlineFlags with zero fetches (no SWR).
+      t = 35_000;
+      const expired = await cachedRuntimeFlags(
+        E({ QUONFIG_SDK_KEY: "qf_sk_cached_only" }),
+        user,
+        { cache, now },
+      );
+      expect(expired["folders.enabled"]).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("cache key isolation (#3948)", () => {
@@ -546,10 +713,26 @@ describe("GET /api/v1/me flags payload", () => {
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "docs.enabled": false,
+      "design.enabled": false,
+      "slides.enabled": false,
+      "slides.manual_edit": false,
       "folders.enabled": true,
       "comments.page_chat": true,
       "comments.ask_cards_v2": false,
       "agents.consolidated_view": false,
+      "auth.readonly_tokens": false,
+      "artifacts.pdf_export": false,
+      "artifacts.streams": false,
+      "asks.phase2": false,
+      "artifacts.slug_urls": false,
+      "artifacts.esigning": false,
+      "docs.suggesting_and_ask_bar": false,
+      "inbox.search_v2": false,
+      "artifacts.inline_edit": false,
+      "library.header_v2": false,
+      "library.dnd_context_menu": false,
+      "memory.enabled": false,
+      "analytics.mcp_tracking": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

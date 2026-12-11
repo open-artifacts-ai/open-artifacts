@@ -9,6 +9,31 @@ const target = "http://app.localhost:8787";
 
 export default defineConfig({
   plugins: [
+    {
+      // heic2any ships its decoder as a string and constructs a blob worker.
+      // Serve the same decoder as a versioned asset under worker-src 'self'.
+      name: "oa-heic-worker",
+      apply: "build",
+      enforce: "pre",
+      transform(code, id) {
+        if (!id.endsWith("/heic2any/dist/heic2any.js")) return;
+        const worker =
+          /^var workerString = (.+);\r?\nvar blob = new Blob\(\[workerString\].*?\r?\nwindow\.__heic2any__worker = new Worker\(URL\.createObjectURL\(blob\)\);/m.exec(
+            code,
+          );
+        if (!worker) throw new Error("Unrecognized heic2any decoder bundle");
+        const ref = this.emitFile({
+          type: "asset",
+          name: "heic-decoder.js",
+          source: JSON.parse(worker[1] as string),
+        });
+        return code.replace(
+          worker[0],
+          () =>
+            `window.__heic2any__worker = new Worker(import.meta.ROLLUP_FILE_URL_${ref});`,
+        );
+      },
+    },
     react(),
     // Tailwind for the @oa/ui/shadcn components (src/shadcn.css).
     tailwindcss(),
@@ -67,7 +92,12 @@ export default defineConfig({
       "/healthz": target,
     },
   },
-  build: { outDir: "dist", emptyOutDir: true },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    // Small language subsets must still load from the self-hosted font files.
+    assetsInlineLimit: (file) => (file.endsWith(".woff2") ? false : undefined),
+  },
   test: {
     // Dates render the same on every machine and CI runner.
     env: { TZ: "UTC" },

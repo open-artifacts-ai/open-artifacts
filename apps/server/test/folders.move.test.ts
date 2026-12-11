@@ -867,9 +867,12 @@ describe("same-space page-into-folder move", () => {
     };
     const toolNames = (mcpPayload.result?.tools ?? []).map((t) => t.name);
     expect(toolNames.length).toBeGreaterThan(0);
+    // Folder sharing has no MCP tool; folder/page moves expose preview + Ask-card confirmation only (never direct commit).
     for (const name of toolNames) {
-      expect(name).not.toMatch(/folder.*(share|move)|(share|move).*folder/i);
+      expect(name).not.toMatch(/folder.*share|share.*folder/i);
     }
+    expect(toolNames).toContain("move_artifact_folder");
+    expect(toolNames).toContain("move_folder");
 
     const patHdr = {
       "content-type": "application/json",

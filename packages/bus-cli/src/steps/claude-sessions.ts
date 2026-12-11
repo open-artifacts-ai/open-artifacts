@@ -4,8 +4,10 @@ import type { StatusReply } from "@oa/bus-ipc";
 import { BUS_ROUTES } from "@oa/bus-protocol";
 import { type Ctx, tilde } from "../context.ts";
 import { ago } from "../copy.ts";
+import { requireHubOrigin } from "../machine.ts";
 import { claudeConfigFile } from "./claude-proof.ts";
 import { safeText } from "./claude-proof-check.ts";
+import { isProxy } from "./machine-proxy.ts";
 
 /**
  * #2688: which live Claude sessions are not linked, and why. A session is
@@ -29,7 +31,7 @@ export type Line = {
 /** A hub address as its origin (ws as http); undefined when it is not a URL. */
 export function hubOrigin(hub: string): string | undefined {
   try {
-    return new URL(hub.replace(/^ws(s?):/, "http$1:")).origin;
+    return requireHubOrigin(hub);
   } catch {
     return undefined;
   }
@@ -62,6 +64,14 @@ const UNBOUND: Record<string, string> = {
   wrong_instance:
     "the proof was for another instance than the session's, so it was dropped",
   daemon_unreachable: "the daemon did not answer in time, or is not running",
+  invalid_t3code_thread:
+    "T3CODE_THREAD_ID is set in the environment but is not a valid T3 Code thread id",
+  t3code_hello_refused:
+    "the daemon refused the T3 Code thread identity when binding the link proof",
+  t3code_not_bound:
+    "the daemon could not bind the T3 Code thread's link proof on the hub",
+  link_unsupported:
+    "the running daemon does not support hello-based link proofs (update oa-bus)",
 };
 
 /** The helper's logged failures in the last day: reason to count and latest time. */
@@ -105,6 +115,10 @@ function matching(servers: unknown, origin: string, sse = false): string[] {
   if (!isObj(servers)) return [];
   const names: string[] = [];
   for (const [name, e] of Object.entries(servers)) {
+    if (!sse && isObj(e) && isProxy(e, origin)) {
+      names.push(name);
+      continue;
+    }
     if (!isObj(e) || typeof e.url !== "string") continue;
     if (sse && e.type !== "sse") continue;
     try {

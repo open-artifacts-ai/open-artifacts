@@ -324,9 +324,9 @@ describe("threads", () => {
   it("the 201st reply is 409; reads cap replies at 200", async () => {
     const id = await pub({ visibility: "team" });
     const t = await thread(await post(id, viewer));
-    await inDo(id, (i) => {
+    await inDo(id, async (i) => {
       for (let n = 0; n < 200; n++)
-        i.commentsReply({
+        await i.commentsReply({
           threadId: t.id,
           actor: { kind: "user", ref: viewer.userId },
           rate: `u:r${n}`,
@@ -450,11 +450,11 @@ describe("who can", () => {
     }
   });
 
-  it("a shared viewer can read but cannot comment", async () => {
+  it("a shared viewer can neither read nor comment (#4201)", async () => {
     const id = await pub();
     await share(id, viewer, "viewer");
     expect((await post(id, viewer)).status).toBe(404);
-    expect((await call(id, viewer, "")).status).toBe(200);
+    expect((await call(id, viewer, "")).status).toBe(404);
   });
 
   it("a logged-out caller on a team artifact is 404; on any public one they read and comment, even when anonymous data writes are off", async () => {
@@ -920,7 +920,7 @@ describe("storage and live signal", () => {
         i as unknown as { ctx: { getWebSockets: (t?: string) => unknown[] } }
       ).ctx;
       ctx.getWebSockets = (t?: string) =>
-        t === "~ev" ? [{ send: (m: string) => void sent.push(m) }] : [];
+        t === "~ev:cmt" ? [{ send: (m: string) => void sent.push(m) }] : [];
     });
     const t = await thread(await post(id, viewer, "secret text"));
     await call(id, viewer, `/${t.id}/replies`, {
@@ -950,8 +950,8 @@ describe("storage and live signal", () => {
 describe("agents", () => {
   it("shows a private token label only to its owner", async () => {
     const id = await pub({ visibility: "team" });
-    await inDo(id, (i) => {
-      i.commentsAdd({
+    await inDo(id, async (i) => {
+      await i.commentsAdd({
         actor: {
           kind: "user",
           ref: viewer.userId,
@@ -962,7 +962,7 @@ describe("agents", () => {
         version: 1,
         body: "from agent",
       });
-      i.commentsAdd({
+      await i.commentsAdd({
         actor: {
           kind: "user",
           ref: viewer.userId,
@@ -1145,7 +1145,7 @@ describe("review fixes (#682)", () => {
         i as unknown as { ctx: { getWebSockets: (t?: string) => unknown[] } }
       ).ctx;
       ctx.getWebSockets = (tag?: string) =>
-        tag === "~ev" ? [{ send: (m: string) => void sent.push(m) }] : [];
+        tag === "~ev:cmt" ? [{ send: (m: string) => void sent.push(m) }] : [];
     });
     const set = (status: string) =>
       call(id, viewer, `/${t.id}`, { method: "PATCH", body: { status } });
@@ -1294,7 +1294,7 @@ describe("review fixes (#682)", () => {
       const { listThreads } = await import("../src/runtime/comments-store.js");
       const sql = sqlOf(i);
       i.now = () => 1_800_000_000_000;
-      i.commentsAdd({
+      await i.commentsAdd({
         actor: { kind: "user", ref: viewer.userId },
         rate: "u:a",
         anchor: NOTE as never,
@@ -1303,7 +1303,7 @@ describe("review fixes (#682)", () => {
       });
       // A pinned clock a minute later: the order is by activity, never by id.
       i.now = () => 1_800_000_060_000;
-      i.commentsAdd({
+      await i.commentsAdd({
         actor: { kind: "user", ref: viewer.userId },
         rate: "u:b",
         anchor: NOTE as never,

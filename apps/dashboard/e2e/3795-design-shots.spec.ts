@@ -33,12 +33,49 @@ for (const w of [1280, 390]) {
           .getByRole("button", { name: /asks? for you$|comments/i })
           .first()
           .click();
-      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
+      // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
+      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(
+        w >= 960 ? 2 : 1,
+      );
 
-      // 1 Decider, "Sam sees: weighing in": one click records the view.
+      // 1 Decider, "Sam sees: weighing in": one click commits immediately with no standalone "Weigh in" button.
       const weigh = page
         .locator("[data-comment]")
         .filter({ hasText: "Which pricing table goes on the landing page?" });
+      await expect(
+        weigh.getByRole("button", { name: /^Weigh in/ }),
+      ).toHaveCount(0);
+      await expect(weigh.getByRole("button", { name: /^Decide/ })).toHaveCount(
+        0,
+      );
+      // Unselected recommended option keeps the Recommended pill & reason, with neutral default border (no green highlight).
+      const neutralBorder =
+        theme === "dark" ? "rgb(59, 65, 74)" : "rgb(190, 196, 205)";
+      const greenBorder =
+        theme === "dark" ? "rgb(111, 208, 143)" : "rgb(21, 122, 58)";
+      const greenFill =
+        theme === "dark" ? "rgb(23, 48, 34)" : "rgb(227, 243, 232)";
+      const weighA = weigh.locator('[data-option="a"]');
+      const weighRec = weigh.locator('[data-option="b"]');
+      await expect(weighRec).not.toHaveAttribute("data-recommended-outline");
+      await expect(weighRec.getByText("Recommended")).toBeVisible();
+      await expect(
+        weighRec.getByText("Why: It reads faster on a phone."),
+      ).toBeVisible();
+      await expect(weighRec).toHaveCSS("border-top-color", neutralBorder);
+      await expect(weighRec).toHaveCSS(
+        "border-top-color",
+        await weighA.evaluate((el) => getComputedStyle(el).borderTopColor),
+      );
+      await expect(weighRec).not.toHaveCSS("border-top-color", greenBorder);
+      await expect(weighRec).not.toHaveCSS("background-color", greenFill);
+      // Decided option on the same page DOES have green border & fill.
+      const decidedCard = page
+        .locator("[data-comment]")
+        .filter({ hasText: "Which plan card is shown first?" });
+      const decidedWin = decidedCard.locator('[data-option="b"]');
+      await expect(decidedWin).toHaveCSS("border-top-color", greenBorder);
+      await expect(decidedWin).toHaveCSS("background-color", greenFill);
       await weigh.getByRole("button", { name: /two columns/ }).click();
       const line = weigh.locator("[data-ask-answer]");
       await expect(line).toHaveText(
@@ -48,23 +85,30 @@ for (const w of [1280, 390]) {
         "text-decoration-line",
         "underline",
       );
-      await expect(weigh.getByRole("button", { name: "Weigh in" })).toHaveCount(
-        0,
-      );
       await shot(weigh, `product-weighed-in-${w}-${theme}`);
 
-      // Try it, "The decider writes their own answer".
+      // 1 Decider, "Maya sees: deciding" + Try it, "The decider writes their own answer".
       const own = page
         .locator("[data-comment]")
         .filter({ hasText: "Which hero image goes on the launch post?" });
-      await own.getByRole("button", { name: /Something else/ }).click();
-      await own
+      await expect(own.getByRole("button", { name: /^Decide/ })).toHaveCount(0);
+      await expect(own.getByRole("button", { name: /^Weigh in/ })).toHaveCount(
+        0,
+      );
+      const somethingElse = own.getByRole("button", {
+        name: /Something else/,
+      });
+      await expect(somethingElse).not.toHaveAttribute("data-own-dashed");
+      await expect(somethingElse).toHaveCSS("border-top-style", "solid");
+      await somethingElse.click();
+      const ownBox = own.locator("[data-own-words-box]");
+      await ownBox
         .getByPlaceholder("Say what you'd like instead")
         .fill(
           "Ideas 1 + 3 + 5: decider, pass it on, and Decisions showing who decided",
         );
       await expect(
-        own.getByRole("button", { name: "Decide: my own answer" }),
+        ownBox.getByRole("button", { name: "Decide: my own answer" }),
       ).toBeEnabled();
       await expect(own.getByRole("button", { name: "Send" })).toHaveCount(0);
       await shot(own, `product-own-answer-${w}-${theme}`);

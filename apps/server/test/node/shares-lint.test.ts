@@ -23,18 +23,6 @@ type Site = { file: string; contains: string; reason: string };
 const ALLOWED: readonly Site[] = [
   {
     file: "services/artifacts.ts",
-    contains: "not exists (select 1 from shares sc",
-    reason:
-      "only_me chip: the page's own rows, with inheritedGrantExistsSql on the next line",
-  },
-  {
-    file: "services/artifacts.ts",
-    contains: "exists (select 1 from shares sc",
-    reason:
-      "shared chip: the page's own rows, with inheritedGrantExistsSql beside it",
-  },
-  {
-    file: "services/artifacts.ts",
     contains: ".leftJoin(",
     reason:
       "the list row's own page share for the caller; folder rows come through the merged level SQL",
@@ -50,12 +38,6 @@ const ALLOWED: readonly Site[] = [
     contains: ".leftJoin(",
     reason:
       "the caller's own page share on a hit; folder rows come through the merged level SQL",
-  },
-  {
-    file: "services/user-words.ts",
-    contains: "left join shares on shares.artifact_id=artifacts.id",
-    reason:
-      "the caller's own page share for levelSql on their decisions; folder rows come through the merged level SQL",
   },
   {
     file: "services/spaces.ts",
@@ -122,12 +104,12 @@ const ALLOWED: readonly Site[] = [
     reason: "write path: an address change drops the old address's page rows",
   },
   {
-    file: "services/copy.ts",
+    file: "page-reads/page-copy.ts",
     contains: ".from(shares)",
     reason: "copy carries the source page's own rows to the copy",
   },
   {
-    file: "services/copy.ts",
+    file: "page-reads/page-copy.ts",
     contains: "from shares where artifact_id = ? and email = ?",
     reason: "write path: the ids an audit detail names",
   },
@@ -163,7 +145,7 @@ function reads(): { file: string; line: string }[] {
     if (
       file.startsWith("db/migrations") ||
       file === "db/schema.ts" ||
-      file.startsWith("page-reads/")
+      (file.startsWith("page-reads/") && file !== "page-reads/page-copy.ts")
     )
       continue;
     const text = readFileSync(path, "utf8");
@@ -201,7 +183,7 @@ describe("reads of the shares table", () => {
   });
 
   it("finds the sites it guards (the scan itself works)", () => {
-    expect(found.length).toBeGreaterThan(25);
+    expect(found.length).toBeGreaterThan(20);
     expect(found.some((f) => f.file === "services/shares.ts")).toBe(true);
   });
 

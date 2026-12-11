@@ -1,7 +1,8 @@
 # @oa/bus-daemon
 
 The per-machine Open Artifacts bus daemon. It holds the machine's one WebSocket to the hub,
-serves adapters on a local socket (`<OA_BUS_HOME>/daemon.sock`), attests each
+serves adapters on a local socket (`<OA_BUS_HOME>/daemon.sock` on macOS/Linux,
+`\\.\pipe\oa-bus-<hash>` on Windows), attests each
 adapter's session, and delivers hub messages through the harness transports
 (Claude Code over its own UDS socket).
 

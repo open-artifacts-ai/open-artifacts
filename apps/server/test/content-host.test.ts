@@ -1,5 +1,14 @@
 import { env } from "cloudflare:workers";
-import { ContentUrlSchema, type Member, newId, R } from "@oa/shared";
+import {
+  ContentUrlSchema,
+  DESIGN_CREATE_PATH,
+  DESIGN_PREVIEW,
+  DESIGN_SOURCE,
+  DesignCommitSchema,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { sessionCookieName, signSession } from "../src/auth/session.js";
@@ -30,7 +39,7 @@ import {
   RUNTIME_TAG,
   WORKER_MJS,
 } from "./assets-stub.js";
-import { insertFolder } from "./folder-fixtures.js";
+import { insertFolder, insertShareRow } from "./folder-fixtures.js";
 import { api, login } from "./helpers.js";
 
 const app = createApp();
@@ -183,7 +192,7 @@ describe("content host serving", () => {
     const v = await call(`${prefix}__view`);
     expect(v.status).toBe(200);
     expect(v.headers.get("content-type")).toBe("text/html; charset=utf-8");
-    expect(v.headers.get("cache-control")).toBe("private, max-age=300");
+    expect(v.headers.get("cache-control")).toBe("private, no-cache");
     expect(await v.text()).toContain('href="style.css"');
     const css = await call(`${prefix}style.css`);
     expect(css.status).toBe(200);
@@ -449,7 +458,7 @@ describe("content host serving", () => {
     const r = await call(`${prefix}__view`);
     expect(r.status).toBe(302);
     expect(r.headers.get("location")).toBe("my%20site/index.html");
-    expect(r.headers.get("cache-control")).toBe("private, max-age=300");
+    expect(r.headers.get("cache-control")).toBe("private, no-cache");
     const target = new URL(
       r.headers.get("location") ?? "",
       `http://content.localhost${prefix}__view`,
@@ -467,6 +476,42 @@ describe("content host serving", () => {
       "public, max-age=0, must-revalidate",
     );
   });
+
+  it.each([true, false])(
+    "legacy NULL versions keep cached format when warm and fall back when cold (warm cache: %s)",
+    async (warm) => {
+      const id = await pubSite({
+        entry: "nested/index.html",
+        files: { "nested/index.html": "<h1>Old HTML</h1>" },
+      });
+      await env.DB.prepare(
+        "update versions set format = null where artifact_id = ? and version = 1",
+      )
+        .bind(id)
+        .run();
+      const path = `${await signContentPrefix(env, id, 1)}__view`;
+      if (warm) {
+        const html = await call(path);
+        expect(html.status).toBe(302);
+        expect(html.headers.get("location")).toBe("nested/index.html");
+      }
+      const updated = await api(app, R.versions(id), owner.cookie, {
+        method: "POST",
+        body: { format: "markdown", content: "# New Markdown" },
+      });
+      expect(updated.status, await updated.clone().text()).toBe(201);
+      const rendered = await call(path);
+      if (warm) {
+        expect(rendered.status).toBe(302);
+        expect(rendered.headers.get("location")).toBe("nested/index.html");
+      } else {
+        expect(rendered.status).toBe(200);
+        expect(await rendered.text()).toContain(
+          'name="oa-format" content="markdown"',
+        );
+      }
+    },
+  );
 
   it("the API and auth routes 404 on the content host", async () => {
     for (const p of ["/api/v1/me", "/auth/login", "/mcp", "/", "/c/", "/p/"])
@@ -784,6 +829,135 @@ describe("content host revocation in D1 (P3 T11)", () => {
     );
   });
 
+  it("revoking a page share fences its frame, sibling and download on the next fetch", async () => {
+    const id = await site(owner.member);
+    await env.DB.prepare(
+      "insert into shares (artifact_id, email, role, created_by, created_at) values (?, ?, 'viewer', ?, 1)",
+    )
+      .bind(id, other.member.email, owner.member.id)
+      .run();
+    const frame = await mint(id, other.cookie);
+    const { path: download } = await signDownload(
+      env,
+      id,
+      1,
+      "a.css",
+      Date.now(),
+      {
+        uid: other.member.id,
+        epoch: 0,
+      },
+    );
+    const paths = [frame, frame.replace("__view", "a.css"), download];
+    for (const path of paths) {
+      const r = await call(path);
+      expect(r.status).toBe(200);
+      expect(r.headers.get("cache-control")).toBe("private, no-cache");
+    }
+    await env.DB.prepare(
+      "delete from shares where artifact_id = ? and email = ?",
+    )
+      .bind(id, other.member.email)
+      .run();
+    for (const path of paths) expect((await call(path)).status).toBe(404);
+    expect((await call(await mint(id, owner.cookie))).status).toBe(200);
+  });
+
+  it("rechecks every inherited grant after unsharing a folder or moving the page", async () => {
+    const id = await site(owner.member);
+    const f = { spaceId: owner.member.id, createdBy: owner.member.id };
+    const parent = await insertFolder(f);
+    const child = await insertFolder({ ...f, parentId: parent });
+    await env.DB.prepare("update artifacts set folder_id = ? where id = ?")
+      .bind(child, id)
+      .run();
+    const grant = {
+      granteeId: other.member.email,
+      role: "viewer" as const,
+      createdBy: owner.member.id,
+    };
+    const first = await insertShareRow({ ...grant, resourceId: child });
+    const ancestor = await insertShareRow({ ...grant, resourceId: parent });
+    const frame = await mint(id, other.cookie);
+    await env.DB.prepare("delete from share_rows where id = ?")
+      .bind(first)
+      .run();
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare("delete from share_rows where id = ?")
+      .bind(ancestor)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+    await insertShareRow({ ...grant, resourceId: parent });
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare("update artifacts set folder_id = null where id = ?")
+      .bind(id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+  });
+
+  it("refuses a first fetch after the viewer loses their shared-space role", async () => {
+    const id = await site(owner.member);
+    const space = newId();
+    await env.DB.batch([
+      env.DB.prepare(
+        "insert into spaces (id, kind, name, created_at) values (?, 'shared', ?, 1)",
+      ).bind(space, space),
+      env.DB.prepare("update artifacts set space_id = ? where id = ?").bind(
+        space,
+        id,
+      ),
+      env.DB.prepare(
+        "insert into space_members (space_id, user_id, role, source, created_at) values (?, ?, 'viewer', 'manual', 1)",
+      ).bind(space, other.member.id),
+    ]);
+    const frame = await mint(id, other.cookie);
+    await env.DB.prepare(
+      "delete from space_members where space_id = ? and user_id = ?",
+    )
+      .bind(space, other.member.id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+  });
+
+  it("honors current team visibility, live restrictions and a read cap bound at mint", async () => {
+    const u = await fresh("rev-team");
+    const id = await site(owner.member, "team");
+    const frame = await mint(id, u.cookie);
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare(
+      "insert into shares (artifact_id, email, role, created_by, created_at) values (?, ?, 'viewer', ?, 1)",
+    )
+      .bind(id, u.member.email, owner.member.id)
+      .run();
+    const codeSession = await signSession(env, u.member.id, Date.now(), {
+      provider: "code",
+      epoch: 0,
+    });
+    const capped = await mint(id, `${sessionCookieName(env)}=${codeSession}`);
+    expect((await call(capped)).status).toBe(200);
+    await env.DB.prepare(
+      "delete from shares where artifact_id = ? and email = ?",
+    )
+      .bind(id, u.member.email)
+      .run();
+    expect((await call(capped)).status).toBe(404);
+    expect((await call(capped.replace(".0r.", ".0."))).status).toBe(404);
+    await env.DB.prepare("update users set restricted_manual = 1 where id = ?")
+      .bind(u.member.id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+    await env.DB.prepare("update users set restricted_manual = 0 where id = ?")
+      .bind(u.member.id)
+      .run();
+    expect((await call(frame)).status).toBe(200);
+    await env.DB.prepare(
+      "update artifacts set visibility = 'private' where id = ?",
+    )
+      .bind(id)
+      .run();
+    expect((await call(frame)).status).toBe(404);
+  });
+
   it("signed token for a user suspended after minting → 404 on the next file", async () => {
     const u = await fresh("rev-susp");
     const id = await site(u.member);
@@ -796,9 +970,59 @@ describe("content host revocation in D1 (P3 T11)", () => {
       "admin_suspend",
       SYSTEM_ACTOR,
     );
-    // The very next request is refused: no cache, no KV, the one statement.
+    // The very next request is refused: no cached access decision.
     expect((await call(view.replace("__view", "a.css"))).status).toBe(404);
     expect((await call(view)).status).toBe(404);
+  });
+
+  it("keeps warm Design redirects and source behind live visibility and token epochs", async () => {
+    const u = await fresh("rev-design");
+    const created = await api(
+      app,
+      DESIGN_CREATE_PATH,
+      u.cookie,
+      {
+        method: "POST",
+        body: {
+          title: "Private Design preview",
+          requestId: crypto.randomUUID(),
+        },
+      },
+      { ...env, FLAG_OVERRIDES: "design.enabled=true" },
+    );
+    expect(created.status, await created.clone().text()).toBe(201);
+    const { id } = DesignCommitSchema.parse(await created.json());
+    const signed = await mint(id, u.cookie);
+    const source = signed.replace("__view", DESIGN_SOURCE);
+    const direct = signed.replace("__view", DESIGN_PREVIEW);
+    const publicView = `${publicPrefix(id, 1)}__view`;
+    const preview = await call(signed);
+    expect(preview.status).toBe(302);
+    expect(preview.headers.get("location")).toBe(DESIGN_PREVIEW);
+    const data = await call(source);
+    expect(data.headers.get("content-type")).toMatch(/^application\/json/);
+    expect(await data.json()).toMatchObject({ renderer: "html-v1" });
+    expect((await call(direct)).status).toBe(200);
+    expect((await call(publicView)).status).toBe(404);
+
+    await patch(env, u.member, id, { visibility: "public" });
+    expect((await call(publicView)).headers.get("location")).toBe(
+      DESIGN_PREVIEW,
+    );
+    await patch(env, u.member, id, { visibility: "private" });
+    expect((await call(publicView)).status).toBe(404);
+    expect((await call(signed)).status).toBe(302);
+
+    await setUserStatus(
+      env,
+      u.member.id,
+      "suspended",
+      "admin_suspend",
+      SYSTEM_ACTOR,
+    );
+    for (const path of [signed, source, direct]) {
+      expect((await call(path)).status).toBe(404);
+    }
   });
 
   it("a reactivated user's old URL stays refused (the epoch is bound); a new one serves", async () => {
@@ -926,7 +1150,7 @@ describe("content host revocation in D1 (P3 T11)", () => {
     expect(top.status).toBe(200);
   });
 
-  it("content host does one D1 statement per request", async () => {
+  it("only viewer-bound private files need the extra access read", async () => {
     const u = await fresh("rev-one");
     const id = await site(u.member);
     const pub = await site(u.member, "public");
@@ -943,17 +1167,17 @@ describe("content host revocation in D1 (P3 T11)", () => {
         return typeof v === "function" ? v.bind(t) : v;
       },
     });
-    for (const path of [
-      view, // version manifest not cached yet
-      view.replace("__view", "a.css"), // cached manifest
-      `${publicPrefix(pub, 1)}__view`,
-      `${publicPrefix(pub, 1)}a.css`,
-      `${await signContentPrefix(env, id, 1)}a.css`,
-    ]) {
+    for (const [path, expected] of [
+      [view, 2], // version manifest not cached yet
+      [view.replace("__view", "a.css"), 2], // cached manifest
+      [`${publicPrefix(pub, 1)}__view`, 1],
+      [`${publicPrefix(pub, 1)}a.css`, 1],
+      [`${await signContentPrefix(env, id, 1)}a.css`, 1],
+    ] as const) {
       statements = 0;
       const r = await call(path, undefined, fakeAssets().fetcher, { DB });
       expect(r.status, path).toBe(200);
-      expect(statements, path).toBe(1);
+      expect(statements, path).toBe(expected);
     }
   });
 });

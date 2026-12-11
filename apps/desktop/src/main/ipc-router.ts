@@ -1,0 +1,254 @@
+import {
+  type ConnectorDocsId,
+  type ConnectorId,
+  DESKTOP_IPC_CHANNELS,
+  type DesktopIpcChannel,
+  type IpcSenderFrame,
+  IpcValidationError,
+  validateIpcRequest,
+} from "@oa/desktop-core";
+import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
+
+export interface IpcInvokeEvent {
+  readonly sender?: unknown;
+  readonly senderFrame: IpcSenderFrame | null | undefined;
+}
+
+export interface IpcMainAdapter {
+  handle(
+    channel: string,
+    listener: (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>,
+  ): void;
+}
+
+export interface OpenDialogAdapter {
+  showOpenDialog(opts: {
+    properties: readonly string[];
+    title?: string;
+  }): Promise<{ canceled: boolean; filePaths: readonly string[] }>;
+}
+
+export interface SafeStorageAdapter {
+  isEncryptionAvailable(): boolean;
+  encryptString(plainText: string): Buffer;
+  decryptString(encrypted: Buffer): string;
+}
+
+export interface EncryptedTokenStore {
+  get(key: string): Buffer | null;
+  set(key: string, value: Buffer): void;
+  delete(key: string): void;
+}
+
+export interface DesktopIpcHandlers {
+  readonly tabs: {
+    list(): unknown;
+    open(url: string): unknown;
+    close(tabId: string): unknown;
+    activate(tabId: string): unknown;
+  };
+  readonly auth: {
+    startSignIn(instanceOrigin: string): Promise<unknown>;
+    getInstanceOrigin(): string | null;
+  };
+  readonly connectors: {
+    detect(): Promise<unknown>;
+    connect(connectorId: ConnectorId): Promise<unknown>;
+    updateAll(): Promise<unknown>;
+    openDocs(connectorId: ConnectorDocsId): Promise<unknown> | unknown;
+  };
+  readonly folders: {
+    addPickedFolder(pickedPath: string): Promise<unknown>;
+    list(): unknown;
+    remove(folderId: string): unknown;
+    reveal(folderId: string): Promise<unknown> | unknown;
+    pause(folderId: string): Promise<unknown> | unknown;
+    resume(folderId: string): Promise<unknown> | unknown;
+    retry(folderId: string): Promise<unknown> | unknown;
+  };
+  readonly app: {
+    status(): unknown;
+    checkUpdates(): Promise<unknown>;
+    restartToUpdate(): Promise<unknown>;
+    submitQuitDecision(
+      decision: QuitDecisionAction,
+    ): Promise<unknown> | unknown;
+    setViewVisible(visible: boolean): Promise<unknown> | unknown;
+  };
+  readonly window: {
+    minimize(): unknown;
+    maximize(): unknown;
+    close(): unknown;
+  };
+}
+
+export interface RegisterDesktopIpcOptions extends DesktopIpcHandlers {
+  ipcMain: IpcMainAdapter;
+  expectedSender?: unknown;
+  allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
+  allowDevHttp?: boolean;
+  dialog: OpenDialogAdapter;
+  safeStorage: SafeStorageAdapter;
+  tokenStore: EncryptedTokenStore;
+  tokenKey?: string;
+}
+
+const DEFAULT_TOKEN_KEY = "session_token";
+
+/**
+ * Registers every channel in `DESKTOP_IPC_CHANNELS` on Electron's `ipcMain`, enforcing
+ * pinned `app://desktop` main-frame sender verification and strict Zod payload validation
+ * before dispatching. Never accepts filesystem paths from the renderer and never returns
+ * raw decrypted tokens over IPC.
+ */
+export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
+  const tokenKey = opts.tokenKey ?? DEFAULT_TOKEN_KEY;
+
+  const dispatch = async (
+    channel: DesktopIpcChannel,
+    validated: unknown,
+  ): Promise<unknown> => {
+    switch (channel) {
+      case "tabs:list":
+        return opts.tabs.list();
+      case "tabs:open":
+        return opts.tabs.open((validated as { url: string }).url);
+      case "tabs:close":
+        return opts.tabs.close((validated as { tabId: string }).tabId);
+      case "tabs:activate":
+        return opts.tabs.activate((validated as { tabId: string }).tabId);
+      case "auth:start-sign-in":
+        return opts.auth.startSignIn(
+          (validated as { instanceOrigin: string }).instanceOrigin,
+        );
+      case "auth:sign-out":
+        opts.tokenStore.delete(tokenKey);
+        return { ok: true };
+      case "auth:status": {
+        const encrypted = opts.tokenStore.get(tokenKey);
+        let signedIn = false;
+        if (encrypted && opts.safeStorage.isEncryptionAvailable()) {
+          try {
+            signedIn = opts.safeStorage.decryptString(encrypted).length > 0;
+          } catch {
+            signedIn = false;
+          }
+        }
+        return {
+          signedIn,
+          instanceOrigin: signedIn ? opts.auth.getInstanceOrigin() : null,
+        };
+      }
+      case "connectors:detect":
+        return opts.connectors.detect();
+      case "connectors:connect":
+        return opts.connectors.connect(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
+      case "connectors:update-all":
+        return opts.connectors.updateAll();
+      case "connectors:open-docs":
+        return opts.connectors.openDocs(
+          (validated as { connectorId: ConnectorDocsId }).connectorId,
+        );
+      case "folders:pick-and-add": {
+        const picked = await opts.dialog.showOpenDialog({
+          title: "Choose a folder to sync with Open Artifacts",
+          properties: ["openDirectory", "createDirectory"],
+        });
+        if (picked.canceled || picked.filePaths.length === 0) {
+          return { canceled: true };
+        }
+        const result = await opts.folders.addPickedFolder(
+          picked.filePaths[0] as string,
+        );
+        if (
+          result &&
+          typeof result === "object" &&
+          (result as Record<string, unknown>).duplicate === true
+        ) {
+          return {
+            canceled: false,
+            ...(result as Record<string, unknown>),
+          };
+        }
+        return { canceled: false, folder: result };
+      }
+      case "folders:list":
+        return opts.folders.list();
+      case "folders:remove":
+        return opts.folders.remove(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:reveal":
+        return opts.folders.reveal(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:pause":
+        return opts.folders.pause((validated as { folderId: string }).folderId);
+      case "folders:resume":
+        return opts.folders.resume(
+          (validated as { folderId: string }).folderId,
+        );
+      case "folders:retry":
+        return opts.folders.retry((validated as { folderId: string }).folderId);
+      case "app:status":
+        return opts.app.status();
+      case "app:check-updates":
+        return opts.app.checkUpdates();
+      case "app:restart-to-update":
+        return opts.app.restartToUpdate();
+      case "app:quit-decision":
+        return opts.app.submitQuitDecision(
+          (validated as { decision: QuitDecisionAction }).decision,
+        );
+      case "app:set-view-visible":
+        return opts.app.setViewVisible(
+          (validated as { visible: boolean }).visible,
+        );
+      case "window:minimize":
+        return opts.window.minimize();
+      case "window:maximize":
+        return opts.window.maximize();
+      case "window:close":
+        return opts.window.close();
+      default: {
+        const _exhaustive: never = channel;
+        throw new IpcValidationError(
+          String(_exhaustive),
+          `Unimplemented IPC channel: ${String(_exhaustive)}`,
+        );
+      }
+    }
+  };
+
+  for (const channel of DESKTOP_IPC_CHANNELS) {
+    opts.ipcMain.handle(channel, async (event, payload) => {
+      if (
+        opts.expectedSender !== undefined &&
+        event?.sender !== opts.expectedSender
+      ) {
+        throw new IpcValidationError(
+          channel,
+          "IPC sender does not match privileged chrome webContents",
+        );
+      }
+      if (!event?.senderFrame) {
+        throw new IpcValidationError(channel, "Missing IPC senderFrame");
+      }
+      const allowedOrigins =
+        typeof opts.allowedInstanceOrigins === "function"
+          ? opts.allowedInstanceOrigins()
+          : opts.allowedInstanceOrigins;
+      const validated = validateIpcRequest(channel, payload, {
+        sender: {
+          url: event.senderFrame.url,
+          isMainFrame: event.senderFrame.isMainFrame,
+        },
+        allowedInstanceOrigins: allowedOrigins,
+        allowDevHttp: opts.allowDevHttp,
+      });
+      return dispatch(channel, validated);
+    });
+  }
+}

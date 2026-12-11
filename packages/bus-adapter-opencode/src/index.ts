@@ -30,6 +30,7 @@ export {
 export {
   handleToolCall,
   helloFor,
+  openCodeLinkHello,
   SESSION_META,
   TOOLS,
   type ToolResult,
@@ -50,6 +51,7 @@ export {
   procComm,
   procStart,
   readV1Origin,
+  readV1Origins,
   realConnect,
   type V1Connect,
   type V1Kind,

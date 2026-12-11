@@ -23,6 +23,16 @@ const FETCHES: Record<string, string> = {
     "the broker over HTTPS: self-host only (after the HOSTED=1 throw)",
   "auth/providers/google.ts: exchange: GOOGLE_TOKEN_URL":
     "Google's token endpoint (direct transport, self-host)",
+  "auth/providers/microsoft.ts: redeem: MICROSOFT_TOKEN_URL":
+    "Microsoft Entra ID v2.0 token endpoint (direct transport, self-host; #3087)",
+  "auth/providers/github.ts: redeem: GITHUB_TOKEN_URL":
+    "GitHub OAuth2 token endpoint (direct transport, self-host; #3087)",
+  "auth/providers/github.ts: redeem: GITHUB_USER_URL":
+    "GitHub user profile API for numeric subject id (direct transport, self-host; #3087)",
+  "auth/providers/github.ts: redeem: GITHUB_EMAILS_URL":
+    "GitHub /user/emails API for primary verified address (direct transport, self-host; #3087)",
+  "auth/providers/apple.ts: redeem: APPLE_TOKEN_URL":
+    "Apple OIDC token endpoint (direct transport, self-host; #3087)",
   "auth/providers/access.ts: redeem: `${issuer}/token`":
     "Cloudflare Access token endpoint",
   "auth/turnstile.ts: verifyTurnstile: SITEVERIFY": "Turnstile siteverify",
@@ -32,8 +42,8 @@ const FETCHES: Record<string, string> = {
     "Google's revoke endpoint (direct directory transport)",
   "directory/google.ts: get: url": "the Admin SDK and Reports API",
   "services/usage.ts: query: GRAPHQL": "Cloudflare GraphQL analytics",
-  "services/analytics.ts: sendActivation: captureUrl(env)":
-    "PostHog capture (activation events, #2479): hosted only, only with a POSTHOG_KEY secret; never a broker",
+  "services/analytics.ts: postCapture: captureUrl(env)":
+    "PostHog capture (activation #2479 & MCP tracking #4251): hosted only, only with a POSTHOG_KEY secret; never a broker",
   "services/web-push.ts: sendPush: sub.endpoint":
     "a member's browser push service (#2512 S5): fcm.googleapis.com, Mozilla autopush, *.push.apple.com or *.notify.windows.com only (pushEndpointOk); only with a VAPID key pair",
   "services/release.ts: checkLatestRelease: alias":

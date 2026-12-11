@@ -22,6 +22,7 @@ import {
   member,
   ns,
   hello as plainHello,
+  seedNoticeArtifact,
   up,
   waitFor,
 } from "./helpers.js";
@@ -222,6 +223,7 @@ describe("notice_ack (#1752)", () => {
   it("a parked notice flushed on agent_up to a notice_ack socket settles on ack", async () => {
     const s = await setup(ACK);
     const art = uniq("art");
+    await seedNoticeArtifact(art, s.userId);
     await seedTarget(art, "c1", "k1");
     const hub = await hubOf(s.userId);
     // Held for later: notBefore in the future parks nothing sent, row kept with its target.

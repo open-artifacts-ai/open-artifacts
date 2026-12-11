@@ -1,3 +1,4 @@
+import { type ArtifactToShell, ASK_SLOT_WHEEL_MAX } from "@oa/shared";
 import type { Bridge } from "./bridge.js";
 
 /** #2426 B: the first shell protocol that reads `ask.slots` (shared PROTOCOL_ASK_SLOTS; not imported to keep this chunk small). */
@@ -8,9 +9,71 @@ export const SLOTS_MAX = 20;
 export const SLOT_H_MAX = 2000;
 const KEY = /^[a-z0-9-]{1,64}$/;
 const SEL = "[data-oa-ask]";
+export const SHELL_LIVE_ASKS = 13;
+const LIVE_SEL =
+  '[data-oa-ask-ref],[data-oa-ask-list],a[href^="#oa-ask-"],a[href^="#oa-list-"]';
+function marker(el: HTMLElement) {
+  if (el.hasAttribute("data-oa-ask")) return { key: el.dataset.oaAsk };
+  if (el.hasAttribute("data-oa-ask-list") || el.matches('a[href^="#oa-list-"]'))
+    return {
+      kind: "list" as const,
+      key: el.dataset.oaAskList ?? el.getAttribute("href")?.slice(9),
+    };
+  if (el.hasAttribute("data-oa-ask-ref") || el.matches('a[href^="#oa-ask-"]'))
+    return {
+      kind: "reference" as const,
+      key: el.dataset.oaAskRef ?? el.getAttribute("href")?.slice(8),
+    };
+  return { key: el.dataset.oaAsk };
+}
 
 const clamp = (n: number, lo: number, hi: number) =>
   Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : 0));
+
+type Slot = Extract<ArtifactToShell, { type: "ask.slots" }>["slots"][number];
+
+function scrollSlot(el: HTMLElement, dx: number, dy: number, mode: 0 | 1 | 2) {
+  const scale = mode === 1 ? 16 : 1;
+  const left = clamp(
+    dx * (mode === 2 ? window.innerWidth : scale),
+    -ASK_SLOT_WHEEL_MAX,
+    ASK_SLOT_WHEEL_MAX,
+  );
+  const top = clamp(
+    dy * (mode === 2 ? window.innerHeight : scale),
+    -ASK_SLOT_WHEEL_MAX,
+    ASK_SLOT_WHEEL_MAX,
+  );
+  // A diagonal gesture may need different scrollers for its two axes.
+  let x: HTMLElement | Window = window;
+  let y: HTMLElement | Window = window;
+  for (
+    let p = el.parentElement;
+    p && p !== document.scrollingElement;
+    p = p.parentElement
+  ) {
+    const css = getComputedStyle(p);
+    if (left && x === window && /^(auto|scroll|overlay)$/.test(css.overflowX)) {
+      const room = p.scrollWidth - p.clientWidth;
+      const start = css.direction === "rtl" ? -room : 0;
+      if (
+        room > 1 &&
+        (left < 0 ? p.scrollLeft > start + 1 : p.scrollLeft < start + room - 1)
+      )
+        x = p;
+    }
+    if (top && y === window && /^(auto|scroll|overlay)$/.test(css.overflowY)) {
+      const room = p.scrollHeight - p.clientHeight;
+      if (room > 1 && (top < 0 ? p.scrollTop > 1 : p.scrollTop < room - 1))
+        y = p;
+    }
+  }
+  if (x === y) x.scrollBy({ left, top, behavior: "instant" });
+  else {
+    if (left) x.scrollBy({ left, behavior: "instant" });
+    if (top) y.scrollBy({ top, behavior: "instant" });
+  }
+}
 
 /**
  * #2426 B: the page marks places for asks with `<div data-oa-ask="key">`. The
@@ -28,16 +91,31 @@ export function createAskSlots(
   let raf = 0;
   let ended = false;
 
-  /** Valid, first-wins, capped: the slot elements by key. */
+  const instances = new WeakMap<HTMLElement, number>();
+  let nextInstance = 1;
+
+  // Preserve the original first-wins card budget even when live markers
+  // precede the cards. Each live occurrence has its own stable React identity.
   const find = (): [string, HTMLElement][] => {
     const seen = new Set<string>();
     const out: [string, HTMLElement][] = [];
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(SEL))) {
-      const key = el.getAttribute("data-oa-ask") ?? "";
+      const key = el.dataset.oaAsk ?? "";
       if (!KEY.test(key) || seen.has(key)) continue;
       seen.add(key);
       out.push([key, el]);
-      if (out.length >= SLOTS_MAX) break;
+      if (out.length === SLOTS_MAX) return out;
+    }
+    if ((bridge.shellProtocol?.() ?? 0) >= SHELL_LIVE_ASKS) {
+      for (const el of Array.from(
+        document.querySelectorAll<HTMLElement>(LIVE_SEL),
+      )) {
+        const { key, kind } = marker(el);
+        if (!kind || !key || !KEY.test(key)) continue;
+        if (!instances.has(el)) instances.set(el, nextInstance++);
+        out.push([key, el]);
+        if (out.length === SLOTS_MAX) break;
+      }
     }
     return out;
   };
@@ -62,9 +140,19 @@ export function createAskSlots(
     if (h === 0) {
       for (const p of ["padding", "margin", "border-width"]) set(el, p, "0");
     }
-    el.setAttribute("data-oa-ask-sized", String(h));
+    if (el.dataset.oaAskSized !== String(h)) el.dataset.oaAskSized = String(h);
   };
 
+  // Keep the frame's reservation independent of private labels, answer
+  // state and row count. The viewer lays out its contents inside this budget.
+  const liveStyle = document.createElement("style");
+  liveStyle.textContent = `
+    [data-oa-live-slot] { visibility: hidden !important; box-sizing: border-box !important; overflow: hidden !important; }
+    [data-oa-live-slot="reference"] { display: inline-block !important; height: 24px !important; width: fit-content !important;
+      min-width: min(18ch, 100%) !important; max-width: min(32ch, 100%) !important; padding-inline: 9px !important; vertical-align: middle !important; white-space: nowrap !important; }
+    [data-oa-live-slot="list"] { display: block !important; min-height: min(70vh, 640px) !important; }
+  `;
+  let liveElements: HTMLElement[] = [];
   /**
    * The slots the ResizeObserver watches. Re-observing every report would fire
    * its initial callback for each element each time, which reports again: a
@@ -82,20 +170,55 @@ export function createAskSlots(
     watched = els;
   };
 
-  const report = (force: boolean) => {
-    raf = 0;
-    if (ended) return;
+  let tracked: { el: HTMLElement; slot: Omit<Slot, "rect"> }[] = [];
+  const refresh = () => {
     const slots = find();
+    const live = slots.filter(([, el]) => marker(el).kind).map(([, el]) => el);
+    if (live.length && !liveStyle.isConnected) document.head.append(liveStyle);
+    for (const el of liveElements) {
+      if (!live.includes(el)) delete el.dataset.oaLiveSlot;
+    }
+    liveElements = live;
     for (const [key, el] of slots) {
+      const kind = marker(el).kind;
+      if (kind) {
+        if (el.dataset.oaLiveSlot !== kind) el.dataset.oaLiveSlot = kind;
+        continue;
+      }
       const h = sizes.get(key);
       if (h !== undefined) size(el, h);
     }
     watchSlots(slots.map(([, el]) => el));
-    if ((bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
-    const list = slots.map(([key, el]) => {
+    tracked = slots.map(([key, el]) => {
+      const { kind } = marker(el);
+      const filter = (value: string | undefined, max: number) =>
+        value?.slice(0, max);
+      return {
+        el,
+        slot: {
+          key,
+          ...(kind && { kind, instance: instances.get(el) }),
+          ...(kind === "list" && {
+            pins: el.dataset.oaPins
+              ?.split(",")
+              .filter((k) => KEY.test(k))
+              .slice(0, SLOTS_MAX),
+            person: filter(el.dataset.oaPerson, 64),
+            agent: filter(el.dataset.oaAgent, 128),
+            page: filter(el.dataset.oaPage, 64),
+          }),
+        },
+      };
+    });
+  };
+
+  // Measure the cached slots so ordinary scroll events skip DOM discovery.
+  const report = (force: boolean) => {
+    if (ended || (bridge.shellProtocol?.() ?? 0) < SHELL_ASK_SLOTS) return;
+    const list = tracked.map(({ el, slot }) => {
       const r = el.getBoundingClientRect();
       return {
-        key,
+        ...slot,
         rect: {
           x: clamp(r.left, -100_000, 100_000),
           y: clamp(r.top, -100_000, 100_000),
@@ -115,8 +238,11 @@ export function createAskSlots(
     force ||= f;
     if (raf || ended) return;
     raf = requestAnimationFrame(() => {
+      raf = 0;
+      if (ended) return;
       const f2 = force;
       force = false;
+      refresh();
       report(f2);
     });
   };
@@ -144,23 +270,44 @@ export function createAskSlots(
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-oa-ask", "style", "class"],
+      attributeFilter: [
+        "data-oa-ask",
+        "data-oa-ask-ref",
+        "data-oa-ask-list",
+        "href",
+        "data-oa-pins",
+        "data-oa-person",
+        "data-oa-agent",
+        "data-oa-page",
+        "style",
+        "class",
+      ],
     });
   };
   watchDocument();
   const onMove = () => schedule();
+  const onScroll = () => {
+    if (tracked.some(({ el }) => !el.isConnected)) refresh();
+    report(false);
+  };
   addEventListener("resize", onMove, { passive: true });
-  addEventListener("scroll", onMove, { passive: true, capture: true });
+  addEventListener("scroll", onScroll, { passive: true, capture: true });
 
   const off = bridge.on((m) => {
     if (m.type === "shell.protocol") {
       watchDocument();
       schedule(true);
+    } else if (m.type === "ask.slotWheel") {
+      const match = tracked.find(
+        ({ slot }) => slot.key === m.key && slot.instance === m.instance,
+      );
+      if (match?.el.isConnected)
+        scrollSlot(match.el, m.deltaX, m.deltaY, m.deltaMode);
     } else if (m.type === "ask.slotSize") {
       watchDocument();
       const h = clamp(m.h, 0, SLOT_H_MAX);
       sizes.set(m.key, h);
-      const hit = find().find(([k]) => k === m.key);
+      const hit = find().find(([k, el]) => k === m.key && !marker(el).kind);
       if (hit) size(hit[1], h);
       schedule();
     }
@@ -169,11 +316,13 @@ export function createAskSlots(
   const stop = () => {
     ended = true;
     off();
+    liveStyle.remove();
+    for (const el of liveElements) delete el.dataset.oaLiveSlot;
     mo?.disconnect();
     ro?.disconnect();
     cancelAnimationFrame(raf);
     removeEventListener("resize", onMove);
-    removeEventListener("scroll", onMove, true);
+    removeEventListener("scroll", onScroll, true);
   };
   signal?.addEventListener("abort", stop);
   schedule();

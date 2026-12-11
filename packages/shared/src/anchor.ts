@@ -9,7 +9,12 @@ export const ANCHOR_LIMITS = {
   path: 256,
   contentHash: 128,
   elementLabel: 160,
+  blockId: 96,
 } as const;
+
+/** Safe, deterministic or author-supplied block anchor ID (`data-oa-id`). */
+export const BLOCK_ID_RE = /^[a-zA-Z0-9._:-]{1,96}$/;
+export const blockIdSchema = z.string().regex(BLOCK_ID_RE);
 
 const version = z.number().int().min(1);
 const unit = z.number().min(0).max(1);
@@ -22,7 +27,27 @@ const blockHintShape = {
 export const blockHintSchema = z.strictObject(blockHintShape);
 const blockHintResponseSchema = z.object(blockHintShape);
 
-const noteAnchorShape = { kind: z.literal("note") };
+/** Safe suggestion ID pairing a comment thread with an inline Doc suggestion (#4142). */
+export const SUGGESTION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+export const suggestionIdSchema = z.string().regex(SUGGESTION_ID_RE);
+
+/** Safe slide ID pairing a comment thread with a slide in `slides.json` (#4232). */
+export const SLIDE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+export const slideIdSchema = z.string().regex(SLIDE_ID_RE);
+
+/** Safe slide canvas element ID (`data-oa-el-id`) keeping element targets unambiguous (#4232). */
+export const SLIDE_ELEMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const slideElementIdSchema = z.string().regex(SLIDE_ELEMENT_ID_RE);
+
+const noteAnchorShape = {
+  kind: z.literal("note"),
+  /** Optional suggestion ID pairing this thread with an inline tracked suggestion (#4142). */
+  suggestionId: suggestionIdSchema.optional(),
+  /** Optional stable slide ID from `slides.json` keeping thread targets intact across reorders (#4232). */
+  slideId: slideIdSchema.optional(),
+  /** Optional stable slide canvas element ID (`data-oa-el-id`) for element-anchored Ask Agent (#4232). */
+  elementId: slideElementIdSchema.optional(),
+};
 export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 
 /** Canonical, padded base64; the server additionally checks the Yjs wire format. */
@@ -48,12 +73,16 @@ const textAnchorBaseShape = {
   exact: z.string().min(1).max(ANCHOR_LIMITS.exact),
   prefix: z.string().max(ANCHOR_LIMITS.context),
   suffix: z.string().max(ANCHOR_LIMITS.context),
+  /** Optional stable block anchor ID (`data-oa-id`) for fallback across v1 -> v2 edits (#3999). */
+  blockId: blockIdSchema.optional(),
 };
 export const textAnchorSchema = z.strictObject({
   ...textAnchorBaseShape,
   block: blockHintSchema.optional(),
   /** Yjs RelativePosition pair (base64) for live collaborative docs (#2535). */
   yjs: yjsAnchorSchema.optional(),
+  /** Native Design target. The quote is the label when the comment was made. */
+  elementId: z.uuid().optional(),
 });
 
 const pinAnchorShape = {
@@ -103,6 +132,7 @@ export const anchorResponseSchema = z.discriminatedUnion("kind", [
   z.object(noteAnchorShape),
   z.object({
     ...textAnchorBaseShape,
+    elementId: z.uuid().optional(),
     block: blockHintResponseSchema.optional(),
     yjs: yjsAnchorResponseSchema.optional(),
   }),

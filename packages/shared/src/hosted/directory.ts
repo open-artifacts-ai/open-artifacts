@@ -239,6 +239,8 @@ export const AuditActionSchema = z.enum([
   "folder.make",
   "folder.rename",
   "folder.move",
+  "folder.merge",
+  "folder.merge_undo",
   "folder.share",
   "folder.unshare",
   "folder.trash",
@@ -327,6 +329,7 @@ export const AuditCredKindSchema = z.enum([
   "session",
   "pat",
   "oauth_grant",
+  "machine",
   "system",
   "test_hook",
 ]);

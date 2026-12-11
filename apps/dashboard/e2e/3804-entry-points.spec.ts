@@ -18,10 +18,13 @@ async function go(page: Page, w: number, q: string) {
 async function tapPadding(page: Page, c: ReturnType<typeof card>, n: number) {
   const box = c.locator("[data-option-box]").nth(n);
   await box.scrollIntoViewIfNeeded();
+  const id = await box.locator("[data-option]").getAttribute("data-option");
+  if (!id) throw new Error("no option id");
   const b = await box.boundingBox();
   if (!b) throw new Error("no box");
   await page.mouse.click(b.x + 6, b.y + 12);
-  await expect(box.locator("[data-option]")).toHaveAttribute(
+  // Picking a pictured option collapses unpicked rows immediately, so match by option id rather than pre-click index.
+  await expect(c.locator(`[data-option="${id}"]`)).toHaveAttribute(
     "aria-pressed",
     "true",
   );

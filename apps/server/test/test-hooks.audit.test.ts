@@ -202,6 +202,10 @@ describe("POST /__test/audit", () => {
 
   it("a hook call shows up, and this call is itself audited", async () => {
     const since = Date.now();
+    const run = `audit-${newId()}`;
+    // A prior case can audit its read in this same millisecond. Time alone
+    // cannot identify this case's rows; keep the boundary collision explicit.
+    await insert(since, "test_hook", "test_hook.audit").run();
     await call(
       on(),
       TEST_HOOKS.session,
@@ -209,19 +213,25 @@ describe("POST /__test/audit", () => {
         email: uniq("aud", TD),
         role: "member",
       },
-      { key: KEY },
+      { key: KEY, run },
     );
-    const first = TestAuditResultSchema.parse(await (await read(since)).json());
+    const first = TestAuditResultSchema.parse(
+      await (
+        await call(on(), TEST_HOOKS.audit, { since, run }, { key: KEY, run })
+      ).json(),
+    );
     const mine = first.events.filter((e) => e.at < base - 1);
     expect(mine.map((e) => e.action)).toContain("test_hook.session");
     expect(mine.map((e) => e.action)).not.toContain("test_hook.audit");
     const second = TestAuditResultSchema.parse(
-      await (await read(since)).json(),
+      await (
+        await call(on(), TEST_HOOKS.audit, { since, run }, { key: KEY, run })
+      ).json(),
     );
     const row = second.events.find((e) => e.action === "test_hook.audit");
     expect(row).toMatchObject({
       targetId: "audit",
-      detail: { hook: "audit", outcome: "ok", ip: "198.51.100.201" },
+      detail: { hook: "audit", outcome: "ok", ip: "198.51.100.201", run },
     });
   });
 

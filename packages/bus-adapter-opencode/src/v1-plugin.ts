@@ -10,7 +10,7 @@ import {
   busHomeDir,
   detectV1Kind,
   procComm,
-  readV1Origin,
+  readV1Origins,
   realConnect,
   type V1Connect,
   type V1Kind,
@@ -155,7 +155,8 @@ export function createOaBusPlugin(deps: V1PluginDeps = {}): V1Plugin {
       connect,
       sdk: input.client,
       defaultDirectory: input.directory,
-      mcpOrigin: () => readV1Origin(busHomeDir(env)),
+      busHome: busHomeDir(env),
+      mcpOrigin: () => readV1Origins(busHomeDir(env)),
       ...deps.busDeps,
     });
     deps.onBus?.(bus);

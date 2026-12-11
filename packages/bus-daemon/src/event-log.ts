@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { type BigIntStats, constants } from "node:fs";
 import { lstat, mkdir, open, rename } from "node:fs/promises";
 import { dirname } from "node:path";
 import { stripTerminalControls } from "@oa/bus-ipc";
@@ -72,61 +72,160 @@ export function createEventLog(
   const now = opts.now ?? (() => new Date());
   let chain: Promise<void> = Promise.resolve();
   let size: number | undefined;
+  const isWin = process.platform === "win32";
   /**
    * The logs folder, checked on every call: a real folder (never a link) owned
-   * by this user, opened by descriptor and made owner-only through it. Returns
-   * its identity so the caller can tell a swap during the write.
+   * by this user, opened by descriptor and made owner-only through it (on POSIX).
+   * Returns its identity so the caller can tell a swap during the write.
    */
   const checkDir = async (
     dir: string,
-  ): Promise<{ dev: number; ino: number }> => {
-    const ls = await lstat(dir).catch(() => undefined);
+  ): Promise<{ dev: bigint; ino: bigint }> => {
+    const ls = await lstat(dir, { bigint: true }).catch(() => undefined);
     if (ls && ls.isSymbolicLink()) throw new Error("folder is a symlink");
     if (ls && !ls.isDirectory()) throw new Error("not a folder");
     if (!ls) await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (isWin) {
+      const after = await lstat(dir, { bigint: true });
+      if (after.isSymbolicLink()) throw new Error("folder is a symlink");
+      if (!after.isDirectory()) throw new Error("not a folder");
+      if (after.ino === 0n) throw new Error("cannot verify folder identity");
+      return { dev: after.dev, ino: after.ino };
+    }
     const dh = await open(
       dir,
       constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
     );
     try {
-      const st = await dh.stat();
-      if (typeof process.getuid === "function" && st.uid !== process.getuid())
+      const st = await dh.stat({ bigint: true });
+      if (
+        typeof process.getuid === "function" &&
+        st.uid !== BigInt(process.getuid())
+      )
         throw new Error("folder is not yours");
-      const again = await lstat(dir);
+      if (st.ino === 0n) throw new Error("cannot verify folder identity");
+      const again = await lstat(dir, { bigint: true });
       if (
         again.isSymbolicLink() ||
         again.dev !== st.dev ||
         again.ino !== st.ino
       )
         throw new Error("folder changed");
-      if ((st.mode & 0o777) !== 0o700) await dh.chmod(0o700);
+      if ((st.mode & 0o777n) !== 0o700n) await dh.chmod(0o700);
       return { dev: st.dev, ino: st.ino };
     } finally {
       await dh.close();
     }
   };
-  const sameDir = async (dir: string, id: { dev: number; ino: number }) => {
-    const st = await lstat(dir);
-    if (st.isSymbolicLink() || st.dev !== id.dev || st.ino !== id.ino)
+  const sameDir = async (dir: string, id: { dev: bigint; ino: bigint }) => {
+    const st = await lstat(dir, { bigint: true });
+    if (
+      st.isSymbolicLink() ||
+      !st.isDirectory() ||
+      st.ino === 0n ||
+      st.dev !== id.dev ||
+      st.ino !== id.ino
+    )
       throw new Error("folder changed");
   };
-  /** Open without following a link, check it is a regular file, fchmod through the descriptor. */
+  /**
+   * Open without following a link, binding the opened handle's identity
+   * (dev, ino, isFile()) to `lstat(f)` on both POSIX and Windows (which lacks
+   * O_NOFOLLOW). Missing files are created with O_CREAT | O_EXCL (retrying on
+   * EEXIST) so a racing symlink cannot redirect appends.
+   */
   const openChecked = async (f: string, flags: number) => {
-    const fh = await open(
-      f,
-      flags | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      0o600,
-    );
-    try {
-      // A symlink, a FIFO or a device is never used.
-      if (!(await fh.stat()).isFile()) throw new Error("not a regular file");
-      // Only when wrong: fchmod bumps ctime on every call.
-      if (((await fh.stat()).mode & 0o777) !== 0o600) await fh.chmod(0o600);
-      return fh;
-    } catch (e) {
-      await fh.close();
-      throw e;
+    const allowCreate = (flags & constants.O_CREAT) !== 0;
+    const baseFlags =
+      (flags & ~constants.O_CREAT) |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0);
+    const maxAttempts = allowCreate ? 4 : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let lsBefore: BigIntStats | undefined;
+      try {
+        lsBefore = await lstat(f, { bigint: true });
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT" || !allowCreate)
+          throw e;
+      }
+
+      if (lsBefore === undefined) {
+        let fh: Awaited<ReturnType<typeof open>>;
+        try {
+          fh = await open(
+            f,
+            baseFlags | constants.O_CREAT | constants.O_EXCL,
+            0o600,
+          );
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === "EEXIST") continue;
+          throw e;
+        }
+        try {
+          const st = await fh.stat({ bigint: true });
+          if (!st.isFile() || st.ino === 0n)
+            throw new Error("not a regular file");
+          const lsAfter = await lstat(f, { bigint: true });
+          if (
+            lsAfter.isSymbolicLink() ||
+            !lsAfter.isFile() ||
+            lsAfter.dev !== st.dev ||
+            lsAfter.ino !== st.ino
+          )
+            throw new Error("file changed");
+          if (!isWin && (st.mode & 0o777n) !== 0o600n) await fh.chmod(0o600);
+          return fh;
+        } catch (e) {
+          await fh.close();
+          throw e;
+        }
+      }
+
+      if (
+        lsBefore.isSymbolicLink() ||
+        !lsBefore.isFile() ||
+        lsBefore.ino === 0n
+      )
+        throw new Error("not a regular file");
+
+      let fh: Awaited<ReturnType<typeof open>>;
+      try {
+        fh = await open(f, baseFlags, 0o600);
+      } catch (e) {
+        if (allowCreate && (e as NodeJS.ErrnoException).code === "ENOENT")
+          continue;
+        throw e;
+      }
+      try {
+        // A symlink, a FIFO or a device is never used, and the opened handle
+        // must match the lstat identity checked above.
+        const st = await fh.stat({ bigint: true });
+        if (
+          !st.isFile() ||
+          st.ino === 0n ||
+          st.dev !== lsBefore.dev ||
+          st.ino !== lsBefore.ino
+        )
+          throw new Error("not a regular file");
+        const lsAfter = await lstat(f, { bigint: true });
+        if (
+          lsAfter.isSymbolicLink() ||
+          !lsAfter.isFile() ||
+          lsAfter.dev !== st.dev ||
+          lsAfter.ino !== st.ino
+        )
+          throw new Error("file changed");
+        // Only when wrong: fchmod bumps ctime on every call.
+        if (!isWin && (st.mode & 0o777n) !== 0o600n) await fh.chmod(0o600);
+        return fh;
+      } catch (e) {
+        await fh.close();
+        throw e;
+      }
     }
+    throw new Error("could not safely open log file");
   };
   const write = async (line: string): Promise<void> => {
     try {

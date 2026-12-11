@@ -684,6 +684,7 @@ describe("RPC surface", () => {
       "putRole",
       "restoreClearedRole",
       "revokeMachine",
+      "roleAskOwner",
       "roleHolderFor",
       "rolesOf",
       "runVersionChanged",

@@ -135,6 +135,16 @@ export const installHarness = () => {
         unobserve() {}
       },
     );
+    if (typeof globalThis.ResizeObserver === "undefined") {
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          observe() {}
+          disconnect() {}
+          unobserve() {}
+        },
+      );
+    }
     localStorage.clear();
     resetCpuLimit();
   });

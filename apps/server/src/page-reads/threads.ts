@@ -1,16 +1,28 @@
-import { stripNameControls } from "@oa/shared";
+import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
+import { and, eq, isNull } from "drizzle-orm";
+import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import type {
   LatestActivity,
   StoredActor,
+  StoredComment,
   StoredList,
   StoredThread,
 } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { CommentStatus } from "../services/comment-rules.js";
-import { recheck } from "./guard.js";
+import { listFilterSql } from "./authz-sql.js";
+import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { pageDb } from "./db.js";
+import {
+  callerShareOn,
+  commentsReadableSql,
+  recheck,
+  sameUserSql,
+} from "./guard.js";
 import { type PageProof, pageOf } from "./proof.js";
-import { sealedArtifactIds } from "./sealed.js";
+import { notSealedPageSql, sealedArtifactIds } from "./sealed.js";
 import { storeCall } from "./store-call.js";
 
 // Comment threads live in the page's runtime Durable Object, outside D1, so
@@ -36,9 +48,9 @@ async function release<S, T>(
   stored: S,
   present: (stored: S) => Promise<T>,
 ): Promise<T> {
-  await recheck(env, page, proof.caller);
+  await recheck(env, page, proof.caller, "comments.enabled");
   const out = await present(stored);
-  await recheck(env, page, proof.caller);
+  await recheck(env, page, proof.caller, "comments.enabled");
   return out;
 }
 
@@ -72,11 +84,181 @@ export async function setThreadStatus<T>(
     actor: StoredActor;
     rate?: string;
   },
-  present: (thread: StoredThread) => Promise<T>,
+  present: (thread: StoredThread, changed: boolean) => Promise<T>,
 ): Promise<T> {
   const page = pageOf(proof, "comments.write");
-  const t = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
-  return release(env, page, proof, t, present);
+  const out = await storeCall(() => runtimeStub(env, page).commentsStatus(a));
+  return release(env, page, proof, out.thread, (t) => present(t, out.changed));
+}
+
+/** #3999: toggle a comment reaction (comments.write) and release the updated comment after rechecks. */
+export async function toggleCommentReactionInStore<T>(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  a: {
+    threadId: string;
+    commentId: string;
+    actorKey: string;
+    actorName: string;
+    emoji: CommentReactionEmoji;
+    rate?: string;
+  },
+  present: (comment: StoredComment) => Promise<T>,
+): Promise<{ comment: T; added: boolean }> {
+  const page = pageOf(proof, "comments.write");
+  const out = await storeCall(() => runtimeStub(env, page).toggleReaction(a));
+  const comment = await release(env, page, proof, out.comment, present);
+  return { comment, added: out.added };
+}
+
+/** #3999: idempotently set a comment reaction (comments.write) and release the updated comment after rechecks. */
+export async function setCommentReactionInStore<T>(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  a: {
+    threadId: string;
+    commentId: string;
+    actorKey: string;
+    actorName: string;
+    emoji: CommentReactionEmoji;
+    active: boolean;
+    rate?: string;
+  },
+  present: (comment: StoredComment) => Promise<T>,
+): Promise<{ comment: T; added: boolean; changed: boolean }> {
+  const page = pageOf(proof, "comments.write");
+  const out = await storeCall(() => runtimeStub(env, page).setReaction(a));
+  const comment = await release(env, page, proof, out.comment, present);
+  return { comment, added: out.added, changed: out.changed };
+}
+
+/**
+ * Atomically validates and locks an ask comment in the artifact's DO (consuming
+ * its minute rate-limit slot and checking open/unedited state), runs
+ * `beforeCommit`, and releases the lock if `beforeCommit` throws. Returns the
+ * acquired `lockId` so the subsequent `commentsAnswer` commits under it.
+ */
+export async function reserveAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  a: {
+    threadId: string;
+    commentId: string;
+    by: StoredActor;
+    optionId: string;
+    ownWords?: string;
+    reason?: string;
+    addToAnswer?: string;
+    rate: string;
+    canDecide: boolean;
+    requireUnedited: boolean;
+    requireUnanswered?: boolean;
+    allowIdempotentSameOption?: boolean;
+    returnOnLockConflict?: boolean;
+  },
+  beforeCommit: () => Promise<void>,
+  onLockConflict?: () => Promise<boolean>,
+): Promise<
+  | { lockId: string; alreadyAnswered?: false; alreadyCommitted?: false }
+  | { lockId: null; alreadyAnswered: true; comment: StoredComment }
+  | { lockId: null; alreadyAnswered?: false; alreadyCommitted: true }
+> {
+  const reserved = await storeCall(() =>
+    runtimeStub(env, artifactId).commentsAnswerReserve(a),
+  );
+  if (reserved.alreadyAnswered && reserved.comment) {
+    return {
+      lockId: null,
+      alreadyAnswered: true,
+      comment: reserved.comment,
+    };
+  }
+  if (reserved.lockConflict) {
+    if (onLockConflict && (await onLockConflict())) {
+      return {
+        lockId: null,
+        alreadyCommitted: true,
+      };
+    }
+    throw new ApiError("conflict", "This confirmation is already in progress.");
+  }
+  const { lockId, expiresAt } = reserved;
+  let committed = false;
+  try {
+    if (Date.now() >= expiresAt) {
+      throw new ApiError(
+        "conflict",
+        "This confirmation lock expired before commit.",
+      );
+    }
+    await beforeCommit();
+    committed = true;
+    return { lockId };
+  } finally {
+    if (!committed) {
+      await runtimeStub(env, artifactId)
+        .commentsAnswerRelease({ commentId: a.commentId, lockId })
+        .catch(() => {});
+    }
+  }
+}
+
+/** Releases a previously acquired ask confirmation lock (best-effort, matching `lockId` only). */
+export async function releaseAskAnswerLock(
+  env: Env,
+  artifactId: string,
+  commentId: string,
+  lockId: string,
+): Promise<void> {
+  await runtimeStub(env, artifactId)
+    .commentsAnswerRelease({ commentId, lockId })
+    .catch(() => {});
+}
+
+/**
+ * Returns true iff the ask comment exists on `artifactId`/`threadId` in the DO,
+ * false ONLY when the DO definitively reports `not_found` or the thread lacks
+ * that ask comment, and rethrows transport/5xx errors so callers never mistake
+ * an unreachable DO for an absent card.
+ */
+export async function askExistsInStore(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+): Promise<boolean> {
+  try {
+    const t = await storeCall(() =>
+      runtimeStub(env, artifactId).commentsGet(threadId),
+    );
+    return t.comments.some((x) => x.id === commentId && Boolean(x.ask));
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return false;
+    throw err;
+  }
+}
+
+/**
+ * Returns true iff the ask comment exists on `artifactId`/`threadId` and has
+ * not yet recorded an answer (used to let a retry finish recording the matching
+ * answer when a D1 folder-move confirm/cancel already committed).
+ */
+export async function isAskUnanswered(
+  env: Env,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+): Promise<boolean> {
+  try {
+    const t = await storeCall(() =>
+      runtimeStub(env, artifactId).commentsGet(threadId),
+    );
+    const c = t.comments.find((x) => x.id === commentId);
+    return Boolean(c?.ask && !c.ask.answer);
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return false;
+    throw err;
+  }
 }
 
 /**
@@ -114,4 +296,75 @@ export async function loadAuditAskThreads(
       }
     }),
   );
+}
+
+export type InboxSnoozeAskNoticeTarget = {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+  version: number;
+  author: StoredActor;
+  createdAt: string;
+};
+
+/**
+ * Loads the agent-authored comment details for a snoozed ask owned by `who`
+ * so the asking agent can be notified when the person will look at it.
+ * Returns null if the ask is not found, not agent-authored, or unreadable.
+ */
+export async function readInboxAskForSnoozeNotice(
+  env: Env,
+  who: Extract<RequestCaller, { kind: "user" }>,
+  ask: { artifactId: string; threadId: string; commentId: string },
+  opts?: { excludeMemory?: boolean },
+): Promise<InboxSnoozeAskNoticeTarget | null> {
+  requestCallerOf(who);
+  const rows = await pageDb(env)
+    .select({
+      artifactId: artifactAsks.artifactId,
+      threadId: artifactAsks.threadId,
+      version: artifacts.currentVersion,
+    })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        eq(artifactAsks.artifactId, ask.artifactId),
+        eq(artifactAsks.threadId, ask.threadId),
+        eq(artifactAsks.commentId, ask.commentId),
+        eq(artifactAsks.addressee, who.user.id),
+        eq(artifactAsks.open, 1),
+        isNull(artifacts.deletedAt),
+        eq(artifacts.comments, 1),
+        commentsReadableSql(who),
+        listFilterSql(who, "all"),
+        sameUserSql(who),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+      ),
+    )
+    .limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  try {
+    await recheck(env, row.artifactId, who, "comments.enabled");
+    const t = await storeCall(() =>
+      runtimeStub(env, row.artifactId).commentsGet(row.threadId),
+    );
+    await recheck(env, row.artifactId, who, "comments.enabled");
+    const c = t.comments.find((x) => x.id === ask.commentId);
+    if (c?.author.kind !== "user" || !c.author.agent) return null;
+    return {
+      artifactId: row.artifactId,
+      threadId: row.threadId,
+      commentId: ask.commentId,
+      version: Math.max(1, row.version),
+      author: c.author,
+      createdAt: c.createdAt,
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "not_found") return null;
+    throw err;
+  }
 }

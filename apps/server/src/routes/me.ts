@@ -41,9 +41,11 @@ import { emailEnabled, takeAll } from "../email/send.js";
 import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
-import { type AppEnv, execCtx } from "../http/middleware.js";
+import { type AppEnv, execCtx, requestCaller } from "../http/middleware.js";
 import { logWarn } from "../log.js";
+import { markArtifactInboxUpdatesRead } from "../page-reads/index.js";
 import { busHub, busOn } from "../services/bus.js";
+import { listMyDecisions } from "../services/decisions.js";
 import { docsState } from "../services/docs-available.js";
 import { listSignInMethods, removeSignInMethod } from "../services/identity.js";
 import {
@@ -128,17 +130,19 @@ async function toMe(
   if (notices) me.notices = notices;
   // #2512: the header badge, from one indexed query (no bus lookups). A
   // failure leaves it out: /me still answers.
+  const memoryOpts = { excludeMemory: !interactiveSession(c) };
   if (who0.kind === "user") {
     try {
       me.inbox = {
-        needsYou: await needsYouCount(c.env, who0),
-        unreadUpdates: await unreadUpdateCount(c.env, who0),
+        needsYou: await needsYouCount(c.env, who0, memoryOpts),
+        unreadUpdates: await unreadUpdateCount(c.env, who0, memoryOpts),
       };
     } catch (e) {
       logWarn("me_inbox_count_failed", e);
     }
   }
   const exp = c.var.sessionExp;
+  const isReadOnlyToken = c.var.tokenScope === "read";
   // Hosted billing: the plan as this request's user load read it (null off
   // hosted billing).
   const plan = planOfMember(user);
@@ -148,7 +152,7 @@ async function toMe(
   // P3 T13: only while a directory mode is on; health for owners and admins.
   const mode = directoryMode(c.env);
   if (mode !== "off") {
-    const admin = orgCan(user, "members.manage", { cap });
+    const admin = !isReadOnlyToken && orgCan(user, "members.manage", { cap });
     // Owners and admins also learn whether a binding exists (#2149, the same
     // D1 statement as health) and what the thaw puts back or put back (#2150,
     // its own read, run alongside).
@@ -174,7 +178,7 @@ async function toMe(
   }
   me.auth = {
     method: c.var.authMethod ?? "access",
-    readOnly: cap !== null,
+    readOnly: cap !== null || isReadOnlyToken,
     cap,
     expiresAt: exp === null ? null : new Date(exp).toISOString(),
   };
@@ -187,7 +191,7 @@ async function toMe(
   // read it. Billing details for the uncapped owner and admins, who also
   // refresh the tier on demand (at most once a minute, after the response).
   if (plan) {
-    const details = orgCan(user, "billing.manage", { cap });
+    const details = !isReadOnlyToken && orgCan(user, "billing.manage", { cap });
     me.instance.billing = {
       tier: plan.tier,
       status: details ? plan.status : null,
@@ -269,9 +273,9 @@ async function toMe(
         : plan.tier
       : provisioned;
   // Owners also see why configured sign-in is off (AuthConfig.problems).
-  me.instance.signIn = instanceSignIn(
+  me.instance.signIn = await instanceSignIn(
     c.env,
-    orgCan(user, "signin.problems", { cap }),
+    !isReadOnlyToken && orgCan(user, "signin.problems", { cap }),
   );
   // #1291: the dashboard's bus tab follows the server's rule, never its own.
   // The request's member (it carries the cap), never PATCH's response-only
@@ -325,20 +329,50 @@ export function mountMe(app: AppType): void {
   // the caller's own, so no one reads another person's.
   app.get(R.meInbox, async (c) => {
     requireUser(c);
-    const who = caller(c);
+    const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
-    return c.json(await inboxOf(c.env, who, c.req.query("cursor")));
+    return c.json(
+      await inboxOf(c.env, who, c.req.query("cursor"), {
+        excludeMemory: !interactiveSession(c),
+        unreadOnly: c.req.query("unread") === "1",
+      }),
+    );
   });
 
-  // Mark items read by id (an update, or a mention): another person's ids and
-  // asks match nothing. Read-all clears updates only; a mention clears by id.
+  // #2456 Phase 2 Slice A: the caller's decisions and open asks across pages.
+  // Gated behind Quonfig `asks.phase2` (fails closed with 404 when off).
+  app.get(R.meDecisions, async (c) => {
+    const user = requireUser(c);
+    const flags = await runtimeFlags(c.env, user, execCtx(c));
+    if (!flags["asks.phase2"]) throw new ApiError("not_found", "Not found");
+    const who = requestCaller(c);
+    if (who.kind !== "user")
+      throw new ApiError("unauthorized", "Login required");
+    return c.json(
+      await listMyDecisions(c.env, who, {
+        excludeMemory: !interactiveSession(c),
+      }),
+    );
+  });
+
+  // Mark items read by id (an update, or a mention), or unread updates for a
+  // viewed artifact/thread: another person's ids and asks match nothing.
+  // Read-all clears updates only; a mention clears by id.
   app.post(R.meInboxRead, async (c) => {
     const user = requireUser(c);
     // A person in a browser only: never a personal token or an agent grant.
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const { ids } = await jsonBody(c, InboxReadBodySchema);
-    return c.json({ read: await markRead(c.env, user.id, ids) });
+    const body = await jsonBody(c, InboxReadBodySchema);
+    if ("ids" in body) {
+      return c.json({ read: await markRead(c.env, user.id, body.ids) });
+    }
+    const who = requestCaller(c);
+    if (who.kind !== "user")
+      throw new ApiError("unauthorized", "Login required");
+    return c.json({
+      read: await markArtifactInboxUpdatesRead(c.env, who, body),
+    });
   });
   // #2577: the other team members (id, name, initials; never an email), for
   // the person picker. Members only: a guest, or a capped caller, gets 403.
@@ -396,7 +430,9 @@ export function mountMe(app: AppType): void {
   // browser (never a token, a grant or an agent).
   app.get(R.meInboxMutes, async (c) => {
     const user = requireUser(c);
-    return c.json(await listMutes(c.env, user));
+    return c.json(
+      await listMutes(c.env, user, { excludeMemory: !interactiveSession(c) }),
+    );
   });
   app.post(R.meInboxMutes, async (c) => {
     const user = requireUser(c);

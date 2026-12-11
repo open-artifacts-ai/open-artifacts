@@ -1,8 +1,9 @@
-// #1218: the memory guard's classification (not wired; the runtime check comes
-// with folders slice 1). Like mcp.write-tools.3593.test.ts, it fails until a
+// #1218: the memory guard's classification (wired in memory-guard-check.ts and
+// tested in memory.guard.test.ts). Like mcp.write-tools.3593.test.ts, it fails until a
 // new tool or write route is classified.
 import {
   PlaceAskBodySchema,
+  PublishInputSchema,
   SitePutSchema,
   WithdrawBodySchema,
 } from "@oa/shared";
@@ -16,6 +17,10 @@ import {
 } from "../src/mcp/memory-guard.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { READ_TOOLS } from "../src/mcp/write-tools.js";
+import artifacts from "../src/routes/artifacts.ts?raw";
+import comments from "../src/routes/comments.ts?raw";
+import sites from "../src/routes/sites.ts?raw";
+import uploads from "../src/routes/uploads.ts?raw";
 
 // biome-ignore lint/suspicious/noExplicitAny: zod internals
 type Z = any;
@@ -61,6 +66,18 @@ const idPaths = (schema: Z, prefix = "", depth = 0): string[] => {
 /** Id-like input fields that name no artifact the tool writes, with the reason. */
 const IGNORED_ID_FIELDS: Record<string, string> = {
   "add_comment.ask.options.id": "the id of an answer option, not an artifact",
+  "design_apply.changes.value.id":
+    "a page id inside the target Design's layout, not an artifact",
+  "design_apply.changes.value.boards.id":
+    "an artboard id inside the target Design, not an artifact",
+  "design_apply.changes.value.boards.elements.id":
+    "a layer id inside the target Design, not an artifact",
+  "design_apply.componentOp.nodes.id":
+    "a component definition's layer id, not an artifact",
+  "design_apply.componentOp.edit.wrapper.id":
+    "a grouping layer id inside the target Design, not an artifact",
+  "design_apply.componentOp.measured.edit.wrapper.id":
+    "a measured grouping layer id, not an artifact",
 };
 
 /** Write routes that can touch an artifact: under /artifacts or /uploads. */
@@ -73,6 +90,7 @@ const BULK_MEMBER_ROUTES = [
 
 /** Routes outside /artifacts and /uploads that take an artifact id in the body or serve one. */
 const BODY_TARGET_ROUTES = [
+  "POST /api/v1/design",
   "PUT /api/v1/sites/:host",
   "DELETE /api/v1/sites/:host",
 ];
@@ -161,13 +179,36 @@ describe("memory guard tool classification (#1218)", () => {
       "artifact_data_delete",
       "create_upload",
       "edit_doc",
+      "design_apply",
+      "design_undo",
     ])
       expect(MEMORY_GUARD_TOOLS[t], t).toHaveProperty("targets");
   });
 });
 
+it("classifies Design creates separately from existing-artifact writes and reads", () => {
+  expect(MEMORY_GUARD_TOOLS.design_create).toHaveProperty("exempt");
+  expect(MEMORY_GUARD_ROUTES["POST /api/v1/design"]).toHaveProperty("exempt");
+  expect(READ_TOOLS.has("design_inspect")).toBe(true);
+  expect(MEMORY_GUARD_TOOLS).not.toHaveProperty("design_inspect");
+  for (const name of ["design_apply", "design_undo"]) {
+    expect(memoryTargets("tool", name, { input: { id: "native" } })).toEqual([
+      "native",
+    ]);
+  }
+  for (const name of [
+    "POST /api/v1/artifacts/:id/design",
+    "POST /api/v1/artifacts/:id/design/undo",
+  ]) {
+    expect(memoryTargets("route", name, { params: { id: "native" } })).toEqual([
+      "native",
+    ]);
+  }
+});
+
 /** The body schema of each body-targeted route; a body target with no entry fails. */
 const BODY_SCHEMAS: Record<string, Z> = {
+  "POST /api/v1/artifacts": PublishInputSchema,
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
   "PUT /api/v1/sites/:host": SitePutSchema,
@@ -208,6 +249,33 @@ describe("memory guard route classification (#1218)", () => {
       }
     }
     expect(bad).toEqual([]);
+  });
+
+  it("every body-target route's handler reads its body through the capped read the guard shares", () => {
+    // The guard reads a body target once (readCappedAhead) and hands the bytes
+    // to readCapped; a handler that reads the stream itself (jsonBody) would
+    // find it spent and answer 400. Map each body-target route to its source.
+    const SOURCE: Record<string, string> = {
+      "POST /api/v1/artifacts": artifacts,
+      "PUT /api/v1/artifacts/:id/ask-slots/:key": comments,
+      "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":
+        comments,
+      "POST /api/v1/uploads": uploads,
+      "PUT /api/v1/sites/:host": sites,
+    };
+    const withBody = Object.entries(MEMORY_GUARD_ROUTES)
+      .filter(
+        ([, e]) =>
+          "targets" in e && e.targets.some((t) => t.startsWith("body.")),
+      )
+      .map(([k]) => k);
+    // A new body-target route must be added to SOURCE, and so be checked here.
+    expect(withBody.filter((k) => !(k in SOURCE))).toEqual([]);
+    for (const k of withBody) {
+      const src = SOURCE[k] as string;
+      expect(src, k).not.toMatch(/\bjsonBody\b/);
+      expect(src, k).toMatch(/readCapped\(|cappedJson\(/);
+    }
   });
 
   it("guards the memory-specific writes on a memory item", () => {

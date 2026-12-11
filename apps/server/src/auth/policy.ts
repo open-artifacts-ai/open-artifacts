@@ -42,6 +42,8 @@ export type PolicyAction =
   | "storage"
   | "thumbnail.write"
   | "version.text"
+  /** Editor-only read of versioned private speaker notes. */
+  | "presenter.notes"
   | "publish"
   | "restore"
   | "upload"
@@ -57,7 +59,7 @@ export type PolicyAction =
   | "anonId"
   /** MCP data tools on an artifact without the db capability (B14, narrowed). */
   | "data.seed"
-  /** #682: read comments: anyone who can view. */
+  /** #4201: read comments, asks, and page chat: non-viewer grants, editors+, or inherited comment access. */
   | "comments.read"
   /** #682: comment, reply, resolve and reopen; edit and delete (the handler: one's own, or an editor's). */
   | "comments.write"
@@ -204,6 +206,12 @@ export const canSelectChatAgent = (
   artifact: { ownerId: string },
 ): boolean => artifact.ownerId === user.id;
 
+/** Live telemetry streams address the artifact owner's StreamHub, including in a shared space (#3998). */
+export const canConfigureStreams = (
+  user: { id: string },
+  artifact: { ownerId: string },
+): boolean => artifact.ownerId === user.id;
+
 /** Instance ownership, by organization role. */
 export const isInstanceOwner = (u: { role: string }): boolean =>
   u.role === "owner";
@@ -296,7 +304,13 @@ export const sealedRefuses = (
 
 /** Whether the instance's plan lock refuses `action` (reads never). */
 export function planRefuses(action: PolicyAction, ctx: CanCtx): boolean {
-  if (!ctx.plan || READ.has(action)) return false;
+  if (
+    !ctx.plan ||
+    READ.has(action) ||
+    action === "presenter.notes" ||
+    action === "comments.read"
+  )
+    return false;
   // View-only refuses publishing and data writes for everyone, then the solo
   // team rules apply as under the solo lock.
   if (ctx.plan === "viewOnly" && VIEW_ONLY_REFUSED.has(action)) return true;
@@ -329,6 +343,24 @@ export const promotedRole = (role: Role): Role =>
 export const commenterPathOf = (
   ctx: Pick<CanCtx, "shareRole" | "commenterPath">,
 ): boolean => ctx.commenterPath ?? ctx.shareRole === "commenter";
+
+/**
+ * #4142: Whether a signed-in non-guest caller holds an explicit Commenter grant
+ * (direct or folder `role: "commenter"`, never inherited public/team/space
+ * viewer comment access) that may submit tracked doc suggestions when comments
+ * are enabled on the doc and the suggesting flag is ON.
+ * `canCommentWrite` must be the result of `can(level, "comments.write", ctx)`.
+ */
+export function canSuggestAsCommenter(
+  user: Pick<Member, "role">,
+  ctx: Pick<CanCtx, "plan" | "shareRole" | "commenterPath">,
+  canCommentWrite: boolean,
+): boolean {
+  if (isGuestRole(user.role)) return false;
+  if (!canCommentWrite) return false;
+  if (ctx.plan === "viewOnly") return false;
+  return commenterPathOf(ctx);
+}
 
 /** A share role that adds comments for a guest (a "commenter" share). */
 export const isCommenterRole = (role: string): boolean => role === "commenter";
@@ -447,7 +479,6 @@ const READ: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
   "data.read",
   "events",
   "subscribe",
-  "comments.read",
 ]);
 const EDIT: ReadonlySet<PolicyAction> = new Set<PolicyAction>([
   "version.text",
@@ -498,6 +529,17 @@ export function can(
         return !ctx.anonymous && level !== "viewer";
       // Anonymous callers only reach a level on a public artifact.
       return true;
+    case "comments.read":
+      // #4201: A pure Viewer grant (direct or folder share with role="viewer"
+      // and no inherited space/team/public comment access) cannot read
+      // comments, asks, or chat. Fail closed when inputs were not loaded.
+      if (level !== "viewer") return true;
+      if (
+        ctx.shareRole === undefined ||
+        ctx.inheritedCommentAccess === undefined
+      )
+        return false;
+      return ctx.shareRole !== "viewer" || ctx.inheritedCommentAccess === true;
     case "comments.write":
       // A Viewer grant limits members to reading unless they also have higher
       // access. Uncapped viewers must say what they hold: an input that was
@@ -512,6 +554,14 @@ export function can(
       return ctx.shareRole !== "viewer" || ctx.inheritedCommentAccess === true;
     case "comments.moderate":
       return !capped && !ctx.anonymous && level !== "viewer";
+    case "presenter.notes":
+      // A billing plan cap blocks writes, not private editor reads.
+      return (
+        ctx.cap !== "guest" &&
+        ctx.cap !== "restricted" &&
+        !ctx.anonymous &&
+        level !== "viewer"
+      );
     case "storage":
     case "copy":
       return !capped && !ctx.anonymous;

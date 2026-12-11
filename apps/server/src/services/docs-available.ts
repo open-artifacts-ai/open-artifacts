@@ -25,4 +25,5 @@ export const docsCreationEnabled = async (
   user: Pick<Member, "id" | "email" | "role">,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> =>
-  docsAvailable(env) && (await runtimeFlags(env, user, ctx))["docs.enabled"];
+  docsAvailable(env) &&
+  (await runtimeFlags(env, user, ctx, { allowStale: false }))["docs.enabled"];

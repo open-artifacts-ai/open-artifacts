@@ -253,7 +253,7 @@ export async function putShare(
   )
     throw new ApiError(
       "outside_sharing_off",
-      "Sharing with people outside is off. An owner can turn it on in Settings, Sharing.",
+      "Sharing with people outside is off. An owner can turn it on in Settings → Instance.",
     );
   const now = Date.now();
   // One atomic statement: a new email is inserted only while under the cap;
@@ -330,11 +330,11 @@ export async function putShare(
     );
   // An update keeps the original created_at, so this is a new share.
   const created = row.createdAt === now;
-  // A changed share at viewer is a downgrade from editor: the sockets opened
-  // as editor close, and the artifact's DO refuses accepts authorized before
-  // it (P3 T7). Not the person's presence: their other artifacts are unaffected.
+  // A changed share at viewer/commenter is a downgrade: await socket closure
+  // synchronously before returning so already-connected sockets stop receiving
+  // broadcastComments immediately (#4201).
   if (res?.results[0] && !created && role !== "editor")
-    await closeRuntimeSockets(env, [id], "share narrowed", ctx);
+    await closeRuntimeSockets(env, [id], "share narrowed");
   // A guest deactivated when their last share went comes back on a new one
   // (same row: their history and name are intact). After the insert, so a
   // concurrent cleanup either sees this share or is undone here.
@@ -421,6 +421,8 @@ async function emailShare(
     title: string;
     format: string;
     doc: number;
+    nativeDesign: number;
+    slides: number;
   },
   email: string,
   role: ShareRole,
@@ -575,7 +577,12 @@ async function emailShare(
               appHost: env.APP_HOST,
               title: artifact.title,
               path: viewerPath(artifact.id),
-              format: apiFormat(artifact.format, artifact.doc),
+              format: apiFormat(
+                artifact.format,
+                artifact.doc,
+                artifact.nativeDesign,
+                artifact.slides,
+              ),
               role,
               signIn: reach.methods,
               cantSignIn: reach.recipient?.reason,
@@ -682,7 +689,7 @@ export async function deleteShare(
   // Closes the artifact's sockets and records the change in its DO, so a
   // socket authorized before it is refused on accept (P3 T7). Not the
   // person's presence: their sockets on other artifacts are unaffected.
-  await closeRuntimeSockets(env, [id], "share revoked", ctx);
+  await closeRuntimeSockets(env, [id], "share revoked");
   // Best effort: the share is already gone, and that is what the caller asked.
   // A guest left with no share is deactivated, which revokes their presence.
   const log = { artifactId: id, actorId: user.id };

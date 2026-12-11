@@ -51,6 +51,7 @@ async function openSession(opts: {
   kind?: string;
   chosen?: boolean;
   link?: boolean;
+  identityId?: string;
   clients: Awaited<ReturnType<typeof connect>>[];
 }) {
   const mach = await machine(opts.machineLabel, opts.userId);
@@ -68,8 +69,24 @@ async function openSession(opts: {
   } as never);
   const busName = (await waitFor(d, "agent_ok")).bus_name;
 
+  const hub = await hubOf(opts.userId);
+  const agent = (await hub.snapshot()).agents.find((a) => a.name === busName);
+  if (!agent) throw new Error(`missing agent ${busName}`);
+
   let mcp: Awaited<ReturnType<typeof connect>> | null = null;
   if (opts.link !== false) {
+    // bindProof preserves an existing identity. Seed it before linking so the
+    // MCP session and every later holder lookup see the same fixture.
+    if (opts.identityId) {
+      const identityId = opts.identityId;
+      await runInDurableObject(hub, (_hub, state) => {
+        state.storage.sql.exec(
+          "update agents set identity_id = ? where id = ?",
+          identityId,
+          agent.id,
+        );
+      });
+    }
     const proof = proofOf();
     d.send({
       v: 1,
@@ -85,9 +102,6 @@ async function openSession(opts: {
     opts.clients.push(mcp);
   }
 
-  const hub = await hubOf(opts.userId);
-  const agent = (await hub.snapshot()).agents.find((a) => a.name === busName);
-  if (!agent) throw new Error(`missing agent ${busName}`);
   const ident = await hub.identityOf(opts.namespace, busName);
   return { d, mcp, agentId: agent.id, busName, identityId: ident?.identityId };
 }
@@ -129,6 +143,7 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
       pat: token,
       machineLabel: "Laptop",
       ref: "ref1",
+      identityId: "1".padStart(32, "0"),
       name: sessionName,
       namespace: space,
       kind: "claude-code",
@@ -253,6 +268,7 @@ describe("role-keyed agent entries carry the live holder's face (#3452)", () => 
       pat: token,
       machineLabel: "Workstation",
       ref: "ref2",
+      identityId: "2".padStart(32, "0"),
       name: uniq("OtherCodex"),
       namespace: space,
       kind: "codex",

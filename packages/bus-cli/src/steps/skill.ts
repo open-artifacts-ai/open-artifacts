@@ -27,8 +27,10 @@ import { compareVersions } from "@oa/bus-adapter-opencode";
 import { harnessSkills } from "@oa/shared/harness-skills";
 import type { Harness } from "./adapters.ts";
 import { codexHome } from "./codex.ts";
+import { freehandHome } from "./freehand.ts";
 import { hermesHome } from "./hermes.ts";
 import { openclawStateDir } from "./openclaw.ts";
+import { t3codeHome } from "./t3code.ts";
 
 /** Immediately after the frontmatter: the only file we may replace. */
 export const SKILL_MARKER =
@@ -135,6 +137,8 @@ export const ALL_HARNESSES: readonly Harness[] = [
   "hermes",
   "openclaw",
   "antigravity",
+  "freehand",
+  "t3code",
 ];
 
 const env = (deps: Pick<SkillDeps, "env">) => deps.env ?? {};
@@ -167,6 +171,10 @@ export const skillDir = (
     // agy S4: agy's global customization root is ~/.gemini/config (its bundled
     // agy-customizations guide), and skills sit in skills/<name>/SKILL.md there.
     antigravity: join(deps.home, ".gemini", "config", "skills"),
+    // FreeHand: skills live in $FREEHAND_HOME/skills/<name>/SKILL.md.
+    freehand: join(freehandHome(deps.home, e), "skills"),
+    // T3 Code: skills live in $T3CODE_HOME/skills/<name>/SKILL.md.
+    t3code: join(t3codeHome(deps.home, e), "skills"),
   }[h];
 };
 

@@ -1,8 +1,10 @@
 import {
+  isMemoryResource,
   R,
   type TokenCreated,
   TokenCreatedSchema,
   TokenCreateInputSchema,
+  type TokenScope,
 } from "@oa/shared";
 import {
   Button,
@@ -16,7 +18,7 @@ import {
   ToggleGroupItem,
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiClientError, api } from "../api/client";
 import {
   qk,
@@ -27,6 +29,7 @@ import {
   useToggleTokenGithubReads,
   useTokens,
 } from "../api/queries";
+import { useFlag } from "../api/useFlag";
 import { useFrozen } from "../auth/permissions";
 import { useMe } from "../auth/useMe";
 import { Modal } from "../layout/Modal";
@@ -245,17 +248,48 @@ const CardLine = ({ children }: { children: string }) => (
 function OAuthClients() {
   const state = useMe();
   const hosted = state.status === "authed" && Boolean(state.me.instance.hosted);
+  const memoryEnabled = useFlag("memory.enabled");
   const q = useOAuthClients();
   const revoke = useRevokeOAuthClient();
   const confirmLast = useConfirmLastRevoke();
   // Capped (guest, restricted): renaming answers 404, so no label controls.
   const revokeOnly = useRevokeOnly();
   const bus = useBusAgents(!revokeOnly);
+  const [scopeFilter, setScopeFilter] = useState<"all" | "main" | "memory">(
+    "all",
+  );
   const [target, setTarget] = useState<{
     grantId: string;
     clientName: string;
+    resource?: string;
   } | null>(null);
+  useEffect(() => {
+    if (!memoryEnabled || !target) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setTarget(null);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [memoryEnabled, target]);
   if (revokeOnly && !q.isError && !q.data?.length) return null;
+  const rawGrants = q.data ?? [];
+  const allGrants = memoryEnabled
+    ? rawGrants
+    : rawGrants.filter((g) => !isMemoryResource(g.resource));
+  const mainCount = allGrants.filter(
+    (g) => !isMemoryResource(g.resource),
+  ).length;
+  const memoryCount = allGrants.length - mainCount;
+  const shownGrants =
+    !memoryEnabled || scopeFilter === "all"
+      ? allGrants
+      : allGrants.filter((g) =>
+          scopeFilter === "memory"
+            ? isMemoryResource(g.resource)
+            : !isMemoryResource(g.resource),
+        );
   const liveByProduct = (product: string) =>
     (bus.data?.agents ?? [])
       .filter((a) => a.state === "live" && a.product === product)
@@ -271,9 +305,37 @@ function OAuthClients() {
       subtitle={
         revokeOnly
           ? AGENTS_LINE
-          : "Apps you approved can publish as you. One app can run many agents."
+          : memoryEnabled
+            ? "Apps you approved can act as you. Main and memory sign-ins are separate grants."
+            : "Apps you approved can publish as you. One app can run many agents."
       }
     >
+      {memoryEnabled && allGrants.length > 0 && (
+        <fieldset
+          className="oa-mem-seg m-0 w-fit"
+          aria-label="Filter connections by endpoint"
+          data-conn-filter-group=""
+        >
+          {(
+            [
+              ["all", `All (${allGrants.length})`],
+              ["main", `Main (${mainCount})`],
+              ["memory", `Memory (${memoryCount})`],
+            ] as const
+          ).map(([val, lbl]) => (
+            <button
+              key={val}
+              type="button"
+              className={scopeFilter === val ? "active" : undefined}
+              aria-pressed={scopeFilter === val}
+              data-conn-filter={val}
+              onClick={() => setScopeFilter(val)}
+            >
+              {lbl}
+            </button>
+          ))}
+        </fieldset>
+      )}
       {q.isError ? (
         <p role="alert" className={errorText}>
           Couldn't load connected apps.
@@ -288,8 +350,49 @@ function OAuthClients() {
         </div>
       ) : (
         <>
+          {memoryEnabled && target && (
+            <div
+              className="oa-mem-confirm-banner"
+              role="alert"
+              data-conn-revoke-banner=""
+            >
+              <div>
+                <b>
+                  Revoke {target.clientName} (
+                  {isMemoryResource(target.resource) ? "Memory" : "Main"})?
+                </b>
+                <small>
+                  {isMemoryResource(target.resource)
+                    ? `${target.clientName} will stop reading or saving your memory. Your Main workspace connection stays active.`
+                    : `${target.clientName} will lose workspace access. Any Memory connection stays separate.`}
+                </small>
+              </div>
+              <div className="oa-mem-confirm-actions">
+                <button
+                  type="button"
+                  className="oa-mem-btn"
+                  disabled={revoke.isPending}
+                  onClick={() => setTarget(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="oa-mem-btn oa-mem-btn-danger"
+                  disabled={revoke.isPending}
+                  onClick={() => {
+                    const grantId = target.grantId;
+                    setTarget(null);
+                    confirmLast(revoke.mutateAsync(grantId));
+                  }}
+                >
+                  Revoke
+                </button>
+              </div>
+            </div>
+          )}
           <ul className="grid p-0">
-            {q.data?.map((c) => {
+            {shownGrants.map((c) => {
               const product = grantProduct(c.clientName);
               return (
                 <AgentRow
@@ -307,6 +410,13 @@ function OAuthClients() {
               );
             })}
           </ul>
+          {memoryEnabled && (
+            <p className={`m-0 ${muted}`} data-memory-revoke-note="">
+              Revoking a <strong>Memory</strong> grant stops that app from
+              reading or saving memory without disconnecting its{" "}
+              <strong>Main</strong> workspace grant.
+            </p>
+          )}
           {!revokeOnly && (
             <p className={`m-0 ${muted}`}>
               Talk to any of them with @ on any page.{" "}
@@ -320,7 +430,7 @@ function OAuthClients() {
           )}
         </>
       )}
-      {target && (
+      {target && !memoryEnabled && (
         <Confirm
           title={`Revoke "${target.clientName}"?`}
           action="Revoke"
@@ -336,14 +446,18 @@ function OAuthClients() {
 function CreateDialog({ onClose }: { onClose: () => void }) {
   const state = useMe();
   const mcpUrl = state.status === "authed" ? state.me.instance.mcpUrl : null;
+  const readonlyTokensOn = useFlag("auth.readonly_tokens");
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
+  const [scope, setScope] = useState<TokenScope>("full");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<TokenCreated | null>(null);
   const submit = async () => {
     if (busy) return;
-    const parsed = TokenCreateInputSchema.safeParse({ label });
+    const parsed = TokenCreateInputSchema.safeParse(
+      readonlyTokensOn ? { label, scope } : { label },
+    );
     if (!parsed.success) return setError("Enter a label (1–80 characters).");
     setError(null);
     setBusy(true);
@@ -430,6 +544,39 @@ function CreateDialog({ onClose }: { onClose: () => void }) {
             value={label}
             onChange={(e) => setLabel(e.target.value)}
           />
+          {readonlyTokensOn && (
+            <div className="grid gap-[var(--oa-space-1)]">
+              <span className="text-[length:var(--oa-text-xs)] font-medium text-muted-foreground">
+                Access
+              </span>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                aria-label="Token access"
+                value={scope}
+                onValueChange={(v) => v && setScope(v as TokenScope)}
+              >
+                <ToggleGroupItem
+                  value="full"
+                  className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+                >
+                  Full access
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="read"
+                  className="h-[30px] px-[var(--oa-space-3)] text-[length:var(--oa-text-sm)]"
+                >
+                  Read only
+                </ToggleGroupItem>
+              </ToggleGroup>
+              <p className={muted}>
+                {scope === "read"
+                  ? "Can only read artifacts, versions, comments, and live data. Cannot publish, edit, share, or delete."
+                  : "Can read, publish, comment, share, and delete artifacts as you."}
+              </p>
+            </div>
+          )}
           {error && (
             <p role="alert" className={errorText}>
               {error}
@@ -489,6 +636,11 @@ function Tokens() {
           {q.data?.map((t) => (
             <li key={t.id} className={ROW}>
               <b className={NAME}>{t.label}</b>
+              {t.scope === "read" && (
+                <span className="rounded-full border border-border px-2 py-0.5 text-[length:var(--oa-text-xs)] text-muted-foreground">
+                  Read only
+                </span>
+              )}
               <span className={muted}>Created {when(t.createdAt)}</span>
               <span className={muted}>
                 Last used {t.lastUsedAt ? when(t.lastUsedAt) : "Never"}
@@ -504,7 +656,7 @@ function Tokens() {
               >
                 Revoke
               </Button>
-              {canToggleGithubReads && (
+              {canToggleGithubReads && t.scope !== "read" && (
                 <div className="grid basis-full gap-[2px]">
                   <div className="flex flex-wrap items-center gap-[var(--oa-space-2)]">
                     <Switch

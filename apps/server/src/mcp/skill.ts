@@ -3,21 +3,35 @@
 // regex pass, memoized per isolate (APP_HOST, PLAN and VERSION are constant
 // per deploy): no D1, no session, no Zod or Markdown work per request.
 import {
+  DOCS_SUGGESTING_FLAG,
   dataDocLimit,
   dataLimits,
   type Harness,
   harnessSkills,
   parseFeatures,
   parseHarness,
+  type RuntimeFlags,
 } from "@oa/shared";
 import type { Context } from "hono";
 import type { Env } from "../env.js";
-import { runtimeFlags } from "../flags/index.js";
-import type { AppEnv } from "../http/middleware.js";
+import {
+  type FlagUser,
+  offlineFlags,
+  type RuntimeFlagOptions,
+  runtimeFlags,
+} from "../flags/index.js";
+import { type AppEnv, execCtx } from "../http/middleware.js";
 import { busOn } from "../services/bus.js";
 import { docsAvailable } from "../services/docs-available.js";
 import { VERSION } from "../version.gen.js";
-import { planText } from "./instructions.js";
+import {
+  coreFormatHabits,
+  docFormatLine,
+  type FormatFeatures,
+  foldersPublishingLine,
+  planText,
+  slidesFormatLine,
+} from "./instructions.js";
 import {
   SKILL_HASH,
   SKILL_HASH_NO_SPACES,
@@ -53,7 +67,69 @@ type SkillEnv = Pick<
   | "HOSTED"
   | "FEATURES"
   | "DOCS_PREVIEW"
->;
+> &
+  Partial<
+    Pick<
+      Env,
+      "FLAG_OVERRIDES" | "QUONFIG_SDK_KEY" | "QUONFIG_ENV" | "INSTALL_ID"
+    >
+  >;
+
+const ANON_FLAG_USER: FlagUser = { id: "anon", role: "guest", email: "" };
+
+/**
+ * Evaluates instance-level Quonfig runtime flags for public /skill.md routes
+ * (no D1, no session). Offline envs (no QUONFIG_SDK_KEY) resolve synchronously
+ * from defaults + FLAG_OVERRIDES. Always passes `allowStale: false` so an
+ * expired snapshot never advertises a disabled feature.
+ */
+export async function skillRuntimeFlags(
+  env: SkillEnv,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+  opts?: Omit<RuntimeFlagOptions, "allowStale">,
+): Promise<RuntimeFlags> {
+  if (!env.QUONFIG_SDK_KEY) return offlineFlags(env as Env);
+  return runtimeFlags(env as Env, ANON_FLAG_USER, ctx, {
+    ...opts,
+    allowStale: false,
+  });
+}
+
+/**
+ * Maps deployment switches + evaluated Quonfig runtime flags to the format
+ * capabilities advertised in MCP instructions, RUNTIME_DOC and /skill.md.
+ * Fail-closed: disabled flags are omitted from served agent guidance.
+ */
+export function formatFeaturesOf(
+  env: Parameters<typeof docsAvailable>[0],
+  flags: Partial<RuntimeFlags>,
+): FormatFeatures {
+  const docs = docsAvailable(env);
+  return {
+    docs,
+    docCreation: docs && flags["docs.enabled"] === true,
+    docSuggest: docs && flags[DOCS_SUGGESTING_FLAG] === true,
+    slides: flags["slides.enabled"] === true,
+    folders: flags["folders.enabled"] === true,
+  };
+}
+
+/** Internal isolate memo key for runtime flags (never exposed in HTTP headers). */
+const flagMemoKey = (f: FormatFeatures): string =>
+  `${f.docCreation ? 1 : 0}${f.docSuggest ? 1 : 0}${f.slides ? 1 : 0}${f.folders ? 1 : 0}`;
+
+const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
+  Boolean(
+    f.docCreation === false ||
+      f.docCreation ||
+      f.docSuggest ||
+      f.slides ||
+      f.folders,
+  );
+
+/** Parts whose rendered output and ETag depend on runtime feature flags. */
+const isFlagAwarePart = (part: SkillPart): boolean =>
+  part === "files" || part === "tools" || part === "import";
 
 /**
  * The doc-gated tool section (edit_doc) and the tool count, per install: kept
@@ -72,6 +148,37 @@ export const applyDocTools = (md: string, docs: boolean): string => {
   return a < 0 || b < a
     ? withMarks
     : withMarks.slice(0, a) + withMarks.slice(b + DOC_TOOL_CLOSE.length);
+};
+
+const FLAG_IF_RE =
+  /<!--if:(!?)(slides|folders|docSuggest)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+
+/**
+ * Applies doc and inline runtime-flag gates to a pre-rendered skill template
+ * BEFORE install tokens are substituted (so an install value containing marker
+ * text is never cut).
+ */
+export const applyFeatureGates = (
+  md: string,
+  features: FormatFeatures,
+): string => {
+  const out =
+    applyDocTools(md, Boolean(features.docs)) +
+    (features.docs && features.docCreation === false
+      ? "\nNew Docs creation is off.\n"
+      : "");
+  return out.replace(
+    FLAG_IF_RE,
+    (
+      _,
+      neg: string,
+      flag: "slides" | "folders" | "docSuggest",
+      inner: string,
+    ) => {
+      const on = Boolean(features[flag]);
+      return (neg === "!" ? !on : on) ? inner : "";
+    },
+  );
 };
 
 /**
@@ -160,14 +267,16 @@ const fnv = (s: string): string => {
 export async function renderSkill(
   env: SkillEnv,
   harness?: Harness | undefined,
-  creation = false,
+  flags?: Partial<RuntimeFlags>,
 ): Promise<string> {
   const { plan, docBytes } = dataLimits(env);
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
   const docs = docsAvailable(env);
-  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${creation ? "c" : ""}|${docs ? "d" : ""}|${harness ?? ""}`;
+  const resolvedFlags = flags ?? (await skillRuntimeFlags(env));
+  const features = formatFeaturesOf(env, resolvedFlags);
+  const key = `${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagMemoKey(features)}|${harness ?? ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const md = await fillSkillTokens(
@@ -176,8 +285,7 @@ export async function renderSkill(
     plan,
     docBytes,
     bus,
-    docs,
-    creation,
+    features,
   );
   // The harness note is inserted at render time, before "## Connect", so
   // the template (and every absent-harness byte) stays exactly as it was.
@@ -201,8 +309,7 @@ const fillSkillTokens = (
   plan: ReturnType<typeof dataLimits>["plan"],
   docBytes: number,
   bus: boolean,
-  docs: boolean,
-  creation: boolean,
+  features: FormatFeatures,
 ): Promise<string> =>
   skillName(env.APP_HOST).then((name) => {
     const origin = skillOrigin(env.APP_HOST);
@@ -216,14 +323,20 @@ const fillSkillTokens = (
       upgradeLine: upgradeLine(env),
       busPeers: busLine(bus, origin),
       followPr: bus ? FOLLOW_PR_LINE : "",
+      formatHabits: coreFormatHabits(features),
+      docFormat: docFormatLine(
+        Boolean(features.docs),
+        Boolean(features.docSuggest),
+        features.docCreation !== false,
+      ),
+      slidesFormat: slidesFormatLine(Boolean(features.slides)),
+      foldersLine: foldersPublishingLine(Boolean(features.folders)),
     };
     // Before the values go in: an install value containing the marker text
     // must not be cut.
-    return (
-      applyDocTools(tpl, docs).replace(
-        /\{\{(\w+)\}\}/g,
-        (m, k: string) => v[k] ?? m,
-      ) + (creation ? "" : "\nNew Docs creation is off.\n")
+    return applyFeatureGates(tpl, features).replace(
+      /\{\{(\w+)\}\}/g,
+      (m, k: string) => v[k] ?? m,
     );
   });
 
@@ -242,28 +355,25 @@ export const parseSkillPart = (
 export async function renderSkillPart(
   part: SkillPart,
   env: SkillEnv,
-  creation = false,
+  flags?: Partial<RuntimeFlags>,
 ): Promise<string> {
   const { plan, docBytes } = dataLimits(env);
   const hosted = env.HOSTED === "1" ? "h" : "";
   const spaces = spacesIn(env);
   const bus = busOn(env);
   const docs = docsAvailable(env);
-  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${creation ? "c" : ""}|${docs ? "d" : ""}`;
+  const flagAware = isFlagAwarePart(part);
+  const resolvedFlags = flagAware
+    ? (flags ?? (await skillRuntimeFlags(env)))
+    : {};
+  const features = formatFeaturesOf(env, resolvedFlags);
+  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
     ? SKILL_PART_TEMPLATES[part]
     : SKILL_PART_TEMPLATES_NO_SPACES[part];
-  const out = await fillSkillTokens(
-    tpl,
-    env,
-    plan,
-    docBytes,
-    bus,
-    docs,
-    creation,
-  );
+  const out = await fillSkillTokens(tpl, env, plan, docBytes, bus, features);
   memo.set(key, out);
   return out;
 }
@@ -271,7 +381,8 @@ export async function renderSkillPart(
 type EtagEnv = Pick<
   Env,
   "PLAN" | "DATA_DOC_BYTES" | "HOSTED" | "FEATURES" | "BUS_HUB" | "DOCS_PREVIEW"
->;
+> &
+  Partial<Pick<Env, "FLAG_OVERRIDES">>;
 
 /**
  * ETag: version, plan and the template's hash (a git-less build keeps one
@@ -284,31 +395,51 @@ type EtagEnv = Pick<
 export const skillEtag = (
   env: EtagEnv,
   harness?: Harness | undefined,
-  creation = false,
+  flags?: Partial<RuntimeFlags>,
 ): string => {
   const { plan, docBytes } = dataLimits(env);
   const doc = docBytes === dataDocLimit(plan) ? "" : `-${docBytes}`;
   const hosted = env.HOSTED === "1" ? "-hosted" : "";
-  const tpl = spacesIn(env) ? SKILL_HASH : `nospaces-${SKILL_HASH_NO_SPACES}`;
+  const spaces = spacesIn(env);
+  const baseHash = spaces ? SKILL_HASH : SKILL_HASH_NO_SPACES;
   const note = harnessNote(harness, busOn(env));
   const docs = docsAvailable(env) ? "-docs" : "";
-  return `"${VERSION}-${plan}${doc}${hosted}${creation ? "-create-docs" : ""}${docs}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
+  const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
+  const hash = hasRuntimeFormatFlag(features)
+    ? fnv(`${baseHash}\0${coreFormatHabits(features)}`)
+    : baseHash;
+  const tpl = spaces ? hash : `nospaces-${hash}`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
 };
 
 /** ETag for GET /skill/<part>.md (#3169). */
 export const skillPartEtag = (
   part: SkillPart,
   env: EtagEnv,
-  creation = false,
+  flags?: Partial<RuntimeFlags>,
 ): string => {
   const { plan, docBytes } = dataLimits(env);
   const doc = docBytes === dataDocLimit(plan) ? "" : `-${docBytes}`;
   const hosted = env.HOSTED === "1" ? "-hosted" : "";
-  const tpl = spacesIn(env)
+  const spaces = spacesIn(env);
+  const baseHash = spaces
     ? SKILL_PART_HASHES[part]
-    : `nospaces-${SKILL_PART_HASHES_NO_SPACES[part]}`;
+    : SKILL_PART_HASHES_NO_SPACES[part];
   const docs = docsAvailable(env) ? "-docs" : "";
-  return `"${VERSION}-${plan}${doc}${hosted}${creation ? "-create-docs" : ""}${docs}-${part}-${tpl}"`;
+  const flagAware = isFlagAwarePart(part);
+  const features = flagAware
+    ? formatFeaturesOf(env, flags ?? offlineFlags(env as Env))
+    : {};
+  const hash =
+    flagAware && hasRuntimeFormatFlag(features)
+      ? fnv(
+          part === "files"
+            ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest), features.docCreation !== false)}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
+            : `${baseHash}\0tools\0${flagMemoKey(features)}`,
+        )
+      : baseHash;
+  const tpl = spaces ? hash : `nospaces-${hash}`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${part}-${tpl}"`;
 };
 
 const serveMarkdown = async (
@@ -318,7 +449,7 @@ const serveMarkdown = async (
 ) => {
   const headers = {
     "Content-Type": "text/markdown; charset=utf-8",
-    "Cache-Control": "public, max-age=300",
+    "Cache-Control": "public, max-age=0, must-revalidate",
     "Access-Control-Allow-Origin": "*",
     ETag: etag,
   };
@@ -335,13 +466,9 @@ const serveMarkdown = async (
 export async function serveSkill(c: Context<AppEnv>) {
   if (!skillEnabled(c.env)) return c.notFound();
   const harness = parseHarness(c.req.query("harness"));
-  const creation =
-    docsAvailable(c.env) &&
-    (await runtimeFlags(c.env, { id: "anon", role: "guest", email: "" }))[
-      "docs.enabled"
-    ];
-  return serveMarkdown(c, skillEtag(c.env, harness, creation), () =>
-    renderSkill(c.env, harness, creation),
+  const flags = await skillRuntimeFlags(c.env, execCtx(c));
+  return serveMarkdown(c, skillEtag(c.env, harness, flags), () =>
+    renderSkill(c.env, harness, flags),
   );
 }
 
@@ -350,12 +477,10 @@ export async function serveSkillPart(c: Context<AppEnv>) {
   if (!skillEnabled(c.env)) return c.notFound();
   const part = parseSkillPart(c.req.param("part"));
   if (!part) return c.notFound();
-  const creation =
-    docsAvailable(c.env) &&
-    (await runtimeFlags(c.env, { id: "anon", role: "guest", email: "" }))[
-      "docs.enabled"
-    ];
-  return serveMarkdown(c, skillPartEtag(part, c.env, creation), () =>
-    renderSkillPart(part, c.env, creation),
+  const flags = isFlagAwarePart(part)
+    ? await skillRuntimeFlags(c.env, execCtx(c))
+    : undefined;
+  return serveMarkdown(c, skillPartEtag(part, c.env, flags), () =>
+    renderSkillPart(part, c.env, flags),
   );
 }

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Open Artifacts public Status and Shipped refresh daily
+
+[Timer]
+OnCalendar=*-*-* 08:00:00 UTC
+RandomizedDelaySec=5m
+Persistent=true
+Unit=oa-public-status-job.service
+
+[Install]
+WantedBy=timers.target

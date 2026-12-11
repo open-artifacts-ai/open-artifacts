@@ -1,5 +1,8 @@
-// #3825: a member whose access doesn't let them write in the chat reads it and
-// is told so; no box that fails with "Not found". Shots only when CHAT_SHOTS_DIR is set.
+// #3825 + #4201: a viewer-only member on a private page is denied comments and
+// chat entirely (#4201: no Comments/Chat entry, 404 on GET/POST); a restricted
+// commenter reads the chat and gets the read-only line with no composer (#3825);
+// commenters and inherited team/space viewers keep the composer. Shots only
+// when CHAT_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 
@@ -20,12 +23,12 @@ async function openChat(page: Page, id: string, query = "") {
 
 for (const theme of ["light", "dark"] as const) {
   for (const width of [1280, 390]) {
-    test(`${theme} ${width}px: a viewer-only member (private page) reads the chat and gets a line, no box`, async ({
+    test(`${theme} ${width}px: a restricted commenter (private page) reads the chat and gets a line, no box`, async ({
       page,
     }) => {
       await page.emulateMedia({ colorScheme: theme });
       await page.setViewportSize({ width, height: 844 });
-      await openChat(page, GUIDE, "?mock=chat-private-viewer");
+      await openChat(page, GUIDE, "?mock=chat-restricted-commenter");
       await expect(
         page.getByRole("log").getByText("Where do I start?").first(),
       ).toBeVisible();
@@ -64,6 +67,76 @@ for (const theme of ["light", "dark"] as const) {
   }
 }
 
+for (const width of [1280, 390]) {
+  test(`${width}px: a viewer-only member on a private page is denied comments and chat (#4201)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto(`/a/${GUIDE}?mock=chat-private-viewer`);
+    await expect(
+      page.getByRole("heading", { name: "Onboarding guide" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: /^(Comments|Chat)/ }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("tab", { name: "Chat", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: "Message" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Send" })).toHaveCount(0);
+  });
+}
+
+test("the mock refuses comments and chat GET/POST from a viewer-only member on a private page (404)", async ({
+  page,
+}) => {
+  await page.goto(`/a/${GUIDE}?mock=chat-private-viewer`);
+  await expect(
+    page.getByRole("heading", { name: "Onboarding guide" }),
+  ).toBeVisible();
+  const statuses = await page.evaluate(async (id) => {
+    const getChat = await fetch(`/api/v1/artifacts/${id}/chat`);
+    const postChat = await fetch(`/api/v1/artifacts/${id}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+    const getComments = await fetch(`/api/v1/artifacts/${id}/comments`);
+    const postComments = await fetch(`/api/v1/artifacts/${id}/comments`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ anchor: { kind: "note" }, body: "hello" }),
+    });
+    return {
+      getChat: getChat.status,
+      postChat: postChat.status,
+      getComments: getComments.status,
+      postComments: postComments.status,
+    };
+  }, GUIDE);
+  expect(statuses).toEqual({
+    getChat: 404,
+    postChat: 404,
+    getComments: 404,
+    postComments: 404,
+  });
+});
+
+test("the mock refuses a Send from a restricted commenter on a private page (404)", async ({
+  page,
+}) => {
+  await openChat(page, GUIDE, "?mock=chat-restricted-commenter");
+  const status = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "hello" }),
+    });
+    return res.status;
+  }, GUIDE);
+  expect(status).toBe(404);
+});
+
 test("the owner keeps the box and the line is absent", async ({ page }) => {
   await openChat(page, LANDING);
   await expect(page.getByRole("textbox", { name: "Message" })).toBeVisible();
@@ -80,21 +153,6 @@ test("a refused Send reads as a sentence, not a bare Not found", async ({
   await expect(page.getByRole("alert")).toHaveText(
     "You can't message this page's agent.",
   );
-});
-
-test("the mock refuses a Send from a viewer-only member on a private page (404)", async ({
-  page,
-}) => {
-  await openChat(page, GUIDE, "?mock=chat-private-viewer");
-  const status = await page.evaluate(async (id) => {
-    const res = await fetch(`/api/v1/artifacts/${id}/chat`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "hello" }),
-    });
-    return res.status;
-  }, GUIDE);
-  expect(status).toBe(404);
 });
 
 test("a team-visible page with an explicit viewer share keeps the box: inherited team access (server inheritedCommentAccess)", async ({
@@ -120,7 +178,7 @@ test("a team-visible page with an explicit viewer share keeps the box: inherited
   expect(status).toBe(201);
 });
 
-test("a commenter-share member (same access level as a viewer share) gets the box and sends", async ({
+test("a commenter-share member on a private page gets the box and sends", async ({
   page,
 }) => {
   await openChat(page, GUIDE, "?mock=chat-commenter-share");

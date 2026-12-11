@@ -21,6 +21,7 @@ import {
   callerOfProof,
   markChatMessagesRead,
   type PageProof,
+  recheck,
   recordChatNoticeOutcome,
   unreadChatMessage,
 } from "../page-reads/index.js";
@@ -188,6 +189,8 @@ export async function listChat(
   }
   const unread =
     agent?.answering && proof ? await unreadChatMessage(env, proof, now) : null;
+  // #4201: recheck live comments.read + chat enabled before marking read or releasing messages.
+  if (proof) await recheck(env, artifact.id, caller, "chat.enabled");
   if (
     proof &&
     reader?.identityId &&
@@ -283,6 +286,9 @@ export async function chatAgentName(env: Env, owner: string, ref: string) {
   }
 }
 
+export const UNLINKED_CHAT_AGENT_ERROR =
+  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.";
+
 export async function resolveChatBinding(
   env: Env,
   owner: string,
@@ -291,7 +297,9 @@ export async function resolveChatBinding(
   const hub = busOn(env) && busHub(env, owner);
   const binding =
     hub && (await within(hub.chatBinding(selection), lookupBounds.link));
-  if (!binding)
+  if (binding && typeof binding === "object" && binding.error === "unlinked")
+    throw new ApiError("bad_request", UNLINKED_CHAT_AGENT_ERROR);
+  if (typeof binding !== "string")
     throw new ApiError("bad_request", "Choose one of your agents or roles");
   return binding;
 }

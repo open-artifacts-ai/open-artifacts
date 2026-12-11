@@ -1,4 +1,5 @@
 export {
+  type ApplyOpsOptions,
   applyOpsToDoc,
   BLOCK_FORMATS,
   type BlockFormat,
@@ -12,6 +13,7 @@ export {
   type OpImportChange,
   type PlanResult,
   type QuoteContext,
+  type SuggestOptions,
 } from "./ops.ts";
 export {
   closestText,
@@ -23,10 +25,12 @@ export {
   visibleText,
 } from "./text.ts";
 export {
+  acceptSuggestionOnYDoc,
   applyDocOps,
   type EditOptions,
   type EditResult,
   hasPendingDocUpdates,
   MAX_DOC_BYTES,
   readDoc,
+  rejectSuggestionOnYDoc,
 } from "./yjs.ts";

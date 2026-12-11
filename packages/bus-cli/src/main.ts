@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { openCodeLinkHello } from "@oa/bus-adapter-opencode";
 import { markLive } from "@oa/bus-daemon";
 import { copyFor, useBusCmd } from "./bus-cmd.ts";
 import { add } from "./commands/add.ts";
@@ -9,6 +10,7 @@ import { agyWatch } from "./commands/agy-watch.ts";
 import { autoUpdate } from "./commands/auto-update.ts";
 import { daemon } from "./commands/daemon.ts";
 import { doctor } from "./commands/doctor.ts";
+import { freehandHello } from "./commands/freehand-hello.ts";
 import { global } from "./commands/global.ts";
 import { install, loginStep } from "./commands/install.ts";
 import { leads } from "./commands/leads.ts";
@@ -111,6 +113,8 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
           alongside: cmd.alongside,
           habits: cmd.habits,
           ...(cmd.menubar !== undefined ? { menubar: cmd.menubar } : {}),
+          ...(cmd.ssh ? { ssh: cmd.ssh } : {}),
+          ...(cmd.t3codeOauth ? { t3codeOauth: true } : {}),
           json: cmd.json,
         },
         ctx,
@@ -146,6 +150,30 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       // The adapter servers read OA_BUS_HOME themselves.
       if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
       return mcp(cmd.harness, ctx);
+    case "mcp-artifacts": {
+      if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      const { startArtifactsProxy } = await import(
+        "@oa/bus-adapter-claude-code/artifacts-proxy"
+      );
+      await startArtifactsProxy({
+        openCodeHello: openCodeLinkHello,
+        home: ctx.home,
+        ...(cmd.hub ? { instance: cmd.hub } : {}),
+      });
+      return undefined;
+    }
+    case "mcp-memory": {
+      if (cmd.home) process.env.OA_BUS_HOME = ctx.home;
+      const { startMemoryProxy } = await import(
+        "@oa/bus-adapter-claude-code/artifacts-proxy"
+      );
+      await startMemoryProxy({
+        openCodeHello: openCodeLinkHello,
+        home: ctx.home,
+        ...(cmd.hub ? { instance: cmd.hub } : {}),
+      });
+      return undefined;
+    }
     case "rules":
       return rules(cmd, ctx);
     case "mcp-proof":
@@ -162,6 +190,9 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
     case "agy-hello":
       // agy S2: the oa-bus agy plugin's SessionStart hook; OA_BUS_HOME as the adapters read it.
       return agyHello(ctx);
+    case "freehand-hello":
+      // FreeHand on_session_start hook.
+      return freehandHello(ctx);
     case "agy-watch":
       // agy S3: the session's watcher, started once per agy process.
       return agyWatch(ctx);

@@ -1,18 +1,32 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   readlinkSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+} from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import {
+  enrolledProxyTargets,
+  resolveT3CodeHome,
+} from "@oa/bus-adapter-claude-code";
 import { HERMES_PLUGIN } from "@oa/bus-adapter-hermes";
 import {
   type Doc,
@@ -22,8 +36,8 @@ import {
   removeAgyIfEmpty,
   removeAgyMcp,
   removeIfEmpty,
+  removeJsoncValue,
   removeMcpServer,
-  removeOpencodeMcp,
   removePlugin,
   upsertAgyMcp,
   upsertMcpServer,
@@ -46,12 +60,12 @@ import {
   CODEX_PROXY_ENTRY_FILE,
   codexBinFile,
   codexBinPin,
-  listInstances,
   readState,
   versionDir,
 } from "@oa/bus-daemon";
 import { habitsOff } from "@oa/bus-ipc";
 import { hostSlug } from "@oa/shared/secrets";
+import { requireHubOrigin } from "../machine.ts";
 import { withAgyConfigLock } from "./agy-config-lock.ts";
 import {
   type AgyEntryIo,
@@ -68,8 +82,14 @@ import {
   agyPluginFiles,
   agyPluginState,
   agyWatchCommand,
+  discoverT3AgyMcpConfigs,
+  discoverT3AgyProviders,
   installAgyPlugin,
+  isAgyPluginOwnedBy,
+  readRegularFileNonBlocking,
+  readRegularNoFollow,
   uninstallAgyPlugin,
+  writeRegularNoFollow,
 } from "./antigravity.ts";
 import {
   busStopped,
@@ -107,13 +127,22 @@ import {
   restoreEntry as restoreCxEntry,
 } from "./codex-proof.ts";
 import {
+  freehandConfigFile,
+  hasFreehand,
+  installFreehand,
+  isFreehandConfigured,
+  uninstallFreehand,
+} from "./freehand.ts";
+import {
   HERMES_NO_CLI,
+  hermesHome,
   hermesPluginDir,
   installHermes,
   pluginState,
   uninstallHermes,
   writeManagedPlugin,
 } from "./hermes.ts";
+import { isProxy, machineProxyOrigin } from "./machine-proxy.ts";
 import {
   installOpenclaw,
   OPENCLAW_MARKER,
@@ -123,6 +152,7 @@ import {
   openclawNix,
   openclawPluginDir,
   openclawPluginState,
+  openclawStateDir,
   ownsOpenclawPlugin,
   uninstallOpenclaw,
 } from "./openclaw.ts";
@@ -136,6 +166,7 @@ import {
   restoreEntry as restoreOcEntry,
 } from "./opencode-proof.ts";
 import {
+  movedPiOrigin,
   moveEntry,
   OMP_ORIGIN_FILE,
   PI_ENTRY_FILE,
@@ -144,6 +175,17 @@ import {
   pendingEntry,
   restoreEntry,
 } from "./pi-proof.ts";
+import {
+  installPluginProxy,
+  pluginProxyConfigured,
+  restorePluginProxy,
+} from "./plugin-proxy.ts";
+import {
+  hasT3Code,
+  installT3Code,
+  isT3CodeConfigured,
+  uninstallT3Code,
+} from "./t3code.ts";
 
 export { OMP_ORIGIN_FILE };
 
@@ -163,7 +205,9 @@ export type Harness =
   | "codex"
   | "hermes"
   | "openclaw"
-  | "antigravity";
+  | "antigravity"
+  | "freehand"
+  | "t3code";
 
 export type AdapterDeps = {
   /** The user's home: harness configs live under it. */
@@ -187,7 +231,15 @@ export type AdapterDeps = {
     openclaw?: string;
   };
   which: (cmd: string) => boolean;
+  /** Optional resolved executable path lookup so detected `.cmd`/`.bat` shims carry their exact path. */
+  findOnPath?: (cmd: string) => string | undefined;
   exec: Exec;
+  /** Optional HTTP client seam (used by T3 Code token verification & OAuth fallback). */
+  fetch?: typeof fetch;
+  /** Optional interactive browser opener (used by T3 Code PKCE OAuth fallback). */
+  openBrowser?: (url: string) => Promise<boolean>;
+  /** Explicit user request to authorize T3 Code via interactive OAuth (for threads above approval-required). */
+  t3codeOauth?: boolean;
   /**
    * HOME or the bus home is not the account's (a throwaway HOME, a review harness):
    * `opencode service restart` would hit the account-wide service, so it is never run.
@@ -198,6 +250,18 @@ export type AdapterDeps = {
   /** Test seam for the Hermes staging sweep: the clock and the pid check. */
   staging?: { now?: number; alive?: (pid: number) => boolean };
 };
+
+type ProxyDeps = Pick<
+  AdapterDeps,
+  | "home"
+  | "busHome"
+  | "env"
+  | "hub"
+  | "busBin"
+  | "exec"
+  | "codexApp"
+  | "isolated"
+>;
 
 export type Skipped = { harness: Harness; reason: string };
 export type InstallResult = {
@@ -225,6 +289,8 @@ export type InstallResult = {
   openclawRestart: boolean;
   /** OpenClaw is in Nix mode: its plugin commands are off, so nothing was done. */
   openclawNix: boolean;
+  /** T3 Code token setup/auth failed (e.g. bearer rejection); other harnesses still ran. */
+  t3codeAuthFailed?: string;
 };
 export type UninstallResult = {
   removed: Harness[];
@@ -258,6 +324,8 @@ const HARNESSES: Harness[] = [
   "hermes",
   "openclaw",
   "antigravity",
+  "freehand",
+  "t3code",
 ];
 
 /** CyberStrike's config root: $CYBERSTRIKE_CONFIG_DIR, else $XDG_CONFIG_HOME/cyberstrike, else ~/.config/cyberstrike. */
@@ -275,11 +343,16 @@ export const hasCyberstrike = (
   deps.which("cyberstrike") ||
   present(cyberstrikeConfigDir(deps.home, deps.env ?? {}));
 
-/** agy is on PATH, or its folders are under ~/.gemini. */
-export const hasAgy = (deps: Pick<AdapterDeps, "home" | "which">) =>
+/** Standalone agy is on PATH, or its folders are under ~/.gemini. */
+export const hasStandaloneAgy = (deps: Pick<AdapterDeps, "home" | "which">) =>
   deps.which("agy") ||
   present(join(deps.home, ".gemini", "antigravity-cli")) ||
   present(join(deps.home, ".gemini", "antigravity"));
+
+/** agy is on PATH, its folders are under ~/.gemini, or T3 Code has an isolated Antigravity provider directory. */
+export const hasAgy = (deps: Pick<AdapterDeps, "home" | "which" | "env">) =>
+  hasStandaloneAgy(deps) ||
+  discoverT3AgyProviders(deps.home, deps.env).length > 0;
 
 /** The stdio entry agy runs: oa-bus's own MCP server for Antigravity. */
 export const agyServer = (busBin: string[]) => ({
@@ -343,7 +416,7 @@ function writeAdapterAsset(busDir: string, file: string, text: string) {
   writeAtomic(assetRecord(busDir, file), digest(text), 0o600);
 }
 
-export const paths = (deps: AdapterDeps) => {
+export const paths = (deps: Pick<AdapterDeps, "home" | "busHome" | "env">) => {
   const env = deps.env ?? {};
   const opencode =
     env.OPENCODE_CONFIG_DIR ??
@@ -454,7 +527,8 @@ const hasOmp = (deps: Pick<AdapterDeps, "home" | "which" | "env">) =>
   present(join(deps.home, ".bun/bin/omp"));
 
 /** Pi's and oh-my-pi's extension files are one: the one file serves both. */
-const sharedFile = (deps: AdapterDeps) => paths(deps).omp === paths(deps).pi;
+const sharedFile = (deps: Parameters<typeof paths>[0]) =>
+  paths(deps).omp === paths(deps).pi;
 
 /** A missing file is an empty document; anything but a JSON object is refused. */
 function readDoc(path: string): Doc {
@@ -505,7 +579,10 @@ function target(path: string): string {
 /** Temp + rename beside the real file (through a symlink), keeping its mode. */
 function writeAtomic(path: string, data: string, mode?: number) {
   const dest = target(path);
-  mkdirSync(dirname(dest), { recursive: true });
+  mkdirSync(dirname(dest), {
+    recursive: true,
+    ...(mode === 0o600 ? { mode: 0o700 } : {}),
+  });
   let m = mode ?? 0o644;
   if (mode === undefined)
     try {
@@ -592,11 +669,11 @@ const listed = (doc: Doc, plugin: string) =>
 
 const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
 
-/** agy's mcp_config.json as text: missing is empty, unparsable throws. */
+/** agy's mcp_config.json as text: missing is empty, unparsable or non-regular (e.g. FIFO) throws. */
 function readAgy(path: string): string {
   let text: string;
   try {
-    text = readFileSync(path, "utf8");
+    text = readRegularFileNonBlocking(path);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw e;
@@ -615,8 +692,201 @@ function saveAgy(
   if (next === before) return false;
   if (!ok(parseAgyMcp(next, path)))
     throw new Error(`editing ${path} went wrong; left it untouched`);
+  const dest = target(path);
+  mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   writeAtomic(path, next);
   return true;
+}
+
+/**
+ * Strict parser for T3 Code isolated Antigravity `mcp_config.json`:
+ * initializes ONLY a strictly 0-byte (`text.length === 0`) file as `{}`.
+ * A non-empty whitespace-only file is treated as malformed JSON and fails
+ * closed without overwriting.
+ */
+function parseT3AgyMcp(text: string, where: string): Doc {
+  if (text.length === 0) return {};
+  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
+  if (body.trim() === "") {
+    throw new Error(`${where} is not a JSON object; left it untouched`);
+  }
+  return parseAgyMcp(text, where);
+}
+
+/** Reads an isolated T3 Code Antigravity mcp_config.json with full trust-chain and no-symlink/no-FIFO checks. */
+function readT3Agy(path: string, t3Home: string): string {
+  const text = readRegularNoFollow(path, { rootDir: t3Home });
+  parseT3AgyMcp(text, path);
+  return text;
+}
+
+/** Atomically saves an isolated T3 Code Antigravity mcp_config.json with full trust-chain and no-symlink checks. */
+function saveT3Agy(
+  path: string,
+  before: string,
+  next: string,
+  ok: (doc: Doc) => boolean,
+  t3Home: string,
+): boolean {
+  if (next === before) return false;
+  if (!ok(parseT3AgyMcp(next, path)))
+    throw new Error(`editing ${path} went wrong; left it untouched`);
+  writeRegularNoFollow(path, next, { rootDir: t3Home });
+  return true;
+}
+
+/**
+ * Extracts an explicit bus home pin (`--home` CLI flag or `env.OA_BUS_HOME`)
+ * from an MCP server entry, if any. Matches `main.ts`: an explicit `--home`
+ * CLI argument takes precedence over `env.OA_BUS_HOME`.
+ */
+function pinnedEntryHome(
+  entry: Doc,
+  opts: { envKey?: "env" | "environment"; argsKey?: "args" | "command" } = {},
+): string | undefined {
+  const argsKey = opts.argsKey ?? "args";
+  const args = entry[argsKey];
+  let argHome: string | undefined;
+  if (Array.isArray(args)) {
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "--") break;
+      if (
+        a === "--home" &&
+        typeof args[i + 1] === "string" &&
+        (args[i + 1] as string).trim() !== ""
+      ) {
+        argHome = resolve(args[i + 1] as string);
+        i++;
+      } else if (
+        typeof a === "string" &&
+        a.startsWith("--home=") &&
+        a.slice(7).trim() !== ""
+      ) {
+        argHome = resolve(a.slice(7));
+      }
+    }
+  }
+  if (argHome !== undefined) return argHome;
+  const envKey = opts.envKey ?? "env";
+  const env = entry[envKey];
+  if (
+    isObj(env) &&
+    typeof env.OA_BUS_HOME === "string" &&
+    env.OA_BUS_HOME.trim() !== ""
+  ) {
+    return resolve(env.OA_BUS_HOME);
+  }
+  return undefined;
+}
+
+/**
+ * Whether an existing `oa_bus` MCP entry belongs to the bus home being uninstalled:
+ * - An entry explicitly pinned (via `--home` or `OA_BUS_HOME`) to a DIFFERENT bus home is ALWAYS preserved.
+ * - An entry pinned to THIS bus home IS removed.
+ * - An unpinned legacy/default entry is removed ONLY when uninstalling the default bus home.
+ */
+function ownsMcpEntry(
+  entry: Doc,
+  deps: Pick<AdapterDeps, "home" | "busHome">,
+  opts?: { envKey?: "env" | "environment"; argsKey?: "args" | "command" },
+): boolean {
+  const pinned = pinnedEntryHome(entry, opts);
+  const thisHome = resolve(agyHookHome(deps));
+  if (pinned !== undefined) return pinned === thisHome;
+  return movedHome(deps) === undefined;
+}
+
+/** Whether remaining CLI args after the oa-bus binary/entrypoint run `mcp antigravity` (with optional `--home`). */
+function isAgyMcpTail(tail: unknown[]): boolean {
+  const rest: string[] = [];
+  for (let i = 0; i < tail.length; i++) {
+    const a = tail[i];
+    if (typeof a !== "string") return false;
+    if (a === "--home") {
+      const next = tail[i + 1];
+      if (typeof next !== "string" || next.trim() === "") return false;
+      i++;
+      continue;
+    }
+    if (a.startsWith("--home=")) {
+      if (a.slice(7).trim() === "") return false;
+      continue;
+    }
+    rest.push(a);
+  }
+  return rest.length === 2 && rest[0] === "mcp" && rest[1] === "antigravity";
+}
+
+/** Whether `(command, args)` invokes `oa-bus` itself running `mcp antigravity` (never an arbitrary custom binary). */
+function isOurOaBusAgyInvocation(
+  command: string,
+  args: unknown[],
+  deps: Pick<AdapterDeps, "home" | "busHome"> & { busBin?: string[] },
+  pinnedHome?: string,
+): boolean {
+  if (deps.busBin && deps.busBin.length > 0 && command === deps.busBin[0]) {
+    const prefix = deps.busBin.slice(1);
+    if (
+      args.length >= prefix.length &&
+      prefix.every((part, idx) => args[idx] === part)
+    ) {
+      return isAgyMcpTail(args.slice(prefix.length));
+    }
+  }
+  const cmdBase = basename(command).toLowerCase();
+  if (
+    cmdBase === "oa-bus" ||
+    cmdBase === "oa-bus.exe" ||
+    cmdBase === "oa-bus.cmd" ||
+    cmdBase === "oa-bus.bat"
+  ) {
+    return isAgyMcpTail(args);
+  }
+  if (cmdBase === "npx" || cmdBase === "npx.cmd" || cmdBase === "npx.exe") {
+    let idx = 0;
+    while (idx < args.length && (args[idx] === "-y" || args[idx] === "--yes")) {
+      idx++;
+    }
+    const pkg = args[idx];
+    if (
+      typeof pkg === "string" &&
+      (pkg === "@open-artifacts/bus" || pkg.startsWith("@open-artifacts/bus@"))
+    ) {
+      return isAgyMcpTail(args.slice(idx + 1));
+    }
+    return false;
+  }
+  if (/^node(\d+)?(\.exe)?$/i.test(cmdBase)) {
+    const script = args[0];
+    if (typeof script !== "string" || script.trim() === "") return false;
+    const norm = script.replaceAll("\\", "/");
+    const scriptBase = basename(norm).toLowerCase();
+    const thisHome = resolve(agyHookHome(deps));
+    const defaultHome = resolve(join(deps.home, ".oa-bus"));
+    const matchesBusBinScript =
+      deps.busBin !== undefined &&
+      deps.busBin.length >= 2 &&
+      /^node(\d+)?(\.exe)?$/i.test(basename(deps.busBin[0] ?? "")) &&
+      isAbsolute(script) &&
+      isAbsolute(deps.busBin[1] ?? "") &&
+      resolve(script) === resolve(deps.busBin[1] as string);
+    const matchesManagedHome = (homeDir: string) =>
+      isAbsolute(script) &&
+      (resolve(script) === resolve(join(homeDir, "bin", "dist", "index.js")) ||
+        resolve(script) === resolve(join(homeDir, "bin", "oa-bus.js")));
+    const isOurScript =
+      matchesBusBinScript ||
+      scriptBase === "oa-bus.js" ||
+      scriptBase === "oa-bus.mjs" ||
+      scriptBase === "oa-bus.cjs" ||
+      matchesManagedHome(thisHome) ||
+      matchesManagedHome(defaultHome) ||
+      (pinnedHome !== undefined && matchesManagedHome(pinnedHome)) ||
+      /(^|\/)@open-artifacts\/bus\/dist\/index\.[cm]?js$/i.test(norm);
+    return isOurScript && isAgyMcpTail(args.slice(1));
+  }
+  return false;
 }
 
 /** Our entry in agy's config runs this bus's server, for this bus home. */
@@ -627,8 +897,8 @@ function agyEntryIs(
 ): boolean {
   const e = (doc.mcpServers as Doc | undefined)?.[NAME] as Doc | undefined;
   if (e === undefined || typeof e !== "object" || e === null) return false;
-  const env = e.env as Doc | undefined;
-  if (env?.OA_BUS_HOME !== home) return false;
+  const expectedHome = home === undefined ? undefined : resolve(home);
+  if (pinnedEntryHome(e) !== expectedHome) return false;
   if (server !== undefined)
     return (
       e.command === server.command &&
@@ -636,13 +906,172 @@ function agyEntryIs(
       e.url === undefined &&
       e.serverUrl === undefined
     );
-  // The bus's argv unknown: only that it runs `mcp antigravity`.
+  // The bus's argv unknown: only that it runs `mcp antigravity` (with optional `--home`).
   const args = e.args;
-  return (
-    typeof e.command === "string" &&
-    Array.isArray(args) &&
-    isDeepStrictEqual(args.slice(-2), ["mcp", "antigravity"])
+  if (
+    typeof e.command !== "string" ||
+    !Array.isArray(args) ||
+    e.url !== undefined ||
+    e.serverUrl !== undefined
+  ) {
+    return false;
+  }
+  const rest: unknown[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--home" && typeof args[i + 1] === "string") {
+      i++;
+      continue;
+    }
+    if (typeof a === "string" && a.startsWith("--home=")) {
+      continue;
+    }
+    rest.push(a);
+  }
+  return isDeepStrictEqual(rest.slice(-2), ["mcp", "antigravity"]);
+}
+
+/**
+ * Ownership check for Antigravity `oa_bus` uninstall:
+ * - Always preserves any entry explicitly pinned (`env.OA_BUS_HOME` or `--home`) to a different bus home.
+ * - Removes entries pinned to this bus home.
+ * - On default-home standalone uninstall (`allowLegacyUnpinned: true`), also removes unpinned legacy
+ *   `mcp antigravity` entries written by older default-home installs; on non-default homes, only
+ *   entries belonging to that non-default home are removed.
+ */
+function agyEntryOwnedForUninstall(
+  doc: Doc,
+  deps: Pick<AdapterDeps, "home" | "busHome"> & { busBin?: string[] },
+  allowLegacyUnpinned: boolean,
+): boolean {
+  const e = (doc.mcpServers as Doc | undefined)?.[NAME];
+  if (!isObj(e)) return false;
+  if (
+    typeof e.command !== "string" ||
+    !Array.isArray(e.args) ||
+    e.url !== undefined ||
+    e.serverUrl !== undefined
+  ) {
+    return false;
+  }
+  const pinned = pinnedEntryHome(e);
+  if (!isOurOaBusAgyInvocation(e.command, e.args, deps, pinned)) {
+    return false;
+  }
+  const thisHome = resolve(agyHookHome(deps));
+  if (pinned !== undefined) return pinned === thisHome;
+  return allowLegacyUnpinned && movedHome(deps) === undefined;
+}
+
+const signedOrigin = (deps: Pick<AdapterDeps, "home" | "busHome" | "hub">) =>
+  machineProxyOrigin(deps.busHome ?? join(deps.home, ".oa-bus"), deps.hub);
+
+type PluginHarness =
+  | "opencode"
+  | "cyberstrike"
+  | "hermes"
+  | "openclaw"
+  | "pi"
+  | "omp"
+  | "freehand";
+function pluginProxy(
+  deps: Omit<ProxyDeps, "exec">,
+  harness: PluginHarness,
+  nested = false,
+) {
+  const p = paths(deps);
+  const env = deps.env ?? {};
+  const format =
+    harness === "opencode"
+      ? nested
+        ? "nested"
+        : "flat"
+      : harness === "cyberstrike"
+        ? "flat"
+        : harness;
+  const cyber = cyberstrikeConfigDir(deps.home, env);
+  const files = {
+    freehand: [freehandConfigFile(deps.home, env)],
+    pi: [p.piMcp],
+    omp: [join(ompAgentDir(deps.home, env), "mcp.json")],
+    opencode: p.opencodeConfigs,
+    cyberstrike: ["cyberstrike.json", "cyberstrike.jsonc", "config.json"].map(
+      (f) => join(cyber, f),
+    ),
+    hermes: [join(hermesHome(deps.home, env), "config.yaml")],
+    openclaw: [
+      env.OPENCLAW_CONFIG_PATH ??
+        join(openclawStateDir(deps.home, env), "openclaw.json"),
+    ],
+  }[harness];
+  const existing = files.filter(present);
+  const busHome = harness === "freehand" ? deps.busHome : movedHome(deps);
+  const record = join(
+    p.busDir,
+    `${harness === "omp" && sharedFile(deps) ? "pi" : harness}-machine-proxy.json`,
   );
+  return {
+    configured: (origin: string) =>
+      pluginProxyConfigured(existing, format, origin, busHome),
+    install(defaultName?: string | false) {
+      const origin = signedOrigin(deps);
+      return origin
+        ? installPluginProxy({
+            files: existing.length ? existing : files.slice(0, 1),
+            format,
+            defaultName,
+            record,
+            write: writeAtomic,
+            busBin: deps.busBin,
+            busHome,
+            origin,
+          })
+        : false;
+    },
+    restore: () => restorePluginProxy(record, format, writeAtomic),
+  };
+}
+const isObj = (v: unknown): v is Doc =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+export function machineProxyStatus(
+  h: Harness,
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "hub" | "busBin">,
+): "configured" | "missing" | "custom" | undefined {
+  const origin = signedOrigin(deps);
+  if (!origin || h === "antigravity" || h === "claude" || h === "t3code")
+    return undefined;
+  const d = deps as AdapterDeps;
+  try {
+    if (h === "codex") {
+      const entries = readToml(paths(d).codex).doc.mcp_servers;
+      if (isObj(entries)) {
+        const values = Object.values(entries).filter(isObj);
+        if (
+          values.some(
+            (e) =>
+              isProxy(e, origin) &&
+              e.enabled !== false &&
+              (isObj(e.env) ? e.env.OA_BUS_HOME : undefined) === movedHome(d),
+          )
+        )
+          return "configured";
+        if (
+          values.some(
+            (e) =>
+              e.url === `${origin}/mcp` ||
+              (Array.isArray(e.args) &&
+                e.args.includes("mcp-proxy") &&
+                e.args.includes(origin)),
+          )
+        )
+          return "custom";
+      }
+      return "missing";
+    }
+    return pluginProxy(d, h).configured(origin) ? "configured" : "missing";
+  } catch {
+    return "missing";
+  }
 }
 
 /** #3393: what the Antigravity pages entries step reads and writes. */
@@ -650,44 +1079,83 @@ export const agyEntryIo = (
   deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "busBin" | "hub">,
 ): AgyEntryIo => {
   const p = paths(deps as AdapterDeps);
+  const origin = signedOrigin(deps);
   return {
+    machine: origin ? { origin, busBin: deps.busBin } : undefined,
     file: p.agyMcp,
+    fileRoot: dirname(dirname(p.agyMcp)),
+    createFileParentDir: true,
     settings: agySettingsFile(deps.home),
     moved: p.agyPages,
+    movedRoot: p.busDir,
     write: (text) => {
-      target(p.agyMcp);
+      const dest = target(p.agyMcp);
       // Checked as it is read: a file that no longer parses is never written.
       parseAgyMcp(text, p.agyMcp);
+      mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
       writeAtomic(p.agyMcp, text);
     },
-    writeMoved: (data) => writeAtomic(p.agyPages, data, 0o600),
+    writeMoved: (data) => {
+      mkdirSync(p.busDir, { recursive: true, mode: 0o700 });
+      writeAtomic(p.agyPages, data, 0o600);
+    },
     ...(movedHome(deps as AdapterDeps)
       ? { busHome: movedHome(deps as AdapterDeps) as string }
       : {}),
   };
 };
 
-/** agy S5: main, and each added instance by its name (the --name form). */
+/** #2688: AgyEntryIo for an isolated T3 Code Antigravity provider mcp_config.json (strict trust-chain & no-symlink/no-FIFO I/O). */
+export const t3AgyEntryIo = (
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env" | "busBin" | "hub">,
+  file: string,
+): AgyEntryIo => {
+  const p = paths(deps as AdapterDeps);
+  const t3Home = resolveT3CodeHome(deps.env, deps.home);
+  const origin = signedOrigin(deps);
+  const movedDir = join(p.busDir, "t3-agy-pages-entries");
+  const moved = join(movedDir, `${digest(file)}.json`);
+  return {
+    machine: origin ? { origin, busBin: deps.busBin } : undefined,
+    file,
+    fileRoot: t3Home,
+    moved,
+    movedRoot: p.busDir,
+    read: () => readT3Agy(file, t3Home),
+    write: (text) => {
+      parseT3AgyMcp(text, file);
+      writeRegularNoFollow(file, text, { rootDir: t3Home });
+    },
+    writeMoved: (data) => {
+      mkdirSync(movedDir, { recursive: true, mode: 0o700 });
+      if (process.platform !== "win32") {
+        try {
+          const st = lstatSync(movedDir);
+          if (!st.isSymbolicLink() && st.isDirectory()) {
+            chmodSync(movedDir, 0o700);
+          }
+        } catch {}
+      }
+      writeRegularNoFollow(moved, data, {
+        rootDir: p.busDir,
+      });
+    },
+    ...(movedHome(deps as AdapterDeps)
+      ? { busHome: movedHome(deps as AdapterDeps) as string }
+      : {}),
+  };
+};
+
+/** Primary target, including legacy installs without a machine credential. */
 export const agyTargets = (
   deps: Pick<AdapterDeps, "home" | "busHome" | "hub">,
 ): AgyTarget[] => {
-  const out: AgyTarget[] = [];
-  const origin = (hub: string) => {
-    try {
-      return new URL(hub).origin;
-    } catch {
-      return undefined;
-    }
-  };
-  const main = deps.hub === undefined ? undefined : origin(deps.hub);
-  if (main !== undefined) out.push({ origin: main });
-  const bus = deps.busHome ?? join(deps.home, ".oa-bus");
-  for (const i of listInstances(bus)) {
-    if (i.main || i.hub === "") continue;
-    const o = origin(i.hub);
-    if (o !== undefined && o !== main) out.push({ origin: o, name: i.name });
+  if (!deps.hub) return [];
+  try {
+    return [{ origin: requireHubOrigin(deps.hub) }];
+  } catch {
+    return [];
   }
-  return out;
 };
 
 /**
@@ -711,7 +1179,11 @@ function save(path: string, before: Doc, next: Doc): boolean {
   return true;
 }
 
-async function run(deps: AdapterDeps, cmd: string, args: string[]) {
+async function run(
+  deps: Pick<AdapterDeps, "exec">,
+  cmd: string,
+  args: string[],
+) {
   try {
     return await deps.exec(cmd, args);
   } catch (e) {
@@ -744,16 +1216,16 @@ function instanceProofs(
   const out: ProofResult[] = [];
   const bus = deps.busHome ?? join(deps.home, ".oa-bus");
   const io = proofIo(deps);
-  for (const i of listInstances(bus)) {
-    if (i.main || i.hub === "") continue;
+  for (const { origin, name } of enrolledProxyTargets(bus)) {
+    if (!name) continue;
     out.push(
       installProof(
         opts.file ? { ...io, file: opts.file } : io,
-        i.hub,
+        origin,
         deps.busBin,
         movedHome(deps),
         {
-          instance: { name: i.name, hub: i.hub },
+          instance: { name, hub: origin },
           // The daemon takes only a retired bus's entry; a person running
           // install also takes one whose daemon is not running.
           stopped: stoppedBus(deps, opts.guard === true),
@@ -770,12 +1242,11 @@ function claudeProof(deps: AdapterDeps, notes: string[]) {
   if (deps.hub === undefined) return;
   try {
     notes.push(
-      ...installProof(proofIo(deps), deps.hub, deps.busBin, movedHome(deps))
-        .notes,
+      ...installProof(proofIo(deps), deps.hub, deps.busBin, movedHome(deps), {
+        machine: !!signedOrigin(deps),
+        configDir: deps.env?.CLAUDE_CONFIG_DIR,
+      }).notes,
     );
-    // #2793 S4: each added instance's entries get their own helper form. A
-    // home with only main lists none, so nothing else is read or written.
-    for (const r of instanceProofs(deps)) notes.push(...r.notes);
   } catch (e) {
     notes.push(
       `could not add the proof helper to the Claude entry: ${e instanceof Error ? e.message : String(e)}`,
@@ -803,11 +1274,13 @@ const ocEntryIo = (
   ...(movedHome(deps) ? { busHome: movedHome(deps) as string } : {}),
 });
 
-const cxEntryIo = (deps: AdapterDeps): CxEntryIo => ({
+const cxEntryIo = (deps: Omit<ProxyDeps, "exec">): CxEntryIo => ({
+  machine: signedOrigin(deps),
   file: paths(deps).codex,
   moved: paths(deps).codexEntry,
   write: (text) => writeAtomic(paths(deps).codex, text),
-  writeMoved: (data) => writeAtomic(paths(deps).codexEntry, data, 0o600),
+  writeMoved: (data, file = paths(deps).codexEntry) =>
+    writeAtomic(file, data, 0o600),
   entries: paths(deps).codexOaEntries,
   writeEntries: (data) => writeAtomic(paths(deps).codexOaEntries, data, 0o600),
   busBin: deps.busBin,
@@ -829,10 +1302,15 @@ const patTokenFile = (deps: Pick<AdapterDeps, "home" | "hub">): string => {
  * that sends the thread id with each call (0.123 or later); an older or
  * unknown one keeps its entry. Never stops the install.
  */
-async function codexEntryStep(deps: AdapterDeps, notes: string[]) {
+async function codexEntryStep(
+  deps: ProxyDeps,
+  notes: string[],
+  defaultName?: string | false,
+) {
   if (deps.hub === undefined) return;
   try {
-    const io = cxEntryIo(deps);
+    const io = { ...cxEntryIo(deps), defaultName };
+    if (defaultName !== undefined && !io.machine) return;
     const pending = pendingCxEntry(io, deps.hub);
     if (pending === undefined) {
       // Already ours, or none: bring an earlier proxy entry up to date.
@@ -868,7 +1346,7 @@ async function codexEntryStep(deps: AdapterDeps, notes: string[]) {
   }
 }
 
-const piEntryIo = (deps: AdapterDeps): PiEntryIo => ({
+const piEntryIo = (deps: Parameters<typeof paths>[0]): PiEntryIo => ({
   file: paths(deps).piMcp,
   moved: paths(deps).piEntry,
   write: writeAtomic,
@@ -884,7 +1362,8 @@ async function piEntry(deps: AdapterDeps, notes: string[]) {
   if (deps.hub === undefined) return;
   try {
     const io = piEntryIo(deps);
-    const name = pendingEntry(io, deps.hub);
+    const origin = requireHubOrigin(deps.hub);
+    const name = pendingEntry(io, origin);
     if (name === undefined) return;
     // omp may read this same folder, and has no registerMcpServer: it would lose its tools.
     if (sharedFile(deps) && hasOmp(deps)) {
@@ -904,7 +1383,7 @@ async function piEntry(deps: AdapterDeps, notes: string[]) {
       );
       return;
     }
-    moveEntry(io, deps.hub);
+    moveEntry(io, origin);
   } catch (e) {
     notes.push(
       `could not set up the Open Artifacts entry in Pi's mcp.json: ${e instanceof Error ? e.message : String(e)}`,
@@ -921,7 +1400,7 @@ function ompOrigin(deps: AdapterDeps, notes: string[]) {
   try {
     writeAtomic(
       paths(deps).ompOrigin,
-      `${JSON.stringify({ origin: new URL(deps.hub).origin })}\n`,
+      `${JSON.stringify({ origin: requireHubOrigin(deps.hub) })}\n`,
       0o600,
     );
   } catch (e) {
@@ -964,12 +1443,21 @@ const OC_V1_INSTALLED = "opencode v1 in-process plugin installed";
  * #3577: tells the shared OpenCode v1 / CyberStrike plugin which origin is the
  * approved instance so `_oa_agent_proof` only goes to that instance's MCP tools.
  */
-function opencodeV1Origin(deps: AdapterDeps, notes: string[]) {
-  if (deps.hub === undefined) return;
+function opencodeV1Origin(
+  deps: Pick<AdapterDeps, "home" | "env" | "busHome" | "hub">,
+  notes: string[],
+) {
+  const p = paths(deps);
   try {
+    const targets = enrolledProxyTargets(p.busDir);
+    const origin =
+      targets.find((t) => !t.name)?.origin ??
+      (deps.hub && requireHubOrigin(deps.hub));
+    const origins = targets.map((t) => t.origin).filter((o) => o !== origin);
+    if (!origin && !origins.length) return;
     writeAtomic(
-      paths(deps).opencodeV1Origin,
-      `${JSON.stringify({ origin: new URL(deps.hub).origin })}\n`,
+      p.opencodeV1Origin,
+      `${JSON.stringify({ origin, ...(origins.length ? { origins } : {}) })}\n`,
       0o600,
     );
   } catch (e) {
@@ -1007,7 +1495,7 @@ const insideOpencode = (deps: Pick<AdapterDeps, "env">) =>
   );
 
 /** The service is the account's; this install is not (a throwaway HOME or config folder). */
-const isolatedInstall = (deps: AdapterDeps) => {
+const isolatedInstall = (deps: ProxyDeps) => {
   if (deps.isolated) return true;
   const dir = deps.env?.OPENCODE_CONFIG_DIR;
   if (!dir) return false;
@@ -1020,8 +1508,8 @@ const isolatedInstall = (deps: AdapterDeps) => {
  * plugin changed, never from inside an OpenCode session (that one would die),
  * and never for an isolated install (the service is the account's).
  */
-async function restartOpencode(
-  deps: AdapterDeps,
+export async function restartOpencode(
+  deps: ProxyDeps,
   notes: string[],
   changed: boolean,
 ) {
@@ -1044,7 +1532,7 @@ type Step = (
   deps: AdapterDeps,
   notes: string[],
   done: Harness[],
-) => Promise<"done" | "absent" | "none" | "folder">;
+) => Promise<"done" | "opencode-restart" | "absent" | "none" | "folder">;
 
 const install: Record<Harness, Step> = {
   // Claude rewrites ~/.claude.json while it runs, so its own CLI does the edit.
@@ -1052,7 +1540,8 @@ const install: Record<Harness, Step> = {
     if (!deps.which("claude")) return "absent";
     await run(deps, "claude", ["mcp", "remove", "--scope", "user", NAME]);
     const moved = movedHome(deps);
-    const add = await run(deps, "claude", [
+    const claudeBin = deps.findOnPath?.("claude") ?? "claude";
+    const add = await run(deps, claudeBin, [
       "mcp",
       "add",
       "--scope",
@@ -1089,8 +1578,12 @@ const install: Record<Harness, Step> = {
   },
 
   async opencode(deps, notes) {
-    if (!deps.which("opencode")) return "absent";
-    const version = await opencodeVersion(deps.exec);
+    const opencodeBin = deps.findOnPath?.("opencode");
+    if (deps.findOnPath ? !opencodeBin : !deps.which("opencode"))
+      return "absent";
+    const version = await opencodeVersion((cmd, args) =>
+      deps.exec(cmd === "opencode" && opencodeBin ? opencodeBin : cmd, args),
+    );
     // Without a version the config shape is a guess; never write v2 blind.
     if (version === undefined)
       throw new Error(
@@ -1110,6 +1603,7 @@ const install: Record<Harness, Step> = {
         withHome(deps.assets.opencodeV1Plugin, movedHome(deps)),
       );
       opencodeV1Origin(deps, notes);
+      pluginProxy(deps, "opencode").install();
       notes.push(OC_V1_INSTALLED);
       return "done";
     }
@@ -1167,14 +1661,19 @@ const install: Record<Harness, Step> = {
     // #1856: never stops the install; the entry just stays as it was.
     if (deps.hub !== undefined)
       try {
-        notes.push(...installOcEntry(ocEntryIo(deps, touched), deps.hub).notes);
+        if (signedOrigin(deps))
+          touched.changed =
+            pluginProxy(deps, "opencode", true).install() || touched.changed;
+        else
+          notes.push(
+            ...installOcEntry(ocEntryIo(deps, touched), deps.hub).notes,
+          );
       } catch (e) {
         notes.push(
           `could not set up the Open Artifacts entry in OpenCode's config: ${e instanceof Error ? e.message : String(e)}`,
         );
       }
-    await restartOpencode(deps, notes, touched.changed);
-    return "done";
+    return touched.changed ? "opencode-restart" : "done";
   },
 
   async cyberstrike(deps, notes) {
@@ -1188,6 +1687,7 @@ const install: Record<Harness, Step> = {
       withHome(deps.assets.opencodeV1Plugin, movedHome(deps)),
     );
     opencodeV1Origin(deps, notes);
+    pluginProxy(deps, "cyberstrike").install();
     return "done";
   },
 
@@ -1198,13 +1698,20 @@ const install: Record<Harness, Step> = {
       paths(deps).pi,
       withHome(deps.assets.pi, movedHome(deps)),
     );
-    await piEntry(deps, notes);
+    if (signedOrigin(deps)) {
+      const io = piEntryIo(deps);
+      const moved = movedPiOrigin(io);
+      if (moved && signedOrigin({ ...deps, hub: moved })) restoreEntry(io);
+      pluginProxy(deps, "pi").install();
+    } else await piEntry(deps, notes);
     return "done";
   },
 
   async omp(deps, notes, done) {
     if (!hasOmp(deps)) return "absent";
     ompOrigin(deps, notes);
+    if (!sharedFile(deps) || !done.includes("pi"))
+      pluginProxy(deps, "omp").install();
     // Pi's step just wrote the one file both load.
     if (sharedFile(deps) && done.includes("pi")) return "done";
     writeAdapterAsset(
@@ -1262,46 +1769,129 @@ const install: Record<Harness, Step> = {
 
   // Hermes loads a Python plugin folder; its own CLI enables it.
   async hermes(deps) {
-    return installHermes(deps);
+    const state = await installHermes(deps);
+    if (state === "done") pluginProxy(deps, "hermes").install();
+    return state;
   },
 
   // OpenClaw loads a native plugin folder; its own CLI installs and enables it.
   async openclaw(deps, notes) {
-    return installOpenclaw(deps, notes);
+    const state = await installOpenclaw(deps, notes);
+    if (state === "done") pluginProxy(deps, "openclaw").install();
+    return state;
   },
 
   // agy's mcp_config.json is JSONC: only our entry is edited, the rest stays
   // byte for byte. `agy mcp add` would rewrite the whole file.
   async antigravity(deps, notes) {
     const p = paths(deps);
-    if (!hasAgy(deps)) return "absent";
+    const standalone = hasStandaloneAgy(deps);
+    const t3Configs = discoverT3AgyMcpConfigs(deps.home, deps.env);
+    if (!standalone && t3Configs.length === 0) return "absent";
     return withAgyConfigLock(deps.home, () => {
-      const text = readAgy(p.agyMcp);
       const server = agyServer(deps.busBin);
       // agy S2b: pinned like the hook, default home too, so the oa_bus tools
       // read the conversation file the hook wrote, whatever agy's own env says.
       const home = agyHookHome(deps);
-      const next = upsertAgyMcp(text, NAME, server, home);
-      target(p.agyMcp);
-      const record = readRecord(p.record);
-      const made = missing(text.replace(/^\uFEFF/, ""), [["mcpServers"]]);
-      if (made.length > 0 && record[p.agyMcp] === undefined)
-        writeRecord(p.record, record, { ...record, [p.agyMcp]: made });
-      saveAgy(p.agyMcp, text, next, (d) => agyEntryIs(d, server, home));
-      // agy S2: the plugin whose SessionStart hook joins each conversation.
-      installAgyPlugin(
-        deps.home,
-        agyPluginFiles(deps.busBin, agyHookHome(deps)),
-      );
-      // agy S3: the one always-allow rule, for exactly the watcher's line.
-      installAgyRule(
-        deps.home,
-        p.busDir,
-        agyWatchCommand(deps.busBin, agyHookHome(deps)),
-      );
-      agyPagesStep(deps, notes);
+      if (standalone) {
+        const text = readAgy(p.agyMcp);
+        const next = upsertAgyMcp(text, NAME, server, home);
+        target(p.agyMcp);
+        const record = readRecord(p.record);
+        const made = missing(text.replace(/^\uFEFF/, ""), [["mcpServers"]]);
+        if (made.length > 0 && record[p.agyMcp] === undefined)
+          writeRecord(p.record, record, { ...record, [p.agyMcp]: made });
+        saveAgy(p.agyMcp, text, next, (d) => agyEntryIs(d, server, home));
+        // agy S2: the plugin whose SessionStart hook joins each conversation.
+        installAgyPlugin(
+          deps.home,
+          agyPluginFiles(deps.busBin, agyHookHome(deps)),
+        );
+        // agy S3: the one always-allow rule, for exactly the watcher's line.
+        installAgyRule(
+          deps.home,
+          p.busDir,
+          agyWatchCommand(deps.busBin, agyHookHome(deps)),
+        );
+        agyPagesStep(deps, notes);
+      }
+      const t3Home = resolveT3CodeHome(deps.env, deps.home);
+      let t3Succeeded = false;
+      const t3Errors: string[] = [];
+      for (const file of t3Configs) {
+        try {
+          const text = readT3Agy(file, t3Home);
+          const next = upsertAgyMcp(text, NAME, server, home);
+          const record = readRecord(p.record);
+          const made = missing(text.replace(/^\uFEFF/, ""), [["mcpServers"]]);
+          if (made.length > 0 && record[file] === undefined)
+            writeRecord(p.record, record, { ...record, [file]: made });
+          saveT3Agy(
+            file,
+            text,
+            next,
+            (d) => agyEntryIs(d, server, home),
+            t3Home,
+          );
+          t3Succeeded = true;
+          try {
+            notes.push(
+              ...installAgyEntries(t3AgyEntryIo(deps, file), agyTargets(deps))
+                .notes,
+            );
+          } catch (e) {
+            notes.push(
+              `could not set up the Open Artifacts entry in ${file}: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          t3Errors.push(msg);
+          notes.push(
+            `could not configure T3 Code Antigravity config ${file}: ${msg}`,
+          );
+        }
+      }
+      if (!standalone && !t3Succeeded && t3Errors.length > 0) {
+        throw new Error(t3Errors[0]);
+      }
       return "done" as const;
     });
+  },
+
+  async freehand(deps, notes) {
+    if (!hasFreehand(deps)) return "absent";
+    const r = installFreehand({
+      home: deps.home,
+      busHome: deps.busHome,
+      env: deps.env,
+      busBin: deps.busBin,
+      hub: signedOrigin(deps) ? undefined : deps.hub,
+    });
+    if (r.ok) pluginProxy(deps, "freehand").install();
+    notes.push(...r.notes);
+    if (!r.ok) throw new Error(r.notes[0] ?? "FreeHand config is malformed");
+    return "done";
+  },
+
+  async t3code(deps, notes) {
+    if (!hasT3Code(deps)) return "absent";
+    const r = await installT3Code({
+      home: deps.home,
+      busHome: deps.busHome,
+      env: deps.env,
+      which: deps.which,
+      exec: deps.exec,
+      fetch: deps.fetch,
+      openBrowser: deps.openBrowser,
+      ...(deps.t3codeOauth ? { preferOAuth: true } : {}),
+    });
+    notes.push(...r.notes);
+    if (!r.ok) {
+      if (r.authFailed) notes.push(T3CODE_AUTH_FAILED);
+      throw new Error(r.notes[0] ?? "Could not issue T3 Code token");
+    }
+    return "done";
   },
 };
 
@@ -1320,10 +1910,15 @@ const uninstall: Record<Harness, Step> = {
     const path = paths(deps).claude;
     // Nothing to remove: say nothing was removed, whatever the CLI exits with.
     // A file that cannot be read is no proof of that: the CLI gets its turn.
+    let claudeDoc: Doc | undefined;
     try {
-      if ((readDoc(path).mcpServers as Doc | undefined)?.[NAME] === undefined)
-        return "none";
+      claudeDoc = readDoc(path);
     } catch {}
+    if (claudeDoc !== undefined) {
+      const entry = (claudeDoc.mcpServers as Doc | undefined)?.[NAME];
+      if (entry === undefined) return "none";
+      if (isObj(entry) && !ownsMcpEntry(entry, deps)) return "none";
+    }
     if (deps.which("claude")) {
       const r = await run(deps, "claude", [
         "mcp",
@@ -1334,7 +1929,12 @@ const uninstall: Record<Harness, Step> = {
       ]);
       if (r.code === 0) return "done";
     }
+    // Always re-read after the CLI attempt so concurrent edits or re-pins to
+    // another bus home made during a failed CLI call are never clobbered.
     const doc = readDoc(path);
+    const entry = (doc.mcpServers as Doc | undefined)?.[NAME];
+    if (entry === undefined) return "none";
+    if (isObj(entry) && !ownsMcpEntry(entry, deps)) return "none";
     if (!save(path, doc, removeMcpServer(doc, NAME))) return "none";
     notes.push(`removed oa_bus from ${path} directly`);
     return "done";
@@ -1345,7 +1945,8 @@ const uninstall: Record<Harness, Step> = {
     // The entry goes back first: it is the user's, and works without the proxy.
     let restored = false;
     try {
-      restored = restoreOcEntry(ocEntryIo(deps));
+      restored = pluginProxy(deps, "opencode").restore();
+      restored = restoreOcEntry(ocEntryIo(deps)) || restored;
     } catch (e) {
       // The moved file stays, so a second uninstall can put it back.
       notes.push(
@@ -1362,32 +1963,81 @@ const uninstall: Record<Harness, Step> = {
     const edits = [...p.opencodeConfigs.filter(present), p.opencodeCli].map(
       (file) => {
         const before = readJsonc(file);
-        const next = prune(
+        if (file === p.opencodeCli) {
+          return {
+            file,
+            before,
+            next: prune(file, removePlugin(before, p.opencodePlugin)),
+            owned: true,
+            removeNested: false,
+            removeLegacy: false,
+          };
+        }
+        const doc = parseJsonc(before, file);
+        const mcp = doc.mcp;
+        if (mcp !== undefined && !isObj(mcp)) {
+          throw new Error("mcp is not an object");
+        }
+        const mcpServers = mcp?.servers;
+        if (mcpServers !== undefined && !isObj(mcpServers)) {
+          throw new Error("mcp.servers is not an object");
+        }
+        const ocOpts = {
+          envKey: "environment" as const,
+          argsKey: "command" as const,
+        };
+        const nested = mcpServers?.[NAME];
+        const legacy = mcp?.[NAME];
+        const removeNested =
+          nested !== undefined &&
+          (!isObj(nested) || ownsMcpEntry(nested, deps, ocOpts));
+        const removeLegacy =
+          legacy !== undefined &&
+          (!isObj(legacy) || ownsMcpEntry(legacy, deps, ocOpts));
+        const keptForeign =
+          (nested !== undefined && !removeNested) ||
+          (legacy !== undefined && !removeLegacy);
+        let next = before;
+        if (removeNested) {
+          next = removeJsoncValue(next, ["mcp", "servers", NAME]);
+        }
+        if (removeLegacy) {
+          next = removeJsoncValue(next, ["mcp", NAME]);
+        }
+        if (removeNested || removeLegacy || !keptForeign) {
+          next = prune(file, next);
+        }
+        return {
           file,
-          file === p.opencodeCli
-            ? removePlugin(before, p.opencodePlugin)
-            : removeOpencodeMcp(before, NAME),
-        );
-        return { file, before, next };
+          before,
+          next,
+          owned: removeNested || removeLegacy || !keptForeign,
+          removeNested,
+          removeLegacy,
+        };
       },
     );
     // Configs first, the plugin folder last: a failed save must not leave
     // cli.json pointing at a folder that is gone.
-    const saved = edits.map(({ file, before, next }) =>
-      saveText(file, before, next, (d) =>
-        file === p.opencodeCli
-          ? !listed(d, p.opencodePlugin)
-          : servers(d)?.[NAME] === undefined &&
-            (d.mcp as Doc | undefined)?.[NAME] === undefined,
-      ),
+    const saved = edits.map(
+      ({ file, before, next, removeNested, removeLegacy }) =>
+        saveText(file, before, next, (d) =>
+          file === p.opencodeCli
+            ? !listed(d, p.opencodePlugin)
+            : (!removeNested || servers(d)?.[NAME] === undefined) &&
+              (!removeLegacy ||
+                (d.mcp as Doc | undefined)?.[NAME] === undefined),
+        ),
     );
     const left = { ...record };
-    for (const { file } of edits) delete left[file];
+    for (const { file, owned } of edits) if (owned) delete left[file];
     writeRecord(p.record, record, left);
     const hadPlugin = existsSync(p.opencodePlugin);
     rmSync(p.opencodePlugin, { recursive: true, force: true });
-    const hadV1 = existsSync(p.opencodeV1Plugin);
-    rmSync(p.opencodeV1Plugin, { force: true });
+    const hadV1 =
+      existsSync(p.opencodeV1Plugin) &&
+      homed(p.opencodeV1Plugin, movedHome(deps));
+    if (hadV1) rmSync(p.opencodeV1Plugin, { force: true });
     const touchedV2 = saved.some(Boolean) || hadPlugin || restored;
     if (!touchedV2 && !hadV1) return "none";
     if (touchedV2 && deps.which("opencode"))
@@ -1397,8 +2047,9 @@ const uninstall: Record<Harness, Step> = {
   },
 
   async cyberstrike(deps) {
+    pluginProxy(deps, "cyberstrike").restore();
     const path = paths(deps).cyberstrikePlugin;
-    if (!existsSync(path)) return "none";
+    if (!existsSync(path) || !homed(path, movedHome(deps))) return "none";
     rmSync(path, { force: true });
     return "done";
   },
@@ -1408,7 +2059,8 @@ const uninstall: Record<Harness, Step> = {
     const io = piEntryIo(deps);
     let restored = false;
     try {
-      restored = restoreEntry(io);
+      restored = pluginProxy(deps, "pi").restore();
+      restored = restoreEntry(io) || restored;
     } catch (e) {
       // The extension and the moved file stay, so Pi keeps its Open Artifacts tools.
       notes.push(
@@ -1417,18 +2069,20 @@ const uninstall: Record<Harness, Step> = {
       throw new Error("kept the extension, the entry is still moved");
     }
     const path = paths(deps).pi;
-    if (!existsSync(path)) return restored ? "done" : "none";
+    if (!existsSync(path) || !homed(path, movedHome(deps)))
+      return restored ? "done" : "none";
     rmSync(path, { force: true });
     return "done";
   },
 
   async omp(deps, _notes, done) {
+    pluginProxy(deps, "omp").restore();
     rmSync(paths(deps).ompOrigin, { force: true });
     // Pi's step removed the one file both loaded, or kept it for the entry it could not put back.
     if (sharedFile(deps) && done.includes("pi")) return "done";
     if (sharedFile(deps) && existsSync(paths(deps).piEntry)) return "none";
     const path = paths(deps).omp;
-    if (!existsSync(path)) return "none";
+    if (!existsSync(path) || !homed(path, movedHome(deps))) return "none";
     rmSync(path, { force: true });
     return "done";
   },
@@ -1447,10 +2101,13 @@ const uninstall: Record<Harness, Step> = {
     }
     if (present(p.codex)) {
       const { text, doc } = readToml(p.codex);
-      const next = removeCodexEntry(p.codex, text, doc);
-      if (next !== text) {
-        writeAtomic(p.codex, next);
-        saved = true;
+      const entry = codexEntryOf(doc);
+      if (isObj(entry) && ownsMcpEntry(entry, deps)) {
+        const next = removeCodexEntry(p.codex, text, doc);
+        if (next !== text) {
+          writeAtomic(p.codex, next);
+          saved = true;
+        }
       }
     }
     const hook = uninstallCodexHook(
@@ -1466,10 +2123,12 @@ const uninstall: Record<Harness, Step> = {
   },
 
   async hermes(deps, notes) {
+    pluginProxy(deps, "hermes").restore();
     return uninstallHermes(deps, notes);
   },
 
   async openclaw(deps, notes) {
+    pluginProxy(deps, "openclaw").restore();
     return uninstallOpenclaw(deps, notes);
   },
 
@@ -1496,25 +2155,124 @@ const uninstall: Record<Harness, Step> = {
         agyWatchCommand(deps.busBin, agyHookHome(deps)),
       );
       const plugin = folder || rule;
-      if (!present(p.agyMcp)) return plugin || put ? "done" : "none";
-      const before = readAgy(p.agyMcp);
-      const record = readRecord(p.record);
-      const next = (record[p.agyMcp] ?? []).reduce(
-        removeAgyIfEmpty,
-        removeAgyMcp(before, NAME),
-      );
-      const saved = saveAgy(
-        p.agyMcp,
-        before,
-        next,
-        (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
-      );
-      if (record[p.agyMcp] !== undefined) {
-        const { [p.agyMcp]: _, ...left } = record;
-        writeRecord(p.record, record, left);
+      let saved = false;
+      if (present(p.agyMcp)) {
+        const before = readAgy(p.agyMcp);
+        const doc = parseAgyMcp(before, p.agyMcp);
+        const record = readRecord(p.record);
+        if (agyEntryOwnedForUninstall(doc, deps, true)) {
+          const next = (record[p.agyMcp] ?? []).reduce(
+            removeAgyIfEmpty,
+            removeAgyMcp(before, NAME),
+          );
+          saved = saveAgy(
+            p.agyMcp,
+            before,
+            next,
+            (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
+          );
+          if (record[p.agyMcp] !== undefined) {
+            const { [p.agyMcp]: _, ...left } = record;
+            writeRecord(p.record, record, left);
+          }
+        } else if (put && record[p.agyMcp] !== undefined) {
+          const next = (record[p.agyMcp] ?? []).reduce(
+            removeAgyIfEmpty,
+            before,
+          );
+          saved = saveAgy(p.agyMcp, before, next, () => true);
+          const { [p.agyMcp]: _, ...left } = record;
+          writeRecord(p.record, record, left);
+        }
       }
-      return saved || put || plugin ? "done" : "none";
+      const t3Home = resolveT3CodeHome(deps.env, deps.home);
+      let t3Changed = false;
+      const t3Errors: string[] = [];
+      for (const file of discoverT3AgyMcpConfigs(deps.home, deps.env)) {
+        try {
+          // Validate trust chain and JSON up front so a corrupt file fails once
+          // and never aborts cleanup of healthy sibling providers.
+          readT3Agy(file, t3Home);
+          let restoredProxy = false;
+          try {
+            const r = restoreAgyEntries(t3AgyEntryIo(deps, file));
+            if (r.restored.length > 0) {
+              t3Changed = true;
+              restoredProxy = true;
+            }
+            notes.push(...r.notes);
+          } catch (e) {
+            notes.push(
+              `could not put your Open Artifacts entry back in ${file}: ${e instanceof Error ? e.message : String(e)}`,
+            );
+          }
+          const before = readT3Agy(file, t3Home);
+          const doc = parseT3AgyMcp(before, file);
+          const record = readRecord(p.record);
+          if (agyEntryOwnedForUninstall(doc, deps, false)) {
+            const next = (record[file] ?? []).reduce(
+              removeAgyIfEmpty,
+              removeAgyMcp(before, NAME),
+            );
+            if (
+              saveT3Agy(
+                file,
+                before,
+                next,
+                (d) => (d.mcpServers as Doc | undefined)?.[NAME] === undefined,
+                t3Home,
+              )
+            ) {
+              t3Changed = true;
+            }
+            if (record[file] !== undefined) {
+              const { [file]: _, ...left } = record;
+              writeRecord(p.record, record, left);
+            }
+          } else if (restoredProxy && record[file] !== undefined) {
+            const next = (record[file] ?? []).reduce(removeAgyIfEmpty, before);
+            if (saveT3Agy(file, before, next, () => true, t3Home)) {
+              t3Changed = true;
+            }
+            const { [file]: _, ...left } = record;
+            writeRecord(p.record, record, left);
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          t3Errors.push(msg);
+          notes.push(
+            `could not clean up T3 Code Antigravity config ${file}: ${msg}`,
+          );
+        }
+      }
+      try {
+        rmdirSync(join(p.busDir, "t3-agy-pages-entries"));
+      } catch {}
+      if (saved || put || plugin || t3Changed) return "done";
+      if (t3Errors.length > 0) throw new Error(t3Errors[0]);
+      return "none";
     });
+  },
+
+  async freehand(deps, notes) {
+    pluginProxy(deps, "freehand").restore();
+    const r = uninstallFreehand({
+      home: deps.home,
+      busHome: deps.busHome,
+      busBin: deps.busBin,
+      env: deps.env,
+    });
+    notes.push(...r.notes);
+    return r.changed ? "done" : "none";
+  },
+
+  async t3code(deps, notes) {
+    const r = uninstallT3Code({
+      home: deps.home,
+      busHome: deps.busHome,
+    });
+    notes.push(...r.notes);
+    return r.changed ? "done" : "none";
   },
 };
 
@@ -1527,10 +2285,12 @@ async function each(
   const folder: Harness[] = [];
   const absent: Harness[] = [];
   const skipped: Skipped[] = [];
+  let opencodeChanged = false;
   for (const h of HARNESSES) {
     try {
       const r = await steps[h](deps, notes, done);
-      if (r === "done") done.push(h);
+      if (r === "opencode-restart") opencodeChanged = true;
+      if (r === "done" || r === "opencode-restart") done.push(h);
       if (r === "folder") folder.push(h);
       if (r === "absent") absent.push(h);
     } catch (e) {
@@ -1540,8 +2300,10 @@ async function each(
       });
     }
   }
-  return { done, folder, absent, skipped };
+  return { done, folder, absent, skipped, opencodeChanged };
 }
+
+const T3CODE_AUTH_FAILED = "t3code-auth-failed";
 
 /** Notes the commands do not already show with their own line (a flag of the result). */
 export const unshownNotes = (notes: string[]) =>
@@ -1551,6 +2313,7 @@ export const unshownNotes = (notes: string[]) =>
       n !== HERMES_NO_CLI &&
       n !== OPENCLAW_NO_CLI &&
       n !== OPENCLAW_NIX &&
+      n !== T3CODE_AUTH_FAILED &&
       // The service line says it, and the removal is already in "Removed from".
       n !== OC_RESTARTED &&
       n !== OC_MANUAL &&
@@ -1560,12 +2323,107 @@ export const unshownNotes = (notes: string[]) =>
       !n.startsWith("removed oa_bus from "),
   );
 
+/** Wire the enrolled target. Returns whether the v2 OpenCode service needs a restart. */
+export async function wireAddedProxy(
+  deps: ProxyDeps,
+  harnesses: Harness[],
+  target: { origin: string; name: string },
+  notes: string[],
+) {
+  const d = { ...deps, hub: target.origin };
+  if (
+    !enrolledProxyTargets(d.busHome ?? join(d.home, ".oa-bus")).some(
+      (t) => t.origin === target.origin && t.name === target.name,
+    )
+  )
+    return false;
+  const defaultName = `open-artifacts-${target.name}`;
+  let restart = false;
+  for (const h of harnesses) {
+    try {
+      if (h === "claude") {
+        const io = proofIo(d);
+        io.file = readProofRecord(io.record).config ?? io.file;
+        notes.push(
+          ...installProof(io, target.origin, d.busBin, movedHome(d), {
+            machine: true,
+            defaultName,
+            configDir: d.env?.CLAUDE_CONFIG_DIR,
+            instance: { name: target.name, hub: target.origin },
+            stopped: stoppedBus(d, false),
+          }).notes,
+        );
+      } else if (h === "antigravity") {
+        await withAgyConfigLock(d.home, () => {
+          const t3Configs = discoverT3AgyMcpConfigs(d.home, d.env);
+          if (present(paths(d).agyMcp) || t3Configs.length === 0) {
+            const io = agyEntryIo(d);
+            if (io.machine)
+              notes.push(
+                ...installAgyEntries(io, [{ ...target, create: true }]).notes,
+              );
+          }
+          for (const file of t3Configs) {
+            try {
+              const io = t3AgyEntryIo(d, file);
+              if (io.machine)
+                notes.push(
+                  ...installAgyEntries(io, [{ ...target, create: true }]).notes,
+                );
+            } catch (e) {
+              notes.push(
+                `antigravity: could not wire ${target.origin} in ${file}: ${e instanceof Error ? e.message : String(e)}`,
+              );
+            }
+          }
+        });
+      } else if (h === "codex") {
+        await codexEntryStep(d, notes, defaultName);
+      } else if (h === "t3code") {
+      } else {
+        if (h === "omp" && sharedFile(d) && harnesses.includes("pi")) continue;
+        if (h === "pi") {
+          const io = piEntryIo(d);
+          if (movedPiOrigin(io) === target.origin) restoreEntry(io);
+        }
+        const version =
+          h === "opencode" ? await opencodeVersion(d.exec) : undefined;
+        if (h === "opencode" && !version)
+          throw new Error("could not read OpenCode version");
+        const v2 = version !== undefined && supportsPromptId(version);
+        if (h === "opencode" && !v2 && !supportsOpenCodeV1(version)) continue;
+        if ((h === "opencode" && !v2) || h === "cyberstrike")
+          opencodeV1Origin(deps, notes);
+        if (pluginProxy(d, h, v2).install(defaultName) && v2) restart = true;
+      }
+    } catch (e) {
+      notes.push(
+        `${h}: could not wire ${target.origin}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+  return restart;
+}
+
 /** Registers Open Artifacts bus with every harness on PATH; a broken one is skipped, never clobbered. */
 export async function installAdapters(
   deps: AdapterDeps,
 ): Promise<InstallResult> {
   const notes: string[] = [];
-  const { done, absent, skipped } = await each(install, deps, notes);
+  const signed = machineProxyOrigin(deps.busHome ?? join(deps.home, ".oa-bus"));
+  const { done, absent, skipped, opencodeChanged } = await each(
+    install,
+    deps.hub === undefined && signed ? { ...deps, hub: signed } : deps,
+    notes,
+  );
+  let restart = opencodeChanged;
+  for (const { origin, name } of enrolledProxyTargets(
+    deps.busHome ?? join(deps.home, ".oa-bus"),
+  )) {
+    if (name && (await wireAddedProxy(deps, done, { origin, name }, notes)))
+      restart = true;
+  }
+  await restartOpencode(deps, notes, restart);
   return {
     installed: done,
     absent,
@@ -1584,6 +2442,12 @@ export async function installAdapters(
     hermesRestart: done.includes("hermes"),
     openclawRestart: done.includes("openclaw"),
     openclawNix: notes.includes(OPENCLAW_NIX),
+    ...(notes.includes(T3CODE_AUTH_FAILED) &&
+    skipped.find((s) => s.harness === "t3code")
+      ? {
+          t3codeAuthFailed: skipped.find((s) => s.harness === "t3code")?.reason,
+        }
+      : {}),
   };
 }
 
@@ -1701,7 +2565,11 @@ export function checkAdapters(
               deps.which(h) && !openclawNix(deps.env)
             : h === "antigravity"
               ? hasAgy(deps)
-              : deps.which(h))
+              : h === "freehand"
+                ? hasFreehand(deps)
+                : h === "t3code"
+                  ? hasT3Code(deps)
+                  : deps.which(h))
       ? "absent"
       : safely(ok)
         ? "configured"
@@ -1762,23 +2630,278 @@ export function checkAdapters(
           deps.openclawPlugin ?? OPENCLAW_PLUGIN,
         ) === "current",
     ),
-    antigravity: state(
-      "antigravity",
-      () =>
-        agyEntryIs(
-          parseAgyMcp(readFileSync(p.agyMcp, "utf8"), p.agyMcp),
+    antigravity: state("antigravity", () => {
+      const standaloneOk =
+        !hasStandaloneAgy(deps) ||
+        (agyEntryIs(
+          parseAgyMcp(
+            readRegularFileNonBlocking(p.agyMcp, { noFollow: true }),
+            p.agyMcp,
+          ),
           deps.busBin === undefined ? undefined : agyServer(deps.busBin),
           agyHookHome(deps),
         ) &&
-        // agy S2: and the plugin whose hook joins each conversation.
-        agyPluginState(
-          deps.home,
-          deps.busBin === undefined
-            ? undefined
-            : agyPluginFiles(deps.busBin, agyHookHome(deps)),
-        ) === "current",
+          // agy S2: and the plugin whose hook joins each conversation.
+          agyPluginState(
+            deps.home,
+            deps.busBin === undefined
+              ? undefined
+              : agyPluginFiles(deps.busBin, agyHookHome(deps)),
+          ) === "current");
+      return standaloneOk && t3AgyConfigsConfigured(deps);
+    }),
+    freehand: state("freehand", () =>
+      isFreehandConfigured({
+        home: deps.home,
+        busHome: deps.busHome,
+        ...(deps.busBin !== undefined ? { busBin: deps.busBin } : {}),
+        env: deps.env,
+      }),
+    ),
+    t3code: state(
+      "t3code",
+      () =>
+        isT3CodeConfigured({
+          home: deps.home,
+          busHome: deps.busHome,
+        }) && t3AgyConfigsConfigured(deps),
     ),
   };
+}
+
+export type T3AgyConfigProblem =
+  | { file: string; problem: "missing-config" }
+  | { file: string; problem: "untrusted"; reason: string }
+  | { file: string; problem: "malformed" }
+  | { file: string; problem: "disabled" }
+  | { file: string; problem: "missing-oa-bus" }
+  | { file: string; problem: "missing-proxy"; origin: string }
+  | {
+      file: string;
+      problem: "missing-executable";
+      name: string;
+      missing: string;
+    };
+
+function t3ExecutableExists(
+  part: string,
+  isPrimaryCommand: boolean,
+  which?: (cmd: string) => boolean,
+): boolean {
+  if (part.trim() === "") return false;
+  if (isAbsolute(part)) {
+    try {
+      const st = statSync(part);
+      if (!st.isFile()) return false;
+      if (isPrimaryCommand && process.platform !== "win32") {
+        accessSync(part, constants.X_OK);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return which ? which(part) : true;
+}
+
+function t3EntryMissingExecutable(
+  entry: Doc,
+  subcommandIdx: number,
+  which?: (cmd: string) => boolean,
+): string | undefined {
+  if (typeof entry.command !== "string" || entry.command.trim() === "") {
+    return "(empty command)";
+  }
+  if (!t3ExecutableExists(entry.command, true, which)) return entry.command;
+  const args = Array.isArray(entry.args) ? (entry.args as unknown[]) : [];
+  for (const part of args.slice(0, subcommandIdx)) {
+    if (typeof part !== "string" || !part || part.startsWith("-")) continue;
+    if (!t3ExecutableExists(part, false, which)) return part;
+  }
+  return undefined;
+}
+
+/**
+ * Read-only, for checkAdapters and doctor: inspects all discovered T3 Code
+ * isolated Antigravity provider directories and `mcp_config.json` files and
+ * reports missing `config/mcp_config.json`, malformed JSON (including non-empty
+ * whitespace-only files), missing `oa_bus`, disabled `oa_bus`, missing enrolled
+ * `mcp-artifacts` proxy entries, and commands pointing to nonexistent executables.
+ */
+export function inspectT3AgyConfigs(
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env"> & {
+    busBin?: string[];
+    which?: (cmd: string) => boolean;
+  },
+): { configs: string[]; problems: T3AgyConfigProblem[] } {
+  const providers = discoverT3AgyProviders(deps.home, deps.env);
+  if (providers.length === 0) return { configs: [], problems: [] };
+  const t3Home = resolveT3CodeHome(deps.env, deps.home);
+  const p = paths(deps as AdapterDeps);
+  const targets = enrolledProxyTargets(p.busDir);
+  const server = deps.busBin === undefined ? undefined : agyServer(deps.busBin);
+  const hookHome = agyHookHome(deps);
+  const moved = movedHome(deps);
+  const configs: string[] = [];
+  const problems: T3AgyConfigProblem[] = [];
+
+  for (const provider of providers) {
+    if (provider.status === "missing-config") {
+      problems.push({ file: provider.mcpFile, problem: "missing-config" });
+      continue;
+    }
+    if (provider.status === "untrusted") {
+      problems.push({
+        file: provider.mcpFile,
+        problem: "untrusted",
+        reason: provider.reason,
+      });
+      continue;
+    }
+    const file = provider.mcpFile;
+    configs.push(file);
+    let doc: Doc;
+    try {
+      doc = parseT3AgyMcp(readRegularNoFollow(file, { rootDir: t3Home }), file);
+    } catch {
+      problems.push({ file, problem: "malformed" });
+      continue;
+    }
+    const mcpServers = doc.mcpServers;
+    if (
+      mcpServers !== undefined &&
+      (typeof mcpServers !== "object" ||
+        mcpServers === null ||
+        Array.isArray(mcpServers))
+    ) {
+      problems.push({ file, problem: "malformed" });
+      continue;
+    }
+    const map = (mcpServers as Doc | undefined) ?? {};
+    const oa = map[NAME] as Doc | undefined;
+    if (oa !== undefined && !isObj(oa)) {
+      problems.push({ file, problem: "malformed" });
+      continue;
+    }
+    if (!agyEntryIs(doc, server, hookHome)) {
+      problems.push({ file, problem: "missing-oa-bus" });
+    } else if (oa?.disabled === true) {
+      problems.push({ file, problem: "disabled" });
+    } else if (oa) {
+      const args = Array.isArray(oa.args) ? (oa.args as unknown[]) : [];
+      const mcpIdx = args.lastIndexOf("mcp");
+      const missingBin = t3EntryMissingExecutable(
+        oa,
+        mcpIdx >= 0 ? mcpIdx : 0,
+        deps.which,
+      );
+      if (missingBin !== undefined) {
+        problems.push({
+          file,
+          problem: "missing-executable",
+          name: NAME,
+          missing: missingBin,
+        });
+      }
+    }
+    for (const [name, e] of Object.entries(map)) {
+      if (!isObj(e) || e.disabled === true) continue;
+      if (!Array.isArray(e.args)) continue;
+      const args = e.args as unknown[];
+      const proxyIdx = Math.max(
+        args.lastIndexOf("mcp-artifacts"),
+        args.lastIndexOf("mcp-proxy"),
+      );
+      if (proxyIdx < 0) continue;
+      const missingBin = t3EntryMissingExecutable(e, proxyIdx, deps.which);
+      if (missingBin !== undefined) {
+        problems.push({
+          file,
+          problem: "missing-executable",
+          name,
+          missing: missingBin,
+        });
+      }
+    }
+    for (const t of targets) {
+      const hasProxy = Object.values(map).some(
+        (e) =>
+          isObj(e) &&
+          isProxy(e, t.origin) &&
+          e.disabled !== true &&
+          (isObj(e.env) ? e.env.OA_BUS_HOME : undefined) === moved,
+      );
+      if (!hasProxy) {
+        problems.push({ file, problem: "missing-proxy", origin: t.origin });
+      }
+    }
+  }
+  return { configs, problems };
+}
+
+function t3AgyConfigsConfigured(
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env"> & {
+    busBin?: string[];
+    which?: (cmd: string) => boolean;
+  },
+): boolean {
+  const { problems } = inspectT3AgyConfigs(deps);
+  return problems.length === 0;
+}
+
+/**
+ * Returns `true` when standalone Antigravity or ANY discovered trusted T3 Code
+ * Antigravity provider config is wired to this bus home (even if a sibling
+ * provider config is corrupt, untrusted, or unwired). Used by `wiredTo()` so
+ * `uninstall()` still runs `unwire()` and cleans healthy providers while
+ * `doctor` continues reporting every broken sibling via `inspectT3AgyConfigs`.
+ */
+export function isAntigravityWired(
+  deps: Pick<AdapterDeps, "home" | "busHome" | "env">,
+): boolean {
+  const p = paths(deps as AdapterDeps);
+  const hookHome = agyHookHome(deps);
+  const moved = movedHome(deps);
+  const targets = enrolledProxyTargets(p.busDir);
+  const hasHomeProxy = (map: Doc) =>
+    targets.some((t) =>
+      Object.values(map).some(
+        (e) =>
+          isObj(e) &&
+          isProxy(e, t.origin) &&
+          (isObj(e.env) ? e.env.OA_BUS_HOME : undefined) === moved,
+      ),
+    );
+
+  if (present(p.agyMcp)) {
+    try {
+      const doc = parseAgyMcp(
+        readRegularFileNonBlocking(p.agyMcp, { noFollow: true }),
+        p.agyMcp,
+      );
+      if (agyEntryIs(doc, undefined, hookHome)) return true;
+      const map = isObj(doc.mcpServers) ? doc.mcpServers : {};
+      if (hasHomeProxy(map)) return true;
+    } catch {}
+  }
+
+  // Even if standalone mcp_config.json is missing, unreadable, or a symlink,
+  // a managed Antigravity plugin pinned to this bus home still requires cleanup on uninstall.
+  if (isAgyPluginOwnedBy(deps.home, hookHome)) return true;
+
+  const t3Home = resolveT3CodeHome(deps.env, deps.home);
+  for (const file of discoverT3AgyMcpConfigs(deps.home, deps.env)) {
+    try {
+      const doc = parseT3AgyMcp(
+        readRegularNoFollow(file, { rootDir: t3Home }),
+        file,
+      );
+      if (agyEntryIs(doc, undefined, hookHome)) return true;
+      const map = isObj(doc.mcpServers) ? doc.mcpServers : {};
+      if (hasHomeProxy(map)) return true;
+    } catch {}
+  }
+  return false;
 }
 
 /**
@@ -1789,25 +2912,33 @@ export function agyProblem(
   deps: Pick<AdapterDeps, "home" | "busHome" | "env">,
 ): { file: string; problem: "malformed" | "disabled" } | undefined {
   const file = paths(deps as AdapterDeps).agyMcp;
-  if (!present(file)) return undefined;
-  try {
-    const doc = parseAgyMcp(readFileSync(file, "utf8"), file);
-    const servers = doc.mcpServers;
-    if (
-      servers !== undefined &&
-      (typeof servers !== "object" ||
-        servers === null ||
-        Array.isArray(servers))
-    )
+  if (present(file)) {
+    try {
+      const doc = parseAgyMcp(readRegularFileNonBlocking(file), file);
+      const servers = doc.mcpServers;
+      if (
+        servers !== undefined &&
+        (typeof servers !== "object" ||
+          servers === null ||
+          Array.isArray(servers))
+      )
+        return { file, problem: "malformed" };
+      const e = (servers as Doc | undefined)?.[NAME] as Doc | undefined;
+      if (e !== undefined && (typeof e !== "object" || e === null))
+        return { file, problem: "malformed" };
+      if (e?.disabled === true) return { file, problem: "disabled" };
+    } catch {
       return { file, problem: "malformed" };
-    const e = (servers as Doc | undefined)?.[NAME] as Doc | undefined;
-    if (e !== undefined && (typeof e !== "object" || e === null))
-      return { file, problem: "malformed" };
-    if (e?.disabled === true) return { file, problem: "disabled" };
-    return undefined;
-  } catch {
-    return { file, problem: "malformed" };
+    }
   }
+  const t3 = inspectT3AgyConfigs(deps);
+  const bad = t3.problems.find(
+    (pr) => pr.problem === "malformed" || pr.problem === "disabled",
+  );
+  if (bad && (bad.problem === "malformed" || bad.problem === "disabled")) {
+    return { file: bad.file, problem: bad.problem };
+  }
+  return undefined;
 }
 
 /** #1856: the Codex proxy entry's program is gone (oa-bus moved or removed). */

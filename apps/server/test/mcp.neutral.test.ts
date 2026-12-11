@@ -7,7 +7,16 @@ import { BANG_RULE } from "../src/mcp/skill-common.js";
 import { SKILL_PARTS } from "../src/mcp/skill-template.js";
 import { TOOL_DEFS } from "../src/mcp/tool-defs.js";
 import { login } from "./helpers.js";
-import { APP, callWorker, connect, E } from "./mcp-helpers.js";
+import {
+  APP,
+  BUS_TOOLS,
+  callWorker,
+  connect,
+  E,
+  GITHUB_TOOLS,
+  SPACES_TOOLS,
+  TOOLS,
+} from "./mcp-helpers.js";
 
 const VENDOR = /claude|anthropic|openai|chatgpt/i;
 
@@ -41,6 +50,7 @@ describe("MCP surface is vendor-neutral", () => {
   it("tool defs, instructions and runtime doc", () => {
     for (const t of TOOL_DEFS) {
       expect(t.name).not.toMatch(VENDOR);
+      expect(t.annotations.title).not.toMatch(VENDOR);
       expect(t.description).not.toMatch(VENDOR);
     }
     for (const plan of ["free", "paid"] as const) {
@@ -54,12 +64,11 @@ describe("MCP surface is vendor-neutral", () => {
   });
 
   it.each([
-    // The bus's tool too: the test pool binds BUS_HUB (#1372), plus 5 GitHub tools (#2619).
-    ["spaces off", "", 42],
-    ["spaces on", "spaces", 43],
+    ["spaces off", "", TOOLS],
+    ["spaces on", "spaces", SPACES_TOOLS],
   ] as const)(
     "everything the server sends (%s): tools, schemas, instructions, resources",
-    async (_, features, n) => {
+    async (_, features, names) => {
       const u = await login(
         `neutral-${newId().slice(0, 6).toLowerCase()}@x.com`,
       );
@@ -67,7 +76,9 @@ describe("MCP surface is vendor-neutral", () => {
         env: E({ FEATURES: features }),
       });
       const { tools } = await c.listTools();
-      expect(tools).toHaveLength(n);
+      expect(tools.map(({ name }) => name).sort()).toEqual(
+        [...names, ...BUS_TOOLS, ...GITHUB_TOOLS].sort(),
+      );
       for (const t of tools) expect(JSON.stringify(t)).not.toMatch(VENDOR);
       const instructions = c.getInstructions() ?? "";
       expect(instructions.length).toBeGreaterThan(0);

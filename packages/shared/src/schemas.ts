@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_RUNTIME_FLAGS, RuntimeFlagsSchema } from "./flags.js";
-import { FORMATS, STORED_FORMATS } from "./formats.js";
+import { FORMATS, type Format, STORED_FORMATS } from "./formats.js";
 import { PlanViewSchema } from "./hosted/billing.js";
 import {
   ArtifactCanSchema,
@@ -25,6 +25,9 @@ import {
 } from "./limits.js";
 import { findCaseCollision, normalizePath } from "./paths.js";
 import { PersonHandleSchema } from "./person-handle.js";
+import { PresenterNotesSchema } from "./slides.js";
+import { isValidSlug, SLUG_MAX_LENGTH } from "./slug.js";
+import { STREAM_MAX_CAPABILITY_NAMES, StreamNameSchema } from "./streams.js";
 import { utf8Exceeds } from "./utf8.js";
 import {
   PRESENCE_ACTIVITY_MAX,
@@ -109,6 +112,10 @@ export const CapabilitiesSchema = z.object({
   db: z.boolean().default(false),
   viewer: z.boolean().default(false),
   storage: z.boolean().default(false),
+  streams: z
+    .array(StreamNameSchema)
+    .max(STREAM_MAX_CAPABILITY_NAMES)
+    .optional(),
 });
 export type Capabilities = z.infer<typeof CapabilitiesSchema>;
 
@@ -116,6 +123,10 @@ export const CapabilitiesPatchSchema = z.strictObject({
   db: z.boolean().optional(),
   viewer: z.boolean().optional(),
   storage: z.boolean().optional(),
+  streams: z
+    .array(StreamNameSchema)
+    .max(STREAM_MAX_CAPABILITY_NAMES)
+    .optional(),
 });
 export type CapabilitiesPatch = z.infer<typeof CapabilitiesPatchSchema>;
 
@@ -182,7 +193,9 @@ export type PublishEdit = z.infer<typeof PublishEditSchema>;
 /** Most edits in one publish. */
 export const MAX_EDITS = 64;
 
-const publishShape = (format: typeof FormatSchema) =>
+const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
+  format: T,
+) =>
   z.strictObject({
     id: z.string().optional(),
     title: z.string().trim().min(1).max(200).optional(),
@@ -193,6 +206,8 @@ const publishShape = (format: typeof FormatSchema) =>
     entry: z.string().optional(),
     language: z.string().optional(),
     message: z.string().max(500).optional(),
+    /** Editor-only, versioned speaker notes; never included in bundle files. */
+    presenterNotes: PresenterNotesSchema.optional(),
     visibility: VisibilitySchema.optional(),
     capabilities: CapabilitiesPatchSchema.optional(),
     /** #681: who may change live data. Wins over allowAnonymousWrites. */
@@ -230,6 +245,19 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     folderId: z.string().optional(),
     /**
+     * #1499 Slice 2A: slash-separated path of an existing non-sealed folder
+     * (e.g. "Engineering/RFCs") in the target space. Create only; ignored/404
+     * when `folders.enabled` is off. Never resolves sealed folders.
+     */
+    folderPath: z.string().max(500).optional(),
+    /**
+     * #1499 Slice 2A: when true on create (without folderId/folderPath) and
+     * `folders.enabled` is on, automatically file into the best-matching
+     * non-sealed folder in the target space when confidence is sufficient.
+     * Strictly never files into sealed folders.
+     */
+    autoFile: z.boolean().optional(),
+    /**
      * #1216: publish only if this is still the artifact's current version, else
      * 409 version_conflict (the message gives the current version). Needs `id`.
      * A settings-only publish with it is 400 (it creates no version).
@@ -244,7 +272,8 @@ const publishShape = (format: typeof FormatSchema) =>
      */
     edits: z.array(PublishEditSchema).min(1).max(MAX_EDITS).optional(),
   });
-const PublishShape = publishShape(FormatSchema);
+const PublishFormatSchema = FormatSchema.exclude(["design"]);
+const PublishShape = publishShape(PublishFormatSchema);
 
 const refinePublish =
   (tool: boolean) =>
@@ -256,6 +285,16 @@ const refinePublish =
     // The MCP tool takes neither with an id: a settings-only update (#681 D),
     // checked by the server (publishSettings).
     const hasEdits = v.edits !== undefined;
+    if (v.presenterNotes !== undefined) {
+      if (v.format !== "slides")
+        issue("presenterNotes require explicit format: slides", [
+          "presenterNotes",
+        ]);
+      if (!hasFiles)
+        issue("presenterNotes require a complete Slides files bundle", [
+          "presenterNotes",
+        ]);
+    }
     const settingsOnly =
       tool && v.id !== undefined && !hasContent && !hasFiles && !hasEdits;
     // #1100: a new doc may start empty (no content).
@@ -354,16 +393,20 @@ export const PublishToolInputSchema = PublishShape.superRefine(
 export const DOCS_UNAVAILABLE_MESSAGE =
   "Docs aren't available yet. Publish markdown instead, or leave format out.";
 export const PublishToolInputNoDocSchema = publishShape(
-  z.enum(STORED_FORMATS, {
-    error: (iss) =>
-      iss.input === "doc" ? DOCS_UNAVAILABLE_MESSAGE : undefined,
-  }) as unknown as typeof FormatSchema,
+  z.enum(
+    [...STORED_FORMATS.filter((format) => format !== "design"), "slides"],
+    {
+      error: (iss) =>
+        iss.input === "doc" ? DOCS_UNAVAILABLE_MESSAGE : undefined,
+    },
+  ) as unknown as typeof PublishFormatSchema,
 ).superRefine(refinePublish(true));
 /** @deprecated Retained as an API alias; Docs are available on every plan. */
 export const PublishToolInputNeedPaidSchema = PublishToolInputSchema;
 export type PublishInput = z.infer<typeof PublishInputSchema>;
 
 export const PublishResultSchema = z.object({
+  format: z.literal("design").optional(),
   id: z.string(),
   version: z.number().int(),
   url: z.string().url(),
@@ -400,6 +443,14 @@ export const PageAgentSchema = z.object({
     .optional(),
 });
 export type PageAgent = z.infer<typeof PageAgentSchema>;
+
+/** A folder reference: id, name and parent only (rule 10: shown only to a caller with a level on it). */
+export const FolderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  parentId: z.string().nullable(),
+});
+export type FolderSummary = z.infer<typeof FolderSummarySchema>;
 
 export const ArtifactSummarySchema = z.object({
   archived: z.boolean().optional(),
@@ -463,6 +514,20 @@ export const ArtifactSummarySchema = z.object({
    * names them ("Shared by {name} · You're a guest").
    */
   sharedBy: z.object({ name: z.string() }).optional(),
+  /** #3997: human-readable URL slug (present when artifacts.slug_urls is on). */
+  slug: z.string().optional(),
+  /** #3997: slugged artifact path `/@<handle>/<slug>` when owner has a handle and artifacts.slug_urls is on. */
+  slugUrl: z.string().optional(),
+  /** #1499 Slice 2A: the page's live folder (rule 10: only when folders.enabled is on and caller has folder access). */
+  folder: FolderSummarySchema.optional(),
+  /** #1499 Slice 2A: visible folder breadcrumb from the highest folder the caller can open down to `folder`. */
+  folderBreadcrumb: z.array(FolderSummarySchema).optional(),
+  /** #1499 Slice 2A: true when the page lives inside a sealed folder (cannot be moved). */
+  folderSealed: z.boolean().optional(),
+  /** #3846: true when a global memory item is loaded always-on at every session start. */
+  alwaysOn: z.boolean().optional(),
+  /** #3846: character count of a memory item's rule text (used for always-on display). */
+  chars: z.number().int().min(0).optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -526,10 +591,11 @@ export type VersionInfo = z.infer<typeof VersionInfoSchema>;
 
 /**
  * A connection, as `versions.agent_via` records it: `g:<grantId>` (an OAuth
- * grant) or `t:<tokenId>` (a personal access token). Both ids are 16
- * characters today (the OAuth provider's [A-Za-z0-9_-], newId's base58).
+ * grant), `t:<tokenId>` (a personal access token), or `m:<machineId>` (a bus
+ * machine token). Ids are 16 characters today (the OAuth provider's
+ * [A-Za-z0-9_-], newId's base58).
  */
-export const AgentViaSchema = z.string().regex(/^[gt]:[A-Za-z0-9_-]{1,64}$/);
+export const AgentViaSchema = z.string().regex(/^[gtm]:[A-Za-z0-9_-]{1,64}$/);
 
 /** #3292 S4: Library "Who can see" filter chips (disjoint partition of visible pages). */
 export const AudienceFilterSchema = z.enum([
@@ -558,6 +624,10 @@ export const OwnerCandidateQuerySchema = z.strictObject({
   q: z.string().trim().max(40).optional(),
   owners: OwnerIdsSchema.optional(),
 });
+/** Allowlisted Library sort order for GET /api/v1/artifacts (#4163). */
+export const ListSortSchema = z.enum(["updated", "created", "title"]);
+export type ListSort = z.infer<typeof ListSortSchema>;
+
 /**
  * GET R.artifacts. scope "mine" = the caller's personal space; "space" = one
  * space (needs spaceId, 400 without); "spaces" = every shared space the
@@ -598,6 +668,8 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
       includeDeleted: z.union([z.boolean(), z.stringbool()]).default(false),
       /** #1535: needs_answer = open asks addressed to the caller. */
       filter: z.enum(["needs_answer"]).optional(),
+      /** #4163: server-side paginated ordering (default "updated"). */
+      sort: ListSortSchema.optional(),
       /**
        * Artifacts with any version from this connection (AgentViaSchema). Only
        * the caller's own grant or token matches; any other is an empty page.
@@ -610,7 +682,10 @@ const listQuery = <F extends typeof FormatSchema, L extends z.ZodTypeAny>(
     });
 const restListLimit = z.coerce.number().int().min(1).max(100).default(25);
 const mcpListLimit = z.coerce.number().int().min(1).max(100).optional();
-const noDocFormat = z.enum(STORED_FORMATS) as unknown as typeof FormatSchema;
+const noDocFormat = z.enum([
+  ...STORED_FORMATS,
+  "slides",
+]) as unknown as typeof FormatSchema;
 
 export const ListQuerySchema = listQuery(FormatSchema, restListLimit);
 /** ListQuerySchema without the doc format filter, while docs are unavailable (#2140). */
@@ -724,14 +799,6 @@ export const FolderSchema = z.object({
 });
 export type Folder = z.infer<typeof FolderSchema>;
 
-/** A folder reference: id, name and parent only (rule 10: shown only to a caller with a level on it). */
-export const FolderSummarySchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  parentId: z.string().nullable(),
-});
-export type FolderSummary = z.infer<typeof FolderSummarySchema>;
-
 /** Explicit folder action permissions computed from server authority rules. */
 export const FolderCanSchema = z.object({
   rename: z.boolean(),
@@ -743,6 +810,40 @@ export const FolderCanSchema = z.object({
 });
 export type FolderCan = z.infer<typeof FolderCanSchema>;
 
+/** #3846: per-scope capacity stats for a sealed Memory folder or project subfolder. */
+export const MemoryScopeStatsSchema = z.object({
+  itemCount: z.number().int().min(0),
+  itemLimit: z.number().int().min(1),
+  bytes: z.number().int().min(0),
+  bytesLimit: z.number().int().min(1),
+  projectKey: z.string().optional(),
+});
+export type MemoryScopeStats = z.infer<typeof MemoryScopeStatsSchema>;
+
+/** #3846: per-item memory metadata (always-on state & char count). */
+export const MemoryItemMetaSchema = z.object({
+  alwaysOn: z.boolean().optional(),
+  chars: z.number().int().min(0).optional(),
+  bytes: z.number().int().min(0).optional(),
+});
+export type MemoryItemMeta = z.infer<typeof MemoryItemMetaSchema>;
+
+/** #3846: sealed Memory folder metadata (always-on char meter, scope caps, project keys). */
+export const FolderMemoryMetaSchema = z.object({
+  scope: z.enum(["global", "project"]),
+  alwaysOnCount: z.number().int().min(0),
+  alwaysOnChars: z.number().int().min(0),
+  alwaysOnLimit: z.number().int().min(1),
+  itemCount: z.number().int().min(0),
+  itemLimit: z.number().int().min(1),
+  bytes: z.number().int().min(0),
+  bytesLimit: z.number().int().min(1),
+  projectKey: z.string().optional(),
+  subfolders: z.record(z.string(), MemoryScopeStatsSchema).optional(),
+  items: z.record(z.string(), MemoryItemMetaSchema).optional(),
+});
+export type FolderMemoryMeta = z.infer<typeof FolderMemoryMetaSchema>;
+
 /** GET R.folder(id): the folder, the caller's level on it and the breadcrumb they may see. */
 export const FolderDetailSchema = FolderSchema.extend({
   /** The caller's level on the folder (rule 9). */
@@ -751,6 +852,8 @@ export const FolderDetailSchema = FolderSchema.extend({
   breadcrumb: z.array(FolderSummarySchema),
   /** Explicit action permissions computed from server authority rules. */
   can: FolderCanSchema.optional(),
+  /** #3846: present on sealed Memory folders when memory.enabled is on. */
+  memory: FolderMemoryMetaSchema.optional(),
 });
 export type FolderDetail = z.infer<typeof FolderDetailSchema>;
 
@@ -832,6 +935,68 @@ export type MoveArtifactFolderInput = z.infer<
   typeof MoveArtifactFolderInputSchema
 >;
 
+/** POST R.suggestFolder: smart non-sealed folder suggestions for publishing/filing (#1499 Slice 2A). */
+export const SuggestFolderInputSchema = z.strictObject({
+  title: z.string().max(200).optional(),
+  description: z.string().max(1000).optional(),
+  format: FormatSchema.optional(),
+  spaceId: z.string().optional(),
+  limit: z.number().int().min(1).max(10).optional(),
+});
+export type SuggestFolderInput = z.infer<typeof SuggestFolderInputSchema>;
+
+export const FolderSuggestionSchema = z.object({
+  folder: FolderSummarySchema,
+  /** Full path from space root, e.g. "Engineering / RFCs". */
+  path: z.string(),
+  /** Match score in [0, 1]. */
+  score: z.number().min(0).max(1),
+  /** Short human-readable match reason. */
+  reason: z.string(),
+});
+export type FolderSuggestion = z.infer<typeof FolderSuggestionSchema>;
+
+export const SuggestFolderResultSchema = z.object({
+  suggestions: z.array(FolderSuggestionSchema),
+  /** Contextual suggested name for "+ New folder" when filing an unfiled artifact. */
+  suggestedNewName: z.string().nullable(),
+});
+export type SuggestFolderResult = z.infer<typeof SuggestFolderResultSchema>;
+
+/** POST R.mergeFolder(id): merge source folder into target folder in the same space (#1499 Slice 2A). */
+export const MergeFolderInputSchema = z.strictObject({
+  /** Destination normal folder in the same space. */
+  targetFolderId: z.string().min(1),
+  /** Required to commit (returned by a preview call without it). */
+  confirmToken: z.string().min(1).optional(),
+});
+export type MergeFolderInput = z.infer<typeof MergeFolderInputSchema>;
+
+export const MergeFolderResultSchema = z.object({
+  targetFolder: FolderSchema,
+  mergedFolderId: z.string(),
+  movedArtifacts: z.number().int().nonnegative(),
+  movedSubfolders: z.number().int().nonnegative(),
+  /** Bounded signed undo token (null if the merge exceeded the undo snapshot item cap). */
+  undoToken: z.string().nullable(),
+  /** ISO expiry of undoToken (null when undoToken is null). */
+  undoExpiresAt: z.string().nullable(),
+});
+export type MergeFolderResult = z.infer<typeof MergeFolderResultSchema>;
+
+/** POST R.undoMergeFolder: undo a recent folder merge (#1499 Slice 2A). */
+export const UndoMergeFolderInputSchema = z.strictObject({
+  undoToken: z.string().min(1).max(16_384),
+});
+export type UndoMergeFolderInput = z.infer<typeof UndoMergeFolderInputSchema>;
+
+export const UndoMergeFolderResultSchema = z.object({
+  restoredFolder: FolderSchema,
+  restoredArtifacts: z.number().int().nonnegative(),
+  restoredSubfolders: z.number().int().nonnegative(),
+});
+export type UndoMergeFolderResult = z.infer<typeof UndoMergeFolderResultSchema>;
+
 export const AccessChangeRoleCountSchema = z.object({
   role: ShareRoleSchema,
   people: z.number().int().nonnegative(),
@@ -876,6 +1041,22 @@ export const AccessChangePreviewSchema = z.object({
     lost: z.boolean(),
     pages: z.number().int().nonnegative(),
   }),
+  /**
+   * #4201: Comment-read access gained or lost without a displayed role shift
+   * (e.g. a capped guest/restricted viewer moving between Viewer and Editor grants).
+   */
+  commentReadChanges: z
+    .object({
+      gained: z.object({
+        people: z.number().int().nonnegative(),
+        pages: z.number().int().nonnegative(),
+      }),
+      lost: z.object({
+        people: z.number().int().nonnegative(),
+        pages: z.number().int().nonnegative(),
+      }),
+    })
+    .optional(),
   /** True when sharing reactivates a lapsed guest. */
   guestReactivated: z.boolean().optional(),
   /** True on an optional narrowing preview when the subtree exceeds the widening bound. */
@@ -996,9 +1177,33 @@ export const ArtifactPatchSchema = z
     chat: z.boolean(),
     /** Owner's roster agent id, role:<role id>, or null for the original publisher. */
     chatAgent: z.string().min(1).max(256).nullable(),
+    /**
+     * #4296: the readable link's slug (`/@<handle>/<slug>`), owners and
+     * editors, with artifacts.slug_urls on. The old slug 308-redirects.
+     */
+    slug: z
+      .string()
+      .trim()
+      .toLowerCase()
+      .max(SLUG_MAX_LENGTH)
+      .refine(isValidSlug, {
+        message:
+          "Use lowercase letters, numbers and single hyphens (up to 64 characters).",
+      }),
   })
   .partial();
 export type ArtifactPatch = z.infer<typeof ArtifactPatchSchema>;
+
+/** #3997, #4296: GET R.resolveSlug(handle, slug). `redirect` is true when the asked-for handle or slug is an old one. */
+export const ResolveSlugResultSchema = z.object({
+  id: z.string(),
+  handle: z.string(),
+  slug: z.string(),
+  canonicalPath: z.string(),
+  slugPath: z.string(),
+  redirect: z.boolean(),
+});
+export type ResolveSlugResult = z.infer<typeof ResolveSlugResultSchema>;
 
 /** #3461: POST R.copyArtifact(id) input (Google Docs "Make a copy"). */
 export const CopyArtifactInputSchema = z.strictObject({
@@ -1162,9 +1367,14 @@ export const AgentLabelSchema = agentLabel(60);
 /** A token's label on create and PATCH: 1-80 characters (see `agentLabel`). */
 export const TokenLabelSchema = agentLabel(80);
 
+/** Scope of a personal access token (#3997): "full" (default) or "read". */
+export const TokenScopeSchema = z.enum(["full", "read"]);
+export type TokenScope = z.infer<typeof TokenScopeSchema>;
+
 /** POST R.tokens. The label is cleaned and counted as on PATCH (TokenLabelSchema). */
 export const TokenCreateInputSchema = z.strictObject({
   label: TokenLabelSchema,
+  scope: TokenScopeSchema.optional(),
 });
 export type TokenCreateInput = z.infer<typeof TokenCreateInputSchema>;
 
@@ -1375,6 +1585,8 @@ export const TokenSchema = z.object({
   versionsPublished: z.number().int().nonnegative().optional(),
   /** Whether shared GitHub repo reads are enabled on this token (#2619; default off). */
   githubReads: z.boolean().optional(),
+  /** Access scope of this token ("full" or "read"; absent on older servers, treated as "full"; #3997). */
+  scope: TokenScopeSchema.optional(),
 });
 export type Token = z.infer<typeof TokenSchema>;
 
@@ -1459,6 +1671,8 @@ export const OAuthClientSchema = z.object({
   versionsPublished: z.number().int().nonnegative().optional(),
   /** Whether shared GitHub repo reads are enabled on this grant (#2619; default off). */
   githubReads: z.boolean().optional(),
+  /** #3846: MCP endpoint resource this grant is bound to ("/mcp" or "/memory/mcp"); present when memory.enabled is on. */
+  resource: z.string().optional(),
 });
 export type OAuthClient = z.infer<typeof OAuthClientSchema>;
 
@@ -1517,12 +1731,13 @@ export type BusAgentWaiting = z.infer<typeof BusAgentWaitingSchema>;
 /**
  * One agent on the caller's bus (#1291). `state`: live while its machine is
  * connected, queued otherwise, away (#1295) once its session closed: its
- * mailbox and name are kept for 7 days. `running` is true for open agents and
+ * mailbox and name are kept for 1 hour (#4280). `running` is true for open agents and
  * false for away ones.
  * `since`: when an away agent closed, null for any other. `status*`:
  * self-reported by the agent ("agent says"), absent when none.
  */
 export const BusAgentSchema = z.object({
+  sessionName: z.string().optional(),
   id: z.string(),
   namespace: z.string(),
   name: z.string(),
@@ -2105,6 +2320,24 @@ export const GetFolderInputSchema = z.strictObject({
   cursor: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
 });
+export const MoveArtifactFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  /** Destination folder in the same space, or null for the top of the space. */
+  folderId: IdSchema.nullable(),
+  /** Optional comment-enabled artifact to host the move confirmation ask card (defaults to `id`). */
+  askArtifactId: IdSchema.optional(),
+});
+export type MoveArtifactFolderToolInput = z.infer<
+  typeof MoveArtifactFolderToolInputSchema
+>;
+export const MoveFolderToolInputSchema = z.strictObject({
+  id: IdSchema,
+  /** Destination parent folder in the same space, or null for the top of the space. */
+  parentId: IdSchema.nullable(),
+  /** Optional comment-enabled artifact to host the move confirmation ask card. */
+  askArtifactId: IdSchema.optional(),
+});
+export type MoveFolderToolInput = z.infer<typeof MoveFolderToolInputSchema>;
 
 export const ListChatInputSchema = IdInputSchema.extend({
   messageId: IdSchema.optional(),
@@ -2149,6 +2382,12 @@ export type RestoreVersionInput = z.infer<typeof RestoreVersionInputSchema>;
 export const EditDocBodySchema = z.strictObject({
   ops: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
   expectedVersion: z.number().int().min(1).optional(),
+  /**
+   * #4142: when true (gated behind Quonfig `docs.suggesting_and_ask_bar`),
+   * writes tracked `suggestionInsert` / `suggestionDelete` marks instead of
+   * direct edits and creates paired Comments sidebar cards for Accept / Reject.
+   */
+  suggest: z.boolean().optional(),
 });
 export type EditDocBody = z.infer<typeof EditDocBodySchema>;
 
@@ -2157,6 +2396,7 @@ export type EditDocInput = z.infer<typeof EditDocInputSchema>;
 
 /** edit_doc's result: the version the edit sits on, the doc's stored bytes, and what each operation changed. */
 export interface EditDocResult {
+  ok?: true;
   id: string;
   /** The artifact's current version. Edits show in the next saved version. */
   version: number;
@@ -2165,6 +2405,12 @@ export interface EditDocResult {
   /** A version saved first, because people had unsaved edits. */
   savedVersion?: number;
   changes: unknown[];
+  /** True when applied as tracked suggestions (`suggest: true`, #4142). */
+  suggested?: boolean;
+  /** Suggestion IDs created when `suggest: true` (#4142). */
+  suggestionIds?: string[];
+  /** Paired Comments sidebar thread IDs created when `suggest: true` (#4142). */
+  threadIds?: string[];
 }
 
 export const ShareArtifactInputSchema = ShareInputSchema.extend({
@@ -2247,6 +2493,76 @@ export const GetArtifactResultSchema = z.object({
   matches: z.number().int().min(0).optional(),
 });
 export type GetArtifactResult = z.infer<typeof GetArtifactResultSchema>;
+
+/** Supported paper sizes for server-side PDF export (#3996). */
+export const PdfPageFormatSchema = z.enum(["Letter", "A4"]);
+export type PdfPageFormat = z.infer<typeof PdfPageFormatSchema>;
+
+/** REST body for POST R.artifactPdf(id) (#3996). */
+export const PdfExportInputSchema = z.object({
+  version: z.number().int().min(1).optional(),
+  format: PdfPageFormatSchema.optional(),
+  landscape: z.boolean().optional(),
+});
+export type PdfExportInput = z.infer<typeof PdfExportInputSchema>;
+
+export const SignaturePartyInputSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  email: z.string().trim().email().max(320),
+  role: z.string().trim().min(1).max(80).default("signer"),
+  org: z.string().trim().max(200).nullable().optional(),
+});
+
+export const CreateSignatureRequestSchema = z.object({
+  version: z.number().int().min(1).optional(),
+  title: z.string().trim().min(1).max(300).optional(),
+  message: z.string().trim().max(4000).nullable().optional(),
+  consentTextVersion: z.string().trim().min(1).max(80).optional(),
+  supersedesRequestId: z.string().trim().min(1).max(64).optional(),
+  parties: z.array(SignaturePartyInputSchema).min(1).max(25),
+});
+
+export type CreateSignatureRequestInput = z.infer<
+  typeof CreateSignatureRequestSchema
+>;
+
+export const RequestSignaturesToolInputSchema =
+  CreateSignatureRequestSchema.pick({
+    version: true,
+    title: true,
+    message: true,
+    parties: true,
+  })
+    .partial({ parties: true })
+    .extend({ id: IdSchema });
+
+export const SigningStatusToolInputSchema = IdInputSchema.extend({
+  version: z.number().int().min(1).optional(),
+});
+
+export const WithdrawSignatureRequestToolInputSchema = IdInputSchema.extend({
+  requestId: IdSchema,
+});
+
+/** MCP tool input for download_pdf (#3996). */
+export const DownloadPdfToolInputSchema = z.object({
+  id: IdSchema,
+  version: z.number().int().min(1).optional(),
+  format: PdfPageFormatSchema.optional(),
+  landscape: z.boolean().optional(),
+});
+export type DownloadPdfToolInput = z.infer<typeof DownloadPdfToolInputSchema>;
+
+/** Result of POST R.artifactPdf(id) and download_pdf MCP tool (#3996). */
+export const PdfExportResultSchema = z.object({
+  url: z.string(),
+  expiresAt: z.string(),
+  artifactId: IdSchema,
+  version: z.number().int().min(1),
+  format: PdfPageFormatSchema,
+  landscape: z.boolean(),
+});
+export type PdfExportResult = z.infer<typeof PdfExportResultSchema>;
 
 export const CreateUploadInputSchema = UploadCreateInputSchema;
 export type CreateUploadInput = UploadCreateInput;
@@ -2386,6 +2702,14 @@ export const LoginSettingsSchema = z.object({
   seatLimit: z.number().int().positive().nullable(),
   /** #2580: members billed now (owner, admins, members who have logged in). */
   members: z.number().int().nonnegative(),
+  /** #3087: per-instance link-only sign-in providers (configured in env and enabled in settings). */
+  providers: z
+    .object({
+      microsoft: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      github: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+      apple: z.object({ configured: z.boolean(), enabled: z.boolean() }),
+    })
+    .optional(),
 });
 export type LoginSettings = z.infer<typeof LoginSettingsSchema>;
 
@@ -2405,6 +2729,7 @@ export const LoginProviderPutSchema = z.strictObject({
   provider: z.enum(["microsoft", "github", "apple"]),
   enabled: z.boolean(),
 });
+export type LoginProviderPut = z.infer<typeof LoginProviderPutSchema>;
 export type LoginSettingsPut = z.infer<typeof LoginSettingsPutSchema>;
 
 /** PUT R.loginSeatLimit body (#2580): the owner changes the limit alone. */
@@ -2436,3 +2761,50 @@ export const SitePutSchema = z.strictObject({
   robotsIndex: z.boolean().optional(),
 });
 export type SitePut = z.infer<typeof SitePutSchema>;
+
+/** #3999: curated safe emoji allowlist for comment reactions. */
+export const COMMENT_REACTION_EMOJIS = [
+  "👍",
+  "👀",
+  "✅",
+  "🎉",
+  "❤️",
+  "🚀",
+  "🤔",
+  "👎",
+] as const;
+export type CommentReactionEmoji = (typeof COMMENT_REACTION_EMOJIS)[number];
+export const CommentReactionEmojiSchema = z.enum(COMMENT_REACTION_EMOJIS);
+
+/** Maximum number of actor names returned per emoji reaction pill. */
+export const COMMENT_REACTION_ACTORS_CAP = 20;
+
+export const CommentReactionActorSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+});
+export type CommentReactionActor = z.infer<typeof CommentReactionActorSchema>;
+
+export const CommentReactionSchema = z.object({
+  emoji: CommentReactionEmojiSchema,
+  count: z.number().int().min(1),
+  reactedByMe: z.boolean(),
+  actors: z.array(CommentReactionActorSchema).max(COMMENT_REACTION_ACTORS_CAP),
+});
+export type CommentReaction = z.infer<typeof CommentReactionSchema>;
+
+/** POST R.commentReactions body (#3999). */
+export const ToggleReactionBodySchema = z.strictObject({
+  emoji: CommentReactionEmojiSchema,
+});
+export type ToggleReactionBody = z.infer<typeof ToggleReactionBodySchema>;
+
+/** POST R.commentReactions response (#3999). */
+export const ToggleReactionResultSchema = z.object({
+  threadId: z.string(),
+  commentId: z.string(),
+  emoji: CommentReactionEmojiSchema,
+  reacted: z.boolean(),
+  reactions: z.array(CommentReactionSchema).optional(),
+});
+export type ToggleReactionResult = z.infer<typeof ToggleReactionResultSchema>;

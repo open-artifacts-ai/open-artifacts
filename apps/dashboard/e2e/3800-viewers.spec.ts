@@ -44,16 +44,27 @@ async function expectFaces(
 
 /** The mock's geometry: 18px faces, 4px apart, 6px under the painted bar (not the bar-plus-count box). */
 async function expectFaceGeometry(card: Locator, id: string) {
-  const faces = row(card, id).locator("[data-option-faces] [data-avatar]");
-  const b0 = (await faces.nth(0).boundingBox())!;
-  const b1 = (await faces.nth(1).boundingBox())!;
-  expect(Math.round(b0.width)).toBe(18);
-  expect(Math.round(b0.height)).toBe(18);
-  expect(Math.round(b1.x - (b0.x + b0.width))).toBe(4);
-  const bar = (await row(card, id)
-    .locator("[data-option-meter]")
-    .boundingBox())!;
-  expect(Math.round(b0.y - (bar.y + bar.height))).toBe(6);
+  const option = row(card, id);
+  // A reflow between separate boundingBox calls can move the entire option.
+  // Read all three rectangles in one layout snapshot on each attempt.
+  await expect
+    .poll(() =>
+      option.evaluate((el) => {
+        const [first, second] = el.querySelectorAll(
+          "[data-option-faces] [data-avatar]",
+        );
+        const meter = el.querySelector("[data-option-meter]");
+        if (!first || !second || !meter) return null;
+        const face = first.getBoundingClientRect();
+        return {
+          width: Math.round(face.width),
+          height: Math.round(face.height),
+          faceGap: Math.round(second.getBoundingClientRect().left - face.right),
+          meterGap: Math.round(face.top - meter.getBoundingClientRect().bottom),
+        };
+      }),
+    )
+    .toEqual({ width: 18, height: 18, faceGap: 4, meterGap: 6 });
 }
 
 async function expectSeededFaces(card: Locator) {

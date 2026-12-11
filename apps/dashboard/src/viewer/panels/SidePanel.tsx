@@ -16,18 +16,26 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { TabStrip } from "../../layout/TabStrip";
 import { useCommentsApi } from "../comments/useComments";
 import { useWide } from "../comments/useWide";
+import { useDocSuggestions } from "../doc/DocSuggestionsContext";
 import { TXT } from "../ui";
 import { Details } from "./Details";
 import { Share } from "./Share";
 import { refocusPending, VERSIONS_PANEL_ID, Versions } from "./Versions";
 
-export const PANEL_TABS = ["comments", "versions", "share", "details"] as const;
+export const PANEL_TABS = [
+  "comments",
+  "versions",
+  "properties",
+  "share",
+  "details",
+] as const;
 export type PanelTab = (typeof PANEL_TABS)[number];
 export const isPanelTab = (t: unknown): t is PanelTab =>
   PANEL_TABS.includes(t as PanelTab);
 
 const LABELS: Record<PanelTab, string> = {
   versions: "Versions",
+  properties: "Properties",
   share: "Share",
   details: "Details",
   comments: "Comments",
@@ -47,7 +55,9 @@ export function SidePanel({
   tab,
   onTab,
   onClose,
+  returnFocus,
   comments,
+  properties,
   commentsCount,
   usedCaps,
 }: {
@@ -57,6 +67,7 @@ export function SidePanel({
   commentsCount?: number;
   /** #3037: the live data boxes this page's code has used, for the Share panel. */
   usedCaps?: ReadonlySet<keyof Capabilities>;
+  properties?: ReactNode;
   artifact: ArtifactSummary;
   /** The version the viewer shows. */
   version: number;
@@ -65,11 +76,19 @@ export function SidePanel({
   tab: PanelTab;
   onTab: (t: PanelTab) => void;
   onClose: () => void;
+  returnFocus?: () => HTMLElement | null | undefined;
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
+  const docSuggestions = useDocSuggestions();
+  const hasDocSuggestions =
+    docSuggestions !== null &&
+    (docSuggestions.suggestions.length > 0 ||
+      docSuggestions.resolvedSuggestions.length > 0);
   const tabs = PANEL_TABS.filter((t) =>
-    t === "comments" ? comments !== undefined : authed,
+    t === "comments"
+      ? comments !== undefined
+      : authed && (t !== "properties" || properties !== undefined),
   );
   // #2381: Decisions joins the row after Comments under 960px (wider, the comments body has its own tabs).
   const wide = useWide();
@@ -77,12 +96,16 @@ export function SidePanel({
   const withDecisions =
     comments !== undefined && !wide && !cmt.outsider && cmt.enabled !== false;
   const withChat = comments !== undefined && !wide && cmt.chatEnabled;
+  const showCommentsTab =
+    cmt.enabled !== false || hasDocSuggestions || !withChat;
   const shown =
     tab === "comments" &&
     ((cmt.view === "decisions" && withDecisions) ||
       (cmt.view === "chat" && withChat))
       ? cmt.view
       : tab;
+  const returnFocusRef = useRef(returnFocus);
+  returnFocusRef.current = returnFocus;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   // Focus moves to the active tab's search, else the active tab, on open (the
@@ -90,6 +113,7 @@ export function SidePanel({
   // close; if that remounted, to the version chip.
   // biome-ignore lint/correctness/useExhaustiveDependencies: on open only
   useEffect(() => {
+    const host = ref.current?.closest(".oa-viewer");
     const was = document.activeElement as HTMLElement | null;
     if (was && was !== document.body && !was.closest("aside")) opener = was;
     // A row click remounts the panel; the rows (child effects run first) may
@@ -114,10 +138,18 @@ export function SidePanel({
     return () => {
       // A remount (row click) unmounts first and finds focus inside the panel.
       queueMicrotask(() => {
-        if (document.querySelector("aside[aria-label='Side panel']")) return;
-        const to = opener?.isConnected
-          ? opener
-          : document.querySelector<HTMLElement>("[data-versions-chip]");
+        if (
+          document.querySelector(
+            "aside[aria-label='Side panel']:not([inert] *)",
+          )
+        )
+          return;
+        const to =
+          returnFocusRef.current?.() ??
+          (opener?.isConnected
+            ? opener
+            : document.querySelector<HTMLElement>("[data-versions-chip]"));
+        if (host?.closest("[inert]")) return;
         to?.focus();
       });
     };
@@ -162,19 +194,24 @@ export function SidePanel({
             onTab(t);
           }
         }}
-        className="min-h-0 flex-1 gap-0"
+        className="min-h-0 min-w-0 flex-1 gap-0"
       >
         {/* The tabs end before the close button (mr-9) and scroll sideways
-            when the panel is too narrow for all four, never running under it. */}
-        <div className="px-4 pt-[11px]">
-          <div className="border-b border-border">
+            when the panel is too narrow for all tabs, never running under it. */}
+        <div className="min-w-0 px-4 pt-[11px]">
+          <div className="min-w-0 border-b border-border">
             <TabStrip
               tab={shown}
-              count={tabs.length + (withDecisions ? 1 : 0) + (withChat ? 1 : 0)}
+              count={
+                tabs.length -
+                (tabs.includes("comments") && !showCommentsTab ? 1 : 0) +
+                (withDecisions ? 1 : 0) +
+                (withChat ? 1 : 0)
+              }
             >
               <TabsList
                 variant="line"
-                className="flex h-auto w-auto justify-start group-data-[orientation=horizontal]/tabs:h-auto gap-0 overflow-x-auto overflow-y-hidden border-0 p-0 pb-[5px] [scrollbar-width:none]"
+                className="flex h-auto w-full min-w-0 max-w-full justify-start group-data-[orientation=horizontal]/tabs:h-auto gap-0 overflow-x-auto overflow-y-hidden border-0 p-0 pb-[5px] [scrollbar-width:none]"
               >
                 {tabs.flatMap((t) => {
                   const trigger = (v: string) => (
@@ -215,9 +252,7 @@ export function SidePanel({
                   );
                   return t === "comments"
                     ? [
-                        ...(cmt.enabled !== false || !withChat
-                          ? [trigger(t)]
-                          : []),
+                        ...(showCommentsTab ? [trigger(t)] : []),
                         ...(withDecisions ? [trigger("decisions")] : []),
                         ...(withChat ? [trigger("chat")] : []),
                       ]
@@ -248,14 +283,18 @@ export function SidePanel({
           ))}
         {(
           [
+            ["properties", properties],
             [
               "share",
               <Share key="share" artifact={artifact} usedCaps={usedCaps} />,
             ],
-            ["details", <Details key="details" artifact={artifact} />],
+            [
+              "details",
+              <Details key="details" artifact={artifact} version={version} />,
+            ],
           ] as const
         )
-          .filter(() => authed)
+          .filter(([, body]) => authed && body !== undefined)
           .map(([t, body]) => (
             <TabsContent key={t} value={t} className="min-h-0">
               <ScrollArea className="h-full [&>[data-slot=scroll-area-viewport]>div]:!block">

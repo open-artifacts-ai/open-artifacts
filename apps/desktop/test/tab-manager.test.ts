@@ -1,0 +1,307 @@
+import {
+  type HardenedWebPreferences,
+  PARTITION_LOCAL_PAGES,
+  PARTITION_SERVERS,
+  type WindowOpenDisposition,
+} from "@oa/desktop-core";
+import { describe, expect, it } from "vitest";
+import {
+  createTabManager,
+  QUIT_FLUSH_TIMEOUT_MS,
+  type WebContentsViewAdapter,
+} from "../src/main/tab-manager.ts";
+
+class FakeView implements WebContentsViewAdapter {
+  loadedUrls: string[] = [];
+  destroyed = false;
+  willNavigate?: (e: { preventDefault: () => void }, url: string) => void;
+  willRedirect?: (e: { preventDefault: () => void }, url: string) => void;
+  willFrameNavigate?: (details: {
+    preventDefault: () => void;
+    url: string;
+    isMainFrame: boolean;
+  }) => void;
+  windowOpenHandler?: (details: {
+    url: string;
+    disposition: WindowOpenDisposition;
+  }) => { action: "deny" };
+
+  constructor(readonly webPreferences: HardenedWebPreferences) {}
+
+  loadURL(url: string): void {
+    this.loadedUrls.push(url);
+  }
+  onWillNavigate(
+    handler: (e: { preventDefault: () => void }, url: string) => void,
+  ): void {
+    this.willNavigate = handler;
+  }
+  onWillRedirect(
+    handler: (e: { preventDefault: () => void }, url: string) => void,
+  ): void {
+    this.willRedirect = handler;
+  }
+  onWillFrameNavigate(
+    handler: (details: {
+      preventDefault: () => void;
+      url: string;
+      isMainFrame: boolean;
+    }) => void,
+  ): void {
+    this.willFrameNavigate = handler;
+  }
+  setWindowOpenHandler(
+    handler: (details: { url: string; disposition: WindowOpenDisposition }) => {
+      action: "deny";
+    },
+  ): void {
+    this.windowOpenHandler = handler;
+  }
+  destroy(): void {
+    this.destroyed = true;
+  }
+}
+
+describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
+  it("pins non-closable Home tab, enforces two-partition isolation, and wires nav/window-open guards", () => {
+    const createdViews: FakeView[] = [];
+    const openedExternal: string[] = [];
+
+    const mgr = createTabManager({
+      homeUrl: "https://artifacts.leourbina.com/",
+      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      localPreviewOrigin: "http://127.0.0.1:49152",
+      openExternal: (url) => openedExternal.push(url),
+      createView: (prefs) => {
+        const v = new FakeView(prefs);
+        createdViews.push(v);
+        return v;
+      },
+    });
+
+    // Home tab is pinned in server partition with zero preload and cannot be closed.
+    const snap = mgr.getTabBarSnapshot();
+    expect(snap.homeTab.id).toBe("tab_home");
+    expect(snap.homeTab.pinned).toBe(true);
+    expect(createdViews[0]?.webPreferences.partition).toBe(PARTITION_SERVERS);
+    expect(createdViews[0]?.webPreferences.preload).toBeUndefined();
+    expect(mgr.closeTab("tab_home")).toBe(false);
+
+    // Server view blocks off-instance redirect and subframe nav; opens main-frame external links.
+    const homeView = createdViews[0] as FakeView;
+    let prevented = false;
+    homeView.willRedirect?.(
+      {
+        preventDefault: () => {
+          prevented = true;
+        },
+      },
+      "https://evil.example.com/phish",
+    );
+    expect(prevented).toBe(true);
+    expect(openedExternal).toEqual([]);
+
+    prevented = false;
+    homeView.willFrameNavigate?.({
+      preventDefault: () => {
+        prevented = true;
+      },
+      url: "https://evil.example.com/iframe",
+      isMainFrame: false,
+    });
+    expect(prevented).toBe(true);
+    expect(openedExternal).toEqual([]);
+
+    prevented = false;
+    homeView.willNavigate?.(
+      {
+        preventDefault: () => {
+          prevented = true;
+        },
+      },
+      "https://example.com/docs",
+    );
+    expect(prevented).toBe(true);
+    expect(openedExternal).toEqual(["https://example.com/docs"]);
+
+    // Window open always returns deny and only opens allowed dispositions externally.
+    expect(
+      homeView.windowOpenHandler?.({
+        url: "https://example.com/tab",
+        disposition: "foreground-tab",
+      }),
+    ).toEqual({ action: "deny" });
+    expect(openedExternal).toEqual([
+      "https://example.com/docs",
+      "https://example.com/tab",
+    ]);
+
+    expect(
+      homeView.windowOpenHandler?.({
+        url: "https://example.com/popup",
+        disposition: "default",
+      }),
+    ).toEqual({ action: "deny" });
+    expect(openedExternal.length).toBe(2);
+
+    // Local preview tab uses PARTITION_LOCAL_PAGES with zero preload and blocks instance nav.
+    const localTab = mgr.openLocalPreview(
+      "http://127.0.0.1:49152/preview/doc.html",
+      "Local Preview",
+    );
+    const localView = createdViews[createdViews.length - 1] as FakeView;
+    expect(localView.webPreferences.partition).toBe(PARTITION_LOCAL_PAGES);
+    expect(localView.webPreferences.preload).toBeUndefined();
+    prevented = false;
+    localView.willNavigate?.(
+      {
+        preventDefault: () => {
+          prevented = true;
+        },
+      },
+      "https://artifacts.leourbina.com/settings",
+    );
+    expect(prevented).toBe(true);
+    expect(mgr.closeTab(localTab.id)).toBe(true);
+    expect(localView.destroyed).toBe(true);
+  });
+
+  it("splits >5 artifact tabs into visibleTabs + overflowTabs and runs 3s unsaved quit guard", async () => {
+    const timers = new Map<number, { delayMs: number; fn: () => void }>();
+    let nextId = 1;
+
+    const mgr = createTabManager({
+      homeUrl: "https://artifacts.leourbina.com/",
+      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      openExternal: () => {},
+      createView: (prefs) => new FakeView(prefs),
+      scheduleTimer: (fn, delayMs) => {
+        const id = nextId++;
+        timers.set(id, { delayMs, fn });
+        return id;
+      },
+      clearTimer: (id) => {
+        timers.delete(id as number);
+      },
+    });
+
+    const openedIds: string[] = [];
+    for (let i = 1; i <= 7; i++) {
+      const tab = mgr.openTab(
+        `https://artifacts.leourbina.com/a/doc_${i}`,
+        `Doc ${i}`,
+      );
+      openedIds.push(tab.id);
+    }
+
+    const snap = mgr.getTabBarSnapshot();
+    expect(snap.visibleTabs.length).toBe(5);
+    expect(snap.overflowTabs.length).toBe(2);
+
+    // Clean state proceeds immediately.
+    expect(await mgr.requestQuit()).toEqual({ action: "proceed" });
+
+    // Dirty tab waits up to QUIT_FLUSH_TIMEOUT_MS (3000ms), then prompts with dirtyTabs.
+    const dirtyId = openedIds[0] as string;
+    mgr.markTabDirty(dirtyId, true);
+    expect(mgr.getTabBarSnapshot().dirtyTabIds).toEqual([dirtyId]);
+
+    const quitPromise = mgr.requestQuit({
+      flushDirty: () => new Promise(() => {}),
+    });
+    const timer = [...timers.values()][0];
+    expect(timer?.delayMs).toBe(QUIT_FLUSH_TIMEOUT_MS);
+    timers.clear();
+    timer?.fn();
+    const decision = await quitPromise;
+    expect(decision.action).toBe("prompt");
+    if (decision.action === "prompt") {
+      expect(decision.dirtyTabs.map((t) => t.id)).toEqual([dirtyId]);
+    }
+
+    // Concurrent requestQuit calls coalesce onto a single flush without spawning duplicate timers.
+    let flushCalls = 0;
+    let resolveFlush!: () => void;
+    const sharedFlush = () => {
+      flushCalls++;
+      return new Promise<void>((resolve) => {
+        resolveFlush = resolve;
+      });
+    };
+    const q1 = mgr.requestQuit({ flushDirty: sharedFlush });
+    const q2 = mgr.requestQuit({ flushDirty: sharedFlush });
+    expect(flushCalls).toBe(1);
+    expect(timers.size).toBe(1);
+    mgr.markTabDirty(dirtyId, false);
+    resolveFlush();
+    expect(await Promise.all([q1, q2])).toEqual([
+      { action: "proceed" },
+      { action: "proceed" },
+    ]);
+
+    // Rejected or throwing flushDirty is caught and falls back to prompting with dirtyTabs.
+    mgr.markTabDirty(dirtyId, true);
+    const rejectedDecision = await mgr.requestQuit({
+      flushDirty: async () => {
+        throw new Error("flush IPC disconnected");
+      },
+    });
+    expect(rejectedDecision.action).toBe("prompt");
+    if (rejectedDecision.action === "prompt") {
+      expect(rejectedDecision.dirtyTabs.map((t) => t.id)).toEqual([dirtyId]);
+    }
+
+    const syncThrowDecision = await mgr.requestQuit({
+      flushDirty: () => {
+        throw new Error("sync flush error");
+      },
+    });
+    expect(syncThrowDecision.action).toBe("prompt");
+  });
+
+  it("rate-limits rapid navigation-triggered openExternal calls in a sliding window", () => {
+    const openedExternal: string[] = [];
+    const createdViews: FakeView[] = [];
+    let nowMs = 10_000;
+
+    createTabManager({
+      homeUrl: "https://artifacts.leourbina.com/",
+      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      openExternal: (url) => openedExternal.push(url),
+      createView: (prefs) => {
+        const v = new FakeView(prefs);
+        createdViews.push(v);
+        return v;
+      },
+      now: () => nowMs,
+      maxExternalOpens: 3,
+      externalOpenWindowMs: 10_000,
+    });
+
+    const homeView = createdViews[0] as FakeView;
+    for (let i = 1; i <= 6; i++) {
+      homeView.willNavigate?.(
+        { preventDefault: () => {} },
+        `https://example.com/link-${i}`,
+      );
+    }
+    expect(openedExternal).toEqual([
+      "https://example.com/link-1",
+      "https://example.com/link-2",
+      "https://example.com/link-3",
+    ]);
+
+    // After sliding window expires, external opens resume.
+    nowMs += 10_001;
+    homeView.willNavigate?.(
+      { preventDefault: () => {} },
+      "https://example.com/link-after-window",
+    );
+    expect(openedExternal).toEqual([
+      "https://example.com/link-1",
+      "https://example.com/link-2",
+      "https://example.com/link-3",
+      "https://example.com/link-after-window",
+    ]);
+  });
+});

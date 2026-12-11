@@ -59,9 +59,13 @@ for (const w of [1280, 390]) {
           .first()
           .textContent()) ?? "",
       ).toMatch(/^Picked by .+, .+, .+$/);
-      // The tally line and counts are unchanged.
+      // Bar rows replace full option buttons; tally count sits in who-box and footer note sits below.
+      await expect(card.locator("[data-option-barrow]")).toHaveCount(3);
+      await expect(card.locator("[data-ask-bars-count]")).toHaveText(
+        "4 of 5 weighed in",
+      );
       await expect(card.locator("[data-ask-tally]")).toHaveText(
-        "4 of 5 weighed in. The tally decides nothing.",
+        /^The tally decides nothing\. .+ picks?\.$/,
       );
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),

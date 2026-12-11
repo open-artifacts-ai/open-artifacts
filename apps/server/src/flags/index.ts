@@ -98,6 +98,13 @@ export interface RuntimeFlagOptions {
   fetchImpl?: typeof fetch;
   cache?: FlagCache;
   now?: () => number;
+  /**
+   * When `false`, expired memory/edge cache entries never serve stale values
+   * via SWR; instead the refresh is awaited (failing closed to compiled
+   * defaults if unreachable). Fresh entries within the TTL are still served
+   * from cache. Use on write-authorization gates.
+   */
+  allowStale?: boolean;
 }
 
 /** Whether the legacy FEATURES env still turns page chat on (#3910). */
@@ -284,6 +291,50 @@ export function resetFlagsMemoryCache(): void {
   memory.clear();
 }
 
+function evaluateForUser(
+  env: Env,
+  user: FlagUser,
+  snapshot: FlagSnapshot,
+): RuntimeFlags {
+  return finalizeFlags(
+    env,
+    evaluateSnapshot(
+      snapshot,
+      env.QUONFIG_ENV ?? snapshot.environment,
+      buildFlagContexts(env, user),
+    ),
+  );
+}
+
+/**
+ * Evaluates runtime flags strictly from in-isolate memory, edge cache
+ * (`caches.default`), and local env overrides (`FLAG_OVERRIDES`) with ZERO
+ * outbound Quonfig HTTP fetches (no blocking fetch and no background refresh).
+ * Fails closed to `offlineFlags(env)` on a cold or expired cache.
+ */
+export async function cachedRuntimeFlags(
+  env: Env,
+  user: FlagUser,
+  opts: Pick<RuntimeFlagOptions, "cache" | "now"> = {},
+): Promise<RuntimeFlags> {
+  if (!env.QUONFIG_SDK_KEY) return offlineFlags(env);
+
+  const now = opts.now ?? (() => Date.now());
+  const digest = await cacheDigest(env);
+
+  const mem = memory.get(digest);
+  if (mem && now() - mem.at < TTL_MS)
+    return evaluateForUser(env, user, mem.snapshot);
+
+  const cached = await readCache(opts.cache ?? defaultCache(), digest);
+  if (cached && now() - cached.at < TTL_MS) {
+    remember(digest, cached);
+    return evaluateForUser(env, user, cached.snapshot);
+  }
+
+  return offlineFlags(env);
+}
+
 /**
  * The evaluated runtime flags for this request. Cached, fail-safe, offline
  * by default. Never throws: every path returns a compiled flag set.
@@ -294,38 +345,36 @@ export async function runtimeFlags(
   ctx?: Pick<ExecutionContext, "waitUntil">,
   opts: RuntimeFlagOptions = {},
 ): Promise<RuntimeFlags> {
-  const contexts = buildFlagContexts(env, user);
   if (!env.QUONFIG_SDK_KEY) return offlineFlags(env);
 
   const now = opts.now ?? (() => Date.now());
   const digest = await cacheDigest(env);
   const evaluate = (snapshot: FlagSnapshot): RuntimeFlags =>
-    finalizeFlags(
-      env,
-      evaluateSnapshot(
-        snapshot,
-        env.QUONFIG_ENV ?? snapshot.environment,
-        contexts,
-      ),
-    );
+    evaluateForUser(env, user, snapshot);
 
+  const allowStale = opts.allowStale !== false;
   const mem = memory.get(digest);
   // Fresh memory cache.
   if (mem && now() - mem.at < TTL_MS) return evaluate(mem.snapshot);
-  // Stale memory: serve it and refresh in the background (SWR).
-  if (mem) {
+  // Stale memory: serve it and refresh in the background (SWR) when allowed.
+  if (mem && allowStale) {
     scheduleRefresh(env, ctx, opts, now, digest);
     return evaluate(mem.snapshot);
   }
-  // Cold isolate: the edge cache may hold the snapshot.
+  // Cold isolate, or expired memory with allowStale=false: check edge cache.
   const cached = await readCache(opts.cache ?? defaultCache(), digest);
   if (cached) {
-    remember(digest, cached);
-    if (now() - cached.at >= TTL_MS)
+    if (now() - cached.at < TTL_MS) {
+      remember(digest, cached);
+      return evaluate(cached.snapshot);
+    }
+    if (allowStale) {
+      remember(digest, cached);
       scheduleRefresh(env, ctx, opts, now, digest);
-    return evaluate(cached.snapshot);
+      return evaluate(cached.snapshot);
+    }
   }
-  // Cold, nothing cached: fetch (blocking), with failover.
+  // Cold, or expired with allowStale=false: fetch (blocking), with failover.
   const snapshot = await fetchSnapshot(env, opts.fetchImpl ?? fetch);
   if (snapshot) {
     const entry = { snapshot, at: now() };

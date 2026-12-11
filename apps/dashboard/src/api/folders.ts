@@ -10,12 +10,19 @@ import {
   type FolderShareInput,
   InheritedSharesSchema,
   type MakeFolderInput,
+  type MergeFolderInput,
+  type MergeFolderResult,
+  MergeFolderResultSchema,
   type MoveArtifactFolderInput,
   type MoveFolderInput,
   PageSchema,
   R,
   type Share,
   ShareSchema,
+  type SuggestFolderInput,
+  SuggestFolderResultSchema,
+  type UndoMergeFolderInput,
+  UndoMergeFolderResultSchema,
 } from "@oa/shared";
 import {
   useInfiniteQuery,
@@ -25,6 +32,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { z } from "zod";
+import { hasAccessChanges } from "../folders/accessSummary";
 import { api } from "./client";
 import { qk } from "./queries";
 import { shouldRetry } from "./queryClient";
@@ -44,10 +52,15 @@ const MoveArtifactFolderResponseSchema = z.union([
   AccessChangePreviewSchema,
   ArtifactSummarySchema,
 ]);
+const MergeFolderResponseSchema = z.union([
+  AccessChangePreviewSchema,
+  MergeFolderResultSchema,
+]);
 
 export type FolderShareResponse = AccessChangePreview | Share;
 export type MoveFolderResponse = AccessChangePreview | Folder;
 export type MoveArtifactFolderResponse = AccessChangePreview | ArtifactSummary;
+export type MergeFolderResponse = AccessChangePreview | MergeFolderResult;
 
 export const isAccessChangePreview = (v: unknown): v is AccessChangePreview =>
   typeof v === "object" && v !== null && "preview" in v && v.preview === true;
@@ -64,6 +77,8 @@ export const fk = {
   artifactInheritedSharesAll: ["artifact-inherited-shares"] as const,
   artifactInheritedShares: (id: string) =>
     ["artifact-inherited-shares", id] as const,
+  suggest: (spaceId: string | undefined, title: string | undefined) =>
+    ["folders", "suggest", spaceId ?? "", title ?? ""] as const,
 };
 
 const withQuery = (
@@ -371,17 +386,73 @@ export function useMoveFolder(folderId: string) {
   });
 }
 
+/** Send a single move-artifact-folder request (preview without confirmToken, commit with confirmToken). */
+export function moveArtifactFolderRequest(
+  artifactId: string,
+  input: MoveArtifactFolderInput,
+): Promise<MoveArtifactFolderResponse> {
+  return api.send(
+    "POST",
+    R.moveArtifactFolder(artifactId),
+    input,
+    MoveArtifactFolderResponseSchema,
+  );
+}
+
+/** Whether an access-change preview requires explicit user confirmation before committing. */
+export const requiresAccessChangeConfirm = (p: AccessChangePreview): boolean =>
+  hasAccessChanges(p) || Boolean(p.overBound);
+
+export type FileCreatedArtifactResult =
+  | { status: "filed"; artifact: ArtifactSummary }
+  | { status: "needs_confirm"; preview: AccessChangePreview };
+
+/**
+ * File a newly created artifact into a folder via the 2-step folder-move
+ * endpoint. Used for creation endpoints (such as POST /api/v1/design) that do
+ * not accept `folderId` directly.
+ *
+ * Security invariant: NEVER auto-submit `confirmToken` when the preview reports
+ * any access change (`hasAccessChanges` or `overBound`). Only zero-change
+ * previews (whose `confirmToken` is atomically bound by the server to an empty
+ * `confirm_effects` set and rejected with `409 preview_stale` on any concurrent
+ * share) commit automatically; shared-folder access changes return
+ * `needs_confirm` so the UI shows `AccessPreviewBox` and gets explicit user
+ * confirmation.
+ */
+export async function fileCreatedArtifactInFolder(
+  artifactId: string,
+  folderId: string,
+): Promise<FileCreatedArtifactResult> {
+  const first = await moveArtifactFolderRequest(artifactId, { folderId });
+  if (!isAccessChangePreview(first)) {
+    return { status: "filed", artifact: first };
+  }
+  if (requiresAccessChangeConfirm(first)) {
+    return { status: "needs_confirm", preview: first };
+  }
+  if (!first.confirmToken) {
+    throw new Error("Couldn't confirm filing this artifact into the folder.");
+  }
+  const committed = await moveArtifactFolderRequest(artifactId, {
+    folderId,
+    confirmToken: first.confirmToken,
+  });
+  if (isAccessChangePreview(committed)) {
+    if (requiresAccessChangeConfirm(committed)) {
+      return { status: "needs_confirm", preview: committed };
+    }
+    throw new Error("Folder access changed while filing this artifact.");
+  }
+  return { status: "filed", artifact: committed };
+}
+
 /** Move a page into or out of a folder within its space (preview without confirmToken, commit with confirmToken). */
 export function useMoveArtifactFolder(artifactId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (input: MoveArtifactFolderInput) =>
-      api.send(
-        "POST",
-        R.moveArtifactFolder(artifactId),
-        input,
-        MoveArtifactFolderResponseSchema,
-      ),
+      moveArtifactFolderRequest(artifactId, input),
     onSuccess: (res) => {
       if (!isAccessChangePreview(res)) {
         void qc.invalidateQueries({ queryKey: fk.all });
@@ -389,6 +460,67 @@ export function useMoveArtifactFolder(artifactId: string) {
         void qc.invalidateQueries({ queryKey: qk.artifact(artifactId) });
         void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
       }
+    },
+  });
+}
+
+/** Smart non-sealed folder suggestions for filing an artifact. Strictly gated by folders.enabled. */
+export function useSuggestFolder(
+  input: SuggestFolderInput,
+  opts: { enabled?: boolean } = {},
+) {
+  const { foldersEnabled, retry, guard } = useFolderQueryGate();
+  const enabled = foldersEnabled && (opts.enabled ?? true);
+  return useQuery({
+    enabled,
+    retry,
+    queryKey: fk.suggest(input.spaceId, input.title),
+    queryFn: ({ signal }) =>
+      guard(() =>
+        api.send(
+          "POST",
+          R.suggestFolder,
+          input,
+          SuggestFolderResultSchema,
+          signal,
+        ),
+      ),
+  });
+}
+
+/** Merge a normal folder into another normal folder in the same space (preview without confirmToken, commit with confirmToken). */
+export function useMergeFolder(sourceId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: MergeFolderInput) =>
+      api.send(
+        "POST",
+        R.mergeFolder(sourceId),
+        input,
+        MergeFolderResponseSchema,
+      ),
+    onSuccess: (res) => {
+      if (!isAccessChangePreview(res)) {
+        void qc.invalidateQueries({ queryKey: fk.all });
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        void qc.invalidateQueries({ queryKey: ["trash"] });
+        void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
+      }
+    },
+  });
+}
+
+/** Undo a recent folder merge using its bounded signed undoToken. */
+export function useUndoMergeFolder() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: UndoMergeFolderInput) =>
+      api.send("POST", R.undoMergeFolder, input, UndoMergeFolderResultSchema),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: fk.all });
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      void qc.invalidateQueries({ queryKey: ["trash"] });
+      void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
     },
   });
 }

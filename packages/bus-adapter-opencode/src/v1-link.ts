@@ -13,7 +13,10 @@ import {
   type DaemonClient,
   type Hello,
   systemTool,
+  winBasename,
+  winProcessInfo,
 } from "@oa/bus-ipc";
+import { procStartOf } from "@oa/bus-ipc/process-start";
 
 /** Written by `oa-bus install`: `{ "origin": "<instance origin>" }` for v1 MCP linking. */
 export const OPENCODE_V1_ORIGIN_FILE = "opencode-v1-mcp-origin.json";
@@ -41,8 +44,15 @@ export class V1LinkError extends Error {
   }
 }
 
-/** `TZ=UTC LC_ALL=C ps -o lstart=`: matches what bus-daemon re-reads to attest this process. */
+/** Process start time matching what bus-daemon re-reads to attest this process. */
 export function procStart(pid: number = process.pid): string | undefined {
+  if (process.platform === "win32") {
+    try {
+      return procStartOf(pid) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
   try {
     return (
       execFileSync(systemTool("ps"), ["-o", "lstart=", "-p", String(pid)], {
@@ -57,8 +67,12 @@ export function procStart(pid: number = process.pid): string | undefined {
   }
 }
 
-/** `ps -o comm=`: used to distinguish `cyberstrike` from `opencode` at runtime. */
+/** Executable name used to distinguish `cyberstrike` from `opencode` at runtime. */
 export function procComm(pid: number = process.pid): string | undefined {
+  if (process.platform === "win32") {
+    const info = winProcessInfo(pid);
+    return info ? (info.executablePath ?? (info.name || undefined)) : undefined;
+  }
   try {
     return (
       execFileSync(systemTool("ps"), ["-o", "comm=", "-p", String(pid)], {
@@ -86,10 +100,12 @@ export function detectV1Kind(
 ): V1Kind {
   const envKind = opts.env?.OA_BUS_OPENCODE_KIND;
   if (envKind === "cyberstrike" || envKind === "opencode") return envKind;
-  const commBase = opts.comm ? basename(opts.comm).toLowerCase() : "";
+  const commBase = opts.comm ? winBasename(opts.comm, true).toLowerCase() : "";
   if (commBase === "cyberstrike") return "cyberstrike";
   if (commBase === "opencode") return "opencode";
-  const execBase = opts.execPath ? basename(opts.execPath).toLowerCase() : "";
+  const execBase = opts.execPath
+    ? winBasename(opts.execPath, true).toLowerCase()
+    : "";
   if (execBase === "cyberstrike") return "cyberstrike";
   if (opts.pluginUrl && /(?:^|\/)cyberstrike(?:\/|$)/i.test(opts.pluginUrl)) {
     return "cyberstrike";
@@ -108,21 +124,32 @@ export function busHomeDir(
  * Reads `<busHome>/opencode-v1-mcp-origin.json` (fail closed: never follows a
  * symlink or accepts a non-origin value).
  */
-export function readV1Origin(home: string): string | undefined {
+export function readV1Origins(home: string): string[] {
   try {
     const file = join(home, OPENCODE_V1_ORIGIN_FILE);
-    if (!lstatSync(file).isFile()) return undefined;
-    const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (typeof raw !== "object" || raw === null) return undefined;
-    const origin = (raw as { origin?: unknown }).origin;
-    if (typeof origin !== "string" || !origin) return undefined;
-    const parsed = new URL(origin);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
-      return undefined;
-    return parsed.origin === origin ? origin : undefined;
+    if (!lstatSync(file).isFile()) return [];
+    const { origin, origins = [] } = JSON.parse(readFileSync(file, "utf8"));
+    if (!Array.isArray(origins)) return [];
+    const values: unknown[] = [origin, ...origins];
+    return [
+      ...new Set(
+        values.filter((value): value is string => {
+          if (typeof value !== "string") return false;
+          const parsed = new URL(value);
+          return (
+            ["https:", "http:"].includes(parsed.protocol) &&
+            parsed.origin === value
+          );
+        }),
+      ),
+    ];
   } catch {
-    return undefined;
+    return [];
   }
+}
+
+export function readV1Origin(home: string): string | undefined {
+  return readV1Origins(home)[0];
 }
 
 /**
@@ -162,6 +189,7 @@ export function realConnect(
         ADAPTER_CAPS.follow,
         ADAPTER_CAPS.reach,
         ADAPTER_CAPS.link,
+        ADAPTER_CAPS.linkOrigin,
       ],
       ...(token !== undefined ? { bind_token: token } : {}),
       attest: start ? { proc_start: start } : {},

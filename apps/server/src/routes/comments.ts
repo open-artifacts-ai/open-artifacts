@@ -5,8 +5,10 @@ import {
   ASK_SLOT_HOMES_MAX,
   type AskSlot,
   COMMENT_KEY_RE,
+  COMMENT_STATUS_CHANGED_HEADER,
   type CommentThread,
   isId,
+  LIVE_ASK_SEEN_MAX,
   MentionCandidatesBodySchema,
   NewThreadBodySchema,
   OWN_WORDS_MAX,
@@ -14,6 +16,7 @@ import {
   PlaceAskBodySchema,
   ReplyBodySchema,
   TakeBackBodySchema,
+  ToggleReactionBodySchema,
   WithdrawBodySchema,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -26,6 +29,7 @@ import {
   caller,
   callerOf,
   canCtx,
+  canReadAgentNames,
   capOfCaller,
   interactiveSession,
   meetsLevel,
@@ -36,22 +40,31 @@ import {
   isGuestRole,
   type PolicyAction,
 } from "../auth/policy.js";
-import { readCapped } from "../http/body.js";
+import { signingInviteDecision } from "../esigning/confirm.js";
+import { runtimeFlags } from "../flags/index.js";
+import { JSON_BODY_MAX, readCapped } from "../http/body.js";
 import { isEmbedRequest } from "../http/embed.js";
 import { ApiError } from "../http/errors.js";
 import { type AppEnv, requestCaller } from "../http/middleware.js";
-import { authorizePage } from "../page-reads/index.js";
+import {
+  authorizePage,
+  findMemoryAlwaysOnProposalByCard,
+  isDiscardedV1ProposalOption,
+  listAskCandidates,
+  readableAskHomes,
+} from "../page-reads/index.js";
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
 import {
-  getCachedAskSlots,
+  getCachedAskSlotsEntries,
   placeAskSlot,
   removeAskSlot,
   setCachedAskSlots,
   slotsOfPage,
   userDisplayNames,
 } from "../services/ask-slots.js";
+import { toggleCommentReaction } from "../services/comment-reactions.js";
 import {
   addReply,
   addThread,
@@ -71,6 +84,8 @@ import {
   takeBackAsk,
   withdrawAsk,
 } from "../services/comments.js";
+import { folderMoveDecision } from "../services/folder-move-confirm.js";
+import { memoryAlwaysOnDecision } from "../services/memory.js";
 import { mentionCandidates } from "../services/mention-candidates.js";
 import { isGuestUser, isOutsideUser } from "../services/mention-guards.js";
 import { putShare } from "../services/shares.js";
@@ -94,12 +109,13 @@ const ANSWER = `${COMMENT}/answer`;
 const ANSWER_CHALLENGE = `${ANSWER}/challenge`;
 const ASK_DECIDER = `${COMMENT}/ask/decider`;
 const WITHDRAW = `${COMMENT}/withdraw`;
+const REACTIONS = `${THREAD}/:commentId/reactions`;
 const ASK_SLOTS = `${ART}/ask-slots`;
 const AGENTS = `${ART}/agents`;
 const THREAD_AGENT = `${THREAD}/agents/:key`;
 
 /** A body is at most 2,000 characters; the anchor adds under 3 KB. */
-const MAX_BODY = 32 * 1024;
+const MAX_BODY = JSON_BODY_MAX;
 
 /** Thread and comment ids are ids; anything else is not a resource. */
 const idParam = (c: Context<AppEnv>, name: string): string => {
@@ -316,6 +332,128 @@ const bad = (issues: { path: PropertyKey[] }[]): never => {
   throw new ApiError("bad_request", "Invalid request body", issues);
 };
 
+function placerOf(
+  pin: { placedAgent: string | null; placedBy: string | null },
+  names: Map<string, string>,
+  who: ReturnType<typeof requestCaller>,
+) {
+  const name = names.get(pin.placedBy ?? "");
+  if (!pin.placedAgent) return name ? { name } : undefined;
+  return canReadAgentNames(who)
+    ? { name: pin.placedAgent, agent: pin.placedAgent }
+    : { name: name ? `${name}'s agent` : "An agent" };
+}
+
+/** Hydrate one bounded batch from canonical threads, then recheck access before release. */
+async function liveAskList(
+  c: Context<AppEnv>,
+  id: string,
+  who: ReturnType<typeof requestCaller>,
+  userId: string,
+) {
+  const asOf = c.req.query("before") ?? new Date().toISOString();
+  const after = c.req.query("after");
+  const offset = Number(c.req.query("offset") ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0)
+    throw new ApiError("bad_request", "Invalid list offset");
+  const seen = (c.req.query("seen") ?? "")
+    .split(",", LIVE_ASK_SEEN_MAX)
+    .filter(isId);
+  const keys = (c.req.query("pins") ?? "").split(",").slice(0, 20);
+  const placements = keys.some(Boolean) ? await slotsOfPage(c.env, id) : [];
+  const pins = keys.flatMap((key) => placements.filter((s) => s.key === key));
+  const names = await userDisplayNames(
+    c.env,
+    pins.map((p) => p.placedBy ?? "").filter(Boolean),
+  );
+  const candidates = await listAskCandidates(c.env, who, {
+    before: asOf,
+    after,
+    person: c.req.query("person") || userId,
+    agent: c.req.query("agent"),
+    page: c.req.query("page"),
+    seen,
+    offset,
+    pins: pins.map((p) => p.commentId),
+  });
+  const items: AskSlot[] = [];
+  for (const [i, row] of candidates.slice(0, 10).entries()) {
+    try {
+      const proof = await authorizePage(
+        c.env,
+        who,
+        row.homeArtifactId,
+        "comments.read",
+      );
+      if (proof.artifact.comments !== 1) continue;
+      const { viewer } = await identity(
+        c,
+        row.homeArtifactId,
+        false,
+        modOf(who, proof.level, proof.artifact),
+      );
+      const thread = (
+        await listThread(
+          c.env,
+          row.homeArtifactId,
+          { ...viewer, owner: meetsLevel(proof.level, "owner") },
+          row.threadId,
+          row.commentId,
+        )
+      ).threads[0];
+      const comment = thread?.comments.find(
+        (entry) => entry.id === row.commentId,
+      );
+      const ask = comment?.ask;
+      if (
+        !ask ||
+        ask.withdrawn ||
+        ask.replacedBy ||
+        ((ask.closed || ask.answer || ask.signoffState === "ready") &&
+          !seen.includes(row.commentId))
+      )
+        continue;
+      const pin = pins.find(
+        (p) =>
+          p.homeArtifactId === row.homeArtifactId &&
+          p.commentId === row.commentId,
+      );
+      const placer = pin && placerOf(pin, names, who);
+      items.push({
+        ...(pin?.note && { note: pin.note }),
+        ...(placer && { placer }),
+        key: `row-${offset + i}`,
+        home: {
+          artifactId: row.homeArtifactId,
+          title: proof.artifact.title,
+        },
+        threadId: row.threadId,
+        commentId: row.commentId,
+        ask,
+        author: comment.author,
+      });
+    } catch (e) {
+      if (
+        !(
+          e instanceof ApiError &&
+          (e.code === "not_found" || e.code === "forbidden")
+        )
+      )
+        throw e;
+    }
+  }
+  const visible = await readableAskHomes(c.env, who, [
+    id,
+    ...items.map((s) => s.home.artifactId),
+  ]);
+  if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+  return c.json({
+    items: items.filter((s) => visible.has(s.home.artifactId)),
+    asOf,
+    nextOffset: candidates.length > 10 ? offset + 10 : null,
+  });
+}
+
 export function mountComments(app: AppType): void {
   app.get(COMMENTS, async (c) => {
     const {
@@ -367,6 +505,16 @@ export function mountComments(app: AppType): void {
   // out, never masked, and so is every slot of a signed-out visitor's page.
   app.get(ASK_SLOTS, async (c) => {
     const { id, who } = await open(c, "comments.read");
+    const view = c.req.query("view");
+    const live = view === "list" || view === "references";
+    if (live) {
+      c.header("Cache-Control", "private, no-store");
+      if (
+        !c.var.user ||
+        !(await runtimeFlags(c.env, c.var.user, execCtx(c)))["asks.phase2"]
+      )
+        throw new ApiError("not_found", "Not found");
+    }
     if (!c.var.user) return c.json([]);
     // #2536: bound fan-out reads per viewer (up to ASK_SLOT_HOMES_MAX DO reads).
     if (
@@ -378,18 +526,38 @@ export function mountComments(app: AppType): void {
         "rate_limited",
         "Too many requests. Wait a moment and try again.",
       );
-    c.header("Cache-Control", "private, max-age=5");
-    // #3504: keep 5 s per-viewer caching for normal reads (#2536), while
+    const cacheable = !live && canReadAgentNames(who);
+    // #4201: never let browsers reuse authenticated ask-slot responses across a role downgrade.
+    c.header("Cache-Control", "private, no-store");
+    // #3504: keep 5 s per-viewer server caching for normal reads (#2536), while
     // honoring explicit client cache bypass (`Cache-Control: no-cache` /
     // `no-store`) so a post-mutation refresh landing on a different Worker
     // isolate never returns that isolate's separately primed stale cache.
     const reqCc = (c.req.header("cache-control") ?? "").toLowerCase();
     const bypassCache = /\bno-cache\b|\bno-store\b/.test(reqCc);
-    const cached = bypassCache ? null : getCachedAskSlots(id, c.var.user.id);
-    if (cached !== null) return c.json(cached);
+    const cached =
+      !cacheable || bypassCache
+        ? null
+        : getCachedAskSlotsEntries(id, c.var.user.id);
+    if (cached !== null) {
+      // #4201: re-verify live comments.read access on the displayed page AND
+      // every home traversed (initial, intermediate replacements, and final home).
+      const allHomeIds = new Set<string>([id]);
+      for (const entry of cached) {
+        for (const h of entry.homes) allHomeIds.add(h);
+      }
+      const visible = await readableAskHomes(c.env, who, [...allHomeIds]);
+      if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+      return c.json(
+        cached
+          .filter((entry) => entry.homes.every((h) => visible.has(h)))
+          .map((entry) => entry.slot),
+      );
+    }
+    if (view === "list") return liveAskList(c, id, who, c.var.user.id);
     const slots = await slotsOfPage(c.env, id);
     if (!slots.length) {
-      setCachedAskSlots(id, c.var.user.id, []);
+      if (cacheable) setCachedAskSlots(id, c.var.user.id, []);
       return c.json([]);
     }
     const placerNames = await userDisplayNames(
@@ -448,12 +616,14 @@ export function mountComments(app: AppType): void {
     };
 
     const out: AskSlot[] = [];
+    const homesByKey = new Map<string, string[]>();
     const MAX_HOPS = 5;
     for (const row of slots) {
       let homeId = row.homeArtifactId;
       let threadId: string | null = row.threadId;
       let commentId = row.commentId;
       const visited = new Set<string>();
+      const visitedHomes = new Set<string>();
       let resolved: {
         homeId: string;
         title: string;
@@ -468,6 +638,7 @@ export function mountComments(app: AppType): void {
         const key = `${homeId}:${commentId}`;
         if (visited.has(key)) break;
         visited.add(key);
+        visitedHomes.add(homeId);
         const loaded = await loadHome(homeId);
         if (!loaded) break;
         const found = findComment(loaded, threadId, commentId);
@@ -483,11 +654,13 @@ export function mountComments(app: AppType): void {
         }
         if (ask.withdrawn) {
           const next = ask.withdrawn.replacedBy;
-          if (!next) break;
-          homeId = next.artifactId;
-          threadId = next.threadId;
-          commentId = next.commentId;
-          continue;
+          if (!next && view !== "references") break;
+          if (next) {
+            homeId = next.artifactId;
+            threadId = next.threadId;
+            commentId = next.commentId;
+            continue;
+          }
         }
         resolved = {
           homeId,
@@ -500,9 +673,9 @@ export function mountComments(app: AppType): void {
         break;
       }
       if (!resolved) continue;
-      const placerName =
-        row.placedAgent ||
-        (row.placedBy ? placerNames.get(row.placedBy) : undefined);
+      visitedHomes.add(resolved.homeId);
+      homesByKey.set(row.key, [...visitedHomes]);
+      const placer = placerOf(row, placerNames, who);
       out.push({
         key: row.key,
         home: { artifactId: resolved.homeId, title: resolved.title },
@@ -511,20 +684,30 @@ export function mountComments(app: AppType): void {
         ask: resolved.ask,
         author: resolved.author,
         ...(row.note ? { note: row.note } : {}),
-        ...(placerName
-          ? {
-              placer: {
-                name: placerName,
-                ...(row.placedAgent ? { agent: row.placedAgent } : {}),
-              },
-            }
-          : {}),
+        ...(placer && { placer }),
       });
     }
     // Key order, so a page's slots read the same way every time.
     out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    setCachedAskSlots(id, c.var.user.id, out);
-    return c.json(out);
+    // #4201: recheck live comments.read on the displayed page AND every home
+    // traversed (initial, intermediate replacements, and final home) on ALL cache misses.
+    const allMissHomes = new Set<string>([id]);
+    for (const hs of homesByKey.values()) {
+      for (const h of hs) allMissHomes.add(h);
+    }
+    const visible = await readableAskHomes(c.env, who, [...allMissHomes]);
+    if (!visible.has(id)) throw new ApiError("not_found", "Not found");
+    const filtered = out.filter((s) =>
+      (homesByKey.get(s.key) ?? [s.home.artifactId]).every((h) =>
+        visible.has(h),
+      ),
+    );
+    if (live) {
+      return c.json(filtered);
+    }
+    if (cacheable)
+      setCachedAskSlots(id, c.var.user.id, filtered, Date.now(), homesByKey);
+    return c.json(filtered);
   });
 
   // #2536: place an existing ask into a page's [data-oa-ask="<key>"] slot.
@@ -690,6 +873,7 @@ export function mountComments(app: AppType): void {
         rate: guestRate(c),
       };
     }
+    let changed = false;
     const out = await setStatus(
       c.env,
       proof,
@@ -697,7 +881,11 @@ export function mountComments(app: AppType): void {
       who,
       { ...viewer, owner: level === "owner" },
       raw.data.status,
+      (v) => {
+        changed = v;
+      },
     );
+    c.header(COMMENT_STATUS_CHANGED_HEADER, changed ? "1" : "0");
     return c.json(out);
   });
 
@@ -729,11 +917,110 @@ export function mountComments(app: AppType): void {
     return c.json(out);
   });
 
-  app.post(ANSWER, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+  app.post(REACTIONS, async (c) => {
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const threadId = idParam(c, "threadId");
     const commentId = idParam(c, "commentId");
-    const raw = AnswerBodySchema.safeParse(await jsonOf(c));
+    const raw = ToggleReactionBodySchema.safeParse(await jsonOf(c));
+    if (!raw.success) return bad(raw.error.issues);
+    const { who, viewer } = await identity(
+      c,
+      id,
+      false,
+      modOf(cw, level, artifact),
+    );
+    if (who?.kind !== "user")
+      throw new ApiError("unauthorized", "Log in to react to comments");
+    if (viewer.guest)
+      throw new ApiError("forbidden", "Guests cannot react to comments");
+    const result = await toggleCommentReaction(
+      c.env,
+      proof,
+      threadId,
+      commentId,
+      who,
+      viewer,
+      raw.data.emoji,
+    );
+    return c.json(result);
+  });
+
+  app.post(ANSWER, async (c) => {
+    let opened: Awaited<ReturnType<typeof open>>;
+    let preParsed: ReturnType<typeof AnswerBodySchema.safeParse> | undefined;
+    try {
+      opened = await open(c, "comments.write");
+    } catch (e) {
+      // #1218: retrying an owner v1 always-on discard (`dont_save`) after the
+      // first discard already trashed the draft completes idempotently (200)
+      // when D1 already shows `discarded` for this exact commentId, owner, and optionId.
+      if (
+        !(e instanceof ApiError && e.code === "not_found") ||
+        isEmbedRequest(c.req.raw) ||
+        c.req.header("x-oa-embed") === "1" ||
+        !c.var.user ||
+        !interactiveSession(c)
+      ) {
+        throw e;
+      }
+      const candId = c.req.param("id") ?? "";
+      const candThread = c.req.param("threadId") ?? "";
+      const candComment = c.req.param("commentId") ?? "";
+      if (!isId(candId) || !isId(candThread) || !isId(candComment)) throw e;
+      let parsedBody: ReturnType<typeof AnswerBodySchema.safeParse>;
+      try {
+        parsedBody = AnswerBodySchema.safeParse(await jsonOf(c));
+      } catch {
+        throw e;
+      }
+      if (!parsedBody.success) throw e;
+      let candPick: ReturnType<typeof pickOf>;
+      try {
+        candPick = pickOf(parsedBody.data);
+      } catch {
+        throw e;
+      }
+      if (typeof candPick !== "string") throw e;
+      const proposal = await findMemoryAlwaysOnProposalByCard(
+        c.env,
+        candId,
+        candThread,
+        candComment,
+      );
+      if (!isDiscardedV1ProposalOption(proposal, c.var.user.id, candPick)) {
+        throw e;
+      }
+      const who = requestCaller(c);
+      const proof = await authorizePage(c.env, who, candId, "comments.write", {
+        allowDeleted: true,
+      }).catch(() => null);
+      if (
+        !proof ||
+        !proof.sealed ||
+        proof.artifact.deletedAt == null ||
+        proof.artifact.comments !== 1
+      ) {
+        throw e;
+      }
+      opened = {
+        id: candId,
+        who,
+        level: proof.level,
+        artifact: proof.artifact,
+        proof,
+      };
+      preParsed = parsedBody;
+    }
+    const { id, who: cw, level, artifact } = opened;
+    const threadId = idParam(c, "threadId");
+    const commentId = idParam(c, "commentId");
+    const raw = preParsed ?? AnswerBodySchema.safeParse(await jsonOf(c));
     if (!raw.success) return bad(raw.error.issues);
     const pick = pickOf(raw.data);
     // Never minted: a guest has no key, so is never one of the people asked
@@ -749,6 +1036,102 @@ export function mountComments(app: AppType): void {
       short: viewer.short ?? "",
       rate: guestRate(c),
     };
+    const sendInvites = await signingInviteDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+    );
+    const commitFolderMove = await folderMoveDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+      execCtx(c),
+    );
+    const commitMemoryAlwaysOn = await memoryAlwaysOnDecision(
+      c.env,
+      id,
+      threadId,
+      commentId,
+      pick,
+      c.var.user,
+      interactiveSession(c),
+      execCtx(c),
+    );
+    const caps = {
+      canDecide: meetsLevel(level, "editor"),
+      guest: capsReads(capOfCaller(cw)),
+    };
+    if (commitMemoryAlwaysOn) {
+      let memoryAlwaysOn:
+        | Awaited<ReturnType<typeof commitMemoryAlwaysOn.run>>
+        | undefined;
+      const out = await answerAsk(
+        c.env,
+        id,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        pick,
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        { interactive: interactiveSession(c), assertion: raw.data.assertion },
+        caps,
+        raw.data.reason,
+        {
+          requireUnedited: commitMemoryAlwaysOn.action === "confirm",
+          requireUnanswered: true,
+          allowIdempotentSameOption: true,
+          ...(commitMemoryAlwaysOn.isAlreadyCommitted
+            ? { onLockConflict: commitMemoryAlwaysOn.isAlreadyCommitted }
+            : {}),
+          run: async () => {
+            memoryAlwaysOn = await commitMemoryAlwaysOn.run();
+          },
+        },
+      );
+      return c.json({
+        ...out,
+        memoryAlwaysOn:
+          memoryAlwaysOn ?? (await commitMemoryAlwaysOn.idempotentResult()),
+      });
+    }
+    if (commitFolderMove) {
+      // Check editedAt and commit the folder/page move inside answerAsk BEFORE
+      // persisting or announcing the answer in the DO, so an edited card or a
+      // stale/concurrent change never leaves a recorded "Confirm move" answer.
+      let move: Awaited<ReturnType<typeof commitFolderMove.run>> | undefined;
+      const out = await answerAsk(
+        c.env,
+        id,
+        threadId,
+        commentId,
+        who,
+        viewer,
+        pick,
+        { version: artifact.currentVersion, ctx: execCtx(c) },
+        { interactive: interactiveSession(c), assertion: raw.data.assertion },
+        caps,
+        raw.data.reason,
+        {
+          requireUnedited: commitFolderMove.mode === "confirm",
+          ...(commitFolderMove.requireUnanswered
+            ? { requireUnanswered: true }
+            : {}),
+          run: async () => {
+            move = await commitFolderMove.run();
+          },
+        },
+      );
+      return c.json({ ...out, move });
+    }
     const out = await answerAsk(
       c.env,
       id,
@@ -761,12 +1144,25 @@ export function mountComments(app: AppType): void {
       // #2263: only a browser session can carry a passkey assertion.
       { interactive: interactiveSession(c), assertion: raw.data.assertion },
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
-      {
-        canDecide: meetsLevel(level, "editor"),
-        guest: capsReads(capOfCaller(cw)),
-      },
+      caps,
       raw.data.reason,
     );
+    if (sendInvites) {
+      // The recipient list is the original server-authored body. An edited
+      // list can never authorize delivery to the original recipients.
+      const answer = out.ask?.answer;
+      if (
+        out.editedAt ||
+        !answer?.typed ||
+        !answer.yes ||
+        answer.optionId !== pick
+      )
+        throw new ApiError(
+          "conflict",
+          "The original signing confirmation card requires your direct approval.",
+        );
+      return c.json({ ...out, invitations: await sendInvites() });
+    }
     return c.json(out);
   });
 
@@ -909,7 +1305,13 @@ export function mountComments(app: AppType): void {
   // #2770, #3376: who can be @mentioned: any member who can comment on the page
   // may search readers of the page. Guests and outside members name no one.
   app.post(`${ART}/mention-candidates`, async (c) => {
-    const { id, who: cw, level, artifact } = await open(c, "comments.write");
+    const {
+      id,
+      who: cw,
+      level,
+      artifact,
+      proof,
+    } = await open(c, "comments.write");
     const user = c.var.user;
     if (!user || isGuestUser(user)) return c.json({ items: [] });
     const { viewer } = await identity(c, id, false, modOf(cw, level, artifact));
@@ -917,6 +1319,7 @@ export function mountComments(app: AppType): void {
     if (!raw.success) return bad(raw.error.issues);
     const pass = raw.data.passFor;
     let passWithin: string[] | undefined;
+    let onAsk: string[] | undefined;
     if (pass) {
       if (
         !viewer.interactive ||
@@ -931,11 +1334,16 @@ export function mountComments(app: AppType): void {
         viewer,
         pass.threadId,
         pass.commentId,
+        { withPassMembers: pass.rows },
       );
       const ask = result.threads[0]?.comments.find(
         (row) => row.id === pass.commentId,
       )?.ask;
       if (!ask?.canPass && !ask?.canReask) return c.json({ items: [] });
+      if (pass.rows) {
+        if (!ask.canPass) return c.json({ items: [] });
+        onAsk = ask.passWithin ?? result.passMembers ?? [];
+      }
       passWithin = ask.passWithin;
     }
     return c.json(
@@ -947,7 +1355,22 @@ export function mountComments(app: AppType): void {
         raw.data.q,
         undefined,
         pass?.threadId ?? raw.data.threadId,
-        pass ? { within: passWithin } : undefined,
+        pass
+          ? {
+              within: passWithin,
+              onAsk,
+              ownerId: artifact.ownerId,
+              sharedSpace:
+                !proof.personal && artifact.spaceId
+                  ? {
+                      spaceId: artifact.spaceId,
+                      allMembersEdit:
+                        proof.allMembersRole === "editor" ||
+                        proof.allMembersRole === "manager",
+                    }
+                  : undefined,
+            }
+          : undefined,
         raw.data.decidersOnly,
       ),
     );

@@ -1,23 +1,34 @@
 import {
+  DESIGN_PREVIEW,
   EXPIRED_MESSAGE,
   type Format,
   IMAGE_CONTENT_TYPES,
   imageKind,
   isId,
   normalizePath,
+  PDF_EXPORT_FLAG,
+  type Role,
   viewerPath,
 } from "@oa/shared";
 import { type Context, Hono } from "hono";
 import { methodNotAllowed, ROBOTS } from "../app.js";
-import { isPubliclyServable } from "../auth/policy.js";
+import { accessLevel, callerOf, withCap } from "../auth/authz.js";
+import { authConfig } from "../auth/config.js";
+import { capOf, isPubliclyServable } from "../auth/policy.js";
 import { enforceContentPolicy, mw } from "../auth/route-policy.js";
 import { sealedRaw } from "../auth/sealed.js";
+import {
+  decodeArtifactFormat,
+  decodeVersionKind,
+  type PhysicalFormat,
+} from "../db/artifact-format.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { contentFrameAncestors } from "../http/embed.js";
 import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
 import { CONTENT_CSP } from "../http/middleware.js";
 import { cancelUnreadOnRefusal } from "../http/unread-body.js";
-import { injectRuntime } from "./inject.js";
+import { injectRuntime, PRINT_STYLE_TAG } from "./inject.js";
 import {
   CAPTURE_HEADER,
   type ContentViewer,
@@ -47,7 +58,7 @@ const VERSION_NUM = /^[1-9]\d{0,8}$/;
 // /c/{token}/{id}/v{v}/{rest} | /p/{id}/v{v}/{rest}  (rest may be empty → 404)
 const SIGNED = /^\/c\/([^/]+)\/([^/]+)\/v([^/]+)\/(.*)$/s;
 const PUBLIC = /^\/p\/([^/]+)\/v([^/]+)\/(.*)$/s;
-const CACHE_SIGNED = "private, max-age=300";
+const CACHE_SIGNED = "private, no-cache";
 /** Revalidated on every use: a public→private switch must take effect at once. */
 const CACHE_PUBLIC = "public, max-age=0, must-revalidate";
 const IMMUTABLE = "public, max-age=31536000, immutable";
@@ -73,11 +84,17 @@ type ViteEntry = {
 type Oa = {
   /** The render entry (src/index.ts in /_oa/manifest.json), with its CSS. */
   render: { js: string; css: string[] } | null;
-  /** `<script src="/_oa/…">` for the runtime (packages/runtime), or null when not deployed. */
-  runtimeTag: string | null;
+  /** Runtime script filename under `/_oa/` (packages/runtime), or null when not deployed. */
+  runtimeJs: string | null;
   /** Files reachable from either manifest's entry: the only servable /_oa paths. */
   files: Set<string>;
 };
+
+function runtimeTagFor(oa: Oa, origin: string): string | null {
+  return oa.runtimeJs
+    ? `<script src="/_oa/${esc(oa.runtimeJs)}" data-oa-app-origin="${esc(origin)}"></script>`
+    : null;
+}
 const ASSET_ORIGIN = "https://assets.invalid";
 const strs = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
@@ -135,7 +152,7 @@ async function loadOa(env: Env): Promise<Oa> {
   if (!assets)
     return {
       render: null,
-      runtimeTag: null,
+      runtimeJs: null,
       files: new Set(),
     };
   const hit = oaCache.get(assets);
@@ -150,7 +167,7 @@ async function loadOa(env: Env): Promise<Oa> {
   const rt = entryOf(runtime);
   const oa: Oa = {
     render: entryOf(render),
-    runtimeTag: rt ? `<script src="/_oa/${esc(rt.js)}"></script>` : null,
+    runtimeJs: rt ? rt.js : null,
     files,
   };
   oaCache.set(assets, oa);
@@ -176,7 +193,9 @@ function lruSet(k: string, v: VersionData): void {
 }
 
 type Row = {
-  format: Format;
+  format: PhysicalFormat;
+  native_design: number;
+  doc: number;
   current_version: number;
   visibility: string;
   deleted_at: number | null;
@@ -185,10 +204,17 @@ type Row = {
   /** The token's bound viewer (P3 T11); null without a uid or a user row. */
   viewer_status: string | null;
   viewer_epoch: number | null;
+  viewer_email: string | null;
+  viewer_role: Role | null;
+  restricted_manual: number | null;
+  restricted_sync: number | null;
   entry?: string;
   manifest?: string;
   language?: string | null;
-  vformat?: Format | null;
+  vformat?: PhysicalFormat | null;
+  vdesign?: number;
+  vslides?: number;
+  edit_session_id?: string | null;
 };
 
 // The bound viewer's row by primary key, in the same statement (P3 T11):
@@ -198,8 +224,8 @@ type Row = {
 // customer_mismatch (P3 T18, as getUser): one directory_state PK probe.
 // Staleness is not checked.
 const SEALED_COL = `${sealedRaw("a")} as sealed`;
-const VIEWER_COLS =
-  "u.status as viewer_status, u.session_epoch as viewer_epoch";
+const VIEWER_COLS = `u.status as viewer_status, u.session_epoch as viewer_epoch, u.email as viewer_email,
+   u.role as viewer_role, u.restricted_manual, u.restricted_sync`;
 const VIEWER_JOIN = `left join users u on u.id = ?2 and not (
     coalesce((select ds.value from directory_state ds where ds.key = 'sync.state'), '') = 'customer_mismatch'
     and exists (select 1 from identities i where i.user_id = u.id and i.provider = 'google' and i.directory_bound = 1))`;
@@ -219,31 +245,62 @@ async function load(
   const cached = lruGet(key);
   if (cached) {
     const row = await env.DB.prepare(
-      `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, ${VIEWER_COLS}
+      `select a.format, a.native_design, a.doc, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, ${VIEWER_COLS}
        from artifacts a ${VIEWER_JOIN} where a.id = ?1`,
     )
       .bind(id, uid)
       .first<Row>();
-    return row ? { row, data: cached } : null;
+    return row && (row.native_design === 1) === (cached.format === "design")
+      ? { row, data: cached }
+      : null;
   }
-  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818); public files use isPubliclyServable
+  // page-read-ok: signed immutable manifest; serve checks live page access before releasing any bytes
   const row = await env.DB.prepare(
-    `select a.format, a.current_version, a.visibility, a.deleted_at, ${SEALED_COL}, v.entry, v.manifest, v.language,
-       v.format as vformat, ${VIEWER_COLS}
+    `select a.format, a.native_design, a.doc, a.current_version, a.visibility, a.deleted_at, v.entry, v.manifest, v.language,
+       v.format as vformat, v.native_design as vdesign, v.slides as vslides, v.edit_session_id, ${SEALED_COL}, ${VIEWER_COLS}
      from artifacts a join versions v on v.artifact_id = a.id ${VIEWER_JOIN}
      where a.id = ?1 and v.version = ?3`,
   )
     .bind(id, uid, v)
     .first<Row>();
-  if (!row || row.entry == null || row.manifest == null) return null;
+  if (
+    !row ||
+    row.entry == null ||
+    row.manifest == null ||
+    row.vdesign === undefined
+  )
+    return null;
+  let format: Format;
+  try {
+    const artifact = decodeArtifactFormat(
+      row.format,
+      row.native_design,
+      row.doc,
+    );
+    const decoded = decodeVersionKind(
+      artifact,
+      row.vformat ?? null,
+      row.vdesign,
+    );
+    format =
+      row.vslides === 1 && row.vdesign === 0 ? "slides" : (decoded ?? artifact);
+  } catch {
+    return null;
+  }
   const entries = JSON.parse(row.manifest) as ManifestEntry[];
   const data: VersionData = {
     entry: row.entry,
     language: row.language ?? null,
-    format: row.vformat ?? null,
+    format,
     files: new Map(entries.map((e) => [e.path, e])),
   };
-  lruSet(key, data);
+  // Only skip the LRU cache for an active (current) inline-edit session
+  // version, which may coalesce in place until finalized, superseded, or
+  // signed (#4143). Historical versions (v !== row.current_version) are
+  // permanently immutable even if they still carry an edit_session_id.
+  if (row.edit_session_id == null || v !== row.current_version) {
+    lruSet(key, data);
+  }
   return { row, data };
 }
 
@@ -266,6 +323,26 @@ const esc = (s: string) =>
     .replace(/>/g, "&gt;")
     .replace(/'/g, "&#39;");
 
+const contentExecCtx = (c: Context<CEnv>) => {
+  try {
+    return c.executionCtx;
+  } catch {
+    return undefined;
+  }
+};
+
+async function isPrintCssEnabled(
+  c: Context<CEnv>,
+  viewer: ContentViewer | null,
+): Promise<boolean> {
+  const flags = await runtimeFlags(
+    c.env,
+    { id: viewer?.uid ?? "anon", role: "guest", email: "" },
+    contentExecCtx(c),
+  );
+  return flags[PDF_EXPORT_FLAG];
+}
+
 /**
  * Static renderer page for markdown/code/pdf/image; only escaped metadata
  * inline. An image page also carries oa-content-type (the entry's served
@@ -278,6 +355,8 @@ function renderPage(
   entry: string,
   format: Format,
   language: string | null,
+  printCss = false,
+  origin = "",
 ) {
   // An image page names the served type of its one file (the entry).
   const kind = format === "image" ? imageKind(entry) : null;
@@ -289,13 +368,14 @@ function renderPage(
   const css = r.css
     .map((f) => `<link rel="stylesheet" href="/_oa/${esc(f)}">\n`)
     .join("");
+  const runtimeTag = runtimeTagFor(oa, origin) ?? "";
   return `<!doctype html>
 <html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="oa-entry" content="${esc(entry)}">
 <meta name="oa-format" content="${esc(format)}">
 <meta name="oa-language" content="${esc(language ?? "")}">
-${imageMeta}${oa.runtimeTag ?? ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
+${imageMeta}${runtimeTag}${printCss ? PRINT_STYLE_TAG : ""}${css}<script type="module" src="/_oa/${esc(r.js)}"></script>
 </head><body></body></html>
 `;
 }
@@ -363,6 +443,7 @@ async function serveFile(
   contentType = e.contentType,
   download = false,
   image = false,
+  viewer: ContentViewer | null = null,
 ): Promise<Response> {
   const html = !image && !download && isHtml(contentType);
   const headers = new Headers({
@@ -374,17 +455,25 @@ async function serveFile(
   else if (image) headers.set("Content-Disposition", "inline");
   if (image) headers.set("Content-Security-Policy", IMAGE_CSP);
   if (html) {
-    // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
+    // page-read-ok: signed serve checks the token and live viewer access before calling serveFile
     const obj = await c.env.FILES.get(e.key);
     if (!obj) throw notFound();
-    let runtimeTag: string | null;
+    let oa: Oa;
+    let printCss: boolean;
     try {
-      ({ runtimeTag } = await loadOa(c.env));
+      [oa, printCss] = await Promise.all([
+        loadOa(c.env),
+        isPrintCssEnabled(c, viewer),
+      ]);
     } catch (err) {
       await obj.body?.cancel().catch(() => {});
       throw err;
     }
-    return injectRuntime(new Response(obj.body, { headers }), runtimeTag);
+    const runtimeTag = runtimeTagFor(oa, appOrigin(c.env));
+    const headTag = printCss
+      ? `${runtimeTag ?? ""}${PRINT_STYLE_TAG}`
+      : runtimeTag;
+    return injectRuntime(new Response(obj.body, { headers }), headTag);
   }
   headers.set("Accept-Ranges", "bytes");
   const range = parseRange(c.req.header("range"), e.size);
@@ -393,7 +482,7 @@ async function serveFile(
     headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 416, headers });
   }
-  // page-read-ok: signed signed content URL: decided at mint, valid 600 s by design (#3818)
+  // page-read-ok: signed serve checks the token and live viewer access before calling serveFile
   const obj = await c.env.FILES.get(e.key, range ? { range } : undefined);
   if (!obj) throw notFound();
   if (range) {
@@ -430,6 +519,36 @@ function expiredPage(): Response {
       },
     },
   );
+}
+
+/** Resolve page, folder and space grants through the same policy used at mint. */
+async function viewerCanRead(
+  env: Env,
+  id: string,
+  viewer: ContentViewer,
+  row: Row,
+) {
+  if (!row.viewer_role || !row.viewer_email) return false;
+  const user = {
+    id: viewer.uid,
+    email: row.viewer_email,
+    role: row.viewer_role,
+    name: null,
+    lastSeenAt: null,
+  };
+  // Only guest and restriction caps narrow reads. Keep a code session's
+  // narrower cap even when the member row itself is unrestricted.
+  const cap = viewer.readCapped
+    ? "guest"
+    : capOf(
+        {
+          role: user.role,
+          restrictedManual: row.restricted_manual !== 0,
+          restrictedSync: row.restricted_sync !== 0,
+        },
+        authConfig(env),
+      );
+  return !!(await accessLevel(env, callerOf(withCap(user, cap)), id));
 }
 
 async function serve(
@@ -476,15 +595,16 @@ async function serve(
     (row.viewer_status !== "active" || row.viewer_epoch !== viewer.epoch)
   )
     throw notFound();
-  if (
-    signed === null &&
-    !isPubliclyServable({
-      visibility: row.visibility,
-      deleted: row.deleted_at != null,
-      sealed: row.sealed === 1,
-    })
-  )
-    throw notFound();
+  const publiclyServable = isPubliclyServable({
+    visibility: row.visibility,
+    deleted: false,
+    sealed: row.sealed === 1,
+  });
+  if (!publiclyServable) {
+    if (signed === null) throw notFound();
+    if (viewer && !(await viewerCanRead(c.env, id, viewer, row)))
+      throw notFound();
+  }
   // The content host never renders top level: a browser's top-level visit
   // goes to the viewer on the app host (fixed origin, validated id and v).
   // The one exception is server-side thumbnail capture, proven by a MAC'd
@@ -500,7 +620,17 @@ async function serve(
       ? CACHE_PUBLIC
       : CACHE_SIGNED;
 
-  const format = data.format ?? row.format;
+  let format: Format;
+  try {
+    const artifact = decodeArtifactFormat(
+      row.format,
+      row.native_design,
+      row.doc,
+    );
+    format = data.format ?? artifact;
+  } catch {
+    throw notFound();
+  }
   if (path !== "__view") {
     const e = data.files.get(path);
     if (!e) throw notFound();
@@ -517,11 +647,21 @@ async function serve(
         true,
       );
     }
-    return serveFile(c, e, cache, e.contentType, mode === "dl");
+    return serveFile(c, e, cache, e.contentType, mode === "dl", false, viewer);
   }
-  if (format !== "html") {
-    const oa = await loadOa(c.env);
-    const page = renderPage(oa, data.entry, format, data.language);
+  if (format !== "html" && format !== "design" && format !== "slides") {
+    const [oa, printCss] = await Promise.all([
+      loadOa(c.env),
+      isPrintCssEnabled(c, viewer),
+    ]);
+    const page = renderPage(
+      oa,
+      data.entry,
+      format,
+      data.language,
+      printCss,
+      appOrigin(c.env),
+    );
     return new Response(page ?? RENDERER_MISSING, {
       status: page ? 200 : 503,
       headers: {
@@ -530,15 +670,16 @@ async function serve(
       },
     });
   }
+  const entry = format === "design" ? DESIGN_PREVIEW : data.entry;
   // A nested entry must load from its own directory so relative URLs work.
-  if (data.entry.includes("/"))
+  if (entry.includes("/"))
     return new Response(null, {
       status: 302,
-      headers: { Location: entryLocation(data.entry), "Cache-Control": cache },
+      headers: { Location: entryLocation(entry), "Cache-Control": cache },
     });
-  const e = data.files.get(data.entry);
+  const e = data.files.get(entry);
   if (!e) throw notFound();
-  return serveFile(c, e, cache, "text/html");
+  return serveFile(c, e, cache, "text/html", false, false, viewer);
 }
 
 /**

@@ -17,6 +17,7 @@ import {
 } from "../comments.js";
 import type { ErrorCode } from "../errors.js";
 import { newId } from "../ids.js";
+import { COMMENT_STATUS_CHANGED_HEADER } from "../protocol.js";
 import type { ArtifactSummary } from "../schemas.js";
 
 /** The agents the mock lists for every artifact (R.artifactAgents). */
@@ -137,6 +138,8 @@ type Deps = {
   /** Every write answers 429 with this Retry-After (seconds). */
   rateLimit?: number;
   guestShare?: "viewer" | "commenter";
+  /** #4201: mirrors policy.ts comments.read; returns false to deny reads/writes as 404. */
+  mayRead?: (a: ArtifactSummary) => boolean;
   /** The hash of a version's content, which the server stamps on a pin (#1490). */
   contentHash?: (id: string, version: number) => string | null | undefined;
   /** Also seed an open ask addressed to the caller on "Landing page" (default off: list responses stay byte-identical to the fixtures). */
@@ -148,6 +151,8 @@ type Deps = {
   seedPicturedViewer?: string;
   /** #2381: also seed asks in each decider state on "Landing page" (Weigh in, Decide, decided, bars, take back). */
   seedDeciders?: boolean;
+  /** #3788: seed the Pass it on ask card ("short" or "overflow"). */
+  seedPass?: "overflow" | "short";
   /** #3797 audit: with seedDeciders, also decided and open asks for every viewer (decider, weigher, unaddressed reader, asker). */
   seedMatrix?: boolean;
   /**
@@ -198,12 +203,14 @@ export function createCommentMock({
   emit,
   rateLimit,
   guestShare,
+  mayRead,
   contentHash,
   seedAsk,
   seedOptionPicture,
   seedPicturedAsks,
   seedPicturedViewer,
   seedDeciders,
+  seedPass,
   seedMatrix,
   seedBarsAs,
   seedSignoffWaiting,
@@ -231,15 +238,32 @@ export function createCommentMock({
   const mine = (): CommentAuthor => ({
     kind: "user",
     id: me.user.id,
-    name: me.user.name ?? me.user.email,
+    name: seedPass ? "Maya" : (me.user.name ?? me.user.email),
     me: true,
   });
   const other: CommentAuthor = {
     kind: "user",
     id: "someone",
-    name: "Sam Rivera",
+    name: seedPass ? "Sam" : "Sam Rivera",
     me: false,
   };
+  const passPeople = [
+    other,
+    { kind: "user" as const, id: "priya", name: "Priya", me: false },
+    { kind: "user" as const, id: "dana", name: "Dana", me: false, guest: true },
+    ...(seedPass === "overflow"
+      ? [
+          "Aisha Alexandra Fernández de la Cruz-Sutherland",
+          "Bea",
+          "Cora",
+          "Eli",
+          "Farah",
+          "Jo",
+          "Kai",
+          "Zoe",
+        ].map((name) => ({ kind: "user" as const, id: name, name, me: false }))
+      : []),
+  ];
   /** Per #1496: edit is the author's; delete is the author's or a moderator's (owner, manager or editor). */
   const comment = (
     body: string,
@@ -406,6 +430,36 @@ export function createCommentMock({
       : [];
     // #2381: one ask per decider state, as the viewer ("You") sees it.
     const deciderAsks: CommentThread[] = [];
+    if (seedPass) {
+      const c = comment("Monthly or yearly shown first on the pricing table?", {
+        kind: "agent",
+        name: "Priya's Claude",
+        me: false,
+      });
+      c.ask = {
+        question: c.body,
+        options: [
+          { id: "yearly", label: "Yearly first" },
+          { id: "monthly", label: "Monthly first" },
+        ],
+        recommended: { optionId: "yearly", why: "" },
+        to: [mine(), ...passPeople.slice(0, 3)],
+        decider: mine(),
+        role: "decide",
+        closed: false,
+        canPass: true,
+      };
+      deciderAsks.push({
+        id: newId(),
+        anchor: { kind: "note" },
+        version: 1,
+        status: "open",
+        resolvedBy: null,
+        resolvedAt: null,
+        createdAt: c.createdAt,
+        comments: [c],
+      });
+    }
     if (seedDeciders) {
       const person = (id: string, name: string): CommentAuthor => ({
         kind: "user",
@@ -2109,6 +2163,7 @@ export function createCommentMock({
     const a = art(id);
     if (!a) return err("not_found", "Not found");
     if (a.comments === false) return err("comments_off", "Comments are off");
+    if (mayRead && !mayRead(a)) return err("not_found", "Not found");
     if (write && guestShare === "viewer") return err("not_found", "Not found");
     if (write && rateLimit !== undefined)
       return HttpResponse.json(
@@ -2167,12 +2222,13 @@ export function createCommentMock({
   const answer = `${A}/:tid/comments/:cid/answer`;
   const challenge = `${A}/:tid/comments/:cid/answer/challenge`;
   const handlers = [
-    ...(seedDeciders
+    ...(seedDeciders || seedPass
       ? [
           http.post(
             "*/api/v1/artifacts/:id/mention-candidates",
             async ({ request }) => {
               const { q } = (await request.json()) as { q: string };
+              if (seedPass) return HttpResponse.json({ items: passPeople });
               return HttpResponse.json({
                 items: other.name.toLowerCase().includes(q.toLowerCase())
                   ? [other]
@@ -2358,20 +2414,23 @@ export function createCommentMock({
         if (body.passTo) {
           if (
             !c.ask.canPass ||
-            body.passTo !== other.id ||
+            !(seedPass
+              ? passPeople.some((p) => p.id === body.passTo && !("guest" in p))
+              : body.passTo === other.id) ||
             body.expectedMoves !== (c.ask.handoffs?.length ?? 0)
           )
             return err("conflict", "Open the ask again");
+          const target = passPeople.find((p) => p.id === body.passTo) ?? other;
           c.ask.handoffs = [
             ...(c.ask.handoffs ?? []),
             {
               from: mine(),
-              to: other,
+              to: target,
               at: new Date().toISOString(),
               reason: body.reason,
             },
           ];
-          c.ask.decider = other;
+          c.ask.decider = target;
           c.ask.role = "weigh";
           c.ask.canPass = undefined;
           c.ask.chosenBy = undefined;
@@ -2581,12 +2640,15 @@ export function createCommentMock({
       } | null;
       if (j?.status !== "open" && j?.status !== "resolved")
         return err("bad_request", "Invalid status");
+      const changed = t.status !== j.status;
       t.status = j.status;
       t.resolvedBy = j.status === "resolved" ? mine() : null;
       t.resolvedAt = j.status === "resolved" ? iso() : null;
       closeAsks(t);
       emit(String(params.id), open(String(params.id)));
-      return HttpResponse.json(t);
+      return HttpResponse.json(t, {
+        headers: { [COMMENT_STATUS_CHANGED_HEADER]: changed ? "1" : "0" },
+      });
     }),
     http.patch(one, async ({ params, request }) => {
       const bad = guard(params.id, true) ?? badIds(params.tid, params.cid);

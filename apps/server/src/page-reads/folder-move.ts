@@ -32,6 +32,7 @@ import {
   folderTooLarge,
   isFolderTooLargeError,
   isPreviewStaleError,
+  isStoredEffectFresh,
   previewStale,
   requireInteractiveCommit,
   storePreviewAndSign,
@@ -55,6 +56,24 @@ import {
  */
 
 type Ctx = Pick<ExecutionContext, "waitUntil"> | undefined;
+
+export type MovePreviewSnapshot = {
+  spaceId: string;
+  itemLabel: string;
+  sourceId: string | null;
+  sourcePath: string;
+  destId: string | null;
+  destPath: string;
+  rootLabel: string | null;
+};
+
+export type MoveOpts = {
+  interactive: boolean;
+  /** Optional server-authored confirmation binding id to mark `confirmed` atomically inside the move batch. */
+  confirmBindingId?: string;
+  /** Receives the exact source/destination path snapshot bound into the Step 1 confirmToken. */
+  onSnapshot?: (snapshot: MovePreviewSnapshot) => void;
+};
 
 const spacesOn = (env: Env): boolean => featuresOf(env).includes("spaces");
 const notFound = () => new ApiError("not_found", "Not found");
@@ -121,6 +140,62 @@ function q(strings: TemplateStringsArray, ...vals: unknown[]): Frag {
 const rawFrag = (sql: string): Frag => ({ sql, params: [] });
 const prepFrag = (env: Env, f: Frag): D1PreparedStatement =>
   env.DB.prepare(f.sql).bind(...f.params);
+
+/**
+ * Deterministic SQL fingerprint of a live folder's full ancestor chain
+ * (root down to `folderId`: id, parent_id, hex-encoded name). Used in both
+ * `ConfirmOp` and the atomic in-batch CAS check so renaming or reparenting
+ * the destination (or any of its ancestors) invalidates the preview.
+ */
+function folderPathFingerprintFrag(folderId: string, spaceId: string): Frag {
+  return q`coalesce((select group_concat(id || ':' || coalesce(parent_id, '') || ':' || hex(name), '/')
+    from (select f.id, f.parent_id, f.name
+          from folder_paths fp
+          join folders f on f.id = fp.ancestor_id
+          where fp.folder_id = ${folderId} and f.space_id = ${spaceId} and f.deleted_at is null
+          order by fp.distance desc limit -1)), '')`;
+}
+
+async function folderPathFingerprint(
+  env: Env,
+  spaceId: string,
+  folderId: string | null,
+): Promise<string> {
+  if (folderId === null) return "";
+  // page-read-ok: destination ancestor chain fingerprint for an already-authorized mover
+  const f = folderPathFingerprintFrag(folderId, spaceId);
+  const row = await env.DB.prepare(`select ${f.sql} as fp`)
+    .bind(...f.params)
+    .first<{ fp: string }>();
+  return row?.fp ?? "";
+}
+
+/**
+ * Reads the top-level space label and shared space name bound into `ConfirmOp`
+ * when either side of a move is the space root (`null`). Keeping the space
+ * name inside the signed snapshot (and re-checking it in `casCond`) ensures a
+ * concurrent space rename invalidates the preview instead of diverging from
+ * the displayed breadcrumb.
+ */
+async function spaceRootSnapshot(
+  env: Env,
+  spaceId: string,
+  personal: boolean,
+  needsRoot: boolean,
+): Promise<{ rootSpaceName: string; rootLabel: string | null }> {
+  if (!needsRoot) return { rootSpaceName: "", rootLabel: null };
+  if (personal) {
+    return { rootSpaceName: "", rootLabel: "My Artifacts (top level)" };
+  }
+  // page-read-ok: shared space name snapshot for an already-authorized mover
+  const sp = await env.DB.prepare(
+    "select name from spaces where id = ? and kind = 'shared' and deleted_at is null",
+  )
+    .bind(spaceId)
+    .first<{ name: string }>();
+  if (!sp) throw notFound();
+  return { rootSpaceName: sp.name, rootLabel: `${sp.name} (top level)` };
+}
 
 /**
  * In-SQL move authority recheck: active, non-restricted, non-capped-guest
@@ -197,7 +272,7 @@ export async function moveFolder(
   user: Member,
   folderId: string,
   input: MoveFolderInput,
-  opts: { interactive: boolean },
+  opts: MoveOpts,
   ctx?: Ctx,
 ): Promise<AccessChangePreview | FolderLifecycleRow> {
   const who = callerOf(user);
@@ -249,8 +324,9 @@ export async function moveFolder(
     if (destFolder.depth + 1 + maxHeight > MAX_FOLDER_DEPTH) throw tooDeep();
   }
 
-  // No-op: already at this parent.
+  // No-op: already at this parent (a confirmToken issued for another source is stale).
   if (folder.parentId === destId) {
+    if (input.confirmToken) throw previewStale();
     return folder as FolderLifecycleRow;
   }
 
@@ -269,6 +345,13 @@ export async function moveFolder(
   if (size.overBound) throw folderTooLarge();
 
   const now = Date.now();
+  const needsRoot = folder.parentId === null || destId === null;
+  const [sourcePath, destPath, { rootSpaceName, rootLabel }] =
+    await Promise.all([
+      folderPathFingerprint(env, folder.spaceId, folder.parentId),
+      folderPathFingerprint(env, folder.spaceId, destId),
+      spaceRootSnapshot(env, folder.spaceId, access.personal, needsRoot),
+    ]);
   const sizeTarget = { folderId: folder.id, spaceId: folder.spaceId };
   const op: ConfirmOp = {
     action: "folder.move",
@@ -276,6 +359,10 @@ export async function moveFolder(
     itemId: folder.id,
     sourceId: folder.parentId ?? "",
     destinationId: destId ?? "",
+    itemName: folder.name,
+    sourcePath,
+    destPath,
+    rootSpaceName,
   };
   const effectFrag = folderMoveEffectSql({
     env,
@@ -289,6 +376,15 @@ export async function moveFolder(
 
   // Step 1: Preview (no confirmToken). Accepts every credential.
   if (!input.confirmToken) {
+    opts.onSnapshot?.({
+      spaceId: folder.spaceId,
+      itemLabel: folder.name,
+      sourceId: folder.parentId,
+      sourcePath,
+      destId,
+      destPath,
+      rootLabel,
+    });
     return storePreviewAndSign(env, op, effectFrag, now, sizeTarget);
   }
 
@@ -302,15 +398,24 @@ export async function moveFolder(
   );
 
   const right = moveRightFrag(env, who, user.id, folder.spaceId);
+  const rootSpaceCond =
+    !access.personal && needsRoot
+      ? q`exists (select 1 from spaces sp where sp.id = ${folder.spaceId} and sp.kind = 'shared' and sp.deleted_at is null and sp.name = ${rootSpaceName})`
+      : rawFrag("1 = 1");
+  const sourcePathCond =
+    folder.parentId === null
+      ? rawFrag("1 = 1")
+      : q`${folderPathFingerprintFrag(folder.parentId, folder.spaceId)} = ${sourcePath}`;
   const casCond =
     destId === null
       ? q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
-          and updated_at = ${folder.updatedAt}
-          and deleted_at is null and kind = 'normal' and ${right}`
+          and name = ${folder.name} and updated_at = ${folder.updatedAt}
+          and deleted_at is null and kind = 'normal' and ${sourcePathCond} and ${rootSpaceCond} and ${right}`
       : q`id = ${folder.id} and space_id = ${folder.spaceId} and parent_id is ${folder.parentId}
-          and updated_at = ${folder.updatedAt}
-          and deleted_at is null and kind = 'normal' and ${right}
+          and name = ${folder.name} and updated_at = ${folder.updatedAt}
+          and deleted_at is null and kind = 'normal' and ${sourcePathCond} and ${rootSpaceCond} and ${right}
           and exists (select 1 from folders p where p.id = ${destId} and p.space_id = ${folder.spaceId} and p.deleted_at is null and p.kind = 'normal')
+          and ${folderPathFingerprintFrag(destId, folder.spaceId)} = ${destPath}
           and not exists (select 1 from folder_paths cyc where cyc.folder_id = ${destId} and cyc.ancestor_id = ${folder.id})
           and (select p.depth from folders p where p.id = ${destId}) + 1 + coalesce((select max(fp.distance) from folder_paths fp where fp.ancestor_id = ${folder.id}), 0) <= ${MAX_FOLDER_DEPTH}`;
 
@@ -394,6 +499,19 @@ export async function moveFolder(
             set depth = (select count(*) from folder_paths fp where fp.folder_id = folders.id)
             where id in (select folder_id from folder_paths where ancestor_id = ${folder.id})`,
         ),
+        ...(opts.confirmBindingId
+          ? [
+              env.DB.prepare(
+                "update folder_move_confirms set status = 'confirmed' where id = ? and status = 'pending'",
+              ).bind(opts.confirmBindingId),
+              prepFrag(
+                env,
+                q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
+                  select ${tokenId}, '__confirm_cas', '__STALE__', '__confirm_cas', '', '', ${now}
+                  where changes() = 0`,
+              ),
+            ]
+          : []),
         moveAuditStmt,
       ]),
     );
@@ -423,7 +541,7 @@ export async function moveArtifactFolder(
   user: Member,
   artifactId: string,
   input: MoveArtifactFolderInput,
-  opts: { interactive: boolean },
+  opts: MoveOpts,
   ctx?: Ctx,
 ): Promise<AccessChangePreview | ArtifactSummary> {
   const who = callerOf(user);
@@ -481,24 +599,38 @@ export async function moveArtifactFolder(
     if (destFolder.deletedAt !== null) throw parentInTrash();
   }
 
-  // No-op: already in this folder (or already at root).
+  // No-op: already in this folder (a confirmToken issued for another source is stale).
   if ((artifact.folderId ?? null) === destId) {
+    if (input.confirmToken) throw previewStale();
     return getSummary(env, who, artifactId);
   }
 
   const now = Date.now();
+  const oldFolderId = artifact.folderId ?? null;
+  const needsRoot = oldFolderId === null || destId === null;
+  const [sourcePath, destPath, { rootSpaceName, rootLabel }] =
+    await Promise.all([
+      folderPathFingerprint(env, spaceId, oldFolderId),
+      folderPathFingerprint(env, spaceId, destId),
+      spaceRootSnapshot(env, spaceId, access.personal, needsRoot),
+    ]);
   const op: ConfirmOp = {
     action: "artifact.move_folder",
     actorId: user.id,
     itemId: artifactId,
-    sourceId: artifact.folderId ?? "",
+    sourceId: oldFolderId ?? "",
     destinationId: destId ?? "",
+    itemVersion: artifact.currentVersion,
+    itemTitle: artifact.title,
+    sourcePath,
+    destPath,
+    rootSpaceName,
   };
   const effectFrag = artifactMoveEffectSql({
     env,
     artifactId,
     spaceId,
-    oldFolderId: artifact.folderId ?? null,
+    oldFolderId,
     newFolderId: destId,
     now,
     plan: planOfMember(user) ?? scopedPlan(),
@@ -506,6 +638,15 @@ export async function moveArtifactFolder(
 
   // Step 1: Preview (no confirmToken). Accepts every credential.
   if (!input.confirmToken) {
+    opts.onSnapshot?.({
+      spaceId,
+      itemLabel: artifact.title,
+      sourceId: oldFolderId,
+      sourcePath,
+      destId,
+      destPath,
+      rootLabel,
+    });
     return storePreviewAndSign(env, op, effectFrag, now);
   }
 
@@ -519,17 +660,31 @@ export async function moveArtifactFolder(
   );
 
   const right = moveRightFrag(env, who, user.id, spaceId);
-  const oldFolderId = artifact.folderId ?? null;
+  const rootSpaceCond =
+    !access.personal && needsRoot
+      ? q`exists (select 1 from spaces sp where sp.id = ${spaceId} and sp.kind = 'shared' and sp.deleted_at is null and sp.name = ${rootSpaceName})`
+      : rawFrag("1 = 1");
+  const sourcePathCond =
+    oldFolderId === null
+      ? rawFrag("1 = 1")
+      : q`${folderPathFingerprintFrag(oldFolderId, spaceId)} = ${sourcePath}`;
   const casCond =
     destId === null
       ? q`id = ${artifactId} and space_id = ${spaceId} and deleted_at is null
           and folder_id is ${oldFolderId}
+          and current_version = ${artifact.currentVersion} and title = ${artifact.title}
           and (folder_id is null or exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'normal'))
+          and ${sourcePathCond}
+          and ${rootSpaceCond}
           and ${right}`
       : q`id = ${artifactId} and space_id = ${spaceId} and deleted_at is null
           and folder_id is ${oldFolderId}
+          and current_version = ${artifact.currentVersion} and title = ${artifact.title}
           and (folder_id is null or exists (select 1 from folders sf where sf.id = artifacts.folder_id and sf.kind = 'normal'))
+          and ${sourcePathCond}
+          and ${rootSpaceCond}
           and exists (select 1 from folders df where df.id = ${destId} and df.space_id = ${spaceId} and df.deleted_at is null and df.kind = 'normal')
+          and ${folderPathFingerprintFrag(destId, spaceId)} = ${destPath}
           and ${right}`;
 
   // Order of a move batch: 1. Verify -> 2. Capture -> 3. Mutate (+ CAS abort) -> Audit.
@@ -565,6 +720,19 @@ export async function moveArtifactFolder(
             select ${tokenId}, '__move_cas', '__STALE__', '__move_cas', '', '', ${now}
             where changes() = 0`,
         ),
+        ...(opts.confirmBindingId
+          ? [
+              env.DB.prepare(
+                "update folder_move_confirms set status = 'confirmed' where id = ? and status = 'pending'",
+              ).bind(opts.confirmBindingId),
+              prepFrag(
+                env,
+                q`insert into confirm_effects (token_id, principal, resource_kind, resource_id, before, after, created_at)
+                  select ${tokenId}, '__confirm_cas', '__STALE__', '__confirm_cas', '', '', ${now}
+                  where changes() = 0`,
+              ),
+            ]
+          : []),
         audit(
           env,
           "artifact.move",
@@ -583,4 +751,212 @@ export async function moveArtifactFolder(
   }
 
   return getSummary(env, who, artifactId);
+}
+
+/**
+ * Read-only preflight check used before marking an Ask confirmation card as
+ * answered: verifies authority, target validity, token signature/opHash/TTL,
+ * size bounds, and two-way EXCEPT effect freshness against `confirm_effects`.
+ * Step 2 (`moveArtifactFolder` / `moveFolder`) still performs the full atomic
+ * in-batch EXCEPT check on commit so concurrent races can never silently widen.
+ */
+export async function verifyMovePreviewFresh(
+  env: Env,
+  user: Member,
+  action: "artifact.move_folder" | "folder.move",
+  itemId: string,
+  destId: string | null,
+  confirmToken: string,
+  now: number = Date.now(),
+): Promise<void> {
+  const who = callerOf(user);
+  if (action === "artifact.move_folder") {
+    let access = accessOf(who, await accessQuery(env, who, itemId), {
+      allowDeleted: false,
+    });
+    if (!access && who.kind === "user" && who.cap === "plan") {
+      const lifted = accessOf(
+        { ...who, cap: null },
+        await accessQuery(env, { ...who, cap: null }, itemId),
+        { allowDeleted: false },
+      );
+      if (lifted?.personal && lifted.artifact.spaceId === user.id)
+        access = lifted;
+    }
+    if (!access) throw notFound();
+    if (!access.personal && !spacesOn(env)) throw notFound();
+    const artifact = access.artifact;
+    if (artifact.deletedAt !== null) throw notFound();
+    const spaceId = artifact.spaceId;
+    if (!spaceId) throw notFound();
+    await requireMoveAuthority(env, who, user, spaceId, access.personal);
+    if (artifact.folderId) {
+      const cur = await env.DB.prepare("select kind from folders where id = ?")
+        .bind(artifact.folderId)
+        .first<{ kind: string }>();
+      if (cur && isSealedKind(cur.kind))
+        throw sealedRefusal("page cannot be moved");
+    }
+    if (destId !== null) {
+      const destAccess = await readFolderWithPlanLift(
+        env,
+        who,
+        user,
+        destId,
+        true,
+      );
+      if (!destAccess) throw notFound();
+      if (!destAccess.personal && !spacesOn(env)) throw notFound();
+      const destFolder = destAccess.folder as FolderRow;
+      if (destFolder.spaceId !== spaceId) {
+        throw new ApiError("bad_request", "That folder is in another space", {
+          path: "folderId",
+          reason: "folder_space_mismatch",
+        });
+      }
+      if (isSealedKind(destFolder.kind))
+        throw sealedRefusal("takes nothing in");
+      if (destFolder.deletedAt !== null) throw parentInTrash();
+    }
+    const oldFolderId = artifact.folderId ?? null;
+    const needsRoot = oldFolderId === null || destId === null;
+    const [sourcePath, destPath, { rootSpaceName }] = await Promise.all([
+      folderPathFingerprint(env, spaceId, oldFolderId),
+      folderPathFingerprint(env, spaceId, destId),
+      spaceRootSnapshot(env, spaceId, access.personal, needsRoot),
+    ]);
+    const op: ConfirmOp = {
+      action: "artifact.move_folder",
+      actorId: user.id,
+      itemId,
+      sourceId: oldFolderId ?? "",
+      destinationId: destId ?? "",
+      itemVersion: artifact.currentVersion,
+      itemTitle: artifact.title,
+      sourcePath,
+      destPath,
+      rootSpaceName,
+    };
+    const { tokenId, opHash } = await verifyConfirmToken(
+      env,
+      confirmToken,
+      op,
+      now,
+    );
+    const effectFrag = artifactMoveEffectSql({
+      env,
+      artifactId: itemId,
+      spaceId,
+      oldFolderId: artifact.folderId ?? null,
+      newFolderId: destId,
+      now,
+      plan: planOfMember(user) ?? scopedPlan(),
+    });
+    const fresh = await isStoredEffectFresh(
+      env,
+      tokenId,
+      opHash,
+      effectFrag,
+      now,
+    );
+    if (!fresh) throw previewStale();
+    return;
+  }
+
+  const access = await readFolderWithPlanLift(env, who, user, itemId, false);
+  if (!access) throw notFound();
+  if (!access.personal && !spacesOn(env)) throw notFound();
+  const folder = access.folder as FolderRow;
+  if (folder.deletedAt !== null) throw notFound();
+  await requireMoveAuthority(env, who, user, folder.spaceId, access.personal);
+  if (isSealedKind(folder.kind)) throw sealedRefusal("cannot be moved");
+
+  if (destId !== null) {
+    const destAccess = await readFolderWithPlanLift(
+      env,
+      who,
+      user,
+      destId,
+      true,
+    );
+    if (!destAccess) throw notFound();
+    if (!destAccess.personal && !spacesOn(env)) throw notFound();
+    const destFolder = destAccess.folder as FolderRow;
+    if (destFolder.spaceId !== folder.spaceId) {
+      throw new ApiError(
+        "bad_request",
+        "Folders can only be moved within the same space",
+        { path: "parentId", reason: "folder_space_mismatch" },
+      );
+    }
+    if (isSealedKind(destFolder.kind)) throw sealedRefusal("takes nothing in");
+    if (destFolder.deletedAt !== null) throw parentInTrash();
+    if (destFolder.id === folder.id) throw folderCycle();
+    const cyc = await env.DB.prepare(
+      "select 1 as x from folder_paths where folder_id = ? and ancestor_id = ? limit 1",
+    )
+      .bind(destFolder.id, folder.id)
+      .first();
+    if (cyc) throw folderCycle();
+    const heightRow = await env.DB.prepare(
+      "select coalesce(max(distance), 0) as h from folder_paths where ancestor_id = ?",
+    )
+      .bind(folder.id)
+      .first<{ h: number }>();
+    const maxHeight = heightRow?.h ?? 0;
+    if (destFolder.depth + 1 + maxHeight > MAX_FOLDER_DEPTH) throw tooDeep();
+  }
+
+  const clash = await env.DB.prepare(
+    `select 1 as x from folders
+     where space_id = ? and coalesce(parent_id, '') = coalesce(?, '')
+       and name = ? collate nocase and deleted_at is null and id <> ? limit 1`,
+  )
+    .bind(folder.spaceId, destId, folder.name, folder.id)
+    .first();
+  if (clash) throw nameTaken();
+
+  const size = await countSubtreeSize(env, folder.id, folder.spaceId);
+  if (size.overBound) throw folderTooLarge();
+
+  const needsRoot = folder.parentId === null || destId === null;
+  const [sourcePath, destPath, { rootSpaceName }] = await Promise.all([
+    folderPathFingerprint(env, folder.spaceId, folder.parentId),
+    folderPathFingerprint(env, folder.spaceId, destId),
+    spaceRootSnapshot(env, folder.spaceId, access.personal, needsRoot),
+  ]);
+  const op: ConfirmOp = {
+    action: "folder.move",
+    actorId: user.id,
+    itemId: folder.id,
+    sourceId: folder.parentId ?? "",
+    destinationId: destId ?? "",
+    itemName: folder.name,
+    sourcePath,
+    destPath,
+    rootSpaceName,
+  };
+  const { tokenId, opHash } = await verifyConfirmToken(
+    env,
+    confirmToken,
+    op,
+    now,
+  );
+  const effectFrag = folderMoveEffectSql({
+    env,
+    folderId: folder.id,
+    spaceId: folder.spaceId,
+    oldParentId: folder.parentId,
+    newParentId: destId,
+    now,
+    plan: planOfMember(user) ?? scopedPlan(),
+  });
+  const fresh = await isStoredEffectFresh(
+    env,
+    tokenId,
+    opHash,
+    effectFrag,
+    now,
+  );
+  if (!fresh) throw previewStale();
 }

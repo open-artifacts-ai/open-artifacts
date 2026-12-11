@@ -35,8 +35,8 @@ test("a new version keeps Chat open and the agent's reply shows live", {
     const id = await agent.publish({ title: `Chat keep ${Date.now()}` });
     await openChatTab(page, id);
     await sendChat(page, "hello");
-    second = await openMember(browser, "chat3821-viewer");
-    await sharePage(page, id, second.email, "viewer");
+    second = await openMember(browser, "chat3821-commenter");
+    await sharePage(page, id, second.email, "commenter");
     await openChatTab(second.page, id);
 
     // Happy path: the agent answers and the reply shows.

@@ -14,7 +14,6 @@ import { handleToolCall, TOOLS } from "./tools.ts";
 
 /** Builds the OpenCode oa_bus MCP server with tools and initialize instructions wired. */
 export function createServer(home: string): Server {
-  const socket = daemonSocketPath(home);
   const server = new Server(
     { name: "oa_bus", version: "0.1.0" },
     serverOptions(home),
@@ -32,7 +31,7 @@ export function createServer(home: string): Server {
         const problem = socketDirProblem(home);
         return problem
           ? Promise.reject(new Error(problem))
-          : connectDaemon({ path: socket, hello });
+          : connectDaemon({ path: daemonSocketPath(home), hello });
       },
       resolve: (id) => rootSession(id, { api: opencodeApi }),
       signal: extra.signal,

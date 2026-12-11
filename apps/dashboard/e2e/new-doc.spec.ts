@@ -33,11 +33,13 @@ for (const [scheme, width] of [["light", 1280]] as const) {
       tag: tag === "light-1280" ? "@smoke" : [],
     }, async ({ page }) => {
       await page.goto("/?mock=newdoc");
-      await expect(
-        page.getByText("Your agents can make docs too."),
-      ).toBeVisible();
+      const newDoc = page.getByRole("button", { name: "New doc" });
+      await expect(newDoc).toBeVisible();
+      await expect(page.getByText(/Your agents can make docs too/)).toHaveCount(
+        0,
+      );
       await shot(page, `new-doc-library-${tag}.png`);
-      await page.getByRole("button", { name: "New doc" }).click();
+      await newDoc.click();
       await expect(page).toHaveURL(/\/a\/[^/?]+/);
       const prose = page.locator(".ProseMirror");
       const title = page.getByRole("textbox", { name: "Title", exact: true });

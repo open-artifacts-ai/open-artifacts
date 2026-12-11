@@ -1,4 +1,5 @@
 import type {
+  ArtifactSummary,
   Folder,
   FolderChildren,
   FolderDetail,
@@ -8,9 +9,11 @@ import type {
 import { type Caller, checkListSpace } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { folderRead } from "../page-reads/index.js";
+import { folderRead, pageFolderRefs } from "../page-reads/index.js";
 import { list } from "./artifacts.js";
+import { requireDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, toFolder } from "./folder-access.js";
+import { isFoldersEnabled } from "./folders.js";
 import { spacesOn } from "./spaces.js";
 
 // #1499 slice 1, PR 3: reading folders. Access is the folder level (rule 9),
@@ -38,9 +41,14 @@ export async function openFolderRead(
   env: Env,
   caller: Caller,
   folderId: string,
+  opts?: { excludeMemory?: boolean },
 ): Promise<FolderRead> {
   const read = await folderRead(env, caller, folderId);
-  if (!read || (!read.access.personal && !spacesOn(env)))
+  if (
+    !read ||
+    (!read.access.personal && !spacesOn(env)) ||
+    (opts?.excludeMemory && read.access.folder.kind !== "normal")
+  )
     throw new ApiError("not_found", "Not found");
   return read;
 }
@@ -74,8 +82,9 @@ export async function getFolder(
   env: Env,
   caller: Caller,
   id: string,
+  opts?: { excludeMemory?: boolean },
 ): Promise<FolderDetail> {
-  return folderDetail(await openFolderRead(env, caller, id));
+  return folderDetail(await openFolderRead(env, caller, id, opts));
 }
 
 /** Cursor of the folder part: the last folder returned, "f." + base64url JSON (UTF-8). */
@@ -118,6 +127,16 @@ export const CHILD_FOLDERS_AFTER_SQL = `${CHILD_FOLDERS_HEAD}
         and name collate nocase > ?4 collate nocase
       order by name collate nocase limit ?3`;
 
+const childFoldersSql = (after: boolean, excludeMemory?: boolean): string => {
+  const kind = excludeMemory ? " and kind = 'normal'" : "";
+  return after
+    ? `${CHILD_FOLDERS_HEAD}${kind}
+        and name collate nocase > ?4 collate nocase
+      order by name collate nocase limit ?3`
+    : `${CHILD_FOLDERS_HEAD}${kind}
+      order by name collate nocase limit ?3`;
+};
+
 /**
  * The live child folders of `parentId` in `spaceId`, by name, after `after`.
  * `limit` + 1 are read to know whether more remain.
@@ -129,10 +148,11 @@ async function childFolders(
   after: { n: string; i: string } | null,
   limit: number,
   shape: (r: FolderCols) => Folder,
+  excludeMemory?: boolean,
 ): Promise<Window> {
   const base = [spaceId, parentId ?? "", limit + 1];
   const { results } = await env.DB.prepare(
-    after === null ? CHILD_FOLDERS_SQL : CHILD_FOLDERS_AFTER_SQL,
+    childFoldersSql(after !== null, excludeMemory),
   )
     .bind(...(after === null ? base : [...base, after.n]))
     .all<FolderCols>();
@@ -153,12 +173,19 @@ export async function listFolderChildren(
   folderId: string,
   q: Pick<ListQuery, "cursor" | "limit"> & Partial<ListQuery>,
   /** `read`: the folder as already opened for this request (get_folder), so it is read once. */
-  opts?: { maxBytes?: number; read?: FolderRead },
+  opts?: { maxBytes?: number; read?: FolderRead; excludeMemory?: boolean },
 ): Promise<FolderChildren> {
-  const read = opts?.read ?? (await openFolderRead(env, caller, folderId));
+  const read =
+    opts?.read ??
+    (await openFolderRead(env, caller, folderId, {
+      excludeMemory: opts?.excludeMemory,
+    }));
+  if (opts?.excludeMemory && read.access.folder.kind !== "normal")
+    throw notFound();
   const access = read.access;
   const f = access.folder;
   await checkFolderSpace(env, caller, access, q.spaceId);
+  if (q.format === "design") await requireDesignEnabled(env, caller);
   // Everyone who can open a folder opens every live folder in it (rows only
   // add), so the children show whole. A row-only caller gets no space id and
   // a depth counted from the highest folder they can open.
@@ -181,6 +208,7 @@ export async function listFolderChildren(
       c === undefined ? null : decodeFolderCursor(c),
       q.limit,
       shape,
+      opts?.excludeMemory,
     );
     folders = w.folders;
     const last = folders[folders.length - 1];
@@ -204,7 +232,11 @@ export async function listFolderChildren(
       cursor: pageCursor,
       limit: room,
     } as ListQuery,
-    { maxBytes: opts?.maxBytes, folder: access },
+    {
+      maxBytes: opts?.maxBytes,
+      folder: access,
+      excludeMemory: opts?.excludeMemory,
+    },
   );
   return { folders, items: pages.items, nextCursor: pages.nextCursor };
 }
@@ -219,6 +251,7 @@ export async function listTopFolders(
   caller: Caller,
   spaceId: string | undefined,
   q: { cursor?: string; limit: number },
+  opts?: { excludeMemory?: boolean },
 ): Promise<Page<Folder>> {
   if (caller.kind !== "user")
     throw new ApiError("unauthorized", "Login required");
@@ -235,12 +268,39 @@ export async function listTopFolders(
     }
   }
   const after = q.cursor === undefined ? null : decodeFolderCursor(q.cursor);
-  const w = await childFolders(env, space, null, after, q.limit, (r) =>
-    toFolder(r),
+  const w = await childFolders(
+    env,
+    space,
+    null,
+    after,
+    q.limit,
+    (r) => toFolder(r),
+    opts?.excludeMemory,
   );
   const last = w.folders[w.folders.length - 1];
   return {
     items: w.folders,
     nextCursor: w.more && last ? encodeFolderCursor(last.name, last.id) : null,
   };
+}
+
+/**
+ * #1499 Slice 2A: attaches rule-10 folder ref and breadcrumb to an artifact
+ * summary when `folders.enabled` is on and the caller has folder access.
+ */
+export async function attachArtifactFolderRefs(
+  env: Env,
+  caller: Caller,
+  page: { folderId: string | null; spaceId: string | null },
+  sealed: boolean,
+  summary: ArtifactSummary,
+): Promise<ArtifactSummary> {
+  if (!page.folderId) return summary;
+  if (!(await isFoldersEnabled(env, caller))) return summary;
+  const refs = await pageFolderRefs(env, caller, page);
+  if (!refs) return summary;
+  summary.folder = refs.ref;
+  summary.folderBreadcrumb = refs.trail;
+  if (sealed) summary.folderSealed = true;
+  return summary;
 }

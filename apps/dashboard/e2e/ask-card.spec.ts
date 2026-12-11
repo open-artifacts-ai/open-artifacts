@@ -10,7 +10,10 @@ for (const width of [1280, 800, 390]) {
       await page.emulateMedia({ colorScheme: theme });
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=deciders");
       await page.getByRole("button", { name: /asks? for you$/ }).click();
-      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
+      // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
+      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(
+        width >= 960 ? 2 : 1,
+      );
       const question = "Which pricing table goes on the landing page?";
       const comment = page
         .locator("[data-comment]")
@@ -82,7 +85,12 @@ for (const width of [1280, 800, 390]) {
       ).toHaveAccessibleDescription("Why: It reads faster on a phone.");
 
       await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=decisions");
-      await page.getByRole("button", { name: /^Comments/ }).click();
+      // Once the waiting ask loads, the phone uses its label on the Comments button.
+      await page
+        .getByRole("button", {
+          name: width === 390 ? /asks? for you$/ : /^Comments/,
+        })
+        .click();
       const verified = page
         .locator("[data-comment]")
         .filter({ hasText: "Deploy v0.171 to production?" });
@@ -116,6 +124,64 @@ for (const width of [1280, 390]) {
       await expect(card.locator("[data-option]").last()).toHaveText(
         "Something else…",
       );
+    });
+  }
+}
+
+for (const width of [1280, 390]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`Ask context keeps consistent font size when toggling More/Less at ${width}px in ${theme}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.emulateMedia({ colorScheme: theme });
+      await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=markdown");
+      await page
+        .getByRole("button", {
+          name: width === 390 ? /asks? for you$/ : /^Comments/,
+        })
+        .click();
+
+      const card = page.locator("[data-ask]", { hasText: "Which" });
+      await expect(card).toBeVisible();
+      const body = card.locator("[data-ask-body]");
+      const toggle = card.getByRole("button", { name: "More" });
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+      const readStyle = (locator: typeof body) =>
+        locator.evaluate((el) => {
+          const target = el.querySelector("p") ?? el;
+          const cs = getComputedStyle(target);
+          return { fontSize: cs.fontSize, lineHeight: cs.lineHeight };
+        });
+
+      const collapsed = await readStyle(body);
+
+      await toggle.click();
+      await expect(card.getByRole("button", { name: "Less" })).toHaveAttribute(
+        "aria-expanded",
+        "true",
+      );
+      await expect(body.locator("p").first()).toBeVisible();
+      const expanded = await readStyle(body);
+      expect(expanded).toEqual(collapsed);
+
+      const listItemStyle = await body
+        .locator("li")
+        .first()
+        .evaluate((el) => {
+          const cs = getComputedStyle(el);
+          return { fontSize: cs.fontSize, lineHeight: cs.lineHeight };
+        });
+      expect(listItemStyle).toEqual(collapsed);
+
+      await card.getByRole("button", { name: "Less" }).click();
+      await expect(card.getByRole("button", { name: "More" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+      const recollapsed = await readStyle(body);
+      expect(recollapsed).toEqual(collapsed);
     });
   }
 }

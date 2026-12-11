@@ -9,6 +9,7 @@ are linked again when the plugin loads in a gateway process.
 import json
 import os
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -27,13 +28,45 @@ class RootStore:
     def _read(self):
         try:
             # Only our own owner-only regular file: anything else is not ours to trust.
+            # On Windows, POSIX mode bits are synthesized (0o666), so skip 0o077
+            # while still rejecting symlinks, non-regular files, and swapped paths.
             st = os.lstat(self.path)
-            if not stat.S_ISREG(st.st_mode) or st.st_mode & 0o077:
+            if not stat.S_ISREG(st.st_mode) or st.st_ino == 0:
                 return {}
-            if hasattr(os, "getuid") and st.st_uid != os.getuid():
-                return {}
-            with open(self.path, encoding="utf-8") as f:
-                data = json.load(f)
+            if sys.platform != "win32":
+                if st.st_mode & 0o077:
+                    return {}
+                if hasattr(os, "getuid") and st.st_uid != os.getuid():
+                    return {}
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(self.path, flags)
+            try:
+                fst = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(fst.st_mode)
+                    or fst.st_ino == 0
+                    or fst.st_dev != st.st_dev
+                    or fst.st_ino != st.st_ino
+                ):
+                    return {}
+                if sys.platform != "win32":
+                    if fst.st_mode & 0o077:
+                        return {}
+                    if hasattr(os, "getuid") and fst.st_uid != os.getuid():
+                        return {}
+                st_after = os.lstat(self.path)
+                if (
+                    not stat.S_ISREG(st_after.st_mode)
+                    or st_after.st_dev != fst.st_dev
+                    or st_after.st_ino != fst.st_ino
+                ):
+                    return {}
+                with os.fdopen(fd, "r", encoding="utf-8") as f:
+                    fd = -1
+                    data = json.load(f)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
         except (OSError, ValueError):
             return {}
         if not isinstance(data, dict):
@@ -46,16 +79,23 @@ class RootStore:
         }
 
     def _write(self, data):
-        if not hasattr(os, "fchmod"):
+        if sys.platform != "win32" and not hasattr(os, "fchmod"):
             raise OSError("cannot make the file owner-only here")
         d = os.path.dirname(self.path)
         fd, tmp = tempfile.mkstemp(dir=d, prefix=".roots-")
         try:
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
+                fd = -1
                 json.dump(data, f)
             os.replace(tmp, self.path)
         except BaseException:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             try:
                 os.unlink(tmp)
             except OSError:

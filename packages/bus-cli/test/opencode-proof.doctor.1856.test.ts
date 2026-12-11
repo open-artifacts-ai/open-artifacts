@@ -42,7 +42,7 @@ describe("doctor, OpenCode proxy entry (#1856)", () => {
       "OpenCode's open-artifacts entry runs /gone/oa-bus, which is missing.",
     );
     expect(all).toContain(
-      "Run npx @open-artifacts/bus install again, or npx @open-artifacts/bus uninstall to put your own entry back.",
+      "Run oa-bus install again, or oa-bus uninstall to put your own entry back.",
     );
   });
 

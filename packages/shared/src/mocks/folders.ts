@@ -28,6 +28,7 @@ import {
   RenameFolderInputSchema,
   type Share,
   type ShareRole,
+  SuggestFolderInputSchema,
   stripNameControls,
   TopFoldersQuerySchema,
   type TrashFolder,
@@ -437,6 +438,17 @@ export function createFolderMock(d: FolderMockDeps) {
         };
         folders.push(f);
         return HttpResponse.json(view(f), { status: 201 });
+      }),
+    ),
+    http.post(
+      "*/api/v1/folders/suggest",
+      authed(async ({ request }) => {
+        const r = await d.body(request, SuggestFolderInputSchema);
+        if (r.error) return r.error;
+        return HttpResponse.json({
+          suggestions: [],
+          suggestedNewName: null,
+        });
       }),
     ),
     http.get(
@@ -902,8 +914,9 @@ export function createFolderMock(d: FolderMockDeps) {
       return childrenPage(o.f, req, true);
     },
     /**
-     * Search by folderId: the folder's whole subtree, or the 404, then the
-     * 400 when `spaceId` names another space.
+     * Search by folderId: the folder's whole live subtree (excluding trashed
+     * subfolders and their descendants), or the 404, then the 400 when
+     * `spaceId` names another space.
      */
     subtreePages: (
       folderId: string,
@@ -912,9 +925,23 @@ export function createFolderMock(d: FolderMockDeps) {
       const o = open(folderId);
       if (o instanceof Response) return o;
       if (spaceId !== undefined && spaceId !== o.f.spaceId) return mismatch();
+      for (
+        let anc = o.f.parentId ? byId(o.f.parentId) : undefined;
+        anc;
+        anc = anc.parentId ? byId(anc.parentId) : undefined
+      ) {
+        if (anc.deletedAt !== null) return new Set<string>();
+      }
       const ids = new Set<string>();
-      for (const x of subtree(o.f.id))
-        if (x.deletedAt === null) for (const a of pagesIn(x.id)) ids.add(a.id);
+      const walkLive = (x: string) => {
+        const f = byId(x);
+        if (!f || f.deletedAt !== null) return;
+        for (const a of pagesIn(f.id)) ids.add(a.id);
+        for (const k of folders) {
+          if (k.parentId === f.id && k.deletedAt === null) walkLive(k.id);
+        }
+      };
+      walkLive(o.f.id);
       return ids;
     },
     /** 409 parent_in_trash when a trashed page's folder is in the trash (a page comes back with its folder). */
@@ -928,6 +955,29 @@ export function createFolderMock(d: FolderMockDeps) {
         : null;
     },
     spaceOf: (folderId: string) => byId(folderId)?.spaceId,
+    /** Rule-10 folder ref and visible breadcrumb for an artifact in a live folder the caller can open. */
+    folderRefsFor: (
+      artifactId: string,
+    ): {
+      ref: { id: string; name: string; parentId: string | null };
+      trail: { id: string; name: string; parentId: string | null }[];
+    } | null => {
+      const folderId = pageFolder.get(artifactId);
+      if (!folderId) return null;
+      const f = byId(folderId);
+      if (!f || level(f) === null) return null;
+      const trail: { id: string; name: string; parentId: string | null }[] = [];
+      for (
+        let cur: Rec | undefined = f;
+        cur;
+        cur = cur.parentId ? byId(cur.parentId) : undefined
+      ) {
+        if (cur.deletedAt !== null) return null;
+        trail.unshift({ id: cur.id, name: cur.name, parentId: cur.parentId });
+      }
+      const ref = trail[trail.length - 1];
+      return ref ? { ref, trail } : null;
+    },
     /** GET R.shares(artifactId)?inherited=1: grants inherited from the page's folder chain. */
     artifactInheritedShares: (artifactId: string, req: Request): Response => {
       const url = new URL(req.url);

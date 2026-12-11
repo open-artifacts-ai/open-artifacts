@@ -5,7 +5,6 @@ import {
   RoleSchema,
   SpaceKindSchema,
   SpaceRoleSchema,
-  STORED_FORMATS,
   VisibilitySchema,
 } from "@oa/shared";
 import { sql } from "drizzle-orm";
@@ -20,9 +19,19 @@ import {
   text,
   uniqueIndex,
 } from "drizzle-orm/sqlite-core";
+import { PHYSICAL_FORMATS } from "./artifact-format.js";
 
 const inList = (col: string, values: readonly string[]) =>
   sql.raw(`"${col}" in (${values.map((v) => `'${v}'`).join(", ")})`);
+
+export const revokedSessions = sqliteTable(
+  "revoked_sessions",
+  {
+    sid: text("sid").primaryKey(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [index("revoked_sessions_expiry").on(t.expiresAt)],
+);
 
 // EMAIL RULE: all email writes and lookups go through normalizeEmail() (@oa/auth-core),
 // because SQLite COLLATE NOCASE only folds ASCII.
@@ -403,6 +412,9 @@ export const artifacts = sqliteTable(
      * COLUMN, as for comments.
      */
     doc: integer("doc").notNull().default(0),
+    nativeDesign: integer("native_design").notNull().default(0),
+    /** Current Slides identity; its stored format remains HTML. */
+    slides: integer("slides").notNull().default(0),
     hasThumbnail: integer("has_thumbnail").notNull().default(0),
     /** The version thumbs/{id}.webp depicts; null = unknown (pre-0005) or none. */
     thumbnailVersion: integer("thumbnail_version"),
@@ -420,6 +432,8 @@ export const artifacts = sqliteTable(
     folderId: text("folder_id").references((): AnySQLiteColumn => folders.id),
     /** #1499: the folder whose trashing took this page; null otherwise. */
     deletedVia: text("deleted_via"),
+    /** #3997: optional URL-safe slug, unique per owner among live artifacts. */
+    slug: text("slug"),
   },
   (t) => [
     // Partial indexes only (#248): every index entry is a billed D1 row write,
@@ -459,12 +473,15 @@ export const artifacts = sqliteTable(
     index("artifacts_folder_trashed")
       .on(t.folderId)
       .where(sql`${t.folderId} is not null and ${t.deletedAt} is not null`),
+    uniqueIndex("artifacts_owner_slug_live_idx")
+      .on(t.ownerId, t.slug)
+      .where(sql`${t.slug} is not null and ${t.deletedAt} is null`),
     check("artifacts_thumbnail_check", sql`${t.hasThumbnail} in (0, 1)`),
     check(
       "artifacts_capabilities_json_check",
       sql`json_valid(${t.capabilities})`,
     ),
-    check("artifacts_format_check", inList("format", STORED_FORMATS)),
+    check("artifacts_format_check", inList("format", PHYSICAL_FORMATS)),
     check(
       "artifacts_visibility_check",
       inList("visibility", VisibilitySchema.options),
@@ -482,6 +499,10 @@ export const versions = sqliteTable(
     entry: text("entry").notNull(),
     // JSON: [{path,key,size,contentType}]
     manifest: text("manifest").notNull().default("[]"),
+    /** Per-version identity, independent of the artifact's current format. */
+    slides: integer("slides").notNull().default(0),
+    /** Editor-only Slides notes, never listed in the downloadable manifest. */
+    presenterNotes: text("presenter_notes"),
     language: text("language"),
     message: text("message"),
     agentName: text("agent_name"),
@@ -509,14 +530,17 @@ export const versions = sqliteTable(
     // NULL only on rows written before 0002 (or by pre-0002 code): readers fall
     // back to artifacts.format.
     format: text("format"),
+    nativeDesign: integer("native_design").notNull().default(0),
     // #1100: JSON {kind: auto|named|before_agent|restore, by?: {...}} for a
     // doc version saved by the room. NULL: not a doc, or a doc's first version.
     docSave: text("doc_save"),
+    // #4143: inline edit session id for coalescing auto-save pauses into one version.
+    editSessionId: text("edit_session_id"),
   },
   (t) => [
     primaryKey({ columns: [t.artifactId, t.version] }),
     check("versions_manifest_json_check", sql`json_valid(${t.manifest})`),
-    check("versions_format_check", inList("format", STORED_FORMATS)),
+    check("versions_format_check", inList("format", PHYSICAL_FORMATS)),
   ],
 );
 
@@ -550,6 +574,24 @@ export const versionContributors = sqliteTable(
       "version_contributors_kind_check",
       inList("kind", ["person", "agent"]),
     ),
+  ],
+);
+
+export const designRequests = sqliteTable(
+  "design_requests",
+  {
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    actor: text("actor").notNull(),
+    requestId: text("request_id").notNull(),
+    version: integer("version").notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    inverse: text("inverse").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artifactId, t.actor, t.requestId] }),
+    uniqueIndex("design_requests_version").on(t.artifactId, t.version),
   ],
 );
 
@@ -954,6 +996,30 @@ export const inboxMutes = sqliteTable(
   ],
 );
 
+// #4145 Slice 2: per-user saved inbox filter queries (gated behind inbox.search_v2).
+// Strictly user-owned (no page links): ordered by (position, created_at, id).
+export const inboxSavedFilters = sqliteTable(
+  "inbox_saved_filters",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    query: text("query").notNull(),
+    position: integer("position").notNull().default(0),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    index("inbox_saved_filters_user_pos_idx").on(
+      t.userId,
+      t.position,
+      t.createdAt,
+    ),
+  ],
+);
+
 // #2512 S5: one row per browser a member turned notifications on in. An
 // endpoint belongs to one member at a time (registering it again for another
 // member removes the first's row). The rows go with the member's sessions
@@ -1044,6 +1110,8 @@ export const tokens = sqliteTable("tokens", {
   versionsPublished: integer("versions_published").notNull().default(0),
   // #2619 Step 2: per-token opt-in for shared GitHub repo reads (default off).
   githubReads: integer("github_reads").notNull().default(0),
+  // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
+  scope: text("scope").notNull().default("full"),
 });
 
 // #1291 the bus: one row per machine a member approved through the device
@@ -1500,6 +1568,165 @@ export const folders = sqliteTable(
   ],
 );
 
+/**
+ * #1218: one project key is one sealed folder under the person's Memory root.
+ * The migration declares this table WITHOUT ROWID, which Drizzle cannot express.
+ */
+export const memoryProjects = sqliteTable(
+  "memory_projects",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    folderId: text("folder_id")
+      .notNull()
+      .references(() => folders.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.key] }),
+    uniqueIndex("memory_projects_folder").on(t.folderId),
+    check("memory_projects_key_check", sql`length(${t.key}) between 1 and 200`),
+  ],
+);
+
+/**
+ * #1218: the byte total of one sealed folder's memory, recomputed in the same
+ * batch as each save so the CHECK refuses a total over the cap at commit. The
+ * migration declares this table WITHOUT ROWID.
+ */
+export const memoryScopes = sqliteTable(
+  "memory_scopes",
+  {
+    folderId: text("folder_id")
+      .primaryKey()
+      .references(() => folders.id, { onDelete: "cascade" }),
+    bytes: integer("bytes").notNull(),
+  },
+  (t) => [
+    check("memory_scope_cap", sql`${t.bytes} >= 0 and ${t.bytes} <= 25600`),
+  ],
+);
+
+/**
+ * #1218: the member's own reason for forgetting an item. Never in the audit
+ * log. No foreign key to the artifact, so a purge leaves it; the member's
+ * erasure removes it. The migration declares this table WITHOUT ROWID.
+ */
+export const memoryForgets = sqliteTable(
+  "memory_forgets",
+  {
+    artifactId: text("artifact_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    reason: text("reason").notNull(),
+    at: integer("at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.artifactId, t.at] }),
+    index("memory_forgets_user").on(t.userId),
+    check("memory_forgets_reason_check", sql`length(${t.reason}) <= 200`),
+  ],
+);
+
+/**
+ * #1218: Bitter-Lesson L0/L1/L2 metadata for a sealed memory page: always-on
+ * flag, provenance source pointers (JSON), usage tracking (`last_used_at`,
+ * `hit_count`), and optional TTL (`expires_at`). Sealed folder kind remains the
+ * sole marker of a memory page. The migration declares this table WITHOUT ROWID.
+ */
+export const memoryMeta = sqliteTable(
+  "memory_meta",
+  {
+    artifactId: text("artifact_id")
+      .primaryKey()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    alwaysOn: integer("always_on").notNull().default(0),
+    alwaysOnVersion: integer("always_on_version"),
+    alwaysOnTitle: text("always_on_title"),
+    alwaysOnChars: integer("always_on_chars"),
+    sources: text("sources"),
+    lastUsedAt: integer("last_used_at"),
+    hitCount: integer("hit_count").notNull().default(0),
+    expiresAt: integer("expires_at"),
+  },
+  (t) => [
+    index("memory_meta_user").on(t.userId),
+    index("memory_meta_user_always_on").on(
+      t.userId,
+      t.alwaysOn,
+      t.lastUsedAt,
+      t.hitCount,
+    ),
+    check("memory_meta_always_on_check", sql`${t.alwaysOn} in (0, 1)`),
+    check(
+      "memory_meta_always_on_version_check",
+      sql`${t.alwaysOnVersion} is null or ${t.alwaysOnVersion} >= 1`,
+    ),
+    check("memory_meta_hit_count_check", sql`${t.hitCount} >= 0`),
+  ],
+);
+
+/**
+ * #1218: server-authored Ask card binding for confirming an always-on global
+ * memory rule (Leo's decision La72ZFBH7y8rU2RR: confirm-card). An agent can
+ * propose an always-on rule, but it stays off until the owner taps Confirm on
+ * the bound Ask card in an interactive browser session. WITHOUT ROWID in SQL.
+ */
+export const memoryAlwaysOnProposals = sqliteTable(
+  "memory_always_on_proposals",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    version: integer("version").notNull(),
+    title: text("title").notNull(),
+    proposedSummary: text("proposed_summary"),
+    priorSummary: text("prior_summary"),
+    askArtifactId: text("ask_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    commentId: text("comment_id").notNull(),
+    status: text("status").notNull().default("pending"),
+    discardedArtifact: integer("discarded_artifact"),
+    revertedVersion: integer("reverted_version"),
+    createdAt: integer("created_at").notNull(),
+    decidedAt: integer("decided_at"),
+  },
+  (t) => [
+    uniqueIndex("memory_always_on_proposals_card").on(
+      t.askArtifactId,
+      t.threadId,
+      t.commentId,
+    ),
+    index("memory_always_on_proposals_user").on(t.userId, t.status),
+    index("memory_always_on_proposals_artifact").on(t.artifactId, t.status),
+    check("memory_always_on_proposals_version_check", sql`${t.version} >= 1`),
+    check(
+      "memory_always_on_proposals_discarded_artifact_check",
+      sql`${t.discardedArtifact} is null or ${t.discardedArtifact} in (0, 1)`,
+    ),
+    check(
+      "memory_always_on_proposals_reverted_version_check",
+      sql`${t.revertedVersion} is null or ${t.revertedVersion} >= 1`,
+    ),
+    check(
+      "memory_always_on_proposals_status_check",
+      inList("status", ["pending", "confirmed", "rejected", "discarded"]),
+    ),
+  ],
+);
+
 /** #1499: the closure of folders.parent_id; one row per folder and each ancestor or itself. */
 export const folderPaths = sqliteTable(
   "folder_paths",
@@ -1583,6 +1810,7 @@ export const githubRepos = sqliteTable(
     suspendedAt: integer("suspended_at"),
     createdAt: integer("created_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
+    verificationGeneration: text("verification_generation"),
   },
   (t) => [
     index("github_repos_installation_idx").on(t.installationId),
@@ -1846,4 +2074,201 @@ export const confirmEffectMembers = sqliteTable(
     primaryKey({ columns: [t.tokenId, t.classKey, t.userId] }),
     index("confirm_effect_members_created").on(t.createdAt),
   ],
+);
+
+/** #1499: server-side binding between an MCP folder/page move Ask card and its signed confirmToken. */
+export const folderMoveConfirms = sqliteTable(
+  "folder_move_confirms",
+  {
+    id: text("id").primaryKey(),
+    commentId: text("comment_id").notNull().unique(),
+    askArtifactId: text("ask_artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    threadId: text("thread_id").notNull(),
+    actorId: text("actor_id")
+      .notNull()
+      .references(() => users.id),
+    action: text("action").notNull(),
+    itemId: text("item_id").notNull(),
+    destinationId: text("destination_id"),
+    confirmToken: text("confirm_token").notNull(),
+    previewBody: text("preview_body").notNull(),
+    previewQuestion: text("preview_question").notNull(),
+    status: text("status").notNull().default("pending"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    index("folder_move_confirms_expires").on(t.expiresAt),
+    index("folder_move_confirms_actor_artifact").on(t.askArtifactId, t.actorId),
+    check(
+      "folder_move_confirms_action_check",
+      inList("action", ["artifact.move_folder", "folder.move"]),
+    ),
+    check(
+      "folder_move_confirms_status_check",
+      inList("status", ["pending", "confirmed", "cancelled"]),
+    ),
+  ],
+);
+
+/** #3997 Slice 2: permanent 308 redirects from previous artifact slugs on rename. */
+export const artifactSlugRedirects = sqliteTable(
+  "artifact_slug_redirects",
+  {
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    oldSlug: text("old_slug").notNull(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.ownerId, t.oldSlug] }),
+    index("artifact_slug_redirects_artifact_idx").on(t.artifactId),
+  ],
+);
+
+/** #4296: a user's previous @handles, so /@<old>/<slug> links 308 to the current one. */
+export const userHandleRedirects = sqliteTable(
+  "user_handle_redirects",
+  {
+    oldHandle: text("old_handle").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [index("user_handle_redirects_user_idx").on(t.userId)],
+);
+
+/** #4005: legal e-signing requests bound immutably to (artifact_id, version, content_hash). */
+export const signatureRequests = sqliteTable(
+  "signature_requests",
+  {
+    id: text("id").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    ownerId: text("owner_id")
+      .notNull()
+      .references(() => users.id),
+    version: integer("version").notNull(),
+    contentHash: text("content_hash").notNull(),
+    status: text("status").notNull().default("pending"),
+    supersedesId: text("supersedes_id"),
+    title: text("title").notNull(),
+    message: text("message"),
+    consentTextVersion: text("consent_text_version").notNull(),
+    certificateJson: text("certificate_json"),
+    certificateSig: text("certificate_sig"),
+    certificateKid: text("certificate_kid"),
+    createdAt: integer("created_at").notNull(),
+    completedAt: integer("completed_at"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (t) => [
+    index("signature_requests_artifact_idx").on(t.artifactId, t.createdAt),
+    index("signature_requests_artifact_version_idx").on(
+      t.artifactId,
+      t.version,
+    ),
+    index("signature_requests_owner_idx").on(t.ownerId, t.createdAt),
+    check(
+      "signature_requests_status_check",
+      inList("status", [
+        "pending",
+        "completed",
+        "declined",
+        "withdrawn",
+        "superseded",
+      ]),
+    ),
+  ],
+);
+
+/** #4005: invited signers on a signature request. */
+export const signatureParties = sqliteTable(
+  "signature_parties",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => signatureRequests.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    email: text("email").notNull(),
+    role: text("role").notNull(),
+    org: text("org"),
+    status: text("status").notNull().default("pending"),
+    signedAt: integer("signed_at"),
+    signedUserId: text("signed_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    authMethod: text("auth_method"),
+    typedLegalName: text("typed_legal_name"),
+    consentAcceptedAt: integer("consent_accepted_at"),
+    consentIpHash: text("consent_ip_hash"),
+    userAgentHash: text("user_agent_hash"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("signature_parties_request_email_uniq").on(
+      t.requestId,
+      t.email,
+    ),
+    index("signature_parties_email_idx").on(t.email, t.status),
+    check(
+      "signature_parties_status_check",
+      inList("status", ["pending", "signed", "declined"]),
+    ),
+  ],
+);
+
+/** #4005: append-only audit log for signature requests. */
+export const signatureEvents = sqliteTable(
+  "signature_events",
+  {
+    id: text("id").primaryKey(),
+    requestId: text("request_id")
+      .notNull()
+      .references(() => signatureRequests.id, { onDelete: "cascade" }),
+    partyId: text("party_id").references(() => signatureParties.id, {
+      onDelete: "set null",
+    }),
+    eventType: text("event_type").notNull(),
+    actorId: text("actor_id"),
+    actorKind: text("actor_kind").notNull(),
+    metadataJson: text("metadata_json"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    index("signature_events_request_idx").on(t.requestId, t.createdAt, t.id),
+    check(
+      "signature_events_actor_kind_check",
+      inList("actor_kind", ["user", "system"]),
+    ),
+  ],
+);
+
+/** Persisted public-only Ed25519 JWKs for legal e-signing across secret rotations. */
+export const signingPublicKeys = sqliteTable("signing_public_keys", {
+  kid: text("kid").primaryKey(),
+  x: text("x").notNull(),
+  createdAt: integer("created_at").notNull(),
+});
+
+/** #4143: superseded R2 keys from coalesced inline-edit saves awaiting deferred GC. */
+export const inlineEditSupersededKeys = sqliteTable(
+  "inline_edit_superseded_keys",
+  {
+    r2Key: text("r2_key").primaryKey(),
+    artifactId: text("artifact_id")
+      .notNull()
+      .references(() => artifacts.id, { onDelete: "cascade" }),
+    supersededAt: integer("superseded_at").notNull(),
+  },
+  (t) => [index("inline_edit_superseded_keys_at_idx").on(t.supersededAt)],
 );

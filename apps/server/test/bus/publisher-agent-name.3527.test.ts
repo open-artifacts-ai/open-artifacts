@@ -37,7 +37,7 @@ import {
 import { putShare } from "../../src/services/shares.js";
 import { getUser } from "../../src/services/users.js";
 import { sha256Hex } from "../../src/util/crypto.js";
-import { api } from "../helpers.js";
+import { api, requestCallerFor as mintTestCaller } from "../helpers.js";
 import { close, connect, E, tool } from "../mcp-helpers.js";
 import {
   daemon,
@@ -784,7 +784,11 @@ describe("linked publisher agent name (#3527)", () => {
       undefined,
       "create",
     );
-    const spoofVers = await listVersions(E(), callerOf(mateUser), spoofed.id);
+    const spoofVers = await listVersions(
+      E(),
+      mintTestCaller(callerOf(mateUser)),
+      spoofed.id,
+    );
     expect(spoofVers[0]?.agent?.name).toBe("Claude Code");
     for (const [label, cookie] of [
       ["owner", owner.cookie],
@@ -857,7 +861,7 @@ describe("linked publisher agent name (#3527)", () => {
       .run();
     const scrubbedVers = await listVersions(
       E(),
-      callerOf(mateUser),
+      mintTestCaller(callerOf(mateUser)),
       spoofed.id,
     );
     expect(scrubbedVers[0]?.agent).toEqual({
@@ -912,7 +916,7 @@ describe("linked publisher agent name (#3527)", () => {
     // Service-level guest cap also hides agent.
     const capped = await listVersions(
       E(),
-      { kind: "user", user: mateUser, cap: "guest" },
+      mintTestCaller({ kind: "user", user: mateUser, cap: "guest" }),
       linked.id,
     );
     expect(capped[0]?.agent).toBeNull();

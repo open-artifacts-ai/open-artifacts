@@ -363,11 +363,9 @@ describe("M1: closed agents are purged once idle, and capped per machine", () =>
     await clock(h, t0 + CLOSED_AGENT_RETAIN_MS - 1);
     await alarms(h, 2);
     expect(await exists(h, id)).toBe(true);
-    // #1295: the away reservation keeps the row past 24 h.
+    // #4280: the 1 h away reservation ended long before, so nothing keeps
+    // the idle row past 24 h.
     await clock(h, t0 + CLOSED_AGENT_RETAIN_MS + 1);
-    await alarms(h, 2);
-    expect(await exists(h, id)).toBe(true);
-    await clock(h, t0 + MAILBOX_RETAIN_MS + 1);
     await alarms(h, 2);
     expect(await exists(h, id)).toBe(false);
     expect(

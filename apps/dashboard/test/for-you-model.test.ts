@@ -5,6 +5,7 @@ import { type Item as InboxItem, readItem } from "../src/foryou/contract";
 import {
   agoText,
   askComment,
+  askQuestion,
   awayText,
   backText,
   bellName,
@@ -60,7 +61,18 @@ describe("the bell", () => {
     expect(
       countsOf({
         needsYou: [item({ id: "a" })],
-        updates: [upd("u", false), upd("v", true)],
+        updates: [
+          upd("u", false),
+          upd("v", true),
+          item({
+            id: "away:2026-11-13T22:00:00.000Z",
+            level: "update",
+            kind: "away",
+            artifact: null,
+            actor: null,
+            readAt: null,
+          }),
+        ],
       }),
     ).toEqual({ needsYou: 1, unreadUpdates: 1 });
   });
@@ -91,6 +103,14 @@ describe("Later", () => {
 });
 
 describe("asks", () => {
+  it("removes only the exact asker prefix and preserves the question", () => {
+    const question = "What if Sam asks: ship it?";
+    const ask = item({ id: "ask:c1", text: `OA Manager asks: ${question}` });
+    expect(askQuestion(ask)).toBe(question);
+    expect(askQuestion({ ...ask, text: question })).toBe(question);
+    expect(askQuestion({ ...ask, actor: null })).toBe(ask.text);
+  });
+
   it("finds the comment from the item id", () => {
     expect(askComment(item({ id: "ask:c1" }))).toBe("c1");
     expect(askComment(item({ id: "itm:x", kind: "mention" }))).toBeNull();
@@ -117,8 +137,13 @@ describe("hrefs", () => {
   it("refuses anything that leaves the origin", () => {
     expect(safePath("/\t/evil.example", o)).toBeNull();
     expect(safePath("//evil.example/a", o)).toBeNull();
+    expect(safePath("//evil.com/x", o)).toBeNull();
+    expect(safePath("///evil.com/x", o)).toBeNull();
+    expect(safePath("/a/..//evil.com/x", o)).toBeNull();
+    expect(safePath("https://oa.example//evil.com/x", o)).toBeNull();
     expect(safePath("https://evil.example/", o)).toBeNull();
     expect(safePath("/\\evil.example", o)).toBeNull();
+    expect(safePath("/a\u0000/x", o)).toBeNull();
   });
 });
 

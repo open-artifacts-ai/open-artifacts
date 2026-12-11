@@ -1,3 +1,4 @@
+import "./zod-config";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
@@ -32,13 +33,29 @@ async function startMocks() {
   const quotaExceeded =
     import.meta.env.VITE_MOCK_QUOTA === "1" || params.get("mock") === "quota";
   const extra = [];
-  // #3825: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows). ?mock=chat-private-viewer makes it private (a viewer grant alone: read-only line); ?mock=chat-commenter-share makes the share a commenter one.
+  // #3825 + #4201: the Onboarding guide is team-visible with an explicit viewer share (inherited team access, so the chat box shows).
+  // ?mock=chat-private-viewer makes it private (a viewer grant alone: #4201 denies comments and chat read/write).
+  // ?mock=chat-commenter-share makes it private with a commenter share (can read and write chat).
+  // ?mock=chat-restricted-commenter makes it private with a commenter share for a restricted (read-only) member (reads chat with the read-only line, no box).
   const guideMock = params.get("mock");
   const guide = fixtures.artifacts.find((x) => x.title === "Onboarding guide");
   if (guide && guideMock === "chat-private-viewer")
     guide.visibility = "private";
-  if (guide && guideMock === "chat-commenter-share")
+  if (guide && guideMock === "chat-commenter-share") {
+    guide.visibility = "private";
     guide.shareRole = "commenter";
+  }
+  if (guide && guideMock === "chat-restricted-commenter") {
+    guide.visibility = "private";
+    guide.shareRole = "commenter";
+    fixtures.me.user.role = "member";
+    fixtures.me.auth = {
+      method: "google",
+      readOnly: true,
+      cap: "restricted",
+      expiresAt: null,
+    };
+  }
   // ?mock=chat-space-viewer (with ?hosted=1): private, in the Exec space where the caller has a role, with the explicit viewer share: inherited space access (spaceRank > 0), so the box shows.
   if (guide && guideMock === "chat-space-viewer") {
     guide.visibility = "private";
@@ -50,11 +67,19 @@ async function startMocks() {
     };
   }
   // ?mock=doc: the "Landing page" mock is a collaborative doc (#1100), served by
-  // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly: viewed without edit.
+  // e2e/doc-room.mjs at VITE_DOC_WS; ?mock=doc-readonly / doc-commenter / doc-viewer.
   const docMock = params.get("mock");
-  if (docMock === "doc" || docMock === "doc-readonly") {
+  const isDocMock =
+    docMock === "doc" ||
+    docMock === "doc-readonly" ||
+    docMock === "doc-commenter" ||
+    docMock === "doc-viewer";
+  if (isDocMock) {
     const { setMockDoc } = await import("./viewer/doc/docMock");
-    setMockDoc(fixtures.artifacts[0]?.id ?? null, docMock === "doc-readonly");
+    setMockDoc(fixtures.artifacts[0]?.id ?? null, docMock !== "doc", {
+      commenter: docMock === "doc-commenter",
+      noComment: docMock === "doc-viewer",
+    });
     // &versions=doc (#1100): the doc's history as the room saves it, one of
     // each kind: named, automatic (a person's, an agent's), the save before
     // an agent's edit, and a restore.
@@ -565,10 +590,10 @@ async function startMocks() {
         ),
       ),
     );
-  // ?mock=chat-seeded and chat-private-viewer (#3825; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
+  // ?mock=chat-seeded and chat-restricted-commenter (#3825, #4201; may follow another &mock=): a short conversation, for shots of a chat someone may only read.
   if (
     params.getAll("mock").includes("chat-seeded") ||
-    params.getAll("mock").includes("chat-private-viewer")
+    params.getAll("mock").includes("chat-restricted-commenter")
   )
     extra.push(
       http.get("*/api/v1/artifacts/:id/chat", () =>
@@ -879,6 +904,73 @@ async function startMocks() {
         }),
       ),
     );
+  // Mock-only: MSW's own beforeunload listener posts CLIENT_CLOSED and drops
+  // this client from mockServiceWorker.js before Blink cancels in-flight
+  // requests, letting them bypass MSW and hit Vite's dev proxy (502
+  // ECONNREFUSED). Register before setupWorker().start() so in-flight mock
+  // fetches and pending API images abort first (listeners run in registration
+  // order). If another beforeunload listener (such as DocEditor's unsaved-edit
+  // guard) prompts and the user cancels, restore a fresh controller and
+  // re-activate MSW with mockServiceWorker.js (holding fetches until
+  // MOCKING_ENABLED) so subsequent /api requests stay intercepted instead of
+  // bypassing MSW to Vite's dev proxy.
+  const startOptions = { onUnhandledRequest: "bypass" } as const;
+  let worker: ReturnType<typeof setupWorker> | null = null;
+  let workerStarted = false;
+  let mswReady: Promise<void> | null = null;
+  let unload = new AbortController();
+  let pageHidden = false;
+  let pendingBeforeUnload: BeforeUnloadEvent | null = null;
+  const beforeUnloadPrompted = (event: BeforeUnloadEvent) =>
+    event.defaultPrevented ||
+    (typeof event.returnValue === "string" && event.returnValue !== "");
+  const resetUnload = () => {
+    pendingBeforeUnload = null;
+    const current = new AbortController();
+    unload = current;
+    if (!worker || !workerStarted) return;
+    const activeWorker = worker;
+    const prev = mswReady;
+    const next = (async () => {
+      await prev?.catch(() => {});
+      if (pageHidden || unload !== current || current.signal.aborted) return;
+      activeWorker.stop();
+      await activeWorker.start(startOptions);
+    })();
+    const p = next.then(() => {
+      if (mswReady === p) mswReady = null;
+    });
+    // Prevent unhandled rejections if recovery fails or the page tears down,
+    // while keeping the rejected promise in mswReady so fetches stay gated.
+    p.catch(() => {});
+    mswReady = p;
+  };
+  window.addEventListener("pagehide", () => {
+    pageHidden = true;
+    pendingBeforeUnload = null;
+    unload.abort();
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      pageHidden = false;
+      resetUnload();
+    }
+  });
+  window.addEventListener("beforeunload", (event) => {
+    const current = unload;
+    pendingBeforeUnload = event;
+    current.abort();
+    for (const img of document.querySelectorAll<HTMLImageElement>(
+      'img[src^="/api/"]',
+    )) {
+      if (!img.complete) img.removeAttribute("src");
+    }
+    window.setTimeout(() => {
+      if (!pageHidden && unload === current && beforeUnloadPrompted(event)) {
+        resetUnload();
+      }
+    }, 0);
+  });
   // Mock-only: the mocks treat unauthenticated requests as anonymous, and a service worker
   // can't see the cookie header, so authenticate with a bearer token instead.
   // Like the cookie it stands in for, it never rides on a credentials:"omit" request.
@@ -887,10 +979,62 @@ async function startMocks() {
   const signedOut =
     params.get("mock") === "signed-out" || params.get("as") === "signed-out";
   window.fetch = (input, init) => {
-    const req = new Request(input, init);
+    if (
+      !pageHidden &&
+      unload.signal.aborted &&
+      pendingBeforeUnload &&
+      pendingBeforeUnload.eventPhase === Event.NONE &&
+      beforeUnloadPrompted(pendingBeforeUnload)
+    ) {
+      resetUnload();
+    }
+    if (unload.signal.aborted) {
+      return Promise.reject(
+        new DOMException("The operation was aborted.", "AbortError"),
+      );
+    }
+    // Explicit { signal: null } clears input.signal per Fetch/WebIDL;
+    // omitted or undefined inherits input.signal when input is a Request.
+    const callerSignal =
+      init?.signal === null
+        ? undefined
+        : (init?.signal ??
+          (input instanceof Request ? input.signal : undefined));
+    const signal = callerSignal
+      ? AbortSignal.any([callerSignal, unload.signal])
+      : unload.signal;
+    const req = new Request(input, { ...init, signal });
     if (!signedOut && req.credentials !== "omit")
       req.headers.set("Authorization", "Bearer mock");
-    return realFetch(req);
+    const ready = mswReady;
+    if (!ready) return realFetch(req);
+    return new Promise<Response>((resolve, reject) => {
+      const abort = () =>
+        reject(
+          signal.reason !== undefined
+            ? signal.reason
+            : new DOMException("The operation was aborted.", "AbortError"),
+        );
+      if (signal.aborted) {
+        abort();
+        return;
+      }
+      signal.addEventListener("abort", abort, { once: true });
+      ready.then(
+        () => {
+          signal.removeEventListener("abort", abort);
+          if (signal.aborted) {
+            abort();
+            return;
+          }
+          realFetch(req).then(resolve, reject);
+        },
+        (err) => {
+          signal.removeEventListener("abort", abort);
+          reject(err);
+        },
+      );
+    });
   };
   // The R.events socket; e2e drives it through window.__oaEvents.
   const events = createArtifactEvents();
@@ -968,6 +1112,12 @@ async function startMocks() {
       params.get("mock") === "deciders" ||
       params.get("matrix") === "1" ||
       params.get("deciders") === "1",
+    commentPass:
+      params.get("mock") === "pass-on"
+        ? params.has("overflow")
+          ? "overflow"
+          : "short"
+        : undefined,
     commentMatrix: params.get("matrix") === "1",
     commentBarsAs: params.get("barsas") ?? undefined,
     // &signoff=waiting (#3798): also the "everyone signs off: waiting" card.
@@ -1099,16 +1249,38 @@ async function startMocks() {
   // e2e (#1100): window.__oaDocVersion makes the doc's GET answer that
   // currentVersion, so a test can watch the version pill tick after the room
   // says a version was saved.
-  if (docMock === "doc" || docMock === "doc-readonly") {
+  if (isDocMock) {
     const docId = fixtures.artifacts[0]?.id;
     extra.push(
       http.get(`*/api/v1/artifacts/${docId}`, async ({ request }) => {
         const res = await getResponse(mainHandlers, request);
         if (!res) return undefined;
-        const body = (await res.json()) as { currentVersion: number };
+        const body = (await res.json()) as {
+          currentVersion: number;
+          access?: string;
+          shareRole?: string;
+          can?: Record<string, boolean>;
+        };
         const v = (window as unknown as { __oaDocVersion?: number })
           .__oaDocVersion;
-        return HttpResponse.json(v ? { ...body, currentVersion: v } : body);
+        const next = {
+          ...body,
+          ...(v ? { currentVersion: v } : {}),
+          ...(docMock === "doc-commenter"
+            ? {
+                access: "viewer",
+                shareRole: "commenter",
+                can: { ...(body.can ?? {}), edit: false, comment: true },
+              }
+            : docMock === "doc-viewer"
+              ? {
+                  access: "viewer",
+                  shareRole: "viewer",
+                  can: { ...(body.can ?? {}), edit: false, comment: false },
+                }
+              : {}),
+        };
+        return HttpResponse.json(next);
       }),
       // e2e (#1100): a doc restore also reaches the local doc room, which
       // applies it for every open editor, as the real room does.
@@ -1131,6 +1303,14 @@ async function startMocks() {
           return res;
         },
       ),
+      // e2e (#4142): &agents=none simulates empty-bus state (zero live oa-bus agents).
+      ...(params.get("agents") === "none"
+        ? [
+            http.get("*/api/v1/artifacts/:id/agents", () =>
+              HttpResponse.json([]),
+            ),
+          ]
+        : []),
       // e2e (#1100): window.__oaMe401 makes /me answer 401, as once the
       // session has ended, so the doc room's sign-in check sees it.
       http.get("*/api/v1/me", () =>
@@ -1215,7 +1395,7 @@ async function startMocks() {
   if (params.get("viewers") === "1")
     extra.unshift(
       ...(await import("./mockViewers")).viewersHandlers([
-        ...pics,
+        ...extra,
         ...mainHandlers,
       ]),
     );
@@ -1262,14 +1442,9 @@ async function startMocks() {
       signedOut,
     ),
   );
-  await setupWorker(
-    ...extra,
-    ...mainHandlers,
-    ...events.handlers,
-    seenUrls,
-  ).start({
-    onUnhandledRequest: "bypass",
-  });
+  worker = setupWorker(...extra, ...mainHandlers, ...events.handlers, seenUrls);
+  await worker.start(startOptions);
+  workerStarted = true;
 }
 
 await startMocks();

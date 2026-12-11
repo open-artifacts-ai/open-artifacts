@@ -91,18 +91,20 @@ export function usePublisherStage(
     }
     if (pictureOnly || gaveUp.current) return;
     const el = row.current;
-    const h = title.current?.querySelector("h1") as HTMLElement | null;
+    const t = title.current;
+    const h = (t?.querySelector("h1 button") ??
+      t?.querySelector("h1")) as HTMLElement | null;
     const b = buttons.current;
     if (!el) return;
+    const wrapped = b !== null && t !== null && b.offsetTop > t.offsetTop + 4;
     const tight =
       el.scrollWidth > el.clientWidth + 1 ||
+      (t !== null && t.scrollWidth > t.clientWidth + 1) ||
       (h !== null && h.scrollWidth > h.clientWidth + 1) ||
-      (b !== null &&
-        title.current !== null &&
-        b.offsetTop > title.current.offsetTop + 4);
+      wrapped;
     if (!tight) return;
     if (stage < 3) setStage((stage + 1) as 1 | 2 | 3);
-    else {
+    else if (wrapped) {
       gaveUp.current = true;
       setStage(0);
     }

@@ -92,17 +92,30 @@ jobs:
         if: ${{ steps.ro.outputs.release_only != 'true' }}
       - run: pnpm typecheck
         if: ${{ steps.ro.outputs.release_only != 'true' }}
-  # Three shards (one runner each, #965): the server suite, everything else
-  # (with the root scripts suite), and the server's CPU budgets alone, so they
-  # never run under another suite's load. The `test` job below is the required
-  # check.
+  # Nine shards (one runner each, #965): six server worker shards (server-1
+  # also runs the fast node/xt configs), two rest shards (rest-1 runs
+  # @oa/dashboard alone; rest-2 runs the root suite plus every other non-server
+  # workspace package, so newly added packages are automatically covered), and
+  # the server's CPU budgets alone so they never run under another suite's load.
+  # The `test` job below is the required check.
   test-shard:
     runs-on: ubuntu-latest
     strategy:
       # Every shard reports, so one failure never hides another.
       fail-fast: false
       matrix:
-        shard: [server, rest, cpu]
+        shard:
+          [
+            server-1,
+            server-2,
+            server-3,
+            server-4,
+            server-5,
+            server-6,
+            rest-1,
+            rest-2,
+            cpu,
+          ]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -161,12 +174,12 @@ jobs:
           TEST_SHARD: ${{ matrix.shard }}
         run: bash scripts/ci/test-affected.sh
       # #1602: the Hermes plugin is Python, standard library only. Run in the
-      # rest shard when bus-ipc or the plugin changed; the path filter is decided
-      # here, never by a workflow `paths:` filter or a job `if:`, and any error in
-      # the diff means run.
+      # rest-2 shard (which owns packages/bus-*) when bus-ipc or the plugin
+      # changed; the path filter is decided here, never by a workflow `paths:`
+      # filter or a job `if:`, and any error in the diff means run.
       - id: hermes
         name: Did bus-ipc or the Hermes plugin change?
-        if: ${{ matrix.shard == 'rest' && steps.ro.outputs.release_only != 'true' }}
+        if: ${{ matrix.shard == 'rest-2' && steps.ro.outputs.release_only != 'true' }}
         env:
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -252,6 +265,75 @@ jobs:
         if: ${{ steps.changed.outputs.run == 'true' }}
         working-directory: packages/bus-daemon
         run: pnpm exec vitest run test/update-*.test.ts
+  # #2792, #4260: native Windows CI for OA Bus. Runs bus unit tests, builds the
+  # bus bundle, and runs a real native-Windows named-pipe daemon start/ping/stop
+  # smoke test on windows-latest.
+  windows-bus:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: changed
+        name: Does this PR touch the bus or Windows CI?
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ]; then
+            run=false
+            if [ -z "${BASE_SHA:-}" ] || ! files="$(git diff --name-only "$BASE_SHA"...HEAD)" \
+              || grep -qE '^(packages/bus-|pnpm-lock\.yaml$|\.github/workflows/ci\.yml$|scripts/ci/windows-bus-smoke\.ts$)' <<< "$files"; then
+              run=true
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ "$run" = false ]; then
+            echo "no bus change: Windows bus checks are not needed on this PR"
+          fi
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        if: ${{ steps.changed.outputs.run == 'true' }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install dependencies
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: pnpm install --frozen-lockfile
+      - name: Build shared and bus packages
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --filter @oa/shared build
+          pnpm --filter "./packages/bus-*" build
+      - name: Run bus package unit tests on Windows
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          pnpm --filter @oa/bus-protocol test
+          pnpm --filter @oa/bus-ipc test
+          pnpm --filter @oa/bus-adapter-mcp-json test
+          pnpm --filter @oa/bus-adapter-claude-code exec vitest run test/socket-path.win32.2792.test.ts
+          pnpm --filter @oa/bus-daemon exec vitest run test/own-file.win32.4260.test.ts test/windows-process.2792.test.ts
+          pnpm --filter @open-artifacts/bus exec vitest run test/which.4260.test.ts test/logs-win32.4260.test.ts test/windows-service.2792.test.ts test/windows-process.2792.test.ts
+      - name: Run Hermes Windows named-pipe Python tests
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m unittest discover -s packages/bus-adapter-hermes/tests -p test_windows_pipe.py
+      - name: Native Windows named-pipe daemon smoke test
+        if: ${{ steps.changed.outputs.run == 'true' }}
+        shell: pwsh
+        run: node --experimental-strip-types --no-warnings scripts/ci/windows-bus-smoke.ts
   # #2994: a bundle alias that is missing only shows when the packed tarball
   # runs outside the workspace (v0.239.1 shipped one). This packs the bus on
   # PRs that touch the bus and runs the tarball from an empty folder, where no
@@ -536,8 +618,9 @@ jobs:
     env:
       PLAYWRIGHT_IMAGE_VERSION: 1.64.1
       E2E_SHARD: ${{ matrix.shard }}/${{ github.event_name == 'pull_request' && 1 || 4 }}
-    # A shard of four well under 12 min (15 allowed); the pull request smoke is a few.
-    timeout-minutes: 15
+    # In the merge queue, shard 1 runs Playwright (~11 min) and the packages/ui
+    # Vitest browser tests (~3.5 min). Allow room for setup and slower runs.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -616,7 +699,7 @@ jobs:
       - name: Real-server suite with spaces on (local wrangler dev)
         if: ${{ !cancelled() && matrix.shard == 3 && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh spaces
-      # Not sharded (about a minute together): shard 1 only.
+      # Both browser checks run in full on shard 1.
       - name: UI real-browser checks (axe contrast, focus)
         if: ${{ !cancelled() && matrix.shard == 1 && steps.ro.outputs.release_only != 'true' && steps.e2e.outputs.run != 'false' && steps.install.outcome == 'success' }}
         run: bash scripts/ci/e2e.sh ui
@@ -839,7 +922,7 @@ jobs:
   # check; nothing waits on it.
   cadence-rules-read:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:

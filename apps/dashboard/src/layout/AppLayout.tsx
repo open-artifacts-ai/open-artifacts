@@ -1,4 +1,9 @@
-import { AUTH, type Me, SIGN_IN_PAGE } from "@oa/shared";
+import {
+  AUTH,
+  LIBRARY_HEADER_V2_FLAG,
+  type Me,
+  SIGN_IN_PAGE,
+} from "@oa/shared";
 import {
   Button,
   DropdownMenu,
@@ -31,26 +36,49 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { RadioIcon } from "lucide-react";
-import { type MouseEvent, type ReactNode, useEffect, useRef } from "react";
+import { RadioIcon, Settings } from "lucide-react";
+import {
+  type ChangeEvent,
+  type DragEvent,
+  type MouseEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { ApiClientError } from "../api/client";
 import { hasFeature } from "../api/contract";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { BreakGlass } from "../auth/BreakGlass";
+import { canPublishTo, useHosted } from "../auth/permissions";
 import { useRedirect } from "../auth/redirect";
 import { useSignOut } from "../auth/signOut";
 import { useMe } from "../auth/useMe";
 import { canUseBus } from "../bus/access";
 import { isEmbed, isFullPath } from "../embed";
+import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
+import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
+import { LibraryContextMenuProvider } from "../library/ContextMenu";
+import {
+  CreateArtifactMenu,
+  CreateArtifactSheet,
+} from "../library/CreateArtifactMenu";
+import { canMeCreate } from "../library/NewDoc";
 import { SearchBox } from "../library/SearchBox";
 import { EdgePanel } from "../pages/Edge";
 import { NotPublic } from "../pages/NotPublic";
 import { useDeparted } from "../settings/departed";
 import { MEASURE } from "../settings/ui";
+import { useUploadSpace } from "../spaces/SpacePicker";
 import { SpaceSwitcher } from "../spaces/SpaceSwitcher";
+import { useCurrentSpace } from "../spaces/useCurrentSpace";
+import { filterIgnored } from "../upload/collect";
+import { convertHeicPhotos } from "../upload/heic";
+import { UploadDialog } from "../upload/UploadDialog";
 import { GUEST } from "../viewer/guest";
 import { ATTENTION, AttentionDot } from "./AttentionDot";
 import { CpuBanner } from "./CpuBanner";
@@ -60,7 +88,7 @@ import { PlanBanner } from "./PlanBanner";
 import { PlanChip } from "./PlanChip";
 import { QuotaBanner } from "./QuotaBanner";
 import { SyncBanner, SyncDot, syncDot } from "./SyncBanner";
-import { Toaster } from "./toast";
+import { Toaster, toast } from "./toast";
 import { UpdateBanner } from "./UpdateBanner";
 import { UpdateChip, UpdateDot } from "./UpdateChip";
 import { UserAvatar } from "./UserAvatar";
@@ -85,6 +113,7 @@ const I = {
   inbox: icon(
     "M2.5 9.5V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v5.5M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9.5",
   ),
+  decisions: icon("M8 14A6 6 0 1 0 8 2a6 6 0 0 0 0 12ZM5.5 8l1.8 1.8 3.2-3.6"),
   lib: icon("M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"),
   share: icon("M10.5 5.5 13 8l-2.5 2.5M13 8H5a3 3 0 0 0-3 3"),
   archive: icon("M2 3h12v3H2zM3.5 6v7h9V6M6 8h4"),
@@ -98,17 +127,32 @@ const I = {
       aria-hidden="true"
     />
   ),
-  gear: icon(
-    "M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7",
+  gear: (
+    <Settings
+      size={16}
+      strokeWidth={1.5}
+      absoluteStrokeWidth
+      aria-hidden="true"
+    />
   ),
 };
 
 /** Routes that render without the app shell (edge pages, viewer owns its chrome). */
 const bareRoute = (p: string) => publicRoute(p) || p === "/no-access";
-/** Routes an anonymous visitor may see. */
+/**
+ * #4296: the artifact viewer at its readable link, `/@<handle>/<slug>`.
+ * The router may hand the `@` over encoded.
+ */
+const SLUG_VIEWER = /^\/(?:@|%40)[^/]+\/[^/]+\/?$/i;
+/** The artifact viewer, which owns its chrome: `/a/<id>…` or `/@<handle>/<slug>`. */
+const viewerRoute = (raw: string) => {
+  const p = raw.toLowerCase(); // the router matches case-insensitively
+  return p.startsWith("/a/") || SLUG_VIEWER.test(p);
+};
+/** Routes an anonymous visitor may see (a viewer route decides for itself). */
 const publicRoute = (raw: string) => {
   const p = raw.toLowerCase(); // the router matches case-insensitively
-  return p === "/sign-in" || p === "/no-access" || p.startsWith("/a/");
+  return p === "/sign-in" || p === "/no-access" || viewerRoute(p);
 };
 
 /** The app's one Toaster sits beside every layout below. */
@@ -163,7 +207,7 @@ function Layout() {
   const guestHome =
     state.status === "authed" &&
     state.me.user.role === "guest" &&
-    ["/", "/inbox", "/mine", "/team"].includes(path);
+    ["/", "/inbox", "/decisions", "/mine", "/team"].includes(path);
   useEffect(() => {
     if (guestHome) void navigate({ to: "/shared" as string, replace: true });
   }, [guestHome, navigate]);
@@ -190,10 +234,7 @@ function Layout() {
       // The artifact view owns its height: a flex column of the viewport, so a
       // banner above the viewer takes its own height out of the viewer's
       // instead of pushing the bottom of the frame below the fold.
-      <main
-        id="oa-main"
-        className={path.toLowerCase().startsWith("/a/") ? "oa-bare" : undefined}
-      >
+      <main id="oa-main" className={viewerRoute(path) ? "oa-bare" : undefined}>
         <QuotaBanner />
         {/* The artifact view owns its chrome; the banner sits above it, never over the frame. */}
         {/* Not on /full: its fixed toolbar would cover the dismiss button. */}
@@ -220,7 +261,117 @@ function Layout() {
     );
   const me = state.status === "authed" ? state.me : null;
   return (
-    <SidebarProvider>
+    <LibraryContextMenuProvider>
+      <FolderDndProvider>
+        <SidebarProvider>
+          <ShellWithCreate me={me} path={path} />
+        </SidebarProvider>
+      </FolderDndProvider>
+    </LibraryContextMenuProvider>
+  );
+}
+
+function ShellWithCreate({ me, path }: { me: Me | null; path: string }) {
+  const { setOpenMobile } = useSidebar();
+  const { space: currentSpace } = useCurrentSpace();
+  const { spaces, personalSpaceId, cap } = useHosted();
+  const uploadSpace = useUploadSpace(currentSpace?.id);
+  const headerV2 = useFlag(LIBRARY_HEADER_V2_FLAG);
+  const foldersEnabled = useFlag("folders.enabled");
+  const { activeFolderId, activeFolder } = useActiveFolderPath(path);
+  const baseCanCreate = canMeCreate(me);
+  const inActiveFolder = foldersEnabled && Boolean(activeFolderId);
+  const activeSpaceWritable =
+    currentSpace === null ||
+    (currentSpace.kind === "personal"
+      ? canPublishTo({ kind: "personal", myRole: null }, cap)
+      : Boolean(
+          spaces.find((x) => x.id === currentSpace.id && canPublishTo(x, cap)),
+        ));
+  // Fail closed on /f/:folderId until folder permissions resolve so a quick
+  // selection can never fall back to root creation outside the open folder.
+  // Never offer CreateArtifactMenu inside a sealed Memory folder (`kind === "sealed"`).
+  const targetFolder = inActiveFolder ? activeFolder : undefined;
+  const isSealedFolder = targetFolder?.kind === "sealed";
+  const canCreateArtifacts =
+    baseCanCreate &&
+    (inActiveFolder
+      ? !isSealedFolder && Boolean(targetFolder?.can?.createPage)
+      : activeSpaceWritable);
+  const canCreateFolder =
+    foldersEnabled &&
+    baseCanCreate &&
+    (inActiveFolder
+      ? !isSealedFolder && Boolean(targetFolder?.can?.createFolder)
+      : activeSpaceWritable);
+  const canCreate = headerV2 && (canCreateArtifacts || canCreateFolder);
+  const isPersonalFolder =
+    Boolean(targetFolder?.spaceId) &&
+    (targetFolder?.spaceId === personalSpaceId ||
+      targetFolder?.spaceId === me?.user.id);
+  const targetSpaceId = targetFolder
+    ? targetFolder.spaceId && !isPersonalFolder
+      ? targetFolder.spaceId
+      : undefined
+    : uploadSpace;
+
+  const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
+  const [newFolderOpen, setNewFolderOpen] = useState(false);
+  const [uploadBatch, setUploadBatch] = useState<{
+    n: number;
+    files: File[];
+  } | null>(null);
+  const nextBatch = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const mobileCreateTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const triggerUploadFiles = useCallback(() => {
+    fileInputRef.current?.click();
+  }, []);
+
+  const openMobileCreate = useCallback(
+    (triggerEl: HTMLButtonElement | null) => {
+      mobileCreateTriggerRef.current = triggerEl;
+      setMobileCreateOpen(true);
+    },
+    [],
+  );
+
+  const handleMobileCreateActionSelect = useCallback(() => {
+    setOpenMobile(false);
+  }, [setOpenMobile]);
+
+  const handleMobileCreateEscapeFocus = useCallback(() => {
+    const trigger = mobileCreateTriggerRef.current;
+    if (trigger?.isConnected) trigger.focus();
+  }, []);
+
+  const handleFilesPicked = useCallback((e: ChangeEvent<HTMLInputElement>) => {
+    const picked = filterIgnored([...(e.target.files ?? [])]);
+    e.target.value = "";
+    if (picked.length === 0) {
+      toast({ title: "No files to upload" });
+      return;
+    }
+    void convertHeicPhotos(picked)
+      .then(({ files: next, converted }) => {
+        if (converted.length > 0) {
+          toast({
+            title: `${converted.length} HEIC photo${converted.length === 1 ? "" : "s"} converted to JPEG`,
+          });
+        }
+        setUploadBatch({ n: nextBatch.current++, files: next });
+      })
+      .catch(() => {
+        toast({
+          title: "Could not prepare files for upload",
+          tone: "danger",
+        });
+      });
+  }, []);
+
+  return (
+    <>
       <ContentScrollReset path={path} />
       <a
         href="#oa-main"
@@ -228,20 +379,33 @@ function Layout() {
       >
         Skip to content
       </a>
-      <Sidebar me={me} path={path} />
+      <Sidebar
+        me={me}
+        path={path}
+        canCreate={canCreate}
+        canCreateArtifacts={canCreateArtifacts}
+        canCreateFolder={canCreateFolder}
+        createSpaceId={targetSpaceId}
+        createFolderId={targetFolder?.id}
+        createFolderName={targetFolder?.name}
+        mobileCreateOpen={mobileCreateOpen}
+        onUploadFiles={triggerUploadFiles}
+        onNewFolder={() => setNewFolderOpen(true)}
+        onOpenMobileCreate={openMobileCreate}
+      />
       {/* The inset panel (Design's sidebar B), SidebarInset's box as a div so
-          the header stays the banner, outside <main>. From 768px it floats
-          8px in from the chrome (0 on the sidebar side unless collapsed),
-          viewport-tall, and its content (not the panel) scrolls under the
-          header. Below 768px it is full-bleed and the page scrolls. */}
+      the header stays the banner, outside <main>. From 768px it floats
+      8px in from the chrome (0 on the sidebar side unless collapsed),
+      viewport-tall, and its content (not the panel) scrolls under the
+      header. Below 768px it is full-bleed and the page scrolls. */}
       <div className="relative flex w-full min-w-0 flex-1 flex-col bg-[var(--oa-bg)] md:m-[var(--oa-space-2)] md:ml-0 md:h-[calc(100svh-2*var(--oa-space-2))] md:rounded-[var(--oa-radius-lg)] md:border md:border-[var(--oa-border)] md:peer-data-[state=collapsed]:ml-[var(--oa-space-2)]">
         <header className="sticky top-0 z-[5] flex h-12 flex-none items-center gap-[10px] border-0 border-b border-[var(--oa-divider)] bg-[var(--oa-bg)] px-[var(--oa-space-5)] max-md:px-[var(--oa-space-3)] md:static md:rounded-t-[calc(var(--oa-radius-lg)-1px)]">
           <MenuTrigger me={me} />
           <TopBar me={me} />
         </header>
         {/* Focusable (not tabbable) so the keyboard can scroll it. Positioned
-            from 768px, where it scrolls: an absolute .sr-only inside sits in
-            this scroller instead of stretching the document past it (#2191). */}
+        from 768px, where it scrolls: an absolute .sr-only inside sits in
+        this scroller instead of stretching the document past it (#2191). */}
         <main
           id="oa-main"
           tabIndex={-1}
@@ -250,7 +414,7 @@ function Layout() {
           <QuotaBanner />
           <div className="oa-page">
             {/* In the page's content column: the settings measure there.
-                The Directory page's own status header replaces the sync banner. */}
+            The Directory page's own status header replaces the sync banner. */}
             {!/^\/settings\/directory\/?$/i.test(path) && (
               <SyncBanner
                 me={me}
@@ -281,7 +445,53 @@ function Layout() {
         </main>
       </div>
       {me && <DisplayNamePrompt key={me.user.id} me={me} />}
-    </SidebarProvider>
+      {canCreate && (
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            data-testid="sidebar-create-upload-files"
+            onChange={handleFilesPicked}
+          />
+          <CreateArtifactSheet
+            open={mobileCreateOpen}
+            onOpenChange={setMobileCreateOpen}
+            docs={canCreateArtifacts ? me?.instance.docs : undefined}
+            canCreateArtifacts={canCreateArtifacts}
+            spaceId={targetSpaceId}
+            folderId={targetFolder?.id}
+            folderName={targetFolder?.name}
+            canCreateFolder={canCreateFolder}
+            onUploadFiles={canCreateArtifacts ? triggerUploadFiles : undefined}
+            onNewFolder={
+              canCreateFolder ? () => setNewFolderOpen(true) : undefined
+            }
+            onActionSelect={handleMobileCreateActionSelect}
+            onEscapeReturnFocus={handleMobileCreateEscapeFocus}
+          />
+          {uploadBatch && (
+            <UploadDialog
+              key={uploadBatch.n}
+              files={uploadBatch.files}
+              onClose={() => setUploadBatch(null)}
+              spaceId={targetFolder?.spaceId ?? targetSpaceId}
+              folderId={targetFolder?.id}
+              folderName={targetFolder?.name}
+            />
+          )}
+          {foldersEnabled && newFolderOpen && (
+            <FolderNameDialog
+              mode="create"
+              parentId={targetFolder?.id}
+              spaceId={targetFolder?.spaceId ?? targetSpaceId}
+              onClose={() => setNewFolderOpen(false)}
+            />
+          )}
+        </>
+      )}
+    </>
   );
 }
 
@@ -394,6 +604,8 @@ function Link({
   label,
   count,
   attention,
+  rootDropSpaceId,
+  action,
 }: {
   to: string;
   active: boolean;
@@ -402,11 +614,78 @@ function Link({
   count?: number;
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
+  /** When set and DnD is enabled, allows dropping artifacts here to move them to the root of that space. */
+  rootDropSpaceId?: string;
+  /** Optional inline action rendered on the right edge of the sidebar row (e.g. Library [+]). */
+  action?: ReactNode;
 }) {
   const go = useGo();
+  const dnd = useFolderDnd();
+  const [dropState, setDropState] = useState<{
+    kind: "valid" | "invalid";
+    reason?: string;
+  } | null>(null);
+  const canDropRoot = dnd.enabled && Boolean(rootDropSpaceId);
+  const dropInfo = canDropRoot
+    ? {
+        folderId: null,
+        name: "My Artifacts",
+        spaceId: rootDropSpaceId ?? null,
+        isRail: true,
+      }
+    : null;
+  const activeDrop = canDropRoot && dnd.dragging ? dropState : null;
+  const handleDragOver = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropInfo || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const res = dnd.validateDrop(dropInfo);
+    if (res.valid) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      if (dropState?.kind !== "valid") setDropState({ kind: "valid" });
+    } else {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+      if (dropState?.kind !== "invalid" || dropState.reason !== res.reason) {
+        setDropState({ kind: "invalid", reason: res.reason });
+      }
+    }
+  };
+  const handleDragLeave = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropState) return;
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDropState(null);
+  };
+  const handleDrop = (e: DragEvent<HTMLLIElement>) => {
+    if (!dropInfo || !dnd.isDragging()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setDropState(null);
+    void dnd.dropOnTarget(dropInfo);
+  };
   return (
-    <SidebarMenuItem>
-      <SidebarMenuButton asChild isActive={active}>
+    <SidebarMenuItem
+      data-drop-target={canDropRoot ? "root" : undefined}
+      data-drop-state={activeDrop?.kind}
+      onDragOver={canDropRoot ? handleDragOver : undefined}
+      onDragLeave={canDropRoot ? handleDragLeave : undefined}
+      onDrop={canDropRoot ? handleDrop : undefined}
+      className={
+        canDropRoot
+          ? `oa-dnd-tree-row${
+              activeDrop?.kind === "valid"
+                ? " oa-dnd-tree-over"
+                : activeDrop?.kind === "invalid"
+                  ? " oa-dnd-tree-invalid"
+                  : ""
+            }`
+          : undefined
+      }
+    >
+      <SidebarMenuButton
+        asChild
+        isActive={active}
+        className={action ? "oa-nav-has-plus" : undefined}
+      >
         <a
           href={to}
           aria-current={active ? "page" : undefined}
@@ -415,7 +694,12 @@ function Link({
         >
           {icon}
           <span>{label}</span>
-          {count !== undefined && count > 0 && (
+          {activeDrop?.kind === "invalid" && activeDrop.reason && (
+            <span className="oa-dnd-rail-hint oa-dnd-rail-hint-bad ml-auto">
+              {activeDrop.reason}
+            </span>
+          )}
+          {!activeDrop && count !== undefined && count > 0 && (
             <span
               data-inbox-count=""
               className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
@@ -430,11 +714,38 @@ function Link({
           )}
         </a>
       </SidebarMenuButton>
+      {action}
     </SidebarMenuItem>
   );
 }
 
-function Sidebar({ me, path }: { me: Me | null; path: string }) {
+function Sidebar({
+  me,
+  path,
+  canCreate,
+  canCreateArtifacts,
+  canCreateFolder,
+  createSpaceId,
+  createFolderId,
+  createFolderName,
+  mobileCreateOpen,
+  onUploadFiles,
+  onNewFolder,
+  onOpenMobileCreate,
+}: {
+  me: Me | null;
+  path: string;
+  canCreate: boolean;
+  canCreateArtifacts: boolean;
+  canCreateFolder: boolean;
+  createSpaceId?: string;
+  createFolderId?: string;
+  createFolderName?: string;
+  mobileCreateOpen: boolean;
+  onUploadFiles: () => void;
+  onNewFolder: () => void;
+  onOpenMobileCreate: (triggerEl: HTMLButtonElement | null) => void;
+}) {
   const role = me?.user.role;
   const guest = role === "guest";
   const on = (p: string) => path === p || path.startsWith(`${p}/`);
@@ -447,6 +758,7 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
+  const asksPhase2 = useFlag("asks.phase2");
   const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
   return (
     <ShSidebar variant="inset">
@@ -489,6 +801,34 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                       }
                       icon={I.lib}
                       label="Library"
+                      rootDropSpaceId={
+                        foldersEnabled && me && !hasFeature(me, "spaces")
+                          ? (me.personalSpaceId ?? me.user.id)
+                          : undefined
+                      }
+                      action={
+                        canCreate ? (
+                          <CreateArtifactMenu
+                            trigger="sidebar"
+                            docs={
+                              canCreateArtifacts ? me?.instance.docs : undefined
+                            }
+                            canCreateArtifacts={canCreateArtifacts}
+                            spaceId={createSpaceId}
+                            folderId={createFolderId}
+                            folderName={createFolderName}
+                            canCreateFolder={canCreateFolder}
+                            onUploadFiles={
+                              canCreateArtifacts ? onUploadFiles : undefined
+                            }
+                            onNewFolder={
+                              canCreateFolder ? onNewFolder : undefined
+                            }
+                            onMobileSidebarOpen={onOpenMobileCreate}
+                            mobileSidebarExpanded={mobileCreateOpen}
+                          />
+                        ) : undefined
+                      }
                     />
                     {me && (
                       <Link
@@ -497,6 +837,14 @@ function Sidebar({ me, path }: { me: Me | null; path: string }) {
                         icon={I.inbox}
                         label="Inbox"
                         count={me.inbox?.needsYou}
+                      />
+                    )}
+                    {asksPhase2 && me && (
+                      <Link
+                        to="/decisions"
+                        active={on("/decisions")}
+                        icon={I.decisions}
+                        label="Decisions"
                       />
                     )}
                     {canUseBus(me) && (

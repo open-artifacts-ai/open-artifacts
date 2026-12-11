@@ -2,6 +2,7 @@ import {
   ANON_ID_HEADER,
   DataNameSchema,
   DataQuerySchema,
+  DOCS_SUGGESTING_FLAG,
   dataDocTooLargeMessage,
   dataLimits,
   dataResetLimit,
@@ -28,6 +29,7 @@ import {
 } from "../auth/authz.js";
 import {
   can,
+  canSuggestAsCommenter,
   capsOf,
   dataWriteCreates,
   isGuestRole,
@@ -39,12 +41,14 @@ import { recordDataCreator } from "../billing/creators.js";
 import { planNow } from "../billing/features.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import {
+  DOC_FLAG_USER_HEADER,
   DOC_NAMED_HEADER,
   DOC_ROLE_HEADER,
   DOC_VERSION_HEADER,
   DOC_VIEWER_HEADER,
   type DocRole,
 } from "../docs/room.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { cappedJson, readCapped } from "../http/body.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
@@ -56,6 +60,7 @@ import { type AnonId, resolveAnonId } from "./anon-id.js";
 import {
   ACTOR_HEADER,
   AUTHZ_AT_HEADER,
+  EVENTS_COMMENTS_HEADER,
   EVENTS_NAMED_HEADER,
   EVENTS_VERSION_HEADER,
   publicActor,
@@ -577,6 +582,9 @@ export function mountRuntime(app: AppType): void {
       await anonLimit(c, `ev:ip:${key}`, "connections");
       actor = `ip:${key}`;
     }
+    const canReadComments =
+      r.artifact.comments === 1 &&
+      can(r.level, "comments.read", accessCtx(who, r));
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
     return runtimeStub(c.env, artifactId).fetch(
@@ -588,6 +596,7 @@ export function mountRuntime(app: AppType): void {
           [AUTHZ_AT_HEADER]: String(authzAt),
           [EVENTS_VERSION_HEADER]: String(r.artifact.currentVersion),
           [EVENTS_NAMED_HEADER]: named ? "1" : "0",
+          [EVENTS_COMMENTS_HEADER]: canReadComments ? "1" : "0",
         },
       },
     );
@@ -640,10 +649,27 @@ export function mountRuntime(app: AppType): void {
     }
     if (c.req.header("upgrade")?.toLowerCase() !== "websocket")
       return c.text("Expected WebSocket upgrade", 426);
-    const role: DocRole =
-      who.kind === "user" && can(r.level, "publish", accessCtx(who, r, null))
-        ? "edit"
-        : "read";
+    const ctx = accessCtx(who, r, null);
+    let role: DocRole = "read";
+    if (who.kind === "user") {
+      if (can(r.level, "publish", ctx)) {
+        role = "edit";
+      } else if (
+        r.artifact.comments === 1 &&
+        canSuggestAsCommenter(
+          who.user,
+          ctx,
+          can(r.level, "comments.write", ctx),
+        ) &&
+        (
+          await runtimeFlags(c.env, flagUserOf(who), execCtx(c), {
+            allowStale: false,
+          })
+        )[DOCS_SUGGESTING_FLAG]
+      ) {
+        role = "suggest";
+      }
+    }
     return rooms
       .get(rooms.idFromName(artifactId))
       .fetch(
@@ -668,6 +694,9 @@ export function mountRuntime(app: AppType): void {
               ? { [DOC_VIEWER_HEADER]: who.user.id }
               : {}),
             [DOC_VERSION_HEADER]: String(r.artifact.currentVersion),
+            ...(role === "suggest" && who.kind === "user"
+              ? { [DOC_FLAG_USER_HEADER]: JSON.stringify(flagUserOf(who)) }
+              : {}),
           },
         },
       );

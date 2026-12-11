@@ -1,5 +1,5 @@
 import { R } from "@oa/shared";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it, vi } from "vitest";
 import { accessLabel, canPublishTo } from "../src/auth/permissions";
@@ -63,7 +63,7 @@ it("viewer sees no edit affordance but keeps data writes", async () => {
   await screen.findByRole("heading", { name: arts[0].title });
   for (const name of ["Rename", "Restore", "Delete", "Share", "Move"])
     expect(screen.queryByRole("button", { name })).toBeNull();
-  expect(screen.queryByTitle("Rename")).toBeNull();
+  expect(document.querySelector("[data-rename-title]")).toBeNull();
 });
 
 const guestCan = { ...none, dataWrite: false };
@@ -262,8 +262,15 @@ it("404 on rename toasts the server message and keeps the title", async () => {
     ),
   );
   mount(`/a/${arts[0].id}`);
-  // The editable title is a button named by the title, with title="Rename".
-  fireEvent.click(await screen.findByTitle("Rename"));
+  // The editable title is a button named by the title, with data-rename-title.
+  const renameBtn = await waitFor(() => {
+    const el = document.querySelector(
+      "[data-rename-title]",
+    ) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    return el as HTMLElement;
+  });
+  fireEvent.click(renameBtn);
   const box = screen.getByRole("textbox", { name: "Title" });
   fireEvent.change(box, { target: { value: "New" } });
   fireEvent.keyDown(box, { key: "Enter" });

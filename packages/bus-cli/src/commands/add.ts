@@ -6,16 +6,13 @@ import {
   suggestName,
 } from "@oa/bus-daemon";
 import { stripTerminalControls } from "@oa/bus-ipc";
-import { type Ctx, say, sayErr } from "../context.ts";
-import { agyEntryIo, hasAgy, proofIo } from "../steps/adapters.ts";
-import { withAgyConfigLock } from "../steps/agy-config-lock.ts";
-import { installAgyEntries } from "../steps/agy-proof.ts";
+import { type Ctx, isolated, say, sayErr } from "../context.ts";
 import {
-  addInstanceProof,
-  busStopped,
-  readRecord,
-} from "../steps/claude-proof.ts";
-import { isDefaultHome } from "../steps/service.ts";
+  checkAdapters,
+  type Harness,
+  restartOpencode,
+  wireAddedProxy,
+} from "../steps/adapters.ts";
 import { LoginFailed, login, RedirectRefused } from "./login.ts";
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -137,71 +134,27 @@ export async function add(
     "",
     `Heads up: after that restart, which can be an automatic update, every folder that is not mapped stops going to your main instance and sits on none. To keep your current folders on main, run ${ctx.busCmd} use main in a parent folder such as ~ (it covers everything below it).`,
   );
-  claudeEntries(name, parsed.hub, ctx);
-  await agyEntries(name, parsed.hub, ctx);
+  const deps = {
+    home: ctx.userHome,
+    busHome: ctx.home,
+    env: ctx.env,
+    which: ctx.which,
+    exec: ctx.exec,
+    codexApp: ctx.codexApp,
+    isolated: isolated(ctx),
+    busBin: ctx.service.argv?.() ?? ctx.service.cli(),
+  };
+  const harnesses = Object.entries(checkAdapters(deps))
+    .filter(([, state]) => state !== "absent")
+    .map(([h]) => h as Harness);
+  const notes: string[] = [];
+  const restart = await wireAddedProxy(
+    deps,
+    harnesses,
+    { name, origin: new URL(parsed.hub).origin },
+    notes,
+  );
+  await restartOpencode(deps, notes, restart);
+  for (const note of notes) say(ctx, note);
   return 0;
-}
-
-/**
- * agy S5: Antigravity's entries at the new
- * instance's address go through the proxy with `--name <instance>`, so its
- * pages show as the session there. Never fails the add.
- */
-async function agyEntries(name: string, hub: string, ctx: Ctx): Promise<void> {
-  if (!hasAgy({ home: ctx.userHome, which: ctx.which })) return;
-  try {
-    const io = agyEntryIo({
-      home: ctx.userHome,
-      busHome: ctx.home,
-      env: ctx.env,
-      busBin: ctx.service.argv?.() ?? ctx.service.cli(),
-    });
-    const r = await withAgyConfigLock(ctx.userHome, () =>
-      installAgyEntries(io, [{ origin: new URL(hub).origin, name }]),
-    );
-    for (const n of r.notes) say(ctx, n);
-  } catch (e) {
-    say(
-      ctx,
-      `Antigravity: could not set up the entry for ${name}: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
-}
-
-/**
- * #2793 S4: the Claude Code entries at the new instance's address get a
- * helper that proves this session to that instance only. Never fails the add.
- */
-function claudeEntries(name: string, hub: string, ctx: Ctx): void {
-  try {
-    const io = proofIo({ home: ctx.userHome, busHome: ctx.home, env: ctx.env });
-    const r = addInstanceProof(
-      {
-        // Install's own I/O: writes through a symlinked config, 0600 record.
-        ...io,
-        // The file install recorded, when there is one.
-        file: readRecord(io.record).config ?? io.file,
-      },
-      { name, hub },
-      ctx.service.argv?.() ?? ctx.service.cli(),
-      isDefaultHome(ctx.home, ctx.userHome) ? undefined : ctx.home,
-      (owner) => busStopped(owner, ctx.userHome),
-    );
-    for (const n of r.notes) say(ctx, n);
-    if (r.changed.length > 0)
-      say(
-        ctx,
-        `Claude Code: ${r.changed.length === 1 ? "1 entry" : `${r.changed.length} entries`} for ${name} will show as this session on its pages.`,
-      );
-    else if (r.matched === 0)
-      say(
-        ctx,
-        `Claude Code: to connect it to ${name}, run claude mcp add --transport http open-artifacts-${name} ${showAddress(hub)}/mcp, then ${ctx.busCmd} install.`,
-      );
-  } catch (e) {
-    say(
-      ctx,
-      `Claude Code: could not set the session helper for ${name}: ${e instanceof Error ? e.message : String(e)}`,
-    );
-  }
 }

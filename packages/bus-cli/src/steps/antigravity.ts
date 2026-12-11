@@ -7,18 +7,33 @@
 
 import { randomBytes } from "node:crypto";
 import {
+  closeSync,
+  constants,
   existsSync,
+  fchmodSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmdirSync,
   rmSync,
+  type Stats,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import {
+  basename,
+  dirname,
+  isAbsolute,
+  join,
+  relative,
+  resolve,
+  sep,
+} from "node:path";
 import { fileURLToPath } from "node:url";
-import { busHome } from "@oa/bus-adapter-claude-code";
+import { busHome, resolveT3CodeHome } from "@oa/bus-adapter-claude-code";
 import { parseAgyPluginHome } from "@oa/bus-daemon";
 
 /** The plugin's folder name, which agy also keys its on/off switch by. */
@@ -161,7 +176,7 @@ const readOr = (p: string) => {
 /** Atomic: a temp file in the folder, then a rename. Never through a symlink. */
 function put(dir: string, name: string, text: string) {
   const dest = join(dir, name);
-  mkdirSync(dirname(dest), { recursive: true });
+  mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
   try {
     if (lstatSync(dest).isSymbolicLink())
       throw new Error(`${dest} is a symlink; left it untouched`);
@@ -221,13 +236,31 @@ export function installAgyPlugin(
   if (state === "foreign")
     throw new Error(`${dir} is not oa-bus's; left it untouched`);
   if (state === "current") return false;
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   // The marker first: a half-written folder is still ours to finish or remove.
   if (!present(join(dir, AGY_PLUGIN_MARKER)))
     put(dir, AGY_PLUGIN_MARKER, MARKER_TEXT);
   for (const [name, text] of Object.entries(files))
     if (readOr(join(dir, name)) !== text) put(dir, name, text);
   return true;
+}
+
+/**
+ * Whether our managed Antigravity plugin folder is installed and its hook is
+ * pinned to `ownerBusHome`.
+ */
+export function isAgyPluginOwnedBy(
+  home: string,
+  ownerBusHome: string,
+): boolean {
+  const dir = agyPluginDir(home);
+  const state = agyPluginState(home, undefined);
+  if (state === "absent" || state === "foreign") return false;
+  const raw = readOr(join(dir, "hooks.json"));
+  const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
+  return Boolean(
+    route && route.home === busHome({ OA_BUS_HOME: ownerBusHome }),
+  );
 }
 
 /**
@@ -243,12 +276,8 @@ export function uninstallAgyPlugin(
   const dir = agyPluginDir(home);
   const state = agyPluginState(home, undefined);
   if (state === "absent" || state === "foreign") return false;
-  if (ownerBusHome !== undefined) {
-    const raw = readOr(join(dir, "hooks.json"));
-    const route = raw !== undefined ? parseAgyPluginHome(raw) : null;
-    if (!route || route.home !== busHome({ OA_BUS_HOME: ownerBusHome })) {
-      return false;
-    }
+  if (ownerBusHome !== undefined && !isAgyPluginOwnedBy(home, ownerBusHome)) {
+    return false;
   }
   for (const name of [...SHIPPED, "hooks.json", AGY_WATCH_FILE])
     rmSync(join(dir, name), { force: true });
@@ -281,5 +310,549 @@ export function agyPluginProblem(
       : undefined;
   } catch {
     return undefined;
+  }
+}
+
+export type TrustOptions = {
+  /** Expected owner UID on POSIX (defaults to `process.getuid?.()`). */
+  uid?: number;
+  /** Trusted root directory whose full segment chain down to the target must be verified. */
+  rootDir?: string;
+};
+
+export type T3AgyProvider =
+  | {
+      providerDir: string;
+      configDir: string;
+      mcpFile: string;
+      status: "present" | "missing-config";
+    }
+  | {
+      providerDir: string;
+      configDir: string;
+      mcpFile: string;
+      status: "untrusted";
+      reason: string;
+    };
+
+function resolvedUid(uid?: number): number | undefined {
+  if (process.platform === "win32") return undefined;
+  return uid ?? process.getuid?.();
+}
+
+function isTrustedDirStat(st: Stats, expectedUid: number | undefined): boolean {
+  if (st.isSymbolicLink() || !st.isDirectory()) return false;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+  }
+  return true;
+}
+
+function isTrustedFileStat(
+  st: Stats,
+  expectedUid: number | undefined,
+): boolean {
+  if (st.isSymbolicLink() || !st.isFile()) return false;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+  }
+  return true;
+}
+
+export function assertTrustedDir(
+  dirPath: string,
+  expectedUid: number | undefined,
+): Stats {
+  const st = lstatSync(dirPath);
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    throw new Error(
+      `${dirPath} is a symlink or not a directory; left it untouched`,
+    );
+  }
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      throw new Error(
+        `${dirPath} is not owned by the current user; left it untouched`,
+      );
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(
+        `${dirPath} is group- or world-writable; left it untouched`,
+      );
+    }
+  }
+  return st;
+}
+
+export function assertTrustedFile(
+  filePath: string,
+  st: Stats,
+  expectedUid: number | undefined,
+): void {
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(
+      `${filePath} is a symlink or not a regular file; left it untouched`,
+    );
+  }
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      throw new Error(
+        `${filePath} is not owned by the current user; left it untouched`,
+      );
+    }
+    if ((st.mode & 0o022) !== 0) {
+      throw new Error(
+        `${filePath} is group- or world-writable; left it untouched`,
+      );
+    }
+  }
+}
+
+/**
+ * Validates EVERY directory segment from `rootDir` down to `targetDir`:
+ * non-symlink, directory, owned by current UID on POSIX, and strictly not
+ * group- or world-writable (`(mode & 0o022) === 0`).
+ * Returns `lstatSync(targetDir)`.
+ */
+export function verifyTrustedDirChain(
+  rootDir: string,
+  targetDir: string,
+  uid?: number,
+): Stats {
+  const expectedUid = resolvedUid(uid);
+  const root = resolve(rootDir);
+  const target = resolve(targetDir);
+  const rel = relative(root, target);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error(
+      `${target} is outside trusted root ${root}; left it untouched`,
+    );
+  }
+  let cur = root;
+  let lastStat = assertTrustedDir(cur, expectedUid);
+  if (rel !== "") {
+    for (const segment of rel.split(sep)) {
+      if (!segment || segment === ".") continue;
+      cur = join(cur, segment);
+      lastStat = assertTrustedDir(cur, expectedUid);
+    }
+  }
+  return lastStat;
+}
+
+function describeUntrustedDir(
+  dirPath: string,
+  st: Stats,
+  expectedUid: number | undefined,
+): string {
+  if (st.isSymbolicLink()) return `${dirPath} is a symlink`;
+  if (!st.isDirectory()) return `${dirPath} is not a directory`;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      return `${dirPath} is not owned by the current user`;
+    }
+    if ((st.mode & 0o022) !== 0) {
+      return `${dirPath} is group- or world-writable`;
+    }
+  }
+  return `${dirPath} is untrusted`;
+}
+
+function describeUntrustedFile(
+  filePath: string,
+  st: Stats,
+  expectedUid: number | undefined,
+): string {
+  if (st.isSymbolicLink()) return `${filePath} is a symlink`;
+  if (!st.isFile()) return `${filePath} is not a regular file`;
+  if (expectedUid !== undefined) {
+    if (st.uid !== expectedUid) {
+      return `${filePath} is not owned by the current user`;
+    }
+    if ((st.mode & 0o022) !== 0) {
+      return `${filePath} is group- or world-writable`;
+    }
+  }
+  return `${filePath} is untrusted`;
+}
+
+/**
+ * Discovers T3 Code Antigravity provider directories at
+ * `<T3CODE_HOME>/userdata/providers/antigravity/<hash>`.
+ * Validates EVERY directory segment from `T3CODE_HOME` down through
+ * `userdata/providers/antigravity/<hash>/config` and `mcp_config.json`:
+ * non-symlink, directory/regular file, owned by current UID on POSIX, and
+ * not group/world-writable (`(mode & 0o022) === 0`).
+ *
+ * Includes trusted provider directories whose `config` or
+ * `config/mcp_config.json` is missing (`status: "missing-config"`) as well as
+ * untrusted/unsafe-permissions providers (`status: "untrusted"`) so doctor
+ * reports them explicitly instead of silently discarding them and producing a
+ * false green. `discoverT3AgyMcpConfigs` filters strictly to `status: "present"`.
+ */
+export function discoverT3AgyProviders(
+  home: string,
+  env: Record<string, string | undefined> = {},
+  opts?: { uid?: number },
+): T3AgyProvider[] {
+  const expectedUid = resolvedUid(opts?.uid);
+  const t3Home = resolveT3CodeHome(env, home);
+  const agyDir = join(t3Home, "userdata", "providers", "antigravity");
+  const chain = [
+    t3Home,
+    join(t3Home, "userdata"),
+    join(t3Home, "userdata", "providers"),
+    agyDir,
+  ];
+  const explicitT3Home = Boolean(env.T3CODE_HOME?.trim());
+  let untrustedRootReason: string | undefined;
+  for (const seg of chain) {
+    let st: Stats;
+    try {
+      st = lstatSync(seg);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") return [];
+      if (code === "ENOTDIR") {
+        if (explicitT3Home || seg !== t3Home) {
+          untrustedRootReason ??= `${seg} is not a directory (${code})`;
+          break;
+        }
+        return [];
+      }
+      untrustedRootReason ??= `${seg} cannot be accessed (${code ?? String(e)})`;
+      break;
+    }
+    if (st.isSymbolicLink()) {
+      untrustedRootReason ??= describeUntrustedDir(seg, st, expectedUid);
+      break;
+    }
+    if (!st.isDirectory()) {
+      if (explicitT3Home || seg !== t3Home) {
+        untrustedRootReason ??= describeUntrustedDir(seg, st, expectedUid);
+        break;
+      }
+      return [];
+    }
+    if (!isTrustedDirStat(st, expectedUid)) {
+      untrustedRootReason ??= describeUntrustedDir(seg, st, expectedUid);
+    }
+  }
+  if (untrustedRootReason !== undefined) {
+    return [
+      {
+        providerDir: agyDir,
+        configDir: agyDir,
+        mcpFile: agyDir,
+        status: "untrusted",
+        reason: untrustedRootReason,
+      },
+    ];
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(agyDir).sort();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return [];
+    return [
+      {
+        providerDir: agyDir,
+        configDir: agyDir,
+        mcpFile: agyDir,
+        status: "untrusted",
+        reason: `${agyDir} cannot be read (${code ?? String(e)})`,
+      },
+    ];
+  }
+  const found: T3AgyProvider[] = [];
+  for (const entry of entries) {
+    if (
+      !entry ||
+      entry === "." ||
+      entry === ".." ||
+      entry.includes("/") ||
+      entry.includes("\\")
+    ) {
+      continue;
+    }
+    const providerDir = join(agyDir, entry);
+    const configDir = join(providerDir, "config");
+    const mcpFile = join(configDir, "mcp_config.json");
+    let providerStat: Stats;
+    try {
+      providerStat = lstatSync(providerDir);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") continue;
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: `${providerDir} cannot be accessed (${code ?? String(e)})`,
+      });
+      continue;
+    }
+    if (!providerStat.isSymbolicLink() && !providerStat.isDirectory()) {
+      if (entry.startsWith(".")) continue;
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedDir(providerDir, providerStat, expectedUid),
+      });
+      continue;
+    }
+    if (!isTrustedDirStat(providerStat, expectedUid)) {
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedDir(providerDir, providerStat, expectedUid),
+      });
+      continue;
+    }
+
+    let configStat: Stats;
+    try {
+      configStat = lstatSync(configDir);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "missing-config",
+        });
+      } else {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "untrusted",
+          reason: `${configDir} cannot be accessed (${code ?? String(e)})`,
+        });
+      }
+      continue;
+    }
+    if (!isTrustedDirStat(configStat, expectedUid)) {
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedDir(configDir, configStat, expectedUid),
+      });
+      continue;
+    }
+
+    let mcpStat: Stats;
+    try {
+      mcpStat = lstatSync(mcpFile);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "missing-config",
+        });
+      } else {
+        found.push({
+          providerDir,
+          configDir,
+          mcpFile,
+          status: "untrusted",
+          reason: `${mcpFile} cannot be accessed (${code ?? String(e)})`,
+        });
+      }
+      continue;
+    }
+    if (!isTrustedFileStat(mcpStat, expectedUid)) {
+      found.push({
+        providerDir,
+        configDir,
+        mcpFile,
+        status: "untrusted",
+        reason: describeUntrustedFile(mcpFile, mcpStat, expectedUid),
+      });
+      continue;
+    }
+
+    found.push({
+      providerDir,
+      configDir,
+      mcpFile,
+      status: "present",
+    });
+  }
+  return found;
+}
+
+/**
+ * Discovers trusted isolated T3 Code Antigravity provider `mcp_config.json` files at
+ * `<T3CODE_HOME>/userdata/providers/antigravity/*\/config/mcp_config.json`.
+ */
+export function discoverT3AgyMcpConfigs(
+  home: string,
+  env: Record<string, string | undefined> = {},
+  opts?: { uid?: number },
+): string[] {
+  return discoverT3AgyProviders(home, env, opts)
+    .filter((p) => p.status === "present")
+    .map((p) => p.mcpFile);
+}
+
+/**
+ * Reads a regular file without blocking on FIFOs (`O_RDONLY | O_NONBLOCK`,
+ * plus `O_NOFOLLOW` when `noFollow` is true) and verifies `fstatSync(fd).isFile()`.
+ */
+export function readRegularFileNonBlocking(
+  filePath: string,
+  opts?: { noFollow?: boolean },
+): string {
+  if (opts?.noFollow && lstatSync(filePath).isSymbolicLink()) {
+    throw Object.assign(
+      new Error(`${filePath} is a symlink; left it untouched`),
+      { code: "ELOOP" },
+    );
+  }
+  const fd = openSync(
+    filePath,
+    constants.O_RDONLY |
+      (constants.O_NONBLOCK ?? 0) |
+      (opts?.noFollow ? (constants.O_NOFOLLOW ?? 0) : 0),
+  );
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`${filePath} is not a regular file; left it untouched`);
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Reads a regular file without following symlinks or blocking on FIFOs
+ * (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK`), validating directory trust chain,
+ * `fstatSync(fd).isFile()`, POSIX owner UID, and `(mode & 0o022) === 0`.
+ */
+export function readRegularNoFollow(
+  filePath: string,
+  opts?: TrustOptions,
+): string {
+  const expectedUid = resolvedUid(opts?.uid);
+  const dir = dirname(filePath);
+  if (opts?.rootDir !== undefined) {
+    verifyTrustedDirChain(opts.rootDir, dir, opts.uid);
+  } else {
+    assertTrustedDir(dir, expectedUid);
+  }
+  const fd = openSync(
+    filePath,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const st = fstatSync(fd);
+    assertTrustedFile(filePath, st, expectedUid);
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Atomically writes a regular file without following symlinks on any verified
+ * ancestor or leaf. Opens the temp file with `O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW`,
+ * applies `fchmodSync(fd, 0o600)`, and re-verifies the directory chain plus
+ * parent `dev/ino` right before `renameSync`.
+ */
+export function writeRegularNoFollow(
+  filePath: string,
+  text: string,
+  opts?: TrustOptions,
+): void {
+  const expectedUid = resolvedUid(opts?.uid);
+  const dir = dirname(filePath);
+  const verifiedDirStat =
+    opts?.rootDir !== undefined
+      ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
+      : assertTrustedDir(dir, expectedUid);
+  try {
+    assertTrustedFile(filePath, lstatSync(filePath), expectedUid);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const tmp = join(
+    dir,
+    `.${basename(filePath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
+  );
+  let fd = -1;
+  let created = false;
+  try {
+    fd = openSync(
+      tmp,
+      constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_WRONLY |
+        (constants.O_NOFOLLOW ?? 0),
+      0o600,
+    );
+    created = true;
+    if (process.platform !== "win32") {
+      fchmodSync(fd, 0o600);
+    }
+    writeFileSync(fd, text, "utf8");
+    closeSync(fd);
+    fd = -1;
+
+    const recheckDirStat =
+      opts?.rootDir !== undefined
+        ? verifyTrustedDirChain(opts.rootDir, dir, opts.uid)
+        : assertTrustedDir(dir, expectedUid);
+    if (
+      recheckDirStat.dev !== verifiedDirStat.dev ||
+      recheckDirStat.ino !== verifiedDirStat.ino
+    ) {
+      throw new Error(
+        `${dir} changed during write; left ${filePath} untouched`,
+      );
+    }
+    try {
+      assertTrustedFile(filePath, lstatSync(filePath), expectedUid);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    renameSync(tmp, filePath);
+    created = false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        closeSync(fd);
+      } catch {}
+    }
+    if (created) {
+      try {
+        const curDir = lstatSync(dir);
+        if (
+          !curDir.isSymbolicLink() &&
+          curDir.dev === verifiedDirStat.dev &&
+          curDir.ino === verifiedDirStat.ino
+        ) {
+          rmSync(tmp, { force: true });
+        }
+      } catch {}
+    }
   }
 }

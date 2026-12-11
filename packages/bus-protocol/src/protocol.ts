@@ -94,6 +94,7 @@ const AgentUp = z.strictObject({
    * unnamed). Sent only to a hub that listed `BUS_CAPS.nameChosen`.
    */
   name_chosen: z.literal(true).optional(),
+  session_name: BusNameSchema.optional(),
   /**
    * #1295: the agent_ref this one takes over from, after a /clear: the same
    * live process now reports a new session. The hub honours it only for a
@@ -321,6 +322,14 @@ export const LINK_WHY_HEADER = "X-OA-Agent-Link-Why";
 export const LINK_WHY_VALUES = ["not_added", "revoked"] as const;
 export const LinkProofReasonSchema = z.enum(LINK_WHY_VALUES);
 export type LinkProofReason = z.infer<typeof LinkProofReasonSchema>;
+/**
+ * #3995: non-secret header `oa-bus mcp-artifacts` sends when it identified a
+ * linkable interactive harness session (`claude-code`, `antigravity`,
+ * `freehand`, `codex`) so the server can scope `must-link` per
+ * `machine:<id>:<kind>` without locking out unrelated unlinked harnesses or
+ * headless callers on the same machine. Stripped before MCP handlers run.
+ */
+export const LINK_KIND_HEADER = "X-OA-Agent-Link-Kind";
 /** #1856: the reserved tool argument harnesses that cannot set a header carry the proof in. */
 export const LINK_PROOF_ARG = "_oa_agent_proof";
 export const LinkProofSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -702,7 +711,7 @@ const RosterAgent = z.strictObject({
   /**
    * `live`: machine connected. `queued`: machine disconnected but the session
    * was last reported open (mail waits). `away` (#1295, cap-gated): closed,
-   * its mailbox kept for 7 d. Other closed agents are omitted.
+   * its name and mailbox kept for 1 h (#4280). Other closed agents are omitted.
    */
   state: z.enum(["live", "queued", "away"]),
   /**

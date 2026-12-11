@@ -69,9 +69,10 @@ describe.skipIf(!built)("real runtime dist via ASSETS (B13)", () => {
     const prefix = await signContentPrefix(env, id, 1);
     const page = await contentCall(`${prefix}index.html`, undefined, assets);
     expect(page.status).toBe(200);
-    const src = /<script src="(\/_oa\/runtime\.[\w-]+\.js)"><\/script>/.exec(
-      await page.text(),
-    )?.[1];
+    const src =
+      /<script src="(\/_oa\/runtime\.[\w-]+\.js)"[^>]*><\/script>/.exec(
+        await page.text(),
+      )?.[1];
     expect(src).toBeDefined();
     const rt = await contentCall(src as string, undefined, assets);
     expect(rt.status).toBe(200);

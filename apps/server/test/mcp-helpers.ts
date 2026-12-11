@@ -9,13 +9,84 @@ import {
 } from "@modelcontextprotocol/client";
 import { expect } from "vitest";
 import worker from "../src/index.js";
+import { isMemoryEnabled, oauthApi } from "../src/mcp/oauth-api.js";
 import { fetchAndWait, login } from "./helpers.js";
 
 export const APP = "https://app.localhost";
 export const MCP_URL = `${APP}/mcp`;
+export const MEMORY_URL = `${APP}/memory/mcp`;
+
+export const TOOLS = [
+  "design_create",
+  "design_inspect",
+  "design_apply",
+  "design_undo",
+  "edit_doc",
+  "publish_artifact",
+  "create_upload",
+  "get_artifact",
+  "list_artifacts",
+  "search_artifacts",
+  "create_folder",
+  "get_folder",
+  "rename_folder",
+  "trash_folder",
+  "restore_folder",
+  "move_artifact_folder",
+  "move_folder",
+  "suggest_folder",
+  "list_versions",
+  "restore_version",
+  "share_artifact",
+  "memory_search",
+  "memory_read",
+  "stream_health",
+  "unshare_artifact",
+  "set_visibility",
+  "delete_artifact",
+  "download_pdf",
+  "request_signatures",
+  "signing_status",
+  "withdraw_signature_request",
+  "undelete_artifact",
+  "artifact_data_get",
+  "artifact_data_list",
+  "artifact_data_query",
+  "artifact_data_set",
+  "artifact_data_update",
+  "artifact_data_delete",
+  "list_chat",
+  "post_chat",
+  "get_chat_picture",
+  "list_comments",
+  "list_user_decisions",
+  "get_comment_picture",
+  "add_comment",
+  "react_to_comment",
+  "resolve_comment",
+  "withdraw_ask",
+  "edit_comment",
+  "place_ask",
+  "remove_ask_slot",
+];
+/** With the spaces feature on, list_spaces is offered too (parity 1, B12). */
+export const SPACES_TOOLS = [...TOOLS, "list_spaces"];
+/** While the bus is on (the test pool binds BUS_HUB), its one tool too (#1372). */
+export const BUS_TOOLS = ["bus_role_propose"];
+export const GITHUB_TOOLS = [
+  "github_get_pr",
+  "github_get_checks",
+  "github_list_releases",
+  "github_get_file",
+  "github_get_diff",
+];
 
 export const E = (over: Record<string, unknown> = {}) =>
   ({ ...(env as object), ...over }) as never;
+
+/** Env with Quonfig `memory.enabled` turned on (#1217, #3947). */
+export const MEMORY_ENV = (over: Record<string, unknown> = {}) =>
+  E({ FLAG_OVERRIDES: "memory.enabled=1", ...over });
 
 /**
  * RL_ANON stub: `max` per key (the binding's 30/min) with no clock, so a test
@@ -54,35 +125,40 @@ export async function connect(
     modern?: boolean;
     /** Extra request headers (e.g. the bus link proof). */
     headers?: Record<string, string>;
+    /** The endpoint (default: /mcp). */
+    url?: string;
   } = {},
 ): Promise<Client> {
   const client = new Client(
     opts.clientInfo ?? { name: "test-client", version: "9.9.9" },
     opts.modern ? { versionNegotiation: { mode: "auto" } } : {},
   );
-  const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), {
-    requestInit: {
-      headers: { authorization: `Bearer ${token}`, ...opts.headers },
+  const transport = new StreamableHTTPClientTransport(
+    new URL(opts.url ?? MCP_URL),
+    {
+      requestInit: {
+        headers: { authorization: `Bearer ${token}`, ...opts.headers },
+      },
+      fetch: async (url, init) => {
+        // The MCP response streams (SSE) and can return before the tool has
+        // run, so its waitUntil work is registered after the response exists.
+        // Keep the ctx and wait on it in settle(), once the tool call is done.
+        const ctx = createExecutionContext();
+        if (opts.props)
+          Object.defineProperty(ctx, "props", { value: opts.props });
+        contexts.get(client)?.push(ctx);
+        const r = await worker.fetch(
+          new Request(String(url), init as RequestInit) as never,
+          (opts.env ?? E()) as never,
+          ctx as never,
+        );
+        // As fetchAndWait does, for direct client calls. Waiting on a ctx again
+        // later is safe: it also awaits waitUntils registered after this wait.
+        await waitOnExecutionContext(ctx);
+        return r;
+      },
     },
-    fetch: async (url, init) => {
-      // The MCP response streams (SSE) and can return before the tool has
-      // run, so its waitUntil work is registered after the response exists.
-      // Keep the ctx and wait on it in settle(), once the tool call is done.
-      const ctx = createExecutionContext();
-      if (opts.props)
-        Object.defineProperty(ctx, "props", { value: opts.props });
-      contexts.get(client)?.push(ctx);
-      const r = await worker.fetch(
-        new Request(String(url), init as RequestInit) as never,
-        (opts.env ?? E()) as never,
-        ctx as never,
-      );
-      // As fetchAndWait does, for direct client calls. Waiting on a ctx again
-      // later is safe: it also awaits waitUntils registered after this wait.
-      await waitOnExecutionContext(ctx);
-      return r;
-    },
-  });
+  );
   contexts.set(client, []);
   await client.connect(transport);
   await settle(client);
@@ -325,3 +401,75 @@ export async function oauthToken(
     clientId,
   };
 }
+
+/**
+ * A grant for the memory endpoint, minted through the provider's helpers (the
+ * consent screen refuses a memory request until its design exists): register,
+ * complete the authorization, exchange the code.
+ */
+export async function memoryToken(
+  email: string,
+  clientName = "Memory Agent",
+  existing?: { cookie: string; userId: string },
+  e: unknown = MEMORY_ENV(),
+) {
+  const member = existing ?? (await login(email));
+  const clientId = await register(clientName, e);
+  const { verifier, challenge } = await pkce();
+  const { redirectTo } = await oauthApi(
+    e as never,
+    await isMemoryEnabled(e as never),
+  ).completeAuthorization({
+    request: {
+      responseType: "code",
+      clientId,
+      redirectUri: REDIRECT,
+      scope: [],
+      state: "st4te",
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
+      resource: MEMORY_URL,
+    },
+    userId: member.userId,
+    metadata: { clientName },
+    scope: [],
+    props: { userId: member.userId, clientName, issuedAt: Date.now() },
+  });
+  const code = new URL(redirectTo).searchParams.get("code") ?? "";
+  const t = await tokenRequest(
+    {
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: REDIRECT,
+      client_id: clientId,
+      code_verifier: verifier,
+      resource: MEMORY_URL,
+    },
+    e,
+  );
+  expect(t.status).toBe(200);
+  const { access_token, refresh_token } = (await t.json()) as {
+    access_token: string;
+    refresh_token: string;
+  };
+  return {
+    member,
+    accessToken: access_token,
+    refreshToken: refresh_token,
+    clientId,
+  };
+}
+
+/** POST /oauth/token with a form body. */
+export const tokenRequest = (body: Record<string, string>, e: unknown = E()) =>
+  callWorker(
+    new Request(`${APP}/oauth/token`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "cf-connecting-ip": nextIp(),
+      },
+      body: new URLSearchParams(body).toString(),
+    }),
+    e,
+  );

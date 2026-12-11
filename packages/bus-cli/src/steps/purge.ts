@@ -22,6 +22,7 @@ const FILES = [
   "opencode-v1-mcp-origin.json",
   "codex-mcp-entry.json",
   "codex-oa-entries.json",
+  "t3code-token.json",
   "revoked",
   "update.json",
   // The rescue shim the service runs (#2552): written only by an install.
@@ -29,6 +30,7 @@ const FILES = [
   "rescue",
   "rescue-node",
   "rescue.mjs",
+  "service-runner.mjs",
   "update-reports.json",
   "update-request.json",
   "login.active",
@@ -38,6 +40,7 @@ const FILES = [
 /** Leftovers of an interrupted atomic write or socket close. */
 const TEMP = [
   /^\.machine\.json\.[0-9a-f]+\.tmp$/,
+  /^\.t3code-token\.json\.\d+\.[0-9a-f]+\.tmp$/,
   /^(install|sent|claude-held(\.injected)?|opencode-uncertain)\.json\.\d+\.tmp$/,
   // The adapters' atomic writes: <file>.<pid>.<hex>.tmp.
   /^install\.json\.\d+\.[0-9a-f]+\.tmp$/,
@@ -50,6 +53,7 @@ const TEMP = [
   /^update-request\.json\.(\d+\.tmp|taken\.\d+)$/,
   /^bin\.\d+\.rescue$/,
   /^rescue(-node|\.mjs)?\.\d+\.tmp$/,
+  /^service-runner\.mjs\.\d+\.tmp$/,
 ];
 /**
  * Folders Open Artifacts bus creates, and what in them is the bus's. A folder goes only
@@ -186,6 +190,6 @@ export function purge(
     }
     if (rmdirIfEmpty(dir)) removed.push(folder.path);
   }
-  purgeShort(short, removed);
+  if (process.platform !== "win32") purgeShort(short, removed);
   return { removed, leftDir: !rmdirIfEmpty(home) };
 }

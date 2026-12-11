@@ -281,6 +281,78 @@ export async function folderRefs(
 }
 
 /**
+ * Batched version of `folderRefs` (Rule 9 & Rule 10): resolves the visible
+ * folder reference and breadcrumb for a set of folder IDs in ONE D1 statement
+ * using `json_each` and the precomputed `folder_paths` closure table, avoiding
+ * N+1 per-folder round-trips. Returns a map keyed by `${spaceId}:${folderId}`
+ * so stale cross-space `folder_id` references naturally fail closed.
+ */
+export async function folderRefsBatch(
+  env: Env,
+  c: Caller,
+  folderIds: readonly string[],
+): Promise<Map<string, FolderRefs>> {
+  const out = new Map<string, FolderRefs>();
+  const user = c.kind === "user" && c.user.id ? c.user : null;
+  if (!user || folderIds.length === 0) return out;
+  const uniqueIds = [...new Set(folderIds)];
+  const email = callerEmail(user) || null;
+  // page-read-ok: system reads a batch of folders for their levels and visible trails (rule 10) and names nothing of a page; a sealed folder answers no one but its owner
+  const rows = await pageDb(env)
+    .select({
+      f: folders,
+      kind: spaces.kind,
+      publicLinks: spaces.publicLinks,
+      spaceRank: sql<number>`case when ${spaces.kind} = 'shared' then ${roleRankSql(c, sql`${folders.spaceId}`)} else 0 end`,
+      rowRank: folderRankSql(email, {
+        space: sql`${folders.spaceId}`,
+        folder: sql`${folders.id}`,
+      }),
+      trail: sql<string>`(select coalesce(json_group_array(json_object(
+          'id', t.id, 'name', t.name, 'parentId', t.parent_id, 'held', t.held)), '[]')
+        from (select fp.ancestor_id as id, af.name as name, af.parent_id as parent_id,
+            exists (select 1 from share_rows sr where sr.resource_kind = 'folder'
+              and sr.resource_id = fp.ancestor_id and sr.grantee_kind = 'email'
+              and sr.grantee_id = ${email ?? ""}) as held
+          from folder_paths fp
+          join folders af on af.id = fp.ancestor_id and af.deleted_at is null
+            and af.space_id = ${folders.spaceId}
+          where fp.folder_id = ${folders.id}
+          order by fp.distance desc) t)`,
+    })
+    .from(folders)
+    .leftJoin(spaces, eq(spaces.id, folders.spaceId))
+    .where(
+      and(
+        sql`${folders.id} in (select value from json_each(${JSON.stringify(uniqueIds)}))`,
+        isNull(folders.deletedAt),
+      ),
+    );
+
+  for (const row of rows) {
+    const shared = row.kind === "shared";
+    const spaceRole: SpaceRole | null = RANK_ROLE[row.spaceRank] ?? null;
+    const level = openLevel(c, user, row.f, row, false);
+    if (!level) continue;
+    const viaSpace =
+      (!shared && row.f.spaceId === user.id) || spaceRole !== null;
+    const all = JSON.parse(row.trail) as TrailRow[];
+    const first = viaSpace ? 0 : all.findIndex((r) => r.held === 1);
+    if (first < 0) continue;
+    const trail = all.slice(first).map((r, i) => ({
+      id: r.id,
+      name: r.name,
+      parentId: i === 0 && !viaSpace ? null : r.parentId,
+    }));
+    const ref = trail[trail.length - 1];
+    if (ref) {
+      out.set(`${row.f.spaceId}:${row.f.id}`, { ref, trail });
+    }
+  }
+  return out;
+}
+
+/**
  * One snapshot of a folder: the caller's access (rule 9) and the breadcrumb
  * they may see (rule 10), from a single `readFolder`, so a grant removed a
  * moment later cannot leave a trail computed for a level the caller no longer
@@ -375,13 +447,14 @@ export function openedAncestors(
 }
 
 /**
- * The whole subtree under one folder as a set membership: the pages whose
- * folder sits anywhere under `folderId`, in the folder's space. One
- * uncorrelated pass over the closure (its ancestor key) then the pages by
- * `artifacts_folder_live` (search by folderId, #1499).
+ * The whole live subtree under one folder as a set membership: the pages whose
+ * live folder (with no trashed ancestor) sits anywhere under `folderId`, in the
+ * folder's space. One uncorrelated pass over the closure (its ancestor key),
+ * verifying each descendant folder and every ancestor of it is live, then the
+ * pages by `artifacts_folder_live` (search by folderId, #1499, #4198).
  */
 export function folderSubtreeSql(folderId: string, spaceId: string): SQL {
-  return sql`${artifacts.id} in (select fa.id from ${folderPaths} fp cross join ${artifacts} fa on fa.folder_id = fp.folder_id and fa.deleted_at is null where fp.ancestor_id = ${folderId} and fa.space_id = ${spaceId})`;
+  return sql`${artifacts.id} in (select fa.id from ${folderPaths} fp cross join ${folders} ff on ff.id = fp.folder_id and ff.deleted_at is null and ff.space_id = ${spaceId} cross join ${artifacts} fa on fa.folder_id = ff.id and fa.deleted_at is null where fp.ancestor_id = ${folderId} and fa.space_id = ${spaceId} and not exists (select 1 from ${folderPaths} fp_del join ${folders} f_del on f_del.id = fp_del.ancestor_id where fp_del.folder_id = fp.folder_id and f_del.deleted_at is not null))`;
 }
 
 const MAX_INHERITED_SHARES = 200;

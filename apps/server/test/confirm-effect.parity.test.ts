@@ -144,6 +144,7 @@ describe("confirm-effect parity with authorize() and agent-requests decide()", (
       transfer: true,
       "data.seed": true,
       anonId: true,
+      "presenter.notes": true,
     };
     const expected = Object.keys(exhaustive).sort();
     expect([...PAGE_EFFECT_ACTIONS].sort()).toEqual(expected);
@@ -214,6 +215,8 @@ describe("confirm-effect parity with authorize() and agent-requests decide()", (
     expect(before.acts).toBe(actualBeforeBits);
     // comments.write (index 1) MUST be '1' before (never dropped!).
     expect(before.acts[1]).toBe("1");
+    const notesBit = PAGE_EFFECT_ACTIONS.indexOf("presenter.notes");
+    expect(before.acts[notesBit]).toBe("0");
 
     // Apply the folder share and verify `after.acts` matches live `authorize()`.
     await env.DB.prepare(
@@ -223,6 +226,7 @@ describe("confirm-effect parity with authorize() and agent-requests decide()", (
       .run();
     const actualAfterBits = await authorizeBits(env, grantee.id, artId, null);
     expect(after.acts).toBe(actualAfterBits);
+    expect(after.acts[notesBit]).toBe("1");
   });
 
   it("matches authorize() across plan locks (solo, readOnly, viewOnly), suspension, sharingCaller, and space roles", async () => {

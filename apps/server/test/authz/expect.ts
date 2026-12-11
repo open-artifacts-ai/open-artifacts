@@ -243,7 +243,6 @@ const READS: readonly SurfaceAction[] = [
   "data.read",
   "events",
   "subscribe",
-  "comments.read",
 ];
 const EDITS: readonly SurfaceAction[] = [
   "version.text",
@@ -298,6 +297,14 @@ export function expected(
   if (action === "list")
     return yes(t.session && (!t.capped || (t.grants ?? []).includes(art)));
   if (READS.includes(action)) return "allow";
+  // #4201: a pure Viewer share without inherited comment access cannot read
+  // comments (in this fixture: guestShared's viewer share on personalPrivate).
+  if (action === "comments.read")
+    return yes(!(who === "guestShared" && art === "personalPrivate"));
+  // Private presenter reads require editor access. A billing plan write cap
+  // does not block this read; guest and restricted account caps still do.
+  if (action === "presenter.notes")
+    return yes(t.session && !t.capped && isEditor(level));
   // Data writes: "viewers" lets anyone who can view write (anonymous
   // callers reach a level only on public artifacts); "editors" only uncapped
   // editors and up. Storage is signed-in and uncapped only.
@@ -354,6 +361,7 @@ export const CAPPED_WRITES: readonly string[] = [
   "PATCH /api/v1/me",
   "DELETE /api/v1/me/sign-in-methods/:provider",
   "POST /api/v1/artifacts/:id/data/:col/query",
+  "POST /api/v1/artifacts/:id/pdf",
   "DELETE /api/v1/tokens/:id",
   "DELETE /api/v1/oauth-clients/:grantId",
   "DELETE /api/v1/bus/machines/:id",
