@@ -416,7 +416,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("row-only Editor on another person's My Artifacts folder sees NO Rename/Move/Share/Trash/New/Move-to-folder controls", async () => {
-      enableFolders();
+      enableFolders({ flags: { "library.dnd_context_menu": false } });
       const sharedFolderId = "FldSharedRowOnly1";
       server.use(
         http.get(`*${R.folder(sharedFolderId)}`, () =>
@@ -792,7 +792,10 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("shows Move to folder and New folder for plan-capped personal owner, hides Move to folder on sealed pages", async () => {
-      enableFolders({ hosted: true });
+      enableFolders({
+        hosted: true,
+        flags: { "library.dnd_context_menu": false },
+      });
       const sealedArt = {
         ...arts[0],
         id: "ArtSealed0000001",
@@ -860,7 +863,11 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         auth: m.auth
           ? { ...m.auth, readOnly: true, cap: "plan" as const }
           : m.auth,
-        flags: { ...m.flags, "folders.enabled": true },
+        flags: {
+          ...m.flags,
+          "folders.enabled": true,
+          "library.dnd_context_menu": false,
+        },
       });
       const cappedPersonalForMe = (userId: string) => ({
         ...cappedPersonalArt,
@@ -1709,7 +1716,7 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
     });
 
     it("#4193: renders compact 38px subfolder chips with size-6 overflow menu and long-name truncation matching Library", async () => {
-      enableFolders();
+      enableFolders({ flags: { "library.dnd_context_menu": false } });
       server.use(
         http.get(`*${R.folderChildren("FldQ4Launch00001")}`, () =>
           HttpResponse.json({
