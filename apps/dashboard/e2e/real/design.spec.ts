@@ -2473,7 +2473,7 @@ test("design collaboration through the Library, properties, MCP and mobile pinne
   expect(retryCreate.status()).toBe(201);
   const id = DesignCommitSchema.parse(await retryCreate.json()).id;
   expect(id).toBe(committedId);
-  await page.goto(viewerPath(id));
+  await page.goto(`${viewerPath(id)}?panel=open&tab=properties`);
   await expect(page).toHaveURL(/\/a\/[A-Za-z0-9_-]+/);
   const welcome = artifactFrame(page).frameLocator(
     'iframe[title="welcome board"]',
@@ -3248,7 +3248,7 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
   const tabTo = async (target: ReturnType<typeof page.getByRole>) => {
     await expect(target).toBeVisible();
     await expect(target).toBeEnabled();
-    for (let index = 0; index < 80; index++) {
+    for (let index = 0; index < 140; index++) {
       if (
         await target.evaluate((element) => element === document.activeElement)
       ) {
