@@ -2715,6 +2715,11 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     // An empty patch: settings.manage, then nothing to change.
     real: { req: () => ({ path: "", body: {} }), allow: ok(200) },
   },
+  // #4308: an empty patch: the owner/admin rule, then nothing to write.
+  "PATCH /api/v1/settings/early-access": {
+    refuse: invalid(),
+    real: { req: () => ({ path: "", body: {} }), allow: ok(200) },
+  },
   // An empty patch: the owner rule, then nothing to write.
   "PUT /api/v1/onboarding": {
     refuse: invalid(),
@@ -3541,6 +3546,8 @@ function orgProbe(
       // A 409 is allowed only as member_active (past the transfer guard).
       // A guest on a member-only read (members_only): seen, refused.
       if (r.status === 403 && r.code === "members_only") return "deny";
+      // #4308: a member or guest on an Owner/Admin settings page: told, refused.
+      if (r.status === 403 && r.code === "admins_only") return "deny";
       return classify(route, r, (x) =>
         x.status === 409
           ? okStatus.includes(409) && x.code === "member_active"
@@ -3576,6 +3583,7 @@ function orgProbe(
     // A create by a capped caller: the contract's 403, a refusal.
     if (r.status === 403 && r.code === "space_forbidden") return "deny";
     if (r.status === 403 && r.code === "members_only") return "deny";
+    if (r.status === 403 && r.code === "admins_only") return "deny";
     if (!t.real && !w.refuse && !DENY.has(r.status))
       throw new Unexpected(`${route}: real only (no throwaways): ${r.status}`);
     return classify(route, r, allow);
@@ -3640,6 +3648,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/settings/login", org("login.manage")],
   ["PUT /api/v1/settings/login/seat-limit", org("login.manage")],
   ["PATCH /api/v1/settings", org("settings.manage")],
+  // #4308: Settings -> Early Access (members and guests: 403 admins_only).
+  ["GET /api/v1/settings/early-access", org("settings.manage"), [200]],
+  ["PATCH /api/v1/settings/early-access", org("settings.manage")],
   ["GET /api/v1/onboarding", org("onboarding.own"), [200]],
   ["PUT /api/v1/onboarding", org("onboarding.own")],
   ["GET /api/v1/me/teammates", org("teammates.read"), [200]],

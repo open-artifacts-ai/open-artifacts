@@ -299,6 +299,7 @@ export const AuditActionSchema = z.enum([
   "invite.create",
   "invite.accept",
   "settings.change",
+  "settings.early_access_updated",
   "audit.export",
   "ask.approve",
   "ask.withdraw",

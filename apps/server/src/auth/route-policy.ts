@@ -243,6 +243,12 @@ export async function enforce(
     // #2632: the checklist is a member's own: a guest is told, not hidden from.
     if (p.org === "onboarding.own")
       throw new ApiError("members_only", "The checklist is for members");
+    // #4308: a settings page members know exists: told, not hidden from.
+    if (p.refuse === "admins_only")
+      throw new ApiError(
+        "admins_only",
+        "Only workspace owners and admins can change this",
+      );
     throw notFound();
   }
 }

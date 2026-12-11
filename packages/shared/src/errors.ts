@@ -44,6 +44,7 @@ export const ERROR_CODES = [
   "managed_by_org_mapping",
   "owner_only",
   "members_only",
+  "admins_only",
   "break_glass_required",
   // Publish format guard.
   "unsupported_format",
@@ -216,6 +217,8 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   owner_only: 403,
   /** GET or PUT R.onboarding by a guest: the first-run checklist is for members (#2632). */
   members_only: 403,
+  /** A member or guest on an Owner/Admin-only settings route they may know exists (Settings -> Early Access, #4308). */
+  admins_only: 403,
   /** GET R.me for the org owner refused by a directory customer_mismatch; details BreakGlassRequiredDetails { fresh }. */
   break_glass_required: 401,
   /** Publish with no `format` whose entry name implies none and whose bytes aren't text (details { path, reason: "no_viewer" }), or any HEIC/HEIF entry (details { path, reason: "heic" }, HEIC_MESSAGE). */

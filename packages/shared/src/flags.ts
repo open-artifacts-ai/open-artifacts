@@ -38,6 +38,9 @@ import { z } from "zod";
  * `library.dnd_context_menu`: Drag-and-drop artifacts onto folders and Google Drive-style custom right-click context menu (#4194).
  * `memory.enabled`: Shared Memory connection (`/memory/mcp`) and its OAuth resource (#1217).
  * `analytics.mcp_tracking`: privacy-safe server-side PostHog MCP usage tracking across `/mcp` and `/memory/mcp` (#4251).
+ * `labs.early_access`: workspace self-enrollment in curated beta features
+ * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
+ * stored workspace opt-ins are ignored (fail closed).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for server-side PDF export (#3996). */
@@ -60,6 +63,8 @@ export const MEMORY_FLAG = "memory.enabled" as const;
 export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 /** Runtime flag key for privacy-safe PostHog MCP tracking across /mcp and /memory/mcp (#4251). */
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
+/** Runtime flag key for workspace Early Access self-enrollment (#4308). */
+export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -82,6 +87,7 @@ export const RUNTIME_FLAGS = [
   LIBRARY_DND_CONTEXT_MENU_FLAG,
   MEMORY_FLAG,
   ANALYTICS_MCP_TRACKING_FLAG,
+  LABS_EARLY_ACCESS_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -114,6 +120,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
+  [LABS_EARLY_ACCESS_FLAG]: false,
 };
 
 /**
@@ -142,6 +149,7 @@ export const RuntimeFlagsSchema = z.object({
   [LIBRARY_DND_CONTEXT_MENU_FLAG]: z.boolean().default(false),
   [MEMORY_FLAG]: z.boolean().default(false),
   [ANALYTICS_MCP_TRACKING_FLAG]: z.boolean().default(false),
+  [LABS_EARLY_ACCESS_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -172,3 +180,224 @@ export function parseFlagOverrides(
   }
   return out;
 }
+
+// --- Early Access catalog (#4308) ---
+
+/**
+ * Where a runtime flag sits in the Early Access program:
+ * - `internal`: never offered to workspaces (rollout plumbing, retired or
+ *   work-in-progress switches). Only Quonfig or FLAG_OVERRIDES turn it on.
+ * - `beta`: a curated, user-facing feature a workspace Owner or Admin may
+ *   turn on from Settings -> Early Access.
+ * - `ga`: on for everyone (`DEFAULT_RUNTIME_FLAGS[k] === true`). A `beta`
+ *   flag whose compiled default becomes `true` graduates automatically.
+ */
+export type RuntimeFlagTier = "internal" | "beta" | "ga";
+
+/** How finished a beta feature is: `beta` is close to done, `preview` is early. */
+export type EarlyAccessStage = "beta" | "preview";
+
+export type RuntimeFlagCatalogEntry =
+  | { tier: "internal" | "ga" }
+  | {
+      tier: "beta";
+      /** Plain-English name shown in Settings -> Early Access. */
+      title: string;
+      /** One sentence on what turning it on does. */
+      description: string;
+      stage: EarlyAccessStage;
+      /** Flags that must also be on; a dependent resolves off without them. */
+      requires?: readonly RuntimeFlagKey[];
+    };
+
+export type BetaFlagCatalogEntry = Extract<
+  RuntimeFlagCatalogEntry,
+  { tier: "beta" }
+>;
+
+/**
+ * Every runtime flag's Early Access tier. Typed over RuntimeFlagKey, so a new
+ * flag fails to compile until it is placed here; new flags start `internal`
+ * and move to `beta` only once the feature is ready for workspaces to try.
+ */
+export const RUNTIME_FLAG_CATALOG: {
+  readonly [K in RuntimeFlagKey]: RuntimeFlagCatalogEntry;
+} = {
+  "design.enabled": {
+    tier: "beta",
+    title: "Design canvas",
+    description:
+      "Create collaborative Design artifacts on a native canvas your team and agents edit together.",
+    stage: "preview",
+  },
+  "slides.enabled": {
+    tier: "beta",
+    title: "Slides",
+    description:
+      "Publish native slide decks and present them with a separate presenter window.",
+    stage: "beta",
+  },
+  [SLIDES_MANUAL_EDIT_FLAG]: {
+    tier: "beta",
+    title: "Edit slides by hand",
+    description:
+      "Edit slide text and layout yourself on a visual canvas, with the same controls as Docs.",
+    stage: "preview",
+    requires: ["slides.enabled"],
+  },
+  "folders.enabled": {
+    tier: "beta",
+    title: "Folders",
+    description:
+      "Organize artifacts into nested folders that share access with everything inside.",
+    stage: "beta",
+  },
+  "comments.page_chat": { tier: "internal" },
+  "comments.ask_cards_v2": { tier: "internal" },
+  "agents.consolidated_view": { tier: "internal" },
+  "auth.readonly_tokens": { tier: "internal" },
+  [PDF_EXPORT_FLAG]: {
+    tier: "beta",
+    title: "PDF export",
+    description:
+      "Download any artifact as a PDF from the viewer menu or through your agent.",
+    stage: "beta",
+  },
+  "artifacts.streams": {
+    tier: "beta",
+    title: "Live streams",
+    description:
+      "Let agents push live telemetry into artifacts that update in place as data arrives.",
+    stage: "preview",
+  },
+  "asks.phase2": { tier: "internal" },
+  [FLAG_SLUG_URLS]: {
+    tier: "beta",
+    title: "Readable links",
+    description:
+      "Give artifacts human-readable links like /@you/launch-plan that keep working when renamed.",
+    stage: "beta",
+  },
+  [ESIGNING_FLAG]: {
+    tier: "beta",
+    title: "E-signatures",
+    description: "Request and collect legally binding signatures on artifacts.",
+    stage: "preview",
+  },
+  [DOCS_SUGGESTING_FLAG]: {
+    tier: "beta",
+    title: "Suggesting mode and Ask bar",
+    description:
+      "Propose edits in Docs as suggestions, mention people inline, and ask an agent from a bar at the bottom.",
+    stage: "beta",
+  },
+  [INBOX_SEARCH_V2_FLAG]: {
+    tier: "beta",
+    title: "Inbox search",
+    description:
+      "Search and filter your inbox with GitHub-style queries and saved filters.",
+    stage: "beta",
+  },
+  [INLINE_EDIT_FLAG]: {
+    tier: "beta",
+    title: "Inline text editing",
+    description:
+      "Fix text directly on HTML and Markdown artifacts without asking an agent to republish.",
+    stage: "beta",
+  },
+  [LIBRARY_HEADER_V2_FLAG]: { tier: "internal" },
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: { tier: "internal" },
+  [MEMORY_FLAG]: {
+    tier: "beta",
+    title: "Shared Memory",
+    description:
+      "Give your agents a shared memory they can read and write across sessions.",
+    stage: "preview",
+  },
+  [ANALYTICS_MCP_TRACKING_FLAG]: { tier: "internal" },
+  [LABS_EARLY_ACCESS_FLAG]: { tier: "internal" },
+};
+
+/** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
+export function runtimeFlagTier(key: RuntimeFlagKey): RuntimeFlagTier {
+  const tier = RUNTIME_FLAG_CATALOG[key].tier;
+  return tier === "beta" && DEFAULT_RUNTIME_FLAGS[key] === true ? "ga" : tier;
+}
+
+/** The catalog entry when the flag is offered in Early Access now, else null. */
+export function betaCatalogEntry(
+  key: RuntimeFlagKey,
+): BetaFlagCatalogEntry | null {
+  const entry = RUNTIME_FLAG_CATALOG[key];
+  return entry.tier === "beta" && runtimeFlagTier(key) === "beta"
+    ? entry
+    : null;
+}
+
+/** Every flag currently offered in Early Access, in RUNTIME_FLAGS order. */
+export const earlyAccessFlagKeys = (): RuntimeFlagKey[] =>
+  RUNTIME_FLAGS.filter((k) => betaCatalogEntry(k) !== null);
+
+/** The flags `key` requires (direct parents only). */
+export const flagRequires = (
+  key: RuntimeFlagKey,
+): readonly RuntimeFlagKey[] => {
+  const entry = RUNTIME_FLAG_CATALOG[key];
+  return entry.tier === "beta" ? (entry.requires ?? []) : [];
+};
+
+/**
+ * Workspace Early Access preferences, stored in the tenant D1 `settings` row
+ * `labs_flags` (#4308). `enabled` turns a beta flag on; with `autoEnroll`,
+ * every beta flag is on except those in `disabled`.
+ */
+export const LabsPrefsSchema = z.object({
+  autoEnroll: z.boolean(),
+  enabled: z.array(z.string()),
+  disabled: z.array(z.string()),
+});
+export type LabsPrefs = {
+  autoEnroll: boolean;
+  enabled: RuntimeFlagKey[];
+  disabled: RuntimeFlagKey[];
+};
+
+/** One beta feature as GET/PATCH R.settingsEarlyAccess shows it. */
+export const EarlyAccessFeatureSchema = z.object({
+  key: z.string(),
+  title: z.string(),
+  description: z.string(),
+  stage: z.enum(["beta", "preview"]),
+  requires: z.array(z.string()),
+  /** Effective for this workspace now (every layer applied). */
+  enabled: z.boolean(),
+  /** The workspace's own stored choice; null when it follows autoEnroll. */
+  choice: z.enum(["on", "off"]).nullable(),
+  /**
+   * Set when something above the workspace decides it, so the toggle is
+   * informational: `operator` (FLAG_OVERRIDES) or `rollout` (on for this
+   * install via Quonfig).
+   */
+  lockedBy: z.enum(["operator", "rollout"]).nullable(),
+});
+export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
+
+/** GET R.settingsEarlyAccess (Owner/Admin; 404 while labs.early_access is off). */
+export const EarlyAccessViewSchema = z.object({
+  autoEnroll: z.boolean(),
+  features: z.array(EarlyAccessFeatureSchema),
+});
+export type EarlyAccessView = z.infer<typeof EarlyAccessViewSchema>;
+
+/**
+ * PATCH R.settingsEarlyAccess. `flags` maps a beta flag key to on/off; any
+ * other key (internal, ga, unknown) is a 400. Turning a flag on also turns on
+ * what it requires; turning one off also turns off what requires it.
+ */
+export const EarlyAccessPatchSchema = z
+  .object({
+    autoEnroll: z.boolean().optional(),
+    flags: z.record(z.string(), z.boolean()).optional(),
+  })
+  .strict();
+export type EarlyAccessPatch = z.infer<typeof EarlyAccessPatchSchema>;
