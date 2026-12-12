@@ -66,6 +66,9 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(first).toBeVisible();
       const zoom = page.getByRole("button", { name: /^Canvas zoom/ });
       await expect(zoom).toBeVisible();
+      // Shot before the assertions so a failing run still leaves the picture.
+      if (shots)
+        await page.screenshot({ path: `${shots}/${prefix}-390-${scheme}.png` });
       await expect(zoom).not.toHaveAccessibleName("Canvas zoom 100%");
       const view = page.viewportSize();
       const box = await first.boundingBox();
@@ -77,8 +80,6 @@ for (const scheme of ["light", "dark"] as const) {
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(390);
-      if (shots)
-        await page.screenshot({ path: `${shots}/${prefix}-390-${scheme}.png` });
       testInfo.annotations.push({
         type: "zoom",
         description: (await zoom.getAttribute("aria-label")) ?? "",
