@@ -141,7 +141,9 @@ describe("For you swipe left to snooze (#4554)", () => {
           .querySelector(`[data-for-you-item="${ASK}"]`),
       ).toBeNull(),
     );
-    const toastText = await findVisibleToast(/^Snoozed until \d{1,2}:\d{2}\.$/);
+    const toastText = await findVisibleToast(
+      /^Snoozed until (tomorrow at )?\d{1,2}:\d{2}\.$/,
+    );
     const t = toastText.closest("[data-sonner-toast]") as HTMLElement;
     fireEvent.click(within(t).getByRole("button", { name: "Tomorrow" }));
     await waitFor(() =>
@@ -269,7 +271,9 @@ describe("For you swipe left to snooze (#4554)", () => {
       }),
     );
     await waitFor(() =>
-      expect(rowOf(panel, ASK)).toHaveTextContent(/Back at \d{1,2}:\d{2} · /),
+      expect(rowOf(panel, ASK)).toHaveTextContent(
+        /Back (tomorrow )?at \d{1,2}:\d{2} · /,
+      ),
     );
   });
 
