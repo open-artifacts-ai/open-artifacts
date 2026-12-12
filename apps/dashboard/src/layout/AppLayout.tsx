@@ -61,6 +61,11 @@ import { isEmbed, isFullPath } from "../embed";
 import { FolderDndProvider, useFolderDnd } from "../folders/FolderDndContext";
 import { FolderNameDialog } from "../folders/FolderNameDialog";
 import { FolderTree, useActiveFolderPath } from "../folders/FolderTree";
+import {
+  MEMORY_DRAG_TYPE,
+  useMemoryGlobalDrag,
+} from "../folders/memoryDragStore";
+import { useMemoryPendingCount } from "./useMemoryPendingCount";
 import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
@@ -612,8 +617,10 @@ function Link({
   icon,
   label,
   count,
+  countLabel,
   attention,
   rootDropSpaceId,
+  memoryGlobalDrop,
   action,
 }: {
   to: string;
@@ -621,10 +628,14 @@ function Link({
   icon: ReactNode;
   label: string;
   count?: number;
+  /** Names what `count` counts (e.g. "pending approval"); read out and shown as a tooltip. */
+  countLabel?: string;
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
   /** When set and DnD is enabled, allows dropping artifacts here to move them to the root of that space. */
   rootDropSpaceId?: string;
+  /** #4441: this item is the Global drop target while a project memory is dragged. */
+  memoryGlobalDrop?: boolean;
   /** Optional inline action rendered on the right edge of the sidebar row (e.g. Library [+]). */
   action?: ReactNode;
 }) {
@@ -635,6 +646,32 @@ function Link({
     reason?: string;
   } | null>(null);
   const canDropRoot = dnd.enabled && Boolean(rootDropSpaceId);
+  const memDrag = useMemoryGlobalDrag();
+  const memTarget = Boolean(memoryGlobalDrop && memDrag);
+  const [memOver, setMemOver] = useState(false);
+  // A drag that ends without dragleave/drop must not leave the ring on.
+  useEffect(() => {
+    if (!memTarget) setMemOver(false);
+  }, [memTarget]);
+  const memHandlers = memTarget
+    ? {
+        onDragOver: (e: DragEvent<HTMLLIElement>) => {
+          if (!e.dataTransfer.types.includes(MEMORY_DRAG_TYPE)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          if (!memOver) setMemOver(true);
+        },
+        onDragLeave: (e: DragEvent<HTMLLIElement>) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setMemOver(false);
+        },
+        onDrop: (e: DragEvent<HTMLLIElement>) => {
+          e.preventDefault();
+          setMemOver(false);
+          memDrag?.drop(e.dataTransfer.getData(MEMORY_DRAG_TYPE));
+        },
+      }
+    : {};
   const dropInfo = canDropRoot
     ? {
         folderId: null,
@@ -673,21 +710,28 @@ function Link({
   };
   return (
     <SidebarMenuItem
-      data-drop-target={canDropRoot ? "root" : undefined}
-      data-drop-state={activeDrop?.kind}
+      data-drop-target={
+        canDropRoot ? "root" : memTarget ? "memory-global" : undefined
+      }
+      data-drop-state={
+        activeDrop?.kind ?? (memTarget && memOver ? "valid" : undefined)
+      }
       onDragOver={canDropRoot ? handleDragOver : undefined}
       onDragLeave={canDropRoot ? handleDragLeave : undefined}
       onDrop={canDropRoot ? handleDrop : undefined}
+      {...memHandlers}
       className={
-        canDropRoot
-          ? `oa-dnd-tree-row${
-              activeDrop?.kind === "valid"
-                ? " oa-dnd-tree-over"
-                : activeDrop?.kind === "invalid"
-                  ? " oa-dnd-tree-invalid"
-                  : ""
-            }`
-          : undefined
+        memTarget
+          ? `oa-dnd-tree-row oa-mem-rail-target${memOver ? " oa-dnd-tree-over" : ""}`
+          : canDropRoot
+            ? `oa-dnd-tree-row${
+                activeDrop?.kind === "valid"
+                  ? " oa-dnd-tree-over"
+                  : activeDrop?.kind === "invalid"
+                    ? " oa-dnd-tree-invalid"
+                    : ""
+              }`
+            : undefined
       }
     >
       <SidebarMenuButton
@@ -710,10 +754,13 @@ function Link({
           )}
           {!activeDrop && count !== undefined && count > 0 && (
             <span
-              data-inbox-count=""
+              data-inbox-count={countLabel ? undefined : ""}
+              data-nav-count={countLabel ? "" : undefined}
+              title={countLabel ? `${count} ${countLabel}` : undefined}
               className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
             >
               {count}
+              {countLabel && <span className="sr-only"> {countLabel}</span>}
             </span>
           )}
           {typeof attention === "string" ? (
@@ -768,6 +815,7 @@ function Sidebar({
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
+  const memoryPending = useMemoryPendingCount(memoryEnabled);
   const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
   return (
     <ShSidebar variant="inset">
@@ -862,6 +910,9 @@ function Sidebar({
                         active={on("/memory")}
                         icon={I.memory}
                         label="Memory"
+                        memoryGlobalDrop
+                        count={memoryPending}
+                        countLabel="pending approval"
                       />
                     )}
                   </>
