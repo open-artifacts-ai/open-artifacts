@@ -33,10 +33,8 @@ for (const w of [1280, 390]) {
           .getByRole("button", { name: /asks? for you$|comments/i })
           .first()
           .click();
-      // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
-      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(
-        w >= 960 ? 2 : 1,
-      );
+      // #4066 Option A: when Comments is open, the single-placement Ask pill hands off to the column header.
+      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
 
       // 1 Decider, "Sam sees: weighing in": one click commits immediately with no standalone "Weigh in" button.
       const weigh = page
