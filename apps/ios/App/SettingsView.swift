@@ -166,6 +166,12 @@ struct SettingsView: View {
   }
 
   private func refresh() async {
+    if LaunchOptions.demoMode {
+      // Demo: this iPhone is already registered, as the DoR draws it.
+      await model.load(systemAuthorized: true)
+      if model.push == .notDetermined { await turnOn() }
+      return
+    }
     let authorized = await PushRegistrar.systemAuthorized()
     await model.load(systemAuthorized: authorized)
     // Already allowed: refresh this iPhone's token with the server.

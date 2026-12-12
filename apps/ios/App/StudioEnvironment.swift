@@ -156,8 +156,10 @@ struct DemoThumbnail: View {
       case "memo":
         Text(item.title).font(.oa(10.5, .bold)).foregroundStyle(OA.text).lineLimit(1).padding(.trailing, 14)
         Text(item.description ?? "").font(.oa(9)).foregroundStyle(OA.text2).lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
-        Bars(heights: [0.4, 0.6, 0.94], hi: 2)
+        // The DoR's flex column squeezes these bars under the two-line excerpt.
+        Bars(heights: [0.4, 0.6, 0.94], hi: 2, height: 11)
       case "checklist":
         Text("Launch Checklist").font(.oa(10.5, .bold)).foregroundStyle(OA.text)
         Text("\u{2611} Hero visual\n\u{2611} Pricing FAQ\n\u{2610} Smoke check")
@@ -185,15 +187,16 @@ struct DemoThumbnail: View {
   struct Bars: View {
     let heights: [CGFloat]
     let hi: Int
+    var height: CGFloat = 30
     var body: some View {
       HStack(alignment: .bottom, spacing: 4) {
         ForEach(heights.indices, id: \.self) { i in
           UnevenRoundedRectangle(topLeadingRadius: 2, topTrailingRadius: 2)
             .fill(i == hi ? OA.accent : OA.accentSoft)
-            .frame(height: 30 * heights[i])
+            .frame(height: height * heights[i])
         }
       }
-      .frame(height: 30, alignment: .bottom)
+      .frame(height: height, alignment: .bottom)
     }
   }
 

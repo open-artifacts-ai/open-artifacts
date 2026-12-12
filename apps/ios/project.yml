@@ -12,6 +12,8 @@ targets:
     platform: iOS
     sources:
       - path: App
+      # Debug demo screens draw the share sheet in the app for screenshots.
+      - path: ShareExtension/ShareSheetView.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios
@@ -42,6 +44,7 @@ targets:
         AppIdentifierPrefix: $(AppIdentifierPrefix)
         NSMicrophoneUsageDescription: Open Artifacts uses the microphone when you dictate a comment.
         NSSpeechRecognitionUsageDescription: Open Artifacts turns your dictated comments into text, on your iPhone when it can.
+        UIDesignRequiresCompatibility: true
         UILaunchScreen:
           UIColorName: ""
         UIRequiredDeviceCapabilities:
@@ -77,6 +80,7 @@ targets:
         CFBundleVersion: "1"
         CFBundleDevelopmentRegion: en
         AppIdentifierPrefix: $(AppIdentifierPrefix)
+        UIDesignRequiresCompatibility: true
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController

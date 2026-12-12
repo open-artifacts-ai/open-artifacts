@@ -38,9 +38,10 @@ final class ShareModel {
     store = WorkspaceStore(credentialStore: credentials, persistence: UserDefaultsWorkspaceListPersistence())
   }
 
-  func start(providers: [NSItemProvider], pageTitle: String?) async {
+  /// `load` reads the shared item (the extension passes SharedItemLoader).
+  func start(load: () async throws -> SharedItem?) async {
     do {
-      item = try await SharedItemLoader.load(providers, pageTitle: pageTitle)
+      item = try await load()
     } catch {
       phase = .refused((error as? ShareError)?.errorDescription ?? "This item can't be read.")
       return
@@ -103,6 +104,37 @@ final class ShareModel {
   private func client(for ws: Workspace) -> APIClient {
     APIClient(workspace: ws.address, credentialStore: credentials)
   }
+
+  #if DEBUG
+  /// The DoR's share states, for simulator screenshots (the extension itself
+  /// can't be driven from a script).
+  static func demo(_ screen: String) -> ShareModel {
+    let m = ShareModel(close: {})
+    let ws = Workspace(address: try! WorkspaceAddress(raw: "https://artifacts.leourbina.com"))
+    m.workspaces = [ws]
+    m.workspace = ws
+    m.item = .file(data: Data(count: 1_468_006), filename: "Q4-Vendor-Contract.pdf", contentType: "application/pdf")
+    let board = Folder(id: "f-q4", name: "Q4 Board", createdAt: "", updatedAt: "", itemCount: 6)
+    m.folders = [board]
+    m.folder = board
+    let memo = ArtifactSummary(
+      id: "a-q4-memo", title: "Q4 Board Memo", format: "doc", owner: ArtifactOwner(id: "u-leo", name: "Leo"),
+      currentVersion: 4, createdAt: "", updatedAt: ""
+    )
+    m.pages = [memo]
+    switch screen {
+    case "share-attach":
+      m.mode = .attach
+      m.target = memo
+      m.phase = .ready
+    case "share-saved":
+      m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Q4-Vendor-Contract.pdf", url: ""))
+    default:
+      m.phase = .ready
+    }
+    return m
+  }
+  #endif
 }
 
 /// DoR screen 6: the Open Artifacts share sheet.
@@ -120,18 +152,20 @@ struct ShareSheetView: View {
             Text("Open Artifacts").font(.oa(15, .bold)).foregroundStyle(OA.text)
           }
           Spacer()
-          if case .saved = model.phase {} else {
-            Button("Cancel", action: model.close).buttonStyle(OAButtonStyle())
-          }
+          Button("Cancel", action: model.close).buttonStyle(OAButtonStyle())
         }
         content
       }
       .padding(EdgeInsets(top: 8, leading: 16, bottom: 16, trailing: 16))
-      .background(OA.surface, in: UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
+      // The surface runs under the home indicator; the content stays above it.
+      .background(
+        OA.surface
+          .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
+          .ignoresSafeArea(edges: .bottom)
+      )
       .overlay(alignment: .top) { Rectangle().fill(OA.sep).frame(height: OA.hairline).padding(.horizontal, 22) }
       .shadow(color: .black.opacity(0.22), radius: 15, y: -10)
     }
-    .ignoresSafeArea(edges: .bottom)
   }
 
   @ViewBuilder private var content: some View {
@@ -205,7 +239,12 @@ struct ShareSheetView: View {
           }
         }
         ShareRow(label: "Access") {
-          Text("Only me").font(.oa(13.5, .semibold)).foregroundStyle(OA.text)
+          // Shares start private; who can see it is changed in the app.
+          Menu {
+            Button("Only me") {}
+          } label: {
+            RowValue(text: "Only me")
+          }
         }
       }
     }
@@ -311,7 +350,7 @@ private struct ItemRow: View {
     case .file(_, let name, _):
       switch ShareComposer.kindLabel(filename: name) {
       case "Image": "photo"
-      case "PDF Document": "doc.richtext"
+      case "PDF Document": "doc"
       default: "doc.text"
       }
     }

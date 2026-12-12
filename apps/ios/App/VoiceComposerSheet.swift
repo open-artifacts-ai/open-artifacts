@@ -149,21 +149,45 @@ private struct TranscriptCard: View {
   let caret: Bool
 
   var body: some View {
-    HStack(alignment: .lastTextBaseline, spacing: 3) {
-      Text(text.isEmpty ? "Start speaking\u{2026}" : text)
-        .font(.oa(14.5))
-        .lineSpacing(3)
-        .foregroundStyle(text.isEmpty ? OA.muted : OA.text)
-        .fixedSize(horizontal: false, vertical: true)
-      if caret {
-        Rectangle().fill(OA.accent).frame(width: 2, height: 15)
-      }
-    }
+    Text(styled)
+      .font(.oa(14.5))
+      .lineSpacing(3)
+      .fixedSize(horizontal: false, vertical: true)
     .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
     .padding(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
     .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
     .accessibilityLabel(text.isEmpty ? "Listening" : text)
+  }
+
+  /// @-mentions in accent, and the caret inline after the last word (DoR).
+  private var styled: AttributedString {
+    guard !text.isEmpty else {
+      var a = AttributedString("Start speaking\u{2026}")
+      a.foregroundColor = OA.muted
+      return a
+    }
+    var out = AttributedString()
+    var first = true
+    for word in text.split(separator: " ", omittingEmptySubsequences: false) {
+      if !first { out += AttributedString(" ") }
+      first = false
+      var w = AttributedString(String(word))
+      if word.hasPrefix("@"), word.count > 1 {
+        w.foregroundColor = OA.accentFg
+        w.font = .oa(14.5, .semibold)
+      } else {
+        w.foregroundColor = OA.text
+      }
+      out += w
+    }
+    if caret {
+      var c = AttributedString("\u{202F}|")
+      c.foregroundColor = OA.accent
+      c.font = .oa(14.5, .semibold)
+      out += c
+    }
+    return out
   }
 }
 

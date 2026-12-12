@@ -23,7 +23,7 @@ final class ShareViewController: UIViewController {
     let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? [])
       .flatMap { $0.attachments ?? [] }
     let pageTitle = (extensionContext?.inputItems.first as? NSExtensionItem)?.attributedContentText?.string
-    Task { await model.start(providers: providers, pageTitle: pageTitle) }
+    Task { await model.start { try await SharedItemLoader.load(providers, pageTitle: pageTitle) } }
   }
 }
 

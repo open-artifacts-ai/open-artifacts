@@ -53,7 +53,7 @@ public final class SettingsModel {
 
   /// The header pill ("APNs Active") only when push is really on.
   public var headerPill: Presentation.Pill? {
-    push == .on ? .init(text: "Push active", tone: .success) : nil
+    push == .on ? .init(text: "APNs Active", tone: .success) : nil
   }
 
   public func load(systemAuthorized: Bool?) async {

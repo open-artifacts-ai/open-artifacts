@@ -52,6 +52,12 @@ public struct ShareOutcome: Sendable, Equatable {
   public let artifactId: String
   public let title: String
   public let url: String
+
+  public init(artifactId: String, title: String, url: String) {
+    self.artifactId = artifactId
+    self.title = title
+    self.url = url
+  }
 }
 
 public enum ShareError: Error, Equatable, LocalizedError {

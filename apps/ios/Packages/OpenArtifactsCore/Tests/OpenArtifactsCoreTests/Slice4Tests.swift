@@ -353,7 +353,7 @@ struct SettingsModelTests {
     await m.register(token: Data(repeating: 0xAB, count: 32), bundleId: "app.openartifacts.ios", label: "iPhone", installationId: nil, isDebug: true)
     #expect(m.push == .on)
     #expect(m.pushPill.text == "On")
-    #expect(m.headerPill?.text == "Push active")
+    #expect(m.headerPill?.text == "APNs Active")
     await m.load(systemAuthorized: true)
     #expect(m.push == .on)
     #expect(m.deviceCount == 1)

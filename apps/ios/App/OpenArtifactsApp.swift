@@ -6,7 +6,8 @@ import UIKit
 
 /// Launch arguments for the simulator walkthrough and screenshots:
 /// `-OADemoMode YES` runs on the DoR's demo workspace (no sign-in), and
-/// `-OADemoScreen inbox|library|folder|reader|sheet|voice|settings` opens a screen.
+/// `-OADemoScreen inbox|library|folder|reader|sheet|voice|settings|share|share-attach|share-saved`
+/// opens a screen.
 enum LaunchOptions {
   /// Debug builds only: a Release build can never boot into demo data.
   static var demoMode: Bool {
@@ -46,7 +47,9 @@ struct OpenArtifactsApp: App {
   var body: some Scene {
     WindowGroup {
       Group {
-        if let studio {
+        if let share = Self.demoShare {
+          share
+        } else if let studio {
           TabShell(
             workspaceStore: workspaceStore,
             initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox",
@@ -68,6 +71,16 @@ struct OpenArtifactsApp: App {
         await restoreSession()
       }
     }
+  }
+
+  /// Debug demo only: the share sheet screens (`-OADemoScreen share...`).
+  private static var demoShare: AnyView? {
+    #if DEBUG
+    guard LaunchOptions.demoMode, LaunchOptions.demoScreen.hasPrefix("share") else { return nil }
+    return AnyView(ShareDemoScreen(model: .demo(LaunchOptions.demoScreen)))
+    #else
+    return nil
+    #endif
   }
 
   /// After a switch or sign-out: rebuild everything for the new active
@@ -134,10 +147,10 @@ struct TabShell: View {
     switch initialScreen {
     case "folder":
       libraryPath = [.folder(Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18))]
-    case "reader", "sheet", "voice":
+    case "reader", "sheet", "voice", "voice-review", "voice-denied":
       libraryPath = [.reader(ReaderTarget(
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library",
-        openSheet: initialScreen == "sheet", openVoice: initialScreen == "voice"
+        openSheet: initialScreen == "sheet", openVoice: initialScreen.hasPrefix("voice")
       ))]
     default:
       libraryPath = []
@@ -161,24 +174,24 @@ struct TabShell: View {
       Group {
         if let inbox { InboxView(model: inbox) } else { Color.clear }
       }
-      .tabItem { Label("Inbox", systemImage: "tray") }
+      .tabItem { Label("Inbox", systemImage: "tray").environment(\.symbolVariants, .none) }
       .badge(inbox?.badgeCount ?? 0)
       .tag(Tab.inbox)
 
       Group {
         if let library { LibraryView(model: library, initialPath: libraryPath) } else { Color.clear }
       }
-      .tabItem { Label("Library", systemImage: "square.grid.2x2") }
+      .tabItem { Label("Library", systemImage: "square.grid.2x2").environment(\.symbolVariants, .none) }
       .tag(Tab.library)
 
       PlaceholderTab(title: "Agents", message: "Your agents and their status land in a later slice.")
-        .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right") }
+        .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right").environment(\.symbolVariants, .none) }
         .tag(Tab.agents)
 
       Group {
         if let settings { SettingsView(model: settings) } else { Color.clear }
       }
-      .tabItem { Label("Settings", systemImage: "gearshape") }
+      .tabItem { Label("Settings", systemImage: "gearshape").environment(\.symbolVariants, .none) }
       .tag(Tab.settings)
     }
     .tint(OA.accent)
@@ -189,6 +202,18 @@ struct TabShell: View {
       if inbox == nil { inbox = InboxModel(source: env.source) }
       if library == nil { library = LibraryModel(source: env.source) }
       if settings == nil { settings = SettingsModel(source: env.settingsSource) }
+    }
+    .task {
+      guard let inbox else { return }
+      // The Inbox badge shows on every tab, so load it even when another tab opens first.
+      if tab != .inbox, inbox.state == .idle { await inbox.load() }
+      #if DEBUG
+      // Demo screenshots show the DoR's inbox state: the first ask's option picked.
+      if LaunchOptions.demoMode, tab == .inbox {
+        if inbox.state != .loaded { await inbox.load() }
+        inbox.pick(itemId: "i-dor-ask", optionId: "ready")
+      }
+      #endif
     }
   }
 }

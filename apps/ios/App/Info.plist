@@ -37,6 +37,8 @@
 	<string>Open Artifacts uses the microphone when you dictate a comment.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Open Artifacts turns your dictated comments into text, on your iPhone when it can.</string>
+	<key>UIDesignRequiresCompatibility</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

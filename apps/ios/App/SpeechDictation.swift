@@ -24,8 +24,25 @@ final class SpeechDictation {
   /// Start (or resume) dictation on top of `base`.
   func start(base: String) async {
     state.begin(base: base)
+    #if DEBUG
+    if LaunchOptions.demoMode { return playDemo() }
+    #endif
     await listen()
   }
+
+  #if DEBUG
+  /// Demo screenshots: the DoR's dictation states without a microphone
+  /// (`-OADemoScreen voice|voice-review|voice-denied`).
+  private func playDemo() {
+    let screen = LaunchOptions.demoScreen
+    guard screen != "voice-denied" else { return state.permission(granted: false) }
+    state.permission(granted: true)
+    state.partial("@Product highlight the 2.8x conversion rate in Slide 4 and add a quick note on iPhone beta timing.")
+    for v in [0.35, 0.7, 0.5, 0.95, 0.6, 0.8, 0.4] { state.level(v) }
+    state.tick(6)
+    if screen == "voice-review" { state.stop() }
+  }
+  #endif
 
   /// "Dictate more" from review.
   func resume() async {
