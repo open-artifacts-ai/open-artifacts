@@ -313,6 +313,66 @@ describe("Memory row menu Always-on toggle and nested rail project (#4478)", () 
     expect(router.state.location.searchStr).toContain("thread=Thread0000001");
   });
 
+  it("a refused Make Always-on shows the server's message and leaves the row alone", async () => {
+    serveProject();
+    server.use(
+      http.post(`*/api/v1/artifacts/${onDemandPage.id}/memory-always-on`, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: "memory_full",
+              message: "Always-on is full (8,000 chars). Trim a rule first.",
+            },
+          },
+          { status: 409 },
+        ),
+      ),
+    );
+    const router = mount(`/f/${MEMORY_PROJ_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "open-artifacts" });
+    const menu = await openMenu(onDemandPage.id);
+    fireEvent.click(within(menu).getByText("Make Always-on"));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Always-on is full (8,000 chars). Trim a rule first.",
+    );
+    expect(router.state.location.pathname).toBe(`/f/${MEMORY_PROJ_ID}`);
+    expect(rowOf(onDemandPage.id)).not.toHaveAttribute("data-memory-always-on");
+  });
+
+  it("the Always-on menu item is disabled while the request is in flight, and a demote shows a brief confirmation", async () => {
+    serveProject();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    server.use(
+      http.post(
+        `*/api/v1/artifacts/${alwaysOnPage.id}/memory-always-on`,
+        async () => {
+          await gate;
+          return HttpResponse.json({ id: alwaysOnPage.id, alwaysOn: false });
+        },
+      ),
+    );
+    mount(`/f/${MEMORY_PROJ_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "open-artifacts" });
+    const menu = await openMenu(alwaysOnPage.id);
+    fireEvent.click(within(menu).getByText("Remove from Always-on"));
+    const menu2 = await openMenu(alwaysOnPage.id);
+    await waitFor(() =>
+      expect(
+        menu2.querySelector("[data-memory-menu-always-on]"),
+      ).toBeDisabled(),
+    );
+    release();
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-memory-notice="info"]'),
+      ).toHaveTextContent("Removed Terseness (standing rule) from Always-on."),
+    );
+  });
+
   it("a non-owner gets no row menu at all", async () => {
     serveProject("viewer");
     mount(`/f/${MEMORY_PROJ_ID}`);

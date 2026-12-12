@@ -13,8 +13,8 @@ import { logWarn } from "../log.js";
 import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
 import {
   demoteMemoryAlwaysOn,
-  forgetMemory as forgetMemoryCore,
   findPendingMemoryAlwaysOnProposal,
+  forgetMemory as forgetMemoryCore,
   memoryItemForAlwaysOnToggle,
   type RequestCaller,
   saveMemoryCore,

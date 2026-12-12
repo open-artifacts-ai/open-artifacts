@@ -149,6 +149,7 @@ const API = [
   "ensureProjectFolder",
   "findFolderMoveConfirmByCard",
   "findMemoryAlwaysOnProposalByCard",
+  "findPendingMemoryAlwaysOnProposal",
   "folderCommenterSql",
   "folderLevel",
   "folderName",

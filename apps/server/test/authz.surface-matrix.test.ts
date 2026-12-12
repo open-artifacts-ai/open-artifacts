@@ -493,6 +493,10 @@ const STREAM_SURFACES = new Set([
 /** #1218: memory.enabled defaults to false; its /mcp L2 tools fail closed (404). */
 const MEMORY_OFF = true;
 const MEMORY_SURFACES = new Set(["mcp memory_search", "mcp memory_read"]);
+/** #4478: with memory.enabled off, the Always-on toggle route answers 404 to everyone. */
+const MEMORY_OFF_ROUTES = new Set([
+  "POST /api/v1/artifacts/:id/memory-always-on",
+]);
 const BUS_OFF_ROUTES = new Set([
   "GET /api/v1/bus/ping",
   "POST /api/v1/bus/roles",
@@ -636,6 +640,7 @@ describe("artifact surfaces, dataWriters editors (#681)", () => {
  */
 const switchedOff = (route: string) => {
   if (BUS_OFF && BUS_OFF_ROUTES.has(route)) return true;
+  if (MEMORY_OFF && MEMORY_OFF_ROUTES.has(route)) return true;
   const p = ROUTE_POLICY[route];
   return !!p && "org" in p && !!p.offWhen && featuresOf(E).includes(p.offWhen);
 };

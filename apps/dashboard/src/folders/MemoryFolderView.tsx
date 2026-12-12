@@ -76,6 +76,8 @@ type MemoryItemProps = {
     destName: string,
   ) => void;
   onDeleted: (item: ArtifactSummary) => void;
+  /** #4478: a short notice under the list (an error from the server, or a confirmation). */
+  onNotice: (notice: { text: string; error?: boolean }) => void;
   /** The project folder's name, shown as `Project: <name>` on rows inside a project. */
   projectName?: string;
   /** #4441: id of the memory being dragged, to dim its source row. */
@@ -97,6 +99,7 @@ function MemoryItemRow({
   subfolders,
   onMoved,
   onDeleted,
+  onNotice,
   draggingId,
   onItemDragStart,
   onItemDragEnd,
@@ -168,7 +171,18 @@ function MemoryItemRow({
         void navigate({
           to: `/a/${encodeURIComponent(res.proposal.artifactId)}?thread=${encodeURIComponent(res.proposal.threadId)}`,
         } as never);
+      else if (!res.alwaysOn)
+        onNotice({ text: `Removed ${p.title} from Always-on.` });
     },
+    // The server's own words (memory_full, too_large, network errors).
+    onError: (error) =>
+      onNotice({
+        text:
+          error instanceof Error && error.message
+            ? error.message
+            : "Could not change Always-on. Try again.",
+        error: true,
+      }),
   });
 
   const deleteMut = useMutation({
@@ -396,6 +410,7 @@ function MemoryItemRow({
               className="oa-mem-rm-item"
               role="menuitem"
               data-memory-menu-always-on={isAlwaysOn ? "off" : "on"}
+              disabled={alwaysOnMut.isPending}
               onClick={() => {
                 setMenuOpen(false);
                 alwaysOnMut.mutate(!isAlwaysOn);
@@ -501,6 +516,10 @@ export function MemoryFolderView({
   const [toast, setToast] = useState<{
     title: string;
     dest: string;
+  } | null>(null);
+  const [notice, setNotice] = useState<{
+    text: string;
+    error?: boolean;
   } | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   // #4441: the memory being dragged and the cursor, for the floating pill.
@@ -985,6 +1004,7 @@ export function MemoryFolderView({
                     subfolders={subfolders}
                     onMoved={handleMoved}
                     onDeleted={handleDeleted}
+                    onNotice={setNotice}
                     draggingId={memDrag?.id ?? null}
                     onItemDragStart={handleItemDragStart}
                     onItemDragEnd={handleItemDragEnd}
@@ -1023,6 +1043,32 @@ export function MemoryFolderView({
                 cursor: "pointer",
               }}
               onClick={() => setToast(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {notice && (
+          <div
+            className="oa-mem-toast"
+            role={notice.error ? "alert" : "status"}
+            data-memory-notice={notice.error ? "error" : "info"}
+          >
+            <span>{notice.text}</span>
+            <button
+              type="button"
+              style={{
+                border: "1px solid var(--oa-border)",
+                background: "var(--oa-sunken)",
+                color: "var(--oa-text)",
+                borderRadius: 6,
+                height: 26,
+                padding: "0 9px",
+                fontSize: 12,
+                cursor: "pointer",
+              }}
+              onClick={() => setNotice(null)}
             >
               Dismiss
             </button>

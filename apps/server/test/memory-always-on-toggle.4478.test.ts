@@ -204,11 +204,9 @@ describe("#4478 Always-on toggle", () => {
     );
     expect(anon.status).toBeGreaterThanOrEqual(401);
   });
-  it("a second Make Always-on on a pending item changes nothing (no new version, no new card)", async () => {
+  it("a second Make Always-on on a pending item returns the same card and changes nothing (one version, one card)", async () => {
     const { user, cookie } = await person("p1");
     const saved = await save(user, `pend-${tag}`);
-    const first = await toggle(cookie, saved.id, true);
-    expect(first.status).toBe(200);
     const versionOf = async () =>
       (
         await env.DB.prepare(
@@ -217,14 +215,58 @@ describe("#4478 Always-on toggle", () => {
           .bind(saved.id)
           .first<{ v: number }>()
       )?.v;
+    const first = await toggle(cookie, saved.id, true);
+    expect(first.status).toBe(200);
+    const one = (await first.json()) as MemoryAlwaysOnToggleOutput;
     const v1 = await versionOf();
     const second = await toggle(cookie, saved.id, true);
     expect(second.status).toBe(200);
-    expect(((await second.json()) as MemoryAlwaysOnToggleOutput).proposal).toBe(
-      undefined,
-    );
+    const two = (await second.json()) as MemoryAlwaysOnToggleOutput;
+    expect(two.proposal).toEqual(one.proposal);
+    expect(two.alwaysOn).toBe(false);
     expect(await versionOf()).toBe(v1);
     expect(await pendingCount(saved.id)).toBe(1);
+    const cards = await env.DB.prepare(
+      "select count(*) as n from memory_always_on_proposals where artifact_id = ?",
+    )
+      .bind(saved.id)
+      .first<{ n: number }>();
+    expect(cards?.n).toBe(1);
+  });
+
+  it("Remove from Always-on on a pending item withdraws the proposal and its Ask card", async () => {
+    const { user, cookie } = await person("w1");
+    const saved = await save(user, `wd-${tag}`);
+    const made = (await (
+      await toggle(cookie, saved.id, true)
+    ).json()) as MemoryAlwaysOnToggleOutput;
+    expect(made.proposal?.status).toBe("pending");
+    const res = await toggle(cookie, saved.id, false);
+    expect(res.status).toBe(200);
+    expect(await pendingCount(saved.id)).toBe(0);
+    const st = await env.DB.prepare(
+      "select status from memory_always_on_proposals where id = ?",
+    )
+      .bind(made.proposal?.proposalId)
+      .first<{ status: string }>();
+    expect(st?.status).toBe("rejected");
+    expect((await row(saved.id))?.v).toBe(0);
+    // The Ask card is withdrawn: answering it is refused.
+    const p = made.proposal;
+    const answer = await api(
+      app,
+      R.commentAnswer(saved.id, p?.threadId ?? "", p?.commentId ?? ""),
+      cookie,
+      {
+        method: "POST",
+        body: {
+          optionId: `${MEMORY_ALWAYS_ON_CONFIRM_PREFIX}${p?.proposalId}`,
+        },
+      },
+      ON,
+    );
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect((await row(saved.id))?.v).toBe(0);
   });
 
   it("an expired memory is not found for the toggle", async () => {

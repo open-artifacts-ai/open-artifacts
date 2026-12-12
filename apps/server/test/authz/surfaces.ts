@@ -3500,6 +3500,26 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  // #4478: the owner's Always-on toggle on a memory row. The matrix world runs
+  // with memory.enabled off (MEMORY_OFF), where this route answers 404 to
+  // every caller, so every cell must read "deny"; the owner-only rule is
+  // covered with memory on by test/memory-always-on-toggle.4478.test.ts.
+  "POST /api/v1/artifacts/:id/memory-always-on": {
+    refuse: {
+      req: async () => ({
+        path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
+        body: { alwaysOn: false },
+      }),
+      allow: badRequest,
+    },
+    real: {
+      req: () => ({
+        path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
+        body: { alwaysOn: false },
+      }),
+      allow: ok(200),
+    },
+  },
   "POST /api/v1/artifacts/:id/folder": {
     refuse: invalid(),
     real: {
@@ -3831,6 +3851,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/folders/:id/shares", U],
   ["DELETE /api/v1/folders/:id/shares/:email", U],
   ["POST /api/v1/artifacts/:id/folder", U],
+  ["POST /api/v1/artifacts/:id/memory-always-on", U],
   // #3929: unpin drops the caller's own pin row only (no page access needed).
   ["DELETE /api/v1/artifacts/:id/pin", U],
   ["GET /api/v1/spaces", U, [200]],
