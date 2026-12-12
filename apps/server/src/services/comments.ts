@@ -3019,8 +3019,6 @@ async function resolveExtras(
       if (to.some((p) => p.key === key)) continue;
       const a = await find(key);
       if (a) {
-        if (askIn.shape)
-          throw new ApiError("bad_request", "Name people for a sign-off");
         to.push(storedAgent(a));
         asked.push(a);
         continue;
@@ -3032,11 +3030,6 @@ async function resolveExtras(
       if (!user || !(await accessLevel(env, callerOf(user), artifactId)))
         throw unknownKey(key);
       if (to.some((p) => p.key === user.id)) continue;
-      if (
-        askIn.shape &&
-        (isGuestRole(user.role) || capsReads(capOfCaller(callerOf(user))))
-      )
-        throw new ApiError("bad_request", "Guests cannot sign off");
       to.push({ kind: "user", key: user.id });
     }
     // #2381: who decides. Default: the asker's own user (nothing stored). Naming
@@ -3094,8 +3087,6 @@ async function resolveExtras(
           : undefined;
     // #2864: no ask needs a passkey for now, so the server sets no `confirm`.
     ask = {
-      ...(askIn.shape ? { shape: askIn.shape } : {}),
-      ...(askIn.signoffAction ? { signoffAction: askIn.signoffAction } : {}),
       ...(opts.memoryProposal ? { memoryProposal: opts.memoryProposal } : {}),
       question: askIn.question,
       options: askIn.options.sort(

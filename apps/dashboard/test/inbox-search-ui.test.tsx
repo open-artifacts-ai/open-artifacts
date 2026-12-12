@@ -10,7 +10,7 @@ import {
 import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyOnlyLiveQuery } from "../src/inbox/searchModel";
 import { installHarness, mount, server } from "./harness";
 
@@ -1679,5 +1679,62 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(subtitle?.textContent).toBe(
       "Manager for Leo (Antigravity) · 8 h ago · collapsed",
     );
+  });
+});
+
+describe("#4515 compact Inbox header on phones", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const stubPhone = (phone: boolean) =>
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: phone && query === "(max-width: 640px)",
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    );
+
+  it("puts Saved filters in the title row on phones, with short sort text and a full accessible name", async () => {
+    stubPhone(true);
+    setupMock({ searchV2: true });
+    mount("/inbox");
+    await screen.findByRole("combobox", { name: "Search inbox query" });
+
+    const saved = screen.getByRole("button", { name: /Saved filters/ });
+    expect(saved.closest(".oa-ib-head")).not.toBeNull();
+    expect(saved.closest(".oa-ib-tabbar")).toBeNull();
+    expect(
+      document.querySelectorAll("[data-inbox-saved-trigger]"),
+    ).toHaveLength(1);
+
+    const sort = screen.getByRole("button", { name: "Sort: Newest first" });
+    expect(sort.querySelector(".oa-ib-mob-only")?.textContent).toBe("Newest");
+    expect(sort.querySelector(".oa-ib-mob-hide")?.textContent?.trim()).toBe(
+      "Sort: Newest first",
+    );
+    const date = document.querySelector('[data-inbox-group="date"]');
+    expect(date?.querySelector(".oa-ib-mob-hide")?.textContent).toBe("Group: ");
+  });
+
+  it("keeps Saved filters at the right of the tab bar on desktop", async () => {
+    stubPhone(false);
+    setupMock({ searchV2: true });
+    mount("/inbox");
+    await screen.findByRole("combobox", { name: "Search inbox query" });
+
+    const saved = screen.getByRole("button", { name: /Saved filters/ });
+    expect(saved.closest(".oa-ib-tabbar")).not.toBeNull();
+    expect(saved.closest(".oa-ib-head")).toBeNull();
+    expect(
+      document.querySelector("[data-inbox-shortcuts-trigger]"),
+    ).not.toBeNull();
   });
 });

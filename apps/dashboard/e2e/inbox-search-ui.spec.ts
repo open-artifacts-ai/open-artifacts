@@ -582,12 +582,11 @@ for (const vp of [
       await checkNoOverflow(page, vp.width);
 
       if (vp.width === 390) {
-        const box = await searchInput.boundingBox();
-        expect(box?.height ?? 0).toBeGreaterThanOrEqual(40);
+        // #4515: compact 28px phone controls (sizes covered in detail below).
         const groupBtnBox = await page
           .locator('[data-inbox-group="page"]')
           .boundingBox();
-        expect(groupBtnBox?.height ?? 0).toBeGreaterThanOrEqual(40);
+        expect(groupBtnBox?.height ?? 0).toBeGreaterThanOrEqual(22);
       } else {
         await expect(
           page.locator('[data-inbox-preset-count="blocking-now"]'),
@@ -608,15 +607,20 @@ for (const vp of [
       }
       await saveShot(page, `02-default-live-away-${vp.label}-${theme}`);
 
-      // Quiet ? button toggles Keyboard Shortcuts popover cleanly.
+      // Quiet ? button toggles Keyboard Shortcuts popover cleanly (#4515:
+      // hidden on phones, which have no keyboard).
       const helpBtn = page.locator("[data-inbox-shortcuts-trigger]");
-      await helpBtn.click();
-      const shortcutsPop = page.locator("[data-inbox-shortcuts-popover]");
-      await expect(shortcutsPop).toBeVisible();
-      await checkNoOverflow(page, vp.width);
-      await saveShot(page, `02b-shortcuts-popover-${vp.label}-${theme}`);
-      await page.keyboard.press("Escape");
-      await expect(shortcutsPop).toBeHidden();
+      if (vp.width === 390) {
+        await expect(helpBtn).toBeHidden();
+      } else {
+        await helpBtn.click();
+        const shortcutsPop = page.locator("[data-inbox-shortcuts-popover]");
+        await expect(shortcutsPop).toBeVisible();
+        await checkNoOverflow(page, vp.width);
+        await saveShot(page, `02b-shortcuts-popover-${vp.label}-${theme}`);
+        await page.keyboard.press("Escape");
+        await expect(shortcutsPop).toBeHidden();
+      }
 
       // Open autocomplete popover.
       await searchInput.click();
@@ -682,6 +686,104 @@ for (const vp of [
       await expect(searchInput).toHaveValue("");
       await expect(page.locator("[data-inbox-save-query]")).toBeVisible();
       await saveShot(page, `06-preset-blocking-${vp.label}-${theme}`);
+    });
+  }
+}
+
+// #4515: compact Inbox header. Phone: title + Date|Page + sort + saved on one
+// 32px row with 28px controls, no ? button, 34px tabs and filter, 28px chips
+// and pager, no live/away suffix. Desktop: prefixes, ? and tab-bar Saved filters.
+for (const vp of [
+  { width: 390, height: 844, label: "mobile-390" },
+  { width: 1280, height: 800, label: "desktop-1280" },
+]) {
+  for (const theme of ["light", "dark"] as const) {
+    test(`#4515 compact header at ${vp.label} ${theme}`, async ({ page }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await mockInboxEnv(page, { searchV2: true, foldersEnabled: true });
+      await page.goto("/inbox?mock=off");
+      await expect(
+        page.getByRole("combobox", { name: "Search inbox query" }),
+      ).toBeVisible();
+
+      const head = page.locator(".oa-ib-head");
+      const title = head.locator(".oa-ib-title");
+      const seg = head.locator(".oa-ib-seg");
+      const sort = page.locator("[data-inbox-sort-trigger]");
+      const saved = page.locator("[data-inbox-saved-trigger]");
+      const help = page.locator("[data-inbox-shortcuts-trigger]");
+      const pager = page.locator(".oa-ib-pager-btn").first();
+      const box = async (l: ReturnType<Page["locator"]>) => {
+        const b = await l.boundingBox();
+        if (!b) throw new Error("no box");
+        return b;
+      };
+
+      if (vp.width === 390) {
+        await expect(help).toBeHidden();
+        await expect(head.locator("[data-inbox-saved-trigger]")).toBeVisible();
+        await expect(sort).toHaveText(/^\s*Newest\s*$/, { useInnerText: true });
+        await expect(sort).toHaveAccessibleName("Sort: Newest first");
+        await expect(saved).toHaveAccessibleName(/^Saved filters/);
+        await expect(page.locator('[data-inbox-group="date"]')).toHaveText(
+          "Date",
+          { useInnerText: true },
+        );
+        await expect(page.getByText(/live, \d+ away/)).toBeHidden();
+
+        const t = await box(title);
+        const centre = t.y + t.height / 2;
+        for (const c of [seg, sort, saved]) {
+          const b = await box(c);
+          expect(Math.round(b.height)).toBe(28);
+          expect(Math.abs(b.y + b.height / 2 - centre)).toBeLessThanOrEqual(2);
+        }
+        expect((await box(head)).height).toBeLessThanOrEqual(32);
+        expect(
+          Math.round(
+            (await box(page.locator(".oa-ib-tab-btn").first())).height,
+          ),
+        ).toBe(34);
+        expect(
+          Math.round((await box(page.locator(".oa-ib-filter-bar"))).height),
+        ).toBe(34);
+        expect(
+          Math.round(
+            (await box(page.locator(".oa-ib-preset-pill").first())).height,
+          ),
+        ).toBe(28);
+        const p = await box(pager);
+        expect([Math.round(p.width), Math.round(p.height)]).toEqual([28, 28]);
+        const bar = await box(page.locator(".oa-ib-list-toolbar").first());
+        expect(bar.height).toBeLessThanOrEqual(36);
+      } else {
+        await expect(help).toBeVisible();
+        await expect(
+          page.locator(".oa-ib-tabbar [data-inbox-saved-trigger]"),
+        ).toBeVisible();
+        await expect(sort).toHaveText(/^\s*Sort: Newest first\s*$/, {
+          useInnerText: true,
+        });
+        await expect(page.locator('[data-inbox-group="date"]')).toHaveText(
+          "Group: Date",
+          { useInnerText: true },
+        );
+        await expect(page.getByText(/3 live, 2 away/)).toBeVisible();
+      }
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `4515-header-${vp.label}-${theme}`);
+
+      // Saved filters still opens its popover from its new home, in view.
+      await saved.click();
+      const pop = page.locator("[data-inbox-saved-popover]");
+      await expect(pop).toBeVisible();
+      const pb = await box(pop);
+      expect(pb.x).toBeGreaterThanOrEqual(0);
+      expect(pb.x + pb.width).toBeLessThanOrEqual(vp.width);
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `4515-saved-popover-${vp.label}-${theme}`);
     });
   }
 }

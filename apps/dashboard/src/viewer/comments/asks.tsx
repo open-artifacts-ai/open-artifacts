@@ -29,7 +29,6 @@ import {
   answerError,
   useAnswerAsk,
   useCommentErrorCtx,
-  useReaskSplit,
   useTakeBackAsk,
   useWithdrawAsk,
 } from "../../api/comments";
@@ -68,7 +67,7 @@ import {
 } from "./ownWords";
 import { PassAsk, PassFace } from "./PassAsk";
 import { PersonCard } from "./PersonCard";
-import { isPersonKey, isRoleKey, useMentionCandidates } from "./people";
+import { isPersonKey, isRoleKey } from "./people";
 import { OptionPicture } from "./pictures/view";
 import { onViewport } from "./viewport";
 
@@ -94,76 +93,6 @@ export const extrasBody = (x: Extras) => ({
 
 type AskT = NonNullable<CommentT["ask"]>;
 
-export function SignoffSummary({ ask }: { ask: AskT }) {
-  const picks = ask.picks ?? [];
-  const ready = picks.filter((p) => p.optionId === "ready").length;
-  return (
-    <div className="flex flex-col gap-1">
-      <strong>
-        {ask.signoffState === "ready"
-          ? "Everyone is Ready"
-          : ask.signoffState === "split"
-            ? "Split"
-            : "Everyone signs off"}{" "}
-        · {ready} of {ask.to.length} Ready
-      </strong>
-      <ul className="m-0 list-none p-0">
-        {ask.to.map((person) => {
-          const pick = picks.find((p) => p.by.id === person.id);
-          return (
-            <li key={person.id}>
-              {person.me ? "You" : person.name} ·{" "}
-              {pick?.optionId === "ready"
-                ? "Ready"
-                : pick?.optionId === "not_yet"
-                  ? `Not yet — ${pick.reason}`
-                  : "Waiting"}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
-const COUNT_WORD = [
-  "zero",
-  "one",
-  "two",
-  "three",
-  "four",
-  "five",
-  "six",
-  "seven",
-  "eight",
-  "nine",
-  "ten",
-];
-
-/** Design 72J9, "2 Shapes": the small mono tag at the right of a header or a person's row. */
-function SignoffTag({
-  tone,
-  children,
-}: {
-  tone: "ok" | "warn" | "quiet";
-  children: ReactNode;
-}) {
-  return (
-    <span
-      data-signoff-tag=""
-      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] leading-normal font-medium ${
-        tone === "ok"
-          ? "bg-[var(--oa-success-soft)] text-[var(--oa-success-fg)]"
-          : tone === "warn"
-            ? "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"
-            : "bg-[var(--oa-chrome)] text-muted-foreground"
-      }`}
-    >
-      {children}
-    </span>
-  );
-}
-
 /**
  * #3798, mock 72J9 ".av": a sign-off row's face is a 22px filled round avatar
  * with one white letter, coloured from the presence palette, stable per person.
@@ -188,63 +117,34 @@ function SignoffFace({ a }: { a: CommentAuthor }) {
   );
 }
 
-/** Design 72J9, "2 Shapes", "Everyone signs off": the header, one row per person, and a split's "Not decided" line. */
-export function SignoffRows({
-  ask,
-  reask,
-}: {
-  ask: AskT;
-  /** The asker's way out of a split: "Close and ask one person". */
-  reask?: ReactNode;
-}) {
+/**
+ * #4510: a sign-off ask stored before sign-offs were retired. Read-only: the
+ * question, a plain "Sign-off (retired)" line, and the recorded votes (who,
+ * Ready or Not yet, and the reason if any). No buttons, no inputs.
+ */
+export function RetiredSignoffRows({ ask }: { ask: AskT }) {
   const picks = ask.picks ?? [];
-  const n = ask.to.length;
-  const ready = picks.filter((p) => p.optionId === "ready").length;
-  const split = ask.signoffState === "split";
-  const word =
-    n === 1 ? "One person" : n === 2 ? "Both" : `All ${COUNT_WORD[n] ?? n}`;
-  const names = ask.to
-    .filter(
-      (person) =>
-        picks.find((p) => p.by.id === person.id)?.optionId === "not_yet",
-    )
-    .map((person) => person.name);
-  const pending = ask.to
-    .filter((person) => !picks.some((p) => p.by.id === person.id))
-    .map((person) => person.name);
-  const list = (xs: string[]) =>
-    xs.length > 1
-      ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`
-      : (xs[0] ?? "");
-  // v13's sentence when every other signer is Ready; otherwise it also names
-  // each signer who has not answered, since the split is not decided until
-  // they sign too.
-  const who =
-    pending.length === 0
-      ? `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready`
-      : `${list(names)} ${names.length > 1 ? "change" : "changes"} to Ready and ${list(pending)} ${pending.length > 1 ? "sign" : "signs"} off`;
   return (
-    <div className="flex flex-col" data-signoff="">
-      <div
-        data-signoff-head=""
-        className={`mb-[10px] flex flex-wrap items-center gap-x-[10px] gap-y-[6px] rounded-lg bg-[var(--oa-chrome)] px-[9px] py-[7px] ${TXT} text-[var(--oa-text-2)]`}
+    <div className="flex flex-col" data-signoff-retired="">
+      <p
+        data-signoff-retired-line=""
+        className={`m-0 mb-[10px] rounded-lg bg-[var(--oa-chrome)] px-[9px] py-[7px] ${TXT} text-[var(--oa-text-2)]`}
       >
-        <span className="inline-flex items-center gap-[5px]">
-          <b className="font-semibold text-foreground">{word}</b>{" "}
-          {n === 1 ? "signs off" : "sign off"}
-        </span>
-        <SignoffTag tone={split ? "warn" : "quiet"}>
-          {split ? "Split" : `${ready} of ${n}`}
-        </SignoffTag>
-      </div>
+        Sign-off (retired)
+      </p>
       <ul className="m-0 list-none p-0">
         {ask.to.map((person) => {
           const pick = picks.find((p) => p.by.id === person.id);
+          const vote =
+            pick?.optionId === "ready"
+              ? "Ready"
+              : pick?.optionId === "not_yet"
+                ? "Not yet"
+                : "No vote";
           return (
             <li
               key={person.id}
               data-signoff-row=""
-              data-signoff-me={person.me ? "" : undefined}
               className="flex items-center gap-2 border-0 border-t border-solid border-[var(--oa-divider)] py-2 text-[length:var(--oa-text-md)]"
             >
               <SignoffFace a={person} />
@@ -260,27 +160,16 @@ export function SignoffRows({
                   </small>
                 )}
               </span>
-              {pick?.optionId === "ready" ? (
-                <SignoffTag tone="ok">✓ Ready</SignoffTag>
-              ) : pick?.optionId === "not_yet" ? (
-                <SignoffTag tone="warn">Not yet</SignoffTag>
-              ) : (
-                // Every signer without a pick is still Waiting, split or not.
-                <SignoffTag tone="quiet">Waiting</SignoffTag>
-              )}
+              <span
+                data-signoff-vote=""
+                className="shrink-0 whitespace-nowrap font-[family-name:var(--oa-font-mono)] text-[11px] text-muted-foreground"
+              >
+                {vote}
+              </span>
             </li>
           );
         })}
       </ul>
-      {split && names.length > 0 && (
-        <div
-          data-signoff-undecided=""
-          className={`mt-[10px] flex flex-wrap items-center gap-2 ${TXT} text-[var(--oa-text-2)]`}
-        >
-          <span>Not decided. It's decided when {who}.</span>
-          {reask}
-        </div>
-      )}
     </div>
   );
 }
@@ -1299,94 +1188,6 @@ function DecidedTag({ by }: { by: string }) {
   );
 }
 
-function ReaskSplit({
-  artifactId,
-  thread,
-  comment,
-  inline = false,
-}: {
-  artifactId: string;
-  thread: string;
-  comment: string;
-  inline?: boolean;
-}) {
-  const reask = useReaskSplit(artifactId);
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [decider, setDecider] = useState("");
-  const candidates = useMentionCandidates(
-    artifactId,
-    search,
-    open,
-    thread,
-    comment,
-  );
-  if (!open)
-    return inline ? (
-      <button
-        type="button"
-        className="cursor-pointer border-0 bg-transparent p-0 font-[inherit] text-[length:var(--oa-text-sm)] text-[var(--oa-accent-fg)] underline"
-        onClick={() => setOpen(true)}
-      >
-        Close and ask one person
-      </button>
-    ) : (
-      <Button size="xs" variant="link" onClick={() => setOpen(true)}>
-        Close and ask one person
-      </Button>
-    );
-  return (
-    <form
-      className={inline ? "grid w-full gap-1" : "grid gap-1"}
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (decider) reask.mutate({ thread, comment, decider });
-      }}
-    >
-      <label>
-        Who should decide?
-        <input
-          className="block rounded border p-1"
-          placeholder="Search by name"
-          value={search}
-          onChange={(e) => {
-            setSearch(e.target.value);
-            setDecider("");
-          }}
-        />
-      </label>
-      <select
-        aria-label="New decider"
-        value={decider}
-        onChange={(e) => setDecider(e.target.value)}
-      >
-        <option value="">Choose an editor</option>
-        {candidates.items
-          .filter((p) => p.id)
-          .map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-      </select>
-      <div>
-        <Button size="xs" type="submit" disabled={!decider || reask.isPending}>
-          Close and re-ask
-        </Button>
-        <Button
-          size="xs"
-          variant="link"
-          type="button"
-          onClick={() => setOpen(false)}
-        >
-          Cancel
-        </Button>
-      </div>
-      {reask.isError && <p role="alert">{answerError(reask.error)}</p>}
-    </form>
-  );
-}
-
 /** #4401: 2-step inline withdraw control for asks.tsx (Comments drawer). */
 function WithdrawAskControl({
   artifactId,
@@ -1643,152 +1444,7 @@ export function AskBlock({
           <Markdown body={ask.question} />
         </div>
         {body && <AskContext c={c} body={body} />}
-        {askCardsV2 ? (
-          ask.signoffState === "ready" ? (
-            <SignoffSummary ask={ask} />
-          ) : (
-            <SignoffRows
-              ask={ask}
-              reask={
-                ask.canReask && (
-                  <ReaskSplit
-                    inline
-                    artifactId={artifactId}
-                    thread={thread.id}
-                    comment={c.id}
-                  />
-                )
-              }
-            />
-          )
-        ) : (
-          <>
-            <SignoffSummary ask={ask} />
-            {ask.canReask && (
-              <ReaskSplit
-                artifactId={artifactId}
-                thread={thread.id}
-                comment={c.id}
-              />
-            )}
-          </>
-        )}
-        {ask.canSignOff && (
-          <div
-            className={
-              askCardsV2 ? "mt-0.5 flex flex-col gap-2" : "flex flex-col gap-2"
-            }
-            {...(askCardsV2 ? { "data-signoff-actions": "" } : {})}
-          >
-            <div className="flex gap-2">
-              <Button
-                size="sm"
-                disabled={myPickOf(ask)?.optionId === "ready"}
-                onClick={() => {
-                  setErr(null);
-                  onAnswerError?.(null);
-                  setOwnOpen(false);
-                  const seq = ++mutSeqRef.current;
-                  answer.mutate(
-                    { thread: thread.id, comment: c.id, optionId: "ready" },
-                    {
-                      onError: (e) => {
-                        if (seq !== mutSeqRef.current) return;
-                        setErr(e);
-                      },
-                    },
-                  );
-                }}
-              >
-                Ready
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  setOwnText(myPickOf(ask)?.reason ?? "");
-                  setOwnOpen(true);
-                }}
-              >
-                Not yet
-              </Button>
-            </div>
-            {ownOpen && (
-              <form
-                className="flex flex-col gap-1"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const reason = ownText.trim();
-                  if (!reason) return;
-                  setErr(null);
-                  onAnswerError?.(null);
-                  setOwnOpen(false);
-                  const seq = ++mutSeqRef.current;
-                  answer.mutate(
-                    {
-                      thread: thread.id,
-                      comment: c.id,
-                      optionId: "not_yet",
-                      reason,
-                    },
-                    {
-                      onError: (e) => {
-                        if (seq !== mutSeqRef.current) return;
-                        setOwnOpen(true);
-                        setErr(e);
-                      },
-                      onSuccess: () => {
-                        if (seq !== mutSeqRef.current) return;
-                        setOwnOpen(false);
-                      },
-                    },
-                  );
-                }}
-              >
-                <label>
-                  What needs to change?
-                  <input
-                    className="block w-full rounded border p-1"
-                    maxLength={280}
-                    required
-                    value={ownText}
-                    onChange={(e) => setOwnText(e.target.value)}
-                  />
-                </label>
-                <div className="flex gap-2">
-                  <Button size="xs" type="submit" disabled={!ownText.trim()}>
-                    Send reason
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="link"
-                    type="button"
-                    onClick={() => setOwnOpen(false)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-        {err != null && <p role="alert">{answerError(err, errCtx)}</p>}
-        {askCardsV2 ? (
-          ask.signoffState !== "split" && (
-            <p
-              data-signoff-footnote=""
-              className={`m-0 mt-0.5 text-[13px] ${MUTED}`}
-            >
-              {ask.signoffAction
-                ? `Signing off is a record. It doesn't ${ask.signoffAction}.`
-                : "Sign-off records readiness. Actions need a separate ask."}
-            </p>
-          )
-        ) : (
-          <small>
-            Sign-off records readiness. Actions need a separate ask.
-          </small>
-        )}
+        <RetiredSignoffRows ask={ask} />
       </section>
     );
   if (memoryEnabled && isAlwaysOnMemoryAsk(ask) && ask.memoryProposal) {

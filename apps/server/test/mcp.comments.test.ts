@@ -845,8 +845,8 @@ describe("add_comment with an ask (#1535)", () => {
         yes: false,
       }),
     ]);
+    // #4510: a create can no longer carry shape signoff, so store one as an older release did.
     const group = await postAsk({
-      shape: "signoff",
       question: "Launch review?",
       to: [{ key: "me" }],
       options: [
@@ -854,6 +854,15 @@ describe("add_comment with an ask (#1535)", () => {
         { id: "not_yet", label: "Not yet" },
       ],
     });
+    await runInDurableObject(
+      runtimeStub(env, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        state.storage.sql.exec(
+          "update comment_asks set shape = 'signoff' where comment_id = ?",
+          group.commentId,
+        );
+      },
+    );
     await decide(group, { optionId: "ready" });
     expect((await find({ q: "Launch review" })).entries).toEqual([
       expect.objectContaining({
@@ -1579,10 +1588,9 @@ describe("add_comment with an ask (#1535)", () => {
     expect(answered.status).toBe(200);
   });
 
-  it("signoffAction round-trips on a sign-off and is refused as invalid input elsewhere (#3798)", async () => {
+  it("add_comment refuses a create with shape signoff or signoffAction, naming the retirement (#4510)", async () => {
     const id = await pub();
     const signoff = {
-      shape: "signoff",
       question: "Open?",
       to: [{ key: "me" }],
       options: [
@@ -1590,26 +1598,24 @@ describe("add_comment with an ask (#1535)", () => {
         { id: "not_yet", label: "Not yet" },
       ],
     };
-    const ok = sc<{ thread: Thread }>(
-      await tool(owner.client, "add_comment", {
+    for (const extra of [
+      { shape: "signoff" },
+      { shape: "signoff", signoffAction: "open the waitlist" },
+      { signoffAction: "open the waitlist" },
+    ]) {
+      const r = await tool(owner.client, "add_comment", {
         id,
         body: "Sign off",
-        ask: { ...signoff, signoffAction: " open the waitlist " },
-        verbose: true,
-      }),
-    );
-    expect(ok.thread.comments[0]?.ask?.signoffAction).toBe("open the waitlist");
+        ask: { ...signoff, ...extra },
+      });
+      expect(r.isError).toBe(true);
+      expect(textOf(r)).toMatch(/Sign-off asks are retired/);
+      expect(textOf(r)).toMatch(/request_signatures/);
+    }
     const listed = sc<{ threads: Thread[] }>(
-      await tool(owner.client, "list_comments", { id, threadId: ok.thread.id }),
+      await tool(owner.client, "list_comments", { id }),
     );
-    expect(JSON.stringify(listed)).toContain("open the waitlist");
-    const plain = await tool(owner.client, "add_comment", {
-      id,
-      body: "q",
-      ask: { ...ASK(["me"]), signoffAction: "open the waitlist" },
-    });
-    expect(plain.isError).toBe(true);
-    expect(textOf(plain)).toMatch(/signoffAction only applies to a sign-off/);
+    expect(listed.threads).toHaveLength(0);
   });
 
   it("`me` addresses the caller's own person, stored as the user id (#3066)", async () => {
