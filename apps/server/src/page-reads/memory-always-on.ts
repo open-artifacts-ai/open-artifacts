@@ -198,6 +198,22 @@ export async function findMemoryAlwaysOnProposalByCard(
     .first<MemoryAlwaysOnProposalRow>();
 }
 
+/** #4478: the newest still-pending proposal on one of the owner's memories, if any. */
+export async function findPendingMemoryAlwaysOnProposal(
+  env: Env,
+  userId: string,
+  artifactId: string,
+): Promise<MemoryAlwaysOnProposalRow | null> {
+  return await env.DB.prepare(
+    `select ${PROPOSAL_COLS}
+       from memory_always_on_proposals
+      where artifact_id = ?1 and user_id = ?2 and status = 'pending'
+      order by created_at desc, id desc limit 1`,
+  )
+    .bind(artifactId, userId)
+    .first<MemoryAlwaysOnProposalRow>();
+}
+
 /** The Ask card a superseded always-on proposal was bound to (#4354). */
 export type MemoryAlwaysOnCardRef = {
   proposalId: string;

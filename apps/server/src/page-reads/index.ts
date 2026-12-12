@@ -321,6 +321,7 @@ export {
   deletePendingMemoryAlwaysOnProposal,
   discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
+  findPendingMemoryAlwaysOnProposal,
   listRejectedMemoryAlwaysOnCards,
   type MemoryAlwaysOnCardRef,
   isDiscardedV1ProposalOption,

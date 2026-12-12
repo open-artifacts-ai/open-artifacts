@@ -6,13 +6,15 @@ import type {
   SaveMemoryInput,
   SaveMemoryOutput,
 } from "@oa/shared";
+import { viewerPath } from "@oa/shared";
 import type { Env } from "../env.js";
-import { ApiError } from "../http/errors.js";
+import { ApiError, appOrigin } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
 import {
   demoteMemoryAlwaysOn,
   forgetMemory as forgetMemoryCore,
+  findPendingMemoryAlwaysOnProposal,
   memoryItemForAlwaysOnToggle,
   type RequestCaller,
   saveMemoryCore,
@@ -151,7 +153,9 @@ export async function forgetMemory(
  * #4478: the owner's row-menu Always-on toggle. `alwaysOn: true` goes through
  * the same save path agents use, so it opens the Ask card and the budget checks
  * run exactly as for an agent proposal (the rule stays off until the owner
- * confirms there). `false` demotes at once and leaves every other memory alone.
+ * confirms there); a repeat while one is pending returns that same card. `false`
+ * demotes at once, withdraws any pending proposal and its Ask card, and leaves
+ * every other memory alone.
  * Only the owner's own memory resolves; anyone else gets the same not-found.
  */
 export async function setMemoryAlwaysOn(
@@ -163,10 +167,28 @@ export async function setMemoryAlwaysOn(
 ): Promise<MemoryAlwaysOnToggleOutput> {
   const item = await memoryItemForAlwaysOnToggle(env, user.id, id);
   if (!item) throw new ApiError("not_found", "Not found");
-  // Already in the asked state: nothing to change. A pending item already has
-  // its Ask card open, so a second Make Always-on must not churn versions/cards.
-  if (alwaysOn && (item.alwaysOn || item.pending))
-    return { id, alwaysOn: item.alwaysOn };
+  if (alwaysOn && item.alwaysOn) return { id, alwaysOn: true };
+  // A proposal is already pending: hand back its existing Ask card so a second
+  // Make Always-on opens nothing new (no version saved, no second card).
+  if (alwaysOn && item.pending) {
+    const open = await findPendingMemoryAlwaysOnProposal(env, user.id, id);
+    return {
+      id,
+      alwaysOn: false,
+      ...(open
+        ? {
+            proposal: {
+              proposalId: open.id,
+              status: "pending" as const,
+              artifactId: open.askArtifactId,
+              threadId: open.threadId,
+              commentId: open.commentId,
+              url: `${appOrigin(env)}${viewerPath(open.askArtifactId)}?thread=${encodeURIComponent(open.threadId)}`,
+            },
+          }
+        : {}),
+    };
+  }
   if (!alwaysOn && !item.alwaysOn && !item.pending)
     return { id, alwaysOn: false };
   if (!alwaysOn) {
