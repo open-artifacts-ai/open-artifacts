@@ -4170,6 +4170,13 @@ export function DesignCanvas({
                 preview?.id === artboard.id ? preview : undefined;
               const position = transient?.position ?? rect;
               const size = transient?.size ?? rect;
+              // Narrow HTML board headers (#4246): drop the src path, then the
+              // device preset, so the name stays readable. Flag off: unchanged.
+              const headerWidth = size.width * viewport.scale;
+              const htmlHeader = htmlEnabled && isDesignHtmlArtboard(artboard);
+              const showPreset =
+                viewport.scale >= 0.65 && (!htmlHeader || headerWidth >= 240);
+              const showSrc = headerWidth >= 300;
               return (
                 <section
                   key={artboard.id}
@@ -4213,8 +4220,11 @@ export function DesignCanvas({
                     }
                   >
                     <span className="truncate">{artboard.name}</span>
-                    {viewport.scale >= 0.65 && (
-                      <span className="font-normal capitalize text-muted-foreground">
+                    {showPreset && (
+                      <span
+                        data-design-board-device=""
+                        className="font-normal capitalize text-muted-foreground"
+                      >
                         {artboard.device}
                       </span>
                     )}
@@ -4231,7 +4241,7 @@ export function DesignCanvas({
                         )}
                         {viewport.scale >= 0.65 && (
                           <>
-                            {liveHtml.has(artboard.id) && (
+                            {liveHtml.has(artboard.id) && showSrc && (
                               <span
                                 data-design-board-src=""
                                 className="truncate font-normal text-muted-foreground"

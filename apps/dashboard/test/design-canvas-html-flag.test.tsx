@@ -66,7 +66,7 @@ const mount = (
   mode = "read-only",
   artboard = board.id,
   value: NonNullable<DesignSource["native"]> = native,
-  pinned = false,
+  pinned: boolean | number = false,
   commitOverride: Record<string, unknown> = {},
   compact = false,
 ) => {
@@ -100,7 +100,13 @@ const mount = (
       cameras={
         [
           pinned
-            ? { [value.layout.value[0]?.id ?? ""]: { x: 32, y: 48, scale: 1 } }
+            ? {
+                [value.layout.value[0]?.id ?? ""]: {
+                  x: 32,
+                  y: 48,
+                  scale: pinned === true ? 1 : pinned,
+                },
+              }
             : {},
           vi.fn(),
         ] as never
@@ -256,6 +262,22 @@ it("flag on: the HTML board shows a kind badge and its src, the plain board does
     "artboards/hero.html",
   );
   expect(container.querySelector("[data-html-shield-chip]")).not.toBeNull();
+});
+
+it("flag on: a narrow HTML board header drops the src path and device preset, keeps the name", () => {
+  // 320px board at 65% zoom renders a 208px header.
+  const { container } = mount(both, "read-only", board.id, native, 0.65);
+  const header = container.querySelector(
+    `#board-${board.id} [data-artboard-select]`,
+  );
+  expect(header?.textContent).toContain("Hero");
+  expect(header?.querySelector("[data-design-board-src]")).toBeNull();
+  expect(header?.querySelector("[data-design-board-device]")).toBeNull();
+  expect(header?.querySelector("[data-design-board-kind]")).not.toBeNull();
+  // The plain board's header is not an HTML header: its preset stays.
+  expect(
+    container.querySelector(`#board-${secondId} [data-design-board-device]`),
+  ).not.toBeNull();
 });
 
 it("flag on: activating a board shows the hint, dims siblings and Esc clears both", () => {
@@ -730,4 +752,42 @@ it("phone with the html flag off: the old pill stays and there is no stepper", (
   ).not.toBeNull();
   expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
   expect(container.querySelector("[data-design-float-pill]")).toBeNull();
+});
+
+it("phone with the html flag on: primitive-only pages keep the pill, a page with an HTML board gets the stepper", () => {
+  const plainOnly = {
+    ...native,
+    layout: field([
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Page 1",
+        boards: [
+          {
+            id: secondId,
+            name: "Plain",
+            device: "desktop" as const,
+            position: { x: 0, y: 0 },
+            elements: [],
+          },
+        ],
+      },
+    ]),
+  } as unknown as NonNullable<DesignSource["native"]>;
+  const first = mount(both, "read-only", secondId, plainOnly, false, {}, true);
+  expect(
+    screen.getByRole("button", { name: "Pages and layers" }),
+  ).not.toBeNull();
+  expect(first.container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(first.container.querySelector("[data-design-stepper]")).toBeNull();
+  first.unmount();
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  expect(container.querySelector("[data-design-stepper]")).not.toBeNull();
 });
