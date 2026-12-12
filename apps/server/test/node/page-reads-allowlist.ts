@@ -414,7 +414,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [88d9a4307cbf] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
-      'TOOL_DEFS [8170c20df39b] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
+      'TOOL_DEFS [f8ae0acd3466] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
       "toolConfig [3df257cf3810] return { title: d.annotations.title, description: des...": 4,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
       "toolConfig [fd6f2236bba6] export const toolConfig = <N extends ToolName>( name:...": 1,

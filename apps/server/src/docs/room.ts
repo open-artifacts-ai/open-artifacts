@@ -300,28 +300,6 @@ function contributorOf(att: Attachment): Contributor {
   return { kind: "person", key: "anon" };
 }
 
-/**
- * Attributes the editor's docImage node also keeps (upload progress and error
- * state): not in the shared schema, so a commenter's suggested image may carry
- * them only as short strings, booleans or null (#4400 S3).
- */
-const DOC_IMAGE_LOCAL_ATTRS: ReadonlySet<string> = new Set([
-  "uploadId",
-  "filename",
-  "uploading",
-  "error",
-  "errorKind",
-]);
-
-function isLocalImageAttrValue(v: unknown): boolean {
-  return (
-    v === null ||
-    v === undefined ||
-    typeof v === "boolean" ||
-    (typeof v === "string" && v.length <= 500)
-  );
-}
-
 /** The imageIds the doc's docImage nodes name. */
 function docImageIds(doc: ReturnType<typeof yXmlFragmentToDoc>): Set<string> {
   const ids = new Set<string>();
@@ -1912,11 +1890,9 @@ export class DocRoom extends DurableObject<Env> {
     const smartChipAttrKeys = new Set(
       Object.keys(docSchema.nodes[SMART_CHIP_NODE]?.spec.attrs ?? {}),
     );
-    const newDocImageItems = new Set<Y.Item | null>();
-    const docImageAttrKeys = new Set([
-      ...Object.keys(docSchema.nodes[DOC_IMAGE_NODE]?.spec.attrs ?? {}),
-      ...DOC_IMAGE_LOCAL_ATTRS,
-    ]);
+    const docImageAttrKeys = new Set(
+      Object.keys(docSchema.nodes[DOC_IMAGE_NODE]?.spec.attrs ?? {}),
+    );
     const candidateSuggestionIds: string[] = [];
     for (const st of decoded.structs) {
       if (st instanceof Y.GC) continue;
@@ -1964,7 +1940,6 @@ export class DocRoom extends DurableObject<Env> {
         st.content.type.nodeName === DOC_IMAGE_NODE
       ) {
         docImageStructs.push(st);
-        newDocImageItems.add(st);
       } else if (
         st.origin !== null &&
         (st.content instanceof Y.ContentAny ||
@@ -2116,12 +2091,7 @@ export class DocRoom extends DurableObject<Env> {
               s.parent instanceof Y.XmlElement &&
               s.parent.nodeName === DOC_IMAGE_NODE &&
               !s.parent._item?.deleted &&
-              docImageAttrKeys.has(s.parentSub) &&
-              (!DOC_IMAGE_LOCAL_ATTRS.has(s.parentSub) ||
-                // Editor-local attrs only on a docImage created in this same
-                // update, never on an existing node (untracked defacement).
-                (newDocImageItems.has(s.parent._item) &&
-                  isLocalImageAttrValue(readSingleMapValue(s.content))));
+              docImageAttrKeys.has(s.parentSub);
             if (!isChipAttr && !isImageAttr) {
               return { ok: false, reason: "disallowed_parent_sub" };
             }
