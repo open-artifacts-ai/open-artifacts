@@ -4834,6 +4834,31 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   text-align: center;
   pointer-events: none;
 }
+.oa-design-hint-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface-2);
+  color: var(--oa-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.oa-design-hint-toggle:hover {
+  border-color: var(--oa-accent);
+  color: var(--oa-accent);
+}
+.oa-design-hint-toggle[aria-pressed="true"] {
+  background: var(--oa-accent-soft);
+  border-color: var(--oa-accent);
+  color: var(--oa-accent);
+}
 /* Compact: keep clear of the top-right zoom control. */
 .oa-design-canvas-hint[data-compact] {
   top: 56px;

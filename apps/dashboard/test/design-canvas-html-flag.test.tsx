@@ -794,3 +794,184 @@ it("phone with the html flag on: primitive-only pages keep the pill, a page with
   );
   expect(container.querySelector("[data-design-stepper]")).not.toBeNull();
 });
+
+const TOGGLE = "[data-design-inline-edit-toggle]";
+const PATCH = {
+  locator: { kind: "element_path", path: "body > h1:nth-of-type(1)" },
+  beforeText: "Old",
+  afterText: "New",
+};
+const activate = (container: HTMLElement) =>
+  fireEvent.doubleClick(
+    container.querySelector("[data-html-shield]") as Element,
+  );
+const frameEl = () => document.querySelector("iframe") as HTMLIFrameElement;
+const fromFrame = (data: object) => {
+  const el = frameEl();
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          oa: 1,
+          nonce: new URL(el.src).hash.replace("#oa=", ""),
+          ...data,
+        },
+        source: el.contentWindow as Window,
+        origin: "null",
+      }),
+    );
+  });
+};
+
+it("inline edit: Edit text sits in the Interactive hint and toggles the pill copy", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  const toggle = container.querySelector(TOGGLE) as HTMLElement;
+  expect(toggle.textContent).toBe("Edit text");
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(container.querySelector(HINT)?.textContent).toBe(
+    "Interactive: Hero (shield off)Edit textEscto pan canvas",
+  );
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  const hint = container.querySelector("[data-design-canvas-hint='inline']");
+  expect(hint?.textContent).toBe(
+    "Inline edit: Click text to edit (silent auto-save)Edit textEsc",
+  );
+  expect(
+    container
+      .querySelector("[data-artboard-content]")
+      ?.getAttribute("data-html-inline-edit"),
+  ).toBe("on");
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fireEvent.click(toggle);
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(container.querySelector(HINT)).not.toBeNull();
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("inline edit: the toggle is absent when read-only, pinned, or the flag is off", () => {
+  for (const [flags, mode] of [
+    [both, "read-only"],
+    [both, "pinned"],
+    [{ "design.enabled": true }, "current"],
+  ] as const) {
+    const { container, unmount } = mount(flags, mode);
+    if (container.querySelector("[data-html-shield]")) activate(container);
+    expect(container.querySelector(TOGGLE)).toBeNull();
+    expect(container.querySelector("[data-html-inline-edit]")).toBeNull();
+    unmount();
+  }
+});
+
+it("inline edit: the toggle is not hidden by a pointerdown and keeps the board active", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  fireEvent.pointerDown(container.querySelector(TOGGLE) as Element);
+  expect(container.querySelector(HINT)).not.toBeNull();
+});
+
+it("inline edit: a patch from the frame submits html.<slug> {patches} silently", () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  activate(container);
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  fromFrame({
+    type: "inlineEdit.patch",
+    patches: [{ ...PATCH, leafId: "leaf-1" }],
+  });
+  expect(submit).toHaveBeenCalledTimes(1);
+  const intent = submit.mock.calls[0]?.[0];
+  expect(intent.command).toEqual({
+    baseVersion: 1,
+    changes: [
+      { field: "html.hero", revision: "r1", value: { patches: [PATCH] } },
+    ],
+  });
+  expect(intent.target).toEqual({
+    artboard: board.id,
+    operation: "html-inline-text",
+  });
+  expect(container.querySelector("[data-design-save-error]")).toBeNull();
+});
+
+it("inline edit: patches wait while the commit cannot submit", () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+    canSubmit: false,
+  });
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  fromFrame({
+    type: "inlineEdit.patch",
+    patches: [{ ...PATCH, beforeText: "New", afterText: "Newer" }],
+  });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("inline edit: Esc leaves edit mode after the flush, then the next Esc leaves the board", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fireEvent.keyDown(window, { key: "Escape" });
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  expect(flush?.requestId).toBeTruthy();
+  // Still editing until the frame answers.
+  expect(container.querySelector(TOGGLE)?.getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(container.querySelector(TOGGLE)?.getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+  expect(container.querySelector(HINT)).not.toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(container.querySelector(HINT)).toBeNull();
+});
+
+it("inline edit: a design.escape from the frame leaves edit mode first", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fromFrame({ type: "design.escape", protocol: 1 });
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(container.querySelector(HINT)).not.toBeNull();
+  expect(container.querySelector(TOGGLE)?.getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+});
+
+it("inline edit: a failed save names artboards/<slug>.html and offers Retry text edit", () => {
+  const { container } = mount(both, "current", board.id, native, false, {
+    status: "conflict",
+    error: "Version conflict",
+    errorDetails: { currentVersion: 5 },
+    intent: {
+      source: "canvas",
+      requestId: "r",
+      command: { baseVersion: 1, changes: [] },
+      target: { artboard: board.id, operation: "html-inline-text" },
+    },
+  });
+  expect(
+    container.querySelector("[data-design-save-error]")?.textContent,
+  ).toContain(
+    "Another collaborator published v5 while you edited artboards/hero.html.",
+  );
+});

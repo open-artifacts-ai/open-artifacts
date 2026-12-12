@@ -20,7 +20,9 @@ export type DesignTarget = {
     | "measured-edit"
     | "layer-geometry"
     | "add-layer"
-    | "component-insert";
+    | "component-insert"
+    | "html-inline-text"
+    | "html-source";
 };
 type Command =
   | Omit<DesignFieldApply, "requestId">

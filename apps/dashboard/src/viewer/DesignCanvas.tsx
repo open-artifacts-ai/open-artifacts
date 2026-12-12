@@ -11,6 +11,7 @@ import {
   DesignComponentOpSchema,
   type DesignElementKind,
   type DesignFieldApply,
+  type DesignHtmlPath,
   DesignLabelSchema,
   type DesignLayout,
   DesignLayoutSchema,
@@ -21,9 +22,12 @@ import {
   designAppearanceField,
   designBoardPath,
   designElementField,
+  designHtmlField,
   designHtmlFilePath,
   designHtmlServedPath,
   designPath,
+  INLINE_EDIT_LIMITS,
+  type InlineEditPatch,
   isDesignHtmlArtboard,
   projectDesignComponents,
   resolveDesignAppearance,
@@ -489,6 +493,16 @@ export function DesignCanvas({
     (canvas.current ? fitDefault(canvas.current) : { x: 32, y: 48, scale: 1 });
   const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
+  // Inline text edit (#4539): the board that has edit mode on, and a pending leave.
+  const [inlineBoard, setInlineBoard] = useState<string>();
+  const [inlineExit, setInlineExit] = useState<{
+    id: string;
+    deactivate: boolean;
+  }>();
+  const inlineQueue = useRef<
+    { board: string; src: DesignHtmlPath; patches: InlineEditPatch[] }[]
+  >([]);
+  const [queued, setQueued] = useState(0);
   const [presenting, setPresenting] = useState(false);
   const [askAnchor, setAskAnchor] = useState<DesignAskAnchor | null>(null);
   const [presentIndex, setPresentIndex] = useState(0);
@@ -871,6 +885,114 @@ export function DesignCanvas({
           ? "Save or cancel instance properties first"
           : undefined;
   const canEdit = !disabledReason;
+  // Edit text lives in the Interactive hint: Editing mode with write access, on
+  // an HTML Artboard, never on the phone (#4539).
+  const inlineAllowed = htmlEnabled && editable && !compact && !presenting;
+  const inlineActive =
+    inlineAllowed && !!activeHtml && inlineBoard === activeHtml;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the leave state only follows the active board.
+  useEffect(() => {
+    if (activeHtml) return;
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+  }, [activeHtml]);
+  useEffect(() => {
+    if (inlineAllowed) return;
+    inlineQueue.current = [];
+    setQueued(0);
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+  }, [inlineAllowed]);
+  const queueInlinePatches = (
+    board: string,
+    src: DesignHtmlPath,
+    patches: InlineEditPatch[],
+  ) => {
+    if (!inlineAllowed || patches.length === 0) return;
+    inlineQueue.current.push({ board, src, patches });
+    setQueued(inlineQueue.current.length);
+  };
+  const finishInlineExit = (id?: string) => {
+    if (id !== undefined && inlineExit?.id !== id) return;
+    const deactivate = inlineExit?.deactivate;
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+    if (deactivate) setActiveHtml(undefined);
+  };
+  // Leaving flushes the frame first, so the last keystrokes reach the queue.
+  const exitInline = (deactivate: boolean) => {
+    if (!inlineActive) {
+      if (deactivate) setActiveHtml(undefined);
+      return;
+    }
+    if (inlineExit) {
+      finishInlineExit();
+      return;
+    }
+    setInlineExit({ id: crypto.randomUUID(), deactivate });
+  };
+  const dropInlineQueue = () => {
+    inlineQueue.current = [];
+    setQueued(0);
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+  };
+  const sendInline = async (intent: DesignIntent) => {
+    try {
+      await commit.submit(intent);
+      return true;
+    } catch (failure) {
+      return failure instanceof ApiClientError;
+    }
+  };
+  // Saves are silent: one submit at a time, the next after the refresh lands.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the drain reruns when the queue, the commit state or the source moves.
+  useEffect(() => {
+    if (
+      !inlineAllowed ||
+      queued === 0 ||
+      !commit.canSubmit ||
+      commit.status === "error" ||
+      commit.status === "conflict"
+    )
+      return;
+    const first = inlineQueue.current[0];
+    if (!first) return;
+    const batch: InlineEditPatch[] = [];
+    let taken = 0;
+    for (const item of inlineQueue.current) {
+      if (
+        item.src !== first.src ||
+        batch.length + item.patches.length > INLINE_EDIT_LIMITS.maxPatches
+      )
+        break;
+      batch.push(...item.patches);
+      taken += 1;
+    }
+    if (taken === 0) taken = 1;
+    const sent = inlineQueue.current.splice(0, taken);
+    setQueued(inlineQueue.current.length);
+    void sendInline(
+      designIntent(
+        {
+          baseVersion: version,
+          changes: [
+            {
+              field: designHtmlField(first.src),
+              revision: native.html?.revision ?? null,
+              value: { patches: taken === 1 ? first.patches : batch },
+            },
+          ],
+        },
+        "canvas",
+        { artboard: first.board, operation: "html-inline-text" },
+      ),
+    ).then((kept) => {
+      if (kept) return;
+      inlineQueue.current.unshift(...sent);
+      setQueued(inlineQueue.current.length);
+    });
+  }, [queued, commit.canSubmit, commit.status, inlineAllowed]);
   const propertiesDirty =
     componentDirty ||
     !!inline ||
@@ -3438,6 +3560,7 @@ export function DesignCanvas({
       }}
     />
   );
+  const inlineFailed = canvasIntent?.target.operation === "html-inline-text";
   const saveErrorBar =
     htmlEnabled && editable && (error || failedCanvas) ? (
       <DesignSaveErrorBar
@@ -3446,6 +3569,10 @@ export function DesignCanvas({
           message: error || commit.error || "Couldn't save Design changes.",
         }}
         target={
+          (inlineFailed &&
+            artboards.find(
+              (board) => board.id === canvasIntent?.target.artboard,
+            )?.src) ||
           failedLayerLabel ||
           artboards.find((board) => board.id === canvasIntent?.target.artboard)
             ?.name ||
@@ -3464,7 +3591,9 @@ export function DesignCanvas({
             ? "Retry position or size"
             : canvasIntent?.target.operation === "rename-page"
               ? "Retry page rename"
-              : "Retry Canvas change"
+              : inlineFailed
+                ? "Retry text edit"
+                : "Retry Canvas change"
         }
         onRetry={
           failedCanvas &&
@@ -3473,7 +3602,9 @@ export function DesignCanvas({
             ? () =>
                 void ("componentOp" in canvasIntent.command
                   ? sendComponent(canvasIntent)
-                  : sendLayout(canvasIntent))
+                  : inlineFailed
+                    ? sendInline(canvasIntent)
+                    : sendLayout(canvasIntent))
             : undefined
         }
         onReview={
@@ -3495,11 +3626,13 @@ export function DesignCanvas({
         }
         onDiscard={() => {
           commit.clearError("canvas");
+          dropInlineQueue();
           setPreview(undefined);
           setError("");
         }}
         onReloadLatest={() => {
           commit.clearError("canvas");
+          dropInlineQueue();
           setPreview(undefined);
           setError("");
           void queryClient.invalidateQueries({
@@ -3690,16 +3823,47 @@ export function DesignCanvas({
         {htmlEnabled && activeHtml && !compact && (
           <div
             role="status"
-            data-design-canvas-hint="interactive"
+            data-design-canvas-hint={inlineActive ? "inline" : "interactive"}
             className="oa-design-canvas-hint"
           >
             <span>
-              <strong>Interactive:</strong>{" "}
-              {artboards.find((board) => board.id === activeHtml)?.name} (shield
-              off)
+              {inlineActive ? (
+                <>
+                  <strong>Inline edit:</strong> Click text to edit (silent
+                  auto-save)
+                </>
+              ) : (
+                <>
+                  <strong>Interactive:</strong>{" "}
+                  {artboards.find((board) => board.id === activeHtml)?.name}{" "}
+                  (shield off)
+                </>
+              )}
             </span>
+            {inlineAllowed &&
+              isDesignHtmlArtboard(
+                artboards.find((board) => board.id === activeHtml) ?? {},
+              ) && (
+                <button
+                  type="button"
+                  className="oa-design-hint-toggle"
+                  data-design-inline-edit-toggle=""
+                  aria-pressed={inlineActive}
+                  onClick={() => {
+                    if (inlineActive) exitInline(false);
+                    else {
+                      setAskAnchor(null);
+                      setInlineBoard(activeHtml);
+                    }
+                  }}
+                >
+                  Edit text
+                </button>
+              )}
             <kbd>Esc</kbd>
-            <span className="text-muted-foreground">to pan canvas</span>
+            {!inlineActive && (
+              <span className="text-muted-foreground">to pan canvas</span>
+            )}
           </div>
         )}
         {htmlEnabled && !activeHtml && htmlCount > DESIGN_HTML_LIVE_FRAMES && (
@@ -4302,7 +4466,28 @@ export function DesignCanvas({
                         onSelect({ page: page?.id, artboard: artboard.id })
                       }
                       onActivate={setActiveHtml}
-                      onDeactivate={() => setActiveHtml(undefined)}
+                      onDeactivate={() => exitInline(true)}
+                      inlineEdit={
+                        inlineAllowed
+                          ? {
+                              on: inlineActive && activeHtml === artboard.id,
+                              onPatches: (patches) =>
+                                queueInlinePatches(
+                                  artboard.id,
+                                  artboard.src,
+                                  patches,
+                                ),
+                              onEscape: () => exitInline(false),
+                              flushRequest:
+                                inlineExit && activeHtml === artboard.id
+                                  ? inlineExit.id
+                                  : undefined,
+                              onFlushed: ({ requestId }) =>
+                                finishInlineExit(requestId),
+                              onError: setError,
+                            }
+                          : undefined
+                      }
                       onHydrate={() => {
                         onSelect({ page: page?.id, artboard: artboard.id });
                         if (canvas.current)

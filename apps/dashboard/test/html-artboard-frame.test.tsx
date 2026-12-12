@@ -458,3 +458,74 @@ it("binds the src host-side: a patch carries no src and reaches only its own boa
   expect(a).toHaveBeenCalledTimes(1);
   expect(b).not.toHaveBeenCalled();
 });
+
+it("inline edit on: Esc and design.escape call onEscape and keep the board active", () => {
+  const onEscape = vi.fn();
+  render(<InlineHarness inline={{ on: true, onPatches: vi.fn(), onEscape }} />);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onEscape).toHaveBeenCalledTimes(1);
+  sendFromFrame({ type: "design.escape", protocol: 1 });
+  expect(onEscape).toHaveBeenCalledTimes(2);
+  expect(shield()).toBeNull();
+});
+
+it("inline edit off: Esc still deactivates the board and never calls onEscape", () => {
+  const onEscape = vi.fn();
+  render(
+    <InlineHarness inline={{ on: false, onPatches: vi.fn(), onEscape }} />,
+  );
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onEscape).not.toHaveBeenCalled();
+  expect(shield()).not.toBeNull();
+});
+
+it("a flushRequest posts inlineEdit.flush and the flushed reply reaches onFlushed", () => {
+  const onFlushed = vi.fn();
+  const base = { on: true, onPatches: vi.fn(), onFlushed };
+  const { rerender } = render(<InlineHarness inline={base} />);
+  const post = spyPost();
+  rerender(<InlineHarness inline={{ ...base, flushRequest: "req-1" }} />);
+  expect(post).toHaveBeenCalledWith(
+    { oa: 1, type: "inlineEdit.flush", requestId: "req-1" },
+    "*",
+  );
+  sendFromFrame({ type: "inlineEdit.flushed", requestId: "req-1" });
+  expect(onFlushed).toHaveBeenCalledWith({
+    requestId: "req-1",
+    hasError: false,
+  });
+});
+
+it("a flushRequest with edit mode off answers at once instead of waiting", () => {
+  const onFlushed = vi.fn();
+  render(
+    <InlineHarness
+      inline={{
+        on: false,
+        onPatches: vi.fn(),
+        onFlushed,
+        flushRequest: "req-2",
+      }}
+    />,
+  );
+  expect(onFlushed).toHaveBeenCalledWith({
+    requestId: "req-2",
+    hasError: false,
+  });
+});
+
+it("keeps the loaded file while editing and loads the new one when edit mode ends", () => {
+  const on = { on: true, onPatches: vi.fn() };
+  const { rerender } = render(
+    <InlineHarness inline={on} file="design/artboards/a.html" />,
+  );
+  rerender(<InlineHarness inline={on} file="design/artboards/b.html" />);
+  expect(frame().src).toContain("design/artboards/a.html");
+  rerender(
+    <InlineHarness
+      inline={{ ...on, on: false }}
+      file="design/artboards/b.html"
+    />,
+  );
+  expect(frame().src).toContain("design/artboards/b.html");
+});

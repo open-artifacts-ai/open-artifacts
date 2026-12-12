@@ -26,6 +26,10 @@ export type HtmlArtboardInlineEdit = {
   onState?: (state: { active: boolean; editableCount: number }) => void;
   onFlushed?: (flushed: { requestId: string; hasError: boolean }) => void;
   onError?: (message: string) => void;
+  /** Esc while editing: leave inline edit for Interactive instead of the whole board. */
+  onEscape?: () => void;
+  /** A new id asks the frame to flush pending edits; `onFlushed` answers with it. */
+  flushRequest?: string;
 };
 
 const INLINE_TYPES = new Set([
@@ -107,6 +111,29 @@ export function HtmlArtboardFrame({
   const inlineRef = useRef(inlineEdit);
   inlineRef.current = inlineEdit;
   const inlineOn = armed && showing && !!inlineEdit?.on;
+  // A silent save changes `file`; the frame keeps the file it loaded with while
+  // editing so the caret and the DOM survive, and reloads once edit mode ends.
+  const frozenFile = useRef<string>(undefined);
+  if (!inlineOn) frozenFile.current = undefined;
+  else frozenFile.current ??= file;
+  const servedFile = frozenFile.current ?? file;
+  const flushRequest = inlineEdit?.flushRequest;
+  useEffect(() => {
+    if (!flushRequest) return;
+    const win = frame.current?.contentWindow;
+    if (!inlineOn || !win) {
+      // Nothing to flush: answer at once so the host never waits on a dead frame.
+      inlineRef.current?.onFlushed?.({
+        requestId: flushRequest,
+        hasError: false,
+      });
+      return;
+    }
+    win.postMessage(
+      { oa: 1, type: "inlineEdit.flush", requestId: flushRequest },
+      "*",
+    );
+  }, [flushRequest, inlineOn]);
   // The frame's origin is opaque, so the mode message targets "*"; it carries no secret.
   // A save that changes `file` reloads the frame, so the mode is posted again on load.
   useEffect(() => {
@@ -131,13 +158,18 @@ export function HtmlArtboardFrame({
   useEffect(() => {
     if (!armed) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !event.isComposing) restore.current();
+      if (event.key !== "Escape" || event.isComposing) return;
+      const inline = inlineRef.current;
+      if (inline?.on && inline.onEscape) inline.onEscape();
+      else restore.current();
     };
     const onPointer = (event: PointerEvent) => {
       if (
         present ||
         (event.target instanceof Node &&
-          wrapper.current?.contains(event.target))
+          wrapper.current?.contains(event.target)) ||
+        (event.target instanceof Element &&
+          event.target.closest("[data-design-inline-edit-toggle]"))
       )
         return;
       restore.current();
@@ -155,11 +187,12 @@ export function HtmlArtboardFrame({
         data.nonce !== nonce
       )
         return;
+      const inline = inlineRef.current;
       if (data.type === "design.escape") {
-        restore.current();
+        if (inline?.on && inline.onEscape) inline.onEscape();
+        else restore.current();
         return;
       }
-      const inline = inlineRef.current;
       if (
         !inline?.on ||
         typeof data.type !== "string" ||
@@ -264,7 +297,7 @@ export function HtmlArtboardFrame({
         sandbox="allow-scripts allow-forms"
         loading="lazy"
         referrerPolicy="no-referrer"
-        src={withShellNonce(new URL(file, imageBase).href, nonce)}
+        src={withShellNonce(new URL(servedFile, imageBase).href, nonce)}
         className="block size-full border-0 bg-white"
       />
       {!armed && (
