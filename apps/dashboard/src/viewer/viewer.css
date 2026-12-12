@@ -5089,3 +5089,8 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* #4540: as the narrow slides dock does, a tight pill drops the shortcut hint
+   (Ctrl+J on Linux and Windows is wider than ⌘J), so Ask Agent stays whole. */
+.oa-float-pill[data-tight] .oa-ask-kbd {
+  display: none;
+}

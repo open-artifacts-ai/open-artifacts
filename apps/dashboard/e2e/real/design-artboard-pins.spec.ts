@@ -69,6 +69,13 @@ test("a pin placed with the Pin tool stays on its board when the board moves", a
       },
     });
     const { id } = DesignCommitSchema.parse(create.structuredContent);
+    // The wider Ctrl+J label Linux and Windows draw, on every runner, so the
+    // pill fit below is checked against its widest Ask Agent.
+    await page.addInitScript(() =>
+      Object.defineProperty(navigator, "platform", {
+        get: () => "Linux x86_64",
+      }),
+    );
     await page.setViewportSize({ width: 1440, height: 960 });
     await page.goto(viewerPath(id));
     const canvas = page.getByRole("region", { name: "Canvas", exact: true });
