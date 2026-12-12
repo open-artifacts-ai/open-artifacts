@@ -8,7 +8,14 @@ import UIKit
 /// `-OADemoMode YES` runs on the DoR's demo workspace (no sign-in), and
 /// `-OADemoScreen inbox|library|folder|reader|sheet` opens a screen.
 enum LaunchOptions {
-  static var demoMode: Bool { UserDefaults.standard.bool(forKey: "OADemoMode") }
+  /// Debug builds only: a Release build can never boot into demo data.
+  static var demoMode: Bool {
+    #if DEBUG
+    UserDefaults.standard.bool(forKey: "OADemoMode")
+    #else
+    false
+    #endif
+  }
   static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
 }
 
@@ -36,8 +43,13 @@ struct OpenArtifactsApp: App {
     WindowGroup {
       Group {
         if let studio {
-          TabShell(workspaceStore: workspaceStore, initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox")
-            .environment(studio)
+          TabShell(
+            workspaceStore: workspaceStore,
+            initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox",
+            onWorkspaceChange: { Task { await workspaceChanged() } }
+          )
+          .environment(studio)
+          .id(studio.workspaceOrigin)
         } else if !checkedSession {
           ProgressView()
         } else {
@@ -54,13 +66,25 @@ struct OpenArtifactsApp: App {
     }
   }
 
+  /// After a switch or sign-out: rebuild everything for the new active
+  /// workspace, or go back to sign-in when none is left.
+  @MainActor
+  private func workspaceChanged() async {
+    guard !LaunchOptions.demoMode else { return }
+    await restoreSession(reload: false)
+  }
+
   /// Open the active workspace if it has a stored credential.
   @MainActor
-  private func restoreSession() async {
-    await workspaceStore.load()
+  private func restoreSession(reload: Bool = true) async {
+    if reload { await workspaceStore.load() }
     defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
-          (try? await credentialStore.load(for: ws.address.origin)) != nil else { return }
+          (try? await credentialStore.load(for: ws.address.origin)) != nil else {
+      studio = nil
+      return
+    }
+    if studio?.workspaceOrigin == ws.address.origin { return }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
     let creds = credentialStore
     let origin = ws.address.origin
@@ -89,6 +113,7 @@ struct OpenArtifactsApp: App {
 /// The DoR tab bar: Inbox (amber badge), Library, Agents, Settings.
 struct TabShell: View {
   let workspaceStore: WorkspaceStore
+  let onWorkspaceChange: () -> Void
   @Environment(StudioEnvironment.self) private var env
   @State private var tab: Tab
   @State private var inbox: InboxModel?
@@ -97,8 +122,9 @@ struct TabShell: View {
 
   enum Tab: Hashable { case inbox, library, agents, settings }
 
-  init(workspaceStore: WorkspaceStore, initialScreen: String) {
+  init(workspaceStore: WorkspaceStore, initialScreen: String, onWorkspaceChange: @escaping () -> Void) {
     self.workspaceStore = workspaceStore
+    self.onWorkspaceChange = onWorkspaceChange
     _tab = State(initialValue: initialScreen == "inbox" ? .inbox : .library)
     switch initialScreen {
     case "folder":
@@ -150,7 +176,7 @@ struct TabShell: View {
     }
     .tint(OA.accent)
     .sheet(isPresented: $env.workspacesShown) {
-      WorkspaceSwitcherSheet(workspaceStore: workspaceStore)
+      WorkspaceSwitcherSheet(workspaceStore: workspaceStore, onChange: onWorkspaceChange)
     }
     .onAppear {
       if inbox == nil { inbox = InboxModel(source: env.source) }

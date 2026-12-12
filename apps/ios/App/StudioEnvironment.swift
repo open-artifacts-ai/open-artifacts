@@ -69,11 +69,13 @@ final class ThumbnailLoader {
   private let token: @Sendable () async -> String?
 
   init(origin: String, token: @escaping @Sendable () async -> String?) {
-    self.origin = origin
+    self.origin = origin.lowercased()
     self.token = token
   }
 
   func resolve(_ raw: String) -> URL? {
+    // "//host/x" is protocol-relative (another host), never a path here.
+    if raw.hasPrefix("//") { return nil }
     if raw.hasPrefix("/") { return URL(string: origin + raw) }
     guard let url = URL(string: raw), url.scheme == "https" else { return nil }
     return url
@@ -83,7 +85,8 @@ final class ThumbnailLoader {
     guard let url = resolve(raw) else { return nil }
     if let hit = cache.object(forKey: url as NSURL) { return hit }
     var request = URLRequest(url: url)
-    let sameOrigin = url.absoluteString.hasPrefix(origin + "/")
+    // The token goes only to the workspace's own origin (scheme, host and port).
+    let sameOrigin = ArtifactWebView.Coordinator.origin(of: url) == origin
     if sameOrigin, let bearer = await token() {
       request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
     }
