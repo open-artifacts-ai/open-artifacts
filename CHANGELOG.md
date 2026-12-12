@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.443.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.443.0...v0.443.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **dashboard:** memory drag pill, active upload progress, Memory rail badge ([#4441](https://github.com/open-artifacts-ai/open-artifacts/issues/4441), [#4442](https://github.com/open-artifacts-ai/open-artifacts/issues/4442), [#4383](https://github.com/open-artifacts-ai/open-artifacts/issues/4383)) ([#4450](https://github.com/open-artifacts-ai/open-artifacts/issues/4450)) ([c2121c9](https://github.com/open-artifacts-ai/open-artifacts/commit/c2121c9a550b285f69eb178a9921262895f11149))
+
 ## [0.443.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.442.0...v0.443.0) (2026-12-12)
 
 
