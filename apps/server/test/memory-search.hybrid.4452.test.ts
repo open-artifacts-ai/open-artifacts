@@ -9,10 +9,12 @@ import {
 } from "@oa/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import {
   embedMemoryPages,
+  memorySearch,
   reconcileUserWords,
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
@@ -53,8 +55,15 @@ afterEach(async () => {
   index.failQuery = null;
   index.failWrites = null;
   ai.failWith = null;
-  await env.DB.prepare("delete from settings where key in (?1,?2,?3)")
-    .bind(RECALL_PAUSE_KEY, "memory_embed_cursor", "user_words_reconcile_at")
+  await env.DB.prepare("delete from settings where key in (?1,?2,?3,?4,?5,?6)")
+    .bind(
+      RECALL_PAUSE_KEY,
+      "memory_embed_cursor",
+      "user_words_reconcile_at",
+      "user_words_reconcile_cursor",
+      "user_words_reset_pending",
+      "memory_prune_cursor",
+    )
     .run();
 });
 
@@ -130,20 +139,54 @@ describe("#4452 memory_search hybrid recall", () => {
     expect(ids(down)).toEqual([id]);
   });
 
-  it("a note that changed is embedded again; a deleted or foreign vector never answers", async () => {
+  it("an edited note is embedded again; a deleted note never answers though its vector is still there; a foreign vector never answers", async () => {
     const c = await mem();
     const id = await save(c, "Plain note", "saffron");
     await embedMemoryPages(bound());
-    const before = index.store.get(`m:${id}`)?.metadata.t;
+    const before = index.store.get(`m:${id}`)?.metadata.t as number;
     expect(before).toBeDefined();
+    // An edit moves updated_at: the next tick embeds it again.
+    await env.DB.prepare("update artifacts set updated_at=?1 where id=?2")
+      .bind(before + 5000, id)
+      .run();
+    await embedMemoryPages(bound());
+    expect(index.store.get(`m:${id}`)?.metadata.t).toBe(before + 5000);
     // A vector for a note this user does not own is filtered out by the index filter.
     index.store.set("m:someoneelse", {
       values: index.store.get(`m:${id}`)?.values as number[],
       metadata: { u: "other", a: "x", t: 1, s: "page", v: 1 },
       visible: true,
     });
-    const out = await search(c, { q: "spice" });
-    expect(ids(out)).not.toContain("someoneelse");
+    const live = await search(c, { q: "spice" });
+    expect(ids(live)).toContain(id);
+    expect(ids(live)).not.toContain("someoneelse");
+    // Deleted in D1, vector still in the index: D1 re-read drops it.
+    await env.DB.prepare("update artifacts set deleted_at=?1 where id=?2")
+      .bind(Date.now(), id)
+      .run();
+    expect(index.store.has(`m:${id}`)).toBe(true);
+    const gone = await search(c, { q: "spice" });
+    expect(ids(gone)).not.toContain(id);
+  });
+
+  it("the cron removes the vector of a deleted or expired note", async () => {
+    const c = await mem();
+    const del = await save(c, "Doomed note", "saffron");
+    const exp = await save(c, "Expiring note", "paprika");
+    await embedMemoryPages(bound());
+    expect(index.store.has(`m:${del}`)).toBe(true);
+    expect(index.store.has(`m:${exp}`)).toBe(true);
+    await env.DB.prepare("update artifacts set deleted_at=?1 where id=?2")
+      .bind(Date.now(), del)
+      .run();
+    await env.DB.prepare(
+      "update memory_meta set expires_at=?1 where artifact_id=?2",
+    )
+      .bind(Date.now() - 1000, exp)
+      .run();
+    await embedMemoryPages(bound());
+    expect(index.store.has(`m:${del}`)).toBe(false);
+    expect(index.store.has(`m:${exp}`)).toBe(false);
   });
 
   it("the cron window backfills notes written before recall was bound, in id order", async () => {
@@ -219,6 +262,58 @@ describe("#4452 memory_search over decisions and threads on /mcp", () => {
   });
 });
 
+describe("#4452 memory_search decisions by meaning on /mcp", () => {
+  it("returns an answered ask by meaning when no keyword matches", async () => {
+    const page = (
+      await publish(
+        env as unknown as Env,
+        owner.member,
+        {
+          title: "doc3",
+          format: "html",
+          content: "<p>hello</p>",
+          comments: "everyone",
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    const c = await main();
+    const asked = await tool(c, "add_comment", {
+      id: page,
+      body: "Question",
+      ask: {
+        question: "Which layout do we ship?",
+        options: [
+          { id: "wide", label: "Wide hero" },
+          { id: "compact", label: "Compact hero" },
+        ],
+        recommended: { optionId: "compact", why: "Loads faster" },
+        to: [{ key: "me" }],
+      },
+    });
+    const row = asked.structuredContent as unknown as {
+      threadId: string;
+      commentId: string;
+    };
+    const r = await api(
+      app,
+      R.commentAnswer(page, row.threadId, row.commentId),
+      owner.cookie,
+      { method: "POST", body: { ownWords: { text: "toggle the rollout" } } },
+    );
+    expect(r.status).toBe(200);
+    await embedUserWords(bound());
+    const out = await search(c, {
+      q: "activate everywhere",
+      scopes: ["decisions"],
+    });
+    expect(out.recall).toBe("hybrid");
+    expect(out.hits.map((h) => h.kind)).toContain("decision");
+  });
+});
+
 const scopesOf = (t: { inputSchema: unknown } | undefined) => {
   const props = (t?.inputSchema as { properties?: Record<string, unknown> })
     ?.properties as Record<
@@ -254,6 +349,30 @@ describe("#4452 scopes on /memory/mcp and /mcp", () => {
       scopes: ["decisions"],
     });
     expect(r.isError).toBe(true);
+  });
+
+  it("memorySearch itself fails closed without workspace access, whatever the schema says", async () => {
+    for (const scope of ["decisions", "threads", "versions"] as const) {
+      await expect(
+        memorySearch(bound(), callerOf(owner.member), {
+          q: "anything",
+          scopes: [scope],
+        } as never),
+      ).rejects.toMatchObject({
+        code: "forbidden",
+        message: expect.stringMatching(
+          /only reaches your private Memory folder/,
+        ),
+      });
+    }
+    await expect(
+      memorySearch(
+        bound(),
+        callerOf(owner.member),
+        { q: "anything", scopes: ["memory", "decisions"] } as never,
+        { allowWorkspace: false },
+      ),
+    ).rejects.toMatchObject({ code: "forbidden" });
   });
 });
 
@@ -295,9 +414,96 @@ describe("#4452 decisions backfill", () => {
     await embedUserWords(bound());
     expect(await embedded()).toBe(1);
     expect(index.store.size).toBeGreaterThan(0);
-    // Within the hour a second reconcile does nothing.
+    // The empty-index check runs on every tick, not once an hour.
     index.store.clear();
     await reconcileUserWords(bound());
+    expect(await embedded()).toBe(0);
+  });
+
+  it("heals when memory notes refilled the recreated index first, and ignores the hourly gate", async () => {
+    const c = await mem();
+    await save(c, "Refill note", "saffron");
+    const page = (
+      await publish(
+        env as unknown as Env,
+        owner.member,
+        {
+          title: "doc4",
+          format: "html",
+          content: "<p>hello</p>",
+          comments: "everyone",
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    await api(app, R.comments(page), owner.cookie, {
+      method: "POST",
+      body: { body: "toggle the rollout", anchor: { kind: "note" } },
+    });
+    await embedUserWords(bound());
+    await embedMemoryPages(bound());
+    await reconcileUserWords(bound());
+    const embedded = async () =>
+      (
+        await env.DB.prepare(
+          "select count(*) as n from user_word_vectors where artifact_id=?",
+        )
+          .bind(page)
+          .first<{ n: number }>()
+      )?.n;
     expect(await embedded()).toBe(1);
+    // The index is recreated empty, then a note tick refills it before reconcile is due.
+    index.store.clear();
+    await embedMemoryPages(bound());
+    expect(index.store.size).toBeGreaterThan(0);
+    await reconcileUserWords(bound());
+    expect(await embedded()).toBe(0);
+    await embedUserWords(bound());
+    expect(await embedded()).toBe(1);
+  });
+
+  it("does not requeue rows already queued, and walks the rest with a cursor", async () => {
+    const page = (
+      await publish(
+        env as unknown as Env,
+        owner.member,
+        {
+          title: "doc5",
+          format: "html",
+          content: "<p>hello</p>",
+          comments: "everyone",
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    await api(app, R.comments(page), owner.cookie, {
+      method: "POST",
+      body: { body: "flip the switch", anchor: { kind: "note" } },
+    });
+    const queue = async () =>
+      (
+        await env.DB.prepare(
+          "select count(*) as n from user_words_embed_queue where artifact_id=?",
+        )
+          .bind(page)
+          .first<{ n: number }>()
+      )?.n;
+    expect(await queue()).toBe(1);
+    await env.DB.prepare(
+      "update user_words_embed_queue set attempts=2 where artifact_id=?",
+    )
+      .bind(page)
+      .run();
+    await reconcileUserWords(bound());
+    const row = await env.DB.prepare(
+      "select attempts as a from user_words_embed_queue where artifact_id=?",
+    )
+      .bind(page)
+      .first<{ a: number }>();
+    expect(row?.a).toBe(2);
   });
 });

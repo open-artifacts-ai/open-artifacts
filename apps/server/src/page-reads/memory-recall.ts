@@ -60,6 +60,55 @@ export function noteText(n: {
   return RECALL_DOCUMENT_PREFIX + text.slice(0, MAX_CHARS);
 }
 
+const PRUNE_CURSOR_KEY = "memory_prune_cursor";
+
+/**
+ * Remove the vectors of notes that were deleted or have expired, in a bounded
+ * id-ordered window with its own cursor. A note whose row is gone entirely
+ * (an account purge) has no id to walk and is not reached here. Errors are
+ * logged and never stop embedding.
+ */
+async function pruneDeadNotes(
+  env: Env,
+  index: NonNullable<Env["RECALL_INDEX"]>,
+  now: number,
+): Promise<void> {
+  try {
+    const cursor =
+      (
+        await env.DB.prepare("select value from settings where key=?")
+          .bind(PRUNE_CURSOR_KEY)
+          .first<{ value: string }>()
+      )?.value ?? "";
+    // page-read-ok: own-rows cron window over personal sealed memory notes, ids only, never returned to a caller
+    const dead = await env.DB.prepare(
+      `select a.id as id from artifacts a
+         join memory_meta mm on mm.artifact_id = a.id
+        where ${sealedRaw("a")}
+          and (a.deleted_at is not null or (mm.expires_at is not null and mm.expires_at <= ?1))
+          and a.id > ?2
+        order by a.id limit ${WINDOW}`,
+    )
+      .bind(now, cursor)
+      .all<{ id: string }>();
+    const last = dead.results.at(-1);
+    await env.DB.prepare(
+      "insert into settings(key,value) values(?1,?2) on conflict(key) do update set value=excluded.value",
+    )
+      .bind(
+        PRUNE_CURSOR_KEY,
+        dead.results.length < WINDOW || !last ? "" : last.id,
+      )
+      .run();
+    if (!dead.results.length) return;
+    const ids = dead.results.map((r) => MEMORY_VECTOR_PREFIX + r.id);
+    const present = (await index.getByIds(ids)).map((v) => v.id);
+    if (present.length) await index.deleteByIds(present);
+  } catch (e) {
+    logWarn("memory_prune_failed", e);
+  }
+}
+
 /**
  * Embed the notes in this tick's window that the index lacks or holds at an
  * older revision. Never throws; a quota or index write error pauses recall
@@ -99,6 +148,7 @@ export async function embedMemoryPages(
     )
       .bind(CURSOR_KEY, sweep.results.length < WINDOW || !last ? "" : last.id)
       .run();
+    await pruneDeadNotes(env, index, now);
     const notes = new Map<string, NoteRow>();
     for (const n of [...recent.results, ...sweep.results]) notes.set(n.id, n);
     if (!notes.size) return;
@@ -160,25 +210,65 @@ export async function memoryMeaningIds(
   env: Env,
   userId: string,
   text: string,
+  queryVector?: Promise<number[]>,
 ): Promise<string[]> {
-  const ids = await meaningIds(env, userId, { text, source: "page" });
+  const ids = await meaningIds(env, userId, {
+    text,
+    source: "page",
+    queryVector,
+  });
   return ids
     .filter((id) => id.startsWith(MEMORY_VECTOR_PREFIX))
     .map((id) => id.slice(MEMORY_VECTOR_PREFIX.length));
 }
 
 const RECONCILE_KEY = "user_words_reconcile_at";
+const RECONCILE_CURSOR_KEY = "user_words_reconcile_cursor";
 const RECONCILE_EVERY_MS = 60 * 60 * 1000;
 const RECONCILE_BATCH = 200;
+/** After a detected reset every entry is queued again, in bigger steps. */
+const RESET_BATCH = 2000;
+const SAMPLE = 20;
+const RESET_KEY = "user_words_reset_pending";
+
+async function setSetting(env: Env, key: string, value: string) {
+  await env.DB.prepare(
+    "insert into settings(key,value) values(?1,?2) on conflict(key) do update set value=excluded.value",
+  )
+    .bind(key, value)
+    .run();
+}
 
 /**
- * Self-heal (#4452), at most once an hour. Two ways an entry can be left
- * without a usable vector although the queue is empty: its row was dropped
- * after MAX_ATTEMPTS failures (say a day of index errors), or the index was
- * deleted and recreated empty while user_word_vectors still says every entry
- * is embedded. Both are queued again here, so an install backfills itself
- * with no admin step. An empty index (no vectors at all) drops the vector
- * records first, so every entry re-embeds. Never throws.
+ * Is the index missing the vectors D1 says it holds? Samples the oldest
+ * recorded vector ids (settled, so index lag cannot fool it) and asks the
+ * index for them by id. None back means the index was recreated; the total
+ * vector count is not used because memory notes and new words refill an
+ * empty index before any hourly check runs. Runs on every tick.
+ */
+async function indexLostRecords(
+  env: Env,
+  index: NonNullable<Env["RECALL_INDEX"]>,
+): Promise<boolean> {
+  const sample = await env.DB.prepare(
+    `select vector_id from user_word_vectors order by rowid limit ${SAMPLE}`,
+  ).all<{ vector_id: string }>();
+  if (!sample.results.length) return false;
+  const found = await index.getByIds(sample.results.map((r) => r.vector_id));
+  return found.length === 0;
+}
+
+/**
+ * Self-heal (#4452). Two ways an entry can be left without a usable vector
+ * although the queue is empty: its row was dropped after MAX_ATTEMPTS
+ * failures (say a day of index errors), or the index was deleted and
+ * recreated empty while user_word_vectors still says every entry is embedded.
+ * The second is checked on every tick (a sample of known ids, see
+ * indexLostRecords), and drops the vector records so every entry re-embeds.
+ * The first is requeued at most once an hour, walking user_words by id with a
+ * cursor so rows that always fail cannot starve the rest, and skipping rows
+ * already queued. After a reset the walk takes bigger steps until it wraps.
+ * Never throws.
  */
 export async function reconcileUserWords(
   env: Env,
@@ -189,40 +279,61 @@ export async function reconcileUserWords(
   if (!index) return;
   try {
     if ((await recallPausedUntil(env, now)) !== null) return;
-    const row = await env.DB.prepare("select value from settings where key=?")
-      .bind(RECONCILE_KEY)
-      .first<{ value: string }>();
-    if (row && now - Number(row.value) < RECONCILE_EVERY_MS) return;
-    await env.DB.prepare(
-      "insert into settings(key,value) values(?1,?2) on conflict(key) do update set value=excluded.value",
-    )
-      .bind(RECONCILE_KEY, String(now))
-      .run();
-    const recorded = await env.DB.prepare(
-      "select count(*) as n from user_word_vectors",
-    ).first<{ n: number }>();
-    if ((recorded?.n ?? 0) > 0) {
-      const info = await index.describe();
-      const count =
-        (info as { vectorCount?: number; vectorsCount?: number }).vectorCount ??
-        (info as { vectorsCount?: number }).vectorsCount;
-      if (count === 0) {
-        logWarn("user_words_index_empty", undefined, { recorded: recorded?.n });
-        await env.DB.batch([
-          env.DB.prepare(
-            "insert or ignore into user_word_vector_deletes(vector_id) select vector_id from user_word_vectors",
-          ),
-          env.DB.prepare("delete from user_word_vectors"),
-        ]);
-      }
+    if (await indexLostRecords(env, index)) {
+      const recorded = await env.DB.prepare(
+        "select count(*) as n from user_word_vectors",
+      ).first<{ n: number }>();
+      logWarn("user_words_index_empty", undefined, { recorded: recorded?.n });
+      await env.DB.batch([
+        env.DB.prepare(
+          "insert or ignore into user_word_vector_deletes(vector_id) select vector_id from user_word_vectors",
+        ),
+        env.DB.prepare("delete from user_word_vectors"),
+        env.DB.prepare(
+          "insert into settings(key,value) values(?1,'1') on conflict(key) do update set value='1'",
+        ).bind(RESET_KEY),
+        env.DB.prepare(
+          "insert into settings(key,value) values(?1,'0') on conflict(key) do update set value='0'",
+        ).bind(RECONCILE_CURSOR_KEY),
+      ]);
     }
-    await env.DB.prepare(
-      `insert or ignore into user_words_embed_queue(artifact_id, comment_id, user_id, kind)
-       select w.artifact_id, w.comment_id, w.user_id, w.kind from user_words w
-        where w.guest_text is not null
+    const get = async (key: string) =>
+      (
+        await env.DB.prepare("select value from settings where key=?")
+          .bind(key)
+          .first<{ value: string }>()
+      )?.value;
+    const resetting = (await get(RESET_KEY)) === "1";
+    const last = await get(RECONCILE_KEY);
+    if (!resetting && last && now - Number(last) < RECONCILE_EVERY_MS) return;
+    await setSetting(env, RECONCILE_KEY, String(now));
+    const cursor = Number((await get(RECONCILE_CURSOR_KEY)) ?? "0") || 0;
+    const size = resetting ? RESET_BATCH : RECONCILE_BATCH;
+    const pending = `from user_words w
+        where w.guest_text is not null and w.id > ?1
           and not exists (select 1 from user_word_vectors v where v.artifact_id=w.artifact_id and v.comment_id=w.comment_id and v.user_id=w.user_id and v.kind=w.kind)
-        limit ${RECONCILE_BATCH}`,
-    ).run();
+          and not exists (select 1 from user_words_embed_queue q where q.artifact_id=w.artifact_id and q.comment_id=w.comment_id and q.user_id=w.user_id and q.kind=w.kind)`;
+    const ids = await env.DB.prepare(
+      `select w.id as id ${pending} order by w.id limit ${size}`,
+    )
+      .bind(cursor)
+      .all<{ id: number }>();
+    const top = ids.results.at(-1)?.id;
+    if (top !== undefined)
+      await env.DB.prepare(
+        `insert or ignore into user_words_embed_queue(artifact_id, comment_id, user_id, kind)
+         select w.artifact_id, w.comment_id, w.user_id, w.kind ${pending} and w.id <= ?2`,
+      )
+        .bind(cursor, top)
+        .run();
+    const missing = ids;
+    const wrapped = missing.results.length < size;
+    await setSetting(
+      env,
+      RECONCILE_CURSOR_KEY,
+      wrapped ? "0" : String(missing.results.at(-1)?.id ?? 0),
+    );
+    if (wrapped && resetting) await setSetting(env, RESET_KEY, "0");
   } catch (e) {
     logWarn("user_words_reconcile_failed", e);
   }

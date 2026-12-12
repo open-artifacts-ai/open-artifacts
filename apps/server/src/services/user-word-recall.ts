@@ -487,6 +487,14 @@ export async function embedUserWords(
  * index error, or when the budget runs out; the caller falls back to keywords.
  * The index filter narrows the search, but access is decided in D1.
  */
+/** The query text as one vector. */
+export async function embedQuery(env: Env, text: string): Promise<number[]> {
+  const [vector] = await embed(env, [
+    RECALL_QUERY_PREFIX + text.slice(0, MAX_CHARS),
+  ]);
+  return vector as number[];
+}
+
 export async function meaningIds(
   env: Env,
   userId: string,
@@ -500,6 +508,8 @@ export async function meaningIds(
     guest?: boolean;
     /** What to search: recorded words (default) or memory pages (#4452). */
     source?: "word" | "page";
+    /** The query already embedded (embedQuery), so one search embeds once. */
+    queryVector?: Promise<number[]>;
   },
 ): Promise<string[]> {
   const index = env.RECALL_INDEX;
@@ -516,10 +526,8 @@ export async function meaningIds(
       ...(q.beforeMs !== undefined ? { $lt: q.beforeMs } : {}),
     };
   const run = async () => {
-    const [vector] = await embed(env, [
-      RECALL_QUERY_PREFIX + q.text.slice(0, MAX_CHARS),
-    ]);
-    const found = await index.query(vector as number[], {
+    const vector = await (q.queryVector ?? embedQuery(env, q.text));
+    const found = await index.query(vector, {
       topK: RECALL_TOP_K,
       returnMetadata: "none",
       filter: filter as VectorizeVectorMetadataFilter,

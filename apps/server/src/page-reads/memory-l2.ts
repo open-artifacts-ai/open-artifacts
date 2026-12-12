@@ -48,6 +48,7 @@ import {
 } from "../services/search.js";
 import { keywords } from "../services/user-word-keywords.js";
 import {
+  embedQuery,
   isAllowanceError,
   meaningIds,
   pauseRecall,
@@ -952,9 +953,12 @@ async function meaningLists(
   if (!recallBound(env)) return null;
   try {
     if ((await recallPausedUntil(env).catch(() => null)) !== null) return null;
+    // One embedding serves both lookups.
+    const queryVector = embedQuery(env, q);
+    queryVector.catch(() => undefined);
     const [pages, words] = await Promise.all([
-      want.pages ? memoryMeaningIds(env, userId, q) : null,
-      want.words ? meaningIds(env, userId, { text: q }) : null,
+      want.pages ? memoryMeaningIds(env, userId, q, queryVector) : null,
+      want.words ? meaningIds(env, userId, { text: q, queryVector }) : null,
     ]);
     return { pages, words };
   } catch (e) {
@@ -1009,22 +1013,25 @@ export async function memorySearch(
   const wantPages = scopes.has("memory");
   const wantDecisions = allowWorkspace && scopes.has("decisions");
   const wantThreads = allowWorkspace && scopes.has("threads");
-  const meaning = await meaningLists(env, who.user.id, input.q, {
+  // Starts now and settles on its own (it never rejects), while the keyword
+  // searches below run beside it.
+  const meaningP = meaningLists(env, who.user.id, input.q, {
     pages: wantPages,
     words: wantDecisions || wantThreads,
   });
   const hybrid = <T extends ScoredHit[]>(
     keyword: Promise<T>,
     byMeaning: ((ids: string[]) => Promise<T>) | null,
-    ids: string[] | null,
+    pick: (m: Awaited<typeof meaningP>) => string[] | null | undefined,
     base: number,
     step: number,
   ): Promise<ScoredHit[]> =>
-    ids && byMeaning
-      ? Promise.all([keyword, byMeaning(ids)]).then(([k, m]) =>
-          fuseScope(k, m, base, step),
-        )
-      : keyword;
+    Promise.all([keyword, meaningP]).then(async ([k, meaning]) => {
+      const ids = pick(meaning);
+      return ids && byMeaning
+        ? fuseScope(k, await byMeaning(ids), base, step)
+        : k;
+    });
 
   const tasks: Promise<ScoredHit[]>[] = [];
   if (wantPages) {
@@ -1040,7 +1047,7 @@ export async function memorySearch(
             limit,
             now,
           ),
-        meaning?.pages ?? null,
+        (m) => m?.pages,
         100,
         1,
       ),
@@ -1050,7 +1057,7 @@ export async function memorySearch(
     hybrid(
       searchWordsScope(env, who, input.q, kinds, out, limit),
       (ids) => searchWordsScope(env, who, input.q, kinds, out, limit, ids),
-      meaning?.words ?? null,
+      (m) => m?.words,
       out === "decision" ? 90 : 80,
       0.5,
     );
@@ -1067,6 +1074,7 @@ export async function memorySearch(
   }
 
   const buckets = await Promise.all(tasks);
+  const meaning = await meaningP;
   // Post-read live recheck: verify live credential/grant, live member
   // eligibility, AND live per-artifact read visibility (plus comment visibility
   // and non-held state for comment/decision hits!) AFTER reading D1 search
