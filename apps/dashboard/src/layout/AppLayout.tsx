@@ -77,6 +77,7 @@ import { canMeCreate } from "../library/NewDoc";
 import { SearchBox } from "../library/SearchBox";
 import { EdgePanel } from "../pages/Edge";
 import { NotPublic } from "../pages/NotPublic";
+import { PaletteHost } from "../palette/CommandPalette";
 import { useDeparted } from "../settings/departed";
 import { MEASURE } from "../settings/ui";
 import { useUploadSpace } from "../spaces/SpacePicker";
@@ -175,6 +176,8 @@ export function AppLayout() {
     <>
       <Layout />
       <Toaster />
+      {/* #4513: Cmd+K / Ctrl+K, only while app.command_palette is on. */}
+      <PaletteHost />
       {/* #2512 slice 3: a notification clicked while the app is open opens its page here. */}
       <NotificationOpen />
     </>

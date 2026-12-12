@@ -48,6 +48,8 @@ import { z } from "zod";
  * `labs.early_access`: workspace self-enrollment in curated beta features
  * from Settings -> Early Access (#4308). Off, the Early Access API 404s and
  * stored workspace opt-ins are ignored (fail closed).
+ * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
+ * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
  * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270).
  * `desktop.local_sync`: Local folder sync & offline Yjs Doc persistence (#4270).
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
@@ -127,6 +129,8 @@ export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
 /** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
+/** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
+export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -165,6 +169,7 @@ export const RUNTIME_FLAGS = [
   REACT_RUNTIME_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
+  APP_COMMAND_PALETTE_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -228,6 +233,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [REACT_RUNTIME_FLAG]: false,
   [MOBILE_APNS_PUSH_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
+  [APP_COMMAND_PALETTE_FLAG]: false,
 };
 
 /**
@@ -270,6 +276,7 @@ export const RuntimeFlagsSchema = z.object({
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
   [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
+  [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -448,6 +455,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
   [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
+  [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
