@@ -339,73 +339,6 @@ describe("asks on the comments column", () => {
     fireEvent.click(btn.querySelector("strong") as HTMLElement);
     await waitFor(() => expect(answered).toEqual({ optionId: "a" }));
   });
-  it("shows a sign-off split and submits a reason with Not yet", async () => {
-    askCardsV2Off();
-    const sam = { id: "sam", kind: "user", name: "Sam", me: false };
-    const me = { id: "me", kind: "user", name: "Me", me: true };
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          shape: "signoff",
-          signoffState: "split",
-          canSignOff: true,
-          to: [me, sam],
-          options: [
-            { id: "ready", label: "Ready" },
-            { id: "not_yet", label: "Not yet" },
-          ],
-          recommended: undefined,
-          picks: [
-            {
-              by: sam,
-              at: "2026-11-05T10:00:00Z",
-              typed: true,
-              optionId: "not_yet",
-              reason: "Review the email",
-            },
-            {
-              by: me,
-              at: "2026-11-05T10:02:00Z",
-              typed: true,
-              optionId: "ready",
-            },
-          ],
-        },
-      ),
-    ]);
-    let sent: unknown;
-    server.use(
-      http.post(
-        `*${R.commentAnswer(OWNED, "t-ask", "c-ask")}`,
-        async ({ request }) => {
-          sent = await request.json();
-          return HttpResponse.json({});
-        },
-      ),
-    );
-    mount(viewerPath(OWNED));
-    const c = await col();
-    expect(await within(c).findByText(/Sam · Not yet/)).toHaveTextContent(
-      "Review the email",
-    );
-    fireEvent.click(within(c).getByRole("button", { name: "Not yet" }));
-    expect(
-      within(c).getByRole("button", { name: "Send reason" }),
-    ).toBeDisabled();
-    fireEvent.change(within(c).getByLabelText("What needs to change?"), {
-      target: { value: "  Check on mobile  " },
-    });
-    fireEvent.click(within(c).getByRole("button", { name: "Send reason" }));
-    await waitFor(() =>
-      expect(sent).toEqual({ optionId: "not_yet", reason: "Check on mobile" }),
-    );
-    fireEvent.click(within(c).getByRole("tab", { name: /Decisions/ }));
-    fireEvent.click(await within(c).findByRole("button", { name: "Split 1" }));
-    expect(within(c).getByText("Not decided")).toBeInTheDocument();
-    expect(within(c).getByText("Not yet")).toBeInTheDocument();
-  });
-
   it("shows the question, options, recommendation and why, and answers with the option id", async () => {
     askCardsV2Off();
     let answered: unknown = null;
@@ -2948,9 +2881,9 @@ describe("#2381 deciders on the card", () => {
     expect(c.querySelector("[data-ask-decided-foot]")).toBeNull();
   });
 
-  it("#3798: kill-switch: flag off preserves legacy SignoffSummary", async () => {
-    askCardsV2Off();
-    serveThreads(() => [
+  describe("a stored sign-off, read-only (#4510)", () => {
+    const at = "2026-11-05T10:00:00Z";
+    const stored = (over: Record<string, unknown> = {}) =>
       askThread(
         {},
         {
@@ -2958,406 +2891,51 @@ describe("#2381 deciders on the card", () => {
           signoffState: "split",
           canSignOff: true,
           canReask: true,
-          to: [me, sam],
+          to: [me, maya, sam],
           options: [
             { id: "ready", label: "Ready" },
             { id: "not_yet", label: "Not yet" },
           ],
           recommended: undefined,
           picks: [
+            { by: maya, at, typed: true, optionId: "ready" },
             {
               by: sam,
-              at: "2026-11-05T10:00:00Z",
+              at,
               typed: true,
               optionId: "not_yet",
               reason: "Review the email",
             },
-            {
-              by: me,
-              at: "2026-11-05T10:02:00Z",
-              typed: true,
-              optionId: "ready",
-            },
           ],
+          ...over,
         },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    expect(await within(c).findByText(/Sam · Not yet/)).toHaveTextContent(
-      "Review the email",
-    );
-    expect(c.querySelector("[data-signoff-head]")).toBeNull();
-    expect(c.querySelector("[data-signoff-row]")).toBeNull();
-    expect(c.querySelector("[data-signoff-undecided]")).toBeNull();
-    expect(
-      within(c).getByText(
-        "Sign-off records readiness. Actions need a separate ask.",
-      ),
-    ).toBeInTheDocument();
-  });
-
-  it("#3798: flag ON (comments.ask_cards_v2) renders SignoffRows with quoted reason and undecided line", async () => {
-    enableAskCardsV2();
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          shape: "signoff",
-          signoffState: "split",
-          canSignOff: true,
-          canReask: true,
-          to: [me, sam],
-          options: [
-            { id: "ready", label: "Ready" },
-            { id: "not_yet", label: "Not yet" },
-          ],
-          recommended: undefined,
-          picks: [
-            {
-              by: sam,
-              at: "2026-11-05T10:00:00Z",
-              typed: true,
-              optionId: "not_yet",
-              reason: "Review the email",
-            },
-            {
-              by: me,
-              at: "2026-11-05T10:02:00Z",
-              typed: true,
-              optionId: "ready",
-            },
-          ],
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    const samRow = (
-      await within(c).findByText("Review the email", { exact: false })
-    ).closest("[data-signoff-row]") as HTMLElement;
-    expect(samRow).not.toBeNull();
-    expect(samRow).toHaveTextContent("Sam");
-    expect(samRow).toHaveTextContent('"Review the email"');
-    expect(samRow).toHaveTextContent("Not yet");
-    expect(
-      within(c).getByText(/It's decided when Sam changes to Ready\./),
-    ).toBeInTheDocument();
-    expect(c.querySelector("[data-signoff-footnote]")).toBeNull();
-  });
-
-  it("#3798: signed-out viewer (/me 401) fails closed to legacy SignoffSummary", async () => {
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json(
-          {
-            error: { code: "unauthorized", message: "Authentication required" },
-          },
-          { status: 401 },
-        ),
-      ),
-    );
-    serveThreads(() => [
-      askThread(
-        {},
-        {
-          shape: "signoff",
-          signoffState: "split",
-          canSignOff: false,
-          to: [maya, sam],
-          options: [
-            { id: "ready", label: "Ready" },
-            { id: "not_yet", label: "Not yet" },
-          ],
-          recommended: undefined,
-          picks: [
-            {
-              by: maya,
-              at: "2026-11-05T10:00:00Z",
-              typed: true,
-              optionId: "ready",
-            },
-            {
-              by: sam,
-              at: "2026-11-05T10:00:00Z",
-              typed: true,
-              optionId: "not_yet",
-              reason: "Check the email",
-            },
-          ],
-        },
-      ),
-    ]);
-    mount(viewerPath(OWNED));
-    const c = await col();
-    // useFlag fails closed for a viewer /me never describes, so a GA flag's
-    // kill-switch holds for signed-out viewers too (#4323).
-    expect(await within(c).findByText(/Sam · Not yet/)).toHaveTextContent(
-      "Check the email",
-    );
-    expect(c.querySelector("[data-signoff-head]")).toBeNull();
-    expect(c.querySelector("[data-signoff-row]")).toBeNull();
-  });
-
-  describe("sign-off card, as each viewer behind comments.ask_cards_v2 (#3798)", () => {
-    const signoffOptions = [
-      { id: "ready", label: "Ready" },
-      { id: "not_yet", label: "Not yet" },
-    ];
-    const at = "2026-11-05T10:00:00Z";
-    const splitPicks = [
-      { by: maya, at, typed: true, optionId: "ready" },
-      {
-        by: sam,
-        at,
-        typed: true,
-        optionId: "not_yet",
-        reason: "Check the email",
-      },
-    ];
-    const cases: [string, Record<string, unknown>, boolean, boolean][] = [
-      // name, ask fields, shows Ready/Not yet, shows "Close and ask one person"
-      [
-        "a person asked who has not signed",
-        {
-          to: [me, maya, sam],
-          canSignOff: true,
-          signoffState: "waiting",
-          picks: [splitPicks[0]],
-        },
-        true,
-        false,
-      ],
-      [
-        "a person asked who signed Not yet",
-        {
-          to: [me, maya, sam],
-          canSignOff: true,
-          signoffState: "split",
-          picks: [splitPicks[0], { ...splitPicks[1], by: me }],
-        },
-        true,
-        false,
-      ],
-      [
-        "an unaddressed reader",
-        {
-          to: [maya, sam],
-          canSignOff: false,
-          signoffState: "split",
-          picks: splitPicks,
-        },
-        false,
-        false,
-      ],
-      [
-        "the asker, who is not asked",
-        {
-          to: [maya, sam],
-          canSignOff: false,
-          canReask: true,
-          signoffState: "split",
-          picks: splitPicks,
-        },
-        false,
-        true,
-      ],
-    ];
-    it.each(cases)("%s", async (_name, fields, buttons, reask) => {
-      enableAskCardsV2();
-      serveThreads(() => [
-        askThread(
-          {},
-          {
-            shape: "signoff",
-            options: signoffOptions,
-            recommended: undefined,
-            ...fields,
-          },
-        ),
-      ]);
-      mount(viewerPath(OWNED));
-      const c = await col();
-      await within(c).findByText("Which layout?");
-      await waitFor(() =>
-        expect(c.querySelectorAll("[data-signoff-row]").length).toBe(
-          (fields.to as unknown[]).length,
-        ),
       );
-      const rows = c.querySelectorAll("[data-signoff-row]");
-      // The mock's face: a filled round avatar with one letter, not two initials.
-      for (const row of rows) {
-        const face = row.querySelector("[data-avatar]") as HTMLElement;
-        expect(face.textContent).toHaveLength(1);
-        expect(face.className).toContain("text-white");
-        expect(face.style.backgroundColor).toMatch(/^var\(--oa-presence-\d\)$/);
-      }
-      expect(within(c).queryByRole("button", { name: "Ready" }) !== null).toBe(
-        buttons,
-      );
-      expect(
-        within(c).queryByRole("button", { name: "Not yet" }) !== null,
-      ).toBe(buttons);
-      expect(
-        within(c).queryByRole("button", {
-          name: "Close and ask one person",
-        }) !== null,
-      ).toBe(reask);
-      // No "Something else" and no weigh-in controls on a sign-off card.
-      expect(within(c).queryByText(/Something else/)).toBeNull();
-    });
-  });
-
-  describe("sign-off card with a signer who has not answered behind comments.ask_cards_v2 (#3798 review)", () => {
-    const ada = { id: "ada", kind: "user", name: "Ada", me: true };
-    const signoffOptions = [
-      { id: "ready", label: "Ready" },
-      { id: "not_yet", label: "Not yet" },
-    ];
-    const at = "2026-11-05T10:00:00Z";
-    const ready = (by: typeof maya) => ({
-      by,
-      at,
-      typed: true,
-      optionId: "ready",
-    });
-    const tags = (c: HTMLElement) =>
-      [...c.querySelectorAll("[data-signoff-row]")].map(
-        (r) => r.querySelector("[data-signoff-tag]")?.textContent,
-      );
-    const mountSignoff = async (fields: Record<string, unknown>) => {
-      enableAskCardsV2();
-      serveThreads(() => [
-        askThread(
-          {},
-          {
-            shape: "signoff",
-            options: signoffOptions,
-            recommended: undefined,
-            to: [maya, sam, ada],
-            ...fields,
-          },
-        ),
-      ]);
-      mount(viewerPath(OWNED));
-      const c = await col();
-      await within(c).findByText("Which layout?");
-      await waitFor(() =>
-        expect(c.querySelectorAll("[data-signoff-row]").length).toBe(3),
-      );
-      return c;
-    };
-    it("names every signer still needed and keeps Waiting on the one without a pick", async () => {
-      const c = await mountSignoff({
-        canSignOff: true,
-        signoffState: "split",
-        picks: [
-          ready(maya),
-          {
-            by: ada,
-            at,
-            typed: true,
-            optionId: "not_yet",
-            reason: "Review the approval email.",
-          },
-        ],
+    for (const v2 of [true, false])
+      it(`renders the question, a retired line and every recorded vote, with no controls (cards v2 ${v2 ? "on" : "off"})`, async () => {
+        if (v2) enableAskCardsV2();
+        else askCardsV2Off();
+        serveThreads(() => [stored()]);
+        mount(viewerPath(OWNED));
+        const c = await col();
+        const card = await waitFor(() => {
+          const el = c.querySelector("[data-signoff-retired]");
+          expect(el).not.toBeNull();
+          return el as HTMLElement;
+        });
+        expect(within(c).getByText("Sign-off (retired)")).toBeInTheDocument();
+        const rows = [...card.querySelectorAll("[data-signoff-row]")];
+        expect(
+          rows.map((r) => r.querySelector("[data-signoff-vote]")?.textContent),
+        ).toEqual(["No vote", "Ready", "Not yet"]);
+        expect(rows[0]?.textContent).toContain("Me (you)");
+        expect(rows[2]?.textContent).toContain("Sam");
+        expect(rows[2]?.textContent).toContain("Review the email");
+        // No buttons, no inputs, no reask, no footnote.
+        expect(c.querySelector("[data-ask] button")).toBeNull();
+        expect(c.querySelector("[data-ask] input")).toBeNull();
+        expect(within(c).queryByText("Close and ask one person")).toBeNull();
+        expect(c.textContent).not.toContain("Sign-off records readiness");
       });
-      expect(tags(c)).toEqual(["✓ Ready", "Waiting", "Not yet"]);
-      expect(
-        within(c).getByText(
-          "Not decided. It's decided when Ada changes to Ready and Sam signs off.",
-        ),
-      ).toBeInTheDocument();
-    });
-    it("keeps the mock's sentence when every other signer is Ready", async () => {
-      const c = await mountSignoff({
-        canSignOff: true,
-        signoffState: "split",
-        picks: [
-          ready(maya),
-          ready(sam),
-          {
-            by: ada,
-            at,
-            typed: true,
-            optionId: "not_yet",
-            reason: "Review the approval email.",
-          },
-        ],
-      });
-      expect(
-        within(c).getByText(
-          "Not decided. It's decided when Ada changes to Ready.",
-        ),
-      ).toBeInTheDocument();
-    });
-    it("lets the asker close and ask one person while a signer is pending", async () => {
-      const c = await mountSignoff({
-        canSignOff: false,
-        canReask: true,
-        signoffState: "split",
-        picks: [
-          ready(maya),
-          {
-            by: ada,
-            at,
-            typed: true,
-            optionId: "not_yet",
-            reason: "Review the approval email.",
-          },
-        ],
-      });
-      expect(
-        within(c).getByRole("button", { name: "Close and ask one person" }),
-      ).toBeInTheDocument();
-      expect(tags(c)).toEqual(["✓ Ready", "Waiting", "Not yet"]);
-    });
-    it("renders signoffAction in the waiting card footnote when present", async () => {
-      const c = await mountSignoff({
-        canSignOff: true,
-        signoffState: "waiting",
-        signoffAction: "open the waitlist",
-        picks: [ready(maya)],
-      });
-      expect(
-        within(c).getByText(
-          "Signing off is a record. It doesn't open the waitlist.",
-        ),
-      ).toBeInTheDocument();
-      expect(
-        within(c).queryByText(
-          "Sign-off records readiness. Actions need a separate ask.",
-        ),
-      ).toBeNull();
-    });
-    it("uses singular wording for a 1-signer waiting ask", async () => {
-      enableAskCardsV2();
-      serveThreads(() => [
-        askThread(
-          {},
-          {
-            shape: "signoff",
-            options: signoffOptions,
-            recommended: undefined,
-            to: [ada],
-            canSignOff: true,
-            signoffState: "waiting",
-            picks: [],
-          },
-        ),
-      ]);
-      mount(viewerPath(OWNED));
-      const c = await col();
-      await within(c).findByText("Which layout?");
-      await waitFor(() =>
-        expect(c.querySelectorAll("[data-signoff-row]").length).toBe(1),
-      );
-      const head = c.querySelector("[data-signoff-head]");
-      expect(head).not.toBeNull();
-      expect(head?.textContent).toContain("One person signs off");
-      expect(head?.textContent).toContain("0 of 1");
-      expect(head?.textContent).not.toContain("All one");
-    });
   });
 
   // #3794, mock 72J9 ".faces": everyone on one option shares one row, faces
@@ -4116,14 +3694,9 @@ describe("#2381 S2 the Decisions tab", () => {
     expect(
       within(c).getByRole("button", { name: "Waiting on me 1" }),
     ).toHaveAttribute("aria-pressed", "true");
-    fireEvent.click(within(c).getByRole("button", { name: "Split" }));
-    expect(c.querySelector("[data-decision]")).toBeNull();
-    expect(c.querySelector("[data-decisions-filter-empty]")?.textContent).toBe(
-      "No split sign-offs on this page.",
-    );
   });
 
-  it("#3799/#3802 renders split sign-off in the same row shape as decided rows with FaceStack groups", async () => {
+  it("#4510: a stored sign-off is not listed in Decisions and the filter bar has no Split chip", async () => {
     serveThreads(() => [
       askThread(
         { id: "t-split" },
@@ -4159,29 +3732,16 @@ describe("#2381 S2 the Decisions tab", () => {
       decided("done", "Which pricing table?", "2026-11-05T09:00:00Z"),
     ]);
     const c = await open();
-    expect(within(c).getByRole("button", { name: "Split 1" })).toBeVisible();
-    const splitRow = c.querySelector('[data-decision="c-ask"]') as HTMLElement;
-    expect(splitRow.className).toContain("decision-row");
-    expect(splitRow.textContent).toContain("Is the waitlist ready to open?");
-    expect(splitRow.textContent).toContain("Not decided");
-    expect(splitRow.querySelector(".decision-tag.split")?.textContent).toBe(
-      "Split",
-    );
+    // #4510: a stored sign-off is not listed, and the filter bar has no Split chip.
+    expect(c.querySelector('[data-decision="c-ask"]')).toBeNull();
+    expect(within(c).queryByRole("button", { name: /Split/ })).toBeNull();
+    expect(c.textContent).not.toMatch(/Sign-?off/i);
     expect(
-      splitRow.querySelector('[data-signoff-group="ready"]')?.textContent,
-    ).toContain("Ready");
-    expect(
-      splitRow.querySelectorAll('[data-signoff-group="ready"] [data-face]'),
-    ).toHaveLength(2);
-    expect(
-      splitRow.querySelector('[data-signoff-group="not_yet"]')?.textContent,
-    ).toContain("Not yet");
-    expect(
-      splitRow.querySelectorAll('[data-signoff-group="not_yet"] [data-face]'),
-    ).toHaveLength(1);
-    // No em-dash reason line inside the summary row.
-    expect(splitRow.textContent).not.toContain("Check the approval email.");
-    expect(splitRow.textContent).not.toContain("Asked by");
+      [...c.querySelectorAll(".decision-filters button")].map((b) =>
+        b.textContent?.replace(/\s+\d+$/, ""),
+      ),
+    ).toEqual(["All", "Waiting on me"]);
+    expect(within(c).getByText("Which pricing table?")).toBeInTheDocument();
   });
 
   it("#3802 includes open asks waiting on someone else, passed asks, and 3+ weigh-in faces", async () => {
@@ -4255,10 +3815,8 @@ describe("#2381 S2 the Decisions tab", () => {
     ).toEqual(["c-passed"]);
   });
 
-  it("#3799/#3802 omits invented tags, shows not_yet faces, +N badge on 4+ signers, take-back metadata, and name-fallback weigher exclusion", async () => {
+  it("#3799/#3802 omits invented tags, shows take-back metadata, and name-fallback weigher exclusion", async () => {
     const me = person("me", "Ada", true);
-    const dana = person("dana", "Dana");
-    const eli = person("eli", "Eli");
     const deciderNoId = { kind: "user" as const, name: "Maya", me: false };
     const weighAsk = askThread(
       { id: "t-weigh" },
@@ -4285,71 +3843,6 @@ describe("#2381 S2 the Decisions tab", () => {
     ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
     takenBack.comments[0].id = "c-taken-back";
 
-    const notYetOpenSignoff = askThread(
-      { id: "t-not-yet" },
-      {
-        question: "Ready to cut the release branch?",
-        shape: "signoff",
-        signoffState: "waiting",
-        canSignOff: true,
-        to: [me, maya, sam, priya, dana],
-        decider: undefined,
-        picks: [
-          {
-            by: priya,
-            optionId: "not_yet",
-            at: "2026-11-05T11:00:00Z",
-            typed: true,
-          },
-        ],
-      },
-    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
-    notYetOpenSignoff.comments[0].id = "c-not-yet";
-
-    const fourReadySplit = askThread(
-      { id: "t-four-ready" },
-      {
-        question: "Ship the migration?",
-        shape: "signoff",
-        signoffState: "split",
-        to: [maya, sam, priya, dana, eli],
-        decider: undefined,
-        picks: [
-          {
-            by: maya,
-            optionId: "ready",
-            at: "2026-11-05T10:00:00Z",
-            typed: true,
-          },
-          {
-            by: sam,
-            optionId: "ready",
-            at: "2026-11-05T10:01:00Z",
-            typed: true,
-          },
-          {
-            by: dana,
-            optionId: "ready",
-            at: "2026-11-05T10:02:00Z",
-            typed: true,
-          },
-          {
-            by: eli,
-            optionId: "ready",
-            at: "2026-11-05T10:03:00Z",
-            typed: true,
-          },
-          {
-            by: priya,
-            optionId: "not_yet",
-            at: "2026-11-05T10:04:00Z",
-            typed: true,
-          },
-        ],
-      },
-    ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
-    fourReadySplit.comments[0].id = "c-four-ready";
-
     const noIdDecider = askThread(
       { id: "t-noid" },
       {
@@ -4369,13 +3862,7 @@ describe("#2381 S2 the Decisions tab", () => {
     ) as ReturnType<typeof askThread> & { comments: { id: string }[] };
     noIdDecider.comments[0].id = "c-noid";
 
-    serveThreads(() => [
-      noIdDecider,
-      weighAsk,
-      notYetOpenSignoff,
-      fourReadySplit,
-      takenBack,
-    ]);
+    serveThreads(() => [noIdDecider, weighAsk, takenBack]);
     const c = await open();
     await within(c).findByRole("list", { name: "Decisions" });
 
@@ -4388,29 +3875,6 @@ describe("#2381 S2 the Decisions tab", () => {
     expect(rows[0]?.getAttribute("data-decision")).toBe("c-taken-back");
     expect(rows[0]?.textContent).toContain("You decide");
     expect(rows[0]?.textContent).toContain("You took the decision back");
-
-    // Open sign-off with only not_yet picks renders its not_yet face group.
-    const notYetRow = c.querySelector(
-      '[data-decision="c-not-yet"]',
-    ) as HTMLElement;
-    expect(
-      notYetRow.querySelector('[data-signoff-group="not_yet"]')?.textContent,
-    ).toContain("Not yet");
-    expect(
-      notYetRow.querySelectorAll('[data-signoff-group="not_yet"] [data-face]'),
-    ).toHaveLength(1);
-
-    // 4+ signers in a group show 3 faces plus "+1" badge.
-    const fourRow = c.querySelector(
-      '[data-decision="c-four-ready"]',
-    ) as HTMLElement;
-    expect(
-      fourRow.querySelectorAll('[data-signoff-group="ready"] [data-face]'),
-    ).toHaveLength(3);
-    expect(
-      fourRow.querySelector('[data-signoff-group="ready"] [data-more]')
-        ?.textContent,
-    ).toBe("+1");
 
     // Decider without id is excluded from weighers by name fallback.
     const noIdRow = c.querySelector('[data-decision="c-noid"]') as HTMLElement;

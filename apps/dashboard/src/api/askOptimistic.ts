@@ -22,7 +22,7 @@ export type AnswerAskVars = {
 /** Only the fields an ask-answer mutation changes on a `CommentAsk`. */
 export type AskAnswerPatch = Pick<
   CommentAsk,
-  "answer" | "picks" | "signoffState" | "answerDelivery"
+  "answer" | "picks" | "answerDelivery"
 >;
 
 export type AskOverlayBaselines = {
@@ -44,7 +44,6 @@ export function captureAskPatch(ask: CommentAsk): AskAnswerPatch {
   return {
     answer: ask.answer,
     picks: ask.picks,
-    signoffState: ask.signoffState,
     answerDelivery: ask.answerDelivery,
   };
 }
@@ -57,7 +56,6 @@ export function applyAskPatch(
     ...ask,
     answer: patch.answer,
     picks: patch.picks,
-    signoffState: patch.signoffState,
     answerDelivery: patch.answerDelivery,
   };
 }
@@ -91,47 +89,8 @@ export function applyAskAnswer(
   if (ask.closed || ask.withdrawn || ask.replacedBy) return ask;
   const trimmedWords = v.ownWords ? v.ownWords.text.trim() : undefined;
 
-  if (ask.shape === "signoff") {
-    if (!v.optionId) return ask;
-    const nextPick = {
-      by: actor,
-      optionId: v.optionId,
-      ...(v.reason ? { reason: v.reason } : {}),
-      at: now,
-      typed: true,
-      sending: true,
-    } as AskPick;
-    const nextPicks = upsertPick(ask.picks, nextPick);
-    const allReady =
-      ask.to.length > 0 &&
-      ask.to.every(
-        (person) =>
-          nextPicks.find((p) => samePerson(p.by, person))?.optionId === "ready",
-      );
-    const signoffState: "waiting" | "ready" | "split" = allReady
-      ? "ready"
-      : nextPicks.some((p) => p.optionId === "ready") &&
-          nextPicks.some((p) => p.optionId === "not_yet")
-        ? "split"
-        : "waiting";
-    return {
-      ...ask,
-      picks: nextPicks,
-      signoffState,
-      ...(allReady
-        ? {
-            answer: {
-              optionId: "ready",
-              by: actor,
-              at: now,
-              typed: true,
-              yes: false,
-              sending: true,
-            } as NonNullable<CommentAsk["answer"]>,
-          }
-        : { answer: undefined }),
-    };
-  }
+  // #4510: sign-offs are retired; a stored one is read-only and takes no answer.
+  if (ask.shape === "signoff") return ask;
 
   if (ask.role === "weigh") {
     const nextPick = {
@@ -214,8 +173,7 @@ export function applyAskAnswer(
  * Project a `CommentAsk` onto a cached `DecisionEntry`, matching the server
  * `GET /api/v1/me/decisions` rules (server decisions service &
  * `user-word-projection.ts` & `asks.ts`):
- * - Sign-offs: any viewer vote (`Ready` or `Not yet` + optional reason) records
- *   a `decided` entry (`"Ready"` or `"Not yet — <reason>"` / `"Not yet"`).
+ * - Retired sign-offs (#4510) take no answer: the entry is left as it is.
  * - Weigh-ins (without a decision yet): `indexWeighed` closes the viewer's open
  *   inbox row without writing a `user_words` decision, so an `"open"` entry is
  *   removed (`null`).
@@ -225,37 +183,7 @@ export function patchDecisionFromAsk(
   entry: DecisionEntry,
   ask: CommentAsk,
 ): DecisionEntry | null {
-  if (ask.shape === "signoff") {
-    const myPick = myPickOf(ask);
-    if (!myPick && !ask.answer) return entry;
-    const ans = ask.answer;
-    const optLabel = ans?.optionId
-      ? ask.options.find((o) => o.id === ans.optionId)?.label
-      : undefined;
-    const answerText =
-      ans && optLabel
-        ? optLabel
-        : myPick
-          ? myPick.optionId === "ready"
-            ? "Ready"
-            : myPick.reason
-              ? `Not yet — ${myPick.reason}`
-              : "Not yet"
-          : "Ready";
-    const by =
-      ans?.by && !ans.by.me ? ans.by : (myPick?.by ?? ans?.by ?? entry.actor);
-    const decidedByMe = ans?.by ? !!ans.by.me : !!myPick?.by.me;
-    const { was: _dropWas, ...rest } = entry;
-    return {
-      ...rest,
-      status: "decided",
-      answer: answerText,
-      ownWords: undefined,
-      actor: by,
-      decidedByMe,
-      at: myPick?.at ?? ans?.at ?? entry.at,
-    };
-  }
+  if (ask.shape === "signoff") return entry;
 
   if (ask.role === "weigh" && !ask.answer) {
     if (myPickOf(ask) && entry.status === "open") return null;
@@ -382,30 +310,9 @@ function overlayAsk(
         fetchedAsk.picks,
         patch.picks,
       );
-      let signoffState = patch.signoffState;
-      if (
-        mergedPicks &&
-        mergedPicks !== patch.picks &&
-        fetchedAsk.shape === "signoff"
-      ) {
-        const allReady =
-          fetchedAsk.to.length > 0 &&
-          fetchedAsk.to.every(
-            (person) =>
-              mergedPicks.find((p) => samePerson(p.by, person))?.optionId ===
-              "ready",
-          );
-        signoffState = allReady
-          ? "ready"
-          : mergedPicks.some((p) => p.optionId === "ready") &&
-              mergedPicks.some((p) => p.optionId === "not_yet")
-            ? "split"
-            : "waiting";
-      }
       base = applyAskPatch(fetchedAsk, {
         ...patch,
         picks: mergedPicks,
-        signoffState,
       });
     }
   }

@@ -1,5 +1,5 @@
 // #3799 & #3802: Decisions tab on ?mock=deciders&ownwords=1 at 1280px & 390px, light & dark.
-// Verifies All / Waiting on me / Split filters, open rows, split sign-off row shape,
+// Verifies All / Waiting on me filters (no Split chip), open rows,
 // weigh-in faces, zero "Asked by" line, click-to-open & back, and zero horizontal overflow.
 // Screenshots are saved when DECISIONS_SHOTS_DIR is set.
 import { mkdirSync } from "node:fs";
@@ -45,7 +45,7 @@ for (const width of [1280, 390]) {
       await tab.click();
       await expect(tab).toHaveAttribute("aria-selected", "true");
 
-      // Filter pills: All, Waiting on me <count>, Split <count>
+      // Filter pills: All, Waiting on me <count> (#4510: no Split or Sign-off chip)
       // Switching to Decisions resets scrollTop to 0 so filters and top rows are
       // never clipped off-screen on 390px mobile sheets.
       const filters = page.getByRole("group", { name: "Filter decisions" });
@@ -63,10 +63,10 @@ for (const width of [1280, 390]) {
       const waitingBtn = filters.getByRole("button", {
         name: /^Waiting on me \d+$/,
       });
-      const splitBtn = filters.getByRole("button", { name: /^Split 1$/ });
+      await expect(filters.getByRole("button")).toHaveCount(2);
+      await expect(filters).not.toContainText(/Split|Sign-?off/i);
       await expect(allBtn).toHaveAttribute("aria-pressed", "true");
       await expect(waitingBtn).toHaveAttribute("aria-pressed", "false");
-      await expect(splitBtn).toHaveAttribute("aria-pressed", "false");
 
       const rows = page.locator("[data-decision]");
       const totalCount = await rows.count();
@@ -104,28 +104,13 @@ for (const width of [1280, 390]) {
       await expect(pricingRow).toContainText("Waiting on Maya Chen");
       await expect(pricingRow).toContainText("1 weighed in");
 
-      // #3799: Split sign-off row shares the same row shape as every other row.
-      const splitRow = rows.filter({
-        hasText: "Is the waitlist ready to open?",
-      });
-      await expect(splitRow).toHaveCount(1);
-      await expect(splitRow).toContainText("Not decided");
-      await expect(splitRow.locator(".decision-tag.split")).toHaveText("Split");
+      // #4510: a stored sign-off is read in its thread, not listed here.
       await expect(
-        splitRow.locator('[data-signoff-group="ready"]'),
-      ).toContainText("Ready");
-      await expect(
-        splitRow.locator('[data-signoff-group="ready"] [data-face]'),
-      ).toHaveCount(2);
-      await expect(
-        splitRow.locator('[data-signoff-group="not_yet"]'),
-      ).toContainText("Not yet");
-      await expect(
-        splitRow.locator('[data-signoff-group="not_yet"] [data-face]'),
-      ).toHaveCount(1);
+        rows.filter({ hasText: "Is the waitlist ready to open?" }),
+      ).toHaveCount(0);
 
       // Open decider-owned "Waiting on you" rows sort at the top (first row is
-      // "Waiting on you" / "You decide"), ahead of weigh-in rows, open splits,
+      // "Waiting on you" / "You decide"), ahead of weigh-in rows
       // and settled rows.
       await expect(rows.first()).toContainText("Waiting on you");
       await expect(rows.first()).toContainText("You decide");
@@ -136,17 +121,13 @@ for (const width of [1280, 390]) {
         firstWeigh: els.findIndex((e) =>
           e.textContent?.includes("Waiting on Sam Rivera"),
         ),
-        split: els.findIndex((e) =>
-          e.textContent?.includes("Is the waitlist ready to open?"),
-        ),
         decided: els.findIndex((e) =>
           e.textContent?.includes("Which plan card is shown first?"),
         ),
       }));
       expect(order.hero).toBeGreaterThanOrEqual(0);
       expect(order.firstWeigh).toBeGreaterThan(order.hero);
-      expect(order.split).toBeGreaterThan(order.hero);
-      expect(order.decided).toBeGreaterThan(order.split);
+      expect(order.decided).toBeGreaterThan(order.firstWeigh);
 
       // No row adds the extra "Asked by" line or unapproved "Weigh in" / "Sign off" tags.
       await expect(pane.first()).not.toContainText("Asked by");
@@ -172,27 +153,6 @@ for (const width of [1280, 390]) {
       await expect(
         rows.filter({ hasText: "Which plan card is shown first?" }),
       ).toHaveCount(0);
-
-      // Filter: Split
-      await splitBtn.click();
-      await expect(splitBtn).toHaveAttribute("aria-pressed", "true");
-      await expect(rows).toHaveCount(1);
-      await expect(rows.first()).toContainText(
-        "Is the waitlist ready to open?",
-      );
-      await shot(pane.first(), `deciders-${width}-${theme}-split`);
-
-      // Click split row opens thread, Back returns with Split filter preserved.
-      await rows.first().getByRole("button").first().click();
-      await expect(
-        page.locator("[data-decision-thread]").first(),
-      ).toBeVisible();
-      await page
-        .locator("[data-decision-thread]")
-        .getByRole("button", { name: "Decisions" })
-        .click();
-      await expect(splitBtn).toHaveAttribute("aria-pressed", "true");
-      await expect(rows).toHaveCount(1);
 
       // Back to All.
       await allBtn.click();

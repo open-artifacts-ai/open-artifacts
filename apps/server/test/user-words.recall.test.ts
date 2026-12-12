@@ -35,6 +35,7 @@ import {
 import { fuseRanks, listUserDecisions } from "../src/services/user-words.js";
 import { getUser } from "../src/services/users.js";
 import { api, login } from "./helpers.js";
+import { storeSignoff } from "./legacy-signoff.js";
 import { close, connect, textOf, tool } from "./mcp-helpers.js";
 import {
   embedText,
@@ -421,7 +422,6 @@ describe("recall by meaning", () => {
     const one = await post(ask(["me"]));
     await decide(id, one, { optionId: "wide" });
     const group = await post({
-      shape: "signoff",
       question: "Release review?",
       to: [{ key: "me" }],
       options: [
@@ -429,6 +429,7 @@ describe("recall by meaning", () => {
         { id: "not_yet", label: "Not yet" },
       ],
     });
+    await storeSignoff(E, id, group.commentId);
     await decide(id, group, { optionId: "ready" });
     await drain();
     const mine = await find(asker, { artifactId: id, q: "design" });
