@@ -53,6 +53,9 @@ import { z } from "zod";
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
  * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
  * `?pinned=true` 404 and listings carry no pin fields (fail closed).
+ * `docs.images`: inline images in Docs backed by R2 (#4400). Off, the
+ * doc image upload and fetch routes 404, the Image trigger is omitted from
+ * the floating bottom bar, and paste/drop ignores images (fail closed).
  * `artifacts.attachments`: document attachments on artifacts (#4363). Off,
  * the attachment routes 404, `attachTo` and the attach tools are refused,
  * no attachment fields are returned and no read access is inherited from an
@@ -64,6 +67,15 @@ import { z } from "zod";
  * TitleBar publisher chip without republishing (#4286). Off, the PUT
  * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
  * PublisherLine popover.
+ * `onboarding.inspiration_v1`: first-run Inspiration Shelf with interactive
+ * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
+ * on the empty Library (#4424). Off, the existing empty Library and
+ * GetStarted checklist render identically with zero changes.
+ *
+ * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
+ * on the content host, chunked MCP upload, and the import skill v2 runtime
+ * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
+ * closed and `/skill/import.md` does not advertise the runtime.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -101,6 +113,12 @@ export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 /** Runtime flag key for click-to-relink agent on published pages (#4286). */
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
+/** Runtime flag key for inline images in Docs (#4400). */
+export const DOCS_IMAGES_FLAG = "docs.images" as const;
+/** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
+export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
+/** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
+export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -130,6 +148,9 @@ export const RUNTIME_FLAGS = [
   ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
   RELINK_AGENT_FLAG,
+  DOCS_IMAGES_FLAG,
+  ONBOARDING_INSPIRATION_FLAG,
+  REACT_RUNTIME_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -146,6 +167,7 @@ export const GA_RUNTIME_FLAGS = [
   INBOX_SEARCH_V2_FLAG,
   DOCS_SUGGESTING_FLAG,
   PDF_EXPORT_FLAG,
+  LIBRARY_DND_CONTEXT_MENU_FLAG,
 ] as const satisfies readonly RuntimeFlagKey[];
 
 /** Live telemetry streams runtime flag key (#3998). */
@@ -176,7 +198,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [INBOX_SEARCH_V2_FLAG]: true,
   [INLINE_EDIT_FLAG]: false,
   [LIBRARY_HEADER_V2_FLAG]: true,
-  [LIBRARY_DND_CONTEXT_MENU_FLAG]: false,
+  [LIBRARY_DND_CONTEXT_MENU_FLAG]: true,
   [MEMORY_FLAG]: false,
   [ANALYTICS_MCP_TRACKING_FLAG]: false,
   [LABS_EARLY_ACCESS_FLAG]: false,
@@ -186,6 +208,9 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
+  [DOCS_IMAGES_FLAG]: false,
+  [ONBOARDING_INSPIRATION_FLAG]: false,
+  [REACT_RUNTIME_FLAG]: false,
 };
 
 /**
@@ -222,6 +247,9 @@ export const RuntimeFlagsSchema = z.object({
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
+  [DOCS_IMAGES_FLAG]: z.boolean().default(false),
+  [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
+  [REACT_RUNTIME_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -394,6 +422,9 @@ export const RUNTIME_FLAG_CATALOG: {
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
+  [DOCS_IMAGES_FLAG]: { tier: "internal" },
+  [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
+  [REACT_RUNTIME_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

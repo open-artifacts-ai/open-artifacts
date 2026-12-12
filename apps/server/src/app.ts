@@ -37,6 +37,7 @@ import {
 import { serveUpgrade, UPGRADE_PATH } from "./mcp/upgrade.js";
 import { type AppType, mountRoutes } from "./routes/index.js";
 import { publicHome, withInstanceMeta } from "./routes/shell.js";
+import { memberIndexKick } from "./services/member-index.js";
 import { recallMode } from "./services/user-word-recall.js";
 import { mountTestHooks, testHooksOn } from "./test-hooks/index.js";
 import { VERSION } from "./version.gen.js";
@@ -157,6 +158,27 @@ function seatsReport(): MiddlewareHandler<AppEnv> {
   };
 }
 
+/**
+ * After a write under /api that answered below 400, drain the membership
+ * index outbox in waitUntil (hosted only; cloud #849 Slice 3). Fire and
+ * forget: it never throws and never changes the response.
+ */
+function memberIndexAfterWrite(): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    await next();
+    const m = c.req.method;
+    if (m === "GET" || m === "HEAD" || m === "OPTIONS") return;
+    if (c.res.status >= 400 || !c.req.path.startsWith("/api/")) return;
+    let ctx: Pick<ExecutionContext, "waitUntil"> | undefined;
+    try {
+      ctx = c.executionCtx;
+    } catch {
+      ctx = undefined;
+    }
+    memberIndexKick(c.env, ctx);
+  };
+}
+
 /** `extraPolicy`: rules for routes a custom `mount` adds (tests). */
 export function createApp(
   mount: (app: AppType) => void = mountRoutes,
@@ -187,6 +209,7 @@ export function createApp(
   // Hosted billing (#2580): after any write that can move the member count
   // (and any sign-in), report it when it changed (billing/seats.ts).
   app.use(mw(seatsReport()));
+  app.use(mw(memberIndexAfterWrite()));
   app.use(mw(securityHeaders()));
   // Every route's access rule (auth/route-policy.ts), before any other
   // middleware or handler: an unlisted route is 404 before anything runs.

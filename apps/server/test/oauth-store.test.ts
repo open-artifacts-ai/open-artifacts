@@ -1085,9 +1085,11 @@ describe("D1 queries per invocation", () => {
     }
     const c = countingDb(env.DB);
     await revokeAllGrants(inMode("d1", { DB: c.db }) as never, user);
-    // 2 snapshot reads (grants, tokens) and 2 batched tombstone writes.
+    // 2 snapshot reads (grants, tokens) and 2 batched tombstone writes, plus
+    // the two statements (batched) that end the MCP gateway's grants for this
+    // user: the revoked_at update and the per-user cutoff upsert (#849).
     expect(c.sqls.length).toBeLessThanOrEqual(50);
-    expect(c.sqls.length).toBe(4);
+    expect(c.sqls.length).toBe(6);
     const left = await env.DB.prepare(
       "select count(*) n from oauth_kv where (key like ? or key like ?) and (expires_at is null or expires_at > ?)",
     )

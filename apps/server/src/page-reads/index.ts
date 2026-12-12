@@ -377,3 +377,4 @@ export {
   resolveSlugTarget,
   setArtifactSlug,
 } from "./slugs.js";
+export { getDocImage, uploadDocImage } from "./doc-images.js";

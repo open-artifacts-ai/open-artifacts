@@ -4,6 +4,8 @@
 //                                                then a placeholder index.html)
 //   packages/render/dist/*  → dist-assets/_oa/  (when built; B11)
 //   packages/runtime/dist/* → dist-assets/_oa/  (when built; B13)
+//   packages/react-runtime/dist/* → dist-assets/_oa/react-v1/ (#4263; served
+//                                  only while artifacts.react_runtime is on)
 //   design/emails/logo@2x.png → dist-assets/email/ (invite/share email logo)
 // Flags (for tests): --root <repo root> --out <output dir>.
 import {
@@ -73,6 +75,13 @@ for (const pkg of ["render", "runtime"]) {
   if (existsSync(vite) && !existsSync(path.join(oa, name)))
     cpSync(vite, path.join(oa, name));
 }
+const reactRuntime = path.join(root, "packages", "react-runtime", "dist");
+if (existsSync(reactRuntime))
+  cpSync(reactRuntime, path.join(out, "_oa", "react-v1"), { recursive: true });
+else
+  console.warn(
+    "assemble-assets: packages/react-runtime/dist not built; skipping",
+  );
 const logo = path.join(root, "design", "emails", "logo@2x.png");
 if (existsSync(logo)) {
   mkdirSync(path.join(out, "email"), { recursive: true });

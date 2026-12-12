@@ -374,7 +374,6 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
     for (const k of [
       "analytics.mcp_tracking",
       "comments.page_chat",
-      "library.dnd_context_menu",
       "auth.readonly_tokens",
     ] as RuntimeFlagKey[])
       expect(flags[k], k).toBe(false);

@@ -75,6 +75,20 @@ const tiptapSchema = getSchema([
     addAttributes: () => suggestionAttrs,
   }),
   Node.create({
+    name: "docImage",
+    group: "block",
+    atom: true,
+    selectable: true,
+    draggable: true,
+    addAttributes: () => ({
+      src: { default: null },
+      alt: { default: null },
+      caption: { default: null },
+      width: { default: "fit" },
+      imageId: { default: null },
+    }),
+  }),
+  Node.create({
     name: "smartChip",
     inline: true,
     group: "inline",

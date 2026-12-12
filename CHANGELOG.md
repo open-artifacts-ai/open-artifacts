@@ -1,5 +1,71 @@
 # Changelog
 
+## [0.443.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.442.0...v0.443.0) (2026-12-12)
+
+
+### Features
+
+* **react-runtime:** first-party /_oa/react-v1 runtime bundle ([#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263) Slice 1) ([#4425](https://github.com/open-artifacts-ai/open-artifacts/issues/4425)) ([1f9a74a](https://github.com/open-artifacts-ai/open-artifacts/commit/1f9a74a55ba4462717868c2ef95d02e7ce26ec05))
+
+## [0.442.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.441.0...v0.442.0) (2026-12-12)
+
+
+### Features
+
+* **onboarding:** First-Run Inspiration & Activation Shelf behind onboarding.inspiration_v1 ([#4424](https://github.com/open-artifacts-ai/open-artifacts/issues/4424)) ([#4440](https://github.com/open-artifacts-ai/open-artifacts/issues/4440)) ([b12c275](https://github.com/open-artifacts-ai/open-artifacts/commit/b12c275422d60776fcbfd461d5f624531a9970f7))
+
+
+### Bug Fixes
+
+* **bus:** keep a session's confirmed link proof when a daemon re-bind is slow ([#4443](https://github.com/open-artifacts-ai/open-artifacts/issues/4443)) ([#4444](https://github.com/open-artifacts-ai/open-artifacts/issues/4444)) ([f9a0530](https://github.com/open-artifacts-ai/open-artifacts/commit/f9a053063452dac61b9f616369d581a896bb616d))
+
+## [0.441.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.440.0...v0.441.0) (2026-12-11)
+
+
+### Features
+
+* **slides:** Suggesting mode with tracked Accept / Reject in the shared rail (Slice 3, [#4232](https://github.com/open-artifacts-ai/open-artifacts/issues/4232)) ([#4436](https://github.com/open-artifacts-ai/open-artifacts/issues/4436)) ([8804340](https://github.com/open-artifacts-ai/open-artifacts/commit/88043405303b8d43e32defb1953ad16a314333b6))
+
+## [0.440.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.439.0...v0.440.0) (2026-12-11)
+
+
+### Features
+
+* **server:** gateway identity on /mcp and member index sync (cloud[#849](https://github.com/open-artifacts-ai/open-artifacts/issues/849) Slice 3) ([#4435](https://github.com/open-artifacts-ai/open-artifacts/issues/4435)) ([9eb0356](https://github.com/open-artifacts-ai/open-artifacts/commit/9eb0356e478b7f0a807811d900013616dcbe8986))
+
+## [0.439.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.438.0...v0.439.0) (2026-12-11)
+
+
+### Features
+
+* **docs:** Images in Docs storage, upload API, and TipTap image node behind docs.images ([#4400](https://github.com/open-artifacts-ai/open-artifacts/issues/4400) slice 1) ([#4414](https://github.com/open-artifacts-ai/open-artifacts/issues/4414)) ([95a09f7](https://github.com/open-artifacts-ai/open-artifacts/commit/95a09f74a4b248c50f1a5c69b3c141f4a72110ed))
+
+## [0.438.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.437.0...v0.438.0) (2026-12-11)
+
+
+### Features
+
+* **attachments:** Document Attachments Studio UI — right-panel tab, upload/link, backlinks & share notice ([#4363](https://github.com/open-artifacts-ai/open-artifacts/issues/4363)) ([#4429](https://github.com/open-artifacts-ai/open-artifacts/issues/4429)) ([a4507b4](https://github.com/open-artifacts-ai/open-artifacts/commit/a4507b47dffdb6cde37293e3bf51f567b12a3997))
+
+
+### Bug Fixes
+
+* **desktop:** mint interactive web session cookie on desktop OAuth exchange ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4428](https://github.com/open-artifacts-ai/open-artifacts/issues/4428)) ([7254728](https://github.com/open-artifacts-ai/open-artifacts/commit/7254728d37d8c7e3c9c8d435c59b22506d4cf75f))
+
+## [0.437.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.1...v0.437.0) (2026-12-11)
+
+
+### Features
+
+* **flags:** graduate library.dnd_context_menu to GA ([#4403](https://github.com/open-artifacts-ai/open-artifacts/issues/4403)) ([bc13249](https://github.com/open-artifacts-ai/open-artifacts/commit/bc13249a59c6772293efe0219a2bfc1b0fea55ac))
+
+## [0.436.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.436.0...v0.436.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **inbox:** polish bundle — stale ask waitingSince, dead Done, Approvals clarity, spinner, URL sync, Snooze ([#4389](https://github.com/open-artifacts-ai/open-artifacts/issues/4389)) ([#4417](https://github.com/open-artifacts-ai/open-artifacts/issues/4417)) ([48668f8](https://github.com/open-artifacts-ai/open-artifacts/commit/48668f8facf798282d4ebb276b0a321883683e18))
+
 ## [0.436.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.435.0...v0.436.0) (2026-12-11)
 
 

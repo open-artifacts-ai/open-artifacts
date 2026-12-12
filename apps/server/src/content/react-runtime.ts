@@ -1,0 +1,107 @@
+// #4263: the first-party React runtime at /_oa/react-v1/ (packages/react-runtime).
+// Served from ASSETS on the content host and on custom-domain sites, only while
+// the artifacts.react_runtime flag is on; off, every path is a plain 404.
+import { REACT_RUNTIME_FLAG } from "@oa/shared";
+import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
+
+export const REACT_RUNTIME_PREFIX = "/_oa/react-v1/";
+const ASSET_ORIGIN = "https://assets.invalid";
+/**
+ * v1 output is frozen and unhashed (boot.js and its chunks keep fixed names),
+ * so nothing is immutable: every file revalidates after a short cache, and a
+ * cached boot.js never names a chunk a deploy removed. Breaking changes ship
+ * as /_oa/react-v2/.
+ */
+const ENTRY_CACHE = "public, max-age=300, must-revalidate";
+const FILE = /^[A-Za-z0-9._-]+$/;
+
+type Ctx = Pick<ExecutionContext, "waitUntil">;
+
+/**
+ * Per ASSETS binding: the file list from react-v1/manifest.json (fixed per
+ * deploy). Only a resolved, non-empty set is cached (never a Promise).
+ */
+const manifests = new WeakMap<object, Set<string>>();
+
+async function readManifest(assets: Fetcher): Promise<Set<string>> {
+  const r = await assets.fetch(
+    new Request(new URL(`${REACT_RUNTIME_PREFIX}manifest.json`, ASSET_ORIGIN)),
+  );
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    return new Set<string>();
+  }
+  try {
+    const j = (await r.json()) as { files?: unknown };
+    return new Set(
+      Array.isArray(j.files)
+        ? j.files.filter((f): f is string => typeof f === "string")
+        : [],
+    );
+  } catch {
+    return new Set<string>(); // SPA fallback (index.html): not deployed.
+  }
+}
+
+async function files(env: Env): Promise<Set<string>> {
+  const assets = env.ASSETS;
+  if (!assets) return new Set();
+  const hit = manifests.get(assets);
+  if (hit) return hit;
+  const set = await readManifest(assets);
+  if (set.size > 0) manifests.set(assets, set);
+  return set;
+}
+
+export const isReactRuntimePath = (pathname: string): boolean =>
+  pathname.startsWith(REACT_RUNTIME_PREFIX);
+
+async function enabled(env: Env, ctx?: Ctx): Promise<boolean> {
+  const f = await runtimeFlags(
+    env,
+    { id: "anon", role: "guest", email: "" },
+    ctx,
+  );
+  return f[REACT_RUNTIME_FLAG] === true;
+}
+
+/**
+ * The file at `pathname` (under /_oa/react-v1/), or null for a 404: flag off,
+ * an unknown name, or a missing asset. `extra` adds the host's own headers.
+ */
+export async function serveReactRuntime(
+  env: Env,
+  pathname: string,
+  ctx?: Ctx,
+  extra?: Headers,
+): Promise<Response | null> {
+  if (!isReactRuntimePath(pathname)) return null;
+  const name = pathname.slice(REACT_RUNTIME_PREFIX.length);
+  if (!FILE.test(name)) return null;
+  if (!(await enabled(env, ctx))) return null;
+  if (name !== "manifest.json" && !(await files(env)).has(name)) return null;
+  const r = await env.ASSETS.fetch(
+    new Request(new URL(`${REACT_RUNTIME_PREFIX}${name}`, ASSET_ORIGIN)),
+  );
+  if (!r.ok) {
+    await r.body?.cancel().catch(() => {});
+    return null;
+  }
+  const headers = new Headers(extra);
+  headers.set("Cache-Control", ENTRY_CACHE);
+  for (const h of ["ETag", "Content-Length"]) {
+    const v = r.headers.get(h);
+    if (v) headers.set(h, v);
+  }
+  headers.set(
+    "Content-Type",
+    name.endsWith(".js")
+      ? "text/javascript; charset=utf-8"
+      : name.endsWith(".css")
+        ? "text/css; charset=utf-8"
+        : "application/json; charset=utf-8",
+  );
+  headers.set("X-Content-Type-Options", "nosniff");
+  return new Response(r.body, { headers });
+}

@@ -29,6 +29,7 @@ import { ApiError, appOrigin, toErrorResponse } from "../http/errors.js";
 import { CONTENT_CSP } from "../http/middleware.js";
 import { cancelUnreadOnRefusal } from "../http/unread-body.js";
 import { injectRuntime, PRINT_STYLE_TAG } from "./inject.js";
+import { isReactRuntimePath, serveReactRuntime } from "./react-runtime.js";
 import {
   CAPTURE_HEADER,
   type ContentViewer,
@@ -758,6 +759,12 @@ contentApp.all("/robots.txt", methodNotAllowed);
 // fallback would otherwise answer every miss with index.html).
 contentApp.get("/_oa/*", async (c) => {
   const path = new URL(c.req.url).pathname;
+  // #4263: the versioned React runtime has its own manifest and flag gate.
+  if (isReactRuntimePath(path)) {
+    const served = await serveReactRuntime(c.env, path, contentExecCtx(c));
+    if (!served) throw notFound();
+    return served;
+  }
   let name: string;
   try {
     name = decodeURIComponent(path.slice("/_oa/".length));
