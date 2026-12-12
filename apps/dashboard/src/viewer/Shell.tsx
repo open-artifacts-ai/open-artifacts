@@ -2402,10 +2402,10 @@ function Viewer({
       ? {
           count: asks.count,
           // #4066: single-placement pill — when the comments surface is open on
-          // the Comments tab, the pill lives inside the panel/column/dialog header
-          // and hides from the title bar to avoid a duplicate.
+          // the Comments tab (side panel, wide column, or mobile dialog), the
+          // pill lives inside that header and hides from the title bar.
           inPanel:
-            ((surface === "panel" && panelOpen && tab === "comments") ||
+            ((panelOpen && tab === "comments") ||
               (surface === "column" && columnShown) ||
               (surface === "dialog" && dialogOpen)) &&
             cmt.view === "comments",
@@ -2504,72 +2504,90 @@ function Viewer({
           {!chromeless && (
             <>
               {topNavV2 ? (
-                <TopNavV2
-                  onPrint={print}
-                  meId={meId ?? null}
-                  org={org}
-                  outsider={authed && role === "guest"}
-                  artifact={artifact}
-                  version={effectiveVersion}
-                  explicitVersion={explicitVersion}
-                  authed={authed}
-                  inlineEdit={
-                    canInlineEdit
-                      ? {
-                          active: anyEditActive,
-                          onToggle: togglePenEdit,
-                          disabled: anyEditFlushing,
-                        }
-                      : undefined
-                  }
-                  onShare={() => setPanel(true, "share")}
-                  versionsOpen={panelOpen && tab === "versions"}
-                  onVersions={() =>
-                    setPanel(!(panelOpen && tab === "versions"), "versions")
-                  }
-                  properties={native ? undefined : propertiesToggle}
-                  live={
-                    <>
-                      {slot}
-                      {isDoc && (docStatus || versionNote) && (
-                        <DocState label={docStatus} note={versionNote} />
-                      )}
-                    </>
-                  }
-                  newer={newer && effectiveVersion < newest}
-                  gone={gone !== null}
-                  docMode={
-                    isDoc && showDocSuggestions && shown ? (
-                      <DocModeSwitcher
-                        mode={effectiveDocMode}
-                        canEdit={
-                          docCanEdit &&
-                          docRoomRole !== "read" &&
-                          docRoomRole !== "suggest"
-                        }
-                        canComment={docCanComment && docRoomRole !== "read"}
-                        onChange={setPickedDocMode}
-                        disabled={gone !== null}
-                      />
-                    ) : showSlideModeSwitcher ? (
-                      <DocModeSwitcher
-                        surface="slides"
-                        mode={effectiveSlideMode}
-                        canEdit={slideCanEdit}
-                        canComment={slideCanComment}
-                        onChange={handleSlideModeChange}
-                        disabled={gone !== null}
-                      />
-                    ) : undefined
-                  }
-                  comments={commentsButton}
-                  asks={asksButton}
-                  onRequestSignatures={
-                    esigningOn && authed && can.edit && !readOnly
-                      ? () => setRequestSignOpen(true)
-                      : undefined
-                  }
-                />
+                <>
+                  {role === "guest" && authed && (
+                    <GuestBar
+                      sender={artifact.sharedBy?.name ?? null}
+                      hosted={hosted}
+                    />
+                  )}
+                  <TopNavV2
+                    onPrint={print}
+                    meId={meId ?? null}
+                    org={org}
+                    outsider={authed && role === "guest"}
+                    artifact={artifact}
+                    version={effectiveVersion}
+                    explicitVersion={explicitVersion}
+                    authed={authed}
+                    inlineEdit={
+                      canInlineEdit
+                        ? {
+                            active: anyEditActive,
+                            onToggle: togglePenEdit,
+                            disabled: anyEditFlushing,
+                          }
+                        : undefined
+                    }
+                    onShare={() => setPanel(true, "share")}
+                    versionsOpen={panelOpen && tab === "versions"}
+                    onVersions={() =>
+                      setPanel(!(panelOpen && tab === "versions"), "versions")
+                    }
+                    properties={native ? undefined : propertiesToggle}
+                    live={
+                      <>
+                        {slot}
+                        {isDoc && (docStatus || versionNote) && (
+                          <DocState label={docStatus} note={versionNote} />
+                        )}
+                      </>
+                    }
+                    newer={newer && effectiveVersion < newest}
+                    gone={gone !== null}
+                    docMode={
+                      isDoc && showDocSuggestions && shown ? (
+                        <DocModeSwitcher
+                          mode={effectiveDocMode}
+                          canEdit={
+                            docCanEdit &&
+                            docRoomRole !== "read" &&
+                            docRoomRole !== "suggest"
+                          }
+                          canComment={docCanComment && docRoomRole !== "read"}
+                          onChange={setPickedDocMode}
+                          disabled={gone !== null}
+                        />
+                      ) : showSlideModeSwitcher ? (
+                        <DocModeSwitcher
+                          surface="slides"
+                          mode={effectiveSlideMode}
+                          canEdit={slideCanEdit}
+                          canComment={slideCanComment}
+                          onChange={handleSlideModeChange}
+                          disabled={gone !== null}
+                        />
+                      ) : undefined
+                    }
+                    comments={commentsButton}
+                    asks={asksButton}
+                    titleReadOnly={docTitleReadOnly}
+                    freshTitle={freshDoc}
+                    onFreshTitleEnter={
+                      isDoc && shown
+                        ? () => {
+                            dismissToast(NEW_DOC_TOAST);
+                            docFocusRef.current?.();
+                          }
+                        : undefined
+                    }
+                    onRequestSignatures={
+                      esigningOn && authed && can.edit && !readOnly
+                        ? () => setRequestSignOpen(true)
+                        : undefined
+                    }
+                  />
+                </>
               ) : (
                 <>
                   {role === "guest" && authed ? (

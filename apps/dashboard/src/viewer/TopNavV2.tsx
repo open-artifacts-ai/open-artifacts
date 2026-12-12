@@ -51,6 +51,7 @@ import {
 import { VERSIONS_PANEL_ID } from "./panels/Versions";
 import { fullPath } from "./paths";
 import { publisherFor } from "./publisher";
+import { EditableTitle } from "./TitleBar";
 import { TXT, VisibilityBadge } from "./ui";
 import { useOfferUndo } from "./useOfferUndo";
 import { versionDate } from "./versionDate";
@@ -79,10 +80,16 @@ export function TopNavV2({
   onRequestSignatures,
   docMode,
   inlineEdit,
+  titleReadOnly = false,
+  freshTitle = false,
+  onFreshTitleEnter,
 }: {
   inlineEdit?: { active: boolean; onToggle: () => void; disabled?: boolean };
   docMode?: ReactNode;
   onRequestSignatures?: () => void;
+  titleReadOnly?: boolean;
+  freshTitle?: boolean;
+  onFreshTitleEnter?: () => void;
   meId?: string | null;
   org?: string;
   outsider?: boolean;
@@ -115,6 +122,7 @@ export function TopNavV2({
   const [confirm, setConfirm] = useState(false);
   const [copying, setCopying] = useState(false);
   const [movingFolder, setMovingFolder] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(freshTitle);
   const hosted = useHosted();
   const foldersEnabled = useFlag("folders.enabled");
   const canMoveFolder =
@@ -188,9 +196,11 @@ export function TopNavV2({
 
   const waiting = !!comments && !!asks && asks.count > 0;
   const pill = waiting && !asks.inPanel && !phone;
+  const mobilePill = waiting && !asks.inPanel && phone;
   const goldComments =
     phone && waiting && !asks.inPanel && !comments?.selecting;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
+  const canRename = authed && !outsider && can.edit && !gone && !titleReadOnly;
 
   const isOlder = version !== artifact.currentVersion;
   const v1 = useVersionInfo(
@@ -380,26 +390,14 @@ export function TopNavV2({
           className="flex min-w-0 items-center gap-[5px] text-[length:12.5px]"
           aria-label="Breadcrumb"
         >
-          <AppLink
-            href="/"
-            className="font-semibold whitespace-nowrap text-foreground"
-          >
-            Open Artifacts
-          </AppLink>
-          <span
-            className="text-muted-foreground/50 shrink-0"
-            aria-hidden="true"
-          >
-            /
-          </span>
-          <AppLink
-            href="/"
-            className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
-          >
-            Library
-          </AppLink>
-          {breadcrumb.map((f) => (
-            <span key={f.id} className="contents">
+          {!outsider && (
+            <>
+              <AppLink
+                href="/"
+                className="font-semibold whitespace-nowrap text-foreground"
+              >
+                Open Artifacts
+              </AppLink>
               <span
                 className="text-muted-foreground/50 shrink-0"
                 aria-hidden="true"
@@ -407,57 +405,75 @@ export function TopNavV2({
                 /
               </span>
               <AppLink
-                href={`/f/${encodeURIComponent(f.id)}`}
-                className="truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
+                href="/"
+                className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"
               >
-                {f.name}
+                Library
               </AppLink>
-            </span>
-          ))}
-          {leafFolder && !breadcrumb.some((b) => b.id === leafFolder.id) && (
-            <>
-              <span
-                className="text-muted-foreground/50 shrink-0"
-                aria-hidden="true"
-              >
-                /
-              </span>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="inline-flex max-w-[160px] items-center gap-1 truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
+              {breadcrumb.map((f) => (
+                <span key={f.id} className="contents">
+                  <span
+                    className="text-muted-foreground/50 shrink-0"
+                    aria-hidden="true"
                   >
-                    <span className="truncate">{leafFolder.name}</span>
-                    <ChevronDown
-                      className="size-3 shrink-0 opacity-70"
+                    /
+                  </span>
+                  <AppLink
+                    href={`/f/${encodeURIComponent(f.id)}`}
+                    className="truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
+                  >
+                    {f.name}
+                  </AppLink>
+                </span>
+              ))}
+              {leafFolder &&
+                !breadcrumb.some((b) => b.id === leafFolder.id) && (
+                  <>
+                    <span
+                      className="text-muted-foreground/50 shrink-0"
                       aria-hidden="true"
-                    />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  <DropdownMenuItem
-                    onSelect={() =>
-                      go(`/f/${encodeURIComponent(leafFolder.id)}`)
-                    }
-                  >
-                    Open folder
-                  </DropdownMenuItem>
-                  {canMoveFolder && (
-                    <DropdownMenuItem
-                      disabled={gone}
-                      onSelect={() => setMovingFolder(true)}
                     >
-                      Move to folder...
-                    </DropdownMenuItem>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                      /
+                    </span>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          className="inline-flex max-w-[160px] items-center gap-1 truncate whitespace-nowrap text-muted-foreground hover:text-foreground"
+                        >
+                          <span className="truncate">{leafFolder.name}</span>
+                          <ChevronDown
+                            className="size-3 shrink-0 opacity-70"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start">
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            go(`/f/${encodeURIComponent(leafFolder.id)}`)
+                          }
+                        >
+                          Open folder
+                        </DropdownMenuItem>
+                        {canMoveFolder && (
+                          <DropdownMenuItem
+                            disabled={gone}
+                            onSelect={() => setMovingFolder(true)}
+                          >
+                            Move to folder...
+                          </DropdownMenuItem>
+                        )}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </>
+                )}
             </>
           )}
         </nav>
 
         <div className="flex shrink-0 items-center gap-[3px]">
+          {live}
           {isOlder && (
             <ShButton
               variant="outline"
@@ -513,7 +529,7 @@ export function TopNavV2({
           {authed && <ForYouBell className="size-[26px]" />}
           {gone ? (
             <ShButton
-              variant="outline"
+              variant="ghost"
               size="xs"
               className={B1}
               disabled
@@ -524,9 +540,9 @@ export function TopNavV2({
           ) : (
             <ShButton
               asChild
-              variant="outline"
+              variant="ghost"
               size="xs"
-              className={`${B1} text-foreground hover:text-accent-foreground`}
+              className={`${B1} text-muted-foreground hover:text-foreground`}
             >
               <a
                 href={full}
@@ -554,23 +570,33 @@ export function TopNavV2({
               decorative={iconFormat === "slides"}
             />
           )}
-          <TooltipProvider delayDuration={400} disableHoverableContent>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <h1 className="min-w-0 truncate text-[length:15.5px] font-semibold leading-tight tracking-tight">
+          {canRename ? (
+            <EditableTitle
+              artifact={artifact}
+              editing={editingTitle}
+              onEditingChange={setEditingTitle}
+              fresh={freshTitle}
+              onFreshEnter={onFreshTitleEnter}
+            />
+          ) : (
+            <TooltipProvider delayDuration={400} disableHoverableContent>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <h1 className="min-w-0 truncate text-[length:15.5px] font-semibold leading-tight tracking-tight">
+                    {artifact.title}
+                  </h1>
+                </TooltipTrigger>
+                <TooltipContent
+                  side="bottom"
+                  align="start"
+                  collisionPadding={8}
+                  className="max-w-[min(480px,calc(100vw-32px))] break-words"
+                >
                   {artifact.title}
-                </h1>
-              </TooltipTrigger>
-              <TooltipContent
-                side="bottom"
-                align="start"
-                collisionPadding={8}
-                className="max-w-[min(480px,calc(100vw-32px))] break-words"
-              >
-                {artifact.title}
-              </TooltipContent>
-            </Tooltip>
-          </TooltipProvider>
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
           <VisibilityBadge visibility={artifact.visibility} org={org} />
           {publisher && (
             <PublisherLine
@@ -776,7 +802,7 @@ export function TopNavV2({
         </div>
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1">
-            {pill && (
+            {mobilePill && (
               <ShButton
                 variant="outline"
                 size="xs"
@@ -871,8 +897,6 @@ export function TopNavV2({
           </div>
         </div>
       </div>
-
-      {live}
 
       <ConfirmDialog
         open={confirm}

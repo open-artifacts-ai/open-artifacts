@@ -6629,26 +6629,29 @@ describe("asks for you in the toolbar and header (#1614)", () => {
       expect(id).toBeTruthy();
       return id;
     });
-    fireEvent.click(b);
+    // #4066 Option A Dynamic Handoff: toolbar pill moves into the opened column header.
+    const colPill = await screen.findByRole("button", {
+      name: "2 asks for you",
+    });
+    fireEvent.click(colPill);
     await waitFor(() => expect(active()).not.toBe(first));
-    fireEvent.click(b);
+    fireEvent.click(colPill);
     await waitFor(() => expect(active()).toBe(first));
   });
 
-  it("keeps 'N asks for you' on the toolbar when the column or side panel is open (#4019)", async () => {
+  it("hands off 'N asks for you' from toolbar to open wide column without duplicating (#4066)", async () => {
     serveThreads(() => [mk("a"), mk("b")]);
     mount(viewerPath(OWNED));
     const c = await col();
     const h = await within(c).findByRole("button", { name: "2 asks for you" });
-    // Toolbar button stays visible just left of Comments alongside the in-panel chip on desktop wide.
+    // Option A Dynamic Handoff (#4066): hide toolbar pill while the Comments column is open.
     const bar = document.querySelector(".oa-vt") as HTMLElement;
-    const tb = within(bar).getByRole("button", { name: "2 asks for you" });
-    const commentsBtn = within(bar).getByRole("button", { name: /^Comments/ });
-    expect(tb).toBeVisible();
-    expect(tb.nextElementSibling).toBe(commentsBtn);
+    expect(
+      within(bar).queryByRole("button", { name: "2 asks for you" }),
+    ).toBeNull();
     expect(
       screen.getAllByRole("button", { name: "2 asks for you" }),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
     // In-panel chip still steps through asks.
     fireEvent.click(h);
     await waitFor(() => expect(active()).toBeTruthy());
@@ -6657,15 +6660,19 @@ describe("asks for you in the toolbar and header (#1614)", () => {
     await waitFor(() => expect(active()).not.toBe(first));
   });
 
-  it("keeps 'N asks for you' on the toolbar when the desktop side panel is open on Comments (#4019)", async () => {
+  it("hands off 'N asks for you' from toolbar when the desktop side panel is open on Comments (#4066)", async () => {
     serveThreads(() => [mk("a"), mk("b")]);
     mount(`${viewerPath(OWNED)}?panel=open&tab=comments`);
     const p = await screen.findByRole("complementary", { name: "Side panel" });
-    await within(p).findByRole("button", { name: "2 asks for you" });
+    const h = await within(p).findByRole("button", { name: "2 asks for you" });
     const bar = document.querySelector(".oa-vt") as HTMLElement;
-    const tb = within(bar).getByRole("button", { name: "2 asks for you" });
-    expect(tb).toBeVisible();
-    fireEvent.click(tb);
+    expect(
+      within(bar).queryByRole("button", { name: "2 asks for you" }),
+    ).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: "2 asks for you" }),
+    ).toHaveLength(1);
+    fireEvent.click(h);
     await waitFor(() => expect(active()).toBeTruthy());
   });
 });
