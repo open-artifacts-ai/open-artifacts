@@ -292,3 +292,134 @@ test("A stale Canvas save shows the full-width conflict bar until Reload latest"
     await client.close();
   }
 });
+
+const linked = (name: string) =>
+  `<section data-artboard data-name="${name}" data-width="480" data-height="320">
+<h1>${name}</h1>
+<a id="go" href="#clicked">Go</a>
+<p id="state">idle</p>
+<script>
+addEventListener("hashchange", () => {
+  document.getElementById("state").textContent = "link worked";
+});
+</script>
+</section>`;
+
+test("Present shows one live board at a time and Escape returns to the canvas", async ({
+  page,
+  member,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Uses Chrome input");
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(10_000);
+  const client = await connect(member.pat);
+  try {
+    const create = await client.callTool({
+      name: "design_create",
+      arguments: {
+        requestId: randomUUID(),
+        title: "HTML artboard present",
+        html: ["Landing", "Pricing", "Docs"].map(linked).join("\n"),
+      },
+    });
+    const { id } = DesignCommitSchema.parse(create.structuredContent);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(viewerPath(id));
+    const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+    await expect(canvas.locator("iframe")).toHaveCount(3);
+
+    await page
+      .locator("[data-design-float-pill]")
+      .getByRole("button", { name: "Present" })
+      .click();
+    const stage = page.locator("[data-design-present-stage]");
+    await expect(stage).toBeVisible();
+    // The canvas frees its frames: the stage owns the only iframe.
+    await expect(page.locator("iframe")).toHaveCount(1);
+    await expect(stage.locator("iframe")).toHaveCount(1);
+    const position = stage.locator("[data-design-present-position]");
+    await expect(position).toHaveText("1 / 3");
+
+    // The board is live: its own link works.
+    const inner = stage.frameLocator("iframe");
+    await inner.locator("#go").click();
+    await expect(inner.locator("#state")).toHaveText("link worked");
+
+    await stage.locator("[data-design-present-next]").click();
+    await expect(position).toHaveText("2 / 3");
+    await expect(page.locator("iframe")).toHaveCount(1);
+
+    await page.keyboard.press("Escape");
+    await expect(stage).toHaveCount(0);
+    await expect(canvas.locator("iframe")).toHaveCount(3);
+  } finally {
+    await client.close();
+  }
+});
+
+test.describe("Phone 390", () => {
+  test.use({ hasTouch: true });
+
+  test("one board fits, the stepper moves, tap twice opens Done", async ({
+    page,
+    member,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "Uses Chrome touch input");
+    test.setTimeout(90_000);
+    page.setDefaultTimeout(10_000);
+    const client = await connect(member.pat);
+    try {
+      const create = await client.callTool({
+        name: "design_create",
+        arguments: {
+          requestId: randomUUID(),
+          title: "HTML artboard phone",
+          html: ["Landing", "Pricing"].map(linked).join("\n"),
+        },
+      });
+      const { id } = DesignCommitSchema.parse(create.structuredContent);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(viewerPath(id));
+      const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+      const shield = canvas
+        .getByRole("region", { name: "Landing" })
+        .locator("[data-html-shield]");
+      await expect(shield).toBeVisible();
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+        .toBe(390);
+
+      const stepper = page.locator("[data-design-stepper]");
+      await expect(stepper).toHaveText("1 / 2");
+      await page.locator("[data-design-step-next]").tap();
+      await expect(stepper).toHaveText("2 / 2");
+      await page.locator("[data-design-step-prev]").tap();
+      await expect(stepper).toHaveText("1 / 2");
+
+      const box = await shield.boundingBox();
+      if (!box) throw new Error("Shield geometry unavailable");
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      const done = page.locator("[data-design-done]");
+      await page.touchscreen.tap(x, y);
+      await page.touchscreen.tap(x, y);
+      await expect(page.locator("[data-design-done-bar]")).toBeVisible();
+      await expect(shield).toHaveCount(0);
+
+      await done.tap();
+      await expect(page.locator("[data-design-done-bar]")).toHaveCount(0);
+      await expect(shield).toBeVisible();
+
+      // The compact pill carries Present.
+      await expect(
+        page
+          .locator("[data-design-float-pill]")
+          .getByRole("button", { name: "Present" }),
+      ).toBeVisible();
+    } finally {
+      await client.close();
+    }
+  });
+});

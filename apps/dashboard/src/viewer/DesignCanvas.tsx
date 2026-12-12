@@ -476,8 +476,10 @@ export function DesignCanvas({
   const designOn = useFlag("design.enabled");
   const htmlFlagOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const htmlEnabled = designOn && htmlFlagOn;
-  // Phone layout (#4246): the default camera fits one board at a time.
-  const phoneFit = htmlEnabled && compact;
+  // Phone layout (#4246): the default camera fits one board at a time. Pages
+  // without an HTML board keep the existing review layout.
+  const phoneFit =
+    htmlEnabled && compact && artboards.some(({ kind }) => kind === "html");
   const [focusIndex, setFocusIndex] = useState(0);
   const focusAt = Math.min(focusIndex, Math.max(rects.length - 1, 0));
   const fitDefault = (node: HTMLElement) =>
