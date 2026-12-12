@@ -301,6 +301,7 @@ const API = [
   "formatMemoryReaches",
   "memoryConsentSummary",
   "memoryFolderMeta",
+  "memoryItemForAlwaysOnToggle",
   "widenBounds",
   "withMemoryShapeGuard",
   "writeLinkedAgentOverride",
