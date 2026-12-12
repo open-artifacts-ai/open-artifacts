@@ -11,8 +11,8 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
 import {
-  forgetMemory as forgetMemoryCore,
   demoteMemoryAlwaysOn,
+  forgetMemory as forgetMemoryCore,
   memoryItemForAlwaysOnToggle,
   type RequestCaller,
   saveMemoryCore,
