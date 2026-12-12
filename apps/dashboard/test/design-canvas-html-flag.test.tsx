@@ -639,7 +639,10 @@ it("phone: one board fits, the stepper moves, tap twice shows the Done bar and D
     container.querySelector("[data-design-done-bar]")?.textContent,
   ).toContain("Interactive · Hero");
   expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Canvas zoom/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Locate selection" })).toBeNull();
   fireEvent.click(container.querySelector("[data-design-done]") as HTMLElement);
+  expect(screen.queryByRole("button", { name: /^Canvas zoom/ })).not.toBeNull();
   expect(container.querySelector("[data-html-shield]")).not.toBeNull();
   expect(container.querySelector("[data-design-done-bar]")).toBeNull();
 });

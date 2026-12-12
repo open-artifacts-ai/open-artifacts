@@ -3723,7 +3723,7 @@ export function DesignCanvas({
             )}
           </div>
         )}
-        {!(htmlEnabled && !compact) && (
+        {!(htmlEnabled && !compact) && !(phoneFit && activeHtml) && (
           <div className="absolute top-3 right-4 z-30">
             <DesignZoom
               scale={viewport.scale}
@@ -3750,7 +3750,7 @@ export function DesignCanvas({
             </>
           )}
         </p>
-        {selected && boardIndex >= 0 && !hand && (
+        {selected && boardIndex >= 0 && !hand && !(phoneFit && activeHtml) && (
           <div
             ref={selectionActions}
             className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
