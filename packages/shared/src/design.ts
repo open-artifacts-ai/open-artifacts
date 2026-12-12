@@ -297,6 +297,45 @@ const Dimension = z
   .int()
   .min(DESIGN_ARTBOARD_MIN_SIZE)
   .max(DESIGN_ARTBOARD_MAX_SIZE);
+export const DESIGN_HTML_ARTBOARD_MAX_BYTES = 48 * 1024;
+export const DESIGN_HTML_TOTAL_MAX_BYTES = 96 * 1024;
+export const DESIGN_HTML_SHORTHAND_GAP = 80;
+export const DESIGN_HTML_LIVE_FRAMES = 12;
+const DESIGN_HTML_MAX_FILES = 12;
+export const DesignHtmlPathSchema = z
+  .string()
+  .regex(/^artboards\/[a-z0-9][a-z0-9-]{0,63}\.html$/);
+export type DesignHtmlPath = z.infer<typeof DesignHtmlPathSchema>;
+const utf8Bytes = (value: string) => new TextEncoder().encode(value).length;
+export const DesignHtmlFilesSchema = z
+  .record(DesignHtmlPathSchema, z.string())
+  .refine(
+    (files) => Object.keys(files).length <= DESIGN_HTML_MAX_FILES,
+    `Use up to ${DESIGN_HTML_MAX_FILES} HTML Artboard files.`,
+  )
+  .refine(
+    (files) =>
+      Object.values(files).every(
+        (html) => utf8Bytes(html) <= DESIGN_HTML_ARTBOARD_MAX_BYTES,
+      ),
+    "Each HTML Artboard file must be at most 48 KiB.",
+  )
+  .refine(
+    (files) =>
+      Object.values(files).reduce((sum, html) => sum + utf8Bytes(html), 0) <=
+      DESIGN_HTML_TOTAL_MAX_BYTES,
+    "HTML Artboard files must total at most 96 KiB.",
+  );
+export type DesignHtmlFiles = z.infer<typeof DesignHtmlFilesSchema>;
+export const designHtmlFilePath = (src: string) => `design/${src}`;
+export const isDesignHtmlArtboard = (board: {
+  kind?: string;
+  src?: string;
+}): board is { kind: "html"; src: DesignHtmlPath } =>
+  board.kind === "html" && board.src !== undefined;
+export const designHtmlBytes = (files?: DesignHtmlFiles | null) =>
+  Object.values(files ?? {}).reduce((sum, html) => sum + utf8Bytes(html), 0);
+
 const Artboard = z.strictObject({
   id: Revision,
   name: Label,
@@ -304,6 +343,10 @@ const Artboard = z.strictObject({
   mode: z.literal("authoring").optional(),
   background: DesignArtboardBackgroundSchema.optional().describe(
     "Edge-to-edge Artboard surface: transparent or a six-digit hex color. Existing Artboards without a background retain their legacy surface.",
+  ),
+  kind: z.literal("html").optional(),
+  src: DesignHtmlPathSchema.optional().describe(
+    "Path of the HTML file for an HTML Artboard, such as artboards/hero.html.",
   ),
   elements: z.array(DesignRawLayerSchema).max(96),
   position: z
@@ -332,8 +375,17 @@ export const DesignLayoutSchema = z
     const elements = boards.flatMap((board) => board.elements);
     const ids = [...pages, ...boards, ...elements].map(({ id }) => id);
     const boardIds = new Set(boards.map(({ id }) => id));
+    const sources = boards.flatMap(({ src }) => (src ? [src] : []));
     return (
       boards.length <= 12 &&
+      new Set(sources).size === sources.length &&
+      boards.every((board) =>
+        board.kind === "html"
+          ? board.src !== undefined &&
+            board.size !== undefined &&
+            board.elements.length === 0
+          : board.src === undefined,
+      ) &&
       elements.length <= 96 &&
       new Set(ids).size === ids.length &&
       boards.every(({ elements }) => {
@@ -351,7 +403,7 @@ export const DesignLayoutSchema = z
           (layer.kind === "button" && boardIds.has(layer.targetBoardId)),
       )
     );
-  }, "Use unique IDs, up to 12 boards and 96 elements. Parent containers must precede their children on the same board, and button links must target existing boards.");
+  }, "Use unique IDs, up to 12 boards and 96 elements. Parent containers must precede their children on the same board, and button links must target existing boards. HTML Artboards need a unique src and a size, and hold no elements.");
 export type DesignLayout = z.infer<typeof DesignLayoutSchema>;
 export const designArtboardPreset = (device: "desktop" | "mobile") =>
   device === "mobile"
@@ -370,7 +422,34 @@ export const DesignNativeSchema = z.strictObject({
     )
     .optional(),
   components: fieldState(DesignComponentsSchema.nullable()).optional(),
+  html: fieldState(DesignHtmlFilesSchema.nullable()).optional(),
 });
+export type DesignHtmlIssue = {
+  reason: "design_html_src_missing" | "design_html_file_orphan";
+  src: string;
+};
+/** Every HTML Artboard src names a file. Orphan files are refused unless `allowOrphans` (a deleted board keeps its file so undo can restore it). */
+export function validateDesignHtmlArtboards(
+  native: {
+    layout: { value: z.infer<typeof DesignLayoutSchema> };
+    html?: { value: DesignHtmlFiles | null } | undefined;
+  },
+  options: { allowOrphans?: boolean } = {},
+): DesignHtmlIssue | undefined {
+  const files = native.html?.value ?? {};
+  const used = new Set<string>();
+  for (const { boards } of native.layout.value) {
+    for (const board of boards) {
+      if (!board.src) continue;
+      used.add(board.src);
+      if (!Object.hasOwn(files, board.src))
+        return { reason: "design_html_src_missing", src: board.src };
+    }
+  }
+  if (!options.allowOrphans)
+    for (const src of Object.keys(files))
+      if (!used.has(src)) return { reason: "design_html_file_orphan", src };
+}
 export const DesignSourceSchema = z.strictObject({
   renderer: z.literal("html-v1"),
   fields: z.strictObject({
@@ -446,39 +525,55 @@ export const DesignHandoffSchema = DesignSnapshotSchema.extend({
   comments: z.array(CommentThreadSchema),
   commentsTruncated: z.boolean(),
 });
-export const DesignCreateSchema = z.strictObject({
-  requestId: Revision,
-  title: z.string().trim().min(1).max(160),
-  spaceId: z.string().refine(isId).optional(),
-  template: z.enum(["sample", "blank"]).optional(),
-  styles: DesignStylesSchema.optional(),
-  pages: z
-    .array(
-      Page.extend({
-        boards: z
-          .array(
-            Artboard.extend({
-              elements: z
-                .array(
-                  DesignOrdinaryLayerSchema.extend({
-                    label: Label.optional(),
-                    appearance: DesignAppearanceSchema.omit({
-                      image: true,
-                    }).optional(),
-                  }),
-                )
-                .max(96),
-            }),
-          )
-          .max(12),
-      }),
-    )
-    .max(12)
-    .optional()
-    .describe(
-      "Author the initial canvas in one call. Use parentId to nest layers. Labels may be omitted for layout and shape layers.",
+export const DesignCreateSchema = z
+  .strictObject({
+    requestId: Revision,
+    title: z.string().trim().min(1).max(160),
+    spaceId: z.string().refine(isId).optional(),
+    template: z.enum(["sample", "blank"]).optional(),
+    styles: DesignStylesSchema.optional(),
+    pages: z
+      .array(
+        Page.extend({
+          boards: z
+            .array(
+              Artboard.extend({
+                elements: z
+                  .array(
+                    DesignOrdinaryLayerSchema.extend({
+                      label: Label.optional(),
+                      appearance: DesignAppearanceSchema.omit({
+                        image: true,
+                      }).optional(),
+                    }),
+                  )
+                  .max(96),
+              }),
+            )
+            .max(12),
+        }),
+      )
+      .max(12)
+      .optional()
+      .describe(
+        "Author the initial canvas in one call. Use parentId to nest layers. Labels may be omitted for layout and shape layers.",
+      ),
+    files: DesignHtmlFilesSchema.optional().describe(
+      "HTML Artboard files keyed by artboards/<slug>.html. Reference each from a page board with kind: html and src.",
     ),
-});
+    html: z
+      .string()
+      .max(256 * 1024)
+      .optional()
+      .describe(
+        "Shorthand for HTML Artboards: top-level <section data-artboard data-name data-width data-height> blocks, optionally with data-x, data-y and data-device. Cannot combine with pages or files.",
+      ),
+  })
+  .refine(
+    ({ html, pages, files }) =>
+      html === undefined || (pages === undefined && files === undefined),
+    "Pass html alone, without pages or files.",
+  );
 export const DesignInspectSchema = z.object({
   id: z.string().refine(isId),
   version: Version.optional(),

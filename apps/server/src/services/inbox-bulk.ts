@@ -215,6 +215,10 @@ export async function bulkTriageInbox(
       return applyReadOrDone(env, who, body.action, res.items, []);
     }
 
+    if (body.action === "unsnooze") {
+      return applyUnsnooze(env, who, res.items, res.items.length);
+    }
+
     // body.action === "snooze"
     return applySnooze(env, who, res.items, res.items.length, {
       untilMs: snoozeUntilMs,
@@ -289,6 +293,18 @@ export async function bulkTriageInbox(
       nowMs,
       excludeMemory: opts?.excludeMemory,
     });
+  }
+
+  if (body.action === "unsnooze") {
+    const seen = new Set<string>();
+    const targets: InboxBulkTarget[] = [];
+    for (const id of requestedIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const t = resolvedMap.get(id);
+      if (t) targets.push(t);
+    }
+    return applyUnsnooze(env, who, targets, requestedIds.length);
   }
 
   // body.action === "mute_source" (itemIds mode)
@@ -398,6 +414,29 @@ async function applySnooze(
     action: "snooze",
     updated,
     skipped: Math.max(0, totalRequested - updated),
+  };
+}
+
+async function applyUnsnooze(
+  env: Env,
+  who: MeCaller,
+  targets: readonly InboxBulkTarget[],
+  totalRequested: number,
+): Promise<InboxBulkResponse> {
+  const keysToRemove: string[] = [];
+  for (const t of targets) {
+    const key = laterKeyOf(t);
+    if (key) keysToRemove.push(key);
+  }
+  const cleared =
+    keysToRemove.length > 0
+      ? await clearInboxLaterKeys(env, who, keysToRemove)
+      : 0;
+  return {
+    ok: true,
+    action: "unsnooze",
+    updated: cleared,
+    skipped: Math.max(0, totalRequested - cleared),
   };
 }
 

@@ -132,6 +132,7 @@ export const INBOX_BULK_ACTIONS = [
   "done",
   "read",
   "snooze",
+  "unsnooze",
   "mute_source",
 ] as const;
 export const InboxBulkActionSchema = z.enum(INBOX_BULK_ACTIONS);
@@ -196,6 +197,10 @@ export const InboxBulkBodySchema = z
         .max(64)
         .refine(validZone, "Unknown time zone")
         .optional(),
+      ...BulkTargetFields,
+    }),
+    z.strictObject({
+      action: z.literal("unsnooze"),
       ...BulkTargetFields,
     }),
     z.strictObject({

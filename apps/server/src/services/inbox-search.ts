@@ -1350,14 +1350,41 @@ async function gatherInboxCandidates(
       ? (projectMap.get(r.base.artifact.id) ?? null)
       : null;
 
+    const withdrawThreadId =
+      r.decision?.threadId ||
+      (r.base.kind === "ask" ? threadParam(r.base.href) : "");
+    const withdrawCommentId =
+      r.decision?.commentId ||
+      (r.base.kind === "ask" && r.base.id.startsWith("ask:")
+        ? r.base.id.slice("ask:".length)
+        : "");
+    const canWithdraw =
+      !outsider &&
+      r.base.kind === "ask" &&
+      r.base.actor?.me === true &&
+      (r.scope === "needs_you" || r.decision?.status === "open") &&
+      Boolean(withdrawThreadId && withdrawCommentId);
+
     const item: InboxSearchItem = {
       ...r.base,
       scope: r.scope,
       folder,
       project: projectRef,
       snoozed: r.snoozed,
+      ...(r.snoozed && r.base.later?.until
+        ? { snoozedUntil: r.base.later.until }
+        : {}),
       agentState,
       agentHarness,
+      ...(canWithdraw
+        ? {
+            canWithdraw: true,
+            withdrawTarget: {
+              threadId: withdrawThreadId,
+              commentId: withdrawCommentId,
+            },
+          }
+        : {}),
       ...(r.decision ? { decision: r.decision } : {}),
     };
 
@@ -2074,6 +2101,12 @@ export async function searchInbox(
           (c) => c.item.readAt === null,
         );
       }
+    }
+
+    // #4433: needs_you hides snoozed items by default; only visible via
+    // is:snoozed qualifier or the Snoozed pill.
+    if (query.scope === "needs_you" && !parsed.filters.is.includes("snoozed")) {
+      structurallyMatched = structurallyMatched.filter((c) => !c.item.snoozed);
     }
 
     let matchedCandidates: CandidateItem[];

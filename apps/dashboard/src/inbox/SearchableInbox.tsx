@@ -17,6 +17,7 @@ import {
   parseInboxQuery,
 } from "@oa/shared";
 import { Skeleton } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowDownUp,
@@ -44,7 +45,9 @@ import {
   useState,
 } from "react";
 import { ApiClientError } from "../api/client";
+import { useWithdrawAsk } from "../api/comments";
 import {
+  inboxSearchKeys,
   useCreateInboxFilter,
   useDeleteInboxFilter,
   useInboxBulkTriage,
@@ -54,11 +57,12 @@ import {
   useInboxSearch,
   useUpdateInboxFilter,
 } from "../api/inbox-search";
+import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { AppMark } from "../bus/AgentApp";
 import { RoleCard } from "../bus/RoleCard";
-import { browserTimeZone, useMarkRead } from "../foryou/api";
+import { browserTimeZone, inboxKey, useMarkRead } from "../foryou/api";
 import {
   agoText,
   askQuestion,
@@ -66,6 +70,7 @@ import {
   waitMs,
   waitText,
 } from "../foryou/model";
+import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
@@ -301,6 +306,91 @@ function buildPageGroups(
   });
 }
 
+function InboxWithdrawBtn({
+  artifactId,
+  threadId,
+  commentId,
+}: {
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const qc = useQueryClient();
+  const withdraw = useWithdrawAsk(artifactId);
+  if (withdraw.isPending)
+    return (
+      <span className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost">
+        Withdrawing…
+      </span>
+    );
+  if (withdraw.isError)
+    return (
+      <span
+        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+        style={{ color: "var(--oa-ib-danger)" }}
+      >
+        Failed
+      </span>
+    );
+  if (!confirming)
+    return (
+      <button
+        type="button"
+        data-inbox-row-withdraw=""
+        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+        onClick={(e) => {
+          e.stopPropagation();
+          setConfirming(true);
+        }}
+      >
+        Withdraw
+      </button>
+    );
+  return (
+    <span className="oa-ib-row-actions" style={{ gap: "4px" }}>
+      <span className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost">Withdraw?</span>
+      <button
+        type="button"
+        className="oa-ib-btn oa-ib-btn-xs"
+        style={{ color: "var(--oa-ib-danger)" }}
+        onClick={(e) => {
+          e.stopPropagation();
+          withdraw.mutate(
+            { thread: threadId, comment: commentId },
+            {
+              onSuccess: () => {
+                setConfirming(false);
+                void qc.invalidateQueries({
+                  queryKey: inboxSearchKeys.lists(),
+                });
+                void qc.invalidateQueries({
+                  queryKey: inboxSearchKeys.allFacets(),
+                });
+                void qc.invalidateQueries({ queryKey: inboxKey });
+                void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+                toast({ title: "Ask withdrawn", tone: "success" });
+              },
+            },
+          );
+        }}
+      >
+        Yes
+      </button>
+      <button
+        type="button"
+        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+        onClick={(e) => {
+          e.stopPropagation();
+          setConfirming(false);
+        }}
+      >
+        No
+      </button>
+    </span>
+  );
+}
+
 function InboxRow({
   item,
   focused,
@@ -313,6 +403,7 @@ function InboxRow({
   snoozeFirstItemRef,
   onToggleSelect,
   onDone,
+  onUnsnooze,
   onToggleSnooze,
   onSelectSnooze,
   onOpenHref,
@@ -331,6 +422,7 @@ function InboxRow({
   snoozeFirstItemRef?: (el: HTMLButtonElement | null) => void;
   onToggleSelect: (id: string) => void;
   onDone: (id: string) => void;
+  onUnsnooze: (id: string) => void;
   onToggleSnooze: (id: string) => void;
   onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
   onOpenHref: (e: MouseEvent, href: string) => void;
@@ -456,7 +548,11 @@ function InboxRow({
               </span>
             )}
             {item.snoozed && (
-              <span className="oa-ib-pill oa-ib-pill-muted">Snoozed</span>
+              <span className="oa-ib-pill oa-ib-pill-muted">
+                {item.snoozedUntil
+                  ? `Until ${new Date(item.snoozedUntil).toLocaleDateString(undefined, { weekday: "short" })} ${new Date(item.snoozedUntil).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
+                  : "Snoozed"}
+              </span>
             )}
             {item.agentState === "away" && (
               <span className="oa-ib-pill oa-ib-pill-muted">Away</span>
@@ -495,7 +591,7 @@ function InboxRow({
         </div>
       )}
       <div className="oa-ib-row-actions">
-        {!item.id.startsWith("machine:") && (
+        {!item.id.startsWith("machine:") && item.kind !== "ask" && (
           <button
             type="button"
             data-inbox-row-done={item.id}
@@ -510,52 +606,87 @@ function InboxRow({
             Done
           </button>
         )}
-        <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+        {item.canWithdraw &&
+          item.kind === "ask" &&
+          item.artifact &&
+          (() => {
+            const target =
+              item.withdrawTarget ??
+              (item.decision
+                ? {
+                    threadId: item.decision.threadId,
+                    commentId: item.decision.commentId,
+                  }
+                : null);
+            return target ? (
+              <InboxWithdrawBtn
+                artifactId={item.artifact.id}
+                threadId={target.threadId}
+                commentId={target.commentId}
+              />
+            ) : null;
+          })()}
+        {item.snoozed ? (
           <button
             type="button"
-            data-inbox-row-snooze={item.id}
             className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
             disabled={selectDisabled}
-            aria-haspopup="menu"
-            aria-expanded={snoozeMenuOpen}
-            aria-controls={snoozeMenuOpen ? snoozeMenuId : undefined}
-            aria-label={`Snooze: ${titleText}`}
+            aria-label={`Unsnooze: ${titleText}`}
             onClick={(e) => {
               e.stopPropagation();
-              onToggleSnooze(item.id);
+              onUnsnooze(item.id);
             }}
           >
-            Snooze
+            Unsnooze
           </button>
-          {snoozeMenuOpen && (
-            <div
-              id={snoozeMenuId}
-              role="menu"
-              aria-label="Snooze duration"
-              data-inbox-snooze-menu=""
-              className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
+        ) : (
+          <div className="oa-ib-snooze-wrap" data-inbox-snooze-wrap="">
+            <button
+              type="button"
+              data-inbox-row-snooze={item.id}
+              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+              disabled={selectDisabled}
+              aria-haspopup="menu"
+              aria-expanded={snoozeMenuOpen}
+              aria-controls={snoozeMenuOpen ? snoozeMenuId : undefined}
+              aria-label={`Snooze: ${titleText}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleSnooze(item.id);
+              }}
             >
-              {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
-                <button
-                  key={opt.value}
-                  ref={idx === 0 ? snoozeFirstItemRef : undefined}
-                  type="button"
-                  role="menuitem"
-                  data-inbox-snooze-option={opt.value}
-                  className="oa-ib-snooze-item"
-                  disabled={selectDisabled}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectSnooze(opt.value, item.id);
-                  }}
-                >
-                  <span>{opt.label}</span>
-                  <span className="oa-ib-snooze-sub">{opt.detail}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+              Snooze
+            </button>
+            {snoozeMenuOpen && (
+              <div
+                id={snoozeMenuId}
+                role="menu"
+                aria-label="Snooze duration"
+                data-inbox-snooze-menu=""
+                className="oa-ib-snooze-menu oa-ib-snooze-menu-right"
+              >
+                {SNOOZE_PRESET_OPTIONS.map((opt, idx) => (
+                  <button
+                    key={opt.value}
+                    ref={idx === 0 ? snoozeFirstItemRef : undefined}
+                    type="button"
+                    role="menuitem"
+                    data-inbox-snooze-option={opt.value}
+                    className="oa-ib-snooze-item"
+                    disabled={selectDisabled}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectSnooze(opt.value, item.id);
+                    }}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="oa-ib-snooze-sub">{opt.detail}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </li>
   );
@@ -645,6 +776,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const [bulkNotice, setBulkNotice] = useState<{
     kind: "error" | "info";
     message: string;
+    onUndo?: () => void;
   } | null>(null);
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
   const [filterDialog, setFilterDialog] = useState<FilterDialogState>(null);
@@ -1307,6 +1439,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         body = { action: "mute_source", itemIds: targetIds };
       } else if (action === "read") {
         body = { action: "read", itemIds: targetIds };
+      } else if (action === "unsnooze") {
+        body = { action: "unsnooze", itemIds: targetIds };
       } else {
         body = { action: "done", itemIds: targetIds };
       }
@@ -1340,6 +1474,19 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               kind: "info",
               message: `Updated ${res.updated} ${res.updated === 1 ? "item" : "items"}; ${res.skipped} skipped.`,
             });
+          } else if (action === "snooze" && res.updated > 0) {
+            const presetOpt = snoozePreset
+              ? SNOOZE_PRESET_OPTIONS.find((o) => o.value === snoozePreset)
+              : null;
+            const label = presetOpt
+              ? `Snoozed until ${presetOpt.label.replace(/^In /, "")}`
+              : "Snoozed";
+            const snoozedIds = [...targetIds];
+            setBulkNotice({
+              kind: "info",
+              message: `${label} · ${res.updated} ${res.updated === 1 ? "item" : "items"}`,
+              onUndo: () => runBulkAction("unsnooze", undefined, snoozedIds),
+            });
           } else {
             setBulkNotice(null);
           }
@@ -1355,6 +1502,13 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const handleRowDone = useCallback(
     (id: string) => {
       runBulkAction("done", undefined, [id]);
+    },
+    [runBulkAction],
+  );
+
+  const handleRowUnsnooze = useCallback(
+    (id: string) => {
+      runBulkAction("unsnooze", undefined, [id]);
     },
     [runBulkAction],
   );
@@ -1884,6 +2038,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               ? [focusedRow.id]
               : [];
         if (targetIds.length === 0) return;
+        const allTargetsAreAsks = targetIds.every((id) => {
+          const it = visibleRows.find((i) => i.id === id);
+          return it?.kind === "ask";
+        });
+        if (allTargetsAreAsks) return;
         e.preventDefault();
         runBulkAction("done", undefined, targetIds);
         return;
@@ -2146,6 +2305,12 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const singleColAc = rightOptions.length === 0 && !facetsLoading;
   const hasSelection = selectedIds.size > 0;
+  const selectedAllAsks =
+    hasSelection &&
+    [...selectedIds].every((id) => {
+      const it = items.find((i) => i.id === id);
+      return it?.kind === "ask";
+    });
   const hasActiveQuery = queryChips.length > 0 || inputText.trim().length > 0;
   const isFilterSaving = createFilter.isPending || updateFilter.isPending;
   const isCurrentDraftSaving =
@@ -2179,6 +2344,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         }}
         onToggleSelect={toggleRowSelect}
         onDone={handleRowDone}
+        onUnsnooze={handleRowUnsnooze}
         onToggleSnooze={handleToggleRowSnooze}
         onSelectSnooze={handleSelectRowSnooze}
         onOpenHref={openHref}
@@ -2246,6 +2412,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       const pageTitle = grp.artifact?.title ?? "General";
       const allAway = grp.items.every((it) => it.liveBucket === "away");
       const hasAsks = grp.items.some((it) => it.kind === "ask");
+      const allAsks = grp.items.every((it) => it.kind === "ask");
       const loadedCount = grp.items.length;
       const totalInGroup = Math.max(grp.totalInGroup, loadedCount);
       const isPartialGroup = totalInGroup > loadedCount;
@@ -2411,21 +2578,23 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                data-inbox-group-done={grp.key}
-                className="oa-ib-btn oa-ib-btn-xs"
-                disabled={triageDisabled}
-                aria-label={
-                  isPartialGroup
-                    ? `Mark ${loadedCount} loaded ${loadedNoun} done in ${pageTitle}`
-                    : `Done all in ${pageTitle}`
-                }
-                title={partialActionTitle}
-                onClick={() => runBulkAction("done", undefined, grpItemIds)}
-              >
-                {isPartialGroup ? `Done ${loadedCount} shown` : "Done all"}
-              </button>
+              {!allAsks && (
+                <button
+                  type="button"
+                  data-inbox-group-done={grp.key}
+                  className="oa-ib-btn oa-ib-btn-xs"
+                  disabled={triageDisabled}
+                  aria-label={
+                    isPartialGroup
+                      ? `Mark ${loadedCount} loaded ${loadedNoun} done in ${pageTitle}`
+                      : `Done all in ${pageTitle}`
+                  }
+                  title={partialActionTitle}
+                  onClick={() => runBulkAction("done", undefined, grpItemIds)}
+                >
+                  {isPartialGroup ? `Done ${loadedCount} shown` : "Done all"}
+                </button>
+              )}
             </div>
           </div>
           {expanded && (
@@ -3284,6 +3453,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           className={`oa-ib-bulk-banner ${bulkNotice.kind}`}
         >
           <span>{bulkNotice.message}</span>
+          {bulkNotice.onUndo && (
+            <button
+              type="button"
+              className="oa-ib-btn oa-ib-btn-xs"
+              onClick={() => {
+                bulkNotice.onUndo?.();
+                setBulkNotice(null);
+              }}
+            >
+              Undo
+            </button>
+          )}
           <button
             type="button"
             className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
@@ -3341,16 +3522,18 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                 <strong className="oa-ib-bulk-cnt" data-inbox-bulk-count="">
                   {selectedIds.size} selected
                 </strong>
-                <button
-                  type="button"
-                  data-inbox-bulk-done=""
-                  className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
-                  disabled={triageDisabled}
-                  onClick={() => runBulkAction("done")}
-                >
-                  <Check size={12} aria-hidden="true" />
-                  <span>Done</span>
-                </button>
+                {!selectedAllAsks && (
+                  <button
+                    type="button"
+                    data-inbox-bulk-done=""
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
+                    disabled={triageDisabled}
+                    onClick={() => runBulkAction("done")}
+                  >
+                    <Check size={12} aria-hidden="true" />
+                    <span>Done</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-inbox-bulk-read=""

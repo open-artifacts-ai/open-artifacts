@@ -19,6 +19,7 @@ describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag, compiles GA flags on and every other flag off", () => {
     expect(RUNTIME_FLAGS).toEqual([
       "design.enabled",
+      "design.html_artboards",
       "slides.enabled",
       "slides.manual_edit",
       "folders.enabled",
@@ -266,6 +267,7 @@ describe("Early Access catalog (#4308)", () => {
   it("keeps rollout plumbing, retired and WIP flags internal", () => {
     for (const key of [
       "analytics.mcp_tracking",
+      "design.html_artboards",
       "comments.page_chat",
       "labs.early_access",
       "comments.ask_cards_v2",

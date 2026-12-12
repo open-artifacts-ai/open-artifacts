@@ -1,6 +1,6 @@
 import type { DesignLayout } from "@oa/shared";
 import { expect, it } from "vitest";
-import { layerDelta } from "../src/viewer/designGeometry";
+import { layerDelta, liveHtmlArtboards } from "../src/viewer/designGeometry";
 import {
   applyArtboardDraft,
   artboardField,
@@ -66,4 +66,21 @@ it("rejects cleared numeric artboard fields while allowing an explicit zero coor
     applyArtboardDraft(layout, [[artboardField(id(2), "x"), "0"]])[0].boards[0]
       .position,
   ).toEqual({ x: 0, y: 50 });
+});
+
+it("keeps at most 12 HTML Artboards live, always the active one, never far off-screen ones", () => {
+  const boards = Array.from({ length: 20 }, (_, n) => ({
+    id: `b${n}`,
+    rect: { x: n * 300, y: 0, width: 280, height: 200 },
+  }));
+  const view = { x: 0, y: 0, scale: 1, width: 1000, height: 800 };
+  const live = liveHtmlArtboards(boards, view);
+  expect(live.size).toBeLessThanOrEqual(12);
+  expect(live.has("b0")).toBe(true);
+  expect(live.has("b19")).toBe(false);
+  expect(liveHtmlArtboards(boards, view, "b19").has("b19")).toBe(true);
+  expect(liveHtmlArtboards(boards, view, "b19").size).toBeLessThanOrEqual(12);
+  expect(liveHtmlArtboards(boards, { ...view, x: -5000 }).has("b0")).toBe(
+    false,
+  );
 });

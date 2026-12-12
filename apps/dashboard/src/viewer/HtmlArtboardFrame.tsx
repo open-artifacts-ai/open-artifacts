@@ -1,0 +1,138 @@
+import { designHtmlFilePath, withShellNonce } from "@oa/shared";
+import { useEffect, useRef, useState } from "react";
+
+const newNonce = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+};
+
+/**
+ * An HTML Artboard: a sandboxed frame on the content origin. At rest a
+ * transparent shield sits over it so the canvas keeps pan, zoom and selection.
+ * Double-clicking drops the shield for this board only. A board that is not
+ * live (outside the viewport set, or the flag is off) shows a placeholder.
+ */
+export function HtmlArtboardFrame({
+  id,
+  name,
+  src,
+  height,
+  imageBase,
+  live,
+  active,
+  outline,
+  onSelect,
+  onActivate,
+  onDeactivate,
+}: {
+  id: string;
+  name: string;
+  src: string;
+  height: number;
+  imageBase?: string;
+  live: boolean;
+  active: boolean;
+  outline?: number;
+  onSelect: () => void;
+  onActivate: (id: string) => void;
+  onDeactivate: () => void;
+}) {
+  const [nonce] = useState(newNonce);
+  const frame = useRef<HTMLIFrameElement>(null);
+  const wrapper = useRef<HTMLDivElement>(null);
+  const showing = live && !!imageBase;
+  const restore = useRef(onDeactivate);
+  restore.current = onDeactivate;
+  useEffect(() => {
+    if (active && !showing) restore.current();
+  }, [active, showing]);
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.isComposing) restore.current();
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        wrapper.current?.contains(event.target)
+      )
+        return;
+      restore.current();
+    };
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as
+        | { oa?: unknown; type?: unknown; nonce?: unknown }
+        | null
+        | undefined;
+      if (
+        !frame.current ||
+        event.source !== frame.current.contentWindow ||
+        !data ||
+        data.oa !== 1 ||
+        data.type !== "design.escape" ||
+        data.nonce !== nonce
+      )
+        return;
+      restore.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("message", onMessage);
+    };
+  }, [active, nonce]);
+  const style = {
+    height,
+    outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
+  };
+  if (!showing)
+    return (
+      <div
+        data-artboard-content
+        data-html-placeholder=""
+        className="flex items-center justify-center overflow-clip rounded-md border border-border bg-white px-5 text-zinc-900"
+        style={style}
+      >
+        <span className="truncate">{name}</span>
+      </div>
+    );
+  return (
+    <div
+      ref={wrapper}
+      data-artboard-content
+      className="relative overflow-clip rounded-md border border-border bg-white"
+      style={style}
+    >
+      <iframe
+        ref={frame}
+        title={name}
+        sandbox="allow-scripts allow-forms"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        src={withShellNonce(
+          new URL(designHtmlFilePath(src), imageBase).href,
+          nonce,
+        )}
+        className="block size-full border-0 bg-white"
+      />
+      {!active && (
+        // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only shield; the board's name button is the keyboard route to selection.
+        // biome-ignore lint/a11y/useKeyWithClickEvents: see above.
+        <div
+          data-html-shield=""
+          className="absolute inset-0"
+          onClick={onSelect}
+          onDoubleClick={() => onActivate(id)}
+        />
+      )}
+    </div>
+  );
+}
