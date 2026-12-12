@@ -8,6 +8,7 @@ import {
   LIBRARY_PINS_FLAG,
   MOBILE_APNS_PUSH_FLAG,
   REACT_RUNTIME_FLAG,
+  REFERRAL_INVITES_FLAG,
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
@@ -755,6 +756,20 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/billing/checkout": { org: "billing.manage" },
   "POST /api/v1/billing/portal": { org: "billing.manage" },
   "POST /api/v1/billing/usage": { org: "billing.manage" },
+  // cloud#862 Slice 3: the instance owner's referral invites (404 for anyone
+  // else and off hosted, the handler). The platform answers through LoginGate.
+  "GET /api/v1/referrals": {
+    org: "billing.manage",
+    runtimeFlag: REFERRAL_INVITES_FLAG,
+  },
+  "POST /api/v1/referrals/invites": {
+    org: "billing.manage",
+    runtimeFlag: REFERRAL_INVITES_FLAG,
+  },
+  "POST /api/v1/referrals/revoke": {
+    org: "billing.manage",
+    runtimeFlag: REFERRAL_INVITES_FLAG,
+  },
   "GET /api/v1/audit": { org: "audit.read" },
   "GET /api/v1/audit/export": { org: "audit.read" },
   "GET /oauth/authorize": {
