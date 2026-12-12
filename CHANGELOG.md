@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.446.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.446.0...v0.446.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **memory,search:** hybrid recall for memory_search and decisions, honest /memory/mcp scopes ([#4452](https://github.com/open-artifacts-ai/open-artifacts/issues/4452)) ([#4460](https://github.com/open-artifacts-ai/open-artifacts/issues/4460)) ([601c734](https://github.com/open-artifacts-ai/open-artifacts/commit/601c734ffb39cf404777d358609beeadc770f8a5))
+
 ## [0.446.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.445.1...v0.446.0) (2026-12-12)
 
 
