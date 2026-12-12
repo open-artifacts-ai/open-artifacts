@@ -33,6 +33,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import type { StoredActor } from "../runtime/comments-store.js";
+import { apnsDeviceUsers, apnsTargets, sendApnsRecorded } from "./apns.js";
 import { itemExcerpt } from "./inbox-items.js";
 import { mutedSet } from "./inbox-mutes.js";
 import { getSettings } from "./members.js";
@@ -274,7 +275,12 @@ export async function sendTestPush(
       .bind(s.id)
       .run();
   }
-  return { sent, devices: subs.length };
+  // #4453: the member's iPhones, when APNs is on for them (none otherwise).
+  const phones = await apnsTargets(env, userId);
+  for (const d of phones) {
+    if ((await sendApnsRecorded(env, d, payload, now)).sent) sent++;
+  }
+  return { sent, devices: subs.length + phones.length };
 }
 
 // ------------------------------------------------------------------ queue
@@ -326,13 +332,35 @@ async function recipients(
   everything = false,
 ): Promise<Recipient[]> {
   const marks = ids.map((_, i) => `?${i + 1}`).join(",");
+  const level = `coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`;
+  // #4453: members with an iPhone and APNs on count as having a device, and an
+  // iPhone's last send counts toward the bundle. Empty (no extra query) when
+  // the flag is off or the secrets are missing: the statement below is then
+  // exactly today's.
+  const phones = [...(await apnsDeviceUsers(env, ids))];
+  if (phones.length > 0) {
+    const { results } = await env.DB.prepare(
+      `select p.user_id as id,
+         (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
+         (select max(t) from (
+            select max(last_sent_at) as t from push_subscriptions s where s.user_id = p.user_id
+            union all select max(last_sent_at) from apns_devices a where a.user_id = p.user_id)) as last
+       from (select user_id from push_subscriptions where user_id in (${marks})
+             union select value from json_each(?${ids.length + 1})) p
+       left join notification_prefs n on n.user_id = p.user_id
+       where ${level}`,
+    )
+      .bind(...ids, JSON.stringify(phones))
+      .all<Recipient>();
+    return results;
+  }
   const { results } = await env.DB.prepare(
     `select p.user_id as id,
        (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
        (select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id) as last
      from (select distinct user_id from push_subscriptions where user_id in (${marks})) p
      left join notification_prefs n on n.user_id = p.user_id
-     where coalesce(n.interrupt, case when n.needs_you_browser = 0 then 'none' else 'mentions' end) ${everything ? "= 'everything'" : "<> 'none'"}`,
+     where ${level}`,
   )
     .bind(...ids)
     .all<Recipient>();
@@ -991,8 +1019,10 @@ async function drainMember(
     .bind(userId, now, JSON.stringify(live.map((r) => r.id)))
     .all<{ id: string }>();
   const claimedIds = new Set(claimed.results.map((r) => r.id));
-  if (subs.length === 0 || claimedIds.size === 0) {
-    drops.no_device = subs.length === 0 ? claimedIds.size : 0;
+  // #4453: the member's iPhones, when APNs is on for them (none otherwise).
+  const phones = await apnsTargets(env, userId);
+  if (subs.length + phones.length === 0 || claimedIds.size === 0) {
+    drops.no_device = subs.length + phones.length === 0 ? claimedIds.size : 0;
     logDrops(userId, drops);
     return 0;
   }
@@ -1008,7 +1038,11 @@ async function drainMember(
   const muteKept = due.length;
   let ok = 0;
   let removed = 0;
-  for (const [idx, s] of subs.entries()) {
+  const devices = [
+    ...subs.map((s) => ({ web: s }) as const),
+    ...phones.map((p) => ({ phone: p }) as const),
+  ];
+  for (const [idx, device] of devices.entries()) {
     // #4201: recheck live eligibility before every device send so a downgrade
     // or comments-off switch (initial or mid-drain) stops further deliveries.
     due = await stillWanted(env, userId, due, now);
@@ -1020,15 +1054,19 @@ async function drainMember(
       }
       break;
     }
+    const payload = pushPayload(due, prefs.lockScreenDetail, title);
+    // An iPhone gets the same text and link as a browser (APNs never throws).
+    if ("phone" in device) {
+      const sent = await sendApnsRecorded(env, device.phone, payload, now);
+      if (sent.sent) ok++;
+      if (sent.removed) removed++;
+      continue;
+    }
+    const s = device.web;
     // Every enrolled device gets it; one device's failure never stops the others.
     let r: Awaited<ReturnType<typeof sendPush>>;
     try {
-      r = await sendPush(
-        env,
-        s,
-        pushPayload(due, prefs.lockScreenDetail, title),
-        now,
-      );
+      r = await sendPush(env, s, payload, now);
     } catch (e) {
       logWarn("push_send_failed", e, { subscription: s.id });
       continue;

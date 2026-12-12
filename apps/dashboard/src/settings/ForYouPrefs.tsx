@@ -15,6 +15,7 @@ import { Button } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { api } from "../api/client";
+import { useFlag } from "../api/useFlag";
 import {
   browserTimeZone,
   useMutes,
@@ -33,10 +34,12 @@ import {
   thisBrowser,
   thisSubscription,
   turnOn,
+  useApnsDevices,
   useMeId,
   usePatchSubscription,
   usePushKey,
   usePushSubscriptions,
+  useRemoveApnsDevice,
 } from "../foryou/push";
 import { toast } from "../layout/toast";
 import { OptionSelect } from "./OptionSelect";
@@ -483,6 +486,10 @@ function Devices({
   const patch = usePatchSubscription();
   const mine = thisSubscription(subs.data, meId);
   const items = subs.data?.items ?? [];
+  // #4453: the member's iPhones, listed only while mobile.apns_push is on.
+  const apnsOn = useFlag("mobile.apns_push");
+  const phones = useApnsDevices(apnsOn).data?.items ?? [];
+  const removePhone = useRemoveApnsDevice();
 
   const remove = (id: string, name: string) =>
     patch.mutate(
@@ -564,18 +571,80 @@ function Devices({
             </li>
           );
         })}
-        {items.length === 0 && pushKey !== null && supported && (
-          <li className={ROW}>
-            <span className="min-w-0">
-              <span className={`block ${MUTED_SM}`}>No devices yet</span>
-              {perm === "denied" && (
-                <span className={`block ${MUTED_SM}`}>
-                  Your browser is blocking notifications.
+        {apnsOn &&
+          phones.map((d) => {
+            const name = d.label ?? "iPhone";
+            const refused =
+              d.lastProviderStatus !== null &&
+              d.lastProviderStatus !== undefined &&
+              d.lastProviderStatus >= 400;
+            return (
+              <li key={d.id} data-device="iphone" className={ROW}>
+                <span className="min-w-0 break-words">
+                  <b className="block font-medium">
+                    {name}
+                    {d.environment === "sandbox" && (
+                      <span className={`ml-1 ${MUTED_SM}`}>Sandbox</span>
+                    )}
+                  </b>
+                  <span className={`block ${MUTED_SM}`}>
+                    Added {new Date(d.createdAt).toLocaleDateString()}
+                  </span>
+                  {refused && d.lastProviderReason && (
+                    <span className={`block ${MUTED_SM}`}>
+                      Apple refused it: {d.lastProviderReason}
+                    </span>
+                  )}
+                  {!refused && d.lastSentAt && (
+                    <span className={`block ${MUTED_SM}`}>
+                      Last sent {new Date(d.lastSentAt).toLocaleString()}
+                    </span>
+                  )}
                 </span>
-              )}
-            </span>
-          </li>
-        )}
+                <div className="flex flex-none items-center gap-2">
+                  <span
+                    data-device="on"
+                    className="rounded-full border border-[var(--oa-divider)] px-2 py-0.5 text-[12px]"
+                  >
+                    On
+                  </span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={`Remove ${name}`}
+                    onClick={() =>
+                      removePhone.mutate(d.id, {
+                        onError: () =>
+                          toast({
+                            title: "Couldn't remove that device.",
+                            tone: "danger",
+                          }),
+                        onSuccess: () =>
+                          toast({ title: `${name} won't get notifications.` }),
+                      })
+                    }
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        {items.length === 0 &&
+          phones.length === 0 &&
+          pushKey !== null &&
+          supported && (
+            <li className={ROW}>
+              <span className="min-w-0">
+                <span className={`block ${MUTED_SM}`}>No devices yet</span>
+                {perm === "denied" && (
+                  <span className={`block ${MUTED_SM}`}>
+                    Your browser is blocking notifications.
+                  </span>
+                )}
+              </span>
+            </li>
+          )}
       </ul>
       <p className={`m-0 mt-1 ${MUTED_SM}`}>
         {iosNeedsHomeScreen()

@@ -48,6 +48,7 @@ describe("runtime flag registry (#3947)", () => {
       "docs.images",
       "onboarding.inspiration_v1",
       "artifacts.react_runtime",
+      "mobile.apns_push",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

@@ -76,6 +76,10 @@ import { z } from "zod";
  * on the content host, chunked MCP upload, and the import skill v2 runtime
  * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
  * closed and `/skill/import.md` does not advertise the runtime.
+ * `mobile.apns_push`: Apple Push (APNs) delivery to the member's iPhones, next
+ * to Web Push (#4453 Slice 2). Off, the `/api/v1/me/push/apns` routes 404, no
+ * APNs request is ever sent, and Settings > Notifications lists no iPhones
+ * (fail closed). It also needs the four APNS_* secrets.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -119,6 +123,8 @@ export const DOCS_IMAGES_FLAG = "docs.images" as const;
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
+/** Runtime flag key for APNs push to the member's iPhones (#4453). */
+export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -151,6 +157,7 @@ export const RUNTIME_FLAGS = [
   DOCS_IMAGES_FLAG,
   ONBOARDING_INSPIRATION_FLAG,
   REACT_RUNTIME_FLAG,
+  MOBILE_APNS_PUSH_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -211,6 +218,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DOCS_IMAGES_FLAG]: false,
   [ONBOARDING_INSPIRATION_FLAG]: false,
   [REACT_RUNTIME_FLAG]: false,
+  [MOBILE_APNS_PUSH_FLAG]: false,
 };
 
 /**
@@ -250,6 +258,7 @@ export const RuntimeFlagsSchema = z.object({
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
   [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
+  [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -425,6 +434,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
   [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
+  [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
