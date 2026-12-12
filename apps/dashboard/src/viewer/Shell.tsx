@@ -83,6 +83,7 @@ import {
   type PanelView,
   useCommentsController,
 } from "./comments/useComments";
+import { pinOuterScroll } from "./comments/viewport";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
 import {
   DesignCanvas,
@@ -455,6 +456,8 @@ function Viewer({
       : undefined);
   const attachmentsEnabled = useFlag("artifacts.attachments");
   const topNavV2 = useFlag("viewer.top_nav_v2");
+  // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
+  useEffect(() => pinOuterScroll(), []);
   const designEnabled = useFlag("design.enabled");
   const design = fmt === "design" && designEnabled;
   const slides = fmt === "slides" && slidesOn;
