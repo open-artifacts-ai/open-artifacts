@@ -196,6 +196,7 @@ describe("desktop IPC contract", () => {
 
   it("validates Slice 2b-2 host window, folder sync, connector docs, quit decision, and view visibility channels fail-closed", () => {
     for (const emptyCh of [
+      "auth:cancel-sign-in",
       "window:minimize",
       "window:maximize",
       "window:close",

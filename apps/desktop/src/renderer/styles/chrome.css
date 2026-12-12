@@ -134,10 +134,6 @@ summary:focus-visible {
   box-shadow: var(--oa-win-shadow);
 }
 
-.oa-win.onboard-empty {
-  max-width: 600px;
-}
-
 [data-os="win"] .oa-win.solo,
 [data-os="win"] .oa-win.onboard {
   border-radius: 8px;
@@ -156,6 +152,18 @@ summary:focus-visible {
   flex: none;
   position: relative;
   z-index: 20;
+}
+
+/* The window has no system frame, so the title bar is its drag handle.
+   Controls and popovers inside it stay clickable. */
+.oa-titlebar {
+  -webkit-app-region: drag;
+}
+
+.oa-titlebar button,
+.oa-titlebar a,
+.oa-titlebar input {
+  -webkit-app-region: no-drag;
 }
 
 .oa-tb-left {
@@ -564,6 +572,72 @@ summary:focus-visible {
   border: 1px solid color-mix(in srgb, var(--oa-success) 30%, transparent);
 }
 
+.oa-banner.info {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+  border: 1px solid var(--oa-border);
+}
+
+/* Full-window shell for the single-card screens (Edge States DoR v5): the real
+   OS window supplies the buttons, so the card has no title bar of its own. */
+.oa-solo-main {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.oa-win.oa-solo-shell {
+  flex: 1;
+  background: var(--oa-bg);
+}
+
+.oa-titlebar.seamless {
+  background: transparent;
+  border-bottom: 0;
+}
+
+.oa-solo-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+}
+
+.oa-solo-stage {
+  flex: 1;
+  min-height: 580px;
+  padding: 12px 24px 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.oa-solo-card {
+  width: 100%;
+  max-width: 440px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  box-shadow:
+    0 14px 38px rgba(15, 18, 26, 0.08),
+    0 2px 6px rgba(15, 18, 26, 0.04);
+  display: flex;
+  flex-direction: column;
+}
+
+[data-theme="dark"] .oa-solo-card {
+  box-shadow:
+    0 22px 54px rgba(0, 0, 0, 0.48),
+    0 0 0 1px rgba(255, 255, 255, 0.04);
+}
+
+.oa-solo-card.wide {
+  max-width: 540px;
+}
+
 /* Standalone Sign-In & Onboarding Cards */
 .oa-solo-body {
   padding: 34px 32px 30px;
@@ -578,6 +652,123 @@ summary:focus-visible {
   text-align: left;
   align-items: stretch;
   padding: 26px 28px;
+}
+
+.oa-solo-body.signin {
+  padding: 30px 32px 24px;
+  gap: 12px;
+}
+
+.oa-solo-body.signin-waiting {
+  padding: 36px 32px 32px;
+  gap: 12px;
+}
+
+.oa-signin-form {
+  width: 100%;
+  max-width: 368px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+}
+
+.oa-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--oa-text-2);
+}
+
+.oa-field-hint-tag {
+  font-weight: 500;
+  font-size: 11px;
+  color: var(--oa-text-muted);
+}
+
+.oa-resolve-row {
+  min-height: 28px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--oa-text-2);
+}
+
+.oa-resolve-row.valid {
+  background: var(--oa-accent-soft);
+  border-color: color-mix(in srgb, var(--oa-accent) 26%, transparent);
+  color: var(--oa-accent-fg);
+}
+
+.oa-resolve-row.invalid {
+  background: var(--oa-danger-soft);
+  border-color: color-mix(in srgb, var(--oa-danger) 28%, transparent);
+  color: var(--oa-danger);
+}
+
+.oa-resolve-url {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-family: var(--oa-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.oa-resolve-kind {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--oa-surface) 75%, transparent);
+  color: var(--oa-accent-fg);
+  white-space: nowrap;
+}
+
+.oa-solo-footer {
+  padding: 13px 24px;
+  border-top: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.oa-solo-footer a {
+  font-weight: 600;
+  color: var(--oa-accent-fg);
+}
+
+.oa-host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font: 600 12px / 1.2 var(--oa-font-mono);
+  color: var(--oa-text);
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .oa-app-tile {
@@ -613,6 +804,20 @@ summary:focus-visible {
   line-height: 1.5;
 }
 
+/* Inside the full-window shell's card (Edge States DoR v5). */
+.oa-solo-card .oa-solo-body {
+  gap: 12px;
+}
+
+.oa-solo-card .oa-app-tile {
+  width: 52px;
+  height: 52px;
+}
+
+.oa-solo-card .oa-solo-p {
+  font-size: 13px;
+}
+
 .oa-input {
   width: 100%;
   height: 38px;
@@ -622,9 +827,24 @@ summary:focus-visible {
   background: var(--oa-surface);
   color: var(--oa-text);
   font-size: 13.5px;
+  outline: none;
+}
+
+.oa-input:focus {
+  border-color: var(--oa-accent);
+  box-shadow: 0 0 0 3px var(--oa-accent-soft);
+}
+
+.oa-input:focus-visible {
+  outline: none;
 }
 
 .oa-input.err {
+  border-color: var(--oa-danger);
+  box-shadow: 0 0 0 2px var(--oa-danger-soft);
+}
+
+.oa-input.err:focus {
   border-color: var(--oa-danger);
   box-shadow: 0 0 0 2px var(--oa-danger-soft);
 }
@@ -851,6 +1071,7 @@ summary:focus-visible {
 }
 
 .oa-popover {
+  -webkit-app-region: no-drag;
   position: absolute;
   z-index: 30;
   width: 298px;
@@ -1008,6 +1229,20 @@ summary:focus-visible {
   .oa-solo-body.left {
     padding: 20px 16px;
   }
+  .oa-titlebar.seamless {
+    padding: 0 14px;
+    gap: 10px;
+  }
+  .oa-titlebar.seamless .oa-tb-left {
+    gap: 10px;
+  }
+  .oa-solo-stage {
+    min-height: 520px;
+    padding: 8px 14px 28px;
+  }
+  .oa-solo-body.signin {
+    padding: 24px 20px 20px;
+  }
   .oa-panel-body {
     padding: 14px 12px 18px;
   }
@@ -1023,4 +1258,19 @@ summary:focus-visible {
     left: 8px;
     width: auto;
   }
+}
+
+/* macOS Electron window: the system draws the real buttons at the title bar's
+   left edge, so keep their slot and do not draw a second set. */
+[data-native-chrome="mac"] .oa-win:not(.onboard) .oa-mac-lights {
+  width: var(--oa-native-lights-width, 60px);
+}
+
+[data-native-chrome="mac"] .oa-win:not(.onboard) .oa-ml {
+  visibility: hidden;
+}
+
+/* The real buttons stay 14px from the window edge at every width. */
+[data-native-chrome="mac"] .oa-win:not(.onboard) .oa-titlebar {
+  padding-left: 14px;
 }

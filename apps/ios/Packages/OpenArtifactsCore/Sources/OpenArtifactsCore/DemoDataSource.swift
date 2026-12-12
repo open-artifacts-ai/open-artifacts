@@ -14,6 +14,11 @@ public actor DemoDataSource: StudioDataSource {
   private let folderContents: [String: FolderChildren]
   public private(set) var answers: [(commentId: String, optionId: String)] = []
   public private(set) var notes: [String] = []
+  public internal(set) var published: [PublishRequest] = []
+  var registeredDevices: [ApnsDevice] = []
+  var demoPrefs = NotificationPrefs(
+    interrupt: "mentions", quietHours: .init(start: "22:00", end: "08:00"), timeZone: "America/New_York"
+  )
 
   public init(now: Date = Date()) {
     self.now = now

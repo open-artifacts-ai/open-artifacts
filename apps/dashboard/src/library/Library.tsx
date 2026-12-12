@@ -63,6 +63,7 @@ import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
 import { InspirationShelf } from "./InspirationShelf";
 import { LibraryIcon } from "./icons";
+import { LibraryCreationCluster } from "./LibraryCreationCluster";
 import {
   LibraryEmptyMatchV2,
   LibraryErrorV2,
@@ -798,47 +799,41 @@ export function Library({ scope }: { scope: Scope }) {
               </p>
             )}
           </div>
-          <div className="libv2-actions">
-            {/* No standalone New Design here: it lives under + New (Design of
-                Record r46pc5wLrD73YuFX; Leo: "it should be under +New"). */}
-            {canCreateFolder && (
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-mob-icon"
-                aria-label="New folder"
-                onClick={() => setNewFolderOpen(true)}
-              >
-                <FolderPlus className="size-[14px]" aria-hidden="true" />
-                <span className="libv2-mob-hide">New folder</span>
-              </button>
-            )}
-            {guest ? (
-              // #2632: where a member would publish, a guest learns how to.
-              <GuestPublishNote />
-            ) : (
+          <LibraryCreationCluster
+            canCreateFolder={canCreateFolder}
+            onNewFolder={() => setNewFolderOpen(true)}
+            upload={
+              guest ? (
+                // #2632: where a member would publish, a guest learns how to.
+                <GuestPublishNote />
+              ) : (
+                (!space || canPublishHere) && (
+                  <DropZone
+                    button
+                    compact
+                    allowed={canCreate}
+                    spaceId={uploadSpace}
+                    filePickerRef={libraryFilePickerRef}
+                  />
+                )
+              )
+            }
+            menu={
+              /* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */
+              canCreate &&
               (!space || canPublishHere) && (
-                <DropZone
-                  button
-                  compact
-                  allowed={canCreate}
+                <CreateArtifactMenu
+                  trigger="header"
+                  docs={docs}
                   spaceId={uploadSpace}
-                  filePickerRef={libraryFilePickerRef}
+                  canCreateFolder={canCreateFolder}
+                  onGate={showDocsGate ? gate.show : undefined}
+                  onUploadFiles={() => libraryFilePickerRef.current?.click()}
+                  onNewFolder={() => setNewFolderOpen(true)}
                 />
               )
-            )}
-            {/* Shared Create Artifact Menu (DoR v2 Vi3h2zUWV3yYwz5R); hidden in read-only spaces (Design D4). */}
-            {canCreate && (!space || canPublishHere) && (
-              <CreateArtifactMenu
-                trigger="header"
-                docs={docs}
-                spaceId={uploadSpace}
-                canCreateFolder={canCreateFolder}
-                onGate={showDocsGate ? gate.show : undefined}
-                onUploadFiles={() => libraryFilePickerRef.current?.click()}
-                onNewFolder={() => setNewFolderOpen(true)}
-              />
-            )}
-          </div>
+            }
+          />
         </div>
       ) : (
         <div className={BAR}>

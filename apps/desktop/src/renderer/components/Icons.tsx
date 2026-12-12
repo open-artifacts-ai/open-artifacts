@@ -39,7 +39,8 @@ export type UiIconName =
   | "dots"
   | "radio"
   | "doc"
-  | "share";
+  | "share"
+  | "lock";
 
 export function UiIcon({
   name,
@@ -323,6 +324,34 @@ export function UiIcon({
           />
           <path
             d="M3 9.5v3a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-3"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "lock":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+          style={baseStyle}
+        >
+          <rect
+            x="3.2"
+            y="7"
+            width="9.6"
+            height="6.8"
+            rx="1.6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.4"
+          />
+          <path
+            d="M5.2 7V5.2a2.8 2.8 0 0 1 5.6 0V7"
             fill="none"
             stroke="currentColor"
             strokeWidth="1.4"

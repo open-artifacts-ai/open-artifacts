@@ -284,6 +284,43 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
 
       expect(win.url()).toMatch(/^app:\/\/desktop\//);
 
+      // Window chrome: the title bar drags the frameless window while its
+      // controls stay clickable, and on macOS the real window buttons sit in
+      // the title bar with the renderer told not to draw its own.
+      const chromeRegions = await win.evaluate(() => {
+        const region = (selector: string) => {
+          const el = document.querySelector(selector);
+          return el
+            ? getComputedStyle(el).getPropertyValue("-webkit-app-region")
+            : null;
+        };
+        return {
+          titlebar: region(".oa-titlebar"),
+          input: region("#oa-workspace-address-input"),
+          nativeChrome:
+            document.documentElement.getAttribute("data-native-chrome"),
+          lightsWidth: getComputedStyle(document.documentElement)
+            .getPropertyValue("--oa-native-lights-width")
+            .trim(),
+        };
+      });
+      expect(chromeRegions.titlebar).toBe("drag");
+      expect(chromeRegions.input).not.toBe("drag");
+      if (process.platform === "darwin") {
+        expect(chromeRegions.nativeChrome).toBe("mac");
+        expect(["52px", "60px"]).toContain(chromeRegions.lightsWidth);
+        const buttons = await app.evaluate(({ BrowserWindow }) => {
+          const w = BrowserWindow.getAllWindows()[0] as unknown as {
+            getWindowButtonPosition(): { x: number; y: number } | null;
+          };
+          return w.getWindowButtonPosition();
+        });
+        expect(buttons?.x).toBe(14);
+        expect([13, 14]).toContain(buttons?.y);
+      } else {
+        expect(chromeRegions.nativeChrome).toBeNull();
+      }
+
       const chromeChecks = await win.evaluate(async () => {
         const meta = document.querySelector(
           'meta[http-equiv="Content-Security-Policy"]',

@@ -61,6 +61,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.tabs.close("tab_1");
     await bridge.tabs.activate("tab_1");
     await bridge.auth.startSignIn("https://artifacts.leourbina.com");
+    await bridge.auth.cancelSignIn();
     await bridge.auth.signOut();
     await bridge.auth.status();
     await bridge.connectors.detect();

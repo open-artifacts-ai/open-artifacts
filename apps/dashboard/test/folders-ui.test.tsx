@@ -1582,8 +1582,9 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         );
       });
       const folderGrid = document.querySelector(".lib-card")?.parentElement;
-      expect(folderGrid?.className).toContain("max-[600px]:grid-cols-1");
-      expect(folderGrid?.className).not.toContain("max-[600px]:grid-cols-2");
+      // #4507: the same two-column phone grid Library uses.
+      expect(folderGrid?.className).toContain("max-[600px]:grid-cols-2");
+      expect(folderGrid?.className).not.toContain("max-[600px]:grid-cols-1");
       expect(document.querySelectorAll(".lib-row")).toHaveLength(0);
       expect(
         document.querySelector("[data-library-list-header]"),
@@ -1699,8 +1700,8 @@ describe("Folders UI (#1499 Slice 1 PR 5)", () => {
         name: "Loading folder contents",
       });
       expect(gridStatus.className).toContain("grid");
-      expect(gridStatus.className).toContain("max-[600px]:grid-cols-1");
-      expect(gridStatus.className).not.toContain("max-[600px]:grid-cols-2");
+      expect(gridStatus.className).toContain("max-[600px]:grid-cols-2");
+      expect(gridStatus.className).not.toContain("max-[600px]:grid-cols-1");
       expect(gridStatus.querySelectorAll(".h-\\[180px\\]")).toHaveLength(6);
 
       // List skeleton when ?view=list: 3 row-height placeholders in a flex-col list container.

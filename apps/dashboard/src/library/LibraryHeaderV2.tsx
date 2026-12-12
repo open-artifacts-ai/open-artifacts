@@ -568,30 +568,6 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
 
       {mobile && (
         <>
-          <div className="libv2-pop-sec">
-            <div className="libv2-pop-lbl">
-              <span>Sort &amp; Layout</span>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <fieldset
-                className="libv2-opt-chips m-0 border-0 p-0"
-                aria-label="Sort"
-              >
-                {SORT_OPTIONS.map((o) => (
-                  <button
-                    key={o.value}
-                    type="button"
-                    className="libv2-opt-chip"
-                    aria-pressed={p.sort === o.value}
-                    onClick={() => p.onSort(o.value)}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </fieldset>
-              <ViewToggle view={p.view} onView={p.onView} />
-            </div>
-          </div>
           <SheetClose asChild>
             <button
               type="button"
@@ -694,40 +670,43 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
           </Popover>
         )}
 
-        {!isPhone && (
-          <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="libv2-btn libv2-btn-xs"
-                  data-library-sort-trigger=""
+        {/* #4507: Sort and Grid | List stay inline at every width (DoR 5qXBmHGMEiRrwBzY); the phone sheet only holds filters. */}
+        <>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="libv2-btn libv2-btn-xs libv2-sort-trigger"
+                data-library-sort-trigger=""
+                aria-label={`Sort: ${sortLabel}`}
+              >
+                <span>
+                  <span className="libv2-sort-prefix">Sort: </span>
+                  {sortLabel}
+                </span>
+                <span aria-hidden="true" className="text-[10px] opacity-75">
+                  ▾
+                </span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {SORT_OPTIONS.map((o) => (
+                <DropdownMenuItem
+                  key={o.value}
+                  data-sort-option={o.value}
+                  onSelect={() => p.onSort(o.value)}
                 >
-                  <span>Sort: {sortLabel}</span>
-                  <span aria-hidden="true" className="text-[10px] opacity-75">
-                    ▾
+                  <span className="flex w-full items-center justify-between gap-4">
+                    <span>{o.label}</span>
+                    {p.sort === o.value && <span aria-hidden="true">✓</span>}
                   </span>
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {SORT_OPTIONS.map((o) => (
-                  <DropdownMenuItem
-                    key={o.value}
-                    data-sort-option={o.value}
-                    onSelect={() => p.onSort(o.value)}
-                  >
-                    <span className="flex w-full items-center justify-between gap-4">
-                      <span>{o.label}</span>
-                      {p.sort === o.value && <span aria-hidden="true">✓</span>}
-                    </span>
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
 
-            <ViewToggle view={p.view} onView={p.onView} />
-          </>
-        )}
+          <ViewToggle view={p.view} onView={p.onView} />
+        </>
       </div>
     </div>
   );

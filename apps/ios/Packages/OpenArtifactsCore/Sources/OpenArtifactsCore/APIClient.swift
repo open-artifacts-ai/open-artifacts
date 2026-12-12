@@ -131,6 +131,70 @@ public actor APIClient {
     _ = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(payload))
   }
 
+  // MARK: Slice 4: publish, uploads, APNs, notification prefs
+
+  /// Create an artifact (or publish into an id reserved by an upload).
+  public func publish(_ request: PublishRequest) async throws -> PublishResult {
+    let body = try JSONEncoder().encode(request)
+    let (data, _) = try await authenticatedRequest(path: "/api/v1/artifacts", method: "POST", body: body)
+    return try Self.decode(PublishResult.self, data)
+  }
+
+  /// PUT bytes to a signed upload URL (authorized by its signature, no token).
+  public func putUpload(url: String, data: Data, contentType: String) async throws {
+    guard let target = URL(string: url), target.scheme == "https" else {
+      throw APIError.networkError("Invalid upload URL")
+    }
+    var request = URLRequest(url: target)
+    request.httpMethod = "PUT"
+    request.httpBody = data
+    request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+    let (_, response) = try await transport.send(request)
+    try mapStatusError(response.statusCode)
+  }
+
+  /// Register this iPhone for push. 404 means `mobile.apns_push` is off.
+  public func registerApnsDevice(_ body: ApnsRegisterBody) async throws -> ApnsRegistrationResult {
+    do {
+      let (data, _) = try await authenticatedRequest(
+        path: "/api/v1/me/push/apns", method: "POST", body: try JSONEncoder().encode(body)
+      )
+      struct Created: Decodable { let id: String }
+      return .registered(id: try Self.decode(Created.self, data).id)
+    } catch APIError.notFound {
+      return .unavailable
+    }
+  }
+
+  /// This account's registered iPhones; nil when push for iPhone is off (404).
+  public func apnsDevices() async throws -> ApnsDeviceList? {
+    do {
+      return try await get("/api/v1/me/push/apns")
+    } catch APIError.notFound {
+      return nil
+    }
+  }
+
+  public func notificationPrefs() async throws -> NotificationPrefs {
+    try await get("/api/v1/me/notification-prefs")
+  }
+
+  public func updateNotificationPrefs(_ prefs: NotificationPrefs) async throws -> NotificationPrefs {
+    let (data, _) = try await authenticatedRequest(
+      path: "/api/v1/me/notification-prefs", method: "PUT", body: try JSONEncoder().encode(prefs)
+    )
+    if data.isEmpty { return prefs }
+    return (try? JSONDecoder().decode(NotificationPrefs.self, from: data)) ?? prefs
+  }
+
+  static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+    do {
+      return try JSONDecoder().decode(T.self, from: data)
+    } catch {
+      throw APIError.decodingError(error.localizedDescription)
+    }
+  }
+
   static func pathSegment(_ raw: String) throws -> String {
     guard !raw.isEmpty, !raw.contains("/"), !raw.contains(".."),
           let encoded = raw.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
@@ -159,7 +223,7 @@ public actor APIClient {
     }
   }
 
-  private func authenticatedRequest(
+  func authenticatedRequest(
     path: String,
     queryItems: [URLQueryItem] = [],
     method: String,

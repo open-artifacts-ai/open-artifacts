@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.457.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.1...v0.457.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **desktop:** use the real macOS window buttons and drop the duplicate title bars (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4512](https://github.com/open-artifacts-ai/open-artifacts/issues/4512)) ([8562cd6](https://github.com/open-artifacts-ai/open-artifacts/commit/8562cd66d1539c1638ac8ee02da33906d2e4dd24))
+
+## [0.457.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.0...v0.457.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **folders,library:** FolderView matches Library on mobile ([#4507](https://github.com/open-artifacts-ai/open-artifacts/issues/4507)) ([#4509](https://github.com/open-artifacts-ai/open-artifacts/issues/4509)) ([0aa922b](https://github.com/open-artifacts-ai/open-artifacts/commit/0aa922b86d25783e70c1c720d7a3e7c138b408a3))
+
+## [0.457.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.456.0...v0.457.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** multi-tenant Workspace Address sign-in (Edge-State [#1](https://github.com/open-artifacts-ai/open-artifacts/issues/1), DoR v4) (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4504](https://github.com/open-artifacts-ai/open-artifacts/issues/4504)) ([0d89976](https://github.com/open-artifacts-ai/open-artifacts/commit/0d89976ff0fa201fbcf6e16563a1a3e5410b40d7))
+* **ios:** Share Extension, Voice-to-Comment and Settings/APNs ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 4) ([#4498](https://github.com/open-artifacts-ai/open-artifacts/issues/4498)) ([6cb3ef1](https://github.com/open-artifacts-ai/open-artifacts/commit/6cb3ef154d0bdc3ba0ec32129a3a92695af2be6c))
+
 ## [0.456.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.455.0...v0.456.0) (2026-12-12)
 
 

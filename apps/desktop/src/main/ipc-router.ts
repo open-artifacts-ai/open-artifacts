@@ -54,6 +54,7 @@ export interface DesktopIpcHandlers {
   };
   readonly auth: {
     startSignIn(instanceOrigin: string): Promise<unknown>;
+    cancelSignIn?(): Promise<void> | void;
     getInstanceOrigin(): string | null;
     getSavedInstanceOrigin?(): string | null;
     onSignOut?(): Promise<void> | void;
@@ -128,6 +129,9 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.auth.startSignIn(
           (validated as { instanceOrigin: string }).instanceOrigin,
         );
+      case "auth:cancel-sign-in":
+        await opts.auth.cancelSignIn?.();
+        return { ok: true };
       case "auth:sign-out":
         opts.tokenStore.delete(tokenKey);
         await opts.auth.onSignOut?.();

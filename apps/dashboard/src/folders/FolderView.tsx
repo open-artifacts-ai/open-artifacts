@@ -57,6 +57,7 @@ import {
   DesignBetaPill,
   useCreateDesign,
 } from "../library/CreateArtifactMenu";
+import { LibraryCreationCluster } from "../library/LibraryCreationCluster";
 import { LibraryToolbarV2 } from "../library/LibraryHeaderV2";
 import { LibraryItems } from "../library/LibraryItems";
 import {
@@ -65,7 +66,7 @@ import {
   needsCount,
   readAsksParam,
 } from "../library/NeedsMyAnswer";
-import { Empty, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
+import { Empty, GRID, GRID_MOBILE_SINGLE, H1, LIST, PAGE } from "../library/ui";
 import { ViewToggle } from "../library/ViewToggle";
 import {
   type LibraryView,
@@ -463,7 +464,11 @@ export function FolderView({ folderId }: { folderId: string }) {
       <section className={PAGE} aria-busy="true" aria-label="Loading folder">
         <Skeleton className="h-5 w-48" />
         <Skeleton className="h-9 w-64" />
-        <div className={view === "grid" ? GRID_MOBILE_SINGLE : LIST}>
+        <div
+          className={
+            view === "grid" ? (headerV2 ? GRID : GRID_MOBILE_SINGLE) : LIST
+          }
+        >
           {Array.from({ length: view === "grid" ? 6 : 3 }, (_, i) => (
             <Skeleton
               // biome-ignore lint/suspicious/noArrayIndexKey: static placeholders
@@ -692,8 +697,45 @@ export function FolderView({ folderId }: { folderId: string }) {
             </DropdownMenu>
           )}
         </div>
-        {/* Creation actions: New folder, Upload, + New (or legacy Select + ViewToggle + New when !headerV2) */}
-        {(hasNewMenu || !headerV2) && (
+        {/* headerV2: the Library's shared creation cluster (New folder, Upload, + New; #4507). Legacy: Select + ViewToggle + New. */}
+        {headerV2 && hasNewMenu && (
+          <LibraryCreationCluster
+            data-folder-actions=""
+            canCreateFolder={canCreateFolder}
+            onNewFolder={() => setDialog({ kind: "new" })}
+            upload={
+              canCreatePage && (
+                <DropZone
+                  button
+                  compact
+                  allowed={canCreatePage}
+                  spaceId={folder.spaceId}
+                  folderId={folder.id}
+                  folderName={folder.name}
+                  filePickerRef={filePickerRef}
+                />
+              )
+            }
+            menu={
+              <CreateArtifactMenu
+                trigger="header"
+                docs={canCreatePage ? docs : undefined}
+                canCreateArtifacts={canCreatePage}
+                spaceId={
+                  folder.spaceId && !isPersonal ? folder.spaceId : undefined
+                }
+                folderId={folder.id}
+                folderName={folder.name}
+                canCreateFolder={canCreateFolder}
+                onUploadFiles={canCreatePage ? triggerUpload : undefined}
+                onNewFolder={
+                  canCreateFolder ? () => setDialog({ kind: "new" }) : undefined
+                }
+              />
+            }
+          />
+        )}
+        {!headerV2 && (
           <div
             className="libv2-folder-actions ml-auto flex flex-none items-center gap-2"
             data-folder-actions=""
@@ -711,44 +753,7 @@ export function FolderView({ folderId }: { folderId: string }) {
             {!headerV2 && (
               <ViewToggle view={view} onView={setView} label="Folder layout" />
             )}
-            {headerV2 && canCreateFolder && (
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-mob-xs"
-                onClick={() => setDialog({ kind: "new" })}
-              >
-                <FolderPlus className="size-3.5" aria-hidden="true" />
-                <span className="libv2-mob-hide">New folder</span>
-              </button>
-            )}
-            {headerV2 && canCreatePage && (
-              <button
-                type="button"
-                className="libv2-btn libv2-btn-mob-xs libv2-btn-icon"
-                title="Upload a file"
-                aria-label="Upload a file"
-                onClick={triggerUpload}
-              >
-                <Upload className="size-3.5" aria-hidden="true" />
-              </button>
-            )}
-            {headerV2 && hasNewMenu ? (
-              <CreateArtifactMenu
-                trigger="header"
-                docs={canCreatePage ? docs : undefined}
-                canCreateArtifacts={canCreatePage}
-                spaceId={
-                  folder.spaceId && !isPersonal ? folder.spaceId : undefined
-                }
-                folderId={folder.id}
-                folderName={folder.name}
-                canCreateFolder={canCreateFolder}
-                onUploadFiles={canCreatePage ? triggerUpload : undefined}
-                onNewFolder={
-                  canCreateFolder ? () => setDialog({ kind: "new" }) : undefined
-                }
-              />
-            ) : !headerV2 && hasNewMenu && isMobile ? (
+            {hasNewMenu && isMobile ? (
               <button
                 type="button"
                 className="libv2-btn libv2-btn-primary libv2-btn-mob-xs"
@@ -757,7 +762,7 @@ export function FolderView({ folderId }: { folderId: string }) {
                 <Plus className="size-3.5" aria-hidden="true" />
                 New
               </button>
-            ) : !headerV2 && hasNewMenu ? (
+            ) : hasNewMenu ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -853,7 +858,7 @@ export function FolderView({ folderId }: { folderId: string }) {
       )}
 
       {/* Hidden DropZone wired to this folder so drag-and-drop and "Upload a file" file into this folder */}
-      {canCreatePage && (
+      {canCreatePage && !headerV2 && (
         <DropZone
           allowed={canCreatePage}
           spaceId={folder.spaceId}
@@ -878,7 +883,9 @@ export function FolderView({ folderId }: { folderId: string }) {
 
       {childrenQ.isPending && (
         <div
-          className={view === "grid" ? GRID_MOBILE_SINGLE : LIST}
+          className={
+            view === "grid" ? (headerV2 ? GRID : GRID_MOBILE_SINGLE) : LIST
+          }
           role="status"
           aria-busy="true"
           aria-label="Loading folder contents"
@@ -1096,7 +1103,7 @@ export function FolderView({ folderId }: { folderId: string }) {
           currentFolderId={folder.id}
           currentFolderName={folder.name}
           folderSealed={folder.kind === "sealed"}
-          mobileSingleColumn
+          mobileSingleColumn={!headerV2}
           selecting={effectiveSelecting}
           onSelectingChange={setSelecting}
           heading={
