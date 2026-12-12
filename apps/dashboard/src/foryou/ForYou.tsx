@@ -3,6 +3,8 @@
  * a dropdown panel on desktop, a full screen on a phone (≤600px). The bell
  * reads Me.inbox; the list is R.meInbox, sorted by the server.
  */
+
+import { INBOX_SWIPE_SNOOZE_FLAG, type InboxSnoozeUntil } from "@oa/shared";
 import {
   Dialog,
   DialogContent,
@@ -29,8 +31,10 @@ import {
 } from "react";
 import { useHeld } from "../api/agentAsks";
 import { useThreads } from "../api/comments";
+import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { RoleCard } from "../bus/RoleCard";
+import { type SwipePick, useSwipe } from "../inbox/useSwipe";
 import { toast } from "../layout/toast";
 import { AuthorFace } from "../viewer/comments/AuthorFace";
 import { isSendingAsk } from "../viewer/comments/askState";
@@ -38,6 +42,7 @@ import { AskBlock, asksForMe } from "../viewer/comments/asks";
 import { Markdown } from "../viewer/comments/Markdown";
 import {
   failedToast,
+  snoozeUntilEstimate,
   useDropItem,
   useInbox,
   useInboxCounts,
@@ -45,7 +50,9 @@ import {
   useMarkRead,
   useMute,
   useReadAll,
+  useSnoozeItem,
   useUnmute,
+  useWakeItem,
 } from "./api";
 import type { List as Inbox, Item as InboxItem } from "./contract";
 import { HeldCard } from "./HeldNotice";
@@ -57,6 +64,7 @@ import {
   bellName,
   bellState,
   canLater,
+  clock,
   contextLine,
   safePath,
   unread,
@@ -413,6 +421,7 @@ function ForYouPanel({
 }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const [showLater, setShowLater] = useState(false);
+  const swipeOn = useFlag(INBOX_SWIPE_SNOOZE_FLAG);
   const [askError, setAskError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -575,7 +584,9 @@ function ForYouPanel({
           </p>
         ) : (
           // The server's order: waiting, then approval, then plain; longest wait first.
-          <ul className="m-0 list-none p-0">{needsYou.map((x) => row(x))}</ul>
+          <ul className={`m-0 list-none p-0 ${swipeOn ? "oa-swipe-list" : ""}`}>
+            {needsYou.map((x) => row(x))}
+          </ul>
         )}
       </section>
       <section aria-labelledby="oa-fy-updates">
@@ -601,7 +612,7 @@ function ForYouPanel({
             No updates yet.
           </p>
         )}
-        <ul className="m-0 list-none p-0">
+        <ul className={`m-0 list-none p-0 ${swipeOn ? "oa-swipe-list" : ""}`}>
           {updates.map((x) => row(x))}
           {more && (
             <li className="border-t border-[var(--oa-divider)] px-3.5 py-2 text-center">
@@ -746,6 +757,106 @@ function Urgency({ x }: { x: InboxItem }) {
   return null;
 }
 
+/** #4554: the kinds the snooze API can put off and wake (asks, held requests, mentions). */
+const SWIPE_KINDS: readonly InboxItem["kind"][] = ["ask", "request", "mention"];
+
+/** "14:30", or "tomorrow at 8:00", or "Dec 14 at 8:00" (backText without its "Back"). */
+const snoozeWhen = (iso: string) => backText(iso).replace(/^Back (at )?/, "");
+
+/**
+ * #4554 swipe left to snooze (inbox.swipe_snooze), as Design drew it
+ * (cjAfvXMs7iv8Rccz v3): a Needs you row reveals 1 h and Pick time, a full
+ * swipe snoozes an hour with Tomorrow and Undo; a Later row reveals Wake now.
+ * Toasts come once the server agrees (the row has moved lists by then).
+ */
+function useRowSwipe(x: InboxItem, put: boolean | undefined) {
+  const on = useFlag(INBOX_SWIPE_SNOOZE_FLAG);
+  const snooze = useSnoozeItem();
+  const wake = useWakeItem();
+  const kindOk = SWIPE_KINDS.includes(x.kind);
+  const snoozable =
+    on &&
+    kindOk &&
+    !put &&
+    x.level === "needs_you" &&
+    !x.later &&
+    !x.backFromLater;
+  const wakeable = on && kindOk && !!put && !!x.later;
+  const snoozeTo = (until: InboxSnoozeUntil, again = false) =>
+    void snooze.mutateAsync({ id: x.id, until, again }).then(
+      () =>
+        toast({
+          tone: "neutral",
+          title: `${again ? "Updated to" : "Snoozed until"} ${snoozeWhen(snoozeUntilEstimate(until))}.`,
+          secondary:
+            until === "1h" && !again
+              ? { label: "Tomorrow", onClick: () => snoozeTo("tomorrow", true) }
+              : undefined,
+          action: {
+            label: "Undo",
+            onClick: () => void wake.mutateAsync({ id: x.id }).catch(() => {}),
+          },
+        }),
+      () => {},
+    );
+  const wakeNow = () => {
+    const was = x.later?.until;
+    void wake.mutateAsync({ id: x.id }).then(
+      () =>
+        toast({
+          tone: "neutral",
+          title: "Moved back to Needs you.",
+          action:
+            was && Date.parse(was) > Date.now()
+              ? {
+                  label: "Undo",
+                  onClick: () =>
+                    void snooze
+                      .mutateAsync({ id: x.id, until: was })
+                      .catch(() => {}),
+                }
+              : undefined,
+        }),
+      () => {},
+    );
+  };
+  const inHours = (h: number) =>
+    new Date(Date.now() + h * 60 * 60_000).toISOString();
+  const picks: SwipePick[] = [
+    {
+      key: "1h",
+      label: "In 1 hour",
+      detail: clock(snoozeUntilEstimate("1h")),
+      onSelect: () => snoozeTo("1h"),
+    },
+    {
+      key: "3h",
+      label: "In 3 hours",
+      detail: clock(inHours(3)),
+      onSelect: () => snoozeTo(inHours(3)),
+    },
+    {
+      key: "morning",
+      label: "Tomorrow morning",
+      detail: clock(snoozeUntilEstimate("morning")),
+      onSelect: () => snoozeTo("morning"),
+    },
+  ];
+  const { row, tray } = useSwipe({
+    enabled: snoozable || wakeable,
+    kind: wakeable ? "wake" : "snooze",
+    onCommit: wakeable ? wakeNow : () => snoozeTo("1h"),
+    picks,
+  });
+  return {
+    row,
+    tray,
+    wakeNow: wakeable ? wakeNow : undefined,
+    /** The Later button's choices on a snoozable row (the design's three); undefined: the row keeps its own. */
+    picks: snoozable ? picks : undefined,
+  };
+}
+
 function Row({
   x,
   phone,
@@ -762,6 +873,7 @@ function Row({
 }) {
   const go = useGo(close);
   const later = useLater();
+  const swipe = useRowSwipe(x, put);
   const markRead = useMarkRead();
   const mute = useMute();
   const unmute = useUnmute();
@@ -819,18 +931,25 @@ function Row({
   const isOpenableNeedsYou =
     x.kind === "mention" || x.kind === "reply" || x.kind === "share";
   const acts =
-    !put && needs && (urgency || x.backFromLater || isOpenableNeedsYou);
+    !put &&
+    needs &&
+    (urgency || x.backFromLater || isOpenableNeedsYou || !!swipe.picks);
   return (
     <li
+      {...swipe.row}
       data-for-you-item={x.id}
       data-level={x.level}
-      className={`relative grid grid-cols-[24px_1fr] gap-[9px] border-t border-[var(--oa-divider)] px-3.5 py-2.5 text-[14px] hover:bg-[var(--oa-sunken)] ${phone ? "min-h-14" : ""} ${put ? "text-[var(--oa-text-muted)]" : ""}`}
+      className={`relative grid grid-cols-[24px_1fr] gap-[9px] border-t border-[var(--oa-divider)] px-3.5 py-2.5 text-[14px] hover:bg-[var(--oa-sunken)] ${phone ? "min-h-14" : ""} ${put ? "text-[var(--oa-text-muted)]" : ""} ${swipe.row.className}`}
       style={
         needs && !put
-          ? { boxShadow: "inset 3px 0 0 var(--oa-for-you-gold)" }
-          : undefined
+          ? {
+              ...swipe.row.style,
+              boxShadow: "inset 3px 0 0 var(--oa-for-you-gold)",
+            }
+          : swipe.row.style
       }
     >
+      {swipe.tray}
       <Face x={x} />
       {x.kind === "role" && x.role ? (
         // #3132: the handover card answers on the row; one click moves the role.
@@ -874,6 +993,7 @@ function Row({
             )}
           </div>
           <small className="mt-px block text-[12.5px] text-[var(--oa-text-muted)]">
+            {swipe.wakeNow && x.later && `${backText(x.later.until)} · `}
             {contextLine(x)}
             {away && isUnread && (
               <>
@@ -889,6 +1009,18 @@ function Row({
               </>
             )}
           </small>
+          {swipe.wakeNow && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-for-you-wake=""
+                onClick={swipe.wakeNow}
+                className={`${BTN} border-[var(--oa-border)] bg-[var(--oa-surface)] font-medium text-[var(--oa-text)]`}
+              >
+                Wake now
+              </button>
+            </div>
+          )}
           {acts && (
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               <Urgency x={x} />
@@ -909,31 +1041,65 @@ function Row({
                   Open
                 </a>
               )}
-              {canLater(x) && (
+              {swipe.picks ? (
+                // #4554: under inbox.swipe_snooze, Later is on every row a swipe can snooze, with the design's times.
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
                       type="button"
+                      data-for-you-later=""
                       className={`${BTN} border-[var(--oa-border)] bg-[var(--oa-surface)] font-medium text-[var(--oa-text)]`}
                     >
                       Later <span aria-hidden="true">▾</span>
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="start" className="min-w-[180px]">
-                    <DropdownMenuItem
-                      onSelect={() => later.mutate({ id: x.id, until: "hour" })}
-                    >
-                      In an hour
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        later.mutate({ id: x.id, until: "morning" })
-                      }
-                    >
-                      Tomorrow morning
-                    </DropdownMenuItem>
+                    {swipe.picks.map((p) => (
+                      <DropdownMenuItem
+                        key={p.key}
+                        onSelect={p.onSelect}
+                        className="justify-between gap-4"
+                      >
+                        <span>{p.label}</span>
+                        <span className="font-[family-name:var(--oa-font-mono)] text-[11px] text-[var(--oa-text-muted)]">
+                          {p.detail}
+                        </span>
+                      </DropdownMenuItem>
+                    ))}
                   </DropdownMenuContent>
                 </DropdownMenu>
+              ) : (
+                canLater(x) && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button
+                        type="button"
+                        className={`${BTN} border-[var(--oa-border)] bg-[var(--oa-surface)] font-medium text-[var(--oa-text)]`}
+                      >
+                        Later <span aria-hidden="true">▾</span>
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="start"
+                      className="min-w-[180px]"
+                    >
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          later.mutate({ id: x.id, until: "hour" })
+                        }
+                      >
+                        In an hour
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          later.mutate({ id: x.id, until: "morning" })
+                        }
+                      >
+                        Tomorrow morning
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )
               )}
             </div>
           )}

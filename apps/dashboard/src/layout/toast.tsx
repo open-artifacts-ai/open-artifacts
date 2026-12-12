@@ -13,6 +13,8 @@ export type ToastOptions = {
   tone?: "info" | "success" | "danger" | "warning" | "neutral";
   /** A button in the toast, e.g. Undo. Clicking it also dismisses. */
   action?: { label: string; onClick(): void };
+  /** A second button before the action, e.g. Tomorrow before Undo. Clicking it also dismisses. */
+  secondary?: { label: string; onClick(): void };
   /** A toast with the same id replaces the one showing. */
   id?: string;
   /** Milliseconds (default: Design's, see above). */
@@ -28,6 +30,7 @@ export function toast({
   description,
   tone,
   action,
+  secondary,
   id,
   duration,
   onClose,
@@ -38,6 +41,10 @@ export function toast({
     description,
     duration: duration ?? (danger || action ? LONG : undefined),
     action: action && { label: action.label, onClick: () => action.onClick() },
+    cancel: secondary && {
+      label: secondary.label,
+      onClick: () => secondary.onClick(),
+    },
     onDismiss: onClose,
     onAutoClose: onClose,
   };

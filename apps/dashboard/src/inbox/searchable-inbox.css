@@ -1986,3 +1986,8 @@
     min-height: 36px;
   }
 }
+
+/* #4554 swipe left to snooze: the tray rides in from a row's right edge. */
+.oa-ib-wrap[data-swipe-on] .oa-ib-list {
+  overflow-x: clip;
+}

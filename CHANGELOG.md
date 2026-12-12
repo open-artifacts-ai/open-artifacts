@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.467.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.466.1...v0.467.0) (2026-12-12)
+
+
+### Features
+
+* **inbox:** swipe left to snooze on For you and Inbox rows ([#4554](https://github.com/open-artifacts-ai/open-artifacts/issues/4554)) ([#4569](https://github.com/open-artifacts-ai/open-artifacts/issues/4569)) ([ffa47fa](https://github.com/open-artifacts-ai/open-artifacts/commit/ffa47fa71ff92cf11502c56f786e08c796c5aa2a))
+
 ## [0.466.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.466.0...v0.466.1) (2026-12-12)
 
 
