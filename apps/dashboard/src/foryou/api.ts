@@ -5,12 +5,14 @@
  */
 import {
   BusRoleProposalDecidedSchema,
+  InboxBulkResponseSchema,
   type InboxMute,
   type InboxMuteBody,
   InboxMuteSchema,
   type InboxMutes,
   InboxMutesSchema,
   InboxReadResultSchema,
+  type InboxSnoozeUntil,
   type Me,
   type NotificationPrefs,
   NotificationPrefsSchema,
@@ -351,6 +353,115 @@ export const useLater = () => {
     failedToast,
   );
 };
+
+/**
+ * #4554: when a snooze ends, as the server reckons it (inbox-bulk's presets),
+ * on this browser's clock. Only for the row's place until the refetch.
+ */
+export function snoozeUntilEstimate(
+  until: InboxSnoozeUntil,
+  now = Date.now(),
+): string {
+  const at = new Date(now);
+  const eight = (days: number) => {
+    const t = new Date(at);
+    t.setDate(t.getDate() + days);
+    t.setHours(8, 0, 0, 0);
+    return t.toISOString();
+  };
+  switch (until) {
+    case "hour":
+    case "1h":
+      return new Date(now + 60 * 60_000).toISOString();
+    case "4h":
+      return new Date(now + 4 * 60 * 60_000).toISOString();
+    case "tomorrow":
+      return eight(1);
+    case "morning":
+      return at.getHours() < 8 ? eight(0) : eight(1);
+    case "next_week":
+      return eight((8 - at.getDay()) % 7 || 7);
+    default:
+      return until;
+  }
+}
+
+/** A bulk write that changed nothing (the item was already handled): a failure here. */
+class NothingChanged extends Error {}
+
+const bulkOne = async (
+  body:
+    | { action: "snooze"; until: InboxSnoozeUntil; id: string }
+    | { action: "unsnooze"; id: string },
+) => {
+  const res = await api.send(
+    "POST",
+    R.inboxBulk,
+    body.action === "snooze"
+      ? {
+          action: "snooze",
+          until: body.until,
+          itemIds: [body.id],
+          timeZone: browserTimeZone(),
+        }
+      : { action: "unsnooze", itemIds: [body.id] },
+    InboxBulkResponseSchema,
+  );
+  if (!res || res.updated === 0) throw new NothingChanged();
+  return res;
+};
+
+/**
+ * #4554 swipe left to snooze: one Needs you row (or a Later row, `again`,
+ * moving to a new time) goes to Later at once; a failure puts it back.
+ */
+export const useSnoozeItem = () =>
+  useEdit(
+    async (v: { id: string; until: InboxSnoozeUntil; again?: boolean }) => {
+      if (v.again) await bulkOne({ action: "unsnooze", id: v.id });
+      return bulkOne({ action: "snooze", until: v.until, id: v.id });
+    },
+    (p, v) => {
+      const it = [...p.needsYou, ...p.later].find((x) => x.id === v.id);
+      if (!it) return p;
+      const { backFromLater: _b, ...rest } = it;
+      const moved: InboxItem = {
+        ...rest,
+        later: { until: snoozeUntilEstimate(v.until), used: true },
+      };
+      return {
+        ...p,
+        needsYou: p.needsYou.filter((x) => x.id !== v.id),
+        later: [...p.later.filter((x) => x.id !== v.id), moved].sort((a, b) =>
+          (a.later?.until ?? "") < (b.later?.until ?? "") ? -1 : 1,
+        ),
+      };
+    },
+    (e) =>
+      e instanceof NothingChanged
+        ? toast({ title: "Couldn't snooze this.", tone: "danger" })
+        : failedToast(e),
+  );
+
+/** #4554 Wake now: a Later row returns to the top of Needs you at once. */
+export const useWakeItem = () =>
+  useEdit(
+    (v: { id: string }) => bulkOne({ action: "unsnooze", id: v.id }),
+    (p, v) => {
+      const it = p.later.find((x) => x.id === v.id);
+      if (!it) return p;
+      const { later: _l, backFromLater: _b, ...rest } = it;
+      return {
+        ...p,
+        needsYou: [rest, ...p.needsYou.filter((x) => x.id !== v.id)],
+        later: p.later.filter((x) => x.id !== v.id),
+      };
+    },
+    (e) =>
+      e instanceof NothingChanged
+        ? toast({ title: "Couldn't wake this.", tone: "danger" })
+        : failedToast(e),
+  );
 
 /** A mute stops push only: the row stays. */
 export const useMute = () => {

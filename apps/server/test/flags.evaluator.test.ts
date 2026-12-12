@@ -94,6 +94,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "viewer.top_nav_v2": false,
       "app.command_palette": false,
       "billing.referral_invites": false,
+      "inbox.swipe_snooze": false,
     });
   });
 
