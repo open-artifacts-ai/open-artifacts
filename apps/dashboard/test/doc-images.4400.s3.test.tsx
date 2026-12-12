@@ -115,13 +115,7 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
       .run();
     expect(imageNode(editor)).toBeNull();
 
-    expect(
-      suggestInsertImage(
-        editor.view,
-        { ...IMG, filename: "architecture-v2.png" },
-        ME,
-      ),
-    ).toBe(true);
+    expect(suggestInsertImage(editor.view, IMG, ME)).toBe(true);
     expect(imageNode(editor)?.attrs).toMatchObject({
       imageId: "img1",
       suggestionType: "insert",
@@ -130,13 +124,13 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
     const [item] = extractSuggestions(editor.state.doc);
     expect(item).toMatchObject({
       kind: "insert",
-      image: { op: "insert", label: "architecture-v2.png" },
+      image: { op: "insert", label: "image" },
     });
   });
 
   it("Accept commits the image; Undo takes it back to a pending insert", () => {
     const { editor } = mkEditor();
-    suggestInsertImage(editor.view, { ...IMG, filename: "a.png" }, ME);
+    suggestInsertImage(editor.view, IMG, ME);
     const [s] = extractSuggestions(editor.state.doc);
     expect(
       acceptSuggestion(editor, s?.suggestionId as string, s?.authorId),
@@ -145,7 +139,6 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
     expect(imageNode(editor)?.attrs).toMatchObject({
       imageId: "img1",
       suggestionType: null,
-      filename: null,
     });
     expect(
       undoSuggestionResolution(editor, s?.suggestionId as string, s?.authorId),
@@ -155,7 +148,7 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
 
   it("Reject removes a suggested image", () => {
     const { editor } = mkEditor();
-    suggestInsertImage(editor.view, { ...IMG, filename: "a.png" }, ME);
+    suggestInsertImage(editor.view, IMG, ME);
     const [s] = extractSuggestions(editor.state.doc);
     expect(
       rejectSuggestion(editor, s?.suggestionId as string, s?.authorId),
@@ -194,7 +187,7 @@ describe("tracked image suggestions in the editor (#4400 S3)", () => {
 
   it("withdrawing your own pending insert removes it outright", () => {
     const { editor } = mkEditor();
-    suggestInsertImage(editor.view, { ...IMG, filename: "a.png" }, ME);
+    suggestInsertImage(editor.view, IMG, ME);
     let pos = -1;
     editor.state.doc.descendants((n, p) => {
       if (n.type.name === "docImage") pos = p;

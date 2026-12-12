@@ -386,7 +386,6 @@ async function suggestUploadImage(
       {
         imageId,
         src: `/api/v1/artifacts/${artifactId}/doc/images/${imageId}`,
-        filename: file.name || "image",
       },
       state.author,
     );

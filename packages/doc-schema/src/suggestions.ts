@@ -172,11 +172,9 @@ function imageSuggestionOf(
 function clearImageSuggestionAttrs(
   attrs: Record<string, unknown>,
 ): Record<string, unknown> {
-  // `filename` is the editor's local upload label: a resolved image drops it.
   return {
     ...clearChipSuggestionAttrs(attrs),
     pendingCaption: null,
-    ...("filename" in attrs ? { filename: null } : {}),
   };
 }
 

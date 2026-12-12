@@ -359,7 +359,7 @@ function captionValue(value: string | null | undefined): string | null {
  */
 export function suggestInsertImage(
   view: EditorView,
-  image: { imageId: string; src: string; filename?: string | null },
+  image: { imageId: string; src: string },
   author: SuggestionAuthor,
 ): boolean {
   const { state } = view;
@@ -370,7 +370,6 @@ export function suggestInsertImage(
   const node = type.create({
     imageId: image.imageId,
     src: image.src,
-    filename: image.filename ?? null,
     suggestionType: "insert",
     ...authorAttrs(author, newId()),
   });

@@ -276,8 +276,7 @@ export const DOC_IMAGE_NODE = "docImage" as const;
 export function docImageLabel(attrs: Record<string, unknown>): string {
   const alt = typeof attrs.alt === "string" ? attrs.alt.trim() : "";
   if (alt) return alt;
-  const filename = typeof attrs.filename === "string" ? attrs.filename : "";
-  return filename.trim() || "image";
+  return "image";
 }
 
 export type SmartChipKind = "agent" | "person" | "artifact" | "date";
