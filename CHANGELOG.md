@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.454.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.453.1...v0.454.0) (2026-12-12)
+
+
+### Features
+
+* **design:** content-addressed HTML artboard files and higher caps ([#4422](https://github.com/open-artifacts-ai/open-artifacts/issues/4422)) ([#4495](https://github.com/open-artifacts-ai/open-artifacts/issues/4495)) ([2566332](https://github.com/open-artifacts-ai/open-artifacts/commit/2566332d9d0263d8cd9d790db62448daeb9f7831))
+
 ## [0.453.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.453.0...v0.453.1) (2026-12-12)
 
 
