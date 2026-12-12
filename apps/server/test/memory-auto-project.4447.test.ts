@@ -132,6 +132,69 @@ describe("auto-default project from bus namespace", () => {
     expect(r.project).toBeNull();
     expect(r.note).toContain("No project memory");
   });
+
+  it("updating an existing global item by id without project stays global even when busNamespace is set", async () => {
+    const u = await person("ns7");
+    const key = "github.com/acme/zeta";
+    await save(u, { project: key, ...uniq() });
+    // Save a global item (unlinked / explicit global).
+    const created = await save(u, { ...uniq() }, undefined);
+    expect(created.scope).toBe("global");
+    // Now a bus-linked session updates that global item by id without passing project.
+    const updated = await saveMemory(
+      ON,
+      u,
+      {
+        id: created.id,
+        expectedVersion: created.version,
+        title: "updated-global-rule",
+        summary: "updated summary",
+        body: "updated body",
+      } as never,
+      AGENT,
+      undefined,
+      { busNamespace: key },
+    );
+    expect(updated.scope).toBe("global");
+    expect(updated.id).toBe(created.id);
+  });
+
+  it("save_memory with alwaysOn: false stays global even when busNamespace is set", async () => {
+    const u = await person("ns8");
+    const key = "github.com/acme/eta";
+    await save(u, { project: key, ...uniq() });
+    const created = await save(u, { ...uniq() }, undefined);
+    const updated = await saveMemory(
+      ON,
+      u,
+      {
+        id: created.id,
+        expectedVersion: created.version,
+        title: "demoted-global",
+        summary: "demoted summary",
+        body: "body",
+        alwaysOn: false,
+      } as never,
+      AGENT,
+      undefined,
+      { busNamespace: key },
+    );
+    expect(updated.scope).toBe("global");
+  });
+
+  it("normalizes uppercase busNamespace and safely ignores empty or invalid busNamespace", async () => {
+    const u = await person("ns9");
+    const key = "github.com/acme/theta";
+    await save(u, { project: key, ...uniq() });
+    const upper = await load(u, undefined, "  GitHub.com/Acme/Theta  ");
+    expect(upper.project?.key).toBe(key);
+
+    const empty = await load(u, undefined, "   ");
+    expect(empty.project).toBeNull();
+
+    const invalid = await load(u, undefined, "../evil/path");
+    expect(invalid.project).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------- 2. Unambiguous short-name fallback

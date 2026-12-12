@@ -20,6 +20,7 @@ import {
   newId,
   PLAN_STALE_MS,
   type ProjectKey,
+  ProjectKeySchema,
   parseTier,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
@@ -719,6 +720,20 @@ export async function loadAlwaysOnForInstructions(
 }
 
 /**
+ * #4447: validates and normalizes a verified bus session namespace before it
+ * can be used as an automatic `project` default. Empty or non-ProjectKey
+ * namespaces are ignored so they never bypass schema validation.
+ */
+function normalizeBusNamespace(ns: string | undefined): string | undefined {
+  if (!ns) return undefined;
+  const normalized = ns.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return ProjectKeySchema.safeParse(normalized).success
+    ? normalized
+    : undefined;
+}
+
+/**
  * #4447: resolves a `project` key the caller passed (or auto-defaulted from
  * the bus namespace) into the canonical key stored in `memory_projects`.
  *
@@ -767,7 +782,8 @@ export async function loadMemory(
   opts?: { credential?: MemoryCredential; busNamespace?: string },
 ): Promise<LoadMemoryOutput> {
   const parsed = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
-  const rawProject = parsed.project ?? opts?.busNamespace;
+  const rawProject =
+    parsed.project ?? normalizeBusNamespace(opts?.busNamespace);
   const project = await resolveProjectKey(env, user.id, rawProject);
   const now = Date.now();
   const root = await sealedRoot(env, user.id);
@@ -1196,10 +1212,26 @@ export async function saveMemoryCore(
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
   const { id, title, summary, body, alwaysOn, sources, ttl } = input;
   // #4447: auto-default from bus namespace when project is omitted, unless
-  // alwaysOn is set (alwaysOn is global-only; auto-defaulting to a project
-  // scope would silently conflict with the global-only constraint).
-  const rawProject =
-    input.project ?? (alwaysOn !== true ? opts?.busNamespace : undefined);
+  // alwaysOn is set (alwaysOn true/false is global-only) or we are updating an
+  // existing global item by id without specifying project.
+  const validBusNs = normalizeBusNamespace(opts?.busNamespace);
+  let rawProject: string | undefined;
+  if (input.project !== undefined) {
+    rawProject = input.project;
+  } else if (alwaysOn !== undefined) {
+    rawProject = undefined;
+  } else if (id !== undefined && validBusNs !== undefined) {
+    const [existing, root] = await Promise.all([
+      memoryItem(env, user.id, id),
+      sealedRoot(env, user.id),
+    ]);
+    rawProject =
+      existing && root && existing.folderId === root.id
+        ? undefined
+        : validBusNs;
+  } else {
+    rawProject = validBusNs;
+  }
   const project = await resolveProjectKey(env, user.id, rawProject);
   const bytes = utf8(title) + utf8(summary) + utf8(body);
   if (bytes > MEMORY_LIMITS.itemBytes)
