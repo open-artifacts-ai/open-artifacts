@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.464.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.463.0...v0.464.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** macOS app may ask to control Claude, so Restart works when packaged (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4542](https://github.com/open-artifacts-ai/open-artifacts/issues/4542)) ([805d6b7](https://github.com/open-artifacts-ai/open-artifacts/commit/805d6b7949497d75c8c92f7a757dbd3157db4c2c))
+
 ## [0.463.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.462.0...v0.463.0) (2026-12-12)
 
 
