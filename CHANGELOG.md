@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.464.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.0...v0.464.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **design:** a 390px load fits the first board, not a camera saved on a wider screen ([#4545](https://github.com/open-artifacts-ai/open-artifacts/issues/4545)) ([#4556](https://github.com/open-artifacts-ai/open-artifacts/issues/4556)) ([bf4ed85](https://github.com/open-artifacts-ai/open-artifacts/commit/bf4ed852bf3cab2edf80979c37abf4033965b2f9))
+
 ## [0.464.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.463.0...v0.464.0) (2026-12-12)
 
 
