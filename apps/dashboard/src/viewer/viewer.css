@@ -5019,7 +5019,7 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   border: 0;
   border-radius: 8px;
   background: var(--oa-accent);
-  color: var(--oa-accent-fg, #fff);
+  color: var(--oa-accent-text, #fff);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
