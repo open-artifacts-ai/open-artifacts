@@ -1,0 +1,325 @@
+// #4433: snoozed items hidden from Needs you > All by default, unsnooze bulk
+// action, snoozedUntil field in search results, Done skips asks.
+import { env } from "cloudflare:workers";
+import {
+  InboxBulkResponseSchema,
+  type InboxSearchResponse,
+  InboxSearchResponseSchema,
+  type Member,
+  newId,
+  R,
+} from "@oa/shared";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import type { Env } from "../src/env.js";
+import { publish } from "../src/services/artifacts.js";
+import { addThread } from "../src/services/comments.js";
+import { writeInboxItems } from "../src/services/inbox-items.js";
+import { getUser } from "../src/services/users.js";
+import { api, login } from "./helpers.js";
+
+const app = createApp();
+const E = env as unknown as Env;
+const E_ON = {
+  ...E,
+  FLAG_OVERRIDES: "inbox.search_v2=true",
+} as Env;
+
+const tag = newId().slice(0, 6).toLowerCase();
+
+type U = { cookie: string; userId: string; member: Member; email: string };
+async function mk(prefix: string): Promise<U> {
+  const email = `${prefix}-${tag}@x.com`;
+  const l = await login(email);
+  const m = await getUser(E, l.userId);
+  if (!m) throw new Error("no user");
+  return { ...l, member: m, email };
+}
+
+const OPTS = [
+  { id: "yes", label: "Yes" },
+  { id: "no", label: "No" },
+];
+
+async function mkPage(owner: U, title: string): Promise<string> {
+  const a = await publish(
+    E_ON,
+    owner.member,
+    {
+      title,
+      format: "html",
+      content: "<p>hello</p>",
+      comments: true,
+      visibility: "private",
+    } as never,
+    null,
+    undefined,
+    "create",
+  );
+  return a.id;
+}
+
+async function mkAsk(
+  pageId: string,
+  owner: U,
+  question: string,
+): Promise<{ threadId: string; commentId: string }> {
+  const t = await addThread(
+    E_ON,
+    { id: pageId, format: "html", currentVersion: 1 } as never,
+    { kind: "user", id: owner.userId, typed: true },
+    { userId: owner.userId, short: null, owner: true, moderator: true },
+    {
+      anchor: { kind: "note" },
+      body: question,
+      ask: {
+        question,
+        options: OPTS,
+        to: [{ key: owner.userId }],
+      },
+    },
+    { moderator: true },
+  );
+  return { threadId: t.id, commentId: t.comments[0]?.id ?? "" };
+}
+
+async function search(
+  cookie: string,
+  q: string,
+  scope = "needs_you",
+): Promise<InboxSearchResponse> {
+  const res = await api(
+    app,
+    `${R.inboxSearch}?q=${encodeURIComponent(q)}&scope=${scope}`,
+    cookie,
+    {},
+    E_ON,
+  );
+  return InboxSearchResponseSchema.parse(await res.json());
+}
+
+describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", () => {
+  let owner: U;
+  let peer: U;
+  let page: string;
+  let askId: string;
+  let mentionId: string;
+
+  beforeAll(async () => {
+    owner = await mk("s4433-owner");
+    peer = await mk("s4433-peer");
+    page = await mkPage(owner, "Snooze Test Page");
+
+    const ask = await mkAsk(page, owner, "Ship this?");
+    askId = `ask:${ask.commentId}`;
+
+    await writeInboxItems(E_ON, [
+      {
+        userId: owner.userId,
+        kind: "mention",
+        key: `person:s4433-m1-${tag}`,
+        artifactId: page,
+        actor: { kind: "user", ref: peer.userId, name: "Peer" },
+        excerpt: "@owner check this",
+        at: Date.now() - 2000,
+      },
+    ]);
+
+    const rows = (
+      await E.DB.prepare("select id, key from inbox_items where user_id = ?1")
+        .bind(owner.userId)
+        .all<{ id: string; key: string }>()
+    ).results;
+    mentionId = rows.find((r) => r.key === `person:s4433-m1-${tag}`)?.id ?? "";
+  });
+
+  it("needs_you includes both items before snooze", async () => {
+    const res = await search(owner.cookie, "");
+    const ids = res.items.map((i) => i.id);
+    expect(ids).toContain(askId);
+    expect(ids).toContain(mentionId);
+  });
+
+  it("snoozing hides items from needs_you by default", async () => {
+    const snoozeRes = await api(
+      app,
+      R.inboxBulk,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "snooze",
+          until: "4h",
+          timeZone: "UTC",
+          itemIds: [askId, mentionId],
+        },
+      },
+      E_ON,
+    );
+    expect(snoozeRes.status).toBe(200);
+    expect(InboxBulkResponseSchema.parse(await snoozeRes.json())).toEqual({
+      ok: true,
+      action: "snooze",
+      updated: 2,
+      skipped: 0,
+    });
+
+    const after = await search(owner.cookie, "");
+    expect(after.items.map((i) => i.id)).not.toContain(askId);
+    expect(after.items.map((i) => i.id)).not.toContain(mentionId);
+  });
+
+  it("is:snoozed shows snoozed items with snoozedUntil", async () => {
+    const res = await search(owner.cookie, "is:snoozed");
+    const ask = res.items.find((i) => i.id === askId);
+    const mention = res.items.find((i) => i.id === mentionId);
+    expect(ask).toBeDefined();
+    expect(mention).toBeDefined();
+    expect(ask?.snoozed).toBe(true);
+    expect(ask?.snoozedUntil).toBeTruthy();
+    expect(mention?.snoozed).toBe(true);
+    expect(mention?.snoozedUntil).toBeTruthy();
+  });
+
+  it("unsnooze bulk action restores items to needs_you", async () => {
+    const unsnoozeRes = await api(
+      app,
+      R.inboxBulk,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "unsnooze",
+          itemIds: [askId, mentionId],
+        },
+      },
+      E_ON,
+    );
+    expect(unsnoozeRes.status).toBe(200);
+    expect(InboxBulkResponseSchema.parse(await unsnoozeRes.json())).toEqual({
+      ok: true,
+      action: "unsnooze",
+      updated: 2,
+      skipped: 0,
+    });
+
+    const after = await search(owner.cookie, "");
+    expect(after.items.map((i) => i.id)).toContain(askId);
+    expect(after.items.map((i) => i.id)).toContain(mentionId);
+
+    const snoozed = await search(owner.cookie, "is:snoozed");
+    expect(snoozed.items.map((i) => i.id)).not.toContain(askId);
+    expect(snoozed.items.map((i) => i.id)).not.toContain(mentionId);
+  });
+
+  it("done on ask items is skipped (asks only clear via answer or withdraw)", async () => {
+    const doneRes = await api(
+      app,
+      R.inboxBulk,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "done",
+          itemIds: [askId],
+        },
+      },
+      E_ON,
+    );
+    expect(doneRes.status).toBe(200);
+    const body = InboxBulkResponseSchema.parse(await doneRes.json());
+    expect(body.updated).toBe(0);
+    expect(body.skipped).toBe(1);
+
+    const after = await search(owner.cookie, "");
+    expect(after.items.map((i) => i.id)).toContain(askId);
+  });
+
+  it("done on mention items succeeds", async () => {
+    const doneRes = await api(
+      app,
+      R.inboxBulk,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "done",
+          itemIds: [mentionId],
+        },
+      },
+      E_ON,
+    );
+    expect(doneRes.status).toBe(200);
+    const body = InboxBulkResponseSchema.parse(await doneRes.json());
+    expect(body.updated).toBe(1);
+    expect(body.skipped).toBe(0);
+  });
+
+  it("canWithdraw is true for asks authored by the caller", async () => {
+    const res = await search(owner.cookie, "");
+    const askItem = res.items.find((i) => i.id === askId);
+    expect(askItem).toBeDefined();
+    expect(askItem?.canWithdraw).toBe(true);
+  });
+
+  it("splitLiveAway counts exclude snoozed items", async () => {
+    // Re-add mention (done cleared it)
+    await writeInboxItems(E_ON, [
+      {
+        userId: owner.userId,
+        kind: "mention",
+        key: `person:s4433-m2-${tag}`,
+        artifactId: page,
+        actor: { kind: "user", ref: peer.userId, name: "Peer" },
+        excerpt: "@owner check again",
+        at: Date.now(),
+      },
+    ]);
+
+    const rows = (
+      await E.DB.prepare("select id, key from inbox_items where user_id = ?1")
+        .bind(owner.userId)
+        .all<{ id: string; key: string }>()
+    ).results;
+    const m2Id = rows.find((r) => r.key === `person:s4433-m2-${tag}`)?.id ?? "";
+
+    // Snooze the new mention
+    await api(
+      app,
+      R.inboxBulk,
+      owner.cookie,
+      {
+        method: "POST",
+        body: {
+          action: "snooze",
+          until: "4h",
+          timeZone: "UTC",
+          itemIds: [m2Id],
+        },
+      },
+      E_ON,
+    );
+
+    const res = await search(owner.cookie, "");
+    const split = res.splitLiveAway;
+    expect(split).toBeDefined();
+    // Count of live + away should equal items count (snoozed excluded from both)
+    expect((split?.liveCount ?? 0) + (split?.awayCount ?? 0)).toBe(
+      res.items.length,
+    );
+    // The snoozed mention should not be in the items
+    expect(res.items.map((i) => i.id)).not.toContain(m2Id);
+
+    // Clean up
+    await api(
+      app,
+      R.inboxBulk,
+      owner.cookie,
+      {
+        method: "POST",
+        body: { action: "unsnooze", itemIds: [m2Id] },
+      },
+      E_ON,
+    );
+  });
+});

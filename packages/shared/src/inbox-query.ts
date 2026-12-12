@@ -1068,6 +1068,8 @@ export const InboxSearchItemSchema = InboxItemSchema.safeExtend({
   folder: InboxSearchFolderRefSchema.nullable(),
   project: InboxSearchProjectRefSchema.nullable(),
   snoozed: z.boolean(),
+  snoozedUntil: z.string().nullable().optional(),
+  canWithdraw: z.boolean().optional(),
   agentState: z.enum(["live", "away"]).nullable(),
   agentHarness: z.string().nullable(),
   liveBucket: z.enum(["live", "away"]).optional(),
