@@ -1758,11 +1758,23 @@ describe("privacy, snapshot binding, atomic answer ordering, and expired pending
     if (!rateRes.card) throw new Error("Missing rate card");
     const rateCard = await readAskCardBrowser(owner.cookie, rateRes.card);
 
-    // Consume all remaining per-minute slots on ratePage's DO (COMMENTS_PER_MIN = 30).
+    // Pin ratePage's DO clock so the per-minute window can't roll over, then
+    // take slots until the DO refuses one: the minute is provably exhausted
+    // whatever the preview took (COMMENTS_PER_MIN = 30).
     const rateStub = runtimeStub(env, ratePage.id);
-    for (let i = 0; i < 29; i++) {
-      await rateStub.commentsTake(`u:${owner.userId}`);
+    await runInDurableObject(
+      rateStub as unknown as DurableObjectStub<ArtifactRuntime>,
+      (i) => {
+        i.now = () => 1_800_000_000_000;
+      },
+    );
+    let refused = false;
+    for (let i = 0; i <= 30 && !refused; i++) {
+      await rateStub.commentsTake(`u:${owner.userId}`).catch(() => {
+        refused = true;
+      });
     }
+    expect(refused).toBe(true);
 
     const rateLimited = await answerCard(
       rateCard.answerPath,
