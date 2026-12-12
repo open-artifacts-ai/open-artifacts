@@ -6,6 +6,7 @@ import {
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
+  REACT_RUNTIME_FLAG,
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
@@ -1005,6 +1006,11 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   design_undo: art("publish"),
   publish_artifact: { org: "artifact.create" },
   create_upload: { user: "authorizes the target artifact itself" },
+  // #4263: only the upload's creator (the service); 404 while artifacts.react_runtime is off.
+  append_upload_chunk: {
+    user: "the upload's creator only (the service)",
+    runtimeFlag: REACT_RUNTIME_FLAG,
+  },
   get_artifact: art("view"),
   // #4363: the service authorizes edit on parentId and read on artifactId
   // (share on an attachment-only one); off, a clean disabled error.

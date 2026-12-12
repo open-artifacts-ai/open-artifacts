@@ -306,6 +306,14 @@ const API = [
   "memoryItemForAlwaysOnToggle",
   "widenBounds",
   "withMemoryShapeGuard",
+  "artifactByImportKey",
+  "chunkParts",
+  "dropChunk",
+  "importKeysOf",
+  "joinedChunks",
+  "loadChunkUpload",
+  "purgeUploadChunks",
+  "putChunk",
   "writeLinkedAgentOverride",
 ].sort();
 

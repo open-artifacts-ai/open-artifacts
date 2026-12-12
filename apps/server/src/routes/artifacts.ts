@@ -99,6 +99,7 @@ import {
 } from "../services/doc-edit.js";
 import { listFolderChildren } from "../services/folder-read.js";
 import { isFoldersEnabled, moveArtifactFolder } from "../services/folders.js";
+import { withImportKeys } from "../services/import-keys.js";
 import { planFiles, RESERVED_KEYS } from "../services/manifest.js";
 import { setMemoryAlwaysOn } from "../services/memory.js";
 import {
@@ -315,6 +316,8 @@ export function mountArtifacts(app: AppType): void {
     /** #3929: `pinned` and `pinnedAt` on each page while library.pins is on. */
     const pinned = async <P extends { items: { id: string }[] }>(page: P) => {
       if (pinsOn) await withPins(c.env, callerOf(user), page.items, execCtx(c));
+      // #4263: the owner's importKey on each page while artifacts.react_runtime is on.
+      await withImportKeys(c.env, callerOf(user), page.items, execCtx(c));
       return page;
     };
     // #1499, #4198: a folder's direct children (without `q`), or subtree search
@@ -391,6 +394,8 @@ export function mountArtifacts(app: AppType): void {
     await withPins(c.env, who, [s], execCtx(c));
     // #4363: attachmentOnly and the readable parents while artifacts.attachments is on.
     await withAttachmentFields(c.env, who, s, execCtx(c));
+    // #4263: the owner's importKey while artifacts.react_runtime is on.
+    await withImportKeys(c.env, who, [s], execCtx(c));
     // #2610: the page's publishing agent, members only; a guest or a signed-out visitor gets none.
     if (who.kind !== "user" || hidesAgents(who)) return c.json(s);
     const pageAgent = await pageAgentFor(c.env, s, who.user.id);

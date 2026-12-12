@@ -2065,7 +2065,7 @@ export async function publishSettings(
   ctx?: Ctx,
 ): Promise<PublishResult> {
   const id = input.id as string;
-  for (const k of ["format", "language", "entry"] as const)
+  for (const k of ["format", "language", "entry", "importKey"] as const)
     if (input[k] !== undefined)
       throw bad(
         `${k} belongs to a version: pass content or files to publish one`,

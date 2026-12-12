@@ -4,6 +4,7 @@
 // build scripts can load it in plain Node). Keep them vendor-neutral.
 import {
   AddCommentInputSchema,
+  AppendUploadChunkInputSchema,
   ArtifactDataDeleteInputSchema,
   ArtifactDataGetInputSchema,
   ArtifactDataListInputSchema,
@@ -190,6 +191,20 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description: `Open Artifacts: Get a signed URL to PUT one file from disk (any size up to 25 MB; the way to publish a file you already have, without reading it into your context; do not read or print the file first), then publish_artifact with \`id\` = the returned artifactId and \`files: { "<path>": { uploadId } }\`. \`size\` (bytes) is optional: leave it out and the server measures the file at PUT; give it and the PUT must match it exactly. Omit artifactId to reserve a new artifact id; reuse it for the artifact's other uploads. Optional \`sha256\` is the 64-character hex SHA-256 of the exact bytes to PUT; R2 verifies it and preserves a content hash on every plan. Optional \`attachTo\` (with \`label\`, no artifactId) attaches the new artifact to one you can edit: it stays out of the Library, and readers of that artifact can read it.`,
+  },
+  {
+    name: "append_upload_chunk",
+    inputSchema: AppendUploadChunkInputSchema,
+    example: { uploadId: ID, index: 0, data: "SGVsbG8=", final: true },
+    annotations: {
+      title: "Append Upload Chunk",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    description:
+      'Open Artifacts: Send a file in pieces when you have no shell to curl -T from (any size up to 25 MB). Call create_upload for the file, then append_upload_chunk with index 0, 1, 2 and so on, in order with no repeats; each chunk is base64 (or plain text with encoding utf8) and at most 96 KiB once decoded. Set final: true on the last chunk: the server joins the chunks, and you publish_artifact with `files: { "<path>": { uploadId } }` as for a PUT. A repeated or skipped index is refused with the index to send next. Not available on every instance.',
   },
   {
     name: "attach_artifact",
