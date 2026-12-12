@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.457.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.456.0...v0.457.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** multi-tenant Workspace Address sign-in (Edge-State [#1](https://github.com/open-artifacts-ai/open-artifacts/issues/1), DoR v4) (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4504](https://github.com/open-artifacts-ai/open-artifacts/issues/4504)) ([0d89976](https://github.com/open-artifacts-ai/open-artifacts/commit/0d89976ff0fa201fbcf6e16563a1a3e5410b40d7))
+* **ios:** Share Extension, Voice-to-Comment and Settings/APNs ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 4) ([#4498](https://github.com/open-artifacts-ai/open-artifacts/issues/4498)) ([6cb3ef1](https://github.com/open-artifacts-ai/open-artifacts/commit/6cb3ef154d0bdc3ba0ec32129a3a92695af2be6c))
+
 ## [0.456.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.455.0...v0.456.0) (2026-12-12)
 
 
