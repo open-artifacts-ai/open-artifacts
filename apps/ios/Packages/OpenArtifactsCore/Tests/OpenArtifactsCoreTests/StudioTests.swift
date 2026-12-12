@@ -1,0 +1,312 @@
+import Testing
+import Foundation
+@testable import OpenArtifactsCore
+
+@Suite("Slice 3 API endpoints")
+struct StudioAPITests {
+  func client(_ transport: MockHTTPTransport) async throws -> APIClient {
+    let creds = InMemoryCredentialStore()
+    let ws = try WorkspaceAddress(raw: "https://test.open-artifacts.app")
+    try await creds.save(OAuthCredential(accessToken: "tok"), for: ws.origin)
+    return APIClient(workspace: ws, credentialStore: creds, transport: transport)
+  }
+
+  func body(_ r: MockHTTPTransport.RecordedRequest) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: r.body ?? Data())) as? [String: Any] ?? [:]
+  }
+
+  @Test("artifacts passes q, format and limit")
+  func artifactsQuery() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: ["items": [] as [Any], "nextCursor": NSNull()]))
+    let c = try await client(t)
+    _ = try await c.artifacts(limit: 40, query: "memo", format: "doc")
+    let q = URLComponents(url: t.requests[0].url, resolvingAgainstBaseURL: false)!.queryItems!
+    #expect(q.contains(URLQueryItem(name: "q", value: "memo")))
+    #expect(q.contains(URLQueryItem(name: "format", value: "doc")))
+    #expect(q.contains(URLQueryItem(name: "limit", value: "40")))
+  }
+
+  @Test("decodes folder children with nextCursor and pinned")
+  func folderChildren() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: [
+      "folders": [["id": "f2", "name": "Sub", "parentId": "f1", "kind": "normal", "depth": 1,
+                   "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z", "deletedAt": NSNull()]],
+      "items": [["id": "a1", "title": "Memo", "description": NSNull(), "format": "doc", "visibility": "private",
+                 "owner": ["id": "u1", "name": "Leo"], "currentVersion": 2, "createdAt": "2026-01-01T00:00:00Z",
+                 "updatedAt": "2026-01-02T00:00:00Z", "deletedAt": NSNull(), "thumbnailUrl": NSNull(),
+                 "pinned": true, "asksForYou": 2] as [String: Any]],
+      "nextCursor": "next",
+    ]))
+    let c = try await client(t)
+    let page = try await c.folderChildren(id: "f1", cursor: nil)
+    #expect(t.requests[0].url.path == "/api/v1/folders/f1/children")
+    #expect(page.folders.first?.name == "Sub")
+    #expect(page.items.first?.pinned == true)
+    #expect(page.items.first?.asksForYou == 2)
+    #expect(page.nextCursor == "next")
+  }
+
+  @Test("content-url returns an https reader source")
+  func contentURL() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: ["url": "https://content.example/s/abc/__view", "expiresAt": NSNull(), "version": 3]))
+    let c = try await client(t)
+    let source = try await c.readerSource(artifactId: "a1")
+    #expect(t.requests[0].url.path == "/api/v1/artifacts/a1/content-url")
+    #expect(source == .url(URL(string: "https://content.example/s/abc/__view")!))
+  }
+
+  @Test("rejects a non-https content URL")
+  func contentURLInsecure() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: ["url": "http://content.example/x", "expiresAt": NSNull(), "version": 1]))
+    let c = try await client(t)
+    await #expect(throws: APIError.self) { try await c.readerSource(artifactId: "a1") }
+  }
+
+  @Test("decodes comments with an open ask and recommendation")
+  func comments() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: [
+      "threads": [[
+        "id": "t1", "anchor": ["kind": "note"], "version": 1, "status": "open", "resolvedBy": NSNull(),
+        "resolvedAt": NSNull(), "createdAt": "2026-01-01T00:00:00Z",
+        "comments": [[
+          "id": "c1", "body": "", "author": ["kind": "agent", "name": "Product"],
+          "createdAt": "2026-01-01T00:00:00Z", "editedAt": NSNull(), "typed": false,
+          "can": ["edit": false, "delete": false],
+          "ask": ["question": "Lock it?", "options": [["id": "lock", "label": "Lock"], ["id": "hold", "label": "Hold"]],
+                  "recommended": ["optionId": "lock", "why": "Audited"], "to": [] as [Any], "role": "decide"],
+        ] as [String: Any]],
+      ] as [String: Any]],
+      "open": 1, "truncated": false,
+    ]))
+    let c = try await client(t)
+    let list = try await c.comments(artifactId: "a1")
+    let ask = try #require(list.threads.first?.comments.first?.ask)
+    #expect(ask.isOpen)
+    #expect(ask.recommended?.optionId == "lock")
+    #expect(Presentation.primaryOptionId(ask) == "lock")
+  }
+
+  @Test("answer posts optionId to the comment's answer route")
+  func answer() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: ["ok": true]))
+    let c = try await client(t)
+    try await c.answerAsk(artifactId: "a1", threadId: "t1", commentId: "c1", optionId: "lock")
+    let r = t.requests[0]
+    #expect(r.method == "POST")
+    #expect(r.url.path == "/api/v1/artifacts/a1/comments/t1/comments/c1/answer")
+    #expect(body(r)["optionId"] as? String == "lock")
+  }
+
+  @Test("snooze posts until=hour to /later; done marks read by id")
+  func snoozeAndDone() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: ["ok": true]))
+    t.enqueue(.init(json: ["ok": true]))
+    let c = try await client(t)
+    try await c.snoozeInboxItem(id: "i1")
+    try await c.markInboxDone(ids: ["i2"])
+    #expect(t.requests[0].url.path == "/api/v1/me/inbox/i1/later")
+    #expect(body(t.requests[0])["until"] as? String == "hour")
+    #expect(t.requests[1].url.path == "/api/v1/me/inbox/read")
+    #expect(body(t.requests[1])["ids"] as? [String] == ["i2"])
+  }
+
+  @Test("note posts a page-note anchor")
+  func note() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: ["id": "t9"]))
+    let c = try await client(t)
+    try await c.addNote(artifactId: "a1", body: "Looks good")
+    let b = body(t.requests[0])
+    #expect(t.requests[0].url.path == "/api/v1/artifacts/a1/comments")
+    #expect((b["anchor"] as? [String: Any])?["kind"] as? String == "note")
+    #expect(b["body"] as? String == "Looks good")
+  }
+
+  @Test("ids with slashes or dot-dot are refused before any request")
+  func badIds() async throws {
+    let t = MockHTTPTransport()
+    let c = try await client(t)
+    await #expect(throws: APIError.self) { try await c.comments(artifactId: "../x") }
+    await #expect(throws: APIError.self) { try await c.snoozeInboxItem(id: "a/b", until: "hour") }
+    #expect(t.requests.isEmpty)
+  }
+}
+
+@Suite("Presentation")
+struct PresentationTests {
+  let now = Date(timeIntervalSince1970: 1_800_000_000)
+  func iso(_ minutesAgo: Double) -> String { DemoFixtures.iso(now.addingTimeInterval(-minutesAgo * 60)) }
+
+  @Test("relative time buckets")
+  func relative() {
+    #expect(Presentation.relativeTime(iso(0.2), now: now) == "now")
+    #expect(Presentation.relativeTime(iso(2), now: now) == "2m ago")
+    #expect(Presentation.relativeTime(iso(180), now: now) == "3h ago")
+    #expect(Presentation.relativeTime(iso(60 * 24 * 2), now: now) == "2d ago")
+    #expect(Presentation.relativeTime(iso(60 * 24 * 21), now: now) == "3w ago")
+    #expect(Presentation.relativeTime("2026-01-01T00:00:00.123Z", now: now) != "")
+    #expect(Presentation.relativeTime("garbage", now: now) == "")
+  }
+
+  @Test("inbox pills: amber only for what needs an answer")
+  func pills() {
+    let fx = DemoFixtures(now: now).inbox
+    #expect(Presentation.inboxPill(for: fx.needsYou[0]) == .init(text: "Needs your answer · Design", tone: .amber))
+    #expect(Presentation.inboxPill(for: fx.needsYou[1]) == .init(text: "Mention · Product", tone: .neutral))
+  }
+
+  @Test("open asks never swipe away (#4433)")
+  func swipe() {
+    let fx = DemoFixtures(now: now).inbox
+    #expect(!Presentation.allowsSwipeActions(fx.needsYou[0]))
+    #expect(Presentation.allowsSwipeActions(fx.needsYou[1]))
+  }
+
+  @Test("thread id from inbox href")
+  func href() {
+    #expect(Presentation.threadId(fromHref: "/a/abc?thread=t%201") == "t 1")
+    #expect(Presentation.threadId(fromHref: "/a/abc") == nil)
+  }
+
+  @Test("card body prefers the ask question, then a quoted excerpt")
+  func body() {
+    let fx = DemoFixtures(now: now).inbox
+    #expect(Presentation.inboxBody(for: fx.needsYou[1], ask: nil)
+      == "\u{201C}@leo updated the cohort table in Slide 4, ready for a quick skim.\u{201D}")
+    #expect(Presentation.inboxBody(for: fx.updates[1], ask: nil) == "Product shared ROI Calculator with you")
+  }
+
+  @Test("library and reader labels")
+  func labels() {
+    let memo = DemoFixtures(now: now).artifacts[0]
+    #expect(Presentation.artifactMeta(memo, now: now) == "Doc · 12m ago")
+    #expect(Presentation.formatLabel("html") == "HTML")
+    #expect(Presentation.formatLabel("widget") == "Widget")
+    #expect(Presentation.versionLabel(4) == "v4 · Current")
+    #expect(Presentation.asksForYouLabel(0) == nil)
+    #expect(Presentation.asksForYouLabel(1) == "1 ask for you")
+    #expect(Presentation.asksForYouLabel(2) == "2 asks for you")
+    #expect(Presentation.commentsLabel(3) == "Comments (3)")
+  }
+}
+
+@Suite("View models")
+@MainActor
+struct ModelTests {
+  let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+  @Test("inbox splits segments and loads inline asks")
+  func inboxLoad() async {
+    let m = InboxModel(source: DemoDataSource(now: now))
+    await m.load()
+    #expect(m.state == .loaded)
+    #expect(m.needsYou.count == 3)
+    #expect(m.updates.map(\.kind) == ["reply", "share"])
+    #expect(m.decisions.map(\.kind) == ["decision"])
+    #expect(m.badgeCount == 3)
+    #expect(m.asks["i-dor-ask"]?.ask.options.count == 2)
+    #expect(m.asks["i-memo-ask"]?.commentId == "c-memo-ask")
+    #expect(m.asks["i-memo-mention"] == nil)
+  }
+
+  @Test("send answer needs a pick, then answers and drops the badge")
+  func inboxAnswer() async {
+    let source = DemoDataSource(now: now)
+    let m = InboxModel(source: source)
+    await m.load()
+    #expect(await m.sendAnswer(itemId: "i-dor-ask") == false)
+    m.pick(itemId: "i-dor-ask", optionId: "ready")
+    #expect(await m.sendAnswer(itemId: "i-dor-ask"))
+    #expect(m.answered["i-dor-ask"] == "Ready to build: lock iOS DoR")
+    #expect(m.badgeCount == 2)
+    let answers = await source.answers
+    #expect(answers.first?.optionId == "ready")
+  }
+
+  @Test("snooze and done skip open asks but clear mentions")
+  func inboxSwipe() async {
+    let m = InboxModel(source: DemoDataSource(now: now))
+    await m.load()
+    await m.markDone(m.needsYou[0])
+    #expect(m.needsYou.count == 3)
+    await m.snooze(m.needsYou[1])
+    #expect(m.needsYou.map(\.id) == ["i-dor-ask", "i-memo-ask"])
+    #expect(m.needsYouCount == 2)
+  }
+
+  @Test("library loads folders and filters by search")
+  func library() async {
+    let m = LibraryModel(source: DemoDataSource(now: now))
+    await m.load()
+    #expect(m.folders.map(\.name) == ["Open Artifacts", "Q4 Board", "Design"])
+    #expect(m.recent.first?.pinned == true)
+    m.query = "roi"
+    await m.search()
+    #expect(m.recent.map(\.title) == ["ROI Calculator"])
+    m.query = "q4"
+    #expect(m.visibleFolders.map(\.name) == ["Q4 Board"])
+  }
+
+  @Test("folder drill-in lists subfolders and pages")
+  func folder() async {
+    let source = DemoDataSource(now: now)
+    let page = try! await source.topFolders()
+    let m = FolderModel(folder: page.items[0], source: source)
+    await m.load()
+    #expect(m.subfolders.map(\.name) == ["iOS", "Desktop"])
+    #expect(m.items.count == 2)
+  }
+
+  @Test("reader counts open threads, asks for you and decisions")
+  func reader() async {
+    let m = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: DemoDataSource(now: now))
+    await m.load()
+    #expect(m.commentCount == 3)
+    #expect(m.askPillLabel == "1 ask for you")
+    #expect(m.openAsks.count == 1)
+    #expect(m.commentThreads.count == 2)
+    #expect(m.decidedAsks.count == 1)
+    if case .html(let html)? = m.source { #expect(html.contains("Q4 Board Memo")) } else { Issue.record("no source") }
+  }
+
+  @Test("answering in the sheet moves the ask to Decisions and hides the pill")
+  func readerAnswer() async {
+    let m = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: DemoDataSource(now: now))
+    await m.load()
+    let card = m.openAsks[0]
+    #expect(await m.answer(card, optionId: "lock"))
+    #expect(m.askPillLabel == nil)
+    #expect(m.decidedAsks.count == 2)
+  }
+
+  @Test("draft posts a note and clears; blank drafts do nothing")
+  func readerDraft() async {
+    let m = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: DemoDataSource(now: now))
+    await m.load()
+    m.draft = "   "
+    #expect(await m.sendDraft() == false)
+    m.draft = "Ship it"
+    #expect(await m.sendDraft())
+    #expect(m.draft == "")
+    #expect(m.commentCount == 4)
+  }
+}
+
+@Suite("Reader summary")
+@MainActor
+struct ReaderSummaryTests {
+  @Test("an inbox link without a version fills title and version from the artifact")
+  func fillsVersion() async {
+    let m = ReaderModel(artifactId: "a-q4-memo", title: "", version: 0, source: DemoDataSource())
+    await m.load()
+    #expect(m.title == "Q4 Board Memo")
+    #expect(m.version == 4)
+  }
+}

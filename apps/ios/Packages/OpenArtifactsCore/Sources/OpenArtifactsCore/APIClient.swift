@@ -43,22 +43,47 @@ public actor APIClient {
     return try await get("/api/v1/me/inbox", queryItems: queryItems)
   }
 
-  public func artifacts(cursor: String? = nil, limit: Int = 25) async throws -> ArtifactListPage {
+  /// Snooze an inbox item ("hour" or "morning"); asks stay open on the page (#4433).
+  public func snoozeInboxItem(id: String, until: String = "hour") async throws {
+    let path = "/api/v1/me/inbox/\(try Self.pathSegment(id))/later"
+    _ = try await authenticatedRequest(
+      path: path, method: "POST", body: try Self.json(["until": until])
+    )
+  }
+
+  /// Mark inbox items read (Done on a mention or update; never clears an open ask).
+  public func markInboxRead(ids: [String]) async throws {
+    _ = try await authenticatedRequest(
+      path: "/api/v1/me/inbox/read", method: "POST", body: try Self.json(["ids": ids])
+    )
+  }
+
+  public func artifacts(
+    cursor: String? = nil,
+    limit: Int = 25,
+    query: String? = nil,
+    format: String? = nil,
+    unfiled: Bool = false
+  ) async throws -> ArtifactListPage {
     var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
-    if let cursor {
-      queryItems.append(URLQueryItem(name: "cursor", value: cursor))
-    }
+    if let cursor { queryItems.append(URLQueryItem(name: "cursor", value: cursor)) }
+    if let query, !query.isEmpty { queryItems.append(URLQueryItem(name: "q", value: query)) }
+    if let format { queryItems.append(URLQueryItem(name: "format", value: format)) }
+    if unfiled { queryItems.append(URLQueryItem(name: "unfiled", value: "true")) }
     return try await get("/api/v1/artifacts", queryItems: queryItems)
   }
 
   public func artifact(id: String) async throws -> ArtifactSummary {
-    guard !id.isEmpty,
-          !id.contains("/"),
-          !id.contains(".."),
-          let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
-      throw APIError.networkError("Invalid artifact id")
-    }
-    return try await get("/api/v1/artifacts/\(encoded)")
+    try await get("/api/v1/artifacts/\(try Self.pathSegment(id))")
+  }
+
+  /// A short-lived URL on the content origin for the artifact's rendered page.
+  public func contentURL(artifactId: String, version: Int? = nil) async throws -> ContentURL {
+    var queryItems: [URLQueryItem] = []
+    if let version { queryItems.append(URLQueryItem(name: "v", value: String(version))) }
+    return try await get(
+      "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/content-url", queryItems: queryItems
+    )
   }
 
   public func folders(cursor: String? = nil) async throws -> FolderListPage {
@@ -67,6 +92,55 @@ public actor APIClient {
       queryItems.append(URLQueryItem(name: "cursor", value: cursor))
     }
     return try await get("/api/v1/folders", queryItems: queryItems)
+  }
+
+  public func folderChildren(id: String, cursor: String? = nil) async throws -> FolderChildren {
+    var queryItems = [URLQueryItem(name: "limit", value: "50")]
+    if let cursor { queryItems.append(URLQueryItem(name: "cursor", value: cursor)) }
+    return try await get(
+      "/api/v1/folders/\(try Self.pathSegment(id))/children", queryItems: queryItems
+    )
+  }
+
+  public func comments(artifactId: String) async throws -> CommentList {
+    try await get("/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments")
+  }
+
+  /// Answer an ask with one of its options.
+  public func answerAsk(
+    artifactId: String, threadId: String, commentId: String, optionId: String
+  ) async throws {
+    let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments/"
+      + "\(try Self.pathSegment(threadId))/comments/\(try Self.pathSegment(commentId))/answer"
+    _ = try await authenticatedRequest(
+      path: path, method: "POST", body: try Self.json(["optionId": optionId])
+    )
+  }
+
+  /// Reply in an existing thread.
+  public func reply(artifactId: String, threadId: String, body: String) async throws {
+    let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments/"
+      + "\(try Self.pathSegment(threadId))/replies"
+    _ = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(["body": body]))
+  }
+
+  /// Start a page-level note thread.
+  public func addNote(artifactId: String, body: String) async throws {
+    let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments"
+    let payload: [String: Any] = ["anchor": ["kind": "note"], "body": body]
+    _ = try await authenticatedRequest(path: path, method: "POST", body: try Self.json(payload))
+  }
+
+  static func pathSegment(_ raw: String) throws -> String {
+    guard !raw.isEmpty, !raw.contains("/"), !raw.contains(".."),
+          let encoded = raw.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+      throw APIError.networkError("Invalid id")
+    }
+    return encoded
+  }
+
+  static func json(_ object: Any) throws -> Data {
+    try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
   }
 
   // MARK: - Internal

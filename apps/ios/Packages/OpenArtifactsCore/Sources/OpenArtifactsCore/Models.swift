@@ -1,5 +1,9 @@
 import Foundation
 
+// Shapes mirror packages/shared/src (inbox.ts, comments.ts, schemas.ts).
+// Fields the server may leave out are optional so an older or newer server
+// never fails a whole page decode.
+
 // MARK: - /api/v1/me
 
 public struct MeUser: Sendable, Codable, Equatable {
@@ -44,26 +48,75 @@ public struct MeResponse: Sendable, Codable, Equatable {
   }
 }
 
-// MARK: - /api/v1/me/inbox
+// MARK: - Authors (CommentAuthorSchema)
+
+public struct Author: Sendable, Codable, Equatable, Hashable {
+  public enum Kind: String, Sendable, Codable { case user, guest, agent }
+  public let kind: Kind
+  public let id: String?
+  public let name: String
+  public let handle: String?
+
+  public init(kind: Kind, id: String? = nil, name: String, handle: String? = nil) {
+    self.kind = kind
+    self.id = id
+    self.name = name
+    self.handle = handle
+  }
+}
+
+// MARK: - /api/v1/me/inbox (InboxSchema)
+
+public struct ArtifactRef: Sendable, Codable, Equatable, Hashable {
+  public let id: String
+  public let title: String
+
+  public init(id: String, title: String) {
+    self.id = id
+    self.title = title
+  }
+}
+
+public struct InboxItem: Sendable, Codable, Equatable, Identifiable {
+  public enum Level: String, Sendable, Codable { case needsYou = "needs_you", update }
+
+  public let id: String
+  public let level: Level
+  /** ask, mention, reply, comment, share, decision, away, machine_update, request, role. */
+  public let kind: String
+  public let artifact: ArtifactRef?
+  public let actor: Author?
+  public let text: String
+  public let excerpt: String?
+  public let href: String
+  public let createdAt: String
+  public let readAt: String?
+
+  public init(
+    id: String, level: Level, kind: String, artifact: ArtifactRef?, actor: Author?,
+    text: String, excerpt: String? = nil, href: String, createdAt: String, readAt: String? = nil
+  ) {
+    self.id = id
+    self.level = level
+    self.kind = kind
+    self.artifact = artifact
+    self.actor = actor
+    self.text = text
+    self.excerpt = excerpt
+    self.href = href
+    self.createdAt = createdAt
+    self.readAt = readAt
+  }
+}
 
 public struct InboxCounts: Sendable, Codable, Equatable {
   public let needsYou: Int
   public let unreadUpdates: Int
-}
 
-public struct UserRef: Sendable, Codable, Equatable {
-  public let id: String
-  public let name: String?
-  public let email: String?
-}
-
-public struct InboxItem: Sendable, Codable, Equatable, Identifiable {
-  public let id: String
-  public let kind: String
-  public let artifactId: String?
-  public let artifactTitle: String?
-  public let updatedAt: String
-  public let read: Bool?
+  public init(needsYou: Int, unreadUpdates: Int) {
+    self.needsYou = needsYou
+    self.unreadUpdates = unreadUpdates
+  }
 }
 
 public struct InboxResponse: Sendable, Codable, Equatable {
@@ -72,16 +125,29 @@ public struct InboxResponse: Sendable, Codable, Equatable {
   public let updates: [InboxItem]
   public let cursor: String?
   public let counts: InboxCounts
+
+  public init(needsYou: [InboxItem], later: [InboxItem], updates: [InboxItem], cursor: String?, counts: InboxCounts) {
+    self.needsYou = needsYou
+    self.later = later
+    self.updates = updates
+    self.cursor = cursor
+    self.counts = counts
+  }
 }
 
-// MARK: - /api/v1/artifacts
+// MARK: - /api/v1/artifacts (ArtifactSummarySchema, Page)
 
 public struct ArtifactOwner: Sendable, Codable, Equatable {
   public let id: String
   public let name: String?
+
+  public init(id: String, name: String?) {
+    self.id = id
+    self.name = name
+  }
 }
 
-public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable {
+public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable, Hashable {
   public let id: String
   public let title: String
   public let description: String?
@@ -93,32 +159,217 @@ public struct ArtifactSummary: Sendable, Codable, Equatable, Identifiable {
   public let updatedAt: String
   public let deletedAt: String?
   public let thumbnailUrl: String?
+  /** #3929: present while library.pins is on. */
+  public let pinned: Bool?
+  /** #1535: open asks addressed to the caller. Absent reads as 0. */
+  public let asksForYou: Int?
+
+  public init(
+    id: String, title: String, description: String? = nil, format: String, visibility: String = "private",
+    owner: ArtifactOwner, currentVersion: Int, createdAt: String, updatedAt: String,
+    deletedAt: String? = nil, thumbnailUrl: String? = nil, pinned: Bool? = nil, asksForYou: Int? = nil
+  ) {
+    self.id = id
+    self.title = title
+    self.description = description
+    self.format = format
+    self.visibility = visibility
+    self.owner = owner
+    self.currentVersion = currentVersion
+    self.createdAt = createdAt
+    self.updatedAt = updatedAt
+    self.deletedAt = deletedAt
+    self.thumbnailUrl = thumbnailUrl
+    self.pinned = pinned
+    self.asksForYou = asksForYou
+  }
+
+  public static func == (a: Self, b: Self) -> Bool {
+    a.id == b.id && a.currentVersion == b.currentVersion && a.updatedAt == b.updatedAt
+      && a.title == b.title && a.pinned == b.pinned && a.asksForYou == b.asksForYou
+  }
+
+  public func hash(into h: inout Hasher) { h.combine(id) }
 }
 
 public struct ArtifactListPage: Sendable, Codable, Equatable {
   public let items: [ArtifactSummary]
-  public let cursor: String?
+  public let nextCursor: String?
+
+  public init(items: [ArtifactSummary], nextCursor: String?) {
+    self.items = items
+    self.nextCursor = nextCursor
+  }
 }
 
-// MARK: - /api/v1/folders
+public struct ContentURL: Sendable, Codable, Equatable {
+  public let url: String
+  public let expiresAt: String?
+  public let version: Int
+}
 
-public struct Folder: Sendable, Codable, Equatable, Identifiable {
+// MARK: - /api/v1/folders (FolderSchema, FolderChildrenSchema)
+
+public struct Folder: Sendable, Codable, Equatable, Identifiable, Hashable {
   public let id: String
   public let name: String
   public let parentId: String?
   public let createdAt: String
   public let updatedAt: String
+  /** Not sent by the server today; the folder chip shows a count only when present. */
+  public let itemCount: Int?
+
+  public init(
+    id: String, name: String, parentId: String? = nil, createdAt: String, updatedAt: String,
+    itemCount: Int? = nil
+  ) {
+    self.id = id
+    self.name = name
+    self.parentId = parentId
+    self.createdAt = createdAt
+    self.updatedAt = updatedAt
+    self.itemCount = itemCount
+  }
 }
 
 public struct FolderListPage: Sendable, Codable, Equatable {
   public let items: [Folder]
-  public let cursor: String?
+  public let nextCursor: String?
+
+  public init(items: [Folder], nextCursor: String?) {
+    self.items = items
+    self.nextCursor = nextCursor
+  }
 }
 
-// MARK: - /api/v1/artifacts/:id/threads (comment threads)
+public struct FolderChildren: Sendable, Codable, Equatable {
+  public let folders: [Folder]
+  public let items: [ArtifactSummary]
+  public let nextCursor: String?
+
+  public init(folders: [Folder], items: [ArtifactSummary], nextCursor: String?) {
+    self.folders = folders
+    self.items = items
+    self.nextCursor = nextCursor
+  }
+}
+
+// MARK: - /api/v1/artifacts/:id/comments (CommentListSchema)
+
+public struct AskOption: Sendable, Codable, Equatable, Identifiable, Hashable {
+  public let id: String
+  public let label: String
+  public let detail: String?
+
+  public init(id: String, label: String, detail: String? = nil) {
+    self.id = id
+    self.label = label
+    self.detail = detail
+  }
+}
+
+public struct AskAnswer: Sendable, Codable, Equatable {
+  public let optionId: String?
+  public let by: Author
+  public let at: String
+
+  public init(optionId: String?, by: Author, at: String) {
+    self.optionId = optionId
+    self.by = by
+    self.at = at
+  }
+}
+
+public struct AskWithdrawn: Sendable, Codable, Equatable {
+  public let at: String?
+}
+
+public struct AskRecommendation: Sendable, Codable, Equatable {
+  public let optionId: String
+  public let why: String?
+
+  public init(optionId: String, why: String? = nil) {
+    self.optionId = optionId
+    self.why = why
+  }
+}
+
+public struct CommentAsk: Sendable, Codable, Equatable {
+  public let question: String
+  public let options: [AskOption]
+  /** The asker's recommended option, when it gave one. */
+  public let recommended: AskRecommendation?
+  /** "decide" or "weigh" when the viewer has a part. */
+  public let role: String?
+  public let answer: AskAnswer?
+  public let withdrawn: AskWithdrawn?
+
+  public init(
+    question: String, options: [AskOption], recommended: AskRecommendation? = nil, role: String? = nil,
+    answer: AskAnswer? = nil, withdrawn: AskWithdrawn? = nil
+  ) {
+    self.question = question
+    self.options = options
+    self.recommended = recommended
+    self.role = role
+    self.answer = answer
+    self.withdrawn = withdrawn
+  }
+
+  public var isOpen: Bool { answer == nil && withdrawn == nil }
+
+  enum CodingKeys: String, CodingKey { case question, options, recommended, role, answer, withdrawn }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    question = try c.decode(String.self, forKey: .question)
+    options = try c.decodeIfPresent([AskOption].self, forKey: .options) ?? []
+    recommended = try? c.decodeIfPresent(AskRecommendation.self, forKey: .recommended)
+    role = try c.decodeIfPresent(String.self, forKey: .role)
+    answer = try c.decodeIfPresent(AskAnswer.self, forKey: .answer)
+    withdrawn = try? c.decodeIfPresent(AskWithdrawn.self, forKey: .withdrawn)
+  }
+}
+
+public struct Comment: Sendable, Codable, Equatable, Identifiable {
+  public let id: String
+  public let body: String
+  public let author: Author
+  public let createdAt: String
+  public let ask: CommentAsk?
+
+  public init(id: String, body: String, author: Author, createdAt: String, ask: CommentAsk? = nil) {
+    self.id = id
+    self.body = body
+    self.author = author
+    self.createdAt = createdAt
+    self.ask = ask
+  }
+}
 
 public struct CommentThread: Sendable, Codable, Equatable, Identifiable {
   public let id: String
-  public let artifactId: String
+  public let status: String
   public let createdAt: String
+  /** The first comment is the root. */
+  public let comments: [Comment]
+
+  public init(id: String, status: String = "open", createdAt: String, comments: [Comment]) {
+    self.id = id
+    self.status = status
+    self.createdAt = createdAt
+    self.comments = comments
+  }
+}
+
+public struct CommentList: Sendable, Codable, Equatable {
+  public let threads: [CommentThread]
+  public let open: Int
+  public let truncated: Bool
+
+  public init(threads: [CommentThread], open: Int, truncated: Bool = false) {
+    self.threads = threads
+    self.open = open
+    self.truncated = truncated
+  }
 }

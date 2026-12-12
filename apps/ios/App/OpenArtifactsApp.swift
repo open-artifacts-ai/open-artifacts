@@ -2,69 +2,192 @@ import SwiftUI
 import OpenArtifactsCore
 
 #if canImport(UIKit)
+import UIKit
+
+/// Launch arguments for the simulator walkthrough and screenshots:
+/// `-OADemoMode YES` runs on the DoR's demo workspace (no sign-in), and
+/// `-OADemoScreen inbox|library|folder|reader|sheet` opens a screen.
+enum LaunchOptions {
+  static var demoMode: Bool { UserDefaults.standard.bool(forKey: "OADemoMode") }
+  static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
+}
+
 @main
 struct OpenArtifactsApp: App {
   @State private var workspaceStore: WorkspaceStore
-  @State private var isAuthenticated = false
+  @State private var studio: StudioEnvironment?
+  @State private var checkedSession = false
+  private let credentialStore: any CredentialStore
 
   init() {
-    let credentialStore = KeychainCredentialStore()
-    _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: credentialStore))
+    if LaunchOptions.demoMode {
+      let creds = InMemoryCredentialStore()
+      credentialStore = creds
+      _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds, persistence: InMemoryWorkspaceListPersistence()))
+      _studio = State(initialValue: Self.demoEnvironment())
+    } else {
+      let creds = KeychainCredentialStore()
+      credentialStore = creds
+      _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds))
+    }
   }
 
   var body: some Scene {
     WindowGroup {
-      if isAuthenticated {
-        TabShell()
-      } else {
-        SignInView(workspaceStore: workspaceStore) {
-          isAuthenticated = true
+      Group {
+        if let studio {
+          TabShell(workspaceStore: workspaceStore, initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox")
+            .environment(studio)
+        } else if !checkedSession {
+          ProgressView()
+        } else {
+          SignInView(workspaceStore: workspaceStore) {
+            Task { await restoreSession() }
+          }
         }
       }
+      .tint(OA.accent)
+      .task {
+        guard studio == nil else { return }
+        await restoreSession()
+      }
     }
+  }
+
+  /// Open the active workspace if it has a stored credential.
+  @MainActor
+  private func restoreSession() async {
+    await workspaceStore.load()
+    defer { checkedSession = true }
+    guard let ws = await workspaceStore.active,
+          (try? await credentialStore.load(for: ws.address.origin)) != nil else { return }
+    let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
+    let creds = credentialStore
+    let origin = ws.address.origin
+    studio = StudioEnvironment(
+      source: client,
+      workspaceLabel: ws.displayName ?? ws.address.host,
+      workspaceOrigin: origin,
+      thumbnailLoader: ThumbnailLoader(origin: origin) {
+        try? await creds.load(for: origin)?.accessToken
+      }
+    )
+  }
+
+  @MainActor
+  static func demoEnvironment() -> StudioEnvironment {
+    let origin = "https://\(DemoDataSource.workspaceLabel)"
+    return StudioEnvironment(
+      source: DemoDataSource(),
+      workspaceLabel: DemoDataSource.workspaceLabel,
+      workspaceOrigin: origin,
+      thumbnailLoader: ThumbnailLoader(origin: origin) { nil }
+    )
   }
 }
 
+/// The DoR tab bar: Inbox (amber badge), Library, Agents, Settings.
 struct TabShell: View {
+  let workspaceStore: WorkspaceStore
+  @Environment(StudioEnvironment.self) private var env
+  @State private var tab: Tab
+  @State private var inbox: InboxModel?
+  @State private var library: LibraryModel?
+  private let libraryPath: [StudioRoute]
+
+  enum Tab: Hashable { case inbox, library, agents, settings }
+
+  init(workspaceStore: WorkspaceStore, initialScreen: String) {
+    self.workspaceStore = workspaceStore
+    _tab = State(initialValue: initialScreen == "inbox" ? .inbox : .library)
+    switch initialScreen {
+    case "folder":
+      libraryPath = [.folder(Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18))]
+    case "reader", "sheet":
+      libraryPath = [.reader(ReaderTarget(
+        artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library",
+        openSheet: initialScreen == "sheet"
+      ))]
+    default:
+      libraryPath = []
+    }
+    let item = UITabBarItemAppearance()
+    item.normal.badgeBackgroundColor = UIColor(OA.amberDot)
+    item.normal.badgeTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 10, weight: .bold)]
+    let appearance = UITabBarAppearance()
+    appearance.configureWithDefaultBackground()
+    appearance.stackedLayoutAppearance = item
+    appearance.inlineLayoutAppearance = item
+    appearance.compactInlineLayoutAppearance = item
+    UITabBar.appearance().standardAppearance = appearance
+    UITabBar.appearance().scrollEdgeAppearance = appearance
+    UITabBar.appearance().unselectedItemTintColor = UIColor(OA.muted)
+  }
+
   var body: some View {
-    TabView {
-      Tab("Inbox", systemImage: "tray") {
-        InboxPlaceholder()
+    @Bindable var env = env
+    TabView(selection: $tab) {
+      Group {
+        if let inbox { InboxView(model: inbox) } else { Color.clear }
       }
-      Tab("Library", systemImage: "square.grid.2x2") {
-        LibraryPlaceholder()
+      .tabItem { Label("Inbox", systemImage: "tray") }
+      .badge(inbox?.badgeCount ?? 0)
+      .tag(Tab.inbox)
+
+      Group {
+        if let library { LibraryView(model: library, initialPath: libraryPath) } else { Color.clear }
       }
-      Tab("Settings", systemImage: "gear") {
-        SettingsPlaceholder()
-      }
+      .tabItem { Label("Library", systemImage: "square.grid.2x2") }
+      .tag(Tab.library)
+
+      PlaceholderTab(title: "Agents", message: "Your agents and their status land in a later slice.")
+        .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right") }
+        .tag(Tab.agents)
+
+      PlaceholderTab(title: "Settings", message: "Notifications and workspace settings land with Slice 2.")
+        .tabItem { Label("Settings", systemImage: "gearshape") }
+        .tag(Tab.settings)
+    }
+    .tint(OA.accent)
+    .sheet(isPresented: $env.workspacesShown) {
+      WorkspaceSwitcherSheet(workspaceStore: workspaceStore)
+    }
+    .onAppear {
+      if inbox == nil { inbox = InboxModel(source: env.source) }
+      if library == nil { library = LibraryModel(source: env.source) }
     }
   }
 }
 
-struct InboxPlaceholder: View {
+struct PlaceholderTab: View {
+  let title: String
+  let message: String
+  @Environment(StudioEnvironment.self) private var env
+
   var body: some View {
-    NavigationStack {
-      Text("Inbox")
-        .navigationTitle("Inbox")
+    VStack(spacing: 0) {
+      StudioHeader(title: title, workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
+        EmptyView()
+      } bottom: {
+        EmptyView()
+      }
+      ScrollView {
+        StateMessage(systemImage: "hammer", title: "Coming soon", message: message, tint: OA.muted, tintSoft: OA.fill)
+      }
     }
+    .background(OA.bg.ignoresSafeArea())
   }
 }
 
-struct LibraryPlaceholder: View {
-  var body: some View {
-    NavigationStack {
-      Text("Library")
-        .navigationTitle("Library")
-    }
+/// Keep the edge-swipe back gesture while the system nav bar is hidden.
+extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
+  override open func viewDidLoad() {
+    super.viewDidLoad()
+    interactivePopGestureRecognizer?.delegate = self
   }
-}
 
-struct SettingsPlaceholder: View {
-  var body: some View {
-    NavigationStack {
-      Text("Settings")
-        .navigationTitle("Settings")
-    }
+  public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    viewControllers.count > 1
   }
 }
 #endif
