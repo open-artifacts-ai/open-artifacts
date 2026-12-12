@@ -525,6 +525,44 @@ it("HTML Artboards: an empty HTML file is refused with 400, not 500", async () =
   expect(refused.status).toBe(400);
 });
 
+it("HTML Artboards: flag off refuses an html.<slug> write; flag on accepts it", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const read = async (e: Env) =>
+    DesignSnapshotSchema.parse(
+      await (await api(app, designPath(id), owner.cookie, {}, e)).json(),
+    );
+  const write = async (version: number, value: string, e: Env) =>
+    post(
+      designPath(id),
+      {
+        requestId: req(),
+        baseVersion: version,
+        changes: [
+          {
+            field: "html.hero",
+            revision: (await read(both)).native?.html?.revision ?? null,
+            value,
+          },
+        ],
+      },
+      e,
+    );
+  for (const e of [on, htmlOnly]) {
+    const refused = await write(1, "<p>nope</p>", e);
+    expect(refused.status).toBe(e === on ? 400 : 404);
+    if (e === on)
+      expect(await refused.json()).toMatchObject({
+        error: { details: { reason: "design_html_artboards_disabled" } },
+      });
+  }
+  expect((await read(both)).version).toBe(1);
+  const accepted = await write(1, "<p>yes</p>", both);
+  expect(accepted.status, await accepted.clone().text()).toBe(200);
+  expect((await read(both)).version).toBe(2);
+});
+
 it("HTML Artboards: flag off passes unchanged boards through and refuses add or remove; restore and undo keep files", async () => {
   const { owner, post } = await owned();
   const created = await post(DESIGN_CREATE_PATH, bundle(), both);

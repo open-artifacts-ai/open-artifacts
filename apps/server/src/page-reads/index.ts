@@ -212,6 +212,7 @@ export {
   nativeSnapshot,
   pageVersions,
   publishOrdinary,
+  readNativeHtmlBody,
   restorePageVersion,
   saveDocSnapshot,
 } from "./version-api.js";
