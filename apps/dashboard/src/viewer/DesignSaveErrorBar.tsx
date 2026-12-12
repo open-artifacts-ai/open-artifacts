@@ -54,7 +54,7 @@ export function DesignSaveErrorBar({
         {onRetry && (
           <button
             type="button"
-            className="oa-save-error-btn primary"
+            className="oa-save-error-btn"
             data-design-retry=""
             disabled={busy}
             onClick={onRetry}
@@ -64,7 +64,7 @@ export function DesignSaveErrorBar({
         )}
         <button
           type="button"
-          className={`oa-save-error-btn${onRetry ? "" : " primary"}`}
+          className="oa-save-error-btn"
           data-design-reload-latest=""
           disabled={busy}
           onClick={onReloadLatest}

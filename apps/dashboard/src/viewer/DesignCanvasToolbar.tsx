@@ -253,12 +253,13 @@ export function DesignCanvasToolbar({
             className="oa-fb-btn"
             data-design-tool="hand"
             title="Pan Canvas (H, Escape to exit)"
+            aria-label="Pan Canvas"
             aria-keyshortcuts="H"
             aria-pressed={hand}
             onClick={() => setHand(true)}
           >
             <Hand {...designIcon} aria-hidden="true" />
-            Hand<span className="sr-only"> (Pan Canvas)</span>
+            Hand
           </button>
         ) : (
           <Button

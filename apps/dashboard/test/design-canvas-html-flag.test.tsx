@@ -423,3 +423,54 @@ it("shows the Saving Canvas text with the html flag off", () => {
       ?.hasAttribute("data-design-saving"),
   ).toBe(false);
 });
+
+it("flag on: a conflict commit renders the error bar in flow above the workspace", () => {
+  const clearError = vi.fn();
+  const { container } = mount(
+    both,
+    "current",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(2, 0),
+    false,
+    {
+      status: "conflict",
+      error: "Save conflict",
+      intent: {
+        source: "canvas",
+        target: { operation: "geometry", page: "p", artboard: "b" },
+        command: {},
+      },
+      errorDetails: { currentVersion: 7 },
+      clearError,
+    },
+  );
+  const bar = container.querySelector("[data-design-save-error]");
+  expect(bar?.textContent).toContain("v7");
+  const workspace = container.querySelector("[data-design-workspace]");
+  expect(bar?.parentElement).toBe(workspace?.parentElement);
+  expect(bar?.nextElementSibling).toBe(workspace);
+  fireEvent.click(
+    container.querySelector("[data-design-reload-latest]") as HTMLElement,
+  );
+  expect(clearError).toHaveBeenCalledWith("canvas");
+});
+
+it("flag on: a virtualized card shows only the Virtualized badge", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+  );
+  const virtualized = container.querySelectorAll(
+    "[data-design-board-live='virtualized']",
+  ).length;
+  expect(virtualized).toBeGreaterThan(0);
+  expect(container.querySelectorAll("[data-design-board-kind]")).toHaveLength(
+    20 - virtualized,
+  );
+  expect(container.querySelectorAll("[data-design-board-src]")).toHaveLength(
+    20 - virtualized,
+  );
+});

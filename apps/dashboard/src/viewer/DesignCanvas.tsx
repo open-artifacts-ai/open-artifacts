@@ -477,17 +477,22 @@ export function DesignCanvas({
   const [activeHtml, setActiveHtml] = useState<string>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: a frame stays active only on the page it was activated on.
   useEffect(() => setActiveHtml(undefined), [page?.id]);
-  const liveHtml = liveHtmlArtboards(
-    artboards.flatMap((board, index) =>
-      isDesignHtmlArtboard(board) ? [{ id: board.id, rect: rects[index] }] : [],
-    ),
-    {
-      ...viewport,
-      width: canvas.current?.clientWidth || 1200,
-      height: canvas.current?.clientHeight || 800,
-    },
-    activeHtml,
-  );
+  // Without an image base no iframe can mount, so no board counts as live.
+  const liveHtml = imageBase
+    ? liveHtmlArtboards(
+        artboards.flatMap((board, index) =>
+          isDesignHtmlArtboard(board)
+            ? [{ id: board.id, rect: rects[index] }]
+            : [],
+        ),
+        {
+          ...viewport,
+          width: canvas.current?.clientWidth || 1200,
+          height: canvas.current?.clientHeight || 800,
+        },
+        activeHtml,
+      )
+    : new Set<string>();
   const htmlCount = artboards.filter(isDesignHtmlArtboard).length;
   const liveOrder = [...liveHtml];
   const selectedArtboard =
@@ -3353,6 +3358,79 @@ export function DesignCanvas({
       }}
     />
   );
+  const saveErrorBar =
+    htmlEnabled && editable && (error || failedCanvas) ? (
+      <DesignSaveErrorBar
+        error={{
+          kind: commit.status === "conflict" ? "conflict" : "error",
+          message: error || commit.error || "Couldn't save Design changes.",
+        }}
+        target={
+          failedLayerLabel ||
+          artboards.find((board) => board.id === canvasIntent?.target.artboard)
+            ?.name ||
+          page?.name
+        }
+        currentVersion={
+          (commit.errorDetails as { currentVersion?: number } | undefined)
+            ?.currentVersion
+        }
+        busy={saving}
+        retryLabel={
+          canvasIntent &&
+          ["geometry", "layer-geometry"].includes(
+            canvasIntent.target.operation ?? "",
+          )
+            ? "Retry position or size"
+            : canvasIntent?.target.operation === "rename-page"
+              ? "Retry page rename"
+              : "Retry Canvas change"
+        }
+        onRetry={
+          failedCanvas &&
+          commit.retryable &&
+          (!failedLayerId || failedLayerLabel)
+            ? () =>
+                void ("componentOp" in canvasIntent.command
+                  ? sendComponent(canvasIntent)
+                  : sendLayout(canvasIntent))
+            : undefined
+        }
+        onReview={
+          failedCanvas &&
+          commit.status === "conflict" &&
+          failedLayerId &&
+          failedLayerLabel
+            ? () => {
+                commit.clearError("canvas");
+                setError("");
+                onSelect({
+                  page: canvasIntent.target.page,
+                  artboard: canvasIntent.target.artboard,
+                  element: failedLayerId,
+                  focus: true,
+                });
+              }
+            : undefined
+        }
+        onDiscard={() => {
+          commit.clearError("canvas");
+          setPreview(undefined);
+          setError("");
+        }}
+        onReloadLatest={() => {
+          commit.clearError("canvas");
+          setPreview(undefined);
+          setError("");
+          void queryClient.invalidateQueries({
+            queryKey: qk.artifact(artifactId),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["design", artifactId],
+          });
+        }}
+      />
+    ) : null;
   const workspaceView = (
     <section
       ref={workspace}
@@ -3360,83 +3438,14 @@ export function DesignCanvas({
       aria-label="Design workspace"
       aria-hidden={editingDefinition ? true : undefined}
       inert={Boolean(editingDefinition)}
-      className="absolute inset-0 isolate flex bg-background"
+      className={
+        htmlEnabled
+          ? "relative isolate flex min-h-0 flex-1 bg-background"
+          : "absolute inset-0 isolate flex bg-background"
+      }
       style={editingDefinition ? { ...style, visibility: "hidden" } : style}
       onKeyDown={onWorkspaceKey}
     >
-      {htmlEnabled && editable && (error || failedCanvas) && (
-        <DesignSaveErrorBar
-          error={{
-            kind: commit.status === "conflict" ? "conflict" : "error",
-            message: error || commit.error || "Couldn't save Design changes.",
-          }}
-          target={
-            failedLayerLabel ||
-            artboards.find(
-              (board) => board.id === canvasIntent?.target.artboard,
-            )?.name ||
-            page?.name
-          }
-          currentVersion={
-            (commit.errorDetails as { currentVersion?: number } | undefined)
-              ?.currentVersion
-          }
-          busy={saving}
-          retryLabel={
-            canvasIntent &&
-            ["geometry", "layer-geometry"].includes(
-              canvasIntent.target.operation ?? "",
-            )
-              ? "Retry position or size"
-              : canvasIntent?.target.operation === "rename-page"
-                ? "Retry page rename"
-                : "Retry Canvas change"
-          }
-          onRetry={
-            failedCanvas &&
-            commit.retryable &&
-            (!failedLayerId || failedLayerLabel)
-              ? () =>
-                  void ("componentOp" in canvasIntent.command
-                    ? sendComponent(canvasIntent)
-                    : sendLayout(canvasIntent))
-              : undefined
-          }
-          onReview={
-            failedCanvas &&
-            commit.status === "conflict" &&
-            failedLayerId &&
-            failedLayerLabel
-              ? () => {
-                  commit.clearError("canvas");
-                  setError("");
-                  onSelect({
-                    page: canvasIntent.target.page,
-                    artboard: canvasIntent.target.artboard,
-                    element: failedLayerId,
-                    focus: true,
-                  });
-                }
-              : undefined
-          }
-          onDiscard={() => {
-            commit.clearError("canvas");
-            setPreview(undefined);
-            setError("");
-          }}
-          onReloadLatest={() => {
-            commit.clearError("canvas");
-            setPreview(undefined);
-            setError("");
-            void queryClient.invalidateQueries({
-              queryKey: qk.artifact(artifactId),
-            });
-            void queryClient.invalidateQueries({
-              queryKey: ["design", artifactId],
-            });
-          }}
-        />
-      )}
       {measured && (
         <DesignMeasuredDialog
           measured={measured}
@@ -4035,19 +4044,23 @@ export function DesignCanvas({
                       isDesignHtmlArtboard(artboard) &&
                       viewport.scale >= 0.65 && (
                         <>
-                          <span
-                            data-design-board-kind="html"
-                            className="oa-design-board-kind"
-                          >
-                            HTML · {Math.round(size.width)}×
-                            {Math.round(size.height)}
-                          </span>
-                          <span
-                            data-design-board-src=""
-                            className="truncate font-normal text-muted-foreground"
-                          >
-                            {artboard.src}
-                          </span>
+                          {liveHtml.has(artboard.id) && (
+                            <>
+                              <span
+                                data-design-board-kind="html"
+                                className="oa-design-board-kind"
+                              >
+                                HTML · {Math.round(size.width)}×
+                                {Math.round(size.height)}
+                              </span>
+                              <span
+                                data-design-board-src=""
+                                className="truncate font-normal text-muted-foreground"
+                              >
+                                {artboard.src}
+                              </span>
+                            </>
+                          )}
                           <span
                             data-design-board-live={
                               liveHtml.has(artboard.id)
@@ -4437,7 +4450,17 @@ export function DesignCanvas({
   return (
     <>
       {mainWorkspace}
-      {workspaceView}
+      {htmlEnabled ? (
+        <div
+          className="absolute inset-0 flex flex-col"
+          style={editingDefinition ? { visibility: "hidden" } : undefined}
+        >
+          {saveErrorBar}
+          {workspaceView}
+        </div>
+      ) : (
+        workspaceView
+      )}
     </>
   );
 }
