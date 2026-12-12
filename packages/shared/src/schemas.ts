@@ -1647,15 +1647,25 @@ export const AgentLabelSchema = agentLabel(60);
 /** A token's label on create and PATCH: 1-80 characters (see `agentLabel`). */
 export const TokenLabelSchema = agentLabel(80);
 
-/** Scope of a personal access token (#3997): "full" (default) or "read". */
-export const TokenScopeSchema = z.enum(["full", "read"]);
+/**
+ * Scope of a personal access token: "full" (default), "read" (#3997), or
+ * "stream" (#3998): a write-only key that can only produce one named stream.
+ */
+export const TokenScopeSchema = z.enum(["full", "read", "stream"]);
 export type TokenScope = z.infer<typeof TokenScopeSchema>;
 
 /** POST R.tokens. The label is cleaned and counted as on PATCH (TokenLabelSchema). */
-export const TokenCreateInputSchema = z.strictObject({
-  label: TokenLabelSchema,
-  scope: TokenScopeSchema.optional(),
-});
+export const TokenCreateInputSchema = z
+  .strictObject({
+    label: TokenLabelSchema,
+    scope: TokenScopeSchema.optional(),
+    /** #3998: the one stream a `scope: "stream"` key may produce (required for it, refused otherwise). */
+    streamName: StreamNameSchema.optional(),
+  })
+  .refine((v) => (v.scope === "stream") === (v.streamName !== undefined), {
+    message: 'A stream key needs scope "stream" and a streamName',
+    path: ["streamName"],
+  });
 export type TokenCreateInput = z.infer<typeof TokenCreateInputSchema>;
 
 export const StorageEntrySchema = z.object({
@@ -1868,6 +1878,8 @@ export const TokenSchema = z.object({
   githubReads: z.boolean().optional(),
   /** Access scope of this token ("full" or "read"; absent on older servers, treated as "full"; #3997). */
   scope: TokenScopeSchema.optional(),
+  /** The one stream a `scope: "stream"` key may produce (#3998; absent otherwise). */
+  streamName: z.string().nullable().optional(),
 });
 export type Token = z.infer<typeof TokenSchema>;
 

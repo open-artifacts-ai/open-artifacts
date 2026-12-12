@@ -59,12 +59,17 @@ export async function verifyPat(
   tokenId: string;
   label: string;
   scope: TokenScope;
+  /** The one stream a "stream" key may produce (#3998), else null. */
+  streamName: string | null;
 } | null> {
   if (!isPat(token)) return null;
   const row = await stmt(env.DB, TOKEN_BY_HASH)
     .bind(await sha256Hex(token))
     .first<TokenRow>();
-  if (!row || row.revokedAt != null) return null;
+  // #3998: a stream key lives in its own table; only code that knows it looks
+  // here, so an older build refuses the secret (it matches nothing in tokens).
+  if (!row) return verifyStreamKey(env, token, ctx);
+  if (row.revokedAt != null) return null;
   const now = Date.now();
   if (row.lastUsedAt == null || row.lastUsedAt <= now - MINUTE) {
     const upd = getDb(env)
@@ -90,5 +95,54 @@ export async function verifyPat(
     tokenId: row.id,
     label: row.label,
     scope: tokenScopeOf(row.scope),
+    streamName: null,
+  };
+}
+
+const STREAM_KEY_BY_HASH = `select k.id, k.user_id as userId, k.label, k.stream_name as streamName,
+    k.last_used_at as lastUsedAt
+  from stream_keys k join users u on u.id = k.user_id
+  where k.token_hash = ? and k.revoked_at is null
+    and u.status = 'active' and k.epoch = u.session_epoch limit 1`;
+
+async function verifyStreamKey(
+  env: Env,
+  token: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<{
+  userId: string;
+  tokenId: string;
+  label: string;
+  scope: TokenScope;
+  streamName: string | null;
+} | null> {
+  const row = await stmt(env.DB, STREAM_KEY_BY_HASH)
+    .bind(await sha256Hex(token))
+    .first<{
+      id: string;
+      userId: string;
+      label: string;
+      streamName: string;
+      lastUsedAt: number | null;
+    }>();
+  if (!row) return null;
+  const now = Date.now();
+  if (row.lastUsedAt == null || row.lastUsedAt <= now - MINUTE) {
+    const upd = stmt(
+      env.DB,
+      "update stream_keys set last_used_at = ?2 where id = ?1 and (last_used_at is null or last_used_at <= ?3)",
+    )
+      .bind(row.id, now, now - MINUTE)
+      .run()
+      .then(() => undefined);
+    if (ctx) ctx.waitUntil(upd);
+    else await upd;
+  }
+  return {
+    userId: row.userId,
+    tokenId: row.id,
+    label: row.label,
+    scope: "stream",
+    streamName: row.streamName,
   };
 }

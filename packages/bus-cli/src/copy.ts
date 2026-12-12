@@ -635,6 +635,7 @@ export function copy(
       "  global       add <dir>, rm <dir> or list: folders shared across namespaces",
       "  namespace    approve [dir], revoke <dir> or list",
       "  link         <dir> <dir> or list; unlink <dir> <dir>",
+      "  stream       <name> --run <cmd>: push the JSON lines a command prints to a live stream",
       "  leads        check [name]",
       "  auto-update  off, on or status: whether the bus keeps itself up to date",
       "  upgrade      [x.y.z] Install a newer bus, after checking its release proof",
@@ -673,6 +674,8 @@ export function copy(
       "  uninstall    --purge            also delete the bus home and what install made",
       "  namespace    --yes, -y          approve without asking (namespace approve)",
       "  start        --name <role>, --app <claude|codex|pi|opencode>, --dir <folder>, --message <text>",
+      "  stream       --run <cmd>, --allow-action <id>=<cmd> (repeat), --allow-config <file>, --key-file <file>, --instance <url>",
+      "               the key is read from OA_STREAM_KEY or --key-file, never from the command line",
       "  every command: --home <dir> (bus home), --no-color, --help, -h, --version, -v",
     ],
     skipped: (h: HarnessName, reason: string) => [
