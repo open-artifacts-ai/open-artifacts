@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.459.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.458.0...v0.459.0) (2026-12-12)
+
+
+### Features
+
+* **asks:** retire sign-off asks, keep Asks + E-Signing ([#4510](https://github.com/open-artifacts-ai/open-artifacts/issues/4510)) ([#4516](https://github.com/open-artifacts-ai/open-artifacts/issues/4516)) ([a5422c8](https://github.com/open-artifacts-ai/open-artifacts/commit/a5422c860c34abc20fe5595f41b3db1390d49fef))
+
+
+### Bug Fixes
+
+* **inbox:** compact phone header for the Inbox ([#4515](https://github.com/open-artifacts-ai/open-artifacts/issues/4515)) ([#4517](https://github.com/open-artifacts-ai/open-artifacts/issues/4517)) ([23621ba](https://github.com/open-artifacts-ai/open-artifacts/commit/23621ba5c5167fb3d06ffdcf69d12564dac3de70))
+
 ## [0.458.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.2...v0.458.0) (2026-12-12)
 
 
