@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.448.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.448.0...v0.448.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **inbox:** hide snoozed from Needs you, add unsnooze + withdraw ([#4483](https://github.com/open-artifacts-ai/open-artifacts/issues/4483)) ([1a7e14d](https://github.com/open-artifacts-ai/open-artifacts/commit/1a7e14dfc0f6c1b70a3ce8b3e12d052cce9902a1))
+
 ## [0.448.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.447.0...v0.448.0) (2026-12-12)
 
 
