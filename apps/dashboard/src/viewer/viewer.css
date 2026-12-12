@@ -4754,3 +4754,38 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   font-weight: 600;
   line-height: 1;
 }
+
+/* Virtualized HTML artboard card (#4246). */
+.oa-design-virt-card {
+  display: flex;
+  width: 100%;
+  min-height: 152px;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--oa-border);
+  background: var(--oa-surface-2);
+  text-align: left;
+  cursor: pointer;
+}
+.oa-design-virt-wire {
+  display: grid;
+  gap: 6px;
+}
+.oa-design-virt-bar {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--oa-divider);
+}
+.oa-design-virt-copy {
+  font-size: 11px;
+  color: var(--oa-text-muted);
+}
+.oa-design-board-kind-muted {
+  border-color: var(--oa-border);
+  background: transparent;
+  color: var(--oa-text-muted);
+}

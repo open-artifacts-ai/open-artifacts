@@ -1,5 +1,6 @@
 import {
   DESIGN_HTML_ARTBOARDS_FLAG,
+  DESIGN_HTML_LIVE_FRAMES,
   DESIGN_HYBRID_CSS,
   DESIGN_POSITION_LIMIT,
   DESIGN_PRIMITIVE_MAX_BOARDS,
@@ -480,6 +481,8 @@ export function DesignCanvas({
     },
     activeHtml,
   );
+  const htmlCount = artboards.filter(isDesignHtmlArtboard).length;
+  const liveOrder = [...liveHtml];
   const selectedArtboard =
     selection.artboard ??
     artboards.find((artboard) =>
@@ -3514,6 +3517,18 @@ export function DesignCanvas({
             <span className="text-muted-foreground">to pan canvas</span>
           </div>
         )}
+        {htmlEnabled && !activeHtml && htmlCount > DESIGN_HTML_LIVE_FRAMES && (
+          <div
+            role="status"
+            data-design-canvas-hint="virtualized"
+            className="oa-design-canvas-hint"
+          >
+            <span>
+              <strong>Viewport Virtualization:</strong> {liveHtml.size} /{" "}
+              {htmlCount} live iframes mounted (cap = {DESIGN_HTML_LIVE_FRAMES})
+            </span>
+          </div>
+        )}
         <div className="absolute top-3 right-4 z-30">
           <DesignZoom
             scale={viewport.scale}
@@ -3929,6 +3944,22 @@ export function DesignCanvas({
                           >
                             {artboard.src}
                           </span>
+                          <span
+                            data-design-board-live={
+                              liveHtml.has(artboard.id)
+                                ? liveOrder.indexOf(artboard.id) + 1
+                                : "virtualized"
+                            }
+                            className={
+                              liveHtml.has(artboard.id)
+                                ? "oa-design-board-kind"
+                                : "oa-design-board-kind oa-design-board-kind-muted"
+                            }
+                          >
+                            {liveHtml.has(artboard.id)
+                              ? `Live #${liveOrder.indexOf(artboard.id) + 1}`
+                              : "Virtualized"}
+                          </span>
                         </>
                       )}
                   </Button>
@@ -3957,6 +3988,13 @@ export function DesignCanvas({
                       }
                       onActivate={setActiveHtml}
                       onDeactivate={() => setActiveHtml(undefined)}
+                      onHydrate={() => {
+                        onSelect({ page: page?.id, artboard: artboard.id });
+                        if (canvas.current)
+                          setCamera(
+                            fitArtboards(canvas.current, [rects[index]]),
+                          );
+                      }}
                     />
                   ) : (
                     <ArtboardContent

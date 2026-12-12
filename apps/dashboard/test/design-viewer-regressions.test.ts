@@ -1,6 +1,10 @@
 import type { DesignLayout } from "@oa/shared";
 import { expect, it } from "vitest";
-import { layerDelta, liveHtmlArtboards } from "../src/viewer/designGeometry";
+import {
+  fitArtboards,
+  layerDelta,
+  liveHtmlArtboards,
+} from "../src/viewer/designGeometry";
 import {
   applyArtboardDraft,
   artboardField,
@@ -83,4 +87,22 @@ it("keeps at most 12 HTML Artboards live, always the active one, never far off-s
   expect(liveHtmlArtboards(boards, { ...view, x: -5000 }).has("b0")).toBe(
     false,
   );
+});
+
+it("fitting the camera to a far virtualized board brings it into the live set", () => {
+  const boards = Array.from({ length: 20 }, (_, n) => ({
+    id: `b${n}`,
+    rect: { x: n * 300, y: 0, width: 280, height: 200 },
+  }));
+  const view = { x: 0, y: 0, scale: 1, width: 1000, height: 800 };
+  expect(liveHtmlArtboards(boards, view).has("b19")).toBe(false);
+  const node = { clientWidth: 1000, clientHeight: 800 } as HTMLElement;
+  const camera = fitArtboards(node, [boards[19].rect]);
+  const live = liveHtmlArtboards(boards, {
+    ...camera,
+    width: 1000,
+    height: 800,
+  });
+  expect(live.has("b19")).toBe(true);
+  expect([...live][0]).toBe("b19");
 });

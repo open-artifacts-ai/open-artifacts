@@ -32,6 +32,7 @@ export function HtmlArtboardFrame({
   onSelect,
   onActivate,
   onDeactivate,
+  onHydrate,
 }: {
   id: string;
   name: string;
@@ -51,6 +52,8 @@ export function HtmlArtboardFrame({
   onSelect: () => void;
   onActivate: (id: string) => void;
   onDeactivate: () => void;
+  /** Click on a virtualized card: bring this board into the live set. */
+  onHydrate?: () => void;
 }) {
   const [nonce] = useState(newNonce);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -103,6 +106,28 @@ export function HtmlArtboardFrame({
     height,
     outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
   };
+  if (!showing && chrome)
+    return (
+      <button
+        type="button"
+        data-artboard-content
+        data-html-placeholder=""
+        data-html-virtualized=""
+        aria-label={`Show ${name}`}
+        className="oa-design-virt-card"
+        style={style}
+        onClick={onHydrate}
+      >
+        <span className="oa-design-virt-wire" aria-hidden="true">
+          <span className="oa-design-virt-bar" style={{ width: "55%" }} />
+          <span className="oa-design-virt-bar" style={{ width: "85%" }} />
+          <span className="oa-design-virt-bar" style={{ width: "70%" }} />
+        </span>
+        <span className="oa-design-virt-copy">
+          0 iframe cost · Zoom in or click to hydrate
+        </span>
+      </button>
+    );
   if (!showing)
     return (
       <div

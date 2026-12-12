@@ -54,6 +54,7 @@ const native = {
   html: field({ "artboards/hero.html": "<p>x</p>" }),
 } as unknown as NonNullable<DesignSource["native"]>;
 
+const selectSpy = vi.fn();
 const mount = (
   flags: Record<string, boolean>,
   mode = "read-only",
@@ -86,7 +87,7 @@ const mount = (
       native={value}
       imageBase="https://content.example.test/c/abc/"
       selection={{ page: value.layout.value[0]?.id, artboard }}
-      onSelect={vi.fn()}
+      onSelect={selectSpy}
       cameras={
         [
           pinned
@@ -277,4 +278,84 @@ it("flag off: none of the html chrome hooks exist", () => {
     HINT,
   ])
     expect(container.querySelector(hook)).toBeNull();
+});
+
+const VIRT = "[data-html-virtualized]";
+const HINT_VIRT = "[data-design-canvas-hint='virtualized']";
+
+it("flag on: 20 HTML boards show virtualized cards, badges and the count hint", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+  );
+  const live = container.querySelectorAll("iframe").length;
+  expect(live).toBeGreaterThan(0);
+  expect(container.querySelectorAll(VIRT)).toHaveLength(20 - live);
+  expect(container.querySelector(HINT_VIRT)?.textContent).toBe(
+    `Viewport Virtualization: ${live} / 20 live iframes mounted (cap = 12)`,
+  );
+  const badges = [...container.querySelectorAll("[data-design-board-live]")];
+  expect(badges.filter((b) => b.textContent === "Virtualized")).toHaveLength(
+    20 - live,
+  );
+  expect(
+    badges.filter((b) => /^Live #\d+$/.test(b.textContent ?? "")),
+  ).toHaveLength(live);
+  expect(container.querySelector(VIRT)?.textContent).toContain(
+    "0 iframe cost · Zoom in or click to hydrate",
+  );
+});
+
+it("flag on: the fit-all camera on 20 boards shows 12 live and 8 virtualized", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  expect(container.querySelectorAll(VIRT)).toHaveLength(8);
+  expect(container.querySelector(HINT_VIRT)?.textContent).toContain("12 / 20");
+});
+
+it("flag on: clicking a virtualized card selects that board", () => {
+  selectSpy.mockClear();
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  const card = container.querySelector(VIRT) as HTMLElement;
+  const section = card.closest("section") as HTMLElement;
+  fireEvent.click(card);
+  expect(selectSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ artboard: section.id.replace("board-", "") }),
+  );
+});
+
+it("flag on: no count hint while 12 or fewer HTML boards exist", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(12, 0),
+  );
+  expect(container.querySelector(HINT_VIRT)).toBeNull();
+  expect(container.querySelector(VIRT)).toBeNull();
+});
+
+it("flag off: the placeholder is not a button and there is no count hint", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  expect(container.querySelector("[data-html-placeholder]")).not.toBeNull();
+  for (const hook of [VIRT, HINT_VIRT, "[data-design-board-live]"])
+    expect(container.querySelector(hook)).toBeNull();
+  expect(container.querySelector("button[data-html-placeholder]")).toBeNull();
 });

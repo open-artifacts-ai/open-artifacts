@@ -149,3 +149,39 @@ it("chrome on: data-html-active appears after a double click, off it never does"
   fireEvent.doubleClick(shield() as Element);
   expect(document.querySelector("[data-html-active]")).toBeNull();
 });
+
+it("chrome on: a non-live board is a virtualized button that hydrates on click", () => {
+  const onHydrate = vi.fn();
+  render(
+    <HtmlArtboardFrame
+      id="b1"
+      name="Hero"
+      file="design/artboards/hero.html"
+      height={400}
+      imageBase={BASE}
+      live={false}
+      chrome
+      active={false}
+      onSelect={vi.fn()}
+      onActivate={vi.fn()}
+      onDeactivate={vi.fn()}
+      onHydrate={onHydrate}
+    />,
+  );
+  const card = screen.getByRole("button", { name: "Show Hero" });
+  expect(card).toHaveAttribute("data-html-virtualized");
+  expect(card.querySelectorAll(".oa-design-virt-bar")).toHaveLength(3);
+  expect(card.textContent).toBe("0 iframe cost · Zoom in or click to hydrate");
+  fireEvent.click(card);
+  expect(onHydrate).toHaveBeenCalledTimes(1);
+  expect(frame()).toBeNull();
+});
+
+it("chrome off: a non-live board keeps the plain placeholder", () => {
+  render(<Harness live={false} />);
+  expect(screen.queryByRole("button", { name: "Show Hero" })).toBeNull();
+  expect(document.querySelector("[data-html-virtualized]")).toBeNull();
+  expect(document.querySelector("[data-html-placeholder]")?.tagName).toBe(
+    "DIV",
+  );
+});
