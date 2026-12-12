@@ -135,3 +135,50 @@ for (const width of [1280, 390]) {
     });
   }
 }
+
+// Scrolled 1280 shots: the tokens card and the streams card header (with
+// "Create stream key") share one viewport.
+async function scrolledShot(page: Page, name: string, bothCards: boolean) {
+  const tokens = page.getByRole("region", { name: "Personal access tokens" });
+  await tokens.scrollIntoViewIfNeeded();
+  await tokens.evaluate((el) => {
+    const top = el.getBoundingClientRect().top + window.scrollY;
+    window.scrollTo(0, Math.max(0, top - 24));
+  });
+  if (bothCards) {
+    const button = page.getByRole("button", { name: "Create stream key" });
+    await expect(button).toBeInViewport();
+  }
+  if (!OUT) return;
+  mkdirSync(OUT, { recursive: true });
+  await page.screenshot({ path: `${OUT}/${name}.png` });
+}
+
+for (const theme of ["light", "dark"] as const) {
+  const tag = `1280-${theme}`;
+
+  test(`scrolled live shot at ${tag}`, async ({ page }) => {
+    await open(page, 1280, theme, `mock=streams&${FLAG}`);
+    await expect(
+      page.getByRole("region", { name: "Live telemetry streams" }),
+    ).toBeVisible();
+    await scrolledShot(page, `settings-live-${tag}-scrolled`, true);
+  });
+
+  test(`scrolled empty shot at ${tag}`, async ({ page }) => {
+    await open(page, 1280, theme, `mock=streams&streams=empty&${FLAG}`);
+    await expect(page.getByText("No live telemetry streams yet")).toBeVisible();
+    await scrolledShot(page, `settings-empty-${tag}-scrolled`, true);
+  });
+
+  test(`scrolled flag-off shot at ${tag}, modal closed`, async ({ page }) => {
+    await open(page, 1280, theme, "mock=streams");
+    await page.getByRole("button", { name: "Create token" }).click();
+    const dialog = page.getByRole("dialog", { name: "Create token" });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(page.getByText("Live telemetry streams")).toHaveCount(0);
+    await scrolledShot(page, `settings-flag-off-${tag}-scrolled`, false);
+  });
+}
