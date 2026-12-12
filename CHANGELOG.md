@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.446.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.445.1...v0.446.0) (2026-12-12)
+
+
+### Features
+
+* **inbox:** unify Decisions into SearchableInbox, align badge, add project: qualifier ([#4418](https://github.com/open-artifacts-ai/open-artifacts/issues/4418), [#4420](https://github.com/open-artifacts-ai/open-artifacts/issues/4420), [#4264](https://github.com/open-artifacts-ai/open-artifacts/issues/4264)) ([#4462](https://github.com/open-artifacts-ai/open-artifacts/issues/4462)) ([5265dce](https://github.com/open-artifacts-ai/open-artifacts/commit/5265dce544e17ea4d7e75c0b6518d0ec2cda58d4))
+
 ## [0.445.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.445.0...v0.445.1) (2026-12-12)
 
 

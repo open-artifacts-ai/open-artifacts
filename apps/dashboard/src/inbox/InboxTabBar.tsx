@@ -18,11 +18,6 @@ type ViewId = InboxViewDef["id"];
  */
 let focusOnMount: ViewId | null = null;
 
-/** The query behind the Decisions tab badge: open asks waiting on you. */
-export const DECISIONS_OPEN_COUNT = [
-  { id: "open", query: "is:open", scope: "decisions" as InboxSearchScope },
-] as const;
-
 /** #4380: eager fetch for the Updates tab badge (unread updates, scope default). */
 const UPDATES_UNREAD_COUNT = [
   { id: "unread", query: "", scope: "updates" as InboxSearchScope },
@@ -32,28 +27,33 @@ const UPDATES_UNREAD_COUNT = [
  * #4358: Inbox tab bar, `Needs you | Updates | Decisions` (design of record
  * fLCuN8YEirGdSwqj). Needs you and Decisions badges are gold: they count what
  * waits on you. `children` sits at the right of the bar (Saved filters).
+ *
+ * #4420: the Decisions badge reads `me.inbox.openDecisions` from the `/me`
+ * endpoint instead of firing a separate search query, so it matches the
+ * needsYou semantics (excluding snoozed/later asks).
  */
 export function InboxTabBar({
   scope,
   needsYouCount,
   updatesCount,
+  openDecisionsCount,
   onSelect,
   children,
 }: {
   scope: InboxSearchScope;
   needsYouCount: number | undefined;
   updatesCount: number | undefined;
+  openDecisionsCount: number | undefined;
   onSelect: (id: ViewId) => void;
   children?: ReactNode;
 }) {
   const idPrefix = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const decisionsOpen = useInboxPresetCounts(DECISIONS_OPEN_COUNT, true).open;
   const updatesUnread = useInboxPresetCounts(UPDATES_UNREAD_COUNT, true).unread;
   const counts: Record<ViewId, number | undefined> = {
     needs_you: needsYouCount,
     updates: updatesCount ?? updatesUnread,
-    decisions: decisionsOpen,
+    decisions: openDecisionsCount,
   };
   useEffect(() => {
     const want = focusOnMount;

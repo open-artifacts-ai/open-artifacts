@@ -41,6 +41,7 @@ const OPEN: InboxSearchItem = {
   snoozed: false,
   agentState: null,
   agentHarness: null,
+  project: null,
   decision: {
     status: "open",
     threadId: "t_open",
@@ -119,7 +120,7 @@ function respond(
     items,
     total: items.length,
     page: Number(url.searchParams.get("page") ?? "1"),
-    pageSize: Number(url.searchParams.get("limit") ?? "20"),
+    pageSize: Number(url.searchParams.get("limit") ?? "25"),
     hasMore: false,
     scope: "decisions",
     group: "date",
@@ -163,7 +164,7 @@ function setup(opts?: {
       const me = structuredClone(fixtures.me);
       me.flags[INBOX_SEARCH_V2_FLAG] = true;
       me.flags["folders.enabled"] = true;
-      me.inbox = { needsYou: 4, unreadUpdates: 6 };
+      me.inbox = { needsYou: 4, unreadUpdates: 6, openDecisions: 1 };
       return HttpResponse.json(me);
     }),
     http.get(`*${R.inboxFilters}`, () => HttpResponse.json({ filters: [] })),
@@ -224,7 +225,7 @@ const listCalls = (calls: URL[]) =>
   calls.filter(
     (u) =>
       u.searchParams.get("scope") === "decisions" &&
-      u.searchParams.get("limit") === "20",
+      u.searchParams.get("limit") === "25",
   );
 
 const tablist = () => screen.getByRole("tablist", { name: "Inbox views" });
@@ -245,19 +246,19 @@ describe("Inbox > Decisions tab (#4358)", () => {
       name: /Decisions/,
     });
     expect(decisionsTab).toHaveAttribute("aria-selected", "true");
-    // Badge = open asks waiting on you (is:open on scope=decisions), gold.
+    // Badge = open asks waiting on you (me.inbox.openDecisions), gold.
     await waitFor(() => expect(decisionsTab).toHaveTextContent("Decisions1"));
     expect(decisionsTab.querySelector(".oa-ib-tab-badge.gold")).not.toBeNull();
     expect(
       within(tablist()).getByRole("tab", { name: /Needs you/ }),
     ).toHaveTextContent("4");
 
-    // Server list call: inbox.search_v2 with scope=decisions, 20 per page.
+    // Server list call: inbox.search_v2 with scope=decisions.
     const first = listCalls(searchCalls)[0];
     expect(first?.searchParams.get("q")).toBeNull();
     expect(first?.searchParams.get("page")).toBe("1");
 
-    // Pills with server counts; All pressed.
+    // Decision pills with server counts; All pressed.
     const pills = screen.getByRole("group", { name: "Decision filter" });
     await waitFor(() =>
       expect(
@@ -277,42 +278,26 @@ describe("Inbox > Decisions tab (#4358)", () => {
     expect(
       within(pills).getByRole("button", { name: /Changed/ }),
     ).toHaveTextContent("1");
-    expect(
-      document.querySelector("[data-decisions-summary]"),
-    ).toHaveTextContent("Showing 1-4 of 4");
 
-    // Rows: open ask with gold bar + Waiting on you + Asked by.
+    // Rows rendered via unified SearchableInbox.
     const rows = within(list).getAllByRole("listitem");
     expect(rows).toHaveLength(4);
     const open = rows[0] as HTMLElement;
-    expect(open).toHaveClass("is-open");
-    expect(open).toHaveTextContent("Waiting on you");
-    expect(open).toHaveTextContent("Asked by Product for Leo");
     expect(within(open).getByRole("link")).toHaveAttribute(
       "href",
       "/a/a_att?thread=t_open",
     );
+    expect(open).toHaveTextContent("Where should attachments live?");
 
-    // Changed decision: answer, purple Changed badge, Was: audit trail.
+    // Changed decision: answer pill, Changed pill.
     const changed = rows[1] as HTMLElement;
-    expect(changed).not.toHaveClass("is-open");
-    expect(changed).toHaveTextContent("✓ Experimental");
-    expect(changed.querySelector("[data-decision-changed]")).toHaveTextContent(
-      "Changed",
-    );
-    expect(changed.querySelector("[data-decision-was]")).toHaveTextContent(
-      /^Was: Labs, /,
-    );
-    expect(changed).toHaveTextContent("You decided");
+    expect(changed).toHaveTextContent("Decided: Experimental");
+    expect(changed).toHaveTextContent("Changed");
 
-    expect(rows[2]).toHaveTextContent("Own words");
-    expect(rows[3]).toHaveTextContent("Manager decided");
-
-    // Pager: everything fits, no Show more.
-    expect(document.querySelector("[data-decisions-pager]")).toHaveTextContent(
-      "Showing all 4 decisions",
+    // Pagination: all items fit on one page.
+    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
+      "1-4 of 4",
     );
-    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
   it("pills and is: tokens stay in sync both ways, and the URL is /inbox?tab=decisions&q=…", async () => {
@@ -332,7 +317,7 @@ describe("Inbox > Decisions tab (#4358)", () => {
       within(pills).getByRole("button", { name: /Changed/ }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(
-      document.querySelector('[data-decisions-token="is:changed"]'),
+      document.querySelector('[data-inbox-token="is:changed"]'),
     ).not.toBeNull();
     await waitFor(() =>
       expect(
@@ -346,9 +331,6 @@ describe("Inbox > Decisions tab (#4358)", () => {
         (u) => u.searchParams.get("q") === "is:changed",
       ),
     ).toBe(true);
-    expect(
-      document.querySelector("[data-decisions-summary]"),
-    ).toHaveTextContent("1 match");
 
     // Another pill swaps the status token, keeping the rest.
     await router.navigate({
@@ -381,11 +363,13 @@ describe("Inbox > Decisions tab (#4358)", () => {
     const { facetCalls } = setup();
     const router = mount("/inbox?tab=decisions");
     await screen.findByRole("list", { name: "Decisions" });
-    const input = screen.getByRole("combobox", { name: "Search decisions" });
+    const input = screen.getByRole("combobox", { name: "Search inbox query" });
 
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "page:doc" } });
-    const pop = await screen.findByRole("listbox", { name: "Matching pages" });
+    await screen.findByRole("listbox", {
+      name: "Search qualifier suggestions",
+    });
     await waitFor(() =>
       expect(
         facetCalls.some(
@@ -396,28 +380,8 @@ describe("Inbox > Decisions tab (#4358)", () => {
         ),
       ).toBe(true),
     );
-    const ac = document.querySelector("[data-decisions-autocomplete]");
-    expect(ac).toHaveTextContent(
-      "Matching pages (server-fetched · 1,240 artifacts indexed)",
-    );
-    expect(ac).toHaveTextContent("page:doc");
-    const first = await within(pop).findByRole("option", {
-      name: /Document Attachments/,
-    });
-    expect(first).toHaveAttribute("aria-selected", "true");
-    expect(first.querySelector("mark")).toHaveTextContent("Doc");
-    expect(first).toHaveTextContent("Design Reviews · updated 2 h ago");
-    expect(first).toHaveTextContent("4 decisions");
-    expect(
-      within(pop).getByRole("option", { name: /Docs Loading State/ }),
-    ).toHaveTextContent("1 decision");
 
-    // Keyboard: ArrowDown selects the next page, Enter applies it.
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    expect(
-      within(pop).getByRole("option", { name: /Docs Loading State/ }),
-    ).toHaveAttribute("aria-selected", "true");
-    fireEvent.keyDown(input, { key: "ArrowUp" });
+    // Keyboard: Enter applies the first option.
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() =>
       expect(router.state.location.search).toEqual({
@@ -426,15 +390,9 @@ describe("Inbox > Decisions tab (#4358)", () => {
       }),
     );
     const token = document.querySelector(
-      '[data-decisions-token="page:\\"Document Attachments\\""]',
+      '[data-inbox-token="page:\\"Document Attachments\\""]',
     );
     expect(token).not.toBeNull();
-    expect(token?.querySelector(".oa-ibd-token-key")).toHaveTextContent(
-      "page:",
-    );
-    expect(token?.querySelector(".oa-ibd-token-val")).toHaveTextContent(
-      '"Document Attachments"',
-    );
     await waitFor(() =>
       expect(
         within(screen.getByRole("list", { name: "Decisions" })).getAllByRole(
@@ -444,55 +402,29 @@ describe("Inbox > Decisions tab (#4358)", () => {
     );
   });
 
-  it("the autocomplete's qualifier chips add is: and from: tokens", async () => {
+  it("typing is:decided via the search bar applies the Decided pill", async () => {
     setup();
     const router = mount("/inbox?tab=decisions");
     await screen.findByRole("list", { name: "Decisions" });
-    const input = screen.getByRole("combobox", { name: "Search decisions" });
-    fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: "page:" } });
-    await screen.findByRole("listbox", { name: "Matching pages" });
-
-    fireEvent.click(
-      document.querySelector(
-        '[data-decisions-qualifier="is:decided"]',
-      ) as Element,
-    );
+    const input = screen.getByRole("combobox", { name: "Search inbox query" });
+    fireEvent.change(input, { target: { value: "is:decided " } });
     await waitFor(() =>
       expect(router.state.location.search).toEqual({
         tab: "decisions",
         q: "is:decided",
       }),
     );
-    expect(screen.getByRole("button", { name: /^Decided/ })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    );
-    expect(input).toHaveValue("");
-
-    fireEvent.focus(input);
-    fireEvent.change(input, { target: { value: "page:x" } });
-    const fromChip = await waitFor(() => {
-      const el = document.querySelector(
-        '[data-decisions-qualifier="from:Product"]',
-      );
-      expect(el).not.toBeNull();
-      return el as Element;
-    });
-    fireEvent.click(fromChip);
-    await waitFor(() =>
-      expect(router.state.location.search).toEqual({
-        tab: "decisions",
-        q: "is:decided from:Product",
-      }),
-    );
+    const pills = screen.getByRole("group", { name: "Decision filter" });
+    expect(
+      within(pills).getByRole("button", { name: /^Decided/ }),
+    ).toHaveAttribute("aria-pressed", "true");
   });
 
   it("typed from:, folder: and date qualifiers become tokens and reach the server", async () => {
     const { searchCalls } = setup();
     const router = mount("/inbox?tab=decisions");
     await screen.findByRole("list", { name: "Decisions" });
-    const input = screen.getByRole("combobox", { name: "Search decisions" });
+    const input = screen.getByRole("combobox", { name: "Search inbox query" });
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "from:me " } });
     fireEvent.change(input, { target: { value: "folder:none " } });
@@ -506,7 +438,7 @@ describe("Inbox > Decisions tab (#4358)", () => {
     );
     for (const t of ["from:me", "folder:none", "after:7d"]) {
       expect(
-        document.querySelector(`[data-decisions-token="${t}"]`),
+        document.querySelector(`[data-inbox-token="${t}"]`),
       ).not.toBeNull();
     }
     expect(input).toHaveValue("queue");
@@ -520,7 +452,7 @@ describe("Inbox > Decisions tab (#4358)", () => {
     );
   });
 
-  it("pages on the server with Show more and never asks for more than 20 rows at once", async () => {
+  it("pages on the server with Prev/Next pagination", async () => {
     const many = Array.from({ length: 45 }, (_, i) => ({
       ...BY_OTHER,
       id: `dec:many:${i}`,
@@ -533,64 +465,50 @@ describe("Inbox > Decisions tab (#4358)", () => {
       onSearch: (url) => {
         if (url.searchParams.get("limit") === "1") return undefined;
         const page = Number(url.searchParams.get("page"));
-        const slice = many.slice((page - 1) * 20, page * 20);
+        const limit = Number(url.searchParams.get("limit") ?? "25");
+        const slice = many.slice((page - 1) * limit, page * limit);
         return HttpResponse.json(
-          respond(url, slice, { total: 45, hasMore: page * 20 < 45 }),
+          respond(url, slice, { total: 45, hasMore: page * limit < 45 }),
         );
       },
     });
     mount("/inbox?tab=decisions");
     const list = await screen.findByRole("list", { name: "Decisions" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(20);
-    expect(
-      document.querySelector("[data-decisions-summary]"),
-    ).toHaveTextContent("Showing 1-20 of 45");
-    expect(document.querySelector("[data-decisions-pager]")).toHaveTextContent(
-      "Showing 1-20 of 45 decisions",
+    expect(within(list).getAllByRole("listitem")).toHaveLength(25);
+    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
+      "1-25 of 45",
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    // Next page.
+    fireEvent.click(screen.getByRole("button", { name: "Next page" }));
     await waitFor(() =>
       expect(
         within(screen.getByRole("list", { name: "Decisions" })).getAllByRole(
           "listitem",
         ),
-      ).toHaveLength(40),
+      ).toHaveLength(20),
     );
-    expect(document.querySelector("[data-decisions-pager]")).toHaveTextContent(
-      "Showing 1-40 of 45 decisions",
+    expect(document.querySelector("[data-inbox-page-label]")).toHaveTextContent(
+      "26-45 of 45",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
-    await waitFor(() =>
-      expect(
-        document.querySelector("[data-decisions-pager]"),
-      ).toHaveTextContent("Showing all 45 decisions"),
-    );
-    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+
+    // Pages sent to the server.
     expect(
       listCalls(searchCalls).map((u) => u.searchParams.get("page")),
-    ).toEqual(["1", "2", "3"]);
+    ).toEqual(["1", "2"]);
   });
 
-  it("filtered empty state names the tokens and clears them", async () => {
+  it("filtered empty state shows message and clears them", async () => {
     setup();
     const router = mount(
       `/inbox?tab=decisions&q=${encodeURIComponent('is:changed page:"Trademark Filing Packet"')}`,
     );
     const empty = await waitFor(() => {
-      const el = document.querySelector("[data-decisions-empty]");
+      const el = document.querySelector("[data-inbox-empty]");
       expect(el).not.toBeNull();
       return el as HTMLElement;
     });
-    expect(empty).toHaveTextContent("No decisions match your current filters");
-    await waitFor(() =>
-      expect(empty).toHaveTextContent(
-        'Nothing matched is:changed and page:"Trademark Filing Packet" across 4 decisions.',
-      ),
-    );
-    expect(
-      document.querySelector("[data-decisions-summary]"),
-    ).toHaveTextContent("0 matches");
+    expect(empty).toHaveTextContent("No inbox items match");
     fireEvent.click(
       within(empty).getByRole("button", { name: "Clear filters" }),
     );
@@ -600,11 +518,11 @@ describe("Inbox > Decisions tab (#4358)", () => {
     await screen.findByRole("list", { name: "Decisions" });
   });
 
-  it("shows the 503 retry state, keeps the filters, and recovers on Try again", async () => {
+  it("shows the error state and recovers on Try again", async () => {
     let fail = true;
     setup({
       onSearch: (url) =>
-        fail && url.searchParams.get("limit") === "20"
+        fail && url.searchParams.get("limit") === "25"
           ? HttpResponse.json(
               { error: { code: "unavailable", message: "down" } },
               { status: 503 },
@@ -613,13 +531,9 @@ describe("Inbox > Decisions tab (#4358)", () => {
     });
     mount("/inbox?tab=decisions&q=is%3Achanged");
     const alert = await screen.findByRole("alert", {}, { timeout: 4000 });
-    expect(alert).toHaveTextContent("Load failed · 503");
-    expect(alert).toHaveTextContent("Couldn't load decisions.");
-    expect(alert).toHaveTextContent(
-      "Your search filters are preserved. Retry to fetch the latest page from inbox.search_v2.",
-    );
+    expect(alert).toHaveTextContent("Couldn't load Inbox.");
     expect(
-      document.querySelector('[data-decisions-token="is:changed"]'),
+      document.querySelector('[data-inbox-token="is:changed"]'),
     ).not.toBeNull();
     fail = false;
     fireEvent.click(within(alert).getByRole("button", { name: "Try again" }));
@@ -641,7 +555,7 @@ describe("Inbox > Decisions tab (#4358)", () => {
     await waitFor(() =>
       expect(router.state.location.searchStr).toBe("?tab=decisions"),
     );
-    await screen.findByRole("combobox", { name: "Search decisions" });
+    await screen.findByRole("list", { name: "Decisions" });
   });
 });
 
