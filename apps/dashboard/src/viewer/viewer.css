@@ -5077,3 +5077,15 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-design-pin-target ~ .oa-design-pins .oa-design-pin-dot {
   pointer-events: none;
 }
+/* #4540 Design review: a pill that would outgrow its pane shows icons only. */
+.oa-float-pill[data-tight] {
+  max-width: calc(100% - 16px);
+}
+.oa-float-pill[data-tight] .oa-fb-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

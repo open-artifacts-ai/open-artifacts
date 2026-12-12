@@ -443,6 +443,13 @@ export function DesignCanvas({
       setDrawer(undefined);
   }, [canExpandLayers, commentsOpen, compact]);
   const [hand, setHand] = useState(false);
+  // #4540 Design review: the HTML chrome pill never outgrows the canvas pane;
+  // when it would, its labels go visually hidden (names stay) instead of the
+  // pill scrolling Ask Agent out of view. Its natural width is remembered
+  // while labelled, so hiding them cannot flip the decision back.
+  const pillRef = useRef<HTMLDivElement>(null);
+  const pillNatural = useRef(0);
+  const [pillTight, setPillTight] = useState(false);
   // #4540: the Pin tool places artboard-relative comment pins.
   const [pinTool, setPinTool] = useState(false);
   const [actionAnchor, setActionAnchor] = useState<Point & { fitted?: true }>();
@@ -536,6 +543,22 @@ export function DesignCanvas({
     !!askBoard;
   // #4540: artboard pins, behind design.html_artboards, for a viewer who may comment.
   const pinAllowed = htmlEnabled && comments.enabled && comments.canComment;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: phoneFit and pinAllowed change the pill's buttons, so its natural width is measured again
+  useLayoutEffect(() => {
+    const pill = pillRef.current;
+    const host = pill?.parentElement;
+    if (!htmlEnabled || !pill || !host) return;
+    const check = () => {
+      if (!pill.hasAttribute("data-tight"))
+        pillNatural.current = pill.scrollWidth;
+      setPillTight(pillNatural.current + 16 > host.clientWidth);
+    };
+    const observer = new ResizeObserver(check);
+    observer.observe(host);
+    observer.observe(pill);
+    check();
+    return () => observer.disconnect();
+  }, [htmlEnabled, phoneFit, pinAllowed]);
   const pinning = pinAllowed && pinTool && !hand;
   const boardPins = (boardId: string) =>
     htmlEnabled && comments.enabled
@@ -3904,7 +3927,9 @@ export function DesignCanvas({
               ? "oa-float-pill absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit"
               : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
           }
+          ref={pillRef}
           data-design-float-pill={htmlEnabled ? "" : undefined}
+          data-tight={htmlEnabled && pillTight ? "" : undefined}
           style={phoneFit && activeHtml ? { display: "none" } : undefined}
         >
           {phoneFit ? (

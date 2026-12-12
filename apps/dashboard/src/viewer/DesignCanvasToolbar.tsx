@@ -115,7 +115,7 @@ export function DesignCanvasToolbar({
             }}
           >
             <MousePointer2 {...designIcon} aria-hidden="true" />
-            Select
+            <span className="oa-fb-label">Select</span>
           </button>
         ) : (
           <Button
@@ -269,7 +269,7 @@ export function DesignCanvasToolbar({
             onClick={() => setHand(true)}
           >
             <Hand {...designIcon} aria-hidden="true" />
-            Hand
+            <span className="oa-fb-label">Hand</span>
           </button>
         ) : (
           <Button
@@ -300,7 +300,7 @@ export function DesignCanvasToolbar({
             }}
           >
             <MapPin {...designIcon} aria-hidden="true" />
-            Pin
+            <span className="oa-fb-label">Pin</span>
           </button>
         )}
       </fieldset>
@@ -316,7 +316,7 @@ export function DesignCanvasToolbar({
               onClick={chrome.onPresent}
             >
               <Play {...designIcon} aria-hidden="true" />
-              Present
+              <span className="oa-fb-label">Present</span>
             </button>
           )}
           {chrome.ask && (

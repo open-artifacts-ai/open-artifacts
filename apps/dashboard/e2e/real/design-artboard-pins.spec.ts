@@ -37,8 +37,17 @@ async function fractionOn(dot: Locator, surface: Locator) {
   };
 }
 
+/** Waits for theme and layout transitions to finish (a signal, not a sleep). */
+async function settled(page: Page) {
+  await page.waitForFunction(() =>
+    document.getAnimations().every((a) => a.playState !== "running"),
+  );
+}
+
 async function shot(page: Page, name: string) {
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` });
+  if (!SHOTS) return;
+  await settled(page);
+  await page.screenshot({ path: `${SHOTS}/${name}.png` });
 }
 
 test("a pin placed with the Pin tool stays on its board when the board moves", async ({
@@ -134,12 +143,32 @@ test("a pin placed with the Pin tool stays on its board when the board moves", a
     await card.getByRole("button", { name: "Show pin in page" }).click();
     await expect(dot).toBeInViewport();
 
+    // Design review: with Properties and Comments both open, the float pill
+    // (now one button wider) stays inside the canvas pane; Ask Agent is whole.
+    await expect(
+      page.getByRole("complementary", { name: "Properties" }),
+    ).toBeVisible();
+    await settled(page);
+    const pane = await canvas.boundingBox();
+    const pillBox = await pill.boundingBox();
+    const ask = await pill.locator("[data-design-ask-trigger]").boundingBox();
+    if (!pane || !pillBox || !ask) throw new Error("Pill geometry unavailable");
+    expect(pillBox.x).toBeGreaterThanOrEqual(pane.x);
+    expect(pillBox.x + pillBox.width).toBeLessThanOrEqual(pane.x + pane.width);
+    expect(ask.x + ask.width).toBeLessThanOrEqual(pillBox.x + pillBox.width);
+    await expect(pin).toHaveAccessibleName("Pin");
+
     if (SHOTS) {
       await page.emulateMedia({ colorScheme: "dark" });
       await shot(page, "pins-desktop-dark");
+      // A fresh load at 390 so the Canvas fits the board itself.
       await page.setViewportSize({ width: 390, height: 844 });
+      await page.reload();
+      await expect(dot).toBeVisible();
       await shot(page, "pins-390-dark");
       await page.emulateMedia({ colorScheme: "light" });
+      await page.reload();
+      await expect(dot).toBeVisible();
       await shot(page, "pins-390-light");
     }
   } finally {
