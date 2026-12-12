@@ -1874,3 +1874,28 @@ it("ignores slide state, escape, and commands when slides.enabled is off", () =>
   expect(post).not.toHaveBeenCalled();
   bridge.dispose();
 });
+
+it("relays a frame's Cmd/Ctrl+K as palette.open only from the active sandboxed load (#4513)", () => {
+  const onPaletteOpen = vi.fn();
+  const bridge = createBridge({
+    iframe,
+    url: URL_,
+    artifact: ART,
+    version: 1,
+    viewer: VIEWER,
+    theme: "light",
+    onPdfText: vi.fn(),
+    onThumb: vi.fn(),
+    onPaletteOpen,
+  });
+  live.push(bridge);
+  const open = { oa: 1, type: "palette.open", protocol: 1 };
+  send(open, { source: window });
+  send(open, { origin: "https://content.test" });
+  send({ ...open, nonce: "stale" }, { raw: true });
+  send({ ...open, protocol: 2 });
+  send({ ...open, extra: true });
+  expect(onPaletteOpen).not.toHaveBeenCalled();
+  send(open);
+  expect(onPaletteOpen).toHaveBeenCalledOnce();
+});
