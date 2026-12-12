@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.450.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.449.0...v0.450.0) (2026-12-12)
+
+
+### Features
+
+* **ios:** scaffold apps/ios SwiftUI shell and OpenArtifactsCore SwiftPM package ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 1) ([#4464](https://github.com/open-artifacts-ai/open-artifacts/issues/4464)) ([1d2eeb4](https://github.com/open-artifacts-ai/open-artifacts/commit/1d2eeb42bb8cb39461c937196dd337ca68f5fd5f))
+
 ## [0.449.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.448.1...v0.449.0) (2026-12-12)
 
 
