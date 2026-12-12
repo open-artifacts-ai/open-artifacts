@@ -79,7 +79,12 @@ export {
   recordChatNoticeOutcome,
   unreadChatMessage,
 } from "./chat.js";
-export { ERASE_USER_WORDS_SQL, listUserDecisions } from "./decisions.js";
+export {
+  type DecisionRow,
+  ERASE_USER_WORDS_SQL,
+  listDecisionRows,
+  listUserDecisions,
+} from "./decisions.js";
 export {
   ancestorLevelsQuery,
   type FolderAccess,
@@ -160,6 +165,7 @@ export {
   wantsAsksForMe,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
+export { designBoardInVersion } from "./design-boards.js";
 export { type PinResult, pinPage } from "./pins.js";
 export {
   type LinkedAgentOverrideRow,

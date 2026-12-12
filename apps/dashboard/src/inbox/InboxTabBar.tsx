@@ -6,7 +6,6 @@ import {
   useId,
   useRef,
 } from "react";
-import { useInboxPresetCounts } from "../api/inbox-search";
 import { TabStrip } from "../layout/TabStrip";
 import { INBOX_VIEWS, type InboxViewDef } from "./searchModel";
 
@@ -18,11 +17,6 @@ type ViewId = InboxViewDef["id"];
  */
 let focusOnMount: ViewId | null = null;
 
-/** #4380: eager fetch for the Updates tab badge (unread updates, scope default). */
-const UPDATES_UNREAD_COUNT = [
-  { id: "unread", query: "", scope: "updates" as InboxSearchScope },
-] as const;
-
 /**
  * #4358: Inbox tab bar, `Needs you | Updates | Decisions` (design of record
  * fLCuN8YEirGdSwqj). Needs you and Decisions badges are gold: they count what
@@ -31,6 +25,9 @@ const UPDATES_UNREAD_COUNT = [
  * #4420: the Decisions badge reads `me.inbox.openDecisions` from the `/me`
  * endpoint instead of firing a separate search query, so it matches the
  * needsYou semantics (excluding snoozed/later asks).
+ *
+ * #4550: the Updates badge comes from the caller too (`me.inbox.unreadUpdates`
+ * or the settled Updates search), so it shows on load with no extra fetch.
  */
 export function InboxTabBar({
   scope,
@@ -49,10 +46,9 @@ export function InboxTabBar({
 }) {
   const idPrefix = useId();
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const updatesUnread = useInboxPresetCounts(UPDATES_UNREAD_COUNT, true).unread;
   const counts: Record<ViewId, number | undefined> = {
     needs_you: needsYouCount,
-    updates: updatesCount ?? updatesUnread,
+    updates: updatesCount,
     decisions: openDecisionsCount,
   };
   useEffect(() => {

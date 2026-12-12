@@ -44,7 +44,7 @@ import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
 import { shownName } from "./agent-display.js";
 import { agentsBusyOn, type BusyLookupResult } from "./bus.js";
 import { askerFaces, type CommentViewer, listThread } from "./comments.js";
-import { listMyDecisions } from "./decisions.js";
+import { listMyDecisionsWithLegacy } from "./decisions.js";
 import { isFoldersEnabled } from "./folders.js";
 import { inboxOf } from "./inbox.js";
 import { itemExcerpt } from "./inbox-items.js";
@@ -54,6 +54,12 @@ import { shownEffectiveName } from "./users.js";
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
   excludeMemory?: boolean;
+  /**
+   * Load unread update rows only (the Updates tab's default view): the
+   * MAX_SEARCH_UPDATES window then holds the unread ones, not the newest
+   * rows of any state, so the total matches `/me`'s unreadUpdates (#4550).
+   */
+  unreadUpdatesOnly?: boolean;
   foldersEnabled?: boolean;
   /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
   onThreadLoader?: (
@@ -491,7 +497,17 @@ type CandidateItem = {
   folderTrail: string[];
   searchableText: string;
   outsiderTarget?: OutsiderTarget;
+  /** #4549: a decided decision whose D1 row predates the materialized ask state. */
+  legacy?: true;
 };
+
+/**
+ * #4549: most decided decisions whose `user_words` row predates the
+ * materialized ask state that one request reads from their Durable Objects.
+ * Every other decision is complete from D1, so a Decisions read never fans
+ * out; once the backfill has passed, none are read at all.
+ */
+export const LEGACY_DECISION_HYDRATE_MAX = 24;
 
 function buildSearchableText(
   item: InboxSearchItem,
@@ -592,9 +608,15 @@ async function hydrateDecidedDecisions(
   outsider: boolean,
   candidates: readonly CandidateItem[],
 ): Promise<CandidateItem[]> {
+  // #4549: a member's decision is complete from D1 unless its row predates
+  // the materialized ask state, and only a few of those are read. An outsider
+  // (guest or capped reader) keeps the guest-projected DO read.
+  const needsDo = (c: CandidateItem) => outsider || c.legacy === true;
   const refs: CommentRef[] = [];
   for (const c of candidates) {
+    if (!outsider && refs.length >= LEGACY_DECISION_HYDRATE_MAX) break;
     if (
+      needsDo(c) &&
       c.item.decision?.status === "decided" &&
       c.item.artifact &&
       c.item.decision.threadId &&
@@ -607,9 +629,7 @@ async function hydrateDecidedDecisions(
       });
     }
   }
-  if (refs.length === 0) return [...candidates];
-
-  await loader.load(refs);
+  if (refs.length > 0) await loader.load(refs);
 
   const out: CandidateItem[] = [];
 
@@ -617,6 +637,18 @@ async function hydrateDecidedDecisions(
     const dec = c.item.decision;
     if (dec?.status !== "decided") {
       out.push(c);
+      continue;
+    }
+    if (!needsDo(c)) {
+      // #4549: complete from D1.
+      out.push(
+        c.searchableText
+          ? c
+          : {
+              ...c,
+              searchableText: buildSearchableText(c.item, c.folderTrail),
+            },
+      );
       continue;
     }
 
@@ -1159,6 +1191,7 @@ type RawCandidate = {
   snoozed: boolean;
   decision?: InboxSearchItem["decision"];
   outsiderTarget?: OutsiderTarget;
+  legacy?: true;
 };
 
 async function gatherInboxCandidates(
@@ -1196,15 +1229,21 @@ async function gatherInboxCandidates(
   const [inbox, updateRows, decisions] = await Promise.all([
     inboxPromise,
     needUpdates
-      ? readInboxUpdateRows(env, caller, enrichedOpts)
+      ? readInboxUpdateRows(env, caller, {
+          ...enrichedOpts,
+          unreadOnly: opts.unreadUpdatesOnly === true,
+        })
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
     needDecisions
-      ? listMyDecisions(env, caller, {
+      ? listMyDecisionsWithLegacy(env, caller, {
           ...opts,
           inbox: inboxPromise as Promise<Inbox>,
           enrich: false,
         })
-      : Promise.resolve<{ items: DecisionEntry[] } | null>(null),
+      : Promise.resolve<{
+          items: DecisionEntry[];
+          legacy: Set<string>;
+        } | null>(null),
   ]);
 
   const raw: RawCandidate[] = [];
@@ -1293,7 +1332,10 @@ async function gatherInboxCandidates(
       ) {
         continue;
       }
-      raw.push(decisionEntryToRawItem(entry, openInboxMap, outsider));
+      raw.push({
+        ...decisionEntryToRawItem(entry, openInboxMap, outsider),
+        ...(decisions.legacy.has(entry.id) ? { legacy: true as const } : {}),
+      });
     }
   }
 
@@ -1399,6 +1441,7 @@ async function gatherInboxCandidates(
       folderTrail,
       searchableText,
       ...(r.outsiderTarget ? { outsiderTarget: r.outsiderTarget } : {}),
+      ...(r.legacy ? { legacy: true as const } : {}),
     };
   });
 }
@@ -1879,6 +1922,14 @@ function predictPageGroupedPhase2Candidates(
   return reachable;
 }
 
+/** The query asks for read updates too: is:read, is:done or -is:unread (#4389). */
+function asksForReadUpdates(parsed: ReturnType<typeof parseInboxQuery>) {
+  return (
+    parsed.filters.is.some((v) => v === "read" || v === "done") ||
+    parsed.filters.notIs.includes("unread")
+  );
+}
+
 /**
  * ACL-scoped GitHub-style inbox search (#4145 Slice 1).
  * Supports Q1 qualifiers, Q2 `group=date|page` & 25/page pagination, and Q4
@@ -1895,11 +1946,13 @@ export async function searchInbox(
   const foldersEnabled =
     opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const outsider = isOutsiderViewer(caller);
+  const unreadUpdatesOnly =
+    query.scope === "updates" && !asksForReadUpdates(parsed);
   const candidates = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
-    opts,
+    { ...opts, unreadUpdatesOnly },
     nowMs,
     foldersEnabled,
     outsider,
@@ -2092,15 +2145,12 @@ export async function searchInbox(
 
     // #4389: Updates tab defaults to unread-only unless the user explicitly
     // asks for read/done items via is:read, is:done, or -is:unread.
-    if (query.scope === "updates") {
-      const hasExplicitReadFilter =
-        parsed.filters.is.some((v) => v === "read" || v === "done") ||
-        parsed.filters.notIs.includes("unread");
-      if (!hasExplicitReadFilter) {
-        structurallyMatched = structurallyMatched.filter(
-          (c) => c.item.readAt === null,
-        );
-      }
+    // The rows are already unread-only (loaded so); this keeps the rule for
+    // decision rows and any future source.
+    if (unreadUpdatesOnly) {
+      structurallyMatched = structurallyMatched.filter(
+        (c) => c.item.readAt === null,
+      );
     }
 
     // #4433: needs_you hides snoozed items by default; only visible via

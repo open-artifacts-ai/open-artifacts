@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.465.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.2...v0.465.0) (2026-12-12)
+
+
+### Features
+
+* **design:** artboard-relative pins on Design boards ([#4540](https://github.com/open-artifacts-ai/open-artifacts/issues/4540)) ([#4543](https://github.com/open-artifacts-ai/open-artifacts/issues/4543)) ([16815ff](https://github.com/open-artifacts-ai/open-artifacts/commit/16815ffdccbd8e96cae73d0495cc631a1c6bca81))
+
+## [0.464.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.1...v0.464.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **inbox:** Decisions reads make no Durable Object calls ([#4549](https://github.com/open-artifacts-ai/open-artifacts/issues/4549)) ([#4558](https://github.com/open-artifacts-ai/open-artifacts/issues/4558)) ([52bcbcd](https://github.com/open-artifacts-ai/open-artifacts/commit/52bcbcd1767409ba891a74134102789d4938fe54))
+* **inbox:** Updates count shows on load and never flashes another tab's number ([#4550](https://github.com/open-artifacts-ai/open-artifacts/issues/4550)) ([#4552](https://github.com/open-artifacts-ai/open-artifacts/issues/4552)) ([bb44d21](https://github.com/open-artifacts-ai/open-artifacts/commit/bb44d21c9881393caf104b38476a8eea63db41d4))
+
+## [0.464.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.0...v0.464.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **design:** a 390px load fits the first board, not a camera saved on a wider screen ([#4545](https://github.com/open-artifacts-ai/open-artifacts/issues/4545)) ([#4556](https://github.com/open-artifacts-ai/open-artifacts/issues/4556)) ([bf4ed85](https://github.com/open-artifacts-ai/open-artifacts/commit/bf4ed852bf3cab2edf80979c37abf4033965b2f9))
+
 ## [0.464.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.463.0...v0.464.0) (2026-12-12)
 
 
