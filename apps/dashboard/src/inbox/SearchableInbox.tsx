@@ -135,6 +135,35 @@ function sortLabel(sort: InboxSearchSort): string {
   return SORT_OPTIONS.find((o) => o.value === sort)?.label ?? "Newest first";
 }
 
+/** #4515: true at the phone breakpoint (max-width 640px), live on resize. */
+function usePhoneWidth(): boolean {
+  const query = "(max-width: 640px)";
+  const [phone, setPhone] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia(query).matches,
+  );
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    )
+      return;
+    const mq = window.matchMedia(query);
+    const update = () => setPhone(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return phone;
+}
+
+/** #4515: the phone trigger drops " first" ("Newest", "Oldest", "Unread"). */
+function sortShortLabel(sort: InboxSearchSort): string {
+  return sortLabel(sort).replace(/ first$/, "");
+}
+
 function useDebouncedValue<T>(value: T, delayMs: number): T {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
@@ -793,6 +822,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const savedWrapRef = useRef<HTMLDivElement>(null);
+  const isPhone = usePhoneWidth();
   const savedTriggerRef = useRef<HTMLButtonElement>(null);
   const saveQueryBtnRef = useRef<HTMLButtonElement>(null);
   const openSaveFormBtnRef = useRef<HTMLButtonElement>(null);
@@ -2607,6 +2637,296 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     });
   };
 
+  // #4515: on phones Saved filters joins the title row; on desktop it sits
+  // at the right of the tab bar.
+  const savedFiltersControl = (
+    <div className="oa-ib-saved-wrap" ref={savedWrapRef}>
+      <button
+        ref={savedTriggerRef}
+        type="button"
+        className="oa-ib-saved-trigger"
+        data-inbox-saved-trigger=""
+        aria-expanded={savedOpen}
+        aria-controls={savedOpen ? savedPopoverId : undefined}
+        onClick={() => {
+          setAcOpen(false);
+          setShortcutsOpen(false);
+          setSnoozeTarget(null);
+          setSavedOpen((open) => {
+            if (open) {
+              filterDraftSeqRef.current += 1;
+              deleteReqSeqRef.current += 1;
+              pendingFocusRestoreRef.current = null;
+              setFilterDialog(null);
+              setFilterError(null);
+              setConfirmDeleteId(null);
+            }
+            return !open;
+          });
+        }}
+      >
+        <Bookmark size={12} aria-hidden="true" />
+        <span className="oa-ib-mob-sr">Saved filters</span>
+        {savedFiltersQuery.data && (
+          <span
+            className={`oa-ib-tab-badge${savedFilters.length === 0 ? " oa-ib-mob-hide" : ""}`}
+            data-inbox-saved-count=""
+          >
+            {savedFilters.length}
+          </span>
+        )}
+        <span aria-hidden="true">▾</span>
+      </button>
+
+      {savedOpen && (
+        <div
+          id={savedPopoverId}
+          role="dialog"
+          aria-label="Saved filters"
+          data-inbox-saved-popover=""
+          className="oa-ib-popover oa-ib-saved-popover"
+        >
+          <div className="oa-ib-pop-title">Saved Filters</div>
+          <div className="oa-ib-saved-list" data-inbox-saved-list="">
+            {savedFiltersQuery.isPending && !savedFiltersQuery.data ? (
+              <div
+                className="oa-ib-saved-state"
+                data-inbox-saved-loading=""
+                aria-live="polite"
+              >
+                Loading filters…
+              </div>
+            ) : savedFiltersQuery.isError ? (
+              <div
+                role="alert"
+                className="oa-ib-saved-state error"
+                data-inbox-saved-error=""
+              >
+                <span>Couldn't load saved filters.</span>
+                <button
+                  type="button"
+                  className="oa-ib-btn oa-ib-btn-xs"
+                  onClick={() => void savedFiltersQuery.refetch()}
+                >
+                  Retry
+                </button>
+              </div>
+            ) : savedFilters.length === 0 ? (
+              <div className="oa-ib-saved-state" data-inbox-saved-empty="">
+                No saved filters yet.
+              </div>
+            ) : (
+              savedFilters.map((f) => {
+                const active = activeSavedFilter?.id === f.id;
+                const pinned = pinnedFilterSet.has(f.id);
+                if (confirmDeleteId === f.id) {
+                  return (
+                    <div
+                      key={f.id}
+                      className="oa-ib-saved-confirm"
+                      data-inbox-saved-confirm={f.id}
+                    >
+                      <span>Delete “{f.name}”?</span>
+                      <div className="oa-ib-saved-confirm-btns">
+                        <button
+                          type="button"
+                          className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-danger-soft"
+                          disabled={deleteFilter.isPending}
+                          onClick={() => handleConfirmDeleteFilter(f.id)}
+                        >
+                          {deleteFilter.isPending ? "Deleting…" : "Delete"}
+                        </button>
+                        <button
+                          type="button"
+                          className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                          disabled={deleteFilter.isPending}
+                          onClick={handleCancelDeleteConfirm}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                return (
+                  <div
+                    key={f.id}
+                    data-inbox-saved-row={f.id}
+                    className={`oa-ib-saved-row${active ? " active" : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="oa-ib-saved-row-btn"
+                      data-inbox-saved-filter={f.id}
+                      aria-label={f.name}
+                      aria-pressed={active}
+                      title={f.query}
+                      onClick={() => handleSelectSavedFilter(f)}
+                    >
+                      <div className="oa-ib-saved-name">{f.name}</div>
+                      <div className="oa-ib-saved-q">{f.query}</div>
+                    </button>
+                    <div className="oa-ib-saved-row-acts">
+                      <button
+                        type="button"
+                        className={`oa-ib-saved-mini-btn${pinned ? " pinned" : ""}`}
+                        data-inbox-saved-pin={f.id}
+                        aria-pressed={pinned}
+                        aria-label={
+                          pinned
+                            ? `Unpin ${f.name} from preset bar`
+                            : `Pin ${f.name} to preset bar`
+                        }
+                        title={
+                          pinned ? "Unpin from preset bar" : "Pin to preset bar"
+                        }
+                        onClick={() => togglePinFilter(f.id)}
+                      >
+                        {pinned ? "★" : "☆"}
+                      </button>
+                      <button
+                        ref={(el) => {
+                          if (el) editFilterBtnRefs.current.set(f.id, el);
+                          else editFilterBtnRefs.current.delete(f.id);
+                        }}
+                        type="button"
+                        className="oa-ib-saved-mini-btn"
+                        data-inbox-saved-edit={f.id}
+                        aria-label={`Rename ${f.name}`}
+                        title="Rename or edit filter"
+                        onClick={() => openEditFilter(f)}
+                      >
+                        <Pencil size={12} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="oa-ib-saved-mini-btn danger"
+                        data-inbox-saved-delete={f.id}
+                        aria-label={`Delete ${f.name}`}
+                        title="Delete saved filter"
+                        onClick={() => handleOpenDeleteConfirm(f.id)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="oa-ib-saved-footer">
+            {filterDialog ? (
+              <form
+                className="oa-ib-saved-form"
+                data-inbox-save-popover=""
+                aria-label={
+                  filterDialog.mode === "create"
+                    ? "Save inbox filter"
+                    : "Edit saved inbox filter"
+                }
+                onSubmit={handleSubmitFilter}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeFilterDialog(true);
+                  }
+                }}
+              >
+                <input
+                  ref={filterNameInputRef}
+                  type="text"
+                  data-inbox-save-name=""
+                  className="oa-ib-saved-field"
+                  aria-label="Saved filter name"
+                  placeholder="Filter name (e.g. Prod gates)"
+                  maxLength={INBOX_SAVED_FILTER_NAME_MAX}
+                  disabled={isCurrentDraftSaving}
+                  value={filterName}
+                  onChange={(e) => {
+                    filterDraftSeqRef.current += 1;
+                    setFilterName(e.currentTarget.value);
+                    if (filterError) setFilterError(null);
+                  }}
+                />
+                <input
+                  type="text"
+                  data-inbox-save-query-input=""
+                  className="oa-ib-saved-field mono"
+                  aria-label="Saved filter query"
+                  placeholder="Query (e.g. is:approval agent:live)"
+                  disabled={isCurrentDraftSaving}
+                  value={filterQuery}
+                  onChange={(e) => {
+                    filterDraftSeqRef.current += 1;
+                    setFilterQuery(e.currentTarget.value);
+                    if (filterError) setFilterError(null);
+                  }}
+                />
+                <label className="oa-ib-saved-pin-check">
+                  <input
+                    type="checkbox"
+                    data-inbox-save-pin=""
+                    disabled={isCurrentDraftSaving}
+                    checked={filterPin}
+                    onChange={(e) => {
+                      filterDraftSeqRef.current += 1;
+                      setFilterPin(e.currentTarget.checked);
+                    }}
+                  />
+                  <span>Pin to quick presets bar</span>
+                </label>
+                {filterError && (
+                  <p
+                    role="alert"
+                    className="oa-ib-save-err"
+                    data-inbox-save-error=""
+                  >
+                    {filterError}
+                  </p>
+                )}
+                <div className="oa-ib-saved-form-actions">
+                  <button
+                    type="button"
+                    data-inbox-save-cancel=""
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
+                    disabled={isCurrentDraftSaving}
+                    onClick={() => closeFilterDialog(true)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    data-inbox-save-submit=""
+                    className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
+                    disabled={isFilterSaving}
+                  >
+                    {isFilterSaving
+                      ? "Saving…"
+                      : filterDialog.mode === "create"
+                        ? "Save filter"
+                        : "Save changes"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <button
+                ref={openSaveFormBtnRef}
+                type="button"
+                className="oa-ib-saved-new-btn"
+                data-inbox-open-save-form=""
+                onClick={() => openCreateFilter("open-save-form")}
+              >
+                + Save current filter
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div
       className={`oa-ib-wrap${hasSelection ? " has-selection" : ""}`}
@@ -2626,20 +2946,28 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             <button
               type="button"
               data-inbox-group="date"
+              aria-label="Group: Date"
               aria-pressed={state.group === "date"}
               className={state.group === "date" ? "active" : undefined}
               onClick={() => handleGroupChange("date")}
             >
-              Group: Date
+              <span>
+                <span className="oa-ib-mob-hide">Group: </span>
+                Date
+              </span>
             </button>
             <button
               type="button"
               data-inbox-group="page"
+              aria-label="Group: Page"
               aria-pressed={state.group === "page"}
               className={state.group === "page" ? "active" : undefined}
               onClick={() => handleGroupChange("page")}
             >
-              Group: Page
+              <span>
+                <span className="oa-ib-mob-hide">Group: </span>
+                Page
+              </span>
             </button>
           </div>
 
@@ -2650,6 +2978,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               data-inbox-sort-trigger=""
               aria-haspopup="listbox"
               aria-expanded={sortOpen}
+              aria-label={`Sort: ${sortLabel(state.sort)}`}
               onClick={() => {
                 setAcOpen(false);
                 setSavedOpen(false);
@@ -2659,8 +2988,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               }}
             >
               <ArrowDownUp size={13} aria-hidden="true" />
-              <span className="oa-ib-sort-label">
+              <span className="oa-ib-sort-label oa-ib-mob-hide">
                 Sort: {sortLabel(state.sort)}
+              </span>
+              <span className="oa-ib-sort-label oa-ib-mob-only">
+                {sortShortLabel(state.sort)}
               </span>
               <ChevronDown size={12} aria-hidden="true" />
             </button>
@@ -2705,6 +3037,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               </div>
             )}
           </div>
+
+          {isPhone && savedFiltersControl}
 
           <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
             <button
@@ -2783,290 +3117,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         openDecisionsCount={me?.inbox?.openDecisions}
         onSelect={handleSelectView}
       >
-        <div className="oa-ib-saved-wrap" ref={savedWrapRef}>
-          <button
-            ref={savedTriggerRef}
-            type="button"
-            className="oa-ib-saved-trigger"
-            data-inbox-saved-trigger=""
-            aria-expanded={savedOpen}
-            aria-controls={savedOpen ? savedPopoverId : undefined}
-            onClick={() => {
-              setAcOpen(false);
-              setShortcutsOpen(false);
-              setSnoozeTarget(null);
-              setSavedOpen((open) => {
-                if (open) {
-                  filterDraftSeqRef.current += 1;
-                  deleteReqSeqRef.current += 1;
-                  pendingFocusRestoreRef.current = null;
-                  setFilterDialog(null);
-                  setFilterError(null);
-                  setConfirmDeleteId(null);
-                }
-                return !open;
-              });
-            }}
-          >
-            <Bookmark size={12} aria-hidden="true" />
-            <span>Saved filters</span>
-            {savedFiltersQuery.data && (
-              <span className="oa-ib-tab-badge" data-inbox-saved-count="">
-                {savedFilters.length}
-              </span>
-            )}
-            <span aria-hidden="true">▾</span>
-          </button>
-
-          {savedOpen && (
-            <div
-              id={savedPopoverId}
-              role="dialog"
-              aria-label="Saved filters"
-              data-inbox-saved-popover=""
-              className="oa-ib-popover oa-ib-saved-popover"
-            >
-              <div className="oa-ib-pop-title">Saved Filters</div>
-              <div className="oa-ib-saved-list" data-inbox-saved-list="">
-                {savedFiltersQuery.isPending && !savedFiltersQuery.data ? (
-                  <div
-                    className="oa-ib-saved-state"
-                    data-inbox-saved-loading=""
-                    aria-live="polite"
-                  >
-                    Loading filters…
-                  </div>
-                ) : savedFiltersQuery.isError ? (
-                  <div
-                    role="alert"
-                    className="oa-ib-saved-state error"
-                    data-inbox-saved-error=""
-                  >
-                    <span>Couldn't load saved filters.</span>
-                    <button
-                      type="button"
-                      className="oa-ib-btn oa-ib-btn-xs"
-                      onClick={() => void savedFiltersQuery.refetch()}
-                    >
-                      Retry
-                    </button>
-                  </div>
-                ) : savedFilters.length === 0 ? (
-                  <div className="oa-ib-saved-state" data-inbox-saved-empty="">
-                    No saved filters yet.
-                  </div>
-                ) : (
-                  savedFilters.map((f) => {
-                    const active = activeSavedFilter?.id === f.id;
-                    const pinned = pinnedFilterSet.has(f.id);
-                    if (confirmDeleteId === f.id) {
-                      return (
-                        <div
-                          key={f.id}
-                          className="oa-ib-saved-confirm"
-                          data-inbox-saved-confirm={f.id}
-                        >
-                          <span>Delete “{f.name}”?</span>
-                          <div className="oa-ib-saved-confirm-btns">
-                            <button
-                              type="button"
-                              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-danger-soft"
-                              disabled={deleteFilter.isPending}
-                              onClick={() => handleConfirmDeleteFilter(f.id)}
-                            >
-                              {deleteFilter.isPending ? "Deleting…" : "Delete"}
-                            </button>
-                            <button
-                              type="button"
-                              className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-                              disabled={deleteFilter.isPending}
-                              onClick={handleCancelDeleteConfirm}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div
-                        key={f.id}
-                        data-inbox-saved-row={f.id}
-                        className={`oa-ib-saved-row${active ? " active" : ""}`}
-                      >
-                        <button
-                          type="button"
-                          className="oa-ib-saved-row-btn"
-                          data-inbox-saved-filter={f.id}
-                          aria-label={f.name}
-                          aria-pressed={active}
-                          title={f.query}
-                          onClick={() => handleSelectSavedFilter(f)}
-                        >
-                          <div className="oa-ib-saved-name">{f.name}</div>
-                          <div className="oa-ib-saved-q">{f.query}</div>
-                        </button>
-                        <div className="oa-ib-saved-row-acts">
-                          <button
-                            type="button"
-                            className={`oa-ib-saved-mini-btn${pinned ? " pinned" : ""}`}
-                            data-inbox-saved-pin={f.id}
-                            aria-pressed={pinned}
-                            aria-label={
-                              pinned
-                                ? `Unpin ${f.name} from preset bar`
-                                : `Pin ${f.name} to preset bar`
-                            }
-                            title={
-                              pinned
-                                ? "Unpin from preset bar"
-                                : "Pin to preset bar"
-                            }
-                            onClick={() => togglePinFilter(f.id)}
-                          >
-                            {pinned ? "★" : "☆"}
-                          </button>
-                          <button
-                            ref={(el) => {
-                              if (el) editFilterBtnRefs.current.set(f.id, el);
-                              else editFilterBtnRefs.current.delete(f.id);
-                            }}
-                            type="button"
-                            className="oa-ib-saved-mini-btn"
-                            data-inbox-saved-edit={f.id}
-                            aria-label={`Rename ${f.name}`}
-                            title="Rename or edit filter"
-                            onClick={() => openEditFilter(f)}
-                          >
-                            <Pencil size={12} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="oa-ib-saved-mini-btn danger"
-                            data-inbox-saved-delete={f.id}
-                            aria-label={`Delete ${f.name}`}
-                            title="Delete saved filter"
-                            onClick={() => handleOpenDeleteConfirm(f.id)}
-                          >
-                            ×
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="oa-ib-saved-footer">
-                {filterDialog ? (
-                  <form
-                    className="oa-ib-saved-form"
-                    data-inbox-save-popover=""
-                    aria-label={
-                      filterDialog.mode === "create"
-                        ? "Save inbox filter"
-                        : "Edit saved inbox filter"
-                    }
-                    onSubmit={handleSubmitFilter}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        closeFilterDialog(true);
-                      }
-                    }}
-                  >
-                    <input
-                      ref={filterNameInputRef}
-                      type="text"
-                      data-inbox-save-name=""
-                      className="oa-ib-saved-field"
-                      aria-label="Saved filter name"
-                      placeholder="Filter name (e.g. Prod gates)"
-                      maxLength={INBOX_SAVED_FILTER_NAME_MAX}
-                      disabled={isCurrentDraftSaving}
-                      value={filterName}
-                      onChange={(e) => {
-                        filterDraftSeqRef.current += 1;
-                        setFilterName(e.currentTarget.value);
-                        if (filterError) setFilterError(null);
-                      }}
-                    />
-                    <input
-                      type="text"
-                      data-inbox-save-query-input=""
-                      className="oa-ib-saved-field mono"
-                      aria-label="Saved filter query"
-                      placeholder="Query (e.g. is:approval agent:live)"
-                      disabled={isCurrentDraftSaving}
-                      value={filterQuery}
-                      onChange={(e) => {
-                        filterDraftSeqRef.current += 1;
-                        setFilterQuery(e.currentTarget.value);
-                        if (filterError) setFilterError(null);
-                      }}
-                    />
-                    <label className="oa-ib-saved-pin-check">
-                      <input
-                        type="checkbox"
-                        data-inbox-save-pin=""
-                        disabled={isCurrentDraftSaving}
-                        checked={filterPin}
-                        onChange={(e) => {
-                          filterDraftSeqRef.current += 1;
-                          setFilterPin(e.currentTarget.checked);
-                        }}
-                      />
-                      <span>Pin to quick presets bar</span>
-                    </label>
-                    {filterError && (
-                      <p
-                        role="alert"
-                        className="oa-ib-save-err"
-                        data-inbox-save-error=""
-                      >
-                        {filterError}
-                      </p>
-                    )}
-                    <div className="oa-ib-saved-form-actions">
-                      <button
-                        type="button"
-                        data-inbox-save-cancel=""
-                        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
-                        disabled={isCurrentDraftSaving}
-                        onClick={() => closeFilterDialog(true)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        data-inbox-save-submit=""
-                        className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-primary"
-                        disabled={isFilterSaving}
-                      >
-                        {isFilterSaving
-                          ? "Saving…"
-                          : filterDialog.mode === "create"
-                            ? "Save filter"
-                            : "Save changes"}
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <button
-                    ref={openSaveFormBtnRef}
-                    type="button"
-                    className="oa-ib-saved-new-btn"
-                    data-inbox-open-save-form=""
-                    onClick={() => openCreateFilter("open-save-form")}
-                  >
-                    + Save current filter
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+        {isPhone ? null : savedFiltersControl}
       </InboxTabBar>
 
       {/* Row 3: Distinct Flat Filter Bar with Funnel Icon, Contextual Save & Autocomplete */}
@@ -3505,9 +3556,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   Showing {startIdx}-{endIdx} of {total}
                   {state.sort !== "newest" &&
                     ` · sorted by ${sortLabel(state.sort)}`}
-                  {splitMeta?.enabled
-                    ? ` · ${splitMeta.liveCount} live, ${splitMeta.awayCount} away`
-                    : ""}
+                  {splitMeta?.enabled && (
+                    <span className="oa-ib-mob-hide">
+                      {` · ${splitMeta.liveCount} live, ${splitMeta.awayCount} away`}
+                    </span>
+                  )}
                 </span>
               )}
             </div>
