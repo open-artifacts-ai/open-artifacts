@@ -59,6 +59,7 @@ const mount = (
   mode = "read-only",
   artboard = board.id,
   value: NonNullable<DesignSource["native"]> = native,
+  pinned = false,
 ) => {
   lastClient.setQueryData<Me>(qk.me, {
     ...fixtures.me,
@@ -86,7 +87,14 @@ const mount = (
       imageBase="https://content.example.test/c/abc/"
       selection={{ page: value.layout.value[0]?.id, artboard }}
       onSelect={vi.fn()}
-      cameras={[{}, vi.fn()] as never}
+      cameras={
+        [
+          pinned
+            ? { [value.layout.value[0]?.id ?? ""]: { x: 32, y: 48, scale: 1 } }
+            : {},
+          vi.fn(),
+        ] as never
+      }
       shown
       compact={false}
       commentsOpen={false}
@@ -225,3 +233,48 @@ it.each([
     else expect(item).not.toHaveAttribute("aria-disabled");
   },
 );
+
+const HINT = "[data-design-canvas-hint='interactive']";
+const secondId = "33333333-3333-4333-8333-333333333333";
+
+it("flag on: the HTML board shows a kind badge and its src, the plain board does not", () => {
+  const { container } = mount(both, "read-only", board.id, native, true);
+  const badges = container.querySelectorAll("[data-design-board-kind='html']");
+  expect(badges).toHaveLength(1);
+  expect(badges[0]?.textContent).toBe("HTML · 320×200");
+  expect(container.querySelector("[data-design-board-src]")?.textContent).toBe(
+    "artboards/hero.html",
+  );
+  expect(container.querySelector("[data-html-shield-chip]")).not.toBeNull();
+});
+
+it("flag on: activating a board shows the hint, dims siblings and Esc clears both", () => {
+  const { container } = mount(both);
+  expect(container.querySelector(HINT)).toBeNull();
+  fireEvent.doubleClick(
+    container.querySelector("[data-html-shield]") as Element,
+  );
+  expect(container.querySelector(HINT)?.textContent).toContain(
+    "Interactive: Hero (shield off)",
+  );
+  expect(container.querySelector("[data-html-active]")).not.toBeNull();
+  const dimmed = container.querySelectorAll("[data-html-dimmed]");
+  expect(dimmed).toHaveLength(1);
+  expect(dimmed[0]?.id).toBe(`board-${secondId}`);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(container.querySelector(HINT)).toBeNull();
+  expect(container.querySelector("[data-html-dimmed]")).toBeNull();
+});
+
+it("flag off: none of the html chrome hooks exist", () => {
+  const { container } = mount({ "design.enabled": true });
+  for (const hook of [
+    "[data-design-board-kind]",
+    "[data-design-board-src]",
+    "[data-html-shield-chip]",
+    "[data-html-dimmed]",
+    "[data-html-active]",
+    HINT,
+  ])
+    expect(container.querySelector(hook)).toBeNull();
+});

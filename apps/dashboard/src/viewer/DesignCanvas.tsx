@@ -3499,6 +3499,21 @@ export function DesignCanvas({
         </aside>
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
+        {htmlEnabled && activeHtml && !compact && (
+          <div
+            role="status"
+            data-design-canvas-hint="interactive"
+            className="oa-design-canvas-hint"
+          >
+            <span>
+              <strong>Interactive:</strong>{" "}
+              {artboards.find((board) => board.id === activeHtml)?.name} (shield
+              off)
+            </span>
+            <kbd>Esc</kbd>
+            <span className="text-muted-foreground">to pan canvas</span>
+          </div>
+        )}
         <div className="absolute top-3 right-4 z-30">
           <DesignZoom
             scale={viewport.scale}
@@ -3856,6 +3871,11 @@ export function DesignCanvas({
                   aria-label={artboard.name}
                   data-artboard-position={`${rect.x},${rect.y}`}
                   data-artboard-size={`${rect.width},${rect.height}`}
+                  data-html-dimmed={
+                    htmlEnabled && activeHtml && activeHtml !== artboard.id
+                      ? ""
+                      : undefined
+                  }
                   className={`absolute ${hand ? "" : "pointer-events-auto"} ${transient ? "z-20" : selectedArtboard === artboard.id ? "z-10" : ""}`}
                   style={{
                     left: position.x,
@@ -3892,6 +3912,25 @@ export function DesignCanvas({
                         {artboard.device}
                       </span>
                     )}
+                    {htmlEnabled &&
+                      isDesignHtmlArtboard(artboard) &&
+                      viewport.scale >= 0.65 && (
+                        <>
+                          <span
+                            data-design-board-kind="html"
+                            className="oa-design-board-kind"
+                          >
+                            HTML · {Math.round(size.width)}×
+                            {Math.round(size.height)}
+                          </span>
+                          <span
+                            data-design-board-src=""
+                            className="truncate font-normal text-muted-foreground"
+                          >
+                            {artboard.src}
+                          </span>
+                        </>
+                      )}
                   </Button>
                   {isDesignHtmlArtboard(artboard) ? (
                     <HtmlArtboardFrame
@@ -3905,6 +3944,9 @@ export function DesignCanvas({
                       imageBase={imageBase}
                       live={htmlEnabled && liveHtml.has(artboard.id)}
                       active={activeHtml === artboard.id}
+                      chrome={htmlEnabled}
+                      scale={viewport.scale}
+                      selected={selectedArtboard === artboard.id}
                       outline={
                         selectedArtboard === artboard.id
                           ? 2 / viewport.scale

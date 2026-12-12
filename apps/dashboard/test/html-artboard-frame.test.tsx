@@ -6,10 +6,14 @@ import { HtmlArtboardFrame } from "../src/viewer/HtmlArtboardFrame";
 const BASE = "https://content.example.test/c/abc/";
 
 function Harness({
+  chrome = false,
+  selected = false,
   live = true,
   onSelect = vi.fn(),
   start = false,
 }: {
+  chrome?: boolean;
+  selected?: boolean;
   live?: boolean;
   onSelect?: () => void;
   start?: boolean;
@@ -27,6 +31,8 @@ function Harness({
         height={400}
         imageBase={BASE}
         live={live}
+        chrome={chrome}
+        selected={selected}
         active={active}
         onSelect={onSelect}
         onActivate={() => setActive(true)}
@@ -112,4 +118,34 @@ it("drops an active board that leaves the live set", () => {
   expect(frame()).not.toBeNull();
   rerender(<Harness start live={false} />);
   expect(frame()).toBeNull();
+});
+
+const chip = () => document.querySelector("[data-html-shield-chip]");
+
+it("chrome on: the shield has a chip whose text follows selection", () => {
+  const ref = render(<Harness chrome selected />);
+  expect(shield()?.className).toContain("cursor-grab");
+  expect(chip()?.textContent).toBe("Shield on · Double-click to interact");
+  ref.unmount();
+  render(<Harness chrome />);
+  expect(chip()?.textContent).toBe("Shield on");
+});
+
+it("chrome off: no chip and no grab cursor", () => {
+  render(<Harness selected />);
+  expect(chip()).toBeNull();
+  expect(shield()?.className).toBe("absolute inset-0");
+  expect(document.querySelector("[data-html-active]")).toBeNull();
+});
+
+it("chrome on: data-html-active appears after a double click, off it never does", () => {
+  const ref = render(<Harness chrome />);
+  expect(document.querySelector("[data-html-active]")).toBeNull();
+  fireEvent.doubleClick(shield() as Element);
+  expect(document.querySelector("[data-html-active]")).not.toBeNull();
+  expect(chip()).toBeNull();
+  ref.unmount();
+  render(<Harness />);
+  fireEvent.doubleClick(shield() as Element);
+  expect(document.querySelector("[data-html-active]")).toBeNull();
 });

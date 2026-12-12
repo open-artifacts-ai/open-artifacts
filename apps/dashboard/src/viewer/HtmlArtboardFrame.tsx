@@ -26,6 +26,9 @@ export function HtmlArtboardFrame({
   live,
   active,
   outline,
+  chrome = false,
+  scale = 1,
+  selected = false,
   onSelect,
   onActivate,
   onDeactivate,
@@ -39,6 +42,12 @@ export function HtmlArtboardFrame({
   live: boolean;
   active: boolean;
   outline?: number;
+  /** The html-artboards chrome (shield chip, active ring) is drawn. */
+  chrome?: boolean;
+  /** Canvas scale, so the chip and ring keep a constant screen size. */
+  scale?: number;
+  /** This board is the selected one (the chip then names the gesture). */
+  selected?: boolean;
   onSelect: () => void;
   onActivate: (id: string) => void;
   onDeactivate: () => void;
@@ -109,8 +118,17 @@ export function HtmlArtboardFrame({
     <div
       ref={wrapper}
       data-artboard-content
+      data-html-active={chrome && active ? "" : undefined}
       className="relative overflow-clip rounded-md border border-border bg-white"
-      style={style}
+      style={
+        chrome && active
+          ? {
+              ...style,
+              borderColor: "var(--oa-accent)",
+              boxShadow: `0 0 0 ${2 / scale}px var(--oa-accent)`,
+            }
+          : style
+      }
     >
       <iframe
         ref={frame}
@@ -126,10 +144,20 @@ export function HtmlArtboardFrame({
         // biome-ignore lint/a11y/useKeyWithClickEvents: see above.
         <div
           data-html-shield=""
-          className="absolute inset-0"
+          className={`absolute inset-0${chrome ? " cursor-grab" : ""}`}
           onClick={onSelect}
           onDoubleClick={() => onActivate(id)}
-        />
+        >
+          {chrome && (
+            <span
+              data-html-shield-chip=""
+              className="oa-design-shield-chip"
+              style={{ fontSize: Math.max(10.5, 10.5 / scale) }}
+            >
+              {selected ? "Shield on · Double-click to interact" : "Shield on"}
+            </span>
+          )}
+        </div>
       )}
     </div>
   );
