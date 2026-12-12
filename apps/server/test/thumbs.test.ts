@@ -37,6 +37,7 @@ import {
   captureDesignBoard,
   captureThumbnail,
   HTML_READY,
+  IMAGE_READY,
   THUMB,
   type ThumbResult,
 } from "../src/services/thumbs.js";
@@ -1726,5 +1727,46 @@ describe("html readiness for react-v1 pages", () => {
   });
   it("gives up waiting after a bounded time", () => {
     expect(ready({ react: true, attr: false, now: 7_000 })).toBe(true);
+  });
+});
+
+// #4263: an SVG image artifact was shot blank before its <img> had painted.
+describe("image readiness", () => {
+  const ready = (o: {
+    attr: boolean;
+    images: { complete: boolean; naturalWidth: number; w: number; h: number }[];
+  }) =>
+    new Function("document", `return ${IMAGE_READY}`)({
+      documentElement: {
+        hasAttribute: (a: string) => o.attr && a === "data-oa-rendered",
+      },
+      images: o.images.map((i) => ({
+        complete: i.complete,
+        naturalWidth: i.naturalWidth,
+        getBoundingClientRect: () => ({ width: i.w, height: i.h }),
+      })),
+    });
+  const loaded = { complete: true, naturalWidth: 300, w: 1168, h: 584 };
+
+  it("waits for the renderer's marker", () => {
+    expect(ready({ attr: false, images: [loaded] })).toBe(false);
+    expect(ready({ attr: true, images: [loaded] })).toBe(true);
+  });
+  it("waits for every image to be complete", () => {
+    expect(
+      ready({ attr: true, images: [{ ...loaded, complete: false }] }),
+    ).toBe(false);
+    expect(
+      ready({ attr: true, images: [{ ...loaded, naturalWidth: 0 }] }),
+    ).toBe(false);
+  });
+  it("waits for a non-zero rendered size", () => {
+    expect(ready({ attr: true, images: [{ ...loaded, w: 0, h: 0 }] })).toBe(
+      false,
+    );
+    expect(ready({ attr: true, images: [{ ...loaded, h: 0 }] })).toBe(false);
+  });
+  it("is ready when the not-shown note replaced the image", () => {
+    expect(ready({ attr: true, images: [] })).toBe(true);
   });
 });

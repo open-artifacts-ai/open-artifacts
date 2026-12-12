@@ -100,6 +100,15 @@ export const HTML_READY =
   " && (!document.querySelector('script[src*=\"/_oa/react-v1/\"]')" +
   ' || document.documentElement.hasAttribute("data-oa-ready")' +
   ` || performance.now() > ${REACT_READY_MS})`;
+// The renderer sets data-oa-rendered once the <img> has loaded, decoded and
+// painted; also require every image complete with a non-zero rendered box (a
+// viewBox-only SVG that has not laid out yet is 0 x 0). A failed image is
+// replaced by the not-shown note, so there is no <img> left to wait for.
+export const IMAGE_READY =
+  'document.documentElement.hasAttribute("data-oa-rendered")' +
+  " && Array.from(document.images).every((i) => {" +
+  " const r = i.getBoundingClientRect();" +
+  " return i.complete && i.naturalWidth > 0 && r.width > 0 && r.height > 0; })";
 const READY: Record<string, string> = {
   html: HTML_READY,
   slides: HTML_READY,
@@ -107,7 +116,7 @@ const READY: Record<string, string> = {
   code: 'document.documentElement.hasAttribute("data-oa-rendered")',
   pdf: 'document.documentElement.hasAttribute("data-oa-rendered") && !!document.querySelector(".page canvas, .oa-error")',
   // #4263: an SVG artifact, shown by the renderer as an <img> (no script runs).
-  image: 'document.documentElement.hasAttribute("data-oa-rendered")',
+  image: IMAGE_READY,
 };
 
 const sameOrigin = (u: string, origin: string) => {

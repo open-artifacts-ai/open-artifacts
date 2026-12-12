@@ -7,7 +7,7 @@ import {
   textOf,
   unpreviewableHtml,
 } from "../src/code";
-import { renderImage } from "../src/image";
+import { IMAGE_PAINT_MS, renderImage } from "../src/image";
 import { prepareMarkdown, renderMarkdown } from "../src/markdown";
 import { truncateUtf8, versionFromPath } from "../src/shell";
 import { applyTheme, watchShellTheme } from "../src/theme";
@@ -362,6 +362,52 @@ describe("renderImage", () => {
     img.dispatchEvent(new Event("load"));
     await done;
     expect(root.querySelector(".oa-image img")).not.toBeNull();
+  });
+
+  it("resolves only after the image has decoded and a frame has run", async () => {
+    const root = document.createElement("div");
+    let finishDecode: () => void = () => {};
+    const raf: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      raf.push(cb);
+      return raf.length;
+    });
+    try {
+      const done = renderImage("https://c.test/v1/a.svg", "a.svg", root);
+      const img = root.querySelector("img") as HTMLImageElement;
+      img.decode = () => new Promise<void>((r) => (finishDecode = r));
+      let resolved = false;
+      void done.then(() => (resolved = true));
+      img.dispatchEvent(new Event("load"));
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+      finishDecode();
+      await vi.waitFor(() => expect(raf.length).toBe(1));
+      expect(resolved).toBe(false);
+      raf.shift()?.(0);
+      await vi.waitFor(() => expect(raf.length).toBe(1));
+      expect(resolved).toBe(false);
+      raf.shift()?.(0);
+      await done;
+      expect(resolved).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("gives up waiting for the decode after IMAGE_PAINT_MS", async () => {
+    vi.useFakeTimers();
+    try {
+      const root = document.createElement("div");
+      const done = renderImage("https://c.test/v1/a.svg", "a.svg", root);
+      const img = root.querySelector("img") as HTMLImageElement;
+      img.decode = () => new Promise<void>(() => {});
+      img.dispatchEvent(new Event("load"));
+      await vi.advanceTimersByTimeAsync(IMAGE_PAINT_MS);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an image that can't decode shows the note with Download", async () => {
