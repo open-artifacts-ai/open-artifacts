@@ -916,6 +916,29 @@ function ContextMenuPopover({
       onClose({ restoreFocus: true });
     } else if (e.key === "Tab") {
       onClose({ restoreFocus: false });
+    } else if (
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      !e.nativeEvent?.isComposing &&
+      e.key !== "Enter" &&
+      e.key !== " "
+    ) {
+      const matched = flatItems.find((item) => {
+        if (!item.shortcut || item.disabled) return false;
+        const sc = item.shortcut;
+        if (sc === "⌫") return e.key === "Backspace" || e.key === "Delete";
+        if (sc.startsWith("F") && sc.length > 1) return e.key === sc;
+        if (sc.length === 1)
+          return e.key.toLowerCase() === sc.toLowerCase() && !e.shiftKey;
+        return false;
+      });
+      if (matched) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose({ restoreFocus: false });
+        matched.onSelect();
+      }
     }
   };
 
