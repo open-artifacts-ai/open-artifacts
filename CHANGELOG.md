@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.460.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.459.1...v0.460.0) (2026-12-12)
+
+
+### Features
+
+* **design:** HTML artboard Studio chrome behind design.html_artboards ([#4246](https://github.com/open-artifacts-ai/open-artifacts/issues/4246) Slice 2a) ([#4527](https://github.com/open-artifacts-ai/open-artifacts/issues/4527)) ([6e49548](https://github.com/open-artifacts-ai/open-artifacts/commit/6e4954805f04d5d7c43a801941ecdf5ef0800e5e))
+
 ## [0.459.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.459.0...v0.459.1) (2026-12-12)
 
 
