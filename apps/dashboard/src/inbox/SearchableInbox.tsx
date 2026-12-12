@@ -17,6 +17,7 @@ import {
   parseInboxQuery,
 } from "@oa/shared";
 import { Skeleton } from "@oa/ui/shadcn";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowDownUp,
@@ -46,6 +47,7 @@ import {
 import { ApiClientError } from "../api/client";
 import { useWithdrawAsk } from "../api/comments";
 import {
+  inboxSearchKeys,
   useCreateInboxFilter,
   useDeleteInboxFilter,
   useInboxBulkTriage,
@@ -55,11 +57,12 @@ import {
   useInboxSearch,
   useUpdateInboxFilter,
 } from "../api/inbox-search";
+import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { AppMark } from "../bus/AgentApp";
 import { RoleCard } from "../bus/RoleCard";
-import { browserTimeZone, useMarkRead } from "../foryou/api";
+import { browserTimeZone, inboxKey, useMarkRead } from "../foryou/api";
 import {
   agoText,
   askQuestion,
@@ -67,6 +70,7 @@ import {
   waitMs,
   waitText,
 } from "../foryou/model";
+import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
@@ -312,6 +316,7 @@ function InboxWithdrawBtn({
   commentId: string;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const qc = useQueryClient();
   const withdraw = useWithdrawAsk(artifactId);
   if (withdraw.isPending)
     return (
@@ -332,6 +337,7 @@ function InboxWithdrawBtn({
     return (
       <button
         type="button"
+        data-inbox-row-withdraw=""
         className="oa-ib-btn oa-ib-btn-xs oa-ib-btn-ghost"
         onClick={(e) => {
           e.stopPropagation();
@@ -350,7 +356,23 @@ function InboxWithdrawBtn({
         style={{ color: "var(--oa-ib-danger)" }}
         onClick={(e) => {
           e.stopPropagation();
-          withdraw.mutate({ thread: threadId, comment: commentId });
+          withdraw.mutate(
+            { thread: threadId, comment: commentId },
+            {
+              onSuccess: () => {
+                setConfirming(false);
+                void qc.invalidateQueries({
+                  queryKey: inboxSearchKeys.lists(),
+                });
+                void qc.invalidateQueries({
+                  queryKey: inboxSearchKeys.allFacets(),
+                });
+                void qc.invalidateQueries({ queryKey: inboxKey });
+                void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+                toast({ title: "Ask withdrawn", tone: "success" });
+              },
+            },
+          );
         }}
       >
         Yes
@@ -587,13 +609,23 @@ function InboxRow({
         {item.canWithdraw &&
           item.kind === "ask" &&
           item.artifact &&
-          item.decision && (
-            <InboxWithdrawBtn
-              artifactId={item.artifact.id}
-              threadId={item.decision.threadId}
-              commentId={item.decision.commentId}
-            />
-          )}
+          (() => {
+            const target =
+              item.withdrawTarget ??
+              (item.decision
+                ? {
+                    threadId: item.decision.threadId,
+                    commentId: item.decision.commentId,
+                  }
+                : null);
+            return target ? (
+              <InboxWithdrawBtn
+                artifactId={item.artifact.id}
+                threadId={target.threadId}
+                commentId={target.commentId}
+              />
+            ) : null;
+          })()}
         {item.snoozed ? (
           <button
             type="button"

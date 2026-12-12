@@ -1070,6 +1070,12 @@ export const InboxSearchItemSchema = InboxItemSchema.safeExtend({
   snoozed: z.boolean(),
   snoozedUntil: z.string().nullable().optional(),
   canWithdraw: z.boolean().optional(),
+  withdrawTarget: z
+    .object({
+      threadId: z.string(),
+      commentId: z.string(),
+    })
+    .optional(),
   agentState: z.enum(["live", "away"]).nullable(),
   agentHarness: z.string().nullable(),
   liveBucket: z.enum(["live", "away"]).optional(),

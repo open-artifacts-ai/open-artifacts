@@ -260,6 +260,8 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     const askItem = res.items.find((i) => i.id === askId);
     expect(askItem).toBeDefined();
     expect(askItem?.canWithdraw).toBe(true);
+    expect(askItem?.withdrawTarget?.threadId).toBeTruthy();
+    expect(askItem?.withdrawTarget?.commentId).toBeTruthy();
   });
 
   it("splitLiveAway counts exclude snoozed items", async () => {

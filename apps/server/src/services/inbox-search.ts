@@ -1350,10 +1350,20 @@ async function gatherInboxCandidates(
       ? (projectMap.get(r.base.artifact.id) ?? null)
       : null;
 
+    const withdrawThreadId =
+      r.decision?.threadId ||
+      (r.base.kind === "ask" ? threadParam(r.base.href) : "");
+    const withdrawCommentId =
+      r.decision?.commentId ||
+      (r.base.kind === "ask" && r.base.id.startsWith("ask:")
+        ? r.base.id.slice("ask:".length)
+        : "");
     const canWithdraw =
+      !outsider &&
       r.base.kind === "ask" &&
       r.base.actor?.me === true &&
-      r.decision?.status === "open";
+      (r.scope === "needs_you" || r.decision?.status === "open") &&
+      Boolean(withdrawThreadId && withdrawCommentId);
 
     const item: InboxSearchItem = {
       ...r.base,
@@ -1366,7 +1376,15 @@ async function gatherInboxCandidates(
         : {}),
       agentState,
       agentHarness,
-      ...(canWithdraw ? { canWithdraw: true } : {}),
+      ...(canWithdraw
+        ? {
+            canWithdraw: true,
+            withdrawTarget: {
+              threadId: withdrawThreadId,
+              commentId: withdrawCommentId,
+            },
+          }
+        : {}),
       ...(r.decision ? { decision: r.decision } : {}),
     };
 
