@@ -2662,6 +2662,11 @@ function Viewer({
                     }
                     comments={commentsButton}
                     asks={asksButton}
+                    onAttachments={
+                      attachmentsEnabled && authed
+                        ? () => setPanel(true, "attachments")
+                        : undefined
+                    }
                     titleReadOnly={docTitleReadOnly}
                     freshTitle={freshDoc}
                     onFreshTitleEnter={
