@@ -25,6 +25,8 @@ public final class InboxModel {
   /// Asks answered from the feed this session: item id -> option label.
   public private(set) var answered: [String: String] = [:]
   public var segment: Segment = .needsYou
+  /// A failed answer, snooze or done, shown as a dismissible banner over the list.
+  public var actionError: String?
 
   public struct AskRef: Sendable, Equatable {
     public let artifactId: String
@@ -47,8 +49,12 @@ public final class InboxModel {
     }
   }
 
-  /// The Needs you badge: open items still waiting on the person.
-  public var badgeCount: Int { max(0, needsYouCount - answered.count) }
+  /// The Needs you badge: open items still waiting on the person. Only
+  /// answers for items the server still lists count against it.
+  public var badgeCount: Int {
+    let pending = needsYou.filter { answered[$0.id] != nil }.count
+    return max(0, needsYouCount - pending)
+  }
 
   public func load() async {
     if state == .idle { state = .loading }
@@ -58,10 +64,20 @@ public final class InboxModel {
       updates = inbox.updates.filter { $0.kind != "decision" }
       decisions = inbox.updates.filter { $0.kind == "decision" }
       needsYouCount = inbox.counts.needsYou
+      // Forget answers and picks for items the server no longer lists.
+      let live = Set(needsYou.map(\.id))
+      answered = answered.filter { live.contains($0.key) }
+      picked = picked.filter { live.contains($0.key) }
+      asks = asks.filter { live.contains($0.key) }
       state = .loaded
       await loadAsks()
     } catch {
-      state = .failed(Self.message(for: error))
+      // With items on screen, a failed refresh is a banner, not a blank page.
+      if state == .loaded, !(needsYou.isEmpty && updates.isEmpty && decisions.isEmpty) {
+        actionError = "Couldn't refresh. \(Self.message(for: error))"
+      } else {
+        state = .failed(Self.message(for: error))
+      }
     }
   }
 
@@ -85,40 +101,73 @@ public final class InboxModel {
     picked[itemId] = optionId
   }
 
+  /// Only the decider answers inline; anyone else opens the page (#2381).
+  public func canAnswerInline(itemId: String) -> Bool {
+    asks[itemId]?.ask.role == "decide"
+  }
+
   @discardableResult
   public func sendAnswer(itemId: String) async -> Bool {
-    guard let ref = asks[itemId], let optionId = picked[itemId] else { return false }
+    guard let ref = asks[itemId], ref.ask.role == "decide", let optionId = picked[itemId] else { return false }
     do {
       try await source.answerAsk(
         artifactId: ref.artifactId, threadId: ref.threadId, commentId: ref.commentId, optionId: optionId
       )
       answered[itemId] = ref.ask.options.first(where: { $0.id == optionId })?.label ?? optionId
+      actionError = nil
       return true
     } catch {
-      state = .failed(Self.message(for: error))
+      actionError = "Your answer wasn't sent. \(Self.message(for: error))"
       return false
     }
   }
 
   public func snooze(_ item: InboxItem) async {
     guard Presentation.allowsSwipeActions(item) else { return }
-    remove(item.id)
-    try? await source.snoozeInboxItem(id: item.id)
+    let snapshot = remove(item.id)
+    do {
+      try await source.snoozeInboxItem(id: item.id)
+    } catch {
+      restore(snapshot)
+      actionError = "Couldn't snooze that. \(Self.message(for: error))"
+    }
   }
 
   public func markDone(_ item: InboxItem) async {
     guard Presentation.allowsSwipeActions(item) else { return }
-    remove(item.id)
-    try? await source.markInboxDone(ids: [item.id])
+    let snapshot = remove(item.id)
+    do {
+      try await source.markInboxDone(ids: [item.id])
+    } catch {
+      restore(snapshot)
+      actionError = "Couldn't mark that done. \(Self.message(for: error))"
+    }
   }
 
-  private func remove(_ id: String) {
+  private struct Snapshot {
+    let needsYou: [InboxItem]
+    let updates: [InboxItem]
+    let decisions: [InboxItem]
+    let needsYouCount: Int
+  }
+
+  private func remove(_ id: String) -> Snapshot {
+    let snapshot = Snapshot(needsYou: needsYou, updates: updates, decisions: decisions, needsYouCount: needsYouCount)
     if needsYou.contains(where: { $0.id == id }) {
       needsYou.removeAll { $0.id == id }
       needsYouCount = max(0, needsYouCount - 1)
     }
     updates.removeAll { $0.id == id }
     decisions.removeAll { $0.id == id }
+    return snapshot
+  }
+
+  /// Put an optimistically removed item back where it was.
+  private func restore(_ s: Snapshot) {
+    needsYou = s.needsYou
+    updates = s.updates
+    decisions = s.decisions
+    needsYouCount = s.needsYouCount
   }
 
   static func message(for error: Error) -> String {
@@ -156,7 +205,8 @@ public final class LibraryModel {
     if state == .idle { state = .loading }
     do {
       async let f = source.topFolders()
-      async let r = source.recentArtifacts(query: nil, format: format)
+      let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+      async let r = source.recentArtifacts(query: q.isEmpty ? nil : q, format: format)
       let (fp, rp) = try await (f, r)
       folders = fp.items
       recent = rp.items

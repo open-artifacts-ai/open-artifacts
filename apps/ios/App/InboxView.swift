@@ -87,6 +87,15 @@ struct InboxView: View {
     .scrollContentBackground(.hidden)
     .contentMargins(.bottom, 18, for: .scrollContent)
     .refreshable { await model.load() }
+    .safeAreaInset(edge: .top, spacing: 0) {
+      if let message = model.actionError {
+        ActionErrorBanner(message: message) { model.actionError = nil }
+          .padding(.horizontal, 16)
+          .padding(.bottom, 6)
+          .transition(.move(edge: .top).combined(with: .opacity))
+      }
+    }
+    .animation(.snappy(duration: 0.2), value: model.actionError)
   }
 
   @ViewBuilder private func row(_ item: InboxItem) -> some View {
@@ -94,6 +103,7 @@ struct InboxView: View {
       AskInboxCard(
         item: item,
         ask: model.asks[item.id]?.ask,
+        canDecide: model.canAnswerInline(itemId: item.id),
         picked: model.picked[item.id],
         answered: model.answered[item.id],
         onPick: { model.pick(itemId: item.id, optionId: $0) },
@@ -162,6 +172,8 @@ private struct CardTopRow: View {
 struct AskInboxCard: View {
   let item: InboxItem
   let ask: CommentAsk?
+  /// Only the decider gets options and Send answer; others open the page.
+  let canDecide: Bool
   let picked: String?
   let answered: String?
   let onPick: (String) -> Void
@@ -193,7 +205,7 @@ struct AskInboxCard: View {
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(OA.successSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-      } else if let ask, !ask.options.isEmpty {
+      } else if let ask, !ask.options.isEmpty, canDecide {
         VStack(spacing: 7) {
           ForEach(ask.options) { option in
             AskOptionRow(label: option.label, picked: picked == option.id) { onPick(option.id) }
@@ -209,8 +221,15 @@ struct AskInboxCard: View {
         }
         .padding(.top, 2)
       } else {
+        if ask != nil, !canDecide {
+          Text("Someone else decides this one; you can weigh in on the page.")
+            .font(.oa(12.5))
+            .foregroundStyle(OA.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
         HStack {
-          Button("Open page to answer", action: onInspect).buttonStyle(OAButtonStyle())
+          Button(ask != nil && !canDecide ? "Inspect page" : "Open page to answer", action: onInspect)
+            .buttonStyle(OAButtonStyle())
           Spacer()
         }
         .padding(.top, 2)
@@ -278,6 +297,30 @@ struct UpdateInboxCard: View {
         .padding(.top, 2)
       }
     }
+  }
+}
+
+/// A failed answer, snooze or done: says what happened, dismissible.
+struct ActionErrorBanner: View {
+  let message: String
+  let onDismiss: () -> Void
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: "exclamationmark.circle").font(.system(size: 13, weight: .semibold))
+      Text(message).font(.oa(12.5, .medium)).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 4)
+      Button(action: onDismiss) {
+        Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Dismiss")
+    }
+    .foregroundStyle(OA.danger)
+    .padding(.vertical, 9)
+    .padding(.horizontal, 11)
+    .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .accessibilityElement(children: .combine)
   }
 }
 
