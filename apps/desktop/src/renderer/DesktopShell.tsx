@@ -12,6 +12,7 @@ import { Titlebar } from "./components/Titlebar.tsx";
 import { TrayPopover } from "./components/TrayPopover.tsx";
 import { UpdatePopover } from "./components/UpdatePopover.tsx";
 import { useDismissablePopover } from "./hooks/useDialogFocusTrap.ts";
+import type { NativeChrome } from "./native-chrome.ts";
 import type {
   ConnectorItemState,
   DesktopOs,
@@ -33,6 +34,8 @@ export type DesktopChromeScreen =
 export interface DesktopShellProps {
   os: DesktopOs;
   theme: DesktopTheme;
+  /** Set when the operating system draws the window buttons itself (macOS Electron window). */
+  nativeChrome?: NativeChrome;
   screen: DesktopChromeScreen;
   signInMode?: SignInMode;
   signInServerError?: string | null;
@@ -97,6 +100,7 @@ export interface DesktopShellProps {
 export function DesktopShell({
   os,
   theme,
+  nativeChrome = null,
   screen,
   signInMode = "input",
   signInServerError = null,
@@ -199,6 +203,14 @@ export function DesktopShell({
   }, [theme, os]);
 
   useEffect(() => {
+    if (nativeChrome) {
+      document.documentElement.setAttribute("data-native-chrome", nativeChrome);
+    } else {
+      document.documentElement.removeAttribute("data-native-chrome");
+    }
+  }, [nativeChrome]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         if (showQuitGuard) return;
@@ -215,17 +227,7 @@ export function DesktopShell({
 
   if (screen === "signin") {
     return (
-      <main
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-        }}
-        data-os={os}
-        data-theme={theme}
-      >
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
         <SignInView
           os={os}
           theme={theme}
@@ -263,15 +265,23 @@ export function DesktopShell({
   }
 
   if (screen === "onboarding") {
+    // With no detected AI app the onboarding is one centered card in the
+    // full-window shell; otherwise it is still the wider standalone card.
+    const onboardingEmpty = !connectors.some((c) => c.detected);
     return (
       <main
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-        }}
+        className={onboardingEmpty ? "oa-solo-main" : undefined}
+        style={
+          onboardingEmpty
+            ? undefined
+            : {
+                minHeight: "100vh",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 16,
+              }
+        }
         data-os={os}
         data-theme={theme}
       >

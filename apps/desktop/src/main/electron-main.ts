@@ -28,6 +28,7 @@ import {
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
+import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import {
   type DesktopWebSessionCookie,
   type ExchangeDesktopAuthCodeOptions,
@@ -132,6 +133,7 @@ export interface ElectronModuleLike {
     webContents: {
       send(channel: string, payload: unknown): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
+      insertCSS?(css: string): Promise<unknown>;
       setWindowOpenHandler?(
         handler: (details: { url: string; disposition?: string }) => {
           action: "deny";
@@ -216,6 +218,8 @@ export interface BootElectronDesktopOptions {
   readonly preloadEntryPath?: string;
   readonly resourcesDir?: string;
   readonly platform?: NodeJS.Platform;
+  /** macOS version for the native window button geometry. Defaults to the running system's. */
+  readonly macSystemVersion?: string;
   readonly createBusSupervisorFn?: typeof createBusSupervisor;
 }
 
@@ -471,6 +475,16 @@ export async function bootElectronDesktop(
     );
   }
 
+  const macLights =
+    platform === "darwin"
+      ? macTrafficLights(
+          opts.macSystemVersion ??
+            (
+              process as { getSystemVersion?: () => string }
+            ).getSystemVersion?.(),
+        )
+      : null;
+
   const mainWindow = new BrowserWindow({
     width: 1200,
     height: 820,
@@ -478,6 +492,7 @@ export async function bootElectronDesktop(
     minHeight: 540,
     frame: false,
     titleBarStyle: platform === "darwin" ? "hiddenInset" : "hidden",
+    ...(macLights ? { trafficLightPosition: macLights.position } : {}),
     webPreferences: webPreferencesForZone("chrome", {
       preloadPath: preloadEntryPath,
     }),
@@ -488,6 +503,13 @@ export async function bootElectronDesktop(
       void shell.openExternal(url);
     },
   });
+
+  if (macLights) {
+    const lightsCss = macTrafficLightsCss(macLights);
+    mainWindow.webContents.on?.("dom-ready", () => {
+      void mainWindow.webContents.insertCSS?.(lightsCss)?.catch(() => {});
+    });
+  }
 
   app.on("second-instance", (_event, argv) => {
     mainWindow.show();
