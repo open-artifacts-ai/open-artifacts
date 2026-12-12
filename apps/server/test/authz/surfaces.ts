@@ -2073,6 +2073,48 @@ export const SURFACES: readonly Surface[] = [
     })),
     "data",
   ),
+  // #4263: a chunk goes to the caller's own upload (artifacts.react_runtime is
+  // on in the matrix). Reserve one on the artifact first: a caller refused
+  // there is refused here, and one who may upload sends its one byte.
+  mcp(
+    "append_upload_chunk",
+    "upload",
+    async (base: string, cred: Cred, id: string, io?: ProbeIO) => {
+      if (!cred.token) return "deny" as const;
+      const made = await callTool(io, base, cred, "create_upload", {
+        artifactId: id,
+        path: "probe.txt",
+        size: 1,
+        contentType: "text/plain",
+      });
+      if (DENY_MCP.has(made.http)) return "deny" as const;
+      const uploadId = (made.structured as { uploadId?: string } | undefined)
+        ?.uploadId;
+      if (made.isError || !uploadId) {
+        if (
+          made.http === 200 &&
+          /^(not_found|space_forbidden)\b/.test(made.text)
+        )
+          return "deny" as const;
+        throw new Unexpected(
+          `append_upload_chunk: ${made.http} ${made.text.slice(0, 200)}`,
+        );
+      }
+      const o = await callTool(io, base, cred, "append_upload_chunk", {
+        uploadId,
+        index: 0,
+        data: "x",
+        encoding: "utf8",
+        final: true,
+      });
+      if (DENY_MCP.has(o.http)) return "deny" as const;
+      if (o.http === 200 && !o.isError) return "allow" as const;
+      throw new Unexpected(
+        `append_upload_chunk: ${o.http} ${o.text.slice(0, 200)}`,
+      );
+    },
+    "data",
+  ),
   mcp(
     "list_chat",
     "comments.read",

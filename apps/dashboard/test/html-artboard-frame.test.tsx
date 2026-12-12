@@ -1,0 +1,115 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { expect, it, vi } from "vitest";
+import { HtmlArtboardFrame } from "../src/viewer/HtmlArtboardFrame";
+
+const BASE = "https://content.example.test/c/abc/";
+
+function Harness({
+  live = true,
+  onSelect = vi.fn(),
+  start = false,
+}: {
+  live?: boolean;
+  onSelect?: () => void;
+  start?: boolean;
+}) {
+  const [active, setActive] = useState(start);
+  return (
+    <div>
+      <button type="button" data-testid="outside">
+        outside
+      </button>
+      <HtmlArtboardFrame
+        id="b1"
+        name="Hero"
+        src="artboards/hero.html"
+        height={400}
+        imageBase={BASE}
+        live={live}
+        active={active}
+        onSelect={onSelect}
+        onActivate={() => setActive(true)}
+        onDeactivate={() => setActive(false)}
+      />
+    </div>
+  );
+}
+
+const frame = () => document.querySelector("iframe") as HTMLIFrameElement;
+const shield = () => document.querySelector("[data-html-shield]");
+const nonceOf = (el: HTMLIFrameElement) =>
+  new URL(el.src).hash.replace("#oa=", "");
+
+it("renders a sandboxed cross-origin frame with exactly the pinned sandbox", () => {
+  render(<Harness />);
+  const el = frame();
+  expect(el.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+  expect(el.hasAttribute("srcdoc")).toBe(false);
+  expect(el.getAttribute("referrerpolicy")).toBe("no-referrer");
+  const url = new URL(el.src);
+  expect(url.origin).toBe("https://content.example.test");
+  expect(url.origin).not.toBe(window.location.origin);
+  expect(url.pathname).toBe("/c/abc/design/artboards/hero.html");
+  expect(nonceOf(el)).toMatch(/^[A-Za-z0-9_-]{22}$/);
+});
+
+it("shields the frame at rest, selects on click and drops the shield on double click", () => {
+  const onSelect = vi.fn();
+  render(<Harness onSelect={onSelect} />);
+  expect(shield()).not.toBeNull();
+  fireEvent.click(shield() as Element);
+  expect(onSelect).toHaveBeenCalledTimes(1);
+  fireEvent.doubleClick(shield() as Element);
+  expect(shield()).toBeNull();
+  expect(frame()).not.toBeNull();
+});
+
+it("restores the shield on Escape", () => {
+  render(<Harness start />);
+  expect(shield()).toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(shield()).not.toBeNull();
+});
+
+it("restores the shield on a pointerdown outside the board", () => {
+  render(<Harness start />);
+  fireEvent.pointerDown(screen.getByTestId("outside"));
+  expect(shield()).not.toBeNull();
+});
+
+it("restores on a design.escape from its own frame with the matching nonce", () => {
+  render(<Harness start />);
+  const el = frame();
+  const message = (init: MessageEventInit) =>
+    act(() => {
+      window.dispatchEvent(new MessageEvent("message", init));
+    });
+  const data = { oa: 1, type: "design.escape", protocol: 1 };
+  message({
+    data: { ...data, nonce: "x".repeat(22) },
+    source: el.contentWindow,
+  });
+  expect(shield()).toBeNull();
+  message({ data: { ...data, nonce: nonceOf(el) }, source: window });
+  expect(shield()).toBeNull();
+  message({
+    data: { ...data, nonce: nonceOf(el) },
+    source: el.contentWindow,
+  });
+  expect(shield()).not.toBeNull();
+});
+
+it("shows only a placeholder with the board name when not live", () => {
+  render(<Harness live={false} />);
+  expect(frame()).toBeNull();
+  const placeholder = document.querySelector("[data-html-placeholder]");
+  expect(placeholder?.textContent).toBe("Hero");
+});
+
+it("drops an active board that leaves the live set", () => {
+  const { rerender } = render(<Harness start />);
+  expect(frame()).not.toBeNull();
+  rerender(<Harness start live={false} />);
+  expect(frame()).toBeNull();
+});

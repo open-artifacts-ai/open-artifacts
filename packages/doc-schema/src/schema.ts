@@ -85,6 +85,16 @@ const nodes: Record<string, NodeSpec> = {
       caption: { default: null, validate: validateDocImageText },
       width: { default: "fit", validate: validateDocImageWidth },
       imageId: { default: null, validate: validateDocImageId },
+      // Tracked suggestions on the node itself (#4400 S3), like smartChip:
+      // y-prosemirror keeps marks only on text. `caption` suggestions carry
+      // the proposed value in `pendingCaption` ("" clears the caption).
+      suggestionType: { default: null, validate: validateImageSuggestionType },
+      suggestionId: { default: null, validate: validateNullableSuggestionId },
+      authorId: { default: null, validate: validateNullableAuthorId },
+      authorName: { default: "", validate: validateAuthorName },
+      authorKind: { default: "user", validate: validateAuthorKind },
+      createdAt: { default: "", validate: validateCreatedAt },
+      pendingCaption: { default: null, validate: validateDocImageText },
     },
   },
   smartChip: {
@@ -260,6 +270,14 @@ function validateCreatedAt(value: unknown): void {
 }
 
 export const SMART_CHIP_NODE = "smartChip" as const;
+export const DOC_IMAGE_NODE = "docImage" as const;
+
+/** Plain-text label for a docImage in suggestion cards: its alt text, else "image". */
+export function docImageLabel(attrs: Record<string, unknown>): string {
+  const alt = typeof attrs.alt === "string" ? attrs.alt.trim() : "";
+  if (alt) return alt;
+  return "image";
+}
 
 export type SmartChipKind = "agent" | "person" | "artifact" | "date";
 
@@ -449,6 +467,17 @@ function validateIsoDate(value: unknown): void {
 function validateChipSuggestionType(value: unknown): void {
   if (value !== null && value !== "insert" && value !== "delete") {
     throw new RangeError("Invalid smartChip suggestionType");
+  }
+}
+
+function validateImageSuggestionType(value: unknown): void {
+  if (
+    value !== null &&
+    value !== "insert" &&
+    value !== "delete" &&
+    value !== "caption"
+  ) {
+    throw new RangeError("Invalid docImage suggestionType");
   }
 }
 

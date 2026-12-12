@@ -116,6 +116,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     expect(calls).toBe(0);
     expect(out).toEqual({
       "design.enabled": false,
+      "design.html_artboards": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
       "folders.enabled": false,
@@ -146,6 +147,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
       "mobile.apns_push": false,
+      "viewer.top_nav_v2": false,
     });
   });
 });
@@ -725,6 +727,7 @@ describe("GET /api/v1/me flags payload", () => {
     const me = MeSchema.parse(raw);
     expect(me.flags).toEqual({
       "design.enabled": false,
+      "design.html_artboards": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
       "folders.enabled": true,
@@ -755,6 +758,7 @@ describe("GET /api/v1/me flags payload", () => {
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
       "mobile.apns_push": false,
+      "viewer.top_nav_v2": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

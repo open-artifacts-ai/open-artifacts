@@ -109,8 +109,47 @@ function renderSmartChip(n: DocJSON): string {
   return out;
 }
 
+const IMAGE_ID_RE = /^[\w-]{1,64}$/;
+const IMAGE_WIDTHS = new Set(["fit", "wide", "full"]);
+
+// #4400: an image is a figure whose src is the doc's own private image route.
+function renderDocImage(n: DocJSON, artifactId: string | null): string {
+  const a = n.attrs ?? {};
+  const imageId = typeof a.imageId === "string" ? a.imageId : "";
+  if (!artifactId || !IMAGE_ID_RE.test(imageId)) return "";
+  const width = IMAGE_WIDTHS.has(String(a.width)) ? String(a.width) : "fit";
+  const alt = typeof a.alt === "string" ? a.alt : "";
+  const caption = typeof a.caption === "string" ? a.caption : "";
+  const src = `/api/v1/artifacts/${encodeURIComponent(artifactId)}/doc/images/${imageId}`;
+  // A pending suggestion shows as one (#4400 S3): an inserted or deleted
+  // figure is marked, a caption change shows the old caption struck and the
+  // proposed one added.
+  const sug = a.suggestionType;
+  const pending =
+    sug === "caption" && typeof a.pendingCaption === "string"
+      ? a.pendingCaption
+      : null;
+  const figcaption =
+    pending !== null
+      ? `<figcaption>${caption ? `<del class="oa-sug-del">${esc(caption)}</del> ` : ""}${pending ? `<ins class="oa-sug-ins">${esc(pending)}</ins>` : ""}</figcaption>`
+      : caption
+        ? `<figcaption>${esc(caption)}</figcaption>`
+        : "";
+  const mark =
+    sug === "insert" || sug === "delete"
+      ? ` class="oa-sug-fig oa-sug-fig-${sug}" data-suggestion="${sug}"`
+      : "";
+  return `<figure${mark} data-width="${width}"><img src="${esc(src)}" alt="${esc(alt)}">${figcaption}</figure>`;
+}
+
+// The id of the artifact being rendered, for image URLs (set per render: the
+// walk is synchronous).
+let renderArtifactId: string | null = null;
+
 function node(n: DocJSON): string {
   switch (n.type) {
+    case "docImage":
+      return renderDocImage(n, renderArtifactId);
     case "text":
       return text(n);
     case "smartChip":
@@ -149,9 +188,22 @@ function node(n: DocJSON): string {
 }
 
 const CSS =
-  ":root{color-scheme:light dark}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}pre{overflow-x:auto;padding:.75rem;background:#8881;border-radius:6px}code{font-family:ui-monospace,monospace}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}ul.tasks{list-style:none;padding-left:0}img{max-width:100%}ins.oa-sug-ins{background:#e3f3e8;color:#157a3a;text-decoration:none;border-bottom:1.5px solid #157a3a;padding:1px 3px;border-radius:3px}del.oa-sug-del{background:#fbe7e3;color:#be2f1c;text-decoration:line-through;padding:1px 3px;border-radius:3px}.oa-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:6px;border:1px solid #8884;font-size:.9em;text-decoration:none;color:inherit}.oa-chip-agent{background:#e7edfc;color:#1d45b8;border-color:#2350d04d}.oa-chip-date{font-family:ui-monospace,monospace;font-size:.85em}";
+  ":root{color-scheme:light dark}body{max-width:46rem;margin:2rem auto;padding:0 1rem;font:16px/1.6 system-ui,sans-serif}pre{overflow-x:auto;padding:.75rem;background:#8881;border-radius:6px}code{font-family:ui-monospace,monospace}blockquote{margin-left:0;padding-left:1rem;border-left:3px solid #8886}ul.tasks{list-style:none;padding-left:0}img{max-width:100%}figure{margin:1.25rem auto;text-align:center;width:76%}figure[data-width=wide]{width:100%}figure[data-width=full]{width:100vw;max-width:100vw;margin-left:calc(50% - 50vw)}figure img{display:block;width:100%;height:auto;border-radius:6px}figcaption{margin-top:.4rem;font-size:.85em;color:#6b7280}@media(max-width:520px){figure{width:100%}}@media print{figure{break-inside:avoid;width:100%!important;margin-left:0!important}figure img{max-width:100%}}ins.oa-sug-ins{background:#e3f3e8;color:#157a3a;text-decoration:none;border-bottom:1.5px solid #157a3a;padding:1px 3px;border-radius:3px}figure.oa-sug-fig-insert img{outline:2px solid #157a3a;outline-offset:2px}figure.oa-sug-fig-delete img{outline:2px dashed #be2f1c;outline-offset:2px;opacity:.62}del.oa-sug-del{background:#fbe7e3;color:#be2f1c;text-decoration:line-through;padding:1px 3px;border-radius:3px}.oa-chip{display:inline-flex;align-items:center;padding:1px 6px;border-radius:6px;border:1px solid #8884;font-size:.9em;text-decoration:none;color:inherit}.oa-chip-agent{background:#e7edfc;color:#1d45b8;border-color:#2350d04d}.oa-chip-date{font-family:ui-monospace,monospace;font-size:.85em}";
 
 /** The doc as one standalone HTML page. */
-export function docToHtml(json: DocJSON, title: string): string {
+export function docToHtml(
+  json: DocJSON,
+  title: string,
+  artifactId: string | null = null,
+): string {
+  renderArtifactId = artifactId;
+  try {
+    return renderPage(json, title);
+  } finally {
+    renderArtifactId = null;
+  }
+}
+
+function renderPage(json: DocJSON, title: string): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body>${kids(json)}</body></html>`;
 }

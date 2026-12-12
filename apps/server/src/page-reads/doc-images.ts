@@ -1,6 +1,7 @@
 import { isId, newId } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logError } from "../log.js";
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -123,4 +124,129 @@ export async function getDocImage(
     mime: obj.httpMetadata?.contentType ?? "application/octet-stream",
     size: obj.size,
   };
+}
+
+/**
+ * Whether `imageId` is an image uploaded to `artifactId`: the object sits
+ * under the artifact's own key and was stamped with it (#4400 S3). An edit_doc
+ * image block or a commenter's image suggestion may only name such an image.
+ */
+export async function docImageExists(
+  env: Env,
+  artifactId: string,
+  imageId: string,
+): Promise<boolean> {
+  if (!isId(imageId)) return false;
+  const head = await env.FILES.head(r2Key(artifactId, imageId));
+  if (!head) return false;
+  const stamped = head.customMetadata?.artifactId;
+  return stamped === undefined || stamped === artifactId;
+}
+
+const DOC_IMAGE_URL_RE =
+  /\/api\/v1\/artifacts\/([\w-]+)\/doc\/images\/([\w-]+)/g;
+const DOC_IMAGE_SCHEME_RE = /oa-doc-image:\/\/([\w-]+)/g;
+
+function walkDocJsonImages(node: unknown, ids: Set<string>): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkDocJsonImages(item, ids);
+    return;
+  }
+  const rec = node as Record<string, unknown>;
+  if (rec.type === "docImage" && rec.attrs && typeof rec.attrs === "object") {
+    const imageId = (rec.attrs as Record<string, unknown>).imageId;
+    if (typeof imageId === "string" && isId(imageId)) ids.add(imageId);
+  }
+  if (Array.isArray(rec.content)) walkDocJsonImages(rec.content, ids);
+}
+
+function extractImageIds(sourceId: string, content: string): Set<string> {
+  const ids = new Set<string>();
+  for (const m of content.matchAll(DOC_IMAGE_URL_RE)) {
+    if (m[1] === sourceId && m[2] && isId(m[2])) ids.add(m[2]);
+  }
+  for (const m of content.matchAll(DOC_IMAGE_SCHEME_RE)) {
+    if (m[1] && isId(m[1])) ids.add(m[1]);
+  }
+  const trimmed = content.trimStart();
+  if (trimmed.startsWith("{")) {
+    try {
+      walkDocJsonImages(JSON.parse(trimmed), ids);
+    } catch {
+      // Not valid JSON (e.g., markdown starting with '{'); regex scans above suffice.
+    }
+  }
+  return ids;
+}
+
+export type ImageIdMap = ReadonlyMap<string, string>;
+
+const COPY_CONCURRENCY = 5;
+
+export async function copyDocImages(
+  env: Env,
+  sourceId: string,
+  newArtifactId: string,
+  contents: readonly string[],
+): Promise<{ map: ImageIdMap; copiedKeys: string[]; copiedBytes: number }> {
+  const ids = new Set<string>();
+  for (const c of contents) {
+    for (const id of extractImageIds(sourceId, c)) ids.add(id);
+  }
+  if (ids.size === 0) return { map: new Map(), copiedKeys: [], copiedBytes: 0 };
+
+  const map = new Map<string, string>();
+  const copiedKeys: string[] = [];
+  let copiedBytes = 0;
+  const queue = [...ids];
+  let pos = 0;
+
+  async function work() {
+    while (pos < queue.length) {
+      const imageId = queue[pos++];
+      if (!imageId || !isId(imageId)) continue;
+      const srcKey = r2Key(sourceId, imageId);
+      const obj = await env.FILES.get(srcKey).catch(() => null);
+      if (!obj) {
+        logError("copy_doc_image_missing", { sourceId, imageId });
+        continue;
+      }
+      const meta = obj.customMetadata;
+      if (meta?.artifactId && meta.artifactId !== sourceId) continue;
+      const data = new Uint8Array(await obj.arrayBuffer());
+      const dstKey = r2Key(newArtifactId, imageId);
+      await env.FILES.put(dstKey, data, {
+        httpMetadata: {
+          contentType:
+            obj.httpMetadata?.contentType ?? "application/octet-stream",
+        },
+        customMetadata: { artifactId: newArtifactId },
+      });
+      map.set(imageId, imageId);
+      copiedKeys.push(dstKey);
+      copiedBytes += data.byteLength;
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(COPY_CONCURRENCY, queue.length) },
+    () => work(),
+  );
+  await Promise.all(workers);
+  return { map, copiedKeys, copiedBytes };
+}
+
+export function rewriteDocImageContent(
+  content: string,
+  sourceId: string,
+  newArtifactId: string,
+  map: ImageIdMap,
+): string {
+  return content.replace(DOC_IMAGE_URL_RE, (match, artId, imgId) => {
+    if (artId !== sourceId) return match;
+    const newImgId = map.get(imgId);
+    if (!newImgId) return match;
+    return `/api/v1/artifacts/${newArtifactId}/doc/images/${newImgId}`;
+  });
 }

@@ -339,3 +339,69 @@ describe("doc-ops suggesting mode (#4142 Slice 4)", () => {
     expect(extractSuggestions(blankReject.doc)).toHaveLength(0);
   });
 });
+
+describe("doc-ops tracked image inserts (#4400 S3)", () => {
+  const IMG = "![Diagram](oa-doc-image://img1)\n*Figure 1*";
+
+  it("inserts an image block directly without suggest", () => {
+    const r = applyOpsToDoc(markdownToDoc("# Plan\n\nBody.\n").doc, [
+      { op: "insert", after: "Body.", markdown: `\n\n${IMG}` },
+    ]);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const img = r.doc.lastChild;
+    expect(img?.type.name).toBe("docImage");
+    expect(img?.attrs).toMatchObject({
+      imageId: "img1",
+      alt: "Diagram",
+      caption: "Figure 1",
+      suggestionType: null,
+    });
+  });
+
+  it("with suggest: true the image becomes a tracked insert", () => {
+    const suggest = mkSuggest();
+    const r = applyOpsToDoc(
+      markdownToDoc("# Plan\n\nBody.\n").doc,
+      [{ op: "insert", at: "end", markdown: IMG }],
+      { suggest },
+    );
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.doc.lastChild?.attrs).toMatchObject({
+      suggestionType: "insert",
+      suggestionId: "sug_1",
+      authorId: "agent:t:tok_1",
+      imageId: "img1",
+    });
+    const items = extractSuggestions(r.doc);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      kind: "insert",
+      image: { op: "insert", label: "Diagram", imageId: "img1" },
+    });
+    // Reject takes the image back out; accept commits it.
+    const rej = new Transform(r.doc);
+    applyRejectSuggestion(rej, "sug_1");
+    expect(docToMarkdown(rej.doc)).not.toContain("oa-doc-image");
+    const acc = new Transform(r.doc);
+    applyAcceptSuggestion(acc, "sug_1");
+    expect(acc.doc.lastChild?.attrs.suggestionType).toBeNull();
+    expect(docToMarkdown(acc.doc)).toContain("oa-doc-image://img1");
+  });
+
+  it("an image can be the only content of a suggested insert after a quote", () => {
+    const r = applyOpsToDoc(
+      markdownToDoc("Body.\n").doc,
+      [
+        {
+          op: "insert",
+          after: "Body.",
+          markdown: "\n\n![](oa-doc-image://img2)",
+        },
+      ],
+      { suggest: mkSuggest() },
+    );
+    expect(r.ok).toBe(true);
+  });
+});

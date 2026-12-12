@@ -7,6 +7,7 @@ import {
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
   MOBILE_APNS_PUSH_FLAG,
+  REACT_RUNTIME_FLAG,
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
@@ -496,9 +497,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     ...signedIn,
     runtimeFlag: RELINK_AGENT_FLAG,
   }),
-  // #4400: doc images (gated by docs.images). Upload: editor/owner (publish);
-  // read: any reader of the page (view).
-  [`POST ${ARTS}/doc/images`]: art("publish", {
+  // #4400: doc images (gated by docs.images). Upload: editor/owner (publish),
+  // or an explicit Commenter proposing an image with Suggesting on; the floor
+  // is view+signedIn and the handler runs authorizeDocEdit like doc/ops.
+  // Read: any reader of the page (view).
+  [`POST ${ARTS}/doc/images`]: art("view", {
     ...signedIn,
     runtimeFlag: DOCS_IMAGES_FLAG,
   }),
@@ -1016,6 +1019,11 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   design_undo: art("publish"),
   publish_artifact: { org: "artifact.create" },
   create_upload: { user: "authorizes the target artifact itself" },
+  // #4263: only the upload's creator (the service); 404 while artifacts.react_runtime is off.
+  append_upload_chunk: {
+    user: "the upload's creator only (the service)",
+    runtimeFlag: REACT_RUNTIME_FLAG,
+  },
   get_artifact: art("view"),
   // #4363: the service authorizes edit on parentId and read on artifactId
   // (share on an attachment-only one); off, a clean disabled error.

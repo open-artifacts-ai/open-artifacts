@@ -19,6 +19,7 @@ import { orgCan } from "../auth/policy.js";
 import { isSealedKind, sealedKindRaw } from "../auth/sealed.js";
 import { featuresOf, scopedPlan } from "../billing/features.js";
 import type { Env } from "../env.js";
+import { resolveMemoryAlwaysOnLimit } from "../flags/memory-limit.js";
 import { ApiError } from "../http/errors.js";
 import { withRevokeDrain } from "../runtime/revoke-outbox.js";
 import { getSummary } from "../services/artifacts.js";
@@ -44,7 +45,12 @@ import {
   type FolderLifecycleRow,
   MAX_FOLDER_DEPTH,
 } from "./folders-lifecycle.js";
-import { clearMemoryAlwaysOnStmts } from "./memory.js";
+import {
+  alwaysOnOtherScope,
+  alwaysOnReserveChars,
+  alwaysOnScopeTotals,
+  EFFECTIVE_ALWAYS_ON_SQL,
+} from "./memory.js";
 
 /**
  * #1499 slice 1, PR 4: Same-space folder move (`POST /api/v1/folders/:id/move`)
@@ -534,6 +540,55 @@ export async function moveFolder(
 }
 
 /**
+ * #4446 move rule: one Always-on budget per session (Global plus the one
+ * project loaded with it), and a move keeps a rule Always-on. So a move of an
+ * active Always-on rule is refused with `memory_full` when it would not fit the
+ * workspace's effective limit next to the rules that load with it (into Global:
+ * Global plus the largest project; into project P: Global plus P); nothing is
+ * demoted by a move. A rule that is only Pending approval, or not Always-on,
+ * moves freely: the budget is checked when the owner approves it.
+ */
+async function requireAlwaysOnRoom(
+  env: Env,
+  user: Member,
+  artifactId: string,
+  destId: string | null,
+): Promise<void> {
+  if (destId === null) return;
+  const now = Date.now();
+  // page-read-ok: own-rows the moved memory's own always-on state; reads no page words
+  const mine = await env.DB.prepare(
+    `select coalesce(mm.always_on_chars, 0) as chars
+       from artifacts a
+       join memory_meta mm on mm.artifact_id = a.id
+      where a.id = ?1 and ${EFFECTIVE_ALWAYS_ON_SQL}
+        and (mm.expires_at is null or mm.expires_at > ?2)`,
+  )
+    .bind(artifactId, now)
+    .first<{ chars: number }>();
+  if (!mine) return;
+  const [totals, { limit }] = await Promise.all([
+    alwaysOnScopeTotals(env, user.id, { excludeArtifactId: artifactId, now }),
+    resolveMemoryAlwaysOnLimit(env, user),
+  ]);
+  // One budget per session: the rule must fit beside the scope that loads with
+  // it (Global beside the largest project, a project beside Global).
+  const dest =
+    destId === totals.rootId
+      ? totals.global
+      : (totals.projects.get(destId) ?? { chars: 0, count: 0 });
+  const reserve = alwaysOnReserveChars(alwaysOnOtherScope(totals, destId));
+  const total = dest.chars + (dest.count > 0 ? 1 : 0) + mine.chars + reserve;
+  if (total > limit) {
+    throw new ApiError(
+      "memory_full",
+      `Moving this Always-on rule would put a session at ${total} of ${limit} Always-on characters (Global and one project load together). Trim a rule there, or remove this rule from Always-on, first.`,
+      { totalChars: total, limit },
+    );
+  }
+}
+
+/**
  * POST /api/v1/artifacts/:id/folder — move a live page into or out of a folder
  * within its SAME space (with preview & confirmation).
  */
@@ -580,7 +635,6 @@ export async function moveArtifactFolder(
 
   const destId = input.folderId;
   let destSealed = false;
-  let destParentId: string | null = null;
   if (destId !== null) {
     const destAccess = await readFolderWithPlanLift(
       env,
@@ -600,7 +654,6 @@ export async function moveArtifactFolder(
     }
     if (isSealedKind(destFolder.kind)) {
       destSealed = true;
-      destParentId = destFolder.parentId;
     }
     if (!destSealed && sourceSealed)
       throw sealedRefusal("page cannot be moved");
@@ -627,6 +680,7 @@ export async function moveArtifactFolder(
 
   if (isMemoryMove) {
     const oldFolderId = artifact.folderId ?? null;
+    await requireAlwaysOnRoom(env, user, artifactId, destId);
     const result = await env.DB.prepare(
       `update artifacts set folder_id = ?1, deleted_via = null
          where id = ?2 and space_id = ?3 and deleted_at is null
@@ -638,10 +692,10 @@ export async function moveArtifactFolder(
       .run();
     if (!result.meta.changes) throw previewStale();
     await env.DB.batch([
-      // Always-on rules are Global-only: moving into a project subfolder demotes always_on.
-      ...(destParentId !== null
-        ? clearMemoryAlwaysOnStmts(env.DB, artifactId, Date.now())
-        : []),
+      // #4446: Always-on and any pending Always-on proposal are properties of the
+      // memory, not of its folder, so a move (Global to project, project to
+      // Global, project to project) leaves both untouched. A project's rules
+      // load only in that project's sessions (see memoryInstructions).
       audit(
         env,
         "artifact.move",

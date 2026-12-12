@@ -106,7 +106,7 @@ export async function saveDocSnapshot(
     ydoc.destroy();
   }
   const bodies: Record<string, string | Uint8Array> = {
-    "index.html": docToHtml(json, art.title),
+    "index.html": docToHtml(json, art.title, o.artifactId),
     [DOC_ENTRY]: md,
     "doc.json": JSON.stringify(json),
     "doc.yjs": o.state,

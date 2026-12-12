@@ -6,7 +6,9 @@ import { useFolder, useTopFolders } from "../api/folders";
  * queries the Memory view runs; those two requests also run on other pages
  * while memory is enabled). No polling: answering an Always-on ask from the
  * viewer invalidates them, otherwise they refresh on window focus.
- * Always-on only exists in Global scope, so the sealed root's meta is complete.
+ * #4446: Always-on also lives in project folders. The sealed root's meta
+ * carries each project's pending count (`subfolders[id].alwaysOnPendingCount`),
+ * so the rail count includes projects with no extra query or polling loop.
  */
 export function useMemoryPendingCount(memoryEnabled: boolean): number {
   const topQ = useTopFolders(undefined, { enabled: memoryEnabled });
@@ -16,7 +18,14 @@ export function useMemoryPendingCount(memoryEnabled: boolean): number {
     : undefined;
   const detailQ = useFolder(sealedId, { enabled: memoryEnabled });
   if (!memoryEnabled) return 0;
-  const items = detailQ.data?.memory?.items;
-  if (!items) return 0;
-  return Object.values(items).filter((i) => i.alwaysOnPending).length;
+  const memory = detailQ.data?.memory;
+  if (!memory?.items) return 0;
+  const global = Object.values(memory.items).filter(
+    (i) => i.alwaysOnPending,
+  ).length;
+  const projects = Object.values(memory.subfolders ?? {}).reduce(
+    (sum, s) => sum + (s.alwaysOnPendingCount ?? 0),
+    0,
+  );
+  return global + projects;
 }

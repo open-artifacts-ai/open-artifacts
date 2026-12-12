@@ -43,6 +43,17 @@ export {
   unlinkAttachment,
 } from "./attachments.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
+export { artifactByImportKey, importKeysOf } from "./import-keys.js";
+export {
+  type ChunkStored,
+  type ChunkUpload,
+  chunkParts,
+  dropChunk,
+  joinedChunks,
+  loadChunkUpload,
+  purgeUploadChunks,
+  putChunk,
+} from "./upload-chunks.js";
 export type { RequestCaller } from "./caller.js";
 export {
   CAPS_ACTIONS,
@@ -301,6 +312,7 @@ export {
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
+  alwaysOnSessionCharsFor,
   memoryConsentSummary,
   memoryFolderMeta,
   parseStoredSources,
@@ -330,6 +342,7 @@ export {
   rejectMemoryAlwaysOnProposal,
 } from "./memory-always-on.js";
 export { memoryRead, memorySearch } from "./memory-l2.js";
+export { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 export {
   isScopeCap,
   scopeCapStatements,
@@ -378,4 +391,4 @@ export {
   resolveSlugTarget,
   setArtifactSlug,
 } from "./slugs.js";
-export { getDocImage, uploadDocImage } from "./doc-images.js";
+export { docImageExists, getDocImage, uploadDocImage } from "./doc-images.js";

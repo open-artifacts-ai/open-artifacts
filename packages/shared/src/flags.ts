@@ -125,9 +125,15 @@ export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for APNs push to the member's iPhones (#4453). */
 export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
+/** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
+export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
+
+/** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
+export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
+  DESIGN_HTML_ARTBOARDS_FLAG,
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
@@ -158,6 +164,7 @@ export const RUNTIME_FLAGS = [
   ONBOARDING_INSPIRATION_FLAG,
   REACT_RUNTIME_FLAG,
   MOBILE_APNS_PUSH_FLAG,
+  VIEWER_TOP_NAV_V2_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -189,6 +196,7 @@ export type RuntimeFlags = Record<RuntimeFlagKey, boolean>;
  */
 export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "design.enabled": false,
+  [DESIGN_HTML_ARTBOARDS_FLAG]: false,
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   "folders.enabled": true,
@@ -219,6 +227,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [ONBOARDING_INSPIRATION_FLAG]: false,
   [REACT_RUNTIME_FLAG]: false,
   [MOBILE_APNS_PUSH_FLAG]: false,
+  [VIEWER_TOP_NAV_V2_FLAG]: false,
 };
 
 /**
@@ -229,6 +238,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
  */
 export const RuntimeFlagsSchema = z.object({
   "design.enabled": z.boolean().default(false),
+  [DESIGN_HTML_ARTBOARDS_FLAG]: z.boolean().default(false),
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
@@ -259,6 +269,7 @@ export const RuntimeFlagsSchema = z.object({
   [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
   [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
+  [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -339,6 +350,7 @@ export const RUNTIME_FLAG_CATALOG: {
       "Create collaborative Design artifacts on a native canvas your team and agents edit together.",
     stage: "preview",
   },
+  [DESIGN_HTML_ARTBOARDS_FLAG]: { tier: "internal" },
   "slides.enabled": {
     tier: "beta",
     title: "Slides",
@@ -435,6 +447,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
   [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
+  [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
@@ -505,7 +518,7 @@ export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
  * Settings > Experimental's Always-on limit panel (GET/PATCH
  * R.settingsEarlyAccess, #4336; present only while `memory.enabled` is on).
  * `defaultLimit` is the install ceiling (Quonfig, else compiled); `usageChars`
- * and `usageCount` are the caller's own live Global Always-on usage.
+ * and `usageCount` are the caller's live per-session Always-on usage: Global plus the largest project (#4446).
  */
 export const MemoryAlwaysOnLimitViewSchema = z.object({
   limit: z.number().int().min(1),

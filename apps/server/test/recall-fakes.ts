@@ -27,6 +27,18 @@ const CONCEPTS: string[][] = [
   ["saffron", "spice", "spices", "paprika"],
   ["launch", "release", "ship", "shipping"],
   ["layout", "design", "hero"],
+  [
+    "toggle",
+    "flag",
+    "flags",
+    "enable",
+    "enabled",
+    "activate",
+    "rollout",
+    "flip",
+    "flipped",
+    "switch",
+  ],
 ];
 const CONCEPT_OF = new Map<string, number>();
 CONCEPTS.forEach((words, i) => {
@@ -171,6 +183,19 @@ export function fakeVectorize() {
           visible: !index.lag,
         });
       return { mutationId: "m" };
+    },
+    async getByIds(ids: string[]) {
+      if (ids.length > 20) throw new Error("getByIds takes at most 20 ids");
+      return ids
+        .filter((id) => store.has(id))
+        .map((id) => ({
+          id,
+          values: (store.get(id) as Stored).values,
+          metadata: (store.get(id) as Stored).metadata,
+        }));
+    },
+    async describe() {
+      return { vectorCount: store.size, dimensions: 256 };
     },
     async deleteByIds(ids: string[]) {
       if (index.failWrites) throw index.failWrites;

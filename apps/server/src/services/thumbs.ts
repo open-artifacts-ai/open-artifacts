@@ -2,10 +2,12 @@ import { designBoardMeasurement } from "@oa/render/design";
 import {
   checkEntry,
   designBoardPath,
+  designHtmlFilePath,
   IMAGE_CONTENT_TYPES,
   imageKind,
   imageSize,
   LIMITS,
+  REACT_RUNTIME_FLAG,
   SNIFF_BYTES,
 } from "@oa/shared";
 import { authorize, type Caller } from "../auth/authz.js";
@@ -16,6 +18,7 @@ import {
   signContent,
 } from "../content/signing.js";
 import type { Env } from "../env.js";
+import { runtimeFlags } from "../flags/index.js";
 import { ApiError, contentOrigin } from "../http/errors.js";
 import { logError } from "../log.js";
 import { decodeBase64 } from "../util/base64.js";
@@ -103,6 +106,8 @@ const READY: Record<string, string> = {
   markdown: 'document.documentElement.hasAttribute("data-oa-rendered")',
   code: 'document.documentElement.hasAttribute("data-oa-rendered")',
   pdf: 'document.documentElement.hasAttribute("data-oa-rendered") && !!document.querySelector(".page canvas, .oa-error")',
+  // #4263: an SVG artifact, shown by the renderer as an <img> (no script runs).
+  image: 'document.documentElement.hasAttribute("data-oa-rendered")',
 };
 
 const sameOrigin = (u: string, origin: string) => {
@@ -251,13 +256,30 @@ export async function captureThumbnail(
   if (!binding || !serverThumbnails(env)) return "skipped";
   const now = o.now ?? Date.now();
   const row = await env.DB.prepare(
-    "select current_version v, thumbnail_version t, case when slides = 1 then 'slides' else format end f from artifacts where id = ? and deleted_at is null",
+    "select a.current_version v, a.thumbnail_version t, case when a.slides = 1 then 'slides' else a.format end f, a.owner_id o, (select entry from versions where artifact_id = a.id and version = ?2) e from artifacts a where a.id = ?1 and a.deleted_at is null",
   )
-    .bind(id)
-    .first<{ v: number; t: number | null; f: string }>();
+    .bind(id, version)
+    .first<{
+      v: number;
+      t: number | null;
+      f: string;
+      o: string;
+      e: string | null;
+    }>();
   if (row?.v !== version || (row.t ?? 0) >= version) return "skipped";
-  // An image's thumbnail is the image itself (imageThumbnail): no browser.
-  if (row.f === "image") return "skipped";
+  // A raster image's thumbnail is the image itself (imageThumbnail): no
+  // browser. An SVG has no such copy; #4263 renders it in the browser as an
+  // <img> while artifacts.react_runtime is on, else it keeps the placeholder.
+  if (row.f === "image") {
+    if (
+      !row.e ||
+      imageKind(row.e) !== "svg" ||
+      !(await runtimeFlags(env, { id: row.o, role: "guest", email: "" }))[
+        REACT_RUNTIME_FLAG
+      ]
+    )
+      return "skipped";
+  }
   const slot = await reserveBrowser(env, now);
   if (slot.status !== "ready") return slot.status;
 
@@ -405,6 +427,8 @@ export async function captureDesignBoard(
   viewport: { width: number; height: number },
   caller: Caller,
   viewer: ContentViewer | null,
+  /** An HTML Artboard is captured from its own file (#4246). */
+  htmlSrc?: string,
 ) {
   if (caller.kind !== "user") throw new ApiError("not_found", "Not found");
   // A read-only Design snapshot never authorizes a Browser Run allocation.
@@ -441,12 +465,12 @@ export async function captureDesignBoard(
   try {
     const result = await shoot(
       binding,
-      `${contentOrigin(env)}${prefix}${designBoardPath(boardId)}`,
+      `${contentOrigin(env)}${prefix}${htmlSrc ? designHtmlFilePath(htmlSrc) : designBoardPath(boardId)}`,
       DESIGN_PREVIEW_LIMITS.totalMs,
       DESIGN_PREVIEW_LIMITS.navigationMs,
       null,
       await signCapture(env, id, version, now, THUMB.urlTtlSec),
-      viewport,
+      htmlSrc ? { ...viewport, html: true } : viewport,
     );
     if (result?.geometry)
       return { bytes: result.bytes, geometry: result.geometry };
@@ -538,7 +562,7 @@ async function shoot(
   ready: string | null,
   /** The CAPTURE_HEADER value; sent only on main-frame documents under `url`'s prefix. */
   captureValue: string,
-  viewport?: { width: number; height: number },
+  viewport?: { width: number; height: number; html?: boolean },
 ): Promise<{ bytes: Uint8Array; geometry?: BoardGeometry } | null> {
   const origin = new URL(url).origin;
   const capture: Capture = {

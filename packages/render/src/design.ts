@@ -10,8 +10,10 @@ import {
   designArtboardPreset,
   designBoardPath,
   designElementStyles,
+  designHtmlFilePath,
   designMark,
   type EffectiveDesignNode,
+  isDesignHtmlArtboard,
   projectDesignComponents,
 } from "@oa/shared";
 
@@ -185,6 +187,8 @@ function renderNative(
     [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
     [DESIGN_ASSET]: designMark(source.fields["asset.mark"].value),
   };
+  for (const [src, html] of Object.entries(native.html?.value ?? {}))
+    files[designHtmlFilePath(src)] = html;
   const projection = projectDesignComponents(native);
   const boardList = native.layout.value.flatMap(({ boards }) => boards);
   const hasFreeLayers = (boardId: string) =>
@@ -229,6 +233,13 @@ function renderNative(
   `;
   const sections = native.layout.value.map((designPage) => {
     const boards = designPage.boards.map((board) => {
+      if (isDesignHtmlArtboard(board) && board.size) {
+        // Never nest the artboard's file in the Preview: its content-host CSP
+        // (frame-ancestors) refuses a framed ancestor on the content origin.
+        // Link to the file instead; the dashboard canvas frames it directly.
+        const name = escapeHtml(board.name);
+        return `<section><h3>${name}</h3><p><a href="${escapeHtml(board.src)}" style="display:block;box-sizing:border-box;width:${board.size.width}px;height:${board.size.height}px;max-width:100%;padding:1rem;background:white">${name}</a></p></section>`;
+      }
       const elements = projection.board(board.id);
       const hybrid = hasFreeLayers(board.id);
       const size = board.size;
@@ -274,10 +285,13 @@ function renderNative(
 export function designBoardMeasurement(viewport: {
   width: number;
   height: number;
+  /** An HTML Artboard file may be any document: measure its body when no board marker exists. */
+  html?: boolean;
 }) {
   return `(() => {
-    const board = document.querySelector("article[data-device]");
+    const board = document.querySelector("article[data-device], section[data-artboard]")${viewport.html ? " ?? document.body" : ""};
     if (!board) return null;
+    ${viewport.html ? 'if (board === document.body) board.style.margin = "0";' : ""}
     Object.assign(board.style, {
       boxSizing: "border-box", width: "${viewport.width}px",
       maxWidth: "none", height: "${viewport.height}px", minHeight: "0",

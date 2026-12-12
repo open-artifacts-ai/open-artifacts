@@ -7,6 +7,7 @@ import { BUS_CAPS, type ClientFrame, type ServerFrame } from "@oa/bus-protocol";
 import { BUS_MACHINES_PAUSED_HEADER, R } from "@oa/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app.js";
+import { createPat } from "../../src/auth/pat.js";
 import { BusHub } from "../../src/bus/hub.js";
 import {
   machineUpdateNotices,
@@ -274,6 +275,27 @@ describe("pause (#2552)", () => {
     ).results;
     expect(rows.map((r) => JSON.parse(r.detail).paused)).toEqual([true, false]);
     expect(rows[0]?.actor_id).toBe(owner.userId);
+    // Refusal legs: admin, member, guest cookie sessions get 403 (non-owner);
+    // owner's PAT gets 404 (non-interactive); anonymous gets 401.
+    for (const role of ["admin", "member", "guest"] as const) {
+      const who = await member(role);
+      expect((await put(who.cookie, { paused: true })).status, role).toBe(404);
+    }
+    const { token } = await createPat(e, owner.userId, "agent");
+    expect((await put(token, { paused: true })).status).toBe(404);
+    expect((await put(null, { paused: true })).status).toBeGreaterThanOrEqual(
+      401,
+    );
+    expect(await getKey(UPDATES_PAUSED_KEY)).toBeNull();
+    expect(
+      (
+        await e.DB.prepare(
+          "select count(*) as n from audit_events where at >= ? and action = 'bus.updates_paused.set'",
+        )
+          .bind(t0)
+          .all<{ n: number }>()
+      ).results[0]?.n,
+    ).toBe(2);
   });
 
   it("arms one instance deadline per release and reports offline machines without a hello", async () => {
@@ -481,5 +503,10 @@ describe("pause (#2552)", () => {
     expect((await read(owner.cookie, true)).updatesPaused).toBe(false);
     const other = await member("member");
     expect("updatesPaused" in (await read(other.cookie, true))).toBe(false);
+    // Owner's PAT reads machines (200) but gets no updatesPaused field.
+    const { token: pat } = await createPat(e, owner.userId, "agent");
+    const patResult = await read(pat, true);
+    expect(Array.isArray(patResult.machines)).toBe(true);
+    expect("updatesPaused" in patResult).toBe(false);
   });
 });

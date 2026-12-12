@@ -19,6 +19,7 @@ describe("runtime flag registry (#3947)", () => {
   it("names every runtime flag, compiles GA flags on and every other flag off", () => {
     expect(RUNTIME_FLAGS).toEqual([
       "design.enabled",
+      "design.html_artboards",
       "slides.enabled",
       "slides.manual_edit",
       "folders.enabled",
@@ -49,6 +50,7 @@ describe("runtime flag registry (#3947)", () => {
       "onboarding.inspiration_v1",
       "artifacts.react_runtime",
       "mobile.apns_push",
+      "viewer.top_nav_v2",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
@@ -200,6 +202,13 @@ describe("runtime flag registry (#3947)", () => {
       DEFAULT_RUNTIME_FLAGS,
     );
   });
+  it("RuntimeFlagsSchema defaults viewer.top_nav_v2 to false when omitted (deploy skew)", () => {
+    const { "viewer.top_nav_v2": _omitted, ...olderServerFlags } =
+      DEFAULT_RUNTIME_FLAGS;
+    expect(RuntimeFlagsSchema.parse(olderServerFlags)).toEqual(
+      DEFAULT_RUNTIME_FLAGS,
+    );
+  });
 });
 
 describe("parseFlagOverrides", () => {
@@ -259,6 +268,7 @@ describe("Early Access catalog (#4308)", () => {
   it("keeps rollout plumbing, retired and WIP flags internal", () => {
     for (const key of [
       "analytics.mcp_tracking",
+      "design.html_artboards",
       "comments.page_chat",
       "labs.early_access",
       "comments.ask_cards_v2",

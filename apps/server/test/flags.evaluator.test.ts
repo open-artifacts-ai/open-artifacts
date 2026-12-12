@@ -60,6 +60,7 @@ describe("evaluateSnapshot (#3947)", () => {
     const out = evaluateSnapshot({ configs: [] }, undefined, ctx());
     expect(out).toEqual({
       "design.enabled": false,
+      "design.html_artboards": false,
       "slides.enabled": false,
       "slides.manual_edit": false,
       "folders.enabled": true,
@@ -90,6 +91,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
       "mobile.apns_push": false,
+      "viewer.top_nav_v2": false,
     });
   });
 

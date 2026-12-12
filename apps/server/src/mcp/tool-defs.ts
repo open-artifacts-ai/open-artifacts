@@ -4,6 +4,7 @@
 // build scripts can load it in plain Node). Keep them vendor-neutral.
 import {
   AddCommentInputSchema,
+  AppendUploadChunkInputSchema,
   ArtifactDataDeleteInputSchema,
   ArtifactDataGetInputSchema,
   ArtifactDataListInputSchema,
@@ -106,7 +107,7 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      "Open Artifacts: Create a Design artifact. Pass pages to author a native canvas in one call, including layer appearance and optional labels. Supply styles as a map of shared appearances and reference them with appearance.style. Set parentId to nest layers. Omit placement for Flow or set placement: {mode: free, x, y} for a layer positioned from its parent’s padding edge in integer pixels. Free layers cannot use Fill sizing. Containers start with wrap: false unless overridden. Pass template: blank for an empty native canvas, or omit both for the two sample boards. Returns the artifact id, version and format (design). Generate a UUID requestId and reuse it when retrying the same creation. To create it in a shared space, pass spaceId from list_spaces.",
+      "Open Artifacts: Create a Design artifact. Pass pages to author a native canvas in one call, including layer appearance and optional labels. Supply styles as a map of shared appearances and reference them with appearance.style. Set parentId to nest layers. Omit placement for Flow or set placement: {mode: free, x, y} for a layer positioned from its parent’s padding edge in integer pixels. Free layers cannot use Fill sizing. Containers start with wrap: false unless overridden. Where HTML Artboards are enabled, pass html (top-level <section data-artboard data-name data-width data-height> blocks) or files plus page boards with kind: html and src to author sandboxed HTML Artboards. Pass template: blank for an empty native canvas, or omit both for the two sample boards. Returns the artifact id, version and format (design). Generate a UUID requestId and reuse it when retrying the same creation. To create it in a shared space, pass spaceId from list_spaces.",
   },
   {
     name: "design_inspect",
@@ -190,6 +191,20 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description: `Open Artifacts: Get a signed URL to PUT one file from disk (any size up to 25 MB; the way to publish a file you already have, without reading it into your context; do not read or print the file first), then publish_artifact with \`id\` = the returned artifactId and \`files: { "<path>": { uploadId } }\`. \`size\` (bytes) is optional: leave it out and the server measures the file at PUT; give it and the PUT must match it exactly. Omit artifactId to reserve a new artifact id; reuse it for the artifact's other uploads. Optional \`sha256\` is the 64-character hex SHA-256 of the exact bytes to PUT; R2 verifies it and preserves a content hash on every plan. Optional \`attachTo\` (with \`label\`, no artifactId) attaches the new artifact to one you can edit: it stays out of the Library, and readers of that artifact can read it.`,
+  },
+  {
+    name: "append_upload_chunk",
+    inputSchema: AppendUploadChunkInputSchema,
+    example: { uploadId: ID, index: 0, data: "SGVsbG8=", final: true },
+    annotations: {
+      title: "Append Upload Chunk",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    description:
+      'Open Artifacts: Send a file in pieces when you have no shell to curl -T from (any size up to 25 MB). Call create_upload for the file, then append_upload_chunk with index 0, 1, 2 and so on, in order with no repeats; each chunk is base64 (or plain text with encoding utf8) and at most 96 KiB once decoded. Set final: true on the last chunk: the server joins the chunks, and you publish_artifact with `files: { "<path>": { uploadId } }` as for a PUT. A repeated or skipped index is refused with the index to send next. Not available on every instance.',
   },
   {
     name: "attach_artifact",
@@ -485,7 +500,7 @@ export const TOOL_DEFS = [
       openWorldHint: true,
     },
     description:
-      "Open Artifacts: Edit a doc (an artifact with format doc) with small anchored operations; people may be typing in it, and their edits merge with yours. Read it first with get_artifact, then send only what changes, up to 50 operations per call, applied together or not at all. Operations: { op: 'replace', quote, with }; { op: 'insert', after | before: quote, markdown } or { op: 'insert', at: 'start' | 'end', markdown }; { op: 'delete', quote }; { op: 'format', quote, mark } (inline: bold, italic, strike, code, link with href; block: paragraph, heading1-3, blockquote, codeBlock, bulletList, orderedList, taskList; remove: true takes an inline mark off). A quote is the text people see, copied from the doc, and must match exactly one place; add `prefix` and `suffix` (the text right before and after) to pick one when it matches several (quote_ambiguous; quote_not_found names the closest text). Do not rewrite the whole doc: a whole-content publish to a doc is refused with use_edit_doc. Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). Direct edits need edit access and save a version first if people had unsaved edits; Commenters can submit tracked suggestions with `suggest: true`. Optional `expectedVersion` (the version you read) refuses with version_conflict when another version is current. Returns the version, size in bytes, what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`.",
+      "Open Artifacts: Edit a doc (an artifact with format doc) with small anchored operations; people may be typing in it, and their edits merge with yours. Read it first with get_artifact, then send only what changes, up to 50 operations per call, applied together or not at all. Operations: { op: 'replace', quote, with }; { op: 'insert', after | before: quote, markdown } or { op: 'insert', at: 'start' | 'end', markdown }; { op: 'delete', quote }; { op: 'format', quote, mark } (inline: bold, italic, strike, code, link with href; block: paragraph, heading1-3, blockquote, codeBlock, bulletList, orderedList, taskList; remove: true takes an inline mark off). A quote is the text people see, copied from the doc, and must match exactly one place; add `prefix` and `suffix` (the text right before and after) to pick one when it matches several (quote_ambiguous; quote_not_found names the closest text). Image blocks: put `![alt](oa-doc-image://<imageId>)` in an insert or replace `markdown`, optionally followed on the next line by `*caption*`; the imageId must be an image already uploaded to this doc (POST /api/v1/artifacts/<id>/doc/images), another doc's imageId is refused (image_not_found), and image blocks are refused while images in docs are off (images_disabled). Do not rewrite the whole doc: a whole-content publish to a doc is refused with use_edit_doc. Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). An image block in a `suggest: true` insert becomes a tracked image insert (an Accept/Reject card). Direct edits need edit access and save a version first if people had unsaved edits; Commenters can submit tracked suggestions with `suggest: true`. Optional `expectedVersion` (the version you read) refuses with version_conflict when another version is current. Returns the version, size in bytes, what each operation changed, and (when `suggest: true`) `suggested`, `suggestionIds` and `threadIds`.",
   },
   {
     name: "share_artifact",
@@ -995,7 +1010,7 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      "Open Artifacts: Search your private memory notes and readable workspace L2 context (decisions, comment threads, and page revisions) using FTS5. Returns ranked snippets and exact pointers to pass to `memory_read`. Available when shared memory is enabled.",
+      "Open Artifacts: Search your private memory notes and readable workspace L2 context (decisions, comment threads, and page revisions) by meaning and keywords (hybrid recall when the instance has it set up; `recall` says `hybrid` or `keyword`). Returns ranked snippets and exact pointers to pass to `memory_read`. Available when shared memory is enabled.",
   },
   {
     name: "memory_read",

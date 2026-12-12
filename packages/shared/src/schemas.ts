@@ -200,6 +200,13 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
 ) =>
   z.strictObject({
     id: z.string().optional(),
+    /**
+     * #4263: optional idempotency key for imports, unique per owner. A publish
+     * with a key the owner already used publishes a new version of that
+     * artifact instead of creating another. While `artifacts.react_runtime`
+     * is off it is refused with a clean error.
+     */
+    importKey: z.string().min(1).max(200).optional(),
     title: z.string().trim().min(1).max(200).optional(),
     description: z.string().max(2000).optional(),
     format: format.optional(),
@@ -580,6 +587,11 @@ export const ArtifactSummarySchema = z.object({
    * a parent the caller cannot open). Present with `attachmentOnly`.
    */
   attachedTo: z.array(AttachedParentRefSchema).optional(),
+  /**
+   * #4263: the owner's importKey for this page (null without one). Shown to
+   * the owner only, while `artifacts.react_runtime` is on.
+   */
+  importKey: z.string().nullable().optional(),
 });
 export type ArtifactSummary = z.infer<typeof ArtifactSummarySchema>;
 
@@ -1040,6 +1052,8 @@ export const MemoryScopeStatsSchema = z.object({
   bytes: z.number().int().min(0),
   bytesLimit: z.number().int().min(1),
   projectKey: z.string().optional(),
+  /** #4446: Always-on proposals waiting on the owner in this project, so the rail count needs no extra query. */
+  alwaysOnPendingCount: z.number().int().min(0).optional(),
 });
 export type MemoryScopeStats = z.infer<typeof MemoryScopeStatsSchema>;
 
@@ -1061,7 +1075,13 @@ export type MemoryItemMeta = z.infer<typeof MemoryItemMetaSchema>;
 export const FolderMemoryMetaSchema = z.object({
   scope: z.enum(["global", "project"]),
   alwaysOnCount: z.number().int().min(0),
+  /**
+   * #4446: the Always-on text a session loads that includes this folder's own
+   * rules: this scope's chars plus `alwaysOnOtherChars` (one budget per session).
+   */
   alwaysOnChars: z.number().int().min(0),
+  /** #4446: the other scope's chars that load beside this one (Global: the largest project; a project: Global). */
+  alwaysOnOtherChars: z.number().int().min(0).optional(),
   alwaysOnLimit: z.number().int().min(1),
   itemCount: z.number().int().min(0),
   itemLimit: z.number().int().min(1),
@@ -2838,6 +2858,43 @@ export const PdfExportResultSchema = z.object({
   landscape: z.boolean(),
 });
 export type PdfExportResult = z.infer<typeof PdfExportResultSchema>;
+
+/**
+ * #4263 append_upload_chunk: one ordered piece of an upload made with
+ * create_upload, for clients with no shell to curl -T from. Chunks go in
+ * index order from 0; `final: true` on the last one joins them into the
+ * upload, which publish_artifact then takes as { uploadId }.
+ */
+export const AppendUploadChunkInputSchema = z.strictObject({
+  uploadId: IdSchema,
+  /** 0 for the first chunk, then 1, 2 ... with no gaps and no repeats. */
+  index: z
+    .number()
+    .int()
+    .min(0)
+    .max(LIMITS.uploadChunksMax - 1),
+  /** The chunk: base64 (encoding "base64", the default) or plain UTF-8 text (encoding "utf8"). At most 96 KiB once decoded. */
+  data: z
+    .string()
+    .min(1)
+    .max(Math.ceil((LIMITS.uploadChunkBytes * 4) / 3) + 8),
+  encoding: z.enum(["base64", "utf8"]).default("base64"),
+  /** true on the last chunk: the server joins the chunks and the upload is ready to publish. */
+  final: z.boolean().optional(),
+});
+export type AppendUploadChunkInput = z.infer<
+  typeof AppendUploadChunkInputSchema
+>;
+/** What append_upload_chunk returns. */
+export const UploadChunkResultSchema = z.object({
+  uploadId: IdSchema,
+  index: z.number().int(),
+  /** The index the next chunk must have; absent once the upload is complete. */
+  nextIndex: z.number().int().optional(),
+  receivedBytes: z.number().int(),
+  complete: z.boolean(),
+});
+export type UploadChunkResult = z.infer<typeof UploadChunkResultSchema>;
 
 export const CreateUploadInputSchema = UploadCreateInputSchema;
 export type CreateUploadInput = UploadCreateInput;

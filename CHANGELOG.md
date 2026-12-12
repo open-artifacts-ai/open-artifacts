@@ -1,5 +1,84 @@
 # Changelog
 
+## [0.452.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.451.0...v0.452.0) (2026-12-12)
+
+
+### Features
+
+* **import:** chunked MCP upload, Markdown relative/raster images, importKey, SVG thumbnails ([#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263) Slice 2) ([#4432](https://github.com/open-artifacts-ai/open-artifacts/issues/4432)) ([ea7eb87](https://github.com/open-artifacts-ai/open-artifacts/commit/ea7eb87030ec4d224f104fcdc76966df3ceff505))
+
+## [0.451.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.450.1...v0.451.0) (2026-12-12)
+
+
+### Features
+
+* **docs:** tracked image suggestions and edit_doc image blocks for Images in Docs ([#4400](https://github.com/open-artifacts-ai/open-artifacts/issues/4400) Slice 3) ([#4469](https://github.com/open-artifacts-ai/open-artifacts/issues/4469)) ([af58762](https://github.com/open-artifacts-ai/open-artifacts/commit/af58762e39601346434514197c46f4f9c9d6698a))
+
+## [0.450.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.450.0...v0.450.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **memory:** keep Always-on and pending approval when a memory moves into a project ([#4446](https://github.com/open-artifacts-ai/open-artifacts/issues/4446)) ([#4473](https://github.com/open-artifacts-ai/open-artifacts/issues/4473)) ([913852e](https://github.com/open-artifacts-ai/open-artifacts/commit/913852e25152953b41c5a1b9db09951ebd2f2d80))
+
+## [0.450.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.449.0...v0.450.0) (2026-12-12)
+
+
+### Features
+
+* **ios:** scaffold apps/ios SwiftUI shell and OpenArtifactsCore SwiftPM package ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 1) ([#4464](https://github.com/open-artifacts-ai/open-artifacts/issues/4464)) ([1d2eeb4](https://github.com/open-artifacts-ai/open-artifacts/commit/1d2eeb42bb8cb39461c937196dd337ca68f5fd5f))
+
+## [0.449.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.448.1...v0.449.0) (2026-12-12)
+
+
+### Features
+
+* **design:** sandboxed HTML artboards on the Design canvas, Slice 1 ([#4246](https://github.com/open-artifacts-ai/open-artifacts/issues/4246)) ([#4430](https://github.com/open-artifacts-ai/open-artifacts/issues/4430)) ([59d6529](https://github.com/open-artifacts-ai/open-artifacts/commit/59d6529539dc23dd218e09b905658715b4663028))
+
+
+### Bug Fixes
+
+* **ci:** exclude root package in test-affected rest-2 shard ([#4486](https://github.com/open-artifacts-ai/open-artifacts/issues/4486)) ([57a8c2b](https://github.com/open-artifacts-ai/open-artifacts/commit/57a8c2b3a044c0d3688bed7a3549c813d286ce44))
+
+## [0.448.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.448.0...v0.448.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **inbox:** hide snoozed from Needs you, add unsnooze + withdraw ([#4483](https://github.com/open-artifacts-ai/open-artifacts/issues/4483)) ([1a7e14d](https://github.com/open-artifacts-ai/open-artifacts/commit/1a7e14dfc0f6c1b70a3ce8b3e12d052cce9902a1))
+
+## [0.448.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.447.0...v0.448.0) (2026-12-12)
+
+
+### Features
+
+* **docs:** copy image assets when a doc is forked or copied ([#4482](https://github.com/open-artifacts-ai/open-artifacts/issues/4482)) ([47bf539](https://github.com/open-artifacts-ai/open-artifacts/commit/47bf53937cf0d2c4f41b9aadd000b131e370c3f2))
+
+
+### Bug Fixes
+
+* **test:** pin system time in pause-notification test ([#4476](https://github.com/open-artifacts-ai/open-artifacts/issues/4476)) ([#4481](https://github.com/open-artifacts-ai/open-artifacts/issues/4481)) ([0b0bf54](https://github.com/open-artifacts-ai/open-artifacts/commit/0b0bf544ab15b3e233ec882018427f6c528686d4))
+
+## [0.447.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.446.1...v0.447.0) (2026-12-12)
+
+
+### Features
+
+* **docs:** image toolbar, caption, alt, Fit/Wide/Full and export for Images in Docs ([#4400](https://github.com/open-artifacts-ai/open-artifacts/issues/4400) Slice 2) ([#4468](https://github.com/open-artifacts-ai/open-artifacts/issues/4468)) ([c26fbef](https://github.com/open-artifacts-ai/open-artifacts/commit/c26fbef4da710c1179449147e5503690c508ddfa))
+* **viewer:** 2-bar top nav redesign behind viewer.top_nav_v2 and single-placement ask pill ([#4439](https://github.com/open-artifacts-ai/open-artifacts/issues/4439), [#4066](https://github.com/open-artifacts-ai/open-artifacts/issues/4066)) ([#4454](https://github.com/open-artifacts-ai/open-artifacts/issues/4454)) ([d58abed](https://github.com/open-artifacts-ai/open-artifacts/commit/d58abedfc47e990132777667daf8922c6d36fc58))
+
+
+### Bug Fixes
+
+* **library,folders:** context menu keyboard shortcuts E, F2, M, S, C, A, ⌫ ([#4474](https://github.com/open-artifacts-ai/open-artifacts/issues/4474)) ([e5af8f8](https://github.com/open-artifacts-ai/open-artifacts/commit/e5af8f8215b4a054a8215f1f103431dbad36c300))
+
+## [0.446.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.446.0...v0.446.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **memory,search:** hybrid recall for memory_search and decisions, honest /memory/mcp scopes ([#4452](https://github.com/open-artifacts-ai/open-artifacts/issues/4452)) ([#4460](https://github.com/open-artifacts-ai/open-artifacts/issues/4460)) ([601c734](https://github.com/open-artifacts-ai/open-artifacts/commit/601c734ffb39cf404777d358609beeadc770f8a5))
+
 ## [0.446.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.445.1...v0.446.0) (2026-12-12)
 
 

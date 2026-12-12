@@ -22,7 +22,7 @@ import { useFlag } from "../../api/useFlag";
 import { dismissToast } from "../../layout/toast";
 import { colorFor } from "./cursors";
 import { DocBottomBar } from "./DocBottomBar";
-import { DocImagePasteDrop } from "./DocImageNode";
+import { DOC_IMAGE_ERROR_EVENT, DocImagePasteDrop } from "./DocImageNode";
 import {
   DocLoadingSkeleton,
   useDocLoadingPhase,
@@ -480,6 +480,12 @@ function Loaded({
   const imagesEnabled = useFlag(DOCS_IMAGES_FLAG);
   const imagesEnabledRef = useRef(imagesEnabled);
   imagesEnabledRef.current = imagesEnabled;
+  const imageCanCommentRef = useRef(canComment);
+  imageCanCommentRef.current = canComment;
+  const imageDirectEditingRef = useRef(true);
+  imageDirectEditingRef.current = !suggestingEnabled || directEditing;
+  const imageOnCommentRef = useRef<((quote: string) => void) | null>(null);
+  imageOnCommentRef.current = onCommentSelection ?? null;
 
   const extensions = useMemo(
     () => [
@@ -487,6 +493,10 @@ function Loaded({
       DocImagePasteDrop.configure({
         artifactId,
         enabledRef: imagesEnabledRef,
+        canCommentRef: imageCanCommentRef,
+        directEditingRef: imageDirectEditingRef,
+        ...(suggestingEnabled ? { getSuggestingState } : {}),
+        onCommentRef: imageOnCommentRef,
       }),
       ...collabExtensions({
         ydoc: room.ydoc,
@@ -743,6 +753,16 @@ function Loaded({
     (directEditing || editable || canComment);
   const message = errorCopy(error);
   const notice = message ? null : roomNotice(snap);
+  // A suggested image that failed to upload (#4400 S3): nothing is in the doc.
+  const [imageNotice, setImageNotice] = useState<string | null>(null);
+  useEffect(() => {
+    const onError = (e: Event) => {
+      const m = (e as CustomEvent<{ message?: string }>).detail?.message;
+      setImageNotice(m || "Could not upload that image.");
+    };
+    window.addEventListener(DOC_IMAGE_ERROR_EVENT, onError);
+    return () => window.removeEventListener(DOC_IMAGE_ERROR_EVENT, onError);
+  }, []);
   return (
     <div
       className="oa-doc"
@@ -765,6 +785,22 @@ function Loaded({
           {tooLarge && fullActions && (
             <div className="oa-doc-error-actions">{fullActions}</div>
           )}
+        </div>
+      )}
+      {imageNotice && (
+        <div className="oa-doc-error" data-tone="warning">
+          <div className="oa-doc-error-msg">
+            <p role="alert">{imageNotice}</p>
+          </div>
+          <div className="oa-doc-error-actions">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setImageNotice(null)}
+            >
+              Dismiss
+            </Button>
+          </div>
         </div>
       )}
       {notice && (

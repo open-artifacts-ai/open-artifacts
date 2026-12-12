@@ -79,7 +79,7 @@ function viewOf(r: ResolvedFlags, prefs: LabsPrefs): EarlyAccessView {
 /**
  * #4336: the Always-on limit panel, only while `memory.enabled` is on here
  * (undefined otherwise: the panel fails closed). Usage is the caller's own
- * live Global Always-on usage.
+ * live per-session Always-on usage: Global plus the largest project (#4446).
  */
 async function memoryAlwaysOnView(
   env: Env,
@@ -103,8 +103,8 @@ async function memoryAlwaysOnView(
     min: MEMORY_ALWAYS_ON_LIMIT_BOUNDS.min,
     max: limit.ceiling,
     override: limit.applied ? limit.limit : null,
-    usageChars: usage.alwaysOnChars,
-    usageCount: usage.alwaysOnCount,
+    usageChars: usage.sessionAlwaysOnChars ?? usage.alwaysOnChars,
+    usageCount: usage.sessionAlwaysOnCount ?? usage.alwaysOnCount,
   };
 }
 

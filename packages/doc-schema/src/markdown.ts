@@ -233,11 +233,57 @@ function matchingClose(tokens: Token[], open: number): number {
   return tokens.length - 1;
 }
 
+const DOC_IMAGE_SCHEME = "oa-doc-image://";
+const DOC_IMAGE_SRC_RE = /^oa-doc-image:\/\/([\w-]{1,64})$/;
+
+/**
+ * A top-level paragraph that is exactly `![alt](oa-doc-image://<id>)`, then
+ * optionally a line break and `*caption*` (#4400 Slice 2), as docImage attrs.
+ */
+function docImageAttrs(inline: Token): Record<string, unknown> | null {
+  const kids = inline.children ?? [];
+  const img = kids[0];
+  if (img?.type !== "image") return null;
+  const m = DOC_IMAGE_SRC_RE.exec(img.attrGet("src") ?? "");
+  if (!m) return null;
+  const alt = (img.children ?? []).map((c) => c.content).join("") || null;
+  let caption: string | null = null;
+  if (kids.length > 1) {
+    if (
+      kids[1]?.type !== "softbreak" ||
+      kids[2]?.type !== "em_open" ||
+      kids[kids.length - 1]?.type !== "em_close" ||
+      kids.length < 5
+    )
+      return null;
+    const inner = kids.slice(3, -1);
+    if (inner.some((c) => c.type !== "text" && c.type !== "code_inline"))
+      return null;
+    caption = inner.map((c) => c.content).join("") || null;
+  }
+  return { imageId: m[1], alt, caption };
+}
+
 function rewriteBlocks(tokens: Token[], changes: ImportChange[]): Token[] {
   const out: Token[] = [];
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
-    if (t.type === "html_block") {
+    const attrs =
+      t.type === "paragraph_open" &&
+      t.level === 0 &&
+      tokens[i + 1]?.type === "inline" &&
+      tokens[i + 2]?.type === "paragraph_close"
+        ? docImageAttrs(tokens[i + 1])
+        : null;
+    if (attrs) {
+      const node = new TokenCtor("doc_image", "", 0);
+      node.block = true;
+      node.level = 0;
+      node.map = t.map;
+      node.meta = attrs;
+      out.push(node);
+      i += 2;
+    } else if (t.type === "html_block") {
       changes.push({ kind: "html", line: lineOf(t), text: short(t.content) });
       out.push(...plainParagraphs(t.content, t.level, t.map));
     } else if (t.type === "oa_footnote_def") {
@@ -374,6 +420,10 @@ function parserFor(changes: ImportChange[]): MarkdownParser {
       block: "codeBlock",
       getAttrs: (tok) => ({ language: tok.info.trim() || null }),
       noCloseToken: true,
+    },
+    doc_image: {
+      node: "docImage",
+      getAttrs: (tok) => ({ ...(tok.meta as Record<string, unknown>) }),
     },
     hr: { node: "horizontalRule" },
     hardbreak: { node: "hardBreak" },
@@ -512,10 +562,16 @@ const serializer = new MarkdownSerializer(
       }
     },
     docImage(state, node) {
-      const src = node.attrs.src ?? "";
-      const alt = node.attrs.alt ?? "";
-      state.write(`![${alt}](${src})`);
-      if (node.attrs.caption) state.write(`\n${node.attrs.caption}`);
+      // An image still uploading (no imageId yet) has no Markdown form.
+      const imageId = node.attrs.imageId;
+      if (typeof imageId !== "string" || !imageId) {
+        state.closeBlock(node);
+        return;
+      }
+      const alt = state.esc(String(node.attrs.alt ?? ""));
+      state.write(`![${alt}](${DOC_IMAGE_SCHEME}${imageId})`);
+      const caption = String(node.attrs.caption ?? "").trim();
+      if (caption) state.write(`\n*${state.esc(caption)}*`);
       state.closeBlock(node);
     },
     smartChip(state, node) {

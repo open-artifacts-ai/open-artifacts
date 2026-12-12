@@ -4,6 +4,7 @@ import {
   type ArtifactSummary,
   type CopyArtifactInput,
   DOC_ENTRY,
+  DOCS_IMAGES_FLAG,
   defaultCopyTitle,
   newId,
   type ShareRole,
@@ -35,6 +36,7 @@ import { shareRoleSql, storedShare } from "../db/share-role.js";
 import { stmt } from "../db/stmt.js";
 import { isStorageFailure } from "../db/storage-failure.js";
 import type { Env } from "../env.js";
+import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo } from "../log.js";
 import type { ImportThread } from "../runtime/comments-store.js";
@@ -59,6 +61,7 @@ import { requireSpaces } from "../services/spaces.js";
 import { thumbnailType } from "../services/thumbs.js";
 import { utf8Encoder } from "../util/text.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
+import { copyDocImages, rewriteDocImageContent } from "./doc-images.js";
 import { nativePredicate } from "./native-state.js";
 import { authorizePage, type PageProof, pageOf } from "./proof.js";
 import { seedSearchStmt } from "./version-statement-api.js";
@@ -246,6 +249,8 @@ export async function copyPage(
   try {
     if (asDoc) {
       entry = DOC_ENTRY;
+      const flags = await runtimeFlags(env, flagUserOf(who), ctx);
+      const imagesOn = flags[DOCS_IMAGES_FLAG];
       if (srcVersionNum === orig.currentVersion && env.DOC_ROOM) {
         const mdEntry = srcManifest.find((f) => f.path === DOC_ENTRY);
         let fallbackMd = "";
@@ -255,11 +260,33 @@ export async function copyPage(
           if (obj) fallbackMd = await obj.text();
         }
         // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
-        const liveMd = await env.DOC_ROOM.get(env.DOC_ROOM.idFromName(orig.id))
+        let liveMd = await env.DOC_ROOM.get(env.DOC_ROOM.idFromName(orig.id))
           .markdown()
           .catch(() => fallbackMd);
+
+        // #4470: copy referenced doc images to the new artifact.
+        let copiedImageBytes = 0;
+        if (imagesOn) {
+          const { map, copiedKeys, copiedBytes } = await copyDocImages(
+            env,
+            orig.id,
+            newArtifactId,
+            [liveMd],
+          );
+          written.push(...copiedKeys);
+          copiedImageBytes = copiedBytes;
+          if (map.size > 0) {
+            liveMd = rewriteDocImageContent(
+              liveMd,
+              orig.id,
+              newArtifactId,
+              map,
+            );
+          }
+        }
+
         const bytes = utf8Encoder.encode(liveMd);
-        totalBytes = bytes.byteLength;
+        totalBytes = bytes.byteLength + copiedImageBytes;
         await requireFreeStorage(env, Math.max(1, totalBytes));
         const key = `files/${newArtifactId}/${newId()}`;
         const contentType = "text/markdown; charset=utf-8";
@@ -281,24 +308,68 @@ export async function copyPage(
           (f) => f.path === DOC_ENTRY || f.path === "doc.json",
         );
         const list = keep.length ? keep : srcManifest;
-        totalBytes = list.reduce((s, f) => s + f.size, 0);
-        await requireFreeStorage(env, Math.max(1, totalBytes));
+
+        // Read all files first so we can scan for image references.
+        const fileContents: { f: (typeof list)[0]; data: Uint8Array }[] = [];
         for (const f of list) {
           // page-read-ok: after-authorize copies a page after authorize(copy): the copier may read the source
           const obj = await env.FILES.get(f.key);
           if (!obj) throw notFound();
-          const data = new Uint8Array(await obj.arrayBuffer());
+          fileContents.push({
+            f,
+            data: new Uint8Array(await obj.arrayBuffer()),
+          });
+        }
+
+        // #4470: copy referenced doc images for older doc versions.
+        const textDecoder = new TextDecoder();
+        let imageMap: ReadonlyMap<string, string> | null = null;
+        let copiedImageBytes = 0;
+        if (imagesOn) {
+          const textContents = fileContents
+            .filter((fc) => fc.f.path === DOC_ENTRY || fc.f.path === "doc.json")
+            .map((fc) => textDecoder.decode(fc.data));
+          if (textContents.length > 0) {
+            const { map, copiedKeys, copiedBytes } = await copyDocImages(
+              env,
+              orig.id,
+              newArtifactId,
+              textContents,
+            );
+            written.push(...copiedKeys);
+            copiedImageBytes = copiedBytes;
+            if (map.size > 0) imageMap = map;
+          }
+        }
+
+        const prepared = fileContents.map(({ f, data }) => {
+          if (imageMap && (f.path === DOC_ENTRY || f.path === "doc.json")) {
+            const rewritten = rewriteDocImageContent(
+              textDecoder.decode(data),
+              orig.id,
+              newArtifactId,
+              imageMap,
+            );
+            return { f, bytes: utf8Encoder.encode(rewritten) };
+          }
+          return { f, bytes: data };
+        });
+        totalBytes =
+          prepared.reduce((s, p) => s + p.bytes.byteLength, 0) +
+          copiedImageBytes;
+        await requireFreeStorage(env, Math.max(1, totalBytes));
+        for (const { f, bytes } of prepared) {
           const key = `files/${newArtifactId}/${newId()}`;
           written.push(key);
-          await putIdempotent(env.FILES, key, data, {
+          await putIdempotent(env.FILES, key, bytes, {
             httpMetadata: { contentType: f.contentType },
           });
           newManifest.push({
             path: f.path,
             key,
-            size: data.byteLength,
+            size: bytes.byteLength,
             contentType: f.contentType,
-            ...(f.digest ? { digest: f.digest } : {}),
+            ...(f.digest && !imageMap ? { digest: f.digest } : {}),
           });
         }
       }
