@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
-import { docFragment, yXmlFragmentToDoc } from "../src/index.ts";
+import { docFragment, docSchema, yXmlFragmentToDoc } from "../src/index.ts";
 
 function withImage(attrs: Record<string, unknown>): Y.Doc {
   const ydoc = new Y.Doc();
@@ -13,7 +14,14 @@ function withImage(attrs: Record<string, unknown>): Y.Doc {
 
 describe("docImage with editor-local upload attrs in the Y doc", () => {
   it("reads a synced image with only schema attrs", () => {
-    const ydoc = withImage({ imageId: "abc", width: "fit" });
+    // Written the way the editor writes it: every non-null attr, including
+    // the schema's suggestion defaults (#4400 S3).
+    const ydoc = new Y.Doc();
+    const image = docSchema.nodes.docImage.create({ imageId: "abc" });
+    prosemirrorToYXmlFragment(
+      docSchema.nodes.doc.create(null, [image]),
+      docFragment(ydoc),
+    );
     expect(yXmlFragmentToDoc(docFragment(ydoc)).firstChild?.type.name).toBe(
       "docImage",
     );

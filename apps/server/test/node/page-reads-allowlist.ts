@@ -59,7 +59,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
-      "ROUTE_POLICY [95a447b056a4] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "ROUTE_POLICY [37b580d569f5] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
       "TOOL_POLICY [2d818f54f19a] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
@@ -335,8 +335,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [c5980b0a39cd] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [d7830f43a912] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [9a08ff1f6013] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [e06231c065a9] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [c7e942ee7737] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [cc2a02fd854d] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -414,7 +414,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [88d9a4307cbf] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
-      'TOOL_DEFS [23ba3e2f4b43] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
+      'TOOL_DEFS [86810611b41f] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
       "toolConfig [3df257cf3810] return { title: d.annotations.title, description: des...": 4,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
       "toolConfig [fd6f2236bba6] export const toolConfig = <N extends ToolName>( name:...": 1,

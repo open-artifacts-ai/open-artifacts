@@ -222,7 +222,7 @@ function gatedToolCopy(
       d = gateText(
         d,
         "docSuggest",
-        " Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`).",
+        " Optional `suggest: true` writes tracked suggestions (Accept/Reject cards in the Comments sidebar) instead of direct edits when suggesting mode is enabled: pass `suggest: true` when proposing changes to existing prose (for example from Ask Agent or comments), and omit it on empty docs. `format` ops are not supported when `suggest: true` (use `replace`, `insert`, or `delete`). An image block in a `suggest: true` insert becomes a tracked image insert (an Accept/Reject card).",
         "edit_doc.description(suggest)",
       );
       d = gateText(
