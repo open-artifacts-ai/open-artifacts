@@ -182,6 +182,30 @@ export async function needsYouCount(
   );
 }
 
+/**
+ * #4420: count of open asks addressed to the user, excluding snoozed/later,
+ * matching needsYou semantics for the Decisions badge.
+ */
+export async function openDecisionsCount(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<number> {
+  const now = Date.now();
+  const r = await getDb(env)
+    .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .where(
+      and(
+        forMe(caller, opts),
+        sql`${artifactAsks.question} is not null and ${artifactAsks.asker} is not null and ${artifactAsks.askedAt} is not null`,
+        sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
+      ),
+    );
+  return r[0]?.n ?? 0;
+}
+
 export { unreadUpdateCount };
 
 type Row = {
@@ -710,7 +734,7 @@ async function tellAsker(
       row.thread_id,
     );
     const c = t.comments.find((x) => x.id === commentId);
-    if (!c || c.author.kind !== "user" || !c.author.agent) return;
+    if (c?.author.kind !== "user" || !c.author.agent) return;
     await notifyAskLater(
       env,
       row.artifact_id,

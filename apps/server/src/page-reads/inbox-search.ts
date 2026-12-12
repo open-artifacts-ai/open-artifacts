@@ -228,6 +228,49 @@ export async function readVisibleFoldersForPages(
   return out;
 }
 
+export type InboxProjectRef = { namespace: string; label: string };
+
+/**
+ * #4264: batch-read project namespace for a set of artifact IDs from the
+ * artifact's linked agent identity (or latest version's agent identity).
+ * Returns a map from artifactId → {namespace, label} where label is the
+ * short basename of the namespace (last segment after `/`).
+ */
+export async function readProjectsForPages(
+  env: Env,
+  artifactIds: readonly string[],
+): Promise<Map<string, InboxProjectRef>> {
+  if (artifactIds.length === 0) return new Map();
+  const db = pageDb(env);
+  const rows = await db
+    .select({
+      id: artifacts.id,
+      linked: artifacts.linkedAgentIdentity,
+    })
+    .from(artifacts)
+    .where(
+      and(
+        inArray(artifacts.id, [...artifactIds]),
+        isNotNull(artifacts.linkedAgentIdentity),
+      ),
+    );
+  const out = new Map<string, InboxProjectRef>();
+  for (const row of rows) {
+    if (!row.linked) continue;
+    try {
+      const parsed = JSON.parse(row.linked) as { namespace?: string };
+      if (parsed.namespace) {
+        const ns = parsed.namespace;
+        const label = ns.includes("/") ? ns.slice(ns.lastIndexOf("/") + 1) : ns;
+        out.set(row.id, { namespace: ns, label });
+      }
+    } catch {
+      // Ignore malformed JSON.
+    }
+  }
+  return out;
+}
+
 export type InboxDecisionActorHint = {
   artifactId: string;
   commentId: string;

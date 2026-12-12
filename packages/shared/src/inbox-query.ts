@@ -51,6 +51,7 @@ export const INBOX_QUERY_QUALIFIERS = [
   "agent",
   "page",
   "folder",
+  "project",
   "updated",
   "before",
   "after",
@@ -68,6 +69,10 @@ const QUALIFIER_ALIASES: Readonly<Record<string, InboxQueryQualifier>> = {
   page: "page",
   artifact: "page",
   folder: "folder",
+  project: "project",
+  ns: "project",
+  namespace: "project",
+  repo: "project",
   updated: "updated",
   before: "before",
   after: "after",
@@ -195,6 +200,8 @@ export const ParsedInboxFiltersSchema = z.object({
   notPage: z.array(z.string()),
   folder: z.array(z.string()),
   notFolder: z.array(z.string()),
+  project: z.array(z.string()),
+  notProject: z.array(z.string()),
   updated: z.array(InboxDateFilterSchema),
   notUpdated: z.array(InboxDateFilterSchema),
   before: z.array(InboxDateValueSchema),
@@ -680,6 +687,8 @@ function emptyFilters(): ParsedInboxFilters {
     notPage: [],
     folder: [],
     notFolder: [],
+    project: [],
+    notProject: [],
     updated: [],
     notUpdated: [],
     before: [],
@@ -863,6 +872,18 @@ export function parseInboxQuery(input: string): ParsedInboxQuery {
           });
           break;
         }
+        case "project": {
+          if (rt.negated) filters.notProject.push(trimmedVal);
+          else filters.project.push(trimmedVal);
+          tokens.push({
+            kind: "qualifier",
+            qualifier: "project",
+            value: trimmedVal,
+            negated: rt.negated,
+            raw: rt.raw,
+          });
+          break;
+        }
         case "updated": {
           const df = parseDateFilter(trimmedVal);
           if (!df) {
@@ -976,7 +997,12 @@ export const INBOX_SEARCH_SORT_VALUES = [
 export const InboxSearchSortSchema = z.enum(INBOX_SEARCH_SORT_VALUES);
 export type InboxSearchSort = z.infer<typeof InboxSearchSortSchema>;
 
-export const InboxFacetKindSchema = z.enum(["page", "folder", "from"]);
+export const InboxFacetKindSchema = z.enum([
+  "page",
+  "folder",
+  "from",
+  "project",
+]);
 export type InboxFacetKind = z.infer<typeof InboxFacetKindSchema>;
 
 const QueryInt = (fallback: number, min: number, max: number) =>
@@ -1031,9 +1057,16 @@ export type InboxSearchDecisionMeta = z.infer<
   typeof InboxSearchDecisionMetaSchema
 >;
 
+export const InboxSearchProjectRefSchema = z.object({
+  namespace: z.string(),
+  label: z.string(),
+});
+export type InboxSearchProjectRef = z.infer<typeof InboxSearchProjectRefSchema>;
+
 export const InboxSearchItemSchema = InboxItemSchema.safeExtend({
   scope: z.enum(["needs_you", "updates", "decisions"]),
   folder: InboxSearchFolderRefSchema.nullable(),
+  project: InboxSearchProjectRefSchema.nullable(),
   snoozed: z.boolean(),
   agentState: z.enum(["live", "away"]).nullable(),
   agentHarness: z.string().nullable(),

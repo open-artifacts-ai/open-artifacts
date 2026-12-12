@@ -31,11 +31,13 @@ import {
   authorizePage,
   type FolderRefs,
   type InboxMentionRef,
+  type InboxProjectRef,
   type InboxSearchUpdateRow,
   type RequestCaller,
   readInboxDecisionActors,
   readInboxMentionRefs,
   readInboxUpdateRows,
+  readProjectsForPages,
   readVisibleFoldersForPages,
 } from "../page-reads/index.js";
 import type { StoredActor, StoredThread } from "../runtime/comments-store.js";
@@ -504,6 +506,8 @@ function buildSearchableText(
     item.actor?.role?.name ?? "",
     item.folder?.name ?? "",
     ...folderTrail,
+    item.project?.label ?? "",
+    item.project?.namespace ?? "",
     item.decision?.question ?? "",
     item.decision?.answer ?? "",
   ]
@@ -1303,7 +1307,7 @@ async function gatherInboxCandidates(
   };
 
   for (const r of raw) {
-    if (foldersEnabled && r.base.artifact) artifactIds.push(r.base.artifact.id);
+    if (r.base.artifact) artifactIds.push(r.base.artifact.id);
     collectAgentBusyKeys(
       r.base.actor,
       r.base.agentKey,
@@ -1312,7 +1316,7 @@ async function gatherInboxCandidates(
     );
   }
 
-  const [folderMap, busy] = await Promise.all([
+  const [folderMap, busy, projectMap] = await Promise.all([
     foldersEnabled && artifactIds.length > 0
       ? readVisibleFoldersForPages(env, caller, artifactIds, opts)
       : Promise.resolve(new Map<string, FolderRefs>()),
@@ -1326,6 +1330,9 @@ async function gatherInboxCandidates(
           names: [...busyKeys.names],
         })
       : Promise.resolve(EMPTY_BUSY),
+    artifactIds.length > 0 && !outsider
+      ? readProjectsForPages(env, artifactIds)
+      : Promise.resolve(new Map<string, InboxProjectRef>()),
   ]);
 
   return raw.map((r): CandidateItem => {
@@ -1339,10 +1346,15 @@ async function gatherInboxCandidates(
 
     const agentHarness = harnessOf(r.base.actor);
 
+    const projectRef = r.base.artifact
+      ? (projectMap.get(r.base.artifact.id) ?? null)
+      : null;
+
     const item: InboxSearchItem = {
       ...r.base,
       scope: r.scope,
       folder,
+      project: projectRef,
       snoozed: r.snoozed,
       agentState,
       agentHarness,
@@ -1443,6 +1455,16 @@ function matchesFolder(c: CandidateItem, val: string): boolean {
   return c.folderTrail.some((name) => name.toLowerCase().includes(lower));
 }
 
+function matchesProject(item: InboxSearchItem, val: string): boolean {
+  if (!item.project) return false;
+  const lower = val.toLowerCase();
+  return (
+    item.project.namespace.toLowerCase() === lower ||
+    item.project.label.toLowerCase() === lower ||
+    item.project.namespace.toLowerCase().includes(lower)
+  );
+}
+
 function matchesAgentToken(item: InboxSearchItem, val: string): boolean {
   if (val === "live" || val === "away") {
     return item.agentState === val;
@@ -1524,6 +1546,14 @@ function matchesInboxStructuralFilters(
   }
   for (const f of filters.notFolder) {
     if (matchesFolder(c, f)) return false;
+  }
+
+  // project: (positive OR, negative NOR) — case-insensitive on full namespace or basename
+  if (filters.project.length > 0) {
+    if (!filters.project.some((p) => matchesProject(item, p))) return false;
+  }
+  for (const p of filters.notProject) {
+    if (matchesProject(item, p)) return false;
   }
 
   // Date qualifiers: updated:, after:, before: (all positive AND, negative NOR)
@@ -1975,11 +2005,31 @@ export async function searchInbox(
     // 2. Hydrate surviving decision_decided candidates ONCE via batched bounded-
     //    parallel listThread to drop withdrawn/replaced/non-typed/denied asks and
     //    restore decision.changed, actor, decidedByMe, and guest-masked text.
+    //
+    // #4418 optimization: for scope=decisions without text filters, pre-sort and
+    // limit hydration to a generous page window so we don't DO-read the entire
+    // decision history. The buffer accounts for items dropped during hydration.
+    let hydrateInput: readonly CandidateItem[];
+    const hasDeferredFilters =
+      parsed.filters.is.includes("changed") ||
+      parsed.filters.notIs.includes("changed") ||
+      parsed.filters.from.length > 0 ||
+      parsed.filters.notFrom.length > 0;
+    if (query.scope === "decisions" && !hasTextFilters && !hasDeferredFilters) {
+      const sorted = [...preFiltered].sort((a, b) =>
+        compareDesc(a.item, b.item),
+      );
+      const offset = (query.page - 1) * query.limit;
+      const hydrationBuffer = Math.max(query.limit, 20);
+      hydrateInput = sorted.slice(0, offset + query.limit + hydrationBuffer);
+    } else {
+      hydrateInput = preFiltered;
+    }
     const withHydratedDecisions = await hydrateDecidedDecisions(
       loader,
       caller,
       outsider,
-      preFiltered,
+      hydrateInput,
     );
     opts.onThreadLoader?.("after_phase1", loader);
 
@@ -2318,6 +2368,13 @@ export async function inboxFacets(
         item.folder.id.toLowerCase().includes(needle)
       );
     });
+  } else if (needle && query.kind === "project") {
+    preFiltered = rawCandidates.filter(
+      ({ item }) =>
+        item.project !== null &&
+        (item.project.label.toLowerCase().includes(needle) ||
+          item.project.namespace.toLowerCase().includes(needle)),
+    );
   } else if (needle && query.kind === "from") {
     preFiltered = await filterFromFacetCandidates(
       env,
@@ -2392,6 +2449,21 @@ export async function inboxFacets(
           value: item.folder.name,
           label: item.folder.name,
           id: item.folder.id,
+          count: 1,
+        });
+      }
+    }
+  } else if (query.kind === "project") {
+    for (const { item } of candidates) {
+      if (!item.project) continue;
+      const key = item.project.namespace;
+      const cur = counts.get(key);
+      if (cur) cur.count += 1;
+      else {
+        counts.set(key, {
+          value: item.project.label,
+          label: item.project.label,
+          id: item.project.namespace,
           count: 1,
         });
       }

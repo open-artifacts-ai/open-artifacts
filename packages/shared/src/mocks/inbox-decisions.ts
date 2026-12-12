@@ -171,6 +171,7 @@ function toItem(s: Seed, idx: number, now: number): InboxSearchItem {
     folder: s.page.folder
       ? { id: `f_${s.page.id}`, name: s.page.folder }
       : null,
+    project: null,
     snoozed: false,
     agentState: null,
     agentHarness: null,
