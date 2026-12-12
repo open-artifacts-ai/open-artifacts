@@ -58,6 +58,7 @@ describe("main-process Desktop IPC router", () => {
         connect: async (id) => ({ ok: true, id, status: "connected" }),
         updateAll: async () => ({ updated: 0 }),
         openDocs: async () => ({ ok: true }),
+        restartApp: async (id) => ({ ok: true, id }),
       },
       folders: {
         addPickedFolder: async (pickedPath) => {
@@ -190,6 +191,7 @@ describe("main-process Desktop IPC router", () => {
         connect: async () => ({ ok: true }),
         updateAll: async () => ({ updated: 0 }),
         openDocs: () => ({ ok: true }),
+        restartApp: async () => ({ ok: true }),
       },
       folders: {
         addPickedFolder: async () => ({}),

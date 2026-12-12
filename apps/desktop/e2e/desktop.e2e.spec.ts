@@ -3,6 +3,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -237,6 +239,8 @@ test.beforeAll(async () => {
 async function launchDesktopForTest(opts: {
   homeOrigin: string;
   userDataDir: string;
+  /** A throwaway home folder, so connector configs are never the real ones. */
+  homeDir?: string;
 }): Promise<ElectronApplication> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -247,6 +251,12 @@ async function launchDesktopForTest(opts: {
   env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
   env.OA_DESKTOP_SKIP_BUS = "1";
+  if (opts.homeDir) {
+    env.HOME = opts.homeDir;
+    env.CFFIXED_USER_HOME = opts.homeDir;
+    env.USERPROFILE = opts.homeDir;
+    env.APPDATA = join(opts.homeDir, "AppData", "Roaming");
+  }
 
   return electron.launch({
     executablePath: electronBinaryPath,
@@ -815,6 +825,137 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       if (app) await app.close();
       await mock.close();
       rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("5. runs 1-Click Connect onboarding in the real window: connects an app, shows a failed one, and opens the workspace", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-onboard-"));
+    // Every AI app config this test touches lives in this throwaway home.
+    const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-e2e-home-")));
+    const cursorConfig = join(homeDir, ".cursor", "mcp.json");
+    mkdirSync(dirname(cursorConfig), { recursive: true });
+    writeFileSync(cursorConfig, "{}\n", "utf8");
+    // Codex's config path is a folder, so writing it fails on every OS and user.
+    const codexConfig = join(homeDir, ".codex", "config.toml");
+    mkdirSync(codexConfig, { recursive: true });
+    writeFileSync(join(codexConfig, "keep"), "", "utf8");
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+        homeDir,
+      });
+      const win = await getChromeWindow(app);
+
+      // Stop before any Connect click unless the app really uses the throwaway home.
+      const appHome = await app.evaluate(({ app: a }) => a.getPath("home"));
+      expect(realpathSync(appHome)).toBe(homeDir);
+
+      await app.evaluate(({ shell }) => {
+        shell.openExternal = async (url: string) => {
+          await fetch(url, { redirect: "follow" });
+        };
+      });
+      await win.evaluate(async (origin) => {
+        const w = window as unknown as {
+          oaDesktop: {
+            auth: { startSignIn: (o: string) => Promise<unknown> };
+          };
+        };
+        await w.oaDesktop.auth.startSignIn(origin);
+      }, mock.origin);
+      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+
+      // Open the onboarding from Quick Open, as a signed-in person would.
+      const quickOpen = win.getByRole("combobox").first();
+      await win.keyboard.press(
+        process.platform === "darwin" ? "Meta+k" : "Control+k",
+      );
+      await expect(quickOpen).toBeVisible();
+      await win
+        .getByRole("option", { name: "1-Click Connect Setup" })
+        .first()
+        .click();
+      await expect(
+        win.getByRole("heading", {
+          name: "Connect your AI apps & local folders",
+        }),
+      ).toBeVisible();
+
+      // One real window: the card has no title bar or buttons of its own.
+      const shell = await win.evaluate(() => {
+        const bar = document.querySelector(".oa-titlebar");
+        const dot = document.querySelector(".oa-ml");
+        return {
+          main: document.querySelector("main")?.className ?? "",
+          titlebars: document.querySelectorAll(".oa-titlebar").length,
+          oldCard: document.querySelectorAll(".oa-win.onboard").length,
+          card: document.querySelector(".oa-solo-card")?.className ?? "",
+          region: bar
+            ? getComputedStyle(bar).getPropertyValue("-webkit-app-region")
+            : "",
+          nativeChrome:
+            document.documentElement.getAttribute("data-native-chrome"),
+          dotVisibility: dot ? getComputedStyle(dot).visibility : "",
+        };
+      });
+      expect(shell.main).toContain("oa-solo-main");
+      expect(shell.titlebars).toBe(1);
+      expect(shell.oldCard).toBe(0);
+      expect(shell.card).toContain("onboard-full");
+      expect(shell.region).toBe("drag");
+      if (process.platform === "darwin") {
+        // macOS draws the real buttons; the page must not draw a second set.
+        expect(shell.nativeChrome).toBe("mac");
+        expect(shell.dotVisibility).toBe("hidden");
+      }
+
+      // Connect Cursor: the real config file in the throwaway home gets the entry.
+      const cursorRow = win.locator(".oa-ob-row", { hasText: "Cursor" });
+      await cursorRow.getByRole("button", { name: "Connect" }).click();
+      await expect(cursorRow.getByText("Connected")).toBeVisible();
+      const written = JSON.parse(readFileSync(cursorConfig, "utf8")) as {
+        mcpServers?: Record<string, { url?: string }>;
+      };
+      expect(
+        Object.values(written.mcpServers ?? {}).map((entry) => entry.url),
+      ).toContain(`${mock.origin}/mcp`);
+
+      // Connect Codex: the write fails, and the row says so with a way out.
+      const codexRow = win.locator(".oa-ob-row", { hasText: "Codex" });
+      await codexRow.getByRole("button", { name: "Connect" }).click();
+      await expect(codexRow.locator(".oa-pill.err")).toHaveText("Failed");
+      await expect(codexRow.locator(".oa-ob-note.err")).toContainText(
+        "Could not write",
+      );
+      await expect(codexRow.locator(".oa-ob-note.err code")).toContainText(
+        "config.toml",
+      );
+      await expect(
+        codexRow.getByRole("button", { name: "Retry" }),
+      ).toBeVisible();
+      await expect(
+        codexRow.getByRole("button", { name: "Copy config" }),
+      ).toBeVisible();
+      await expect(win.locator(".oa-onboard-head > .oa-pill")).toHaveText(
+        "1 setup failed",
+      );
+
+      // On to the workspace.
+      await win.getByRole("button", { name: /Open Workspace/ }).click();
+      await expect(
+        win.getByRole("heading", {
+          name: "Connect your AI apps & local folders",
+        }),
+      ).toHaveCount(0);
+      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+      rmSync(homeDir, { recursive: true, force: true });
     }
   });
 });

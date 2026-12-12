@@ -77,6 +77,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     >();
     const sentEvents: Array<{ channel: string; payload: unknown }> = [];
     const openedExternalUrls: string[] = [];
+    const restartCalls: string[] = [];
+    let releaseRestart: () => void = () => {};
+    const restartGate = new Promise<void>((resolve) => {
+      releaseRestart = resolve;
+    });
     const revealedPaths: string[] = [];
     const encryptedStore = new Map<string, Buffer>();
     const createdViews: Array<{
@@ -206,6 +211,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         configPath: null,
         changed: true,
       }),
+      restartConnectorAppFn: async (id) => {
+        restartCalls.push(id);
+        await restartGate;
+        return { ok: true, id };
+      },
     });
 
     try {
@@ -323,6 +333,30 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expect(openedExternalUrls).toContain(
         CONNECTOR_DOCS_URLS["claude-desktop"],
       );
+
+      // Restart runs once per app: a second click while it is quitting joins the first.
+      const restartHandler = ipcHandlers.get("connectors:restart-app");
+      const firstRestart = restartHandler?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      });
+      const secondRestart = restartHandler?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      });
+      releaseRestart();
+      expect(await firstRestart).toEqual({ ok: true, id: "claude-desktop" });
+      expect(await secondRestart).toEqual({ ok: true, id: "claude-desktop" });
+      expect(restartCalls).toEqual(["claude-desktop"]);
+      // Done: the next click starts a new restart.
+      await restartHandler?.(VALID_EVENT, { connectorId: "claude-desktop" });
+      expect(restartCalls).toEqual(["claude-desktop", "claude-desktop"]);
+      // The renderer can name a connector, never an app or a path.
+      await expect(
+        (async () =>
+          restartHandler?.(VALID_EVENT, {
+            connectorId: "/Applications/Calculator.app",
+          }))(),
+      ).rejects.toThrow();
+      expect(restartCalls).toHaveLength(2);
 
       // Quit guard on dirty tab hides view, pushes app:quit-guard, handles cancel & quit-anyway.
       const tab = runtime.tabManager.openTab(
@@ -509,6 +543,13 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       "synced",
     );
     expect(() => first.runtime.refreshTrayMenu()).not.toThrow();
+
+    // A host with no way to restart an AI app refuses, so the screen asks the person.
+    expect(
+      await first.ipcHandlers.get("connectors:restart-app")?.(VALID_EVENT, {
+        connectorId: "claude-desktop",
+      }),
+    ).toEqual({ ok: false, id: "claude-desktop", reason: "unsupported" });
 
     // restartToUpdate is blocked when a tab is dirty, then runs clean stop() + restart when clean.
     const tab = first.runtime.tabManager.openTab(
