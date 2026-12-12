@@ -11,6 +11,7 @@ import {
   designBoardPath,
   designElementStyles,
   designHtmlFilePath,
+  designHtmlServedPath,
   designMark,
   type EffectiveDesignNode,
   isDesignHtmlArtboard,
@@ -187,8 +188,9 @@ function renderNative(
     [DESIGN_SOURCE]: JSON.stringify(source, null, 2),
     [DESIGN_ASSET]: designMark(source.fields["asset.mark"].value),
   };
+  // Referenced files are carried by the version plan; only legacy inline ones are re-emitted.
   for (const [src, html] of Object.entries(native.html?.value ?? {}))
-    files[designHtmlFilePath(src)] = html;
+    if (typeof html === "string") files[designHtmlFilePath(src)] = html;
   const projection = projectDesignComponents(native);
   const boardList = native.layout.value.flatMap(({ boards }) => boards);
   const hasFreeLayers = (boardId: string) =>
@@ -238,7 +240,7 @@ function renderNative(
         // (frame-ancestors) refuses a framed ancestor on the content origin.
         // Link to the file instead; the dashboard canvas frames it directly.
         const name = escapeHtml(board.name);
-        return `<section><h3>${name}</h3><p><a href="${escapeHtml(board.src)}" style="display:block;box-sizing:border-box;width:${board.size.width}px;height:${board.size.height}px;max-width:100%;padding:1rem;background:white">${name}</a></p></section>`;
+        return `<section><h3>${name}</h3><p><a href="${escapeHtml((designHtmlServedPath(native, board.src) ?? designHtmlFilePath(board.src)).replace(/^design\//, ""))}" style="display:block;box-sizing:border-box;width:${board.size.width}px;height:${board.size.height}px;max-width:100%;padding:1rem;background:white">${name}</a></p></section>`;
       }
       const elements = projection.board(board.id);
       const hybrid = hasFreeLayers(board.id);

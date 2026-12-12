@@ -10,6 +10,7 @@ export * from "./decisions.js";
 export * from "./design.js";
 export * from "./design-components.js";
 export * from "./design-html.js";
+export * from "./design-html-store.js";
 export * from "./design-image.js";
 export * from "./design-measured.js";
 export * from "./design-surface.js";

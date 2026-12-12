@@ -469,9 +469,10 @@ it("HTML Artboards: both flags create from a bundle and from shorthand, served s
     const { url } = ContentUrlSchema.parse(
       await (await api(app, R.contentUrl(id, 1), owner.cookie)).json(),
     );
-    const file = await contentCall(
-      new URL(`design/${boards[0]?.src}`, url).pathname,
-    );
+    const ref = snapshot.native?.html?.value?.[boards[0]?.src ?? ""];
+    if (!ref || typeof ref === "string") throw new Error("expected a ref");
+    expect(ref.file).toMatch(/^design\/artboards\/[a-f0-9]{64}\.html$/);
+    const file = await contentCall(new URL(ref.file, url).pathname);
     expect(file.status).toBe(200);
     const csp = file.headers.get("content-security-policy") ?? "";
     expect(csp).toContain("sandbox");
@@ -481,7 +482,7 @@ it("HTML Artboards: both flags create from a bundle and from shorthand, served s
     ).text();
     // The Preview links to the file: a framed copy would be refused by its frame-ancestors.
     expect(index).not.toContain("<iframe");
-    expect(index).toContain(`<a href="${boards[0]?.src}"`);
+    expect(index).toContain(`<a href="${ref.file.replace(/^design\//, "")}"`);
   }
 });
 
@@ -577,10 +578,9 @@ it("HTML Artboards: flag off passes unchanged boards through and refuses add or 
   const { url } = ContentUrlSchema.parse(
     await (await api(app, R.contentUrl(id, version), owner.cookie)).json(),
   );
-  expect(
-    (await contentCall(new URL("design/artboards/hero.html", url).pathname))
-      .status,
-  ).toBe(200);
+  const ref = (await read(both)).native?.html?.value?.["artboards/hero.html"];
+  if (!ref || typeof ref === "string") throw new Error("expected a ref");
+  expect((await contentCall(new URL(ref.file, url).pathname)).status).toBe(200);
 });
 
 it("HTML Artboards: flag-off restore cannot add HTML boards back", async () => {

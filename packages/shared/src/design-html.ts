@@ -2,14 +2,15 @@ import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_HTML_ARTBOARD_MAX_BYTES,
+  DESIGN_HTML_MAX_BOARDS,
   DESIGN_HTML_SHORTHAND_GAP,
   DESIGN_HTML_TOTAL_MAX_BYTES,
   DESIGN_POSITION_LIMIT,
   DesignHtmlPathSchema,
-  designHtmlBytes,
+  designHtmlUniqueBytes,
 } from "./design.js";
 
-const MAX_BOARDS = 12;
+const MAX_BOARDS = DESIGN_HTML_MAX_BOARDS;
 
 export type DesignHtmlReason =
   | "design_html_no_artboards"
@@ -289,7 +290,7 @@ export function parseDesignHtmlShorthand(html: string): {
     if (new TextEncoder().encode(file).length > DESIGN_HTML_ARTBOARD_MAX_BYTES)
       throw new DesignHtmlError(
         "design_html_too_large",
-        `${src} is over 48 KiB.`,
+        `${src} is over 128 KiB.`,
       );
     files[src] = file;
     boards.push({
@@ -300,10 +301,10 @@ export function parseDesignHtmlShorthand(html: string): {
       size: { width, height },
     });
   }
-  if (designHtmlBytes(files) > DESIGN_HTML_TOTAL_MAX_BYTES)
+  if (designHtmlUniqueBytes(files) > DESIGN_HTML_TOTAL_MAX_BYTES)
     throw new DesignHtmlError(
       "design_html_too_large",
-      "HTML Artboard files must total at most 96 KiB.",
+      "HTML Artboard files must total at most 256 KiB.",
     );
   return { boards, files };
 }

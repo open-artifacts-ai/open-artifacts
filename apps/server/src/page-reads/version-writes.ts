@@ -4,8 +4,10 @@ import {
   DESIGN_ELEMENT_HISTORY_LIMIT,
   DESIGN_SOURCE,
   DesignComponentError,
+  DesignHtmlBlobPathSchema,
   dataWritersWarning,
-  designHtmlBytes,
+  designHtmlBlobs,
+  designHtmlInlineBytes,
   type Format,
   type Member,
   newId,
@@ -1647,6 +1649,17 @@ export async function restoreVersionWithOpts(
             "This version's HTML Artboards are incomplete.",
             htmlIssue,
           );
+        const held = new Map(files.map((file) => [file.path, file]));
+        for (const path of designHtmlBlobs(native.html?.value).keys()) {
+          const file = held.get(path);
+          const sha = path.slice("design/artboards/".length, -".html".length);
+          if (!file || (file.digest !== undefined && file.digest !== sha))
+            throw new ApiError(
+              "bad_request",
+              "This version's HTML Artboards are incomplete.",
+              { reason: "design_html_file_missing", path },
+            );
+        }
         try {
           projectDesignComponents(native);
         } catch (error) {
@@ -1660,7 +1673,8 @@ export async function restoreVersionWithOpts(
         const retainedRenderBytes = files.reduce(
           (bytes, file) =>
             file.path === DESIGN_SOURCE ||
-            file.path.startsWith("design/assets/")
+            file.path.startsWith("design/assets/") ||
+            DesignHtmlBlobPathSchema.safeParse(file.path).success
               ? bytes
               : bytes + file.size,
           0,
@@ -1671,7 +1685,7 @@ export async function restoreVersionWithOpts(
             [DESIGN_SOURCE]: JSON.stringify({ ...target, native }, null, 2),
           },
           retainedRenderBytes,
-          designHtmlBytes(native.html?.value),
+          designHtmlInlineBytes(native.html?.value),
         );
         for (const file of files) {
           if (file.path !== DESIGN_SOURCE)

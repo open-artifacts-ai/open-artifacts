@@ -9,7 +9,8 @@ import {
   DesignSourceSchema,
   type DesignUndoSchema,
   designAppearanceField,
-  designHtmlBytes,
+  designHtmlBlobs,
+  designHtmlInlineBytes,
   digestId,
   type Member,
   viewerPath,
@@ -24,6 +25,7 @@ import { canonicalDesignJson } from "../services/design-components.js";
 import { validateDesignImage } from "../services/design-image.js";
 import { type ManifestEntry, planDesignFiles } from "../services/manifest.js";
 import { decodeBase64 } from "../util/base64.js";
+import { utf8Encoder } from "../util/text.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { capsActionSql, capsInputsSql, capsStaticOf } from "./caps.js";
 import { pageDb } from "./db.js";
@@ -180,9 +182,12 @@ async function authoredPlan(
     DESIGN_SOURCE,
     renderDesign(source),
     0,
-    designHtmlBytes(source.native?.html?.value),
+    designHtmlInlineBytes(source.native?.html?.value),
   );
   const paths = new Set<string>();
+  // Every referenced HTML file rides along, including a deleted board's so undo can bring it back.
+  const htmlPaths = new Set(designHtmlBlobs(source.native?.html?.value).keys());
+  for (const path of htmlPaths) paths.add(path);
   const seenInline = new Set<string>();
   const previous = new Map(authoredImages(current.native));
   const priorInline = new Set(previous.values());
@@ -217,7 +222,7 @@ async function authoredPlan(
     seenInline.add(image);
   }
   for (const path of Object.keys(uploads ?? {})) {
-    if (!paths.has(path))
+    if (!paths.has(path) || htmlPaths.has(path))
       throw new ApiError(
         "bad_request",
         "The Design does not reference this upload.",
@@ -244,6 +249,17 @@ async function authoredPlan(
   for (const path of paths) {
     const uploadId = uploads?.[path];
     const keep = kept.get(path);
+    if (htmlPaths.has(path)) {
+      const sha = path.slice("design/artboards/".length, -".html".length);
+      if (!keep || (keep.digest !== undefined && keep.digest !== sha))
+        throw new ApiError(
+          "bad_request",
+          "An HTML Artboard file is missing from this Design.",
+          { path, reason: "design_html_file_missing" },
+        );
+      plan.files.push({ path, source: { keep } });
+      continue;
+    }
     if (!uploadId && !keep)
       throw new ApiError(
         "bad_request",
@@ -421,7 +437,12 @@ export async function nativeCommandState(
 export async function commitNativeVersion(
   env: Env,
   authority: NativeAuthority,
-  values: { source: DesignSource; inverse: string },
+  values: {
+    source: DesignSource;
+    inverse: string;
+    /** Content-addressed HTML files written with a create, by served path. */
+    htmlBlobs?: Record<string, string>;
+  },
   ctx?: Ctx,
 ) {
   const state = authorities.get(authority);
@@ -459,9 +480,13 @@ export async function commitNativeVersion(
           creationId: id,
           plan: planDesignFiles(
             DESIGN_SOURCE,
-            renderDesign(values.source),
+            { ...renderDesign(values.source), ...values.htmlBlobs },
             0,
-            designHtmlBytes(values.source.native?.html?.value),
+            designHtmlInlineBytes(values.source.native?.html?.value),
+            Object.values(values.htmlBlobs ?? {}).reduce(
+              (sum, html) => sum + utf8Encoder.encode(html).length,
+              0,
+            ),
           ),
           receipt: { actor, requestId, fingerprint, inverse: "[]" },
         },

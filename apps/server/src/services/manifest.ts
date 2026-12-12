@@ -251,10 +251,12 @@ export function planDesignFiles(
   retainedRenderBytes = 0,
   /** HTML Artboard bytes in the source: stored in the source and again as served files (#4246). */
   htmlBytes = 0,
+  /** Content-addressed HTML files written with this plan, bounded by the HTML caps instead of the render budget. */
+  blobBytes = 0,
 ): Plan {
   return planInlineFiles(
     { entry, files, format: "design" },
-    DESIGN_RENDER_BYTES - retainedRenderBytes + 3 * htmlBytes,
+    DESIGN_RENDER_BYTES - retainedRenderBytes + 3 * htmlBytes + blobBytes,
     (path) =>
       new ApiError("too_large", "Rendered Design exceeds 256 KiB.", {
         path,

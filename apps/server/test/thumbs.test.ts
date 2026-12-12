@@ -472,6 +472,29 @@ describe("Design preview admission", () => {
     return { id: design.id, boardId };
   };
 
+  it("captures an HTML board from the served file path it is given (#4422)", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry });
+    const file = `design/artboards/${"a".repeat(64)}.html`;
+    await captureDesignBoard(
+      designOn(browser),
+      id,
+      1,
+      boardId,
+      { width: 390, height: 600 },
+      memberCaller(owner),
+      null,
+      file,
+    );
+    const navigated = browser.calls.find(
+      ({ method }) => method === "Page.navigate",
+    );
+    expect(String(navigated?.params.url)).toContain(`/${file}`);
+    expect(String(navigated?.params.url)).not.toContain(
+      "/design/artboards/artboards",
+    );
+  });
+
   it("allows shared read inspection while refusing read-only preview before browser allocation", async () => {
     const { id, boardId } = await makeDesign();
     const reader = await login(`preview-reader-${crypto.randomUUID()}@x.com`);
