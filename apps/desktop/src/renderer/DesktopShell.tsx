@@ -265,26 +265,8 @@ export function DesktopShell({
   }
 
   if (screen === "onboarding") {
-    // With no detected AI app the onboarding is one centered card in the
-    // full-window shell; otherwise it is still the wider standalone card.
-    const onboardingEmpty = !connectors.some((c) => c.detected);
     return (
-      <main
-        className={onboardingEmpty ? "oa-solo-main" : undefined}
-        style={
-          onboardingEmpty
-            ? undefined
-            : {
-                minHeight: "100vh",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                padding: 16,
-              }
-        }
-        data-os={os}
-        data-theme={theme}
-      >
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
         <OnboardingConnectView
           os={os}
           theme={theme}
@@ -301,6 +283,10 @@ export function DesktopShell({
             void navigator.clipboard?.writeText(url);
           }}
           onRedetect={() => onRedetectConnectors?.()}
+          onRestartApp={onRestartApp}
+          onCopyManualSnippet={(_id, snippet) => {
+            void navigator.clipboard?.writeText(snippet);
+          }}
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}

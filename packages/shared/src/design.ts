@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CommentThreadSchema } from "./comments.js";
 import { isId } from "./ids.js";
+import { INLINE_EDIT_LIMITS, InlineEditPatchSchema } from "./inline-edit.js";
 
 export const DESIGN_PREVIEW = "design/index.html";
 export const DESIGN_SOURCE = "design/project.json";
@@ -319,6 +320,25 @@ export const DesignHtmlFileRefSchema = z.strictObject({
   bytes: z.number().int().min(1).max(DESIGN_HTML_ARTBOARD_MAX_BYTES),
 });
 export type DesignHtmlFileRef = z.infer<typeof DesignHtmlFileRefSchema>;
+/** Change field for one HTML Artboard file: html.<slug> for src artboards/<slug>.html. */
+export const DESIGN_HTML_FIELD_PREFIX = "html.";
+const HtmlSlug = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/);
+export const designHtmlField = (src: DesignHtmlPath) =>
+  `html.${src.slice("artboards/".length, -".html".length)}` as const;
+export const designHtmlSrcOf = (field: `html.${string}`) =>
+  `artboards/${field.slice(DESIGN_HTML_FIELD_PREFIX.length)}.html` as DesignHtmlPath;
+/** Full replacement body. The cap is UTF-16 length here; the server rechecks UTF-8 bytes. */
+export const DesignHtmlBodySchema = z
+  .string()
+  .min(1)
+  .max(DESIGN_HTML_ARTBOARD_MAX_BYTES);
+/** Surgical leaf-text edits applied on the server to the stored file. */
+export const DesignHtmlPatchValueSchema = z.strictObject({
+  patches: z
+    .array(InlineEditPatchSchema)
+    .min(1)
+    .max(INLINE_EDIT_LIMITS.maxPatches),
+});
 export const designHtmlBlobPath = (sha256: string) =>
   `design/artboards/${sha256}.html`;
 /** Bytes of distinct bodies; identical bodies are stored once. */
@@ -668,10 +688,13 @@ const Change = z.strictObject({
     z.literal("styles"),
     z.templateLiteral(["element.", DesignElementIdSchema]),
     z.templateLiteral(["appearance.", DesignElementIdSchema]),
+    z.templateLiteral([DESIGN_HTML_FIELD_PREFIX, HtmlSlug]),
   ]),
   revision: Revision.nullable(),
   value: z.union([
     Value,
+    DesignHtmlBodySchema,
+    DesignHtmlPatchValueSchema,
     DesignLayoutSchema,
     DesignAppearanceSchema,
     DesignStylesSchema,

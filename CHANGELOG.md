@@ -1,5 +1,74 @@
 # Changelog
 
+## [0.466.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.466.0...v0.466.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **test:** authz matrix drain no longer times out on putOrgMapping background work ([#4536](https://github.com/open-artifacts-ai/open-artifacts/issues/4536)) ([#4568](https://github.com/open-artifacts-ai/open-artifacts/issues/4568)) ([e666f5d](https://github.com/open-artifacts-ai/open-artifacts/commit/e666f5d3d6a17a53d237045b0504d186d7a2dead))
+
+## [0.466.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.465.1...v0.466.0) (2026-12-12)
+
+
+### Features
+
+* **design:** Edit text and Edit source for HTML artboards ([#4539](https://github.com/open-artifacts-ai/open-artifacts/issues/4539) PR B) ([#4561](https://github.com/open-artifacts-ai/open-artifacts/issues/4561)) ([12c548b](https://github.com/open-artifacts-ai/open-artifacts/commit/12c548bef8cf77cc6865d3ab9a3715e639cae70d))
+
+## [0.465.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.465.0...v0.465.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **me:** cut /api/v1/me code CPU ~24% so the calibration row stops flaking ([#4553](https://github.com/open-artifacts-ai/open-artifacts/issues/4553)) ([#4564](https://github.com/open-artifacts-ai/open-artifacts/issues/4564)) ([b30c34e](https://github.com/open-artifacts-ai/open-artifacts/commit/b30c34e718f642d7b85c08974e298ed97184d321))
+
+## [0.465.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.2...v0.465.0) (2026-12-12)
+
+
+### Features
+
+* **design:** artboard-relative pins on Design boards ([#4540](https://github.com/open-artifacts-ai/open-artifacts/issues/4540)) ([#4543](https://github.com/open-artifacts-ai/open-artifacts/issues/4543)) ([16815ff](https://github.com/open-artifacts-ai/open-artifacts/commit/16815ffdccbd8e96cae73d0495cc631a1c6bca81))
+
+## [0.464.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.1...v0.464.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **inbox:** Decisions reads make no Durable Object calls ([#4549](https://github.com/open-artifacts-ai/open-artifacts/issues/4549)) ([#4558](https://github.com/open-artifacts-ai/open-artifacts/issues/4558)) ([52bcbcd](https://github.com/open-artifacts-ai/open-artifacts/commit/52bcbcd1767409ba891a74134102789d4938fe54))
+* **inbox:** Updates count shows on load and never flashes another tab's number ([#4550](https://github.com/open-artifacts-ai/open-artifacts/issues/4550)) ([#4552](https://github.com/open-artifacts-ai/open-artifacts/issues/4552)) ([bb44d21](https://github.com/open-artifacts-ai/open-artifacts/commit/bb44d21c9881393caf104b38476a8eea63db41d4))
+
+## [0.464.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.0...v0.464.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **design:** a 390px load fits the first board, not a camera saved on a wider screen ([#4545](https://github.com/open-artifacts-ai/open-artifacts/issues/4545)) ([#4556](https://github.com/open-artifacts-ai/open-artifacts/issues/4556)) ([bf4ed85](https://github.com/open-artifacts-ai/open-artifacts/commit/bf4ed852bf3cab2edf80979c37abf4033965b2f9))
+
+## [0.464.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.463.0...v0.464.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** macOS app may ask to control Claude, so Restart works when packaged (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4542](https://github.com/open-artifacts-ai/open-artifacts/issues/4542)) ([805d6b7](https://github.com/open-artifacts-ai/open-artifacts/commit/805d6b7949497d75c8c92f7a757dbd3157db4c2c))
+
+## [0.463.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.462.0...v0.463.0) (2026-12-12)
+
+
+### Features
+
+* **design:** replace an HTML Artboard file through design_apply html.&lt;slug&gt; ([#4539](https://github.com/open-artifacts-ai/open-artifacts/issues/4539) PR A) ([#4546](https://github.com/open-artifacts-ai/open-artifacts/issues/4546)) ([695b530](https://github.com/open-artifacts-ai/open-artifacts/commit/695b53017495fcc3d26a8e46fd95fe79e7f3d10a))
+
+
+### Bug Fixes
+
+* **viewer:** unify Slides and Design AskAgentComposer ([#4541](https://github.com/open-artifacts-ai/open-artifacts/issues/4541)) ([#4544](https://github.com/open-artifacts-ai/open-artifacts/issues/4544)) ([71db686](https://github.com/open-artifacts-ai/open-artifacts/commit/71db6862be4d9dc57a9ef2be25e4b11406388bdd))
+
+## [0.462.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.461.0...v0.462.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** 1-Click Connect onboarding in the real window, with restart and failed rows (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4530](https://github.com/open-artifacts-ai/open-artifacts/issues/4530)) ([8452f66](https://github.com/open-artifacts-ai/open-artifacts/commit/8452f66bb6aca09349066188e26d19c2a0d2f5ca))
+
 ## [0.461.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.460.0...v0.461.0) (2026-12-12)
 
 

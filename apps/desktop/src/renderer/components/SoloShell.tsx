@@ -11,6 +11,8 @@ export interface SoloShellProps {
   className?: string;
   /** 540px card instead of 440px. */
   wide?: boolean;
+  /** 740px card: the two-column onboarding. */
+  full?: boolean;
   children: ReactNode;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
@@ -19,8 +21,8 @@ export interface SoloShellProps {
 
 /**
  * Full-window shell for the screens that show one centered card (Sign-In and
- * the empty 1-Click Connect onboarding), ported from Edge-States Companion DoR
- * v5 (`8JEC9LSv77PPVd8a`).
+ * the 1-Click Connect onboarding, with or without detected apps), ported from
+ * Edge-States Companion DoR v5 and v7 (`8JEC9LSv77PPVd8a`).
  *
  * The real OS window already has its own buttons, so the card carries no
  * title bar of its own. The shell keeps one seamless 40px bar across the top
@@ -33,6 +35,7 @@ export function SoloShell({
   label,
   className,
   wide = false,
+  full = false,
   children,
   onWindowMinimize,
   onWindowMaximize,
@@ -87,7 +90,11 @@ export function SoloShell({
         </div>
       </header>
       <div className="oa-solo-stage">
-        <div className={`oa-solo-card${wide ? " wide" : ""}`}>{children}</div>
+        <div
+          className={`oa-solo-card${full ? " onboard-full" : wide ? " wide" : ""}`}
+        >
+          {children}
+        </div>
       </div>
     </section>
   );

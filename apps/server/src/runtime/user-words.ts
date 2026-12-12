@@ -2,6 +2,7 @@ import { isTyped } from "../services/comment-provenance.js";
 import { COMMENTS_MAX_TOTAL } from "../services/comment-rules.js";
 import { indexedKeywords } from "../services/user-word-keywords.js";
 import {
+  askFacts,
   askingAgent,
   guestWords,
   projectWords,
@@ -33,6 +34,9 @@ export function installWordTriggers(sql: SqlStorage) {
   }
   sql.exec(`create trigger if not exists words_vote after insert on comment_ask_picks begin
     insert or replace into dirty_words select id, thread_id from comments where id = new.comment_id; end`);
+  // #4549: a replacing ask changes the replaced one's state (its replacedBy is read from this row).
+  sql.exec(`create trigger if not exists words_replaces after insert on comment_asks when new.replaces is not null begin
+    insert or replace into dirty_words select id, thread_id from comments where id = new.replaces; end`);
 }
 
 async function importedThrough(
@@ -80,8 +84,14 @@ export async function flushWords(
       if (!c) return [];
       return projectWords(c).map((word) => {
         const guest = guestWords(c, word);
+        // #4549: decision rows carry the ask's live state (typed comments do not).
+        const facts =
+          word.kind === "typed_comment" ? null : askFacts(c, word.userId);
         return {
           ...word,
+          askState: facts?.askState ?? null,
+          askWas: facts?.was ? JSON.stringify(facts.was) : null,
+          askFinal: facts?.final ? JSON.stringify(facts.final) : null,
           // Old copies assigned successive milliseconds starting at page creation.
           // Only legacy plain browser comments need a copy-boundary lookup.
           ambiguousAt:
@@ -119,10 +129,10 @@ export async function flushWords(
       statements.push(
         db
           .prepare(`insert into user_words
-      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label)
+      (artifact_id,thread_id,comment_id,kind,user_id,at,question,text,guest_question,guest_text,filter_agent,guest_agent,option_id,asker,eligible,signoff,keywords,guest_keywords,option_label,guest_option_label,ask_state,ask_was,ask_final)
       select ?1, value->>'threadId', value->>'commentId', value->>'kind', value->>'userId',
         value->>'at', value->>'question', value->>'text', value->>'$.guest.question', value->>'$.guest.text',
-        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords', value->>'optionLabel', value->>'$.guest.optionLabel'
+        value->>'filterAgent', value->>'guestAgent', value->>'optionId', value->>'asker', value->>'eligible', value->>'signoff', value->'keywords', value->'guestKeywords', value->>'optionLabel', value->>'$.guest.optionLabel', value->>'askState', value->>'askWas', value->>'askFinal'
       from json_each(?2) join artifacts a on a.id=?1
       join users u on u.id=value->>'userId' and u.erased_at is null
       where ?3 is null or value->>'ambiguousAt' is null or value->>'ambiguousAt' not between a.created_at and ?3`)

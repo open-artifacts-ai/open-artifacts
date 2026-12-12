@@ -1,4 +1,5 @@
 import {
+  DESIGN_HTML_ARTBOARD_MAX_BYTES,
   DESIGN_HTML_ARTBOARDS_FLAG,
   DESIGN_HTML_LIVE_FRAMES,
   DESIGN_HYBRID_CSS,
@@ -11,6 +12,7 @@ import {
   DesignComponentOpSchema,
   type DesignElementKind,
   type DesignFieldApply,
+  type DesignHtmlPath,
   DesignLabelSchema,
   type DesignLayout,
   DesignLayoutSchema,
@@ -21,11 +23,15 @@ import {
   designAppearanceField,
   designBoardPath,
   designElementField,
+  designHtmlField,
   designHtmlFilePath,
   designHtmlServedPath,
   designPath,
+  INLINE_EDIT_LIMITS,
+  type InlineEditPatch,
   isDesignHtmlArtboard,
   projectDesignComponents,
+  R,
   resolveDesignAppearance,
 } from "@oa/shared";
 import {
@@ -58,9 +64,11 @@ import {
   type CSSProperties,
   type Dispatch,
   type KeyboardEvent,
+  lazy,
   type PointerEvent,
   type ReactNode,
   type SetStateAction,
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -69,10 +77,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { ApiClientError, api } from "../api/client";
+import { ApiClientError, api, requestInit } from "../api/client";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
+import { type FramePosition, pinNumberOf } from "./comments/model";
 import type { CommentsApi } from "./comments/useComments";
 import {
   type DesignAskAnchor,
@@ -100,6 +109,7 @@ import {
   DesignZoom,
   designIcon,
 } from "./DesignWorkspaceControls";
+import { loadCameras, saveCameras } from "./designCameraStore";
 import { designKeyboardCommand, runDesignCommand } from "./designCommands";
 import { flowPeers, insertFlow } from "./designFlowSlots";
 import {
@@ -145,7 +155,10 @@ import {
   snapDelta,
 } from "./designSnap";
 import { SANDBOX } from "./frame";
-import { HtmlArtboardFrame } from "./HtmlArtboardFrame";
+import {
+  HtmlArtboardFrame,
+  INLINE_TOO_LONG_MESSAGE,
+} from "./HtmlArtboardFrame";
 import {
   buildPropertyCommand,
   type DesignEditorState,
@@ -160,6 +173,9 @@ import {
   designIntent,
 } from "./useDesignCommit";
 import { useDesignFlowReorder } from "./useDesignFlowReorder";
+
+/** The Edit source pane pulls in CodeMirror, so it loads only when opened (#4539). */
+const LazyDesignHtmlSourcePane = lazy(() => import("./DesignHtmlSourcePane"));
 
 export function useDesignSnapshot(
   id: string,
@@ -183,35 +199,9 @@ export function useDesignSnapshot(
 export function useDesignCameras(artifactId: string) {
   const [cameraByPage, setCameraByPage] = useState<
     Record<string, Camera | undefined>
-  >(() => {
-    try {
-      return Object.fromEntries(
-        Object.entries(
-          JSON.parse(
-            localStorage.getItem(`oa:design-camera:${artifactId}`) ?? "{}",
-          ) as Record<string, Camera>,
-        ).filter(
-          ([, view]) =>
-            view &&
-            Number.isFinite(view.x) &&
-            Number.isFinite(view.y) &&
-            Number.isFinite(view.scale) &&
-            view.scale > 0,
-        ),
-      );
-    } catch {
-      return {};
-    }
-  });
+  >(() => loadCameras(artifactId));
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        `oa:design-camera:${artifactId}`,
-        JSON.stringify(cameraByPage),
-      );
-    } catch {
-      /* Camera remains available for this session. */
-    }
+    saveCameras(artifactId, cameraByPage);
   }, [artifactId, cameraByPage]);
   return [cameraByPage, setCameraByPage] as const;
 }
@@ -442,6 +432,15 @@ export function DesignCanvas({
       setDrawer(undefined);
   }, [canExpandLayers, commentsOpen, compact]);
   const [hand, setHand] = useState(false);
+  // #4540 Design review: the HTML chrome pill never outgrows the canvas pane;
+  // when it would, its labels go visually hidden (names stay) instead of the
+  // pill scrolling Ask Agent out of view. Its natural width is remembered
+  // while labelled, so hiding them cannot flip the decision back.
+  const pillRef = useRef<HTMLDivElement>(null);
+  const pillNatural = useRef(0);
+  const [pillTight, setPillTight] = useState(false);
+  // #4540: the Pin tool places artboard-relative comment pins.
+  const [pinTool, setPinTool] = useState(false);
   const [actionAnchor, setActionAnchor] = useState<Point & { fitted?: true }>();
   const selectionActions = useRef<HTMLDivElement>(null);
   const [shapeSize, setShapeSize] = useState<{
@@ -489,6 +488,22 @@ export function DesignCanvas({
     (canvas.current ? fitDefault(canvas.current) : { x: 32, y: 48, scale: 1 });
   const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
+  // Inline text edit (#4539): the board that has edit mode on, and a pending leave.
+  const [inlineBoard, setInlineBoard] = useState<string>();
+  const [inlineExit, setInlineExit] = useState<{
+    id: string;
+    deactivate: boolean;
+  }>();
+  const inlineQueue = useRef<
+    { board: string; src: DesignHtmlPath; patches: InlineEditPatch[] }[]
+  >([]);
+  const [queued, setQueued] = useState(0);
+  // Edit source (#4539): the board whose file the source pane is editing.
+  const [sourceBoard, setSourceBoard] = useState<string>();
+  const sourceDirty = useRef(false);
+  const [sourceCloseRequest, setSourceCloseRequest] = useState(0);
+  const presentAfterFlush = useRef(false);
+  const sourceAfterFlush = useRef<string | undefined>(undefined);
   const [presenting, setPresenting] = useState(false);
   const [askAnchor, setAskAnchor] = useState<DesignAskAnchor | null>(null);
   const [presentIndex, setPresentIndex] = useState(0);
@@ -531,6 +546,45 @@ export function DesignCanvas({
     comments.enabled &&
     comments.canComment &&
     !!askBoard;
+  // #4540: artboard pins, behind design.html_artboards, for a viewer who may comment.
+  const pinAllowed = htmlEnabled && comments.enabled && comments.canComment;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: phoneFit, pinAllowed and editable change the pill's buttons, so its natural width is measured again
+  useLayoutEffect(() => {
+    const pill = pillRef.current;
+    const host = pill?.parentElement;
+    if (!htmlEnabled || !pill || !host) return;
+    const check = () => {
+      if (!pill.hasAttribute("data-tight"))
+        pillNatural.current = pill.scrollWidth;
+      setPillTight(pillNatural.current + 16 > host.clientWidth);
+    };
+    const observer = new ResizeObserver(check);
+    observer.observe(host);
+    observer.observe(pill);
+    check();
+    return () => observer.disconnect();
+  }, [htmlEnabled, phoneFit, pinAllowed, editable]);
+  const pinning = pinAllowed && pinTool && !hand && !sourceBoard;
+  const boardPins = (boardId: string) =>
+    htmlEnabled && comments.enabled
+      ? comments.threads.flatMap((thread) =>
+          thread.anchor.kind === "pin" &&
+          thread.anchor.artboardId === boardId &&
+          thread.status !== "resolved"
+            ? [
+                {
+                  id: thread.id,
+                  x: thread.anchor.x,
+                  y: thread.anchor.y,
+                  n: pinNumberOf(comments.threads, thread.id),
+                },
+              ]
+            : [],
+        )
+      : [];
+  const pct = (unit: number) => `${Math.round(unit * 1e4) / 100}%`;
+  const draftPin =
+    comments.draft && "pin" in comments.draft ? comments.draft.pin : undefined;
   const toggleAsk = () => {
     if (!askAllowed || !askBoard) return;
     setAskAnchor((open) =>
@@ -544,11 +598,33 @@ export function DesignCanvas({
           },
     );
   };
-  const startPresent = () => {
+  // Edit source waits for the frame's flush too, so no inline leaf edit or
+  // frozen file stays active under the pane.
+  const openSourceAfterFlush = () => {
+    const board = sourceAfterFlush.current;
+    if (board === undefined) return;
+    sourceAfterFlush.current = undefined;
+    setSourceBoard(board);
+  };
+  const beginPresent = () => {
     const at = artboards.findIndex(({ id }) => id === selectedArtboard);
     setActiveHtml(undefined);
     setPresentIndex(Math.max(at, 0));
     setPresenting(true);
+  };
+  // Present waits for the unsaved source prompt and for the frame's last
+  // keystrokes, so neither is lost to the board going away.
+  const startPresent = () => {
+    if (sourceDirty.current) {
+      setSourceCloseRequest((n) => n + 1);
+      return;
+    }
+    if (inlineActive) {
+      presentAfterFlush.current = true;
+      exitInline(true);
+      return;
+    }
+    beginPresent();
   };
   const stepBoard = (delta: number) => {
     const next = focusAt + delta;
@@ -871,6 +947,193 @@ export function DesignCanvas({
           ? "Save or cancel instance properties first"
           : undefined;
   const canEdit = !disabledReason;
+  // Edit text lives in the Interactive hint: Editing mode with write access, on
+  // an HTML Artboard, never on the phone (#4539).
+  const inlineAllowed = htmlEnabled && editable && !compact && !presenting;
+  // Present only pauses saving; the queue is dropped when edit mode can never resume.
+  const inlineGate = htmlEnabled && editable && !compact;
+  const inlineActive =
+    inlineAllowed && !!activeHtml && inlineBoard === activeHtml;
+  // Inline edit and the source pane both end the Pin tool (#4539 with #4540).
+  useEffect(() => {
+    if (inlineActive || sourceBoard) setPinTool(false);
+  }, [inlineActive, sourceBoard]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the leave state only follows the active board.
+  useEffect(() => {
+    if (activeHtml) return;
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+  }, [activeHtml]);
+  useEffect(() => {
+    if (inlineGate) {
+      if (!inlineAllowed) {
+        setInlineBoard(undefined);
+        setInlineExit(undefined);
+      }
+      return;
+    }
+    inlineQueue.current = [];
+    setQueued(0);
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+  }, [inlineGate, inlineAllowed]);
+  const queueInlinePatches = (
+    board: string,
+    src: DesignHtmlPath,
+    patches: InlineEditPatch[],
+  ) => {
+    if (!inlineAllowed || patches.length === 0) return;
+    inlineQueue.current.push({ board, src, patches });
+    setQueued(inlineQueue.current.length);
+  };
+  const finishInlineExit = (id?: string) => {
+    if (id !== undefined && inlineExit?.id !== id) return;
+    const deactivate = inlineExit?.deactivate;
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+    if (deactivate) setActiveHtml(undefined);
+    if (presentAfterFlush.current) {
+      presentAfterFlush.current = false;
+      beginPresent();
+    }
+    openSourceAfterFlush();
+  };
+  // Leaving flushes the frame first, so the last keystrokes reach the queue.
+  const exitInline = (deactivate: boolean) => {
+    if (!inlineActive) {
+      if (deactivate) setActiveHtml(undefined);
+      if (presentAfterFlush.current) {
+        presentAfterFlush.current = false;
+        beginPresent();
+      }
+      openSourceAfterFlush();
+      return;
+    }
+    if (inlineExit) {
+      finishInlineExit();
+      return;
+    }
+    setInlineExit({ id: crypto.randomUUID(), deactivate });
+  };
+  const dropInlineQueue = () => {
+    inlineQueue.current = [];
+    setQueued(0);
+    setInlineBoard(undefined);
+    setInlineExit(undefined);
+  };
+  const sendInline = async (intent: DesignIntent) => {
+    try {
+      await commit.submit(intent);
+      return true;
+    } catch (failure) {
+      return failure instanceof ApiClientError;
+    }
+  };
+  const sourceTarget = artboards.find(
+    (board) => board.id === sourceBoard && isDesignHtmlArtboard(board),
+  );
+  const sourceRect = rects[artboards.findIndex(({ id }) => id === sourceBoard)];
+  const sourceSize = {
+    width: sourceRect?.width ?? 1440,
+    height: sourceRect?.height ?? 900,
+  };
+  const sourceAllowed = htmlEnabled && editable && !compact && !presenting;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the pane closes when its gate, page or board goes away.
+  useEffect(() => {
+    if (sourceBoard && (!sourceAllowed || !sourceTarget))
+      setSourceBoard(undefined);
+  }, [sourceAllowed, sourceTarget, sourceBoard, page?.id]);
+  const sourceFile = sourceTarget?.src
+    ? designHtmlServedPath(native, sourceTarget.src)
+    : undefined;
+  // Raw bytes come from the version file route, never from the content origin.
+  const loadSource = async (signal: AbortSignal) => {
+    const src = sourceTarget?.src;
+    if (!src) throw new Error("Select an HTML Artboard.");
+    const stored = native.html?.value?.[src];
+    if (typeof stored === "string") return stored;
+    if (!sourceFile) throw new Error(`Couldn't find ${src}.`);
+    const res = await fetch(
+      R.versionFile(artifactId, version, sourceFile),
+      requestInit({ method: "GET", signal, cache: "no-store" }),
+    );
+    if (!res.ok) throw new Error(`Couldn't load ${src} (HTTP ${res.status})`);
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      await res.arrayBuffer(),
+    );
+  };
+  const applySource = async (text: string) => {
+    if (!sourceTarget?.src) return false;
+    try {
+      await commit.submit(
+        designIntent(
+          {
+            baseVersion: version,
+            changes: [
+              {
+                field: designHtmlField(sourceTarget.src),
+                revision: native.html?.revision ?? null,
+                value: text,
+              },
+            ],
+          },
+          "canvas",
+          { artboard: sourceTarget.id, operation: "html-source" },
+        ),
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Saves are silent: one submit at a time, the next after the refresh lands.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the drain reruns when the queue, the commit state or the source moves.
+  useEffect(() => {
+    if (
+      !inlineAllowed ||
+      queued === 0 ||
+      !commit.canSubmit ||
+      commit.status === "error" ||
+      commit.status === "conflict"
+    )
+      return;
+    const first = inlineQueue.current[0];
+    if (!first) return;
+    const batch: InlineEditPatch[] = [];
+    let taken = 0;
+    for (const item of inlineQueue.current) {
+      if (
+        item.src !== first.src ||
+        batch.length + item.patches.length > INLINE_EDIT_LIMITS.maxPatches
+      )
+        break;
+      batch.push(...item.patches);
+      taken += 1;
+    }
+    if (taken === 0) taken = 1;
+    const sent = inlineQueue.current.splice(0, taken);
+    setQueued(inlineQueue.current.length);
+    void sendInline(
+      designIntent(
+        {
+          baseVersion: version,
+          changes: [
+            {
+              field: designHtmlField(first.src),
+              revision: native.html?.revision ?? null,
+              value: { patches: taken === 1 ? first.patches : batch },
+            },
+          ],
+        },
+        "canvas",
+        { artboard: first.board, operation: "html-inline-text" },
+      ),
+    ).then((kept) => {
+      if (kept) return;
+      inlineQueue.current.unshift(...sent);
+      setQueued(inlineQueue.current.length);
+    });
+  }, [queued, commit.canSubmit, commit.status, inlineAllowed]);
   const propertiesDirty =
     componentDirty ||
     !!inline ||
@@ -2027,11 +2290,12 @@ export function DesignCanvas({
     cancel: {
       run: () => {
         if (drag.current) cancelDrag();
+        else if (pinning) setPinTool(false);
         else if (hand) setHand(false);
         else onSelect({ page: page?.id });
       },
       disabledReason:
-        drag.current || hand || element || selectedBoardName
+        drag.current || pinning || hand || element || selectedBoardName
           ? undefined
           : "No selection or gesture",
     },
@@ -2062,6 +2326,7 @@ export function DesignCanvas({
     if (key === "selectTool" || key === "panTool") {
       if (compact) return;
       event.preventDefault();
+      setPinTool(false);
       setHand(key === "panTool");
       return;
     }
@@ -2606,25 +2871,38 @@ export function DesignCanvas({
   useEffect(() => {
     if (!projection) return;
     onPositions(
-      comments.threads.flatMap(({ id, anchor }) =>
-        anchor.kind === "text" && anchor.elementId
-          ? [
-              {
-                id,
-                top: null,
-                state:
-                  projection?.layer(anchor.elementId) === undefined
-                    ? ("orphan" as const)
-                    : projection?.layer(anchor.elementId)?.label ===
-                        anchor.exact
-                      ? ("exact" as const)
-                      : ("partial" as const),
-              },
-            ]
-          : [],
+      comments.threads.flatMap(
+        ({ id, anchor }): (FramePosition & { id: string })[] =>
+          anchor.kind === "pin" && anchor.artboardId
+            ? [
+                {
+                  id,
+                  top: null,
+                  state: pages.some(({ boards }) =>
+                    boards.some(({ id: board }) => board === anchor.artboardId),
+                  )
+                    ? ("pin" as const)
+                    : ("orphan" as const),
+                },
+              ]
+            : anchor.kind === "text" && anchor.elementId
+              ? [
+                  {
+                    id,
+                    top: null,
+                    state:
+                      projection?.layer(anchor.elementId) === undefined
+                        ? ("orphan" as const)
+                        : projection?.layer(anchor.elementId)?.label ===
+                            anchor.exact
+                          ? ("exact" as const)
+                          : ("partial" as const),
+                  },
+                ]
+              : [],
       ),
     );
-  }, [comments.threads, onPositions, projection]);
+  }, [comments.threads, onPositions, projection, pages]);
   const style = {
     "--design-canvas-top": `${DESIGN_CANVAS_TOP}px`,
     "--oa-board-gap": `${source.fields["token.spacing"].value}px`,
@@ -3438,6 +3716,9 @@ export function DesignCanvas({
       }}
     />
   );
+  const sourceFailed = canvasIntent?.target.operation === "html-source";
+  const inlineFailed =
+    sourceFailed || canvasIntent?.target.operation === "html-inline-text";
   const saveErrorBar =
     htmlEnabled && editable && (error || failedCanvas) ? (
       <DesignSaveErrorBar
@@ -3446,6 +3727,10 @@ export function DesignCanvas({
           message: error || commit.error || "Couldn't save Design changes.",
         }}
         target={
+          (inlineFailed &&
+            artboards.find(
+              (board) => board.id === canvasIntent?.target.artboard,
+            )?.src) ||
           failedLayerLabel ||
           artboards.find((board) => board.id === canvasIntent?.target.artboard)
             ?.name ||
@@ -3464,7 +3749,11 @@ export function DesignCanvas({
             ? "Retry position or size"
             : canvasIntent?.target.operation === "rename-page"
               ? "Retry page rename"
-              : "Retry Canvas change"
+              : sourceFailed
+                ? "Retry source save"
+                : inlineFailed
+                  ? "Retry text edit"
+                  : "Retry Canvas change"
         }
         onRetry={
           failedCanvas &&
@@ -3473,7 +3762,9 @@ export function DesignCanvas({
             ? () =>
                 void ("componentOp" in canvasIntent.command
                   ? sendComponent(canvasIntent)
-                  : sendLayout(canvasIntent))
+                  : inlineFailed
+                    ? sendInline(canvasIntent)
+                    : sendLayout(canvasIntent))
             : undefined
         }
         onReview={
@@ -3495,11 +3786,13 @@ export function DesignCanvas({
         }
         onDiscard={() => {
           commit.clearError("canvas");
+          if (inlineFailed) dropInlineQueue();
           setPreview(undefined);
           setError("");
         }}
         onReloadLatest={() => {
           commit.clearError("canvas");
+          if (inlineFailed) dropInlineQueue();
           setPreview(undefined);
           setError("");
           void queryClient.invalidateQueries({
@@ -3687,20 +3980,87 @@ export function DesignCanvas({
             </button>
           </div>
         )}
-        {htmlEnabled && activeHtml && !compact && (
+        {htmlEnabled && activeHtml && !compact && !sourceTarget && (
           <div
             role="status"
-            data-design-canvas-hint="interactive"
+            data-design-canvas-hint={inlineActive ? "inline" : "interactive"}
             className="oa-design-canvas-hint"
           >
             <span>
-              <strong>Interactive:</strong>{" "}
-              {artboards.find((board) => board.id === activeHtml)?.name} (shield
-              off)
+              {inlineActive ? (
+                <>
+                  <strong>Inline edit:</strong> Click text to edit (silent
+                  auto-save)
+                </>
+              ) : (
+                <>
+                  <strong>Interactive:</strong>{" "}
+                  {artboards.find((board) => board.id === activeHtml)?.name}{" "}
+                  (shield off)
+                </>
+              )}
             </span>
+            {inlineAllowed &&
+              isDesignHtmlArtboard(
+                artboards.find((board) => board.id === activeHtml) ?? {},
+              ) && (
+                <button
+                  type="button"
+                  className="oa-design-hint-toggle"
+                  data-design-inline-edit-toggle=""
+                  aria-pressed={inlineActive}
+                  onClick={() => {
+                    if (inlineActive) exitInline(false);
+                    else {
+                      setAskAnchor(null);
+                      setInlineBoard(activeHtml);
+                    }
+                  }}
+                >
+                  Edit text
+                </button>
+              )}
             <kbd>Esc</kbd>
-            <span className="text-muted-foreground">to pan canvas</span>
+            {!inlineActive && (
+              <span className="text-muted-foreground">to pan canvas</span>
+            )}
           </div>
+        )}
+        {sourceTarget && isDesignHtmlArtboard(sourceTarget) && (
+          <Suspense fallback={null}>
+            <LazyDesignHtmlSourcePane
+              src={sourceTarget.src}
+              version={version}
+              maxBytes={DESIGN_HTML_ARTBOARD_MAX_BYTES}
+              loadKey={`${version}:${sourceFile ?? ""}`}
+              load={loadSource}
+              previewSize={sourceSize}
+              previewLabel={`Saved ${sourceTarget.name}`}
+              canApply={editable && commit.canSubmit}
+              saving={saving}
+              onApply={applySource}
+              onClose={() => setSourceBoard(undefined)}
+              onDirtyChange={(dirty) => {
+                sourceDirty.current = dirty;
+              }}
+              closeRequest={sourceCloseRequest}
+              preview={
+                <HtmlArtboardFrame
+                  id={`${sourceTarget.id}-source-preview`}
+                  name={sourceTarget.name}
+                  file={sourceFile ?? designHtmlFilePath(sourceTarget.src)}
+                  height={sourceSize.height}
+                  width={sourceSize.width}
+                  imageBase={imageBase}
+                  live={!!imageBase}
+                  active={false}
+                  onSelect={() => undefined}
+                  onActivate={() => undefined}
+                  onDeactivate={() => undefined}
+                />
+              }
+            />
+          </Suspense>
         )}
         {htmlEnabled && !activeHtml && htmlCount > DESIGN_HTML_LIVE_FRAMES && (
           <div
@@ -3863,7 +4223,9 @@ export function DesignCanvas({
               ? "oa-float-pill absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit"
               : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
           }
+          ref={pillRef}
           data-design-float-pill={htmlEnabled ? "" : undefined}
+          data-tight={htmlEnabled && pillTight ? "" : undefined}
           style={phoneFit && activeHtml ? { display: "none" } : undefined}
         >
           {phoneFit ? (
@@ -3988,7 +4350,10 @@ export function DesignCanvas({
               }
               addElementDisabled={!!commands.addLayer.disabledReason}
               hand={hand}
-              setHand={setHand}
+              setHand={(value) => {
+                if (value) setPinTool(false);
+                setHand(value);
+              }}
               chrome={
                 htmlEnabled
                   ? {
@@ -4001,6 +4366,37 @@ export function DesignCanvas({
                         />
                       ),
                       onPresent: artboards.length ? startPresent : undefined,
+                      editSource:
+                        editable && (htmlCount > 0 || !!sourceTarget)
+                          ? {
+                              active: !!sourceTarget,
+                              disabled:
+                                !sourceTarget &&
+                                !(
+                                  selectionBoard &&
+                                  isDesignHtmlArtboard(selectionBoard)
+                                ),
+                              title:
+                                selectionBoard &&
+                                isDesignHtmlArtboard(selectionBoard)
+                                  ? "Edit source"
+                                  : "Select an HTML Artboard",
+                              onToggle: () => {
+                                if (!sourceTarget) {
+                                  if (inlineActive && selectionBoard) {
+                                    sourceAfterFlush.current =
+                                      selectionBoard.id;
+                                    exitInline(true);
+                                  } else setSourceBoard(selectionBoard?.id);
+                                } else if (sourceDirty.current)
+                                  setSourceCloseRequest((n) => n + 1);
+                                else setSourceBoard(undefined);
+                              },
+                            }
+                          : undefined,
+                      pin: pinAllowed
+                        ? { on: pinning, set: setPinTool }
+                        : undefined,
                       ask: askAllowed ? (
                         <DesignAskTrigger
                           open={!!askAnchor}
@@ -4284,6 +4680,7 @@ export function DesignCanvas({
                         designHtmlServedPath(native, artboard.src) ??
                         designHtmlFilePath(artboard.src)
                       }
+                      source={artboard.src}
                       height={size.height}
                       width={size.width}
                       imageBase={imageBase}
@@ -4302,7 +4699,32 @@ export function DesignCanvas({
                         onSelect({ page: page?.id, artboard: artboard.id })
                       }
                       onActivate={setActiveHtml}
-                      onDeactivate={() => setActiveHtml(undefined)}
+                      onDeactivate={() => exitInline(true)}
+                      inlineEdit={
+                        inlineAllowed
+                          ? {
+                              on: inlineActive && activeHtml === artboard.id,
+                              onPatches: (patches) =>
+                                queueInlinePatches(
+                                  artboard.id,
+                                  artboard.src,
+                                  patches,
+                                ),
+                              onEscape: () => exitInline(false),
+                              flushRequest:
+                                inlineExit && activeHtml === artboard.id
+                                  ? inlineExit.id
+                                  : undefined,
+                              onFlushed: ({ requestId }) =>
+                                finishInlineExit(requestId),
+                              onError: setError,
+                              onErrorCleared: () =>
+                                setError((now) =>
+                                  now === INLINE_TOO_LONG_MESSAGE ? "" : now,
+                                ),
+                            }
+                          : undefined
+                      }
                       onHydrate={() => {
                         onSelect({ page: page?.id, artboard: artboard.id });
                         if (canvas.current)
@@ -4398,6 +4820,77 @@ export function DesignCanvas({
                             }
                       }
                     />
+                  )}
+                  {pinning && (
+                    <button
+                      type="button"
+                      data-design-pin-target={artboard.id}
+                      aria-label={`Place pin on ${artboard.name}`}
+                      className="oa-design-pin-target"
+                      style={{ height: size.height }}
+                      onClick={(event) => {
+                        const box = event.currentTarget.getBoundingClientRect();
+                        const unit = (value: number) =>
+                          Math.round(Math.min(1, Math.max(0, value)) * 1e4) /
+                          1e4;
+                        // A keyboard press has no point: the board's centre.
+                        comments.onBoardPin({
+                          artboardId: artboard.id,
+                          x:
+                            event.detail === 0 || !box.width
+                              ? 0.5
+                              : unit((event.clientX - box.left) / box.width),
+                          y:
+                            event.detail === 0 || !box.height
+                              ? 0.5
+                              : unit((event.clientY - box.top) / box.height),
+                        });
+                      }}
+                    />
+                  )}
+                  {(boardPins(artboard.id).length > 0 ||
+                    draftPin?.artboardId === artboard.id) && (
+                    <div
+                      data-design-pins=""
+                      className="oa-design-pins"
+                      style={{ height: size.height }}
+                    >
+                      {boardPins(artboard.id).map((pin) => (
+                        <button
+                          key={pin.id}
+                          type="button"
+                          className="oa-design-pin-dot"
+                          data-design-pin={pin.n}
+                          aria-label={`Pin #${pin.n ?? ""}`}
+                          aria-pressed={comments.active === pin.id}
+                          title={`Pin #${pin.n ?? ""}`}
+                          style={{
+                            left: pct(pin.x),
+                            top: pct(pin.y),
+                            transform: `translate(-50%, -50%) scale(${1 / viewport.scale})`,
+                          }}
+                          onClick={() => {
+                            comments.select(pin.id);
+                            comments.reveal(pin.id);
+                            openComments?.();
+                          }}
+                        >
+                          {pin.n}
+                        </button>
+                      ))}
+                      {draftPin?.artboardId === artboard.id && (
+                        <span
+                          aria-hidden="true"
+                          data-design-pin-draft=""
+                          className="oa-design-pin-dot oa-design-pin-draft"
+                          style={{
+                            left: pct(draftPin.x),
+                            top: pct(draftPin.y),
+                            transform: `translate(-50%, -50%) scale(${1 / viewport.scale})`,
+                          }}
+                        />
+                      )}
+                    </div>
                   )}
                   {editable &&
                     !workbenchRoot &&

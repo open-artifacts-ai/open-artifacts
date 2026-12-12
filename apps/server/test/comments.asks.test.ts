@@ -1768,6 +1768,8 @@ describe("Decisions data (#2381 S2, #2323)", () => {
     await runInDurableObject(
       runtimeStub(E, s.id) as unknown as DurableObjectStub<ArtifactRuntime>,
       (i, state) => {
+        // #4549: the words trigger reads the column; an old DO had neither.
+        state.storage.sql.exec("drop trigger if exists words_replaces");
         state.storage.sql.exec("alter table comment_asks drop column replaces");
         (i as unknown as { ready: boolean }).ready = false;
       },

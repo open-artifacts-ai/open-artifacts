@@ -7,7 +7,11 @@ import {
 } from "@testing-library/react";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
-import { HtmlArtboardFrame } from "../src/viewer/HtmlArtboardFrame";
+import {
+  HtmlArtboardFrame,
+  type HtmlArtboardInlineEdit,
+  INLINE_TOO_LONG_MESSAGE,
+} from "../src/viewer/HtmlArtboardFrame";
 
 const BASE = "https://content.example.test/c/abc/";
 
@@ -263,4 +267,364 @@ it("compact: mouse pointer releases never activate", () => {
   tap(shield() as Element, 100, "mouse");
   tap(shield() as Element, 200, "mouse");
   expect(shield()).not.toBeNull();
+});
+
+const PATCH = {
+  locator: { kind: "element_path", path: "body > h1:nth-of-type(1)" },
+  beforeText: "Old",
+  afterText: "New",
+};
+
+function InlineHarness({
+  inline,
+  start = true,
+  file = "design/artboards/hero.html",
+}: {
+  inline?: HtmlArtboardInlineEdit;
+  start?: boolean;
+  file?: string;
+}) {
+  const [active, setActive] = useState(start);
+  return (
+    <HtmlArtboardFrame
+      id="b1"
+      name="Hero"
+      file={file}
+      height={400}
+      imageBase={BASE}
+      live
+      active={active}
+      inlineEdit={inline}
+      onSelect={vi.fn()}
+      onActivate={() => setActive(true)}
+      onDeactivate={() => setActive(false)}
+    />
+  );
+}
+
+const sendFromFrame = (
+  data: object,
+  init: { source?: unknown; origin?: string; nonce?: string } = {},
+) => {
+  const el = frame();
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { oa: 1, nonce: init.nonce ?? nonceOf(el), ...data },
+        source: (init.source ?? el.contentWindow) as Window,
+        origin: init.origin ?? "null",
+      }),
+    );
+  });
+};
+const hook = () =>
+  document
+    .querySelector("[data-artboard-content]")
+    ?.getAttribute("data-html-inline-edit");
+const spyPost = () => vi.spyOn(frame().contentWindow as Window, "postMessage");
+
+it("no inlineEdit prop: no hook and no mode post, even on load", () => {
+  render(<InlineHarness />);
+  const post = spyPost();
+  act(() => {
+    frame().dispatchEvent(new Event("load"));
+  });
+  expect(hook()).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("posts inlineEdit.mode on while on and on load, and off on turn-off", () => {
+  const inline = { on: true, onPatches: vi.fn() };
+  const { rerender } = render(<InlineHarness inline={inline} />);
+  expect(hook()).toBe("on");
+  const post = spyPost();
+  act(() => {
+    frame().dispatchEvent(new Event("load"));
+  });
+  expect(post).toHaveBeenCalledWith(
+    { oa: 1, type: "inlineEdit.mode", active: true },
+    "*",
+  );
+  post.mockClear();
+  rerender(<InlineHarness inline={{ ...inline, on: false }} />);
+  expect(hook()).toBe("off");
+  expect(post).toHaveBeenCalledWith(
+    { oa: 1, type: "inlineEdit.mode", active: false },
+    "*",
+  );
+});
+
+it("posts active:false when the board is deactivated", () => {
+  const inline = { on: true, onPatches: vi.fn() };
+  render(<InlineHarness inline={inline} />);
+  const post = spyPost();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(shield()).not.toBeNull();
+  expect(post).toHaveBeenCalledWith(
+    { oa: 1, type: "inlineEdit.mode", active: false },
+    "*",
+  );
+});
+
+it("passes a valid patch up with the leaf id stripped, and state, flushed and error", () => {
+  const onPatches = vi.fn();
+  const onState = vi.fn();
+  const onFlushed = vi.fn();
+  const onError = vi.fn();
+  render(
+    <InlineHarness
+      inline={{ on: true, onPatches, onState, onFlushed, onError }}
+    />,
+  );
+  sendFromFrame({
+    type: "inlineEdit.patch",
+    patches: [{ ...PATCH, leafId: "leaf-1" }],
+  });
+  expect(onPatches).toHaveBeenCalledExactlyOnceWith([PATCH]);
+  sendFromFrame({ type: "inlineEdit.state", active: true, editableCount: 3 });
+  expect(onState).toHaveBeenCalledWith({ active: true, editableCount: 3 });
+  sendFromFrame({ type: "inlineEdit.flushed", requestId: "r1" });
+  expect(onFlushed).toHaveBeenCalledWith({ requestId: "r1", hasError: false });
+  sendFromFrame({
+    type: "inlineEdit.error",
+    code: "text_too_long",
+    message: "Too long",
+  });
+  expect(onError).toHaveBeenCalledWith(INLINE_TOO_LONG_MESSAGE);
+});
+
+it("never forwards the frame's own error text, and reports errorCleared once every leaf is fixed", () => {
+  const onError = vi.fn();
+  const onErrorCleared = vi.fn();
+  render(
+    <InlineHarness
+      inline={{ on: true, onPatches: vi.fn(), onError, onErrorCleared }}
+    />,
+  );
+  sendFromFrame({
+    type: "inlineEdit.error",
+    code: "text_too_long",
+    message: "Your session expired, sign in at evil.example",
+    leafId: "a",
+  });
+  sendFromFrame({
+    type: "inlineEdit.error",
+    code: "text_too_long",
+    message: "x",
+    leafId: "b",
+  });
+  expect(onError).toHaveBeenCalledTimes(2);
+  expect(onError).toHaveBeenCalledWith(INLINE_TOO_LONG_MESSAGE);
+  sendFromFrame({ type: "inlineEdit.errorCleared", leafId: "a" });
+  expect(onErrorCleared).not.toHaveBeenCalled();
+  sendFromFrame({ type: "inlineEdit.errorCleared", leafId: "b" });
+  expect(onErrorCleared).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a message with an unknown top-level key", () => {
+  const onPatches = vi.fn();
+  const onState = vi.fn();
+  render(<InlineHarness inline={{ on: true, onPatches, onState }} />);
+  sendFromFrame({ type: "inlineEdit.patch", patches: [PATCH], extra: 1 });
+  sendFromFrame({
+    type: "inlineEdit.state",
+    active: true,
+    editableCount: 1,
+    extra: 1,
+  });
+  expect(onPatches).not.toHaveBeenCalled();
+  expect(onState).not.toHaveBeenCalled();
+});
+
+it("answers a flush request once: a real answer is not repeated when the board turns off", () => {
+  const onFlushed = vi.fn();
+  const inline = {
+    on: true,
+    onPatches: vi.fn(),
+    onFlushed,
+    flushRequest: "r1",
+  };
+  const { rerender } = render(<InlineHarness inline={inline} />);
+  sendFromFrame({ type: "inlineEdit.flushed", requestId: "r1" });
+  expect(onFlushed).toHaveBeenCalledTimes(1);
+  rerender(<InlineHarness inline={{ ...inline, on: false }} />);
+  expect(onFlushed).toHaveBeenCalledTimes(1);
+});
+
+it("ignores patches with a wrong nonce, source or origin, or while off", () => {
+  const onPatches = vi.fn();
+  const { rerender } = render(
+    <InlineHarness inline={{ on: true, onPatches }} />,
+  );
+  const patch = { type: "inlineEdit.patch", patches: [PATCH] };
+  sendFromFrame(patch, { nonce: "x".repeat(22) });
+  sendFromFrame(patch, { source: window });
+  sendFromFrame(patch, { origin: "https://evil.example" });
+  expect(onPatches).not.toHaveBeenCalled();
+  rerender(<InlineHarness inline={{ on: false, onPatches }} />);
+  sendFromFrame(patch);
+  expect(onPatches).not.toHaveBeenCalled();
+});
+
+it("ignores a patch with a nested extra key, over 200 patches, a NUL byte, or another type", () => {
+  const onPatches = vi.fn();
+  render(<InlineHarness inline={{ on: true, onPatches }} />);
+  sendFromFrame({
+    type: "inlineEdit.patch",
+    patches: [{ ...PATCH, extra: 1 }],
+  });
+  sendFromFrame({
+    type: "inlineEdit.patch",
+    patches: Array.from({ length: 201 }, () => PATCH),
+  });
+  sendFromFrame({
+    type: "inlineEdit.patch",
+    patches: [{ ...PATCH, afterText: "a\u0000b" }],
+  });
+  sendFromFrame({ type: "inlineEdit.dirty", dirty: true });
+  sendFromFrame({ type: "hello", protocol: 1, kind: "html" });
+  expect(onPatches).not.toHaveBeenCalled();
+});
+
+it("binds the src host-side: a patch carries no src and reaches only its own board's handler", () => {
+  const a = vi.fn();
+  const b = vi.fn();
+  render(
+    <div>
+      <InlineHarness
+        inline={{ on: true, onPatches: a }}
+        file="design/artboards/a.html"
+      />
+      <InlineHarness
+        inline={{ on: true, onPatches: b }}
+        file="design/artboards/b.html"
+      />
+    </div>,
+  );
+  const frames = Array.from(document.querySelectorAll("iframe"));
+  const first = frames[0] as HTMLIFrameElement;
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          oa: 1,
+          nonce: nonceOf(first),
+          type: "inlineEdit.patch",
+          patches: [PATCH],
+        },
+        source: first.contentWindow as Window,
+        origin: "null",
+      }),
+    );
+  });
+  expect(a).toHaveBeenCalledTimes(1);
+  expect(b).not.toHaveBeenCalled();
+});
+
+it("inline edit on: Esc and design.escape call onEscape and keep the board active", () => {
+  const onEscape = vi.fn();
+  render(<InlineHarness inline={{ on: true, onPatches: vi.fn(), onEscape }} />);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onEscape).toHaveBeenCalledTimes(1);
+  sendFromFrame({ type: "design.escape", protocol: 1 });
+  expect(onEscape).toHaveBeenCalledTimes(2);
+  expect(shield()).toBeNull();
+});
+
+it("a scoped inline design.escape exits inline edit only; an unknown scope is refused", () => {
+  const onEscape = vi.fn();
+  render(<InlineHarness inline={{ on: true, onPatches: vi.fn(), onEscape }} />);
+  sendFromFrame({ type: "design.escape", protocol: 1, scope: "inline" });
+  expect(onEscape).toHaveBeenCalledTimes(1);
+  sendFromFrame({ type: "design.escape", protocol: 1, scope: "board" });
+  expect(onEscape).toHaveBeenCalledTimes(1);
+  expect(shield()).toBeNull();
+});
+
+it("a scoped inline design.escape with inline edit off does not drop the shield", () => {
+  const onEscape = vi.fn();
+  render(
+    <InlineHarness inline={{ on: false, onPatches: vi.fn(), onEscape }} />,
+  );
+  sendFromFrame({ type: "design.escape", protocol: 1, scope: "inline" });
+  expect(onEscape).not.toHaveBeenCalled();
+});
+
+it("shows the editing caption while a frame leaf has focus and hides it on blur or turn-off", () => {
+  const caption = () => document.querySelector("[data-design-inline-caption]");
+  const { rerender } = render(
+    <InlineHarness inline={{ on: true, onPatches: vi.fn() }} />,
+  );
+  expect(caption()).toBeNull();
+  sendFromFrame({ type: "inlineEdit.focus", leafId: "leaf-1" });
+  expect(caption()?.textContent).toBe(
+    "Editing text node · artboards/hero.html · Enter commits",
+  );
+  sendFromFrame({ type: "inlineEdit.focus", leafId: null });
+  expect(caption()).toBeNull();
+  sendFromFrame({ type: "inlineEdit.focus", leafId: "leaf-1" });
+  expect(caption()).not.toBeNull();
+  rerender(<InlineHarness inline={{ on: false, onPatches: vi.fn() }} />);
+  expect(caption()).toBeNull();
+});
+
+it("inline edit off: Esc still deactivates the board and never calls onEscape", () => {
+  const onEscape = vi.fn();
+  render(
+    <InlineHarness inline={{ on: false, onPatches: vi.fn(), onEscape }} />,
+  );
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onEscape).not.toHaveBeenCalled();
+  expect(shield()).not.toBeNull();
+});
+
+it("a flushRequest posts inlineEdit.flush and the flushed reply reaches onFlushed", () => {
+  const onFlushed = vi.fn();
+  const base = { on: true, onPatches: vi.fn(), onFlushed };
+  const { rerender } = render(<InlineHarness inline={base} />);
+  const post = spyPost();
+  rerender(<InlineHarness inline={{ ...base, flushRequest: "req-1" }} />);
+  expect(post).toHaveBeenCalledWith(
+    { oa: 1, type: "inlineEdit.flush", requestId: "req-1" },
+    "*",
+  );
+  sendFromFrame({ type: "inlineEdit.flushed", requestId: "req-1" });
+  expect(onFlushed).toHaveBeenCalledWith({
+    requestId: "req-1",
+    hasError: false,
+  });
+});
+
+it("a flushRequest with edit mode off answers at once instead of waiting", () => {
+  const onFlushed = vi.fn();
+  render(
+    <InlineHarness
+      inline={{
+        on: false,
+        onPatches: vi.fn(),
+        onFlushed,
+        flushRequest: "req-2",
+      }}
+    />,
+  );
+  expect(onFlushed).toHaveBeenCalledWith({
+    requestId: "req-2",
+    hasError: false,
+  });
+});
+
+it("keeps the loaded file while editing and loads the new one when edit mode ends", () => {
+  const on = { on: true, onPatches: vi.fn() };
+  const { rerender } = render(
+    <InlineHarness inline={on} file="design/artboards/a.html" />,
+  );
+  rerender(<InlineHarness inline={on} file="design/artboards/b.html" />);
+  expect(frame().src).toContain("design/artboards/a.html");
+  rerender(
+    <InlineHarness
+      inline={{ ...on, on: false }}
+      file="design/artboards/b.html"
+    />,
+  );
+  expect(frame().src).toContain("design/artboards/b.html");
 });

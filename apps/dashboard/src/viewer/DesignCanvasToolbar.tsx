@@ -16,9 +16,11 @@ import {
 } from "@oa/ui/shadcn";
 import {
   Circle,
+  Code2,
   Copy,
   Frame,
   Hand,
+  MapPin,
   MoreHorizontal,
   MousePointer2,
   Play,
@@ -64,7 +66,20 @@ export function DesignCanvasToolbar({
   hand: boolean;
   setHand: (value: boolean) => void;
   /** HTML artboard chrome: labelled pill buttons plus the zoom, Present and Ask slots. */
-  chrome?: { zoom: ReactNode; onPresent?: () => void; ask?: ReactNode };
+  chrome?: {
+    zoom: ReactNode;
+    onPresent?: () => void;
+    /** Edit source for the selected HTML Artboard (#4539). */
+    editSource?: {
+      onToggle: () => void;
+      active: boolean;
+      disabled: boolean;
+      title?: string;
+    };
+    ask?: ReactNode;
+    /** #4540: the Pin tool, for a viewer who may comment. */
+    pin?: { on: boolean; set: (on: boolean) => void };
+  };
 }) {
   const insertTrigger = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -101,11 +116,14 @@ export function DesignCanvasToolbar({
             data-design-tool="select"
             title="Select (V)"
             aria-keyshortcuts="V"
-            aria-pressed={!hand}
-            onClick={() => setHand(false)}
+            aria-pressed={!hand && !chrome.pin?.on}
+            onClick={() => {
+              chrome.pin?.set(false);
+              setHand(false);
+            }}
           >
             <MousePointer2 {...designIcon} aria-hidden="true" />
-            Select
+            <span className="oa-fb-label">Select</span>
           </button>
         ) : (
           <Button
@@ -259,7 +277,7 @@ export function DesignCanvasToolbar({
             onClick={() => setHand(true)}
           >
             <Hand {...designIcon} aria-hidden="true" />
-            Hand
+            <span className="oa-fb-label">Hand</span>
           </button>
         ) : (
           <Button
@@ -276,6 +294,23 @@ export function DesignCanvasToolbar({
             <DesignToolHint>Pan Canvas (H)</DesignToolHint>
           </Button>
         )}
+        {chrome?.pin && (
+          <button
+            type="button"
+            className="oa-fb-btn"
+            data-design-tool="pin"
+            title="Pin a comment (Escape to exit)"
+            aria-label="Pin"
+            aria-pressed={chrome.pin.on}
+            onClick={() => {
+              setHand(false);
+              chrome.pin?.set(true);
+            }}
+          >
+            <MapPin {...designIcon} aria-hidden="true" />
+            <span className="oa-fb-label">Pin</span>
+          </button>
+        )}
       </fieldset>
       {chrome && (
         <>
@@ -289,7 +324,22 @@ export function DesignCanvasToolbar({
               onClick={chrome.onPresent}
             >
               <Play {...designIcon} aria-hidden="true" />
-              Present
+              <span className="oa-fb-label">Present</span>
+            </button>
+          )}
+          {chrome.editSource && (
+            <button
+              type="button"
+              className="oa-fb-btn"
+              data-design-tool="edit-source"
+              aria-pressed={chrome.editSource.active}
+              disabled={chrome.editSource.disabled}
+              aria-label="Edit source"
+              title={chrome.editSource.title ?? "Edit source"}
+              onClick={chrome.editSource.onToggle}
+            >
+              <Code2 {...designIcon} aria-hidden="true" />
+              <span className="oa-fb-label">Edit source</span>
             </button>
           )}
           {chrome.ask && (

@@ -195,6 +195,9 @@ it.each(["fresh install", "upgrade from 0087"])(
                 linked_agent_user_id,
                 linked_agent_updated_at,
                 import_key,
+                ask_state,
+                ask_was,
+                ask_final,
                 ...row
               }) => {
                 if (native_design !== undefined) expect(native_design).toBe(0);
@@ -210,6 +213,9 @@ it.each(["fresh install", "upgrade from 0087"])(
                   expect(linked_agent_updated_at).toBeNull();
                 // #4263: 0099 adds import_key (null) to every row.
                 if (import_key !== undefined) expect(import_key).toBeNull();
+                // #4549: 0102 adds the nullable ask-state columns to user_words.
+                for (const col of [ask_state, ask_was, ask_final])
+                  if (col !== undefined) expect(col).toBeNull();
                 return row;
               },
             ),

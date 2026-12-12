@@ -20,6 +20,34 @@ import { installHarness, lastClient, wrapper } from "./harness";
 
 installHarness();
 
+// CodeMirror needs a real layout engine; a textarea stands in for the buffer.
+vi.mock("../src/viewer/source/CodeMirrorEditor", () => ({
+  CodeMirrorEditor: ({
+    value,
+    ariaLabel,
+    onChange,
+    onSaveShortcut,
+  }: {
+    value: string;
+    ariaLabel: string;
+    onChange: (next: string) => void;
+    onSaveShortcut?: () => void;
+  }) => (
+    <textarea
+      aria-label={ariaLabel}
+      data-test-source=""
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+          event.preventDefault();
+          onSaveShortcut?.();
+        }
+      }}
+    />
+  ),
+}));
+
 // jsdom has no FontFaceSet; the plain artboard calls addEventListener on it.
 Object.defineProperty(document, "fonts", {
   configurable: true,
@@ -793,4 +821,473 @@ it("phone with the html flag on: primitive-only pages keep the pill, a page with
     true,
   );
   expect(container.querySelector("[data-design-stepper]")).not.toBeNull();
+});
+
+const TOGGLE = "[data-design-inline-edit-toggle]";
+const PATCH = {
+  locator: { kind: "element_path", path: "body > h1:nth-of-type(1)" },
+  beforeText: "Old",
+  afterText: "New",
+};
+const activate = (container: HTMLElement) =>
+  fireEvent.doubleClick(
+    container.querySelector("[data-html-shield]") as Element,
+  );
+const frameEl = () => document.querySelector("iframe") as HTMLIFrameElement;
+const fromFrame = (data: object) => {
+  const el = frameEl();
+  act(() => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          oa: 1,
+          nonce: new URL(el.src).hash.replace("#oa=", ""),
+          ...data,
+        },
+        source: el.contentWindow as Window,
+        origin: "null",
+      }),
+    );
+  });
+};
+
+it("inline edit: Edit text sits in the Interactive hint and toggles the pill copy", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  const toggle = container.querySelector(TOGGLE) as HTMLElement;
+  expect(toggle.textContent).toBe("Edit text");
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(container.querySelector(HINT)?.textContent).toBe(
+    "Interactive: Hero (shield off)Edit textEscto pan canvas",
+  );
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  const hint = container.querySelector("[data-design-canvas-hint='inline']");
+  expect(hint?.textContent).toBe(
+    "Inline edit: Click text to edit (silent auto-save)Edit textEsc",
+  );
+  expect(
+    container
+      .querySelector("[data-artboard-content]")
+      ?.getAttribute("data-html-inline-edit"),
+  ).toBe("on");
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fireEvent.click(toggle);
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(container.querySelector(HINT)).not.toBeNull();
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+});
+
+it("inline edit: the toggle is absent when read-only, pinned, or the flag is off", () => {
+  for (const [flags, mode] of [
+    [both, "read-only"],
+    [both, "pinned"],
+    [{ "design.enabled": true }, "current"],
+  ] as const) {
+    const { container, unmount } = mount(flags, mode);
+    if (container.querySelector("[data-html-shield]")) activate(container);
+    expect(container.querySelector(TOGGLE)).toBeNull();
+    expect(container.querySelector("[data-html-inline-edit]")).toBeNull();
+    unmount();
+  }
+});
+
+it("inline edit: the toggle is not hidden by a pointerdown and keeps the board active", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  fireEvent.pointerDown(container.querySelector(TOGGLE) as Element);
+  expect(container.querySelector(HINT)).not.toBeNull();
+});
+
+it("inline edit: a patch from the frame submits html.<slug> {patches} silently", () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  activate(container);
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  fromFrame({
+    type: "inlineEdit.patch",
+    patches: [{ ...PATCH, leafId: "leaf-1" }],
+  });
+  expect(submit).toHaveBeenCalledTimes(1);
+  const intent = submit.mock.calls[0]?.[0];
+  expect(intent.command).toEqual({
+    baseVersion: 1,
+    changes: [
+      { field: "html.hero", revision: "r1", value: { patches: [PATCH] } },
+    ],
+  });
+  expect(intent.target).toEqual({
+    artboard: board.id,
+    operation: "html-inline-text",
+  });
+  expect(container.querySelector("[data-design-save-error]")).toBeNull();
+});
+
+it("inline edit: patches wait while the commit cannot submit", () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+    canSubmit: false,
+  });
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  fromFrame({
+    type: "inlineEdit.patch",
+    patches: [{ ...PATCH, beforeText: "New", afterText: "Newer" }],
+  });
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("inline edit: Esc leaves edit mode after the flush, then the next Esc leaves the board", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fireEvent.keyDown(window, { key: "Escape" });
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  expect(flush?.requestId).toBeTruthy();
+  // Still editing until the frame answers.
+  expect(container.querySelector(TOGGLE)?.getAttribute("aria-pressed")).toBe(
+    "true",
+  );
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(container.querySelector(TOGGLE)?.getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+  expect(container.querySelector(HINT)).not.toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(container.querySelector(HINT)).toBeNull();
+});
+
+it("inline edit: a design.escape from the frame leaves edit mode first", () => {
+  const { container } = mount(both, "current");
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fromFrame({ type: "design.escape", protocol: 1 });
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(container.querySelector(HINT)).not.toBeNull();
+  expect(container.querySelector(TOGGLE)?.getAttribute("aria-pressed")).toBe(
+    "false",
+  );
+});
+
+it("inline edit: a 409 names artboards/<slug>.html", () => {
+  const { container } = mount(both, "current", board.id, native, false, {
+    status: "conflict",
+    error: "Version conflict",
+    errorDetails: { currentVersion: 5 },
+    intent: {
+      source: "canvas",
+      requestId: "r",
+      command: { baseVersion: 1, changes: [] },
+      target: { artboard: board.id, operation: "html-inline-text" },
+    },
+  });
+  expect(
+    container.querySelector("[data-design-save-error]")?.textContent,
+  ).toContain(
+    "Another collaborator published v5 while you edited artboards/hero.html.",
+  );
+});
+
+const SOURCE_BTN = '[data-design-tool="edit-source"]';
+const PANE = "[data-design-source-pane]";
+const APPLY = "[data-design-source-apply]";
+const textarea = () =>
+  document.querySelector("[data-test-source]") as HTMLTextAreaElement;
+const openSource = async (container: HTMLElement) => {
+  fireEvent.click(container.querySelector(SOURCE_BTN) as Element);
+  await screen.findByLabelText("Source of artboards/hero.html");
+};
+const type = (text: string) =>
+  fireEvent.change(textarea(), { target: { value: text } });
+
+it("edit source: flag off has no button and no pane", () => {
+  const { container } = mount({ "design.enabled": true }, "current");
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: a primitive-only page has no button, so the pill does not widen", () => {
+  const { container } = mount(
+    both,
+    "current",
+    "33333333-3333-4333-8333-000000000000",
+    withBoards(0, 2),
+  );
+  expect(container.querySelector("[data-design-float-pill]")).not.toBeNull();
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+});
+
+it("edit source: a mixed page shows it disabled while a primitive board is selected", () => {
+  const { container } = mount(
+    both,
+    "current",
+    "33333333-3333-4333-8333-000000000000",
+    withBoards(1, 1),
+  );
+  const button = container.querySelector(SOURCE_BTN) as HTMLButtonElement;
+  expect(button).not.toBeNull();
+  expect(button.disabled).toBe(true);
+  expect(button.title).toBe("Select an HTML Artboard");
+});
+
+it("edit source: the HTML flag alone does not show it either", () => {
+  const { container } = mount(
+    { [DESIGN_HTML_ARTBOARDS_FLAG]: true },
+    "current",
+  );
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+});
+
+it("edit source: read-only shows no button", () => {
+  const { container } = mount(both, "read-only");
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+});
+
+it("edit source: disabled with a plain board selected, enabled with an HTML board", () => {
+  const plain = mount(both, "current", secondId);
+  const off = plain.container.querySelector(SOURCE_BTN) as HTMLButtonElement;
+  expect(off.disabled).toBe(true);
+  expect(off.title).toBe("Select an HTML Artboard");
+  plain.unmount();
+  const html = mount(both, "current");
+  expect(
+    (html.container.querySelector(SOURCE_BTN) as HTMLButtonElement).disabled,
+  ).toBe(false);
+});
+
+it("edit source: opens the pane with the file name and Saves as v2, and Close leaves", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  expect(
+    container.querySelector("[data-design-source-file]")?.textContent,
+  ).toBe("artboards/hero.html");
+  expect(container.querySelector(PANE)?.textContent).toContain("Saves as v2");
+  expect(
+    container.querySelector(SOURCE_BTN)?.getAttribute("aria-pressed"),
+  ).toBe("true");
+  await screen.findByDisplayValue("<p>x</p>");
+  fireEvent.click(
+    container.querySelector("[data-design-source-close]") as Element,
+  );
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: Apply is disabled until dirty, then submits html.<slug> with the revision and text", async () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  const apply = container.querySelector(APPLY) as HTMLButtonElement;
+  expect(apply.disabled).toBe(true);
+  type("<p>y</p>");
+  expect(apply.disabled).toBe(false);
+  fireEvent.click(apply);
+  expect(submit).toHaveBeenCalledTimes(1);
+  const intent = submit.mock.calls[0]?.[0];
+  expect(intent.command).toEqual({
+    baseVersion: 1,
+    changes: [{ field: "html.hero", revision: "r1", value: "<p>y</p>" }],
+  });
+  expect(intent.target).toEqual({
+    artboard: board.id,
+    operation: "html-source",
+  });
+  await vi.waitFor(() => expect(apply.disabled).toBe(true));
+});
+
+it("edit source: Ctrl+S applies", async () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>z</p>");
+  fireEvent.keyDown(textarea(), { key: "s", ctrlKey: true });
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("edit source: a file over the cap disables Apply and says why", async () => {
+  const submit = vi.fn();
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("a".repeat(128 * 1024 + 1));
+  expect((container.querySelector(APPLY) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  expect(
+    container.querySelector("[data-design-source-limit]")?.textContent,
+  ).toContain("at most 131,072 bytes");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("edit source: Escape closes a clean pane, and asks first when dirty", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>edited</p>");
+  fireEvent.keyDown(textarea(), { key: "Escape" });
+  expect(container.querySelector(PANE)).not.toBeNull();
+  expect(
+    container.querySelector("[data-design-source-confirm]")?.textContent,
+  ).toContain("Discard your unsaved changes to artboards/hero.html?");
+  fireEvent.click(
+    container.querySelector("[data-design-source-keep]") as Element,
+  );
+  expect(container.querySelector("[data-design-source-confirm]")).toBeNull();
+  fireEvent.keyDown(textarea(), { key: "Escape" });
+  fireEvent.click(
+    container.querySelector("[data-design-source-discard]") as Element,
+  );
+  expect(container.querySelector(PANE)).toBeNull();
+
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  fireEvent.keyDown(textarea(), { key: "Escape" });
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: a 409 names artboards/<slug>.html and offers no Retry (a stale save is never resent)", () => {
+  const { container } = mount(both, "current", board.id, native, false, {
+    status: "conflict",
+    error: "Version conflict",
+    errorDetails: { currentVersion: 5 },
+    intent: {
+      source: "canvas",
+      requestId: "r",
+      command: { baseVersion: 1, changes: [] },
+      target: { artboard: board.id, operation: "html-source" },
+    },
+  });
+  const bar = container.querySelector("[data-design-save-error]");
+  expect(bar?.textContent).toContain(
+    "Another collaborator published v5 while you edited artboards/hero.html.",
+  );
+  expect(bar?.textContent).not.toContain("Retry");
+});
+
+it("edit source: a stored file is read as raw bytes from the version file route, never the content origin", async () => {
+  const sha = "c".repeat(64);
+  const stored = {
+    ...native,
+    html: field({
+      "artboards/hero.html": { file: `design/artboards/${sha}.html`, bytes: 9 },
+    }),
+  } as unknown as NonNullable<DesignSource["native"]>;
+  const fetchSpy = vi.fn(
+    async (_url: string, _init?: RequestInit) =>
+      new Response(new TextEncoder().encode("<h1>é</h1>")),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const { container } = mount(both, "current", board.id, stored);
+    await openSource(container);
+    await screen.findByDisplayValue("<h1>é</h1>");
+    const urls = fetchSpy.mock.calls.map(([url]) => String(url));
+    expect(urls).toContain(
+      `/api/v1/artifacts/a1/versions/1/files/design/artboards/${sha}.html`,
+    );
+    expect(urls.some((url) => url.includes("content.example.test"))).toBe(
+      false,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("edit source: the toolbar button asks before it closes a dirty pane", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>edited</p>");
+  fireEvent.click(container.querySelector(SOURCE_BTN) as Element);
+  expect(container.querySelector(PANE)).not.toBeNull();
+  expect(
+    container.querySelector("[data-design-source-confirm]"),
+  ).not.toBeNull();
+  expect(textarea().value).toBe("<p>edited</p>");
+  fireEvent.click(
+    container.querySelector("[data-design-source-discard]") as Element,
+  );
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: Present asks before it drops a dirty pane", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>edited</p>");
+  present();
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(
+    container.querySelector("[data-design-source-confirm]"),
+  ).not.toBeNull();
+});
+
+it("inline edit: Present flushes the frame first and only then presents", () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  present();
+  expect(document.querySelector(STAGE)).toBeNull();
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  expect(flush?.requestId).toBeTruthy();
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(document.querySelector(STAGE)).not.toBeNull();
+  // The last keystrokes were not lost: they reached the save queue.
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("edit source: while inline edit is active it flushes and exits first, then opens the pane", async () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fireEvent.click(container.querySelector(SOURCE_BTN) as Element);
+  expect(container.querySelector(PANE)).toBeNull();
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  expect(flush?.requestId).toBeTruthy();
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  await screen.findByLabelText("Source of artboards/hero.html");
+  expect(container.querySelector(PANE)).not.toBeNull();
+  expect(
+    container
+      .querySelector("[data-artboard-content]")
+      ?.getAttribute("data-html-inline-edit"),
+  ).not.toBe("on");
+  expect(submit).toHaveBeenCalledTimes(1);
 });

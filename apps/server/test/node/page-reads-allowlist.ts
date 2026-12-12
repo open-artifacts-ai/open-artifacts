@@ -141,7 +141,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "retryRead [f7f73ae408c5] return settle(store, read, read(), start);": 2,
       "settle [cda1580a2190] const r = await (attempt === 1 ? first : read());": 2,
-      "retryingD1 [9e77f0b36f6f] export function retryingD1<T extends D1Database | und...": 1,
+      "retryingD1 [8c1290eca0c4] export function retryingD1<T extends D1Database | und...": 1,
       "retryingD1 [004f843b18de] if (!db || wrappers.has(db)) return db;": 1,
       "retryingD1 [3d8aacf371be] wrappers.add(w);": 1,
       "retryingKv [c8f8380a008f] export function retryingKv<T extends KVNamespace | un...": 1,
@@ -335,8 +335,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [fdace03670c2] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [e98e99154d8a] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [9aa05fed0f15] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [b84104cc76b2] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [c7e942ee7737] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [cc2a02fd854d] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -414,7 +414,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [88d9a4307cbf] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
-      'TOOL_DEFS [7324614f8dee] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
+      'TOOL_DEFS [49afeb5d93fc] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
       "toolConfig [3df257cf3810] return { title: d.annotations.title, description: des...": 4,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
       "toolConfig [fd6f2236bba6] export const toolConfig = <N extends ToolName>( name:...": 1,

@@ -525,6 +525,44 @@ it("HTML Artboards: an empty HTML file is refused with 400, not 500", async () =
   expect(refused.status).toBe(400);
 });
 
+it("HTML Artboards: flag off refuses an html.<slug> write; flag on accepts it", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const read = async (e: Env) =>
+    DesignSnapshotSchema.parse(
+      await (await api(app, designPath(id), owner.cookie, {}, e)).json(),
+    );
+  const write = async (version: number, value: string, e: Env) =>
+    post(
+      designPath(id),
+      {
+        requestId: req(),
+        baseVersion: version,
+        changes: [
+          {
+            field: "html.hero",
+            revision: (await read(both)).native?.html?.revision ?? null,
+            value,
+          },
+        ],
+      },
+      e,
+    );
+  for (const e of [on, htmlOnly]) {
+    const refused = await write(1, "<p>nope</p>", e);
+    expect(refused.status).toBe(e === on ? 400 : 404);
+    if (e === on)
+      expect(await refused.json()).toMatchObject({
+        error: { details: { reason: "design_html_artboards_disabled" } },
+      });
+  }
+  expect((await read(both)).version).toBe(1);
+  const accepted = await write(1, "<p>yes</p>", both);
+  expect(accepted.status, await accepted.clone().text()).toBe(200);
+  expect((await read(both)).version).toBe(2);
+});
+
 it("HTML Artboards: flag off passes unchanged boards through and refuses add or remove; restore and undo keep files", async () => {
   const { owner, post } = await owned();
   const created = await post(DESIGN_CREATE_PATH, bundle(), both);
@@ -633,4 +671,113 @@ it("HTML Artboards: flag-off restore cannot add HTML boards back", async () => {
       .bind(id)
       .first("current_version"),
   ).toBe(before);
+});
+
+it("HTML Artboards: a stale html.<slug> revision with the flag off gets the disabled error, not a conflict", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const stale = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 1,
+      changes: [{ field: "html.hero", revision: null, value: "<p>x</p>" }],
+    },
+    on,
+  );
+  expect(stale.status).toBe(400);
+  expect(await stale.json()).toMatchObject({
+    error: { details: { reason: "design_html_artboards_disabled" } },
+  });
+});
+
+it("HTML Artboards: one request cannot remove a board and write its file", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const v1 = DesignSnapshotSchema.parse(
+    await (await api(app, designPath(id), owner.cookie, {}, both)).json(),
+  );
+  const removed = structuredClone(v1.native?.layout.value ?? []);
+  if (removed[0]) removed[0].boards = [];
+  const res = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "layout",
+          revision: v1.native?.layout.revision ?? null,
+          value: removed,
+        },
+        {
+          field: "html.hero",
+          revision: v1.native?.html?.revision ?? null,
+          value: "<p>orphan</p>",
+        },
+      ],
+    },
+    both,
+  );
+  expect(res.status).toBe(400);
+  expect(await res.json()).toMatchObject({
+    error: { details: { reason: "design_html_src_missing" } },
+  });
+});
+
+it("HTML Artboards: with the flag off, undo cannot rewrite the file of a deleted board", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const read = async () =>
+    DesignSnapshotSchema.parse(
+      await (await api(app, designPath(id), owner.cookie, {}, both)).json(),
+    );
+  const v1 = await read();
+  const edit = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "html.hero",
+          revision: v1.native?.html?.revision ?? null,
+          value: "<p>n</p>",
+        },
+      ],
+    },
+    both,
+  );
+  expect(edit.status, await edit.clone().text()).toBe(200);
+  const v2 = await read();
+  const removed = structuredClone(v2.native?.layout.value ?? []);
+  if (removed[0]) removed[0].boards = [];
+  const del = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 2,
+      changes: [
+        {
+          field: "layout",
+          revision: v2.native?.layout.revision ?? null,
+          value: removed,
+        },
+      ],
+    },
+    both,
+  );
+  expect(del.status, await del.clone().text()).toBe(200);
+  const undone = await post(
+    `${designPath(id)}/undo`,
+    { requestId: req(), version: 2 },
+    on,
+  );
+  expect(undone.status).toBe(400);
+  expect(await undone.json()).toMatchObject({
+    error: { details: { reason: "design_html_artboards_disabled" } },
+  });
 });

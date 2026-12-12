@@ -253,6 +253,30 @@ describe("desktop IPC contract", () => {
       ),
     ).toThrow(IpcValidationError);
 
+    // Restart takes a known connector id and nothing else: no path, no app name.
+    expect(
+      validateIpcRequest(
+        "connectors:restart-app",
+        { connectorId: "claude-desktop" },
+        { sender: VALID_SENDER },
+      ),
+    ).toEqual({ connectorId: "claude-desktop" });
+    for (const bad of [
+      { connectorId: "/Applications/Calculator.app" },
+      { connectorId: "gemini" },
+      {
+        connectorId: "claude-desktop",
+        appPath: "/Applications/Calculator.app",
+      },
+      {},
+    ]) {
+      expect(() =>
+        validateIpcRequest("connectors:restart-app", bad, {
+          sender: VALID_SENDER,
+        }),
+      ).toThrow(IpcValidationError);
+    }
+
     for (const decision of [
       "cancel",
       "quit-anyway",
