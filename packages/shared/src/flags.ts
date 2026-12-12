@@ -67,6 +67,10 @@ import { z } from "zod";
  * TitleBar publisher chip without republishing (#4286). Off, the PUT
  * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
  * PublisherLine popover.
+ * `onboarding.inspiration_v1`: first-run Inspiration Shelf with interactive
+ * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
+ * on the empty Library (#4424). Off, the existing empty Library and
+ * GetStarted checklist render identically with zero changes.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -106,6 +110,8 @@ export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 /** Runtime flag key for inline images in Docs (#4400). */
 export const DOCS_IMAGES_FLAG = "docs.images" as const;
+/** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
+export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -140,6 +146,7 @@ export const RUNTIME_FLAGS = [
   SHARE_PANEL_V2_FLAG,
   RELINK_AGENT_FLAG,
   DOCS_IMAGES_FLAG,
+  ONBOARDING_INSPIRATION_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -199,6 +206,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SHARE_PANEL_V2_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
   [DOCS_IMAGES_FLAG]: false,
+  [ONBOARDING_INSPIRATION_FLAG]: false,
 };
 
 /**
@@ -237,6 +245,7 @@ export const RuntimeFlagsSchema = z.object({
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
+  [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -411,6 +420,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
+  [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

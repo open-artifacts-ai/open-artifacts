@@ -18,6 +18,8 @@ import {
 export const PLATFORM_PRINCIPAL_IDS: readonly string[] = Object.freeze([
   "i000000admin",
   "i00000signup",
+  // The MCP gateway's hosted sign-in broker principal (cloud #849 Slice 3).
+  "i0000gateway",
 ]);
 export const isPlatformPrincipalId = (id: string) =>
   PLATFORM_PRINCIPAL_IDS.includes(id);

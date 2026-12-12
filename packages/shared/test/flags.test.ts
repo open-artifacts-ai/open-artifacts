@@ -47,6 +47,7 @@ describe("runtime flag registry (#3947)", () => {
       "share.panel_v2",
       "artifacts.relink_agent",
       "docs.images",
+      "onboarding.inspiration_v1",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

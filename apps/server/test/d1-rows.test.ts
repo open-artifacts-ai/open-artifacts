@@ -515,8 +515,10 @@ it("directory connect (P3 T12): the pending flow, then binding, sealed token, au
   // deleted 2, confirm row deleted 1) + audit 5 + binding.initial 1, plus 6 per
   // created user (the super admin and the new user): users 2 (table, email
   // unique), personal space 2 (table, spaces_kind_name_idx), identity 2
-  // (table, identities_user_provider).
-  expect(w.n).toBe(24);
+  // (table, identities_user_provider). Plus 5 for the membership index (#849):
+  // each created user queues its address in member_index_outbox (row, index
+  // entry), and the AUTOINCREMENT sequence moves.
+  expect(w.n).toBe(29);
 
   // P3 T13 DirectorySync, steady state: after the first reconcile, a fast
   // tick with no events writes nothing, and the next hourly reconcile only
