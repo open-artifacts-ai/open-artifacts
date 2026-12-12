@@ -4219,7 +4219,13 @@ export function DesignCanvas({
                       nudgeArtboard(event, artboard.id, rect)
                     }
                   >
-                    <span className="truncate">{artboard.name}</span>
+                    <span
+                      className={
+                        htmlHeader ? "max-w-full shrink-0 truncate" : "truncate"
+                      }
+                    >
+                      {artboard.name}
+                    </span>
                     {showPreset && (
                       <span
                         data-design-board-device=""
@@ -4244,7 +4250,7 @@ export function DesignCanvas({
                             {liveHtml.has(artboard.id) && showSrc && (
                               <span
                                 data-design-board-src=""
-                                className="truncate font-normal text-muted-foreground"
+                                className="min-w-0 truncate font-normal text-muted-foreground"
                               >
                                 {artboard.src}
                               </span>
