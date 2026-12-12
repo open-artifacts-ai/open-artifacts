@@ -13,6 +13,7 @@ Tool inputs are JSON Schema. Each tool returns plain text plus structured output
 | Field | Notes |
 |---|---|
 | `id` | The artifact to publish a new version of, or to change settings on. Leave it out to create one, or pass an id reserved by `create_upload`. |
+| `importKey` | Optional, 1 to 200 characters, unique per owner. Use it to make an import safe to repeat: publishing with a key you already used publishes a new version of that artifact instead of creating another. Needs the `artifacts.react_runtime` feature on the instance; without it the call is refused. |
 | `title` | Required when creating (no `id`). Up to 200 characters. |
 | `description` | Optional. Up to 2,000 characters. |
 | `format` | `html`, `markdown`, `code`, `pdf`, `image`, or `slides`. Slides require an explicit `format`, an HTML `entry`, and `files` containing a root `slides.json`; see [Publishing Slides](#publishing-slides). With other formats, when `format` is left out, it's taken from the entry file's extension (`.html`, `.md` and `.pdf`; `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` and `.svg` are `image`; a known text file such as source code, `.txt`, `.csv`, `.tsv`, `.log`, `.env`, `.conf` or `.cfg` is `code`). Any other file publishes as `code` when it is UTF-8 text (a `LICENSE` or `.gitignore`), and otherwise, such as an archive, fails with the error code `"unsupported_format"`; so does a HEIC photo (save it as JPEG first). An `image` artifact is one file, the image. The entry's content must fit its format: `code`, `markdown` and `html` are UTF-8 text, a `pdf` starts with `%PDF`, an image starts with its extension's signature (an `.svg` is UTF-8 text with an `<svg>` root), and an uploaded image's `contentType` matches its extension; otherwise the publish fails with the error code `"binary_entry"`. |
@@ -98,6 +99,10 @@ Inline `content` and `files` are capped at {LIMIT_INLINE} in total. Send anythin
    ```
 
 An upload is used once. One that's never published is deleted by the daily cleanup once it's older than {LIMIT_UPLOAD_TTL}.
+
+### No shell: `append_upload_chunk`
+
+When your client cannot run `curl -T` (no shell or no network access), send the file through MCP in pieces. Reserve it with `create_upload` as above, then call `append_upload_chunk` with `uploadId`, `index` 0, 1, 2 and so on, and `data` (base64, or plain text with `encoding: "utf8"`). A chunk is at most 96 KiB once decoded. Send them in order with no repeats; a repeated or skipped `index` is refused with the index to send next. Set `final: true` on the last chunk: the server joins the parts, and you publish with `files: { "<path>": { "uploadId": "…" } }` exactly as for a PUT. Not available on every instance (it needs the `artifacts.react_runtime` feature).
 
 On Workers Free, an MCP request larger than {LIMIT_MCP_BODY_FREE} is refused before it's read, with a message pointing to `create_upload` (Workers Paid allows {LIMIT_MCP_BODY_PAID}). This also affects live-page data written with `artifact_data_set` or `artifact_data_update`. JSON escaping can double a quote- or backslash-heavy document, so one close to the {LIMIT_DATA_DOC_FREE} data-document limit can push the MCP request over {LIMIT_MCP_BODY_FREE}, even though the REST API accepts the same document.
 

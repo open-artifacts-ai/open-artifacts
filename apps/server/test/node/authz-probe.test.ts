@@ -186,6 +186,7 @@ describe("authz-probe", () => {
       "mcp publish_artifact (settings only)",
       "mcp publish_artifact (settings only, description)",
       "mcp create_upload",
+      "mcp append_upload_chunk",
     ]);
   });
 });

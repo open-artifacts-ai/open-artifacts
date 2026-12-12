@@ -8,7 +8,11 @@ import {
 import { renderCode, textOf, unpreviewableHtml } from "./code";
 import { wireCodeButtons } from "./copy";
 import { renderImage } from "./image";
-import { prepareMarkdown, renderMarkdown } from "./markdown";
+import {
+  prepareMarkdown,
+  renderMarkdown,
+  resolveRelativeImages,
+} from "./markdown";
 import { renderMermaid } from "./mermaid";
 import { renderPdf } from "./pdf";
 import {
@@ -80,7 +84,10 @@ async function boot(): Promise<void> {
     if (format === "markdown") {
       const src = await fetchText(url);
       await prepareMarkdown(src);
-      document.body.innerHTML = renderMarkdown(src);
+      document.body.innerHTML = renderMarkdown(src, {
+        rasterDataImages: meta("oa-data-images") === "1",
+      });
+      if (entry.includes("/")) resolveRelativeImages(document.body, url);
       await renderMermaid(document.body, currentTheme());
       onThemeChange((t) => void renderMermaid(document.body, t));
     } else if (format === "code") {
