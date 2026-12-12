@@ -25,11 +25,14 @@ struct APIClientTests {
     "needsYou": [
       [
         "id": "inbox-1",
+        "level": "needs_you",
         "kind": "ask",
-        "artifactId": "art-1",
-        "artifactTitle": "My Page",
-        "updatedAt": "2024-01-01T00:00:00Z",
-        "read": false,
+        "artifact": ["id": "art-1", "title": "My Page"],
+        "actor": ["kind": "agent", "name": "Design"],
+        "text": "Design asked you a question",
+        "href": "/a/art-1",
+        "createdAt": "2024-01-01T00:00:00Z",
+        "readAt": NSNull(),
       ] as [String: Any]
     ],
     "later": [] as [Any],
@@ -57,7 +60,7 @@ struct APIClientTests {
         "thumbnailUrl": NSNull(),
       ] as [String: Any]
     ],
-    "cursor": NSNull(),
+    "nextCursor": NSNull(),
   ]
 
   func makeClient(
@@ -105,6 +108,9 @@ struct APIClientTests {
     #expect(inbox.needsYou.count == 1)
     #expect(inbox.needsYou[0].id == "inbox-1")
     #expect(inbox.needsYou[0].kind == "ask")
+    #expect(inbox.needsYou[0].level == .needsYou)
+    #expect(inbox.needsYou[0].artifact?.title == "My Page")
+    #expect(inbox.needsYou[0].actor?.kind == .agent)
     #expect(inbox.counts.needsYou == 1)
   }
 

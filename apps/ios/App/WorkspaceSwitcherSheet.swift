@@ -4,6 +4,8 @@ import OpenArtifactsCore
 #if canImport(UIKit)
 struct WorkspaceSwitcherSheet: View {
   let workspaceStore: WorkspaceStore
+  /// Called after a switch or sign-out so the app rebuilds for the new workspace.
+  var onChange: () -> Void = {}
   @Environment(\.dismiss) private var dismiss
 
   @State private var workspaces: [Workspace] = []
@@ -16,8 +18,10 @@ struct WorkspaceSwitcherSheet: View {
           ForEach(workspaces) { ws in
             Button {
               Task {
+                let changed = ws.id != activeId
                 await workspaceStore.switchTo(id: ws.id)
                 dismiss()
+                if changed { onChange() }
               }
             } label: {
               HStack {
@@ -53,6 +57,7 @@ struct WorkspaceSwitcherSheet: View {
                 try? await workspaceStore.remove(id: activeId)
               }
               dismiss()
+              onChange()
             }
           }
         }

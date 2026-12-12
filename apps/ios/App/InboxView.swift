@@ -1,0 +1,335 @@
+import SwiftUI
+import OpenArtifactsCore
+
+#if canImport(UIKit)
+import UIKit
+
+/// DoR screen 2: Native Inbox (Needs you / Updates / Decisions), inline ask
+/// answering, honest swipe actions (#4433).
+struct InboxView: View {
+  @Bindable var model: InboxModel
+  @Environment(StudioEnvironment.self) private var env
+  @State private var path: [StudioRoute] = []
+
+  var body: some View {
+    NavigationStack(path: $path) {
+      VStack(spacing: 0) {
+        StudioHeader(title: "Inbox", workspace: env.workspaceLabel, onWorkspace: env.showWorkspaces) {
+          EmptyView()
+        } bottom: {
+          OASegmented(
+            items: [
+              .init(tag: InboxModel.Segment.needsYou, title: "Needs you", badge: model.badgeCount),
+              .init(tag: .updates, title: "Updates"),
+              .init(tag: .decisions, title: "Decisions"),
+            ],
+            selection: $model.segment
+          )
+        }
+        content
+      }
+      .background(OA.bg.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+      .navigationDestination(for: StudioRoute.self) { route in
+        route.destination(env: env)
+      }
+    }
+    .task { if model.state == .idle { await model.load() } }
+  }
+
+  @ViewBuilder private var content: some View {
+    switch model.state {
+    case .idle, .loading:
+      ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+    case .failed(let message) where model.visibleItems.isEmpty:
+      ScrollView {
+        StateMessage(
+          systemImage: "wifi.exclamationmark", title: "Couldn't load your inbox", message: message,
+          tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
+        )
+      }
+    default:
+      if model.visibleItems.isEmpty {
+        ScrollView { emptyState }
+          .refreshable { await model.load() }
+      } else {
+        list
+      }
+    }
+  }
+
+  private var list: some View {
+    List {
+      ForEach(Array(model.visibleItems.enumerated()), id: \.element.id) { index, item in
+        row(item)
+          .listRowInsets(EdgeInsets(top: index == 0 ? 4 : 5.5, leading: 16, bottom: 5.5, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
+          .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if Presentation.allowsSwipeActions(item) {
+              Button {
+                Task { await model.markDone(item) }
+              } label: {
+                Label("Done", systemImage: "checkmark")
+              }
+              .tint(OA.swipeDone)
+              Button {
+                Task { await model.snooze(item) }
+              } label: {
+                Label("Snooze 1 hour", systemImage: "moon.zzz")
+              }
+              .tint(OA.swipeSnooze)
+            }
+          }
+      }
+    }
+    .listStyle(.plain)
+    .scrollContentBackground(.hidden)
+    .contentMargins(.bottom, 18, for: .scrollContent)
+    .refreshable { await model.load() }
+    .safeAreaInset(edge: .top, spacing: 0) {
+      if let message = model.actionError {
+        ActionErrorBanner(message: message) { model.actionError = nil }
+          .padding(.horizontal, 16)
+          .padding(.bottom, 6)
+          .transition(.move(edge: .top).combined(with: .opacity))
+      }
+    }
+    .animation(.snappy(duration: 0.2), value: model.actionError)
+  }
+
+  @ViewBuilder private func row(_ item: InboxItem) -> some View {
+    if item.kind == "ask" {
+      AskInboxCard(
+        item: item,
+        ask: model.asks[item.id]?.ask,
+        canDecide: model.canAnswerInline(itemId: item.id),
+        picked: model.picked[item.id],
+        answered: model.answered[item.id],
+        onPick: { model.pick(itemId: item.id, optionId: $0) },
+        onSend: {
+          Task {
+            if await model.sendAnswer(itemId: item.id) {
+              UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+          }
+        },
+        onInspect: { open(item, sheet: false) }
+      )
+    } else {
+      UpdateInboxCard(
+        item: item,
+        onRead: { open(item, sheet: false) },
+        onReply: { open(item, sheet: true) }
+      )
+    }
+  }
+
+  private func open(_ item: InboxItem, sheet: Bool) {
+    guard let artifact = item.artifact else { return }
+    path.append(.reader(ReaderTarget(
+      artifactId: artifact.id, title: artifact.title, version: 0, backTitle: "Inbox", openSheet: sheet
+    )))
+  }
+
+  @ViewBuilder private var emptyState: some View {
+    switch model.segment {
+    case .needsYou:
+      StateMessage(
+        systemImage: "checkmark", title: "All caught up",
+        message: "No agents are waiting on you right now. You will get an instant alert when a new decision lands."
+      )
+    case .updates:
+      StateMessage(
+        systemImage: "tray", title: "No updates", message: "Replies, shares and mentions land here.",
+        tint: OA.muted, tintSoft: OA.fill
+      )
+    case .decisions:
+      StateMessage(
+        systemImage: "checkmark.seal", title: "No decisions yet",
+        message: "Asks you answer show up here with what you picked.", tint: OA.muted, tintSoft: OA.fill
+      )
+    }
+  }
+}
+
+// MARK: - Cards
+
+private struct CardTopRow: View {
+  let pill: Presentation.Pill
+  let time: String
+
+  var body: some View {
+    HStack(spacing: 6) {
+      OAPill(text: pill.text, tone: pill.tone)
+      Spacer(minLength: 6)
+      Text(time).font(.oa(11.5)).foregroundStyle(OA.muted).lineLimit(1).fixedSize()
+    }
+  }
+}
+
+struct AskInboxCard: View {
+  let item: InboxItem
+  let ask: CommentAsk?
+  /// Only the decider gets options and Send answer; others open the page.
+  let canDecide: Bool
+  let picked: String?
+  let answered: String?
+  let onPick: (String) -> Void
+  let onSend: () -> Void
+  let onInspect: () -> Void
+
+  var body: some View {
+    OACard {
+      CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
+      Text(item.artifact?.title ?? "Untitled")
+        .font(.oa(15, .semibold))
+        .foregroundStyle(OA.text)
+        .fixedSize(horizontal: false, vertical: true)
+      Text(Presentation.inboxBody(for: item, ask: ask))
+        .font(.oa(13))
+        .foregroundStyle(OA.text2)
+        .fixedSize(horizontal: false, vertical: true)
+
+      if let answered {
+        Label {
+          Text("Answered: \(answered)" + (item.actor.map { " (sent to \($0.name))" } ?? ""))
+        } icon: {
+          Image(systemName: "checkmark")
+        }
+        .labelStyle(TightLabelStyle())
+        .font(.oa(13, .semibold))
+        .foregroundStyle(OA.success)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(OA.successSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      } else if let ask, !ask.options.isEmpty, canDecide {
+        VStack(spacing: 7) {
+          ForEach(ask.options) { option in
+            AskOptionRow(label: option.label, picked: picked == option.id) { onPick(option.id) }
+          }
+        }
+        HStack(spacing: 8) {
+          Button("Inspect page", action: onInspect).buttonStyle(OAButtonStyle())
+          Spacer(minLength: 8)
+          Button("Send answer", action: onSend)
+            .buttonStyle(OAButtonStyle(kind: .accent))
+            .disabled(picked == nil)
+            .opacity(picked == nil ? 0.45 : 1)
+        }
+        .padding(.top, 2)
+      } else {
+        if ask != nil, !canDecide {
+          Text("Someone else decides this one; you can weigh in on the page.")
+            .font(.oa(12.5))
+            .foregroundStyle(OA.muted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+          Button(ask != nil && !canDecide ? "Inspect page" : "Open page to answer", action: onInspect)
+            .buttonStyle(OAButtonStyle())
+          Spacer()
+        }
+        .padding(.top, 2)
+      }
+    }
+  }
+}
+
+struct AskOptionRow: View {
+  let label: String
+  let picked: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Text(label)
+          .multilineTextAlignment(.leading)
+          .fixedSize(horizontal: false, vertical: true)
+        Spacer(minLength: 8)
+        if picked { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)) }
+      }
+      .font(.oa(13, picked ? .semibold : .medium))
+      .foregroundStyle(picked ? OA.accentFg : OA.text)
+      .padding(.vertical, 10)
+      .padding(.horizontal, 11)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(picked ? OA.accentSoft : OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .overlay(
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .strokeBorder(picked ? OA.accent : OA.sep, lineWidth: 1)
+      )
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(picked ? .isSelected : [])
+  }
+}
+
+struct UpdateInboxCard: View {
+  let item: InboxItem
+  let onRead: () -> Void
+  let onReply: () -> Void
+
+  var body: some View {
+    OACard {
+      CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
+      Text(item.artifact?.title ?? item.text)
+        .font(.oa(14.5, .semibold))
+        .foregroundStyle(OA.text)
+        .fixedSize(horizontal: false, vertical: true)
+      if item.artifact != nil {
+        Text(Presentation.inboxBody(for: item, ask: nil))
+          .font(.oa(13))
+          .foregroundStyle(OA.text2)
+          .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 8) {
+          Button("Read", action: onRead).buttonStyle(OAButtonStyle())
+          Button(action: onReply) {
+            Label("Voice reply", systemImage: "mic")
+              .labelStyle(TightLabelStyle(spacing: 8))
+          }
+          .buttonStyle(OAButtonStyle())
+        }
+        .padding(.top, 2)
+      }
+    }
+  }
+}
+
+/// A failed answer, snooze or done: says what happened, dismissible.
+struct ActionErrorBanner: View {
+  let message: String
+  let onDismiss: () -> Void
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 8) {
+      Image(systemName: "exclamationmark.circle").font(.system(size: 13, weight: .semibold))
+      Text(message).font(.oa(12.5, .medium)).fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 4)
+      Button(action: onDismiss) {
+        Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel("Dismiss")
+    }
+    .foregroundStyle(OA.danger)
+    .padding(.vertical, 9)
+    .padding(.horizontal, 11)
+    .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    .accessibilityElement(children: .combine)
+  }
+}
+
+struct TightLabelStyle: LabelStyle {
+  var spacing: CGFloat = 5
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: spacing) {
+      configuration.icon
+      configuration.title
+    }
+  }
+}
+#endif

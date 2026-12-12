@@ -28,6 +28,15 @@ targets:
         CFBundleDisplayName: Open Artifacts
         CFBundleShortVersionString: "0.1.0"
         CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: en
+        LSRequiresIPhoneOS: true
+        UIDesignRequiresCompatibility: true
+        UILaunchScreen:
+          UIColorName: ""
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
 packages:
   OpenArtifactsCore:
     path: Packages/OpenArtifactsCore
