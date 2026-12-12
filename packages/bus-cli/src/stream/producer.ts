@@ -155,6 +155,8 @@ export function runProducer(opts: StreamOpts, io: StreamIo): Promise<number> {
       ended = true;
       for (const t of [reconnectTimer, stableTimer, flushTimer, reportTimer])
         if (t !== null) io.clearTimeout(t);
+      // Never leave the command running with nowhere to send its frames.
+      if (exitCode === null) child.kill();
       for (const a of running) a.kill();
       running.clear();
       try {
@@ -439,10 +441,7 @@ export function runProducer(opts: StreamOpts, io: StreamIo): Promise<number> {
       conn = me;
     };
 
-    io.onTerminate(() => {
-      child.kill();
-      finalize(130);
-    });
+    io.onTerminate(() => finalize(130));
     armReport();
     open();
   });

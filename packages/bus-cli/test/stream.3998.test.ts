@@ -278,6 +278,26 @@ describe("reconnect with backoff", () => {
     expect(await t.done).toBe(1);
   });
 
+  it("kills the command when the hub refuses the key, and when it closes it with 4403", async () => {
+    const refused = harness();
+    refused.live().h.rejected(403);
+    expect(await refused.done).toBe(1);
+    expect(refused.run.killed).toBe(true);
+    const revoked = harness();
+    revoked.open();
+    revoked.live().h.close(4403);
+    expect(await revoked.done).toBe(1);
+    expect(revoked.run.killed).toBe(true);
+  });
+
+  it("does not kill a command that already exited", async () => {
+    const t = harness();
+    t.open();
+    t.run.finish(0);
+    expect(await t.done).toBe(0);
+    expect(t.run.killed).toBe(false);
+  });
+
   it("a 5xx upgrade answer retries", async () => {
     const t = harness();
     t.live().h.rejected(503);
