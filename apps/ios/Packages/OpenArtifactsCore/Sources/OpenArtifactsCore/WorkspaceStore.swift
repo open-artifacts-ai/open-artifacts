@@ -1,0 +1,106 @@
+import Foundation
+
+public struct Workspace: Sendable, Codable, Identifiable, Equatable {
+  public let id: String
+  public let address: WorkspaceAddress
+  public let displayName: String?
+
+  public init(id: String = UUID().uuidString, address: WorkspaceAddress, displayName: String? = nil) {
+    self.id = id
+    self.address = address
+    self.displayName = displayName
+  }
+}
+
+public actor WorkspaceStore {
+  private var workspaces: [Workspace] = []
+  private var activeId: String?
+  private let credentialStore: any CredentialStore
+  private let persistence: (any WorkspaceListPersistence)?
+
+  public init(credentialStore: any CredentialStore, persistence: (any WorkspaceListPersistence)? = nil) {
+    self.credentialStore = credentialStore
+    self.persistence = persistence
+  }
+
+  public var active: Workspace? {
+    guard let activeId else {
+      return workspaces.first
+    }
+    return workspaces.first { $0.id == activeId }
+  }
+
+  public var activeWorkspaceId: String? { activeId ?? workspaces.first?.id }
+
+  public var all: [Workspace] { workspaces }
+
+  public func add(_ workspace: Workspace) async {
+    if !workspaces.contains(where: { $0.address.origin == workspace.address.origin }) {
+      workspaces.append(workspace)
+    }
+    if activeId == nil {
+      activeId = workspace.id
+    }
+    await persist()
+  }
+
+  public func switchTo(id: String) async {
+    guard workspaces.contains(where: { $0.id == id }) else { return }
+    activeId = id
+    await persist()
+  }
+
+  public func remove(id: String) async throws {
+    guard let workspace = workspaces.first(where: { $0.id == id }) else { return }
+    try await credentialStore.delete(for: workspace.address.origin)
+    workspaces.removeAll { $0.id == id }
+    if activeId == id {
+      activeId = workspaces.first?.id
+    }
+    await persist()
+  }
+
+  public func load() async {
+    if let persistence {
+      workspaces = (try? await persistence.load()) ?? []
+      activeId = try? await persistence.loadActiveId()
+    }
+  }
+
+  private func persist() async {
+    try? await persistence?.save(workspaces)
+    if let activeId {
+      try? await persistence?.saveActiveId(activeId)
+    }
+  }
+}
+
+public protocol WorkspaceListPersistence: Sendable {
+  func save(_ workspaces: [Workspace]) async throws
+  func load() async throws -> [Workspace]
+  func saveActiveId(_ id: String) async throws
+  func loadActiveId() async throws -> String?
+}
+
+public actor InMemoryWorkspaceListPersistence: WorkspaceListPersistence {
+  private var stored: [Workspace] = []
+  private var storedActiveId: String?
+
+  public init() {}
+
+  public func save(_ workspaces: [Workspace]) async throws {
+    stored = workspaces
+  }
+
+  public func load() async throws -> [Workspace] {
+    stored
+  }
+
+  public func saveActiveId(_ id: String) async throws {
+    storedActiveId = id
+  }
+
+  public func loadActiveId() async throws -> String? {
+    storedActiveId
+  }
+}
