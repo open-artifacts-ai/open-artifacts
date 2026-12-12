@@ -31,6 +31,7 @@ import {
 import { artifacts, shares, spaces, versions } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logWarn } from "../log.js";
 import {
   type MemoryCredential,
   type MemoryWriteGuard,
@@ -46,6 +47,15 @@ import {
   stripMarks,
 } from "../services/search.js";
 import { keywords } from "../services/user-word-keywords.js";
+import {
+  isAllowanceError,
+  meaningIds,
+  pauseRecall,
+  RECALL_TOP_K,
+  recallBound,
+  recallPausedUntil,
+  revisionSql,
+} from "../services/user-word-recall.js";
 import { levelSql, listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { inheritedCommentAccessSql } from "./caps.js";
@@ -60,6 +70,7 @@ import {
   projectFolder,
   touchMemoryUsage,
 } from "./memory.js";
+import { memoryMeaningIds } from "./memory-recall.js";
 import { authorizePage } from "./proof.js";
 import { notSealedPageSql, notSealedRaw, sealedRaw } from "./sealed.js";
 import { storeCall } from "./store-call.js";
@@ -517,6 +528,111 @@ async function searchMemoryPages(
   });
 }
 
+/**
+ * The meaning list for memory notes: ids the index returned, re-read from D1
+ * under the same guard as the keyword list (own, sealed, live, unexpired,
+ * project folder). The index only narrows; D1 decides.
+ */
+async function searchMemoryPagesByIds(
+  env: Env,
+  userId: string,
+  ids: string[],
+  project: ProjectKey | undefined,
+  limit: number,
+  now: number,
+): Promise<ScoredHit[]> {
+  if (!ids.length) return [];
+  let folderFilter: string | null = null;
+  if (project !== undefined) {
+    const pf = await projectFolder(env, userId, project);
+    if (!pf) return [];
+    folderFilter = pf.folderId;
+  }
+  // page-read-ok: own-rows caller's own personal sealed memory pages only (a.space_id = userId)
+  const { results } = await env.DB.prepare(
+    `select a.id as id, a.current_version as version, a.title as title,
+            coalesce(a.description, '') as summary,
+            a.updated_at as updatedAt,
+            mp.key as projectKey,
+            mm.sources as sources,
+            substr(coalesce(s.body, ''), 1, 400) as body
+       from artifacts a
+       left join memory_meta mm on mm.artifact_id = a.id
+       left join memory_projects mp on mp.folder_id = a.folder_id and mp.user_id = ?2
+       left join artifact_search s on s.rowid = a.rowid
+      where a.id in (select value from json_each(?1))
+        and a.space_id = ?2
+        and ${sealedRaw("a")}
+        and a.deleted_at is null
+        and (mm.expires_at is null or mm.expires_at > ?3)
+        and (?4 is null or a.folder_id = ?4)`,
+  )
+    .bind(JSON.stringify(ids), userId, now, folderFilter)
+    .all<{
+      id: string;
+      version: number;
+      title: string;
+      summary: string;
+      updatedAt: number;
+      projectKey: string | null;
+      sources: string | null;
+      body: string;
+    }>();
+  const rank = new Map(ids.map((id, i) => [id, i]));
+  return results
+    .sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0))
+    .slice(0, limit)
+    .map((r, idx) => {
+      const sources = parseStoredSources(r.sources);
+      return {
+        score: 100 - idx,
+        updatedMs: r.updatedAt,
+        hit: {
+          kind: "memory" as const,
+          pointer: { kind: "memory" as const, id: r.id, version: r.version },
+          title: r.title,
+          snippet: cleanSnippet(r.summary || r.body || r.title),
+          updatedAt: iso(r.updatedAt),
+          scope: (r.projectKey as ProjectKey | null) ?? "global",
+          ...(r.summary ? { summary: r.summary } : {}),
+          ...(sources.length > 0 ? { sources } : {}),
+        },
+      };
+    });
+}
+
+const hitKey = (h: MemorySearchHit): string => {
+  const p = h.pointer;
+  return p.kind === "memory"
+    ? `m:${p.id}`
+    : p.kind === "decision" || p.kind === "thread"
+      ? `${p.kind}:${p.artifactId}:${p.threadId}:${p.commentId ?? ""}`
+      : "";
+};
+
+/**
+ * Reciprocal rank fusion of one scope's keyword and meaning lists. Scores
+ * keep the scope's old base so scopes still interleave as before.
+ */
+function fuseScope(
+  keyword: ScoredHit[],
+  meaning: ScoredHit[],
+  base: number,
+  step: number,
+): ScoredHit[] {
+  const seen = new Map<string, { item: ScoredHit; rrf: number }>();
+  for (const list of [keyword, meaning])
+    list.forEach((item, i) => {
+      const key = hitKey(item.hit);
+      const e = seen.get(key) ?? { item, rrf: 0 };
+      e.rrf += 1 / (60 + i + 1);
+      seen.set(key, e);
+    });
+  return [...seen.values()]
+    .sort((a, b) => b.rrf - a.rrf || b.item.updatedMs - a.item.updatedMs)
+    .map((e, i) => ({ ...e.item, score: base - i * step }));
+}
+
 async function searchWordsScope(
   env: Env,
   caller: Extract<Caller, { kind: "user" }>,
@@ -524,9 +640,11 @@ async function searchWordsScope(
   kinds: readonly string[],
   outKind: "decision" | "thread",
   limit: number,
+  /** Vector ids from the meaning index: search these entries instead of by keyword. */
+  vectorIds?: string[],
 ): Promise<ScoredHit[]> {
   const terms = keywords(q).slice(0, 16);
-  if (!terms.length) return [];
+  if (vectorIds ? !vectorIds.length : !terms.length) return [];
   const guest = isGuestRole(caller.user.role);
   const email = normalizeEmail(caller.user.email);
   const scoreExpr = sql.join(
@@ -553,6 +671,7 @@ async function searchWordsScope(
     text: string | null;
     optionLabel: string | null;
     at: string;
+    vectorId: string;
     matchedTerms: number;
   }>(sql`select w.kind, w.artifact_id as artifactId, artifacts.title as artifactTitle,
       w.thread_id as threadId, w.comment_id as commentId,
@@ -560,8 +679,14 @@ async function searchWordsScope(
       nullif(${guest ? sql`w.guest_text` : sql`w.text`}, '') as text,
       ${guest ? sql`w.guest_option_label` : sql`w.option_label`} as optionLabel,
       w.at as at,
-      (${scoreExpr}) as matchedTerms
+      ${vectorIds ? sql`v.vector_id` : sql`''`} as vectorId,
+      ${vectorIds ? sql`0` : sql`(${scoreExpr})`} as matchedTerms
     from user_words w
+    ${
+      vectorIds
+        ? sql`join user_word_vectors v on v.artifact_id = w.artifact_id and v.comment_id = w.comment_id and v.user_id = w.user_id and v.kind = w.kind and v.rev = ${sql.raw(revisionSql("w"))} and v.vector_id in (select value from json_each(${JSON.stringify(vectorIds)}))`
+        : sql``
+    }
     join artifacts on artifacts.id = w.artifact_id
     left join spaces on spaces.id = artifacts.space_id
     left join shares on shares.artifact_id = artifacts.id and shares.email = ${email}
@@ -591,11 +716,17 @@ async function searchWordsScope(
            and aa.addressee = ${caller.user.id}
            and aa.held = 1
       )
-      and (${scoreExpr}) > 0
-    order by matchedTerms desc, w.at desc, w.artifact_id desc, w.comment_id desc
-    limit ${limit}`);
+      ${vectorIds ? sql`` : sql`and (${scoreExpr}) > 0`}
+    order by ${vectorIds ? sql`w.at desc,` : sql`matchedTerms desc, w.at desc,`} w.artifact_id desc, w.comment_id desc
+    limit ${vectorIds ? RECALL_TOP_K : limit}`);
+  const byVector = new Map((vectorIds ?? []).map((id, i) => [id, i]));
+  if (vectorIds)
+    rows.sort(
+      (a, b) =>
+        (byVector.get(a.vectorId) ?? 0) - (byVector.get(b.vectorId) ?? 0),
+    );
 
-  return rows.map((r, idx) => {
+  return rows.slice(0, limit).map((r, idx) => {
     const parts: string[] = [];
     if (r.question) parts.push(`Q: ${r.question}`);
     if (r.optionLabel) parts.push(`Picked: ${r.optionLabel}`);
@@ -617,7 +748,7 @@ async function searchWordsScope(
             commentId: r.commentId,
           } as const);
     return {
-      score: 60 + (r.matchedTerms / terms.length) * 30 - idx * 0.5,
+      score: 60 + (r.matchedTerms / Math.max(1, terms.length)) * 30 - idx * 0.5,
       updatedMs,
       hit: {
         kind: outKind,
@@ -806,6 +937,34 @@ async function searchArtifactVersions(
 }
 
 /**
+ * Ids from the meaning index for the lists this call reads, or null when
+ * recall by meaning is not bound, is paused, or failed for this call (the
+ * call is then keyword-only and says so). Index hits are candidates: every id
+ * is re-read from D1 under the full guard before it is returned.
+ */
+async function meaningLists(
+  env: Env,
+  userId: string,
+  q: string,
+  want: { pages: boolean; words: boolean },
+): Promise<{ pages: string[] | null; words: string[] | null } | null> {
+  if (!want.pages && !want.words) return null;
+  if (!recallBound(env)) return null;
+  try {
+    if ((await recallPausedUntil(env).catch(() => null)) !== null) return null;
+    const [pages, words] = await Promise.all([
+      want.pages ? memoryMeaningIds(env, userId, q) : null,
+      want.words ? meaningIds(env, userId, { text: q }) : null,
+    ]);
+    return { pages, words };
+  } catch (e) {
+    if (isAllowanceError(e)) await pauseRecall(env).catch(() => undefined);
+    logWarn("memory_search_recall_fallback", e);
+    return null;
+  }
+}
+
+/**
  * Closed-loop FTS5 search over caller's own memory pages and caller-readable
  * L2 records (Decisions, comment threads, artifact versions).
  */
@@ -847,28 +1006,61 @@ export async function memorySearch(
   const limit = input.limit ?? 10;
   const now = Date.now();
 
+  const wantPages = scopes.has("memory");
+  const wantDecisions = allowWorkspace && scopes.has("decisions");
+  const wantThreads = allowWorkspace && scopes.has("threads");
+  const meaning = await meaningLists(env, who.user.id, input.q, {
+    pages: wantPages,
+    words: wantDecisions || wantThreads,
+  });
+  const hybrid = <T extends ScoredHit[]>(
+    keyword: Promise<T>,
+    byMeaning: ((ids: string[]) => Promise<T>) | null,
+    ids: string[] | null,
+    base: number,
+    step: number,
+  ): Promise<ScoredHit[]> =>
+    ids && byMeaning
+      ? Promise.all([keyword, byMeaning(ids)]).then(([k, m]) =>
+          fuseScope(k, m, base, step),
+        )
+      : keyword;
+
   const tasks: Promise<ScoredHit[]>[] = [];
-  if (scopes.has("memory")) {
+  if (wantPages) {
     tasks.push(
-      searchMemoryPages(env, who.user.id, ftsExpr, input.project, limit, now),
-    );
-  }
-  if (allowWorkspace && scopes.has("decisions")) {
-    tasks.push(
-      searchWordsScope(
-        env,
-        who,
-        input.q,
-        ["decision", "own_words_answer", "signoff_vote"],
-        "decision",
-        limit,
+      hybrid(
+        searchMemoryPages(env, who.user.id, ftsExpr, input.project, limit, now),
+        (ids) =>
+          searchMemoryPagesByIds(
+            env,
+            who.user.id,
+            ids,
+            input.project,
+            limit,
+            now,
+          ),
+        meaning?.pages ?? null,
+        100,
+        1,
       ),
     );
   }
-  if (allowWorkspace && scopes.has("threads")) {
-    tasks.push(
-      searchWordsScope(env, who, input.q, ["typed_comment"], "thread", limit),
+  const wordKinds = (kinds: string[], out: "decision" | "thread") =>
+    hybrid(
+      searchWordsScope(env, who, input.q, kinds, out, limit),
+      (ids) => searchWordsScope(env, who, input.q, kinds, out, limit, ids),
+      meaning?.words ?? null,
+      out === "decision" ? 90 : 80,
+      0.5,
     );
+  if (wantDecisions) {
+    tasks.push(
+      wordKinds(["decision", "own_words_answer", "signoff_vote"], "decision"),
+    );
+  }
+  if (wantThreads) {
+    tasks.push(wordKinds(["typed_comment"], "thread"));
   }
   if (allowWorkspace && scopes.has("versions")) {
     tasks.push(searchArtifactVersions(env, who, ftsExpr, input.q, limit));
@@ -892,7 +1084,11 @@ export async function memorySearch(
     .slice(0, limit)
     .map((x) => x.hit);
 
-  return { query: input.q, hits: merged };
+  return {
+    query: input.q,
+    hits: merged,
+    recall: meaning ? "hybrid" : "keyword",
+  };
 }
 
 async function filterLiveSearchHits(
@@ -941,7 +1137,6 @@ async function filterLiveSearchHits(
     if (p.kind === "memory") {
       memoryIds.add(p.id);
     } else if (!allowWorkspace) {
-      continue;
     } else if (p.kind === "artifact") {
       artifactIds.add(p.id);
     } else if (p.kind === "decision" || p.kind === "thread") {

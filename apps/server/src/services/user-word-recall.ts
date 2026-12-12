@@ -66,9 +66,9 @@ export const RECALL_TOP_K = 100;
 export const RECALL_MIN_SCORE = 0.7;
 // The model's 8,192-token window may be shared by a whole batch, so keep each
 // batch well under it (16 x 1,600 chars is about 6,400 tokens).
-const BATCH = 16;
+export const BATCH = 16;
 const BATCHES_PER_TICK = 4;
-const MAX_CHARS = 1600;
+export const MAX_CHARS = 1600;
 
 type Embedder = {
   run(
@@ -134,7 +134,7 @@ export function isAllowanceError(e: unknown): boolean {
   );
 }
 
-async function embed(env: Env, texts: string[]): Promise<number[][]> {
+export async function embed(env: Env, texts: string[]): Promise<number[][]> {
   const ai = env.AI as unknown as Embedder | undefined;
   if (!ai) throw new Error("recall_unbound");
   const out = (await ai.run(RECALL_MODEL, {
@@ -498,11 +498,16 @@ export async function meaningIds(
     /** The agent filter, applied before the nearest-100 cut. */
     agent?: string;
     guest?: boolean;
+    /** What to search: recorded words (default) or memory pages (#4452). */
+    source?: "word" | "page";
   },
 ): Promise<string[]> {
   const index = env.RECALL_INDEX;
   if (!index) throw new Error("recall_unbound");
-  const filter: Record<string, unknown> = { u: userId, s: "word" };
+  const filter: Record<string, unknown> = {
+    u: userId,
+    s: q.source ?? "word",
+  };
   if (q.artifactId) filter.a = q.artifactId;
   if (q.agent) filter[q.guest ? "ga" : "fa"] = await agentKey(q.agent);
   if (q.sinceMs !== undefined || q.beforeMs !== undefined)

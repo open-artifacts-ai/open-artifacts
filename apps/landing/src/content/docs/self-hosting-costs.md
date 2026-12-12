@@ -37,6 +37,8 @@ Setup turns it on by default, on a new install and on `--upgrade`. It creates on
 
 - **Free plan:** the index holds about 19,500 entries at 256 dimensions. Past that, new entries stay keyword-only: they are still saved and still found by their words.
 - **Permission:** creating the index needs the optional Vectorize Write permission on the deploy token. The token link cannot select it, so add it by hand: in the token form, under Account permissions, pick Vectorize and set it to Write. Without it, recall stays off and search stays keyword-only. Setup says so in one line and carries on. If an index with the recall name already exists but has other dimensions, another metric or a field of the wrong type, setup leaves it untouched, keeps recall off and says what differs: delete or rename it, then rerun setup. Workers AI needs no extra token permission.
+- **Both lists need it:** `list_user_decisions` and `memory_search` (your private Memory notes, plus decisions and comment threads on the main connection) use the same index. `AI` and `RECALL_INDEX` must both be bound on the Worker. If either is missing, or recall is paused for the day after a Workers AI allowance or index error, both tools answer by keywords only and say `recall: "keyword"`.
+- **Backfill:** nothing to run. The scheduled job embeds entries and Memory notes that existed before recall was bound, notes you edit, and everything again if the index is deleted and recreated empty.
 - **Check it:** `/healthz` reports `recall` as `hybrid` (by meaning and keywords) or `keyword`, and `oa-bus doctor` shows the same as "Recall".
 - **Opt out:** pass `--no-recall` to setup. Nothing is created, and `--upgrade` keeps the choice.
 

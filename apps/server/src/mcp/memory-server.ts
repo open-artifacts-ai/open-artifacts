@@ -5,8 +5,8 @@ import {
   MEMORY_ALWAYS_ON_LIMIT_BOUNDS,
   MEMORY_MCP_PATH,
   type Member,
+  MemoryOnlySearchInputSchema,
   MemoryReadInputSchema,
-  MemorySearchInputSchema,
   QUOTA_MESSAGE,
   type RuntimeFlags,
   SaveMemoryInputSchema,
@@ -360,8 +360,8 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     {
       title: "Search Memory",
       description:
-        "Search your owner's private sealed Memory folder (global and project memory notes) using FTS5. Strictly private to Memory; never reaches shared pages or team workspaces. Returns ranked snippets and exact pointers to pass to `memory_read`.",
-      inputSchema: MemorySearchInputSchema,
+        "Search your owner's private sealed Memory folder (global and project memory notes) by meaning and keywords. Only the `memory` scope is available on this connection; it never reaches shared pages, team workspaces, threads or decisions (use the main MCP connection for those). `recall` is `hybrid` when meaning search worked and `keyword` when it fell back to keywords. Returns ranked snippets and exact pointers to pass to `memory_read`.",
+      inputSchema: MemoryOnlySearchInputSchema,
       annotations: {
         title: "Search Memory",
         readOnlyHint: true,
