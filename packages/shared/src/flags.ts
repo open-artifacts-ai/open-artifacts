@@ -71,6 +71,7 @@ import { z } from "zod";
  * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
  * on the empty Library (#4424). Off, the existing empty Library and
  * GetStarted checklist render identically with zero changes.
+ *
  * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
  * on the content host, chunked MCP upload, and the import skill v2 runtime
  * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
