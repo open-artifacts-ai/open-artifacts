@@ -3719,7 +3719,7 @@ export function DesignCanvas({
         <div
           className={
             htmlEnabled && !compact
-              ? "oa-float-pill absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 -translate-x-1/2"
+              ? "oa-float-pill absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit"
               : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
           }
           data-design-float-pill={htmlEnabled && !compact ? "" : undefined}
@@ -3926,7 +3926,7 @@ export function DesignCanvas({
         <section
           ref={canvas}
           aria-label="Canvas"
-          data-design-saving={htmlEnabled && saving ? "" : undefined}
+          data-design-saving={saving ? "" : undefined}
           tabIndex={-1}
           className={`absolute inset-0 touch-none overflow-clip [clip-path:inset(var(--design-canvas-top)_0_0)] ${hand ? "cursor-grab" : ""}`}
           onClick={(event) => {

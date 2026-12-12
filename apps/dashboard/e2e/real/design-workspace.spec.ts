@@ -432,9 +432,14 @@ test("Design workspace supports canvas navigation, inspection and phone review",
   const titleBounds = await tallTitle.boundingBox();
   if (!zoomBounds || !titleBounds)
     throw new Error("Missing workspace geometry");
-  expect(titleBounds.y).toBeGreaterThanOrEqual(
-    zoomBounds.y + zoomBounds.height,
-  );
+  // The zoom sits top-right, or in the bottom pill when HTML artboard chrome
+  // is on (#4246): either way the board title never collides with it.
+  expect(
+    zoomBounds.x >= titleBounds.x + titleBounds.width ||
+      zoomBounds.x + zoomBounds.width <= titleBounds.x ||
+      zoomBounds.y >= titleBounds.y + titleBounds.height ||
+      zoomBounds.y + zoomBounds.height <= titleBounds.y,
+  ).toBe(true);
   const locate = workspace.getByRole("button", { name: "Locate selection" });
   const locateBounds = await locate.boundingBox();
   if (!locateBounds) throw new Error("Missing Locate selection geometry");

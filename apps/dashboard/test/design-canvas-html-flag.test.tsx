@@ -407,7 +407,7 @@ it("saves silently with the html flag on: no text, a data attribute", () => {
   ).toBe(true);
 });
 
-it("shows the Saving Canvas text with the html flag off", () => {
+it("shows the Saving Canvas text with the html flag off, and the same data attribute", () => {
   const { container } = mount(
     { "design.enabled": true },
     "current",
@@ -421,7 +421,7 @@ it("shows the Saving Canvas text with the html flag off", () => {
     container
       .querySelector('section[aria-label="Canvas"]')
       ?.hasAttribute("data-design-saving"),
-  ).toBe(false);
+  ).toBe(true);
 });
 
 it("flag on: a conflict commit renders the error bar in flow above the workspace", () => {

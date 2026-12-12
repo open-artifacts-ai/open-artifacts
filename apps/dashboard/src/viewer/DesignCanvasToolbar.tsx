@@ -92,7 +92,7 @@ export function DesignCanvasToolbar({
     >
       <fieldset
         aria-label="Canvas tools"
-        className="flex min-w-0 max-w-full items-center gap-1 border-0 p-0"
+        className={`flex items-center gap-1 border-0 p-0${chrome ? " shrink-0" : " min-w-0 max-w-full"}`}
       >
         {chrome ? (
           <button
