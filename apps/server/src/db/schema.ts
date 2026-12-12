@@ -1152,6 +1152,9 @@ export const tokens = sqliteTable("tokens", {
   githubReads: integer("github_reads").notNull().default(0),
   // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
   scope: text("scope").notNull().default("full"),
+  // #3998 Slice 2: set on a write-only stream key (stored with scope 'read');
+  // the key may only produce this one stream. NULL for every other token.
+  streamName: text("stream_name"),
 });
 
 // #1291 the bus: one row per machine a member approved through the device

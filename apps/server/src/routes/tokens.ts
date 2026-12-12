@@ -1,9 +1,6 @@
 import {
-  newId,
-  newPat,
   R,
   type Token,
-  type TokenCreated,
   TokenCreateInputSchema,
   TokenPatchSchema,
   type TokenScope,
@@ -20,7 +17,6 @@ import { tokenScopeOf } from "../auth/pat.js";
 import { orgCan } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
 import { tokens } from "../db/schema.js";
-import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -28,17 +24,10 @@ import { execCtx } from "../http/middleware.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf } from "../services/bus.js";
-import { sha256Hex } from "../util/crypto.js";
+import { mintToken } from "../services/tokens.js";
+import { streamsOn } from "../streams/flag.js";
 import type { AppType } from "./index.js";
 
-const MAX_ACTIVE = 50;
-
-const isActive = async (env: Env, id: string) =>
-  (await env.DB.prepare(
-    "select 1 as x from users where id = ? and status = 'active'",
-  )
-    .bind(id)
-    .first()) !== null;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 const toToken = (r: {
@@ -49,6 +38,7 @@ const toToken = (r: {
   versionsPublished: number;
   githubReads: number;
   scope: string;
+  streamName: string | null;
 }): Token => ({
   id: r.id,
   label: r.label,
@@ -56,7 +46,8 @@ const toToken = (r: {
   lastUsedAt: r.lastUsedAt == null ? null : iso(r.lastUsedAt),
   versionsPublished: r.versionsPublished,
   githubReads: r.githubReads === 1,
-  scope: tokenScopeOf(r.scope),
+  scope: tokenScopeOf(r.scope, r.streamName),
+  ...(r.streamName ? { streamName: r.streamName } : {}),
 });
 
 export function mountTokens(app: AppType): void {
@@ -71,6 +62,7 @@ export function mountTokens(app: AppType): void {
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
         scope: tokens.scope,
+        streamName: tokens.streamName,
       })
       .from(tokens)
       .where(and(eq(tokens.userId, user.id), isNull(tokens.revokedAt)))
@@ -82,63 +74,28 @@ export function mountTokens(app: AppType): void {
     const user = requireUser(c);
     if (c.var.tokenId || !orgCan(user, "tokens.create"))
       throw new ApiError("not_found", "Not found");
-    const { label, scope: requestedScope } = await jsonBody(
-      c,
-      TokenCreateInputSchema,
-    );
+    const {
+      label,
+      scope: requestedScope,
+      streamName,
+    } = await jsonBody(c, TokenCreateInputSchema);
     const scope: TokenScope = requestedScope ?? "full";
     if (scope === "read") {
       const flags = await runtimeFlags(c.env, user, execCtx(c));
       if (!flags["auth.readonly_tokens"])
         throw new ApiError("not_found", "Not found");
     }
+    // #3998: a stream key needs the streams flag (404 while off) and a
+    // person who may hold tokens; it carries no other access.
+    if (scope === "stream" && !(await streamsOn(c.env, caller(c), execCtx(c))))
+      throw new ApiError("not_found", "Not found");
     // Session-only: a PAT cannot mint PATs.
-    const id = newId();
-    const token = newPat();
-    const now = Date.now();
-    // Atomic cap: the count and the insert are one statement. Only while the
-    // user is still active: a suspension that committed after this request's
-    // user read already revoked their PATs, and this one must not outlive it
-    // into an unsuspend (P3 T6).
-    // token.create (ids and the label, never the secret) joins the batch and
-    // lands only when the insert did.
-    const [res] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        `insert into tokens (id, user_id, label, token_hash, created_at, scope)
-       select ?1, ?2, ?3, ?4, ?5, ?6
-       where (select count(*) from tokens where user_id = ?2 and revoked_at is null) < ?7
-         and exists (select 1 from users where id = ?2 and status = 'active')`,
-      ).bind(
-        id,
-        user.id,
-        label,
-        await sha256Hex(token),
-        now,
-        scope,
-        MAX_ACTIVE,
-      ),
-      audit(c.env, "token.create", { type: "token", id }, userActor(user.id), {
-        detail: { label, scope },
-        when: { sql: "changes() > 0", args: [] },
-      }),
-    ]);
-    if (!res || (res.meta.changes === 0 && !(await isActive(c.env, user.id))))
-      throw new ApiError("unauthorized", "Log in again");
-    if (res.meta.changes === 0)
-      throw new ApiError(
-        "bad_request",
-        `At most ${MAX_ACTIVE} active tokens; revoke one first`,
-      );
-    const out: TokenCreated = {
-      id,
+    const out = await mintToken(c.env, {
+      userId: user.id,
       label,
-      createdAt: iso(now),
-      lastUsedAt: null,
-      versionsPublished: 0,
-      githubReads: false,
       scope,
-      token,
-    };
+      stream: scope === "stream" ? (streamName ?? null) : null,
+    });
     return c.json(out, 201);
   });
 
@@ -169,7 +126,7 @@ export function mountTokens(app: AppType): void {
     const id = c.req.param("id");
     if (patch.githubReads) {
       const existing = await getDb(c.env)
-        .select({ scope: tokens.scope })
+        .select({ scope: tokens.scope, streamName: tokens.streamName })
         .from(tokens)
         .where(
           and(
@@ -180,10 +137,10 @@ export function mountTokens(app: AppType): void {
         )
         .get();
       if (!existing) throw new ApiError("not_found", "Not found");
-      if (tokenScopeOf(existing.scope) === "read") {
+      if (tokenScopeOf(existing.scope, existing.streamName) !== "full") {
         throw new ApiError(
           "bad_request",
-          "Read-only API keys cannot be granted GitHub repo read access",
+          "Only full API keys can be granted GitHub repo read access",
         );
       }
     }
@@ -209,6 +166,7 @@ export function mountTokens(app: AppType): void {
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
         scope: tokens.scope,
+        streamName: tokens.streamName,
       });
     if (!row) throw new ApiError("not_found", "Not found");
     if (patch.githubReads !== undefined) {
