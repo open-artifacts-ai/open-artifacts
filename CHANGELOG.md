@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.453.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.453.0...v0.453.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **thumbs:** wait for SVG image load before shooting ([#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263)) ([#4499](https://github.com/open-artifacts-ai/open-artifacts/issues/4499)) ([da67664](https://github.com/open-artifacts-ai/open-artifacts/commit/da67664fea3e8eb5c899854f8d85a58bd952974c))
+
 ## [0.453.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.452.0...v0.453.0) (2026-12-12)
 
 
