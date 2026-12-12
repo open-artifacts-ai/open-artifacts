@@ -3388,6 +3388,19 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/billing/usage": {
     real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
+  // cloud#862 referral invites: hosted, owner only, behind
+  // billing.referral_invites (on in the fixture). Same refusal shape as
+  // billing: an allowed owner gets 503 (no platform gate in the matrix); the owner-only rule and the flag are proven in
+  // test/referrals.862.test.ts.
+  "POST /api/v1/referrals/invites": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/referrals/revoke": {
+    real: {
+      req: () => ({ path: "", body: { code: "OA-PROBE" } }),
+      allow: hostedOnlyAllow,
+    },
+  },
   // The grant lookup precedes the body: real only.
   "PATCH /api/v1/oauth-clients/:grantId": {
     real: {
@@ -4027,6 +4040,29 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   [
     "POST /api/v1/billing/usage",
     org("billing.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  // cloud#862: the allowed owner reads 503 referrals_unavailable (the matrix
+  // has no platform gate); everyone else 404.
+  [
+    "GET /api/v1/referrals",
+    org("referrals.manage"),
+    [503],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/referrals/invites",
+    org("referrals.manage"),
+    [],
+    undefined,
+    HOSTED_ONLY,
+  ],
+  [
+    "POST /api/v1/referrals/revoke",
+    org("referrals.manage"),
     [],
     undefined,
     HOSTED_ONLY,

@@ -4,8 +4,13 @@ import {
   ReferralRevokeInputSchema,
 } from "@oa/shared";
 import type { Context } from "hono";
-import { interactiveSession, requireUser } from "../auth/authz.js";
-import { isInstanceOwner } from "../auth/policy.js";
+import {
+  caller,
+  capOfCaller,
+  interactiveSession,
+  requireUser,
+} from "../auth/authz.js";
+import { orgCan } from "../auth/policy.js";
 import { billingOn } from "../billing/plan.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -26,7 +31,11 @@ import type { AppType } from "./index.js";
 
 function requireReferralOwner(c: Context<AppEnv>) {
   const user = requireUser(c);
-  if (!billingOn(c.env) || !interactiveSession(c) || !isInstanceOwner(user))
+  if (
+    !billingOn(c.env) ||
+    !interactiveSession(c) ||
+    !orgCan(user, "referrals.manage", { cap: capOfCaller(caller(c)) })
+  )
     throw new ApiError("not_found", "Not found");
   return user;
 }

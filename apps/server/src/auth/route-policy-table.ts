@@ -759,15 +759,15 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // cloud#862 Slice 3: the instance owner's referral invites (404 for anyone
   // else and off hosted, the handler). The platform answers through LoginGate.
   "GET /api/v1/referrals": {
-    org: "billing.manage",
+    org: "referrals.manage",
     runtimeFlag: REFERRAL_INVITES_FLAG,
   },
   "POST /api/v1/referrals/invites": {
-    org: "billing.manage",
+    org: "referrals.manage",
     runtimeFlag: REFERRAL_INVITES_FLAG,
   },
   "POST /api/v1/referrals/revoke": {
-    org: "billing.manage",
+    org: "referrals.manage",
     runtimeFlag: REFERRAL_INVITES_FLAG,
   },
   "GET /api/v1/audit": { org: "audit.read" },
