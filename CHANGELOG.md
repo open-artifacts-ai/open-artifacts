@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.445.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.445.0...v0.445.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **bus:** keep a Pi/omp session's confirmed link proof when the bind stalls ([#4463](https://github.com/open-artifacts-ai/open-artifacts/issues/4463)) ([#4465](https://github.com/open-artifacts-ai/open-artifacts/issues/4465)) ([aeb4ce5](https://github.com/open-artifacts-ai/open-artifacts/commit/aeb4ce5f6a0036fd145f80b40dc1fe4c68edafb6))
+
 ## [0.445.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.444.0...v0.445.0) (2026-12-12)
 
 
