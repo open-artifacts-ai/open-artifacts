@@ -995,7 +995,7 @@ export const TOOL_DEFS = [
       openWorldHint: false,
     },
     description:
-      "Open Artifacts: Search your private memory notes and readable workspace L2 context (decisions, comment threads, and page revisions) using FTS5. Returns ranked snippets and exact pointers to pass to `memory_read`. Available when shared memory is enabled.",
+      "Open Artifacts: Search your private memory notes and readable workspace L2 context (decisions, comment threads, and page revisions) by meaning and keywords (hybrid recall when the instance has it set up; `recall` says `hybrid` or `keyword`). Returns ranked snippets and exact pointers to pass to `memory_read`. Available when shared memory is enabled.",
   },
   {
     name: "memory_read",

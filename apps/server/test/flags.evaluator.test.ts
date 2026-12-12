@@ -90,6 +90,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "docs.images": false,
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
+      "viewer.top_nav_v2": false,
     });
   });
 

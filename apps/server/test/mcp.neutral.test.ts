@@ -38,9 +38,10 @@ describe("MCP surface is vendor-neutral", () => {
       expect(text, h).not.toMatch(VENDOR);
     }
     // #3169: every on-demand part except setup (which lists per-client configs)
-    // stays vendor-neutral.
+    // and import (which names the vendor chats it imports from, #4263) stays
+    // vendor-neutral.
     for (const p of SKILL_PARTS) {
-      if (p === "setup") continue;
+      if (p === "setup" || p === "import") continue;
       const r = await callWorker(new Request(`${APP}/skill/${p}.md`), E());
       expect(r.status, p).toBe(200);
       expect(await r.text(), p).not.toMatch(VENDOR);
@@ -90,6 +91,8 @@ describe("MCP surface is vendor-neutral", () => {
       expect(resources.length).toBeGreaterThan(0);
       for (const r of resources) {
         expect(JSON.stringify(r)).not.toMatch(VENDOR);
+        // The import part names the vendor chats it imports from (#4263).
+        if (r.uri.endsWith("/import")) continue;
         const read = await c.readResource({ uri: r.uri });
         // The skill names clients in two places, by user decision: the secrets
         // rule (the client whose `!` prefix runs the hidden-input line) and the

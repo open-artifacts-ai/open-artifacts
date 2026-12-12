@@ -372,25 +372,33 @@ test.describe("library.header_v2 ON: Desktop 1280px", () => {
       await page.keyboard.press("Escape");
       await expect(pop).toBeHidden();
 
-      const chips = page.locator("[data-active-filter-chips]");
-      await expect(chips).toBeVisible();
-      await expect(chips).toContainText("Format: HTML");
-      await expect(chips).toContainText("Needs my answer");
+      // #4391: Zero extra filter pill row below the toolbar.
+      await expect(page.locator("[data-active-filter-chips]")).toHaveCount(0);
       await expect(page.locator("[data-filter-count]")).toHaveText("2");
       await snap(page, `active-chips-desktop-1280-${scheme}`);
 
-      // Reload restores URL filters and active chips cleanly.
+      // Reload restores URL filters and Filter count badge with zero extra row.
       await page.reload();
-      await expect(page.locator("[data-active-filter-chips]")).toContainText(
-        "Format: HTML",
-      );
+      await expect(page.locator("[data-active-filter-chips]")).toHaveCount(0);
       await expect(page.locator("[data-filter-count]")).toHaveText("2");
 
-      // Clear all removes chips & URL params.
-      await page.getByRole("button", { name: "Clear all" }).click();
+      // Re-open Filter popover to inspect active pills & click Clear all inside it.
+      await page.locator("[data-library-filter-trigger]").click();
+      const pop2 = page.locator("[data-library-filter-popover]");
+      await expect(pop2).toBeVisible();
+      await expect(pop2.locator("[data-popover-active-filters]")).toContainText(
+        "Format: HTML",
+      );
+      await expect(pop2.locator("[data-popover-active-filters]")).toContainText(
+        "Needs my answer",
+      );
+      await pop2.getByRole("button", { name: "Clear all" }).click();
       await expect(page.locator("[data-active-filter-chips]")).toHaveCount(0);
+      await expect(page.locator("[data-filter-count]")).toHaveCount(0);
       await expect(page).not.toHaveURL(/format=/);
-      await expect(page).not.toHaveURL(/filter=/);
+      await expect(page).not.toHaveURL(/asks=/);
+      await page.keyboard.press("Escape");
+      await expect(pop2).toBeHidden();
 
       // 4. Single ↑ Upload dropzone popover.
       await page.locator("[data-upload-trigger-v2]").click();
@@ -938,20 +946,23 @@ test.describe("library.header_v2 ON: Phone 390px", () => {
       await mobFilterBtn.click();
       const sheet = page.locator("[data-library-filter-popover]");
       await expect(sheet).toBeVisible();
-      await expect(sheet).toContainText("Filter Library");
+      await expect(sheet).toContainText("Filters");
       await expect(sheet.locator("[data-needs-answer-toggle]")).toBeVisible();
       await assertNoHorizontalOverflow(page);
       await snap(page, `filter-sheet-mobile-390-${scheme}`);
 
-      // Pick HTML + Needs my answer and close sheet.
+      // Pick HTML + Needs my answer and verify active pills inside sheet before closing.
       await sheet.locator("[data-filter-format='html']").click();
       await sheet.locator("[data-needs-answer-toggle]").click();
+      await expect(
+        sheet.locator("[data-popover-active-filters]"),
+      ).toContainText("Format: HTML");
       await sheet
         .getByRole("button", { name: "Show matching artifacts" })
         .click();
       await expect(sheet).toBeHidden();
 
-      await expect(page.locator("[data-active-filter-chips]")).toBeVisible();
+      await expect(page.locator("[data-active-filter-chips]")).toHaveCount(0);
       await expect(page.locator("[data-filter-count]")).toHaveText("2");
       await assertNoHorizontalOverflow(page);
       await snap(page, `active-chips-mobile-390-${scheme}`);

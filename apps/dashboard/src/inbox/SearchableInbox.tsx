@@ -69,15 +69,17 @@ import {
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import { askerLabel } from "./askerLabel";
-import { InboxDecisions } from "./InboxDecisions";
 import { InboxTabBar } from "./InboxTabBar";
 import {
   type AutocompleteOption,
   activePresetId,
   applyAutocompleteInsertion,
+  applyDecisionPill,
   applyOnlyLiveQuery,
   type BulkSnoozePreset,
   composeInboxQuery,
+  DECISION_PILLS,
+  decisionPillOf,
   findActiveSavedFilter,
   formatQualifierToken,
   getAutocompleteContext,
@@ -315,6 +317,7 @@ function InboxRow({
   onSelectSnooze,
   onOpenHref,
   onMarkRead,
+  onClickProject,
   rowRef,
 }: {
   item: InboxSearchItem;
@@ -332,6 +335,7 @@ function InboxRow({
   onSelectSnooze: (preset: BulkSnoozePreset, id: string) => void;
   onOpenHref: (e: MouseEvent, href: string) => void;
   onMarkRead: (id: string) => void;
+  onClickProject?: (label: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
   const href = resolveItemHref(item);
@@ -472,6 +476,20 @@ function InboxRow({
                 {item.folder.name}
               </span>
             )}
+            {item.project && (
+              <button
+                type="button"
+                className="oa-ib-project-tag"
+                title={item.project.namespace}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  if (item.project) onClickProject?.(item.project.label);
+                }}
+              >
+                {item.project.label}
+              </button>
+            )}
             <span>· {agoText(item.createdAt)}</span>
           </div>
         </div>
@@ -587,10 +605,6 @@ type SnoozeTarget =
   | { kind: "group"; groupKey: string; itemIds: string[] };
 
 export function SearchableInbox({ urlSearch }: { urlSearch: InboxUrlSearch }) {
-  const scope = resolveInboxSearchState(urlSearch).scope;
-  // #4358: Inbox > Decisions has its own search, pills and paging (design of
-  // record fLCuN8YEirGdSwqj), so it never mounts the triage list's shortcuts.
-  if (scope === "decisions") return <InboxDecisions urlSearch={urlSearch} />;
   return <SearchableInboxList urlSearch={urlSearch} />;
 }
 
@@ -769,6 +783,19 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     true,
   );
   const presetCounts = useInboxPresetCounts(INBOX_PRESETS, true);
+  const decisionPillQueries = useMemo(
+    () =>
+      DECISION_PILLS.map((p) => ({
+        id: p.id,
+        query: p.query,
+        scope: "decisions" as const,
+      })),
+    [],
+  );
+  const decisionPillCounts = useInboxPresetCounts(
+    decisionPillQueries,
+    state.scope === "decisions",
+  );
   const savedFiltersQuery = useInboxSavedFilters(true);
   const createFilter = useCreateInboxFilter();
   const updateFilter = useUpdateInboxFilter();
@@ -1945,6 +1972,24 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     commitState({ scope: preset.scope, q: preset.query, page: 1 });
   };
 
+  const handleSelectDecisionPill = (pillId: string) => {
+    const nextQ = applyDecisionPill(
+      state.q,
+      pillId as "all" | "open" | "decided" | "changed",
+    );
+    setAcOpen(false);
+    setSavedOpen(false);
+    setShortcutsOpen(false);
+    setSnoozeTarget(null);
+    setQueryFromRaw(nextQ);
+    commitState({ q: nextQ, page: 1 });
+  };
+
+  const activeDecisionPill =
+    state.scope === "decisions" ? decisionPillOf(state.q) : null;
+
+  const listLabel = state.scope === "decisions" ? "Decisions" : "Inbox items";
+
   const handleGroupChange = (group: InboxSearchGroup) => {
     if (group === state.group) return;
     setExpandedGroups(new Set());
@@ -2032,9 +2077,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   };
 
   const allPillCount =
-    state.scope === "updates"
-      ? viewCountFor("updates")
-      : viewCountFor("needs_you");
+    state.scope === "decisions"
+      ? decisionPillCounts.all
+      : state.scope === "updates"
+        ? viewCountFor("updates")
+        : viewCountFor("needs_you");
 
   const presetCountFor = (presetId: string): number | undefined => {
     if (
@@ -2106,9 +2153,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     filterDialog !== null &&
     savingDialogId === filterDialog.dialogId;
   const allPresetActive =
-    currentPresetId === null &&
-    activeSavedFilter === null &&
-    state.q.trim().length === 0;
+    state.scope === "decisions"
+      ? activeDecisionPill === "all"
+      : currentPresetId === null &&
+        activeSavedFilter === null &&
+        state.q.trim().length === 0;
   const bulkSnoozeOpen = snoozeTarget?.kind === "bulk";
 
   const renderInboxRow = (item: InboxSearchItem, groupedChild = false) => {
@@ -2134,6 +2183,16 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         onSelectSnooze={handleSelectRowSnooze}
         onOpenHref={openHref}
         onMarkRead={(id) => markRead.mutate([id])}
+        onClickProject={(label) => {
+          const tok = formatQualifierToken("project", label);
+          const nextChips = [...queryChips];
+          if (!nextChips.some((c) => c.label === tok)) {
+            nextChips.push({ label: tok, negated: false });
+          }
+          setQueryChips(nextChips);
+          const nextFull = composeInboxQuery(nextChips, inputText);
+          commitState({ q: nextFull, page: 1 });
+        }}
         rowRef={(el) => {
           if (el) rowRefs.current.set(item.id, el);
           else rowRefs.current.delete(item.id);
@@ -2552,6 +2611,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         scope={state.scope}
         needsYouCount={viewCountFor("needs_you")}
         updatesCount={viewCountFor("updates")}
+        openDecisionsCount={me?.inbox?.openDecisions}
         onSelect={handleSelectView}
       >
         <div className="oa-ib-saved-wrap" ref={savedWrapRef}>
@@ -3121,7 +3181,9 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       <div
         className="oa-ib-preset-strip"
         role="group"
-        aria-label="Quick presets"
+        aria-label={
+          state.scope === "decisions" ? "Decision filter" : "Quick presets"
+        }
         data-inbox-preset-strip=""
       >
         <button
@@ -3137,39 +3199,59 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           )}
         </button>
 
-        {INBOX_PRESETS.map((preset) => {
-          const active = currentPresetId === preset.id;
-          const cnt = presetCountFor(preset.id);
-          const muted = !active && cnt === 0;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              data-inbox-preset={preset.id}
-              aria-pressed={active}
-              title={
-                preset.id === "approvals"
-                  ? "High-stakes asks authorizing a deploy, delete, share, public change, or prod rollout"
-                  : undefined
-              }
-              className={`oa-ib-preset-pill${muted ? " muted" : ""}`}
-              onClick={() => handleSelectPreset(preset.id)}
-            >
-              {preset.liveDot && (
-                <span className="oa-ib-live-dot" aria-hidden="true" />
-              )}
-              <span>{preset.label}</span>
-              {cnt !== undefined && (
-                <span
-                  className="oa-ib-preset-count"
-                  data-inbox-preset-count={preset.id}
+        {state.scope === "decisions"
+          ? DECISION_PILLS.filter((p) => p.id !== "all").map((pill) => {
+              const active = activeDecisionPill === pill.id;
+              const cnt = decisionPillCounts[pill.id];
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  data-inbox-preset={pill.id}
+                  aria-pressed={active}
+                  className="oa-ib-preset-pill"
+                  onClick={() => handleSelectDecisionPill(pill.id)}
                 >
-                  {cnt}
-                </span>
-              )}
-            </button>
-          );
-        })}
+                  <span>{pill.label}</span>
+                  {cnt !== undefined && (
+                    <span className="oa-ib-preset-count">{cnt}</span>
+                  )}
+                </button>
+              );
+            })
+          : INBOX_PRESETS.map((preset) => {
+              const active = currentPresetId === preset.id;
+              const cnt = presetCountFor(preset.id);
+              const muted = !active && cnt === 0;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-inbox-preset={preset.id}
+                  aria-pressed={active}
+                  title={
+                    preset.id === "approvals"
+                      ? "High-stakes asks authorizing a deploy, delete, share, public change, or prod rollout"
+                      : undefined
+                  }
+                  className={`oa-ib-preset-pill${muted ? " muted" : ""}`}
+                  onClick={() => handleSelectPreset(preset.id)}
+                >
+                  {preset.liveDot && (
+                    <span className="oa-ib-live-dot" aria-hidden="true" />
+                  )}
+                  <span>{preset.label}</span>
+                  {cnt !== undefined && (
+                    <span
+                      className="oa-ib-preset-count"
+                      data-inbox-preset-count={preset.id}
+                    >
+                      {cnt}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
 
         {pinnedSavedFilters.length > 0 && (
           <>
@@ -3441,11 +3523,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           ) : (
             <>
               {state.group === "page"
-                ? renderPageGroups(livePageGroups, "Inbox items")
+                ? renderPageGroups(livePageGroups, listLabel)
                 : liveItems.length > 0 && (
                     <ul
                       className="oa-ib-list"
-                      aria-label="Inbox items"
+                      aria-label={listLabel}
                       data-inbox-live-list=""
                     >
                       {liveItems.map((item) => renderInboxRow(item, false))}

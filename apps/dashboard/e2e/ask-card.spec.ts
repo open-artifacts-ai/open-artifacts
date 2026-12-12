@@ -15,10 +15,8 @@ for (const width of [1280, 800, 390]) {
         "/a/Cd5fGhJkLm6nPqRs?mock=deciders&flags=comments.ask_cards_v2=false",
       );
       await page.getByRole("button", { name: /asks? for you$/ }).click();
-      // #4019: on desktop wide the toolbar keeps "N asks for you" alongside the open column's chip.
-      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(
-        width >= 960 ? 2 : 1,
-      );
+      // #4066 Option A: when Comments is open, the single-placement Ask pill hands off to the column header.
+      await expect(page.locator("[data-asks-for-you]:visible")).toHaveCount(1);
       const question = "Which pricing table goes on the landing page?";
       const comment = page
         .locator("[data-comment]")

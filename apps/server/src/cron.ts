@@ -15,7 +15,11 @@ import type { Env } from "./env.js";
 import { logError, logInfo, logWarn } from "./log.js";
 import { sweepOAuthStore } from "./mcp/oauth-store.js";
 import { sweepUngrantedClients } from "./mcp/registrations.js";
-import { sweepSupersededInlineEditKeys } from "./page-reads/index.js";
+import {
+  embedMemoryPages,
+  reconcileUserWords,
+  sweepSupersededInlineEditKeys,
+} from "./page-reads/index.js";
 import { socketIndexStub } from "./runtime/presence.js";
 import { revokeOutboxBackstop } from "./runtime/revoke-outbox.js";
 import { lapseHeld, reconcileHeld } from "./services/agent-requests.js";
@@ -49,6 +53,13 @@ import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { sweepUploads } from "./services/uploads.js";
 import { embedUserWords } from "./services/user-word-recall.js";
+
+/** Recorded words and Memory notes not yet embedded (bounded; nothing without the bindings). */
+async function embedRecall(env: Env): Promise<void> {
+  await reconcileUserWords(env);
+  await embedUserWords(env);
+  await embedMemoryPages(env);
+}
 
 /**
  * Platform system jobs (hosted). The platform calls an install's
@@ -163,7 +174,7 @@ async function run(
       );
       // Recorded words not yet embedded (bounded; nothing without the bindings).
       ctx.waitUntil(
-        embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
+        embedRecall(env).catch((e) => logError("cron_task_failed", e)),
       );
       // Hosted billing: read the tier through this tick's BILLING gate, then
       // the monthly creator report. Both never throw; nothing on a self-hosted
@@ -264,7 +275,7 @@ async function run(
     );
     // Recorded words not yet embedded (bounded; nothing without the bindings).
     ctx.waitUntil(
-      embedUserWords(env).catch((e) => logError("cron_task_failed", e)),
+      embedRecall(env).catch((e) => logError("cron_task_failed", e)),
     );
     // #2719: the members a run-version change has not reached yet (one read
     // when there are none).

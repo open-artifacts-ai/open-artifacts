@@ -642,7 +642,11 @@ describe("inbox updates: reads", () => {
       "Guest commented: Other page guest comment",
     ]);
     const me2 = (await (await api(app, R.me, pageOwner.cookie)).json()) as Me;
-    expect(me2.inbox).toEqual({ needsYou: 1, unreadUpdates: 1 });
+    expect(me2.inbox).toEqual({
+      needsYou: 1,
+      unreadUpdates: 1,
+      openDecisions: 0,
+    });
 
     // PAT cannot call artifact/thread mark-read either (interactive browser only).
     const pat = (await createPat(E, pageOwner.userId, "inbox-art")).token;
