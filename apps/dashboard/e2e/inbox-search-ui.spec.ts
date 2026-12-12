@@ -654,9 +654,10 @@ for (const vp of [
       await expect(
         oauthGroup.getByRole("link", { name: "Open page" }),
       ).toBeVisible();
+      // Ask-only group: Done all is hidden (#4433 hide_done_show_withdraw).
       await expect(
         oauthGroup.getByRole("button", { name: /Done all/i }),
-      ).toBeVisible();
+      ).toHaveCount(0);
       await expect(
         oauthGroup.getByRole("button", { name: /Snooze all/i }),
       ).toBeVisible();

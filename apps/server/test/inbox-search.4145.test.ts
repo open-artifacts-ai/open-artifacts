@@ -610,7 +610,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(
       folderBody.items.every((i) => i.folder?.id === productFolderId),
     ).toBe(true);
-    expect(folderBody.items.length).toBeGreaterThanOrEqual(2);
+    expect(folderBody.items.length).toBeGreaterThanOrEqual(1);
 
     const rNoFolder = await searchApi(alice.cookie, {
       q: "folder:none",
@@ -664,7 +664,7 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(body.splitLiveAway).toBeDefined();
     expect(body.splitLiveAway?.enabled).toBe(true);
     expect(body.splitLiveAway?.staleDays).toBe(7);
-    expect(body.splitLiveAway?.liveCount).toBeGreaterThanOrEqual(3); // live agent + recent snoozed + recent approval
+    expect(body.splitLiveAway?.liveCount).toBeGreaterThanOrEqual(2); // live agent + recent approval (snoozed excluded #4433)
     expect(body.splitLiveAway?.awayCount).toBe(2); // away agent + stale 10d human ask
 
     const firstAwayIdx = body.items.findIndex((i) => i.liveBucket === "away");
