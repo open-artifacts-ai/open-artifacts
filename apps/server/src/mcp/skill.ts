@@ -10,6 +10,7 @@ import {
   harnessSkills,
   parseFeatures,
   parseHarness,
+  REACT_RUNTIME_FLAG,
   type RuntimeFlags,
 } from "@oa/shared";
 import type { Context } from "hono";
@@ -110,6 +111,7 @@ export function formatFeaturesOf(
     docSuggest: docs && flags[DOCS_SUGGESTING_FLAG] === true,
     slides: flags["slides.enabled"] === true,
     folders: flags["folders.enabled"] === true,
+    reactRuntime: flags[REACT_RUNTIME_FLAG] === true,
   };
 }
 
@@ -122,7 +124,7 @@ const hasRuntimeFormatFlag = (f: FormatFeatures): boolean =>
 
 /** Parts whose rendered output and ETag depend on runtime feature flags. */
 const isFlagAwarePart = (part: SkillPart): boolean =>
-  part === "files" || part === "tools";
+  part === "files" || part === "tools" || part === "import";
 
 /**
  * The doc-gated tool section (edit_doc) and the tool count, per install: kept
@@ -144,7 +146,7 @@ export const applyDocTools = (md: string, docs: boolean): string => {
 };
 
 const FLAG_IF_RE =
-  /<!--if:(!?)(slides|folders|docSuggest)-->([\s\S]*?)<!--\/if:\1\2-->/g;
+  /<!--if:(!?)(slides|folders|docSuggest|reactRuntime)-->([\s\S]*?)<!--\/if:\1\2-->/g;
 
 /**
  * Applies doc and inline runtime-flag gates to a pre-rendered skill template
@@ -161,7 +163,7 @@ export const applyFeatureGates = (
     (
       _,
       neg: string,
-      flag: "slides" | "folders" | "docSuggest",
+      flag: "slides" | "folders" | "docSuggest" | "reactRuntime",
       inner: string,
     ) => {
       const on = Boolean(features[flag]);
@@ -355,7 +357,7 @@ export async function renderSkillPart(
     ? (flags ?? (await skillRuntimeFlags(env)))
     : {};
   const features = formatFeaturesOf(env, resolvedFlags);
-  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}`;
+  const key = `part|${part}|${env.ENVIRONMENT}|${env.APP_HOST}|${plan}|${docBytes}|${hosted}|${spaces ? "s" : ""}|${bus ? "b" : ""}|${docs ? "d" : ""}|${flagAware ? flagMemoKey(features) : ""}${part === "import" && features.reactRuntime ? "r" : ""}`;
   const hit = memo.get(key);
   if (hit !== undefined) return hit;
   const tpl = spaces
@@ -419,13 +421,17 @@ export const skillPartEtag = (
     ? formatFeaturesOf(env, flags ?? offlineFlags(env as Env))
     : {};
   const hash =
-    flagAware && hasRuntimeFormatFlag(features)
-      ? fnv(
-          part === "files"
-            ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest))}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
-            : `${baseHash}\0tools\0${flagMemoKey(features)}`,
-        )
-      : baseHash;
+    part === "import"
+      ? features.reactRuntime
+        ? fnv(`${baseHash}\0react-runtime`)
+        : baseHash
+      : flagAware && hasRuntimeFormatFlag(features)
+        ? fnv(
+            part === "files"
+              ? `${baseHash}\0${docFormatLine(Boolean(features.docs), Boolean(features.docSuggest))}\0${slidesFormatLine(Boolean(features.slides))}\0${foldersPublishingLine(Boolean(features.folders))}`
+              : `${baseHash}\0tools\0${flagMemoKey(features)}`,
+          )
+        : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
   return `"${VERSION}-${plan}${doc}${hosted}${docs}-${part}-${tpl}"`;
 };
