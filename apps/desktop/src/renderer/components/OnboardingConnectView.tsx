@@ -2,6 +2,7 @@ import type { ConnectorId } from "@oa/desktop-core";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
 import { OaMark, UiIcon } from "./Icons.tsx";
+import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 import { SoloShell } from "./SoloShell.tsx";
 
 export interface OnboardingConnectViewProps {
@@ -18,14 +19,66 @@ export interface OnboardingConnectViewProps {
   onOpenWorkspace: () => void;
   onCopyMcpUrl: (mcpUrl: string) => void;
   onRedetect: () => void;
+  /** Quits and reopens an AI app that needs a restart to load its new tools. */
+  onRestartApp?: (id: ConnectorId) => void;
+  /** Copies the config a person can paste in by hand when Connect failed. */
+  onCopyManualSnippet?: (id: ConnectorId, snippet: string) => void;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
 }
 
+/** The count pill in the card header, for every mix of row states. */
+function connectionPill(detected: readonly ConnectorItemState[]) {
+  const total = detected.length;
+  const count = (status: ConnectorItemState["status"]) =>
+    detected.filter((c) => c.status === status).length;
+  const connected = count("connected");
+  const restart = count("restart_needed");
+  const failed = count("failed");
+  const apps = total === 1 ? "AI app" : "AI apps";
+
+  if (restart > 0 && failed > 0) {
+    return (
+      <span className="oa-pill warn">
+        {restart} restart · {failed} failed
+      </span>
+    );
+  }
+  if (restart > 0) {
+    return <span className="oa-pill warn">{restart} restart needed</span>;
+  }
+  if (failed > 0) {
+    return <span className="oa-pill err">{failed} setup failed</span>;
+  }
+  if (connected === total) {
+    return (
+      <span className="oa-pill ok">
+        <span className="oa-dot" />
+        {total === 1 ? "1 AI app connected" : `All ${total} AI apps connected`}
+      </span>
+    );
+  }
+  if (connected > 0) {
+    return (
+      <span className="oa-pill acc">
+        {connected} of {total} connected
+      </span>
+    );
+  }
+  return (
+    <span className="oa-pill acc">
+      {total} {apps} detected
+    </span>
+  );
+}
+
 /**
- * 1-Click Connect onboarding screen matching Primary DoR v6 Screen 2
- * and the zero-apps fallback matching Edge-States Companion DoR v2 #2b.
+ * 1-Click Connect onboarding in the real OS window, ported from Edge-States
+ * Companion DoR v7 (`8JEC9LSv77PPVd8a`): the 740px two-column card with
+ * detected apps, optional folder sync, workspace switch and import, in the
+ * Detected, Restart and Failed, and All Connected states, plus the zero-apps
+ * card from v5.
  */
 export function OnboardingConnectView({
   os,
@@ -41,15 +94,13 @@ export function OnboardingConnectView({
   onOpenWorkspace,
   onCopyMcpUrl,
   onRedetect,
+  onRestartApp,
+  onCopyManualSnippet,
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
 }: OnboardingConnectViewProps) {
   const detected = connectors.filter((c) => c.detected);
-  const connectedCount = detected.filter(
-    (c) => c.status === "connected" || c.status === "restart_needed",
-  ).length;
-
   if (detected.length === 0) {
     return (
       <SoloShell
@@ -132,82 +183,34 @@ export function OnboardingConnectView({
   }
 
   return (
-    <section
-      className="oa-win onboard"
-      data-os={os}
-      data-theme={theme}
-      aria-label="Connect your AI apps and local folders"
+    <SoloShell
+      os={os}
+      theme={theme}
+      label="Connect your AI apps and local folders"
+      className="onboard-wide"
+      full
+      onWindowMinimize={onWindowMinimize}
+      onWindowMaximize={onWindowMaximize}
+      onWindowClose={onWindowClose}
     >
-      <header className="oa-titlebar">
-        <div className="oa-tb-left">
-          <div className="oa-mac-lights" aria-hidden="true">
-            <span className="oa-ml r" />
-            <span className="oa-ml y" />
-            <span className="oa-ml g" />
-          </div>
-          <span
+      <div className="oa-onboard-body">
+        <div className="oa-onboard-head">
+          <div
             style={{
-              display: "inline-flex",
+              display: "flex",
               alignItems: "center",
-              gap: 7,
-              fontWeight: 650,
-              fontSize: 12.5,
+              gap: 11,
+              minWidth: 0,
             }}
           >
-            <OaMark size={16} />
-            Welcome to Open Artifacts
-          </span>
-        </div>
-        <div className="oa-win-ctl">
-          <button
-            type="button"
-            aria-label="Minimize window"
-            disabled={!onWindowMinimize}
-            onClick={onWindowMinimize}
-          >
-            &#8722;
-          </button>
-          <button
-            type="button"
-            aria-label="Maximize window"
-            disabled={!onWindowMaximize}
-            onClick={onWindowMaximize}
-          >
-            &#9633;
-          </button>
-          <button
-            type="button"
-            aria-label="Close window"
-            disabled={!onWindowClose}
-            onClick={onWindowClose}
-          >
-            &#10005;
-          </button>
-        </div>
-      </header>
-
-      <div className="oa-onboard-pad">
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <OaMark size={32} />
-            <div>
-              <h1
-                style={{
-                  margin: 0,
-                  fontSize: 20,
-                  fontWeight: 700,
-                  lineHeight: 1.18,
-                  letterSpacing: "-0.02em",
-                }}
-              >
+            <div
+              className="oa-app-tile"
+              style={{ width: 42, height: 42, borderRadius: 11, flex: "none" }}
+            >
+              <OaMark size={24} />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <h1 className="oa-solo-h" style={{ fontSize: 19 }}>
                 Connect your AI apps &amp; local folders
               </h1>
               <div style={{ fontSize: 12.5, color: "var(--oa-text-2)" }}>
@@ -215,76 +218,130 @@ export function OnboardingConnectView({
               </div>
             </div>
           </div>
-
-          {connectedCount === detected.length ? (
-            <span className="oa-pill ok">
-              <span className="oa-dot" />
-              {connectedCount} AI apps connected
-            </span>
-          ) : (
-            <span className="oa-pill acc">
-              {detected.length} AI apps detected
-            </span>
-          )}
+          {connectionPill(detected)}
         </div>
 
-        <div className="oa-onboard-grid">
-          <div className="oa-card-box">
-            <div className="oa-card-box-head">
+        <div className="oa-onboard-cols">
+          <div className="oa-onboard-box">
+            <div className="oa-onboard-box-h">
               1. Detected AI apps &amp; editors (1-click connect)
             </div>
-            {detected.map((item) => (
-              <div className="oa-sp-row" key={item.id}>
-                <span
-                  style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 9,
-                    minWidth: 0,
-                  }}
-                >
-                  <ConnectorMark id={item.id} size={17} theme={theme} />
-                  <strong>{item.displayName}</strong>
-                </span>
-                {item.status === "connected" ? (
-                  <span className="oa-pill ok">&#10003; Connected</span>
-                ) : item.status === "restart_needed" ? (
-                  <span className="oa-pill warn">Restart needed</span>
-                ) : item.status === "failed" ? (
-                  <button
-                    type="button"
-                    className="oa-btn accent sm"
-                    onClick={() => {
-                      if (item.id !== "gemini") onConnect(item.id);
-                    }}
-                  >
-                    Retry
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className={`oa-btn sm${item.id === "claude-desktop" ? " accent" : ""}`}
-                    onClick={() => {
-                      if (item.id !== "gemini") onConnect(item.id);
-                    }}
-                  >
-                    Connect
-                  </button>
-                )}
-              </div>
-            ))}
+            <div className="oa-ob-rows">
+              {detected.map((item) => {
+                const inert = item.id === "gemini";
+                const restartName =
+                  item.id === "claude-desktop" ? "Claude" : item.displayName;
+                return (
+                  <div className="oa-ob-row" key={item.id}>
+                    <div className="oa-ob-row-top">
+                      <span className="oa-ob-name">
+                        <ConnectorMark id={item.id} size={17} theme={theme} />
+                        <strong>{item.displayName}</strong>
+                        {item.status === "failed" && (
+                          <span className="oa-pill err">Failed</span>
+                        )}
+                        {item.status === "update_available" && (
+                          <span className="oa-pill acc">Update available</span>
+                        )}
+                      </span>
+                      {item.status === "connected" ? (
+                        <span className="oa-pill ok">&#10003; Connected</span>
+                      ) : item.status === "restart_needed" ? (
+                        <button
+                          type="button"
+                          className="oa-btn sm"
+                          disabled={!onRestartApp || inert}
+                          onClick={() => {
+                            if (!inert) onRestartApp?.(item.id as ConnectorId);
+                          }}
+                        >
+                          Restart
+                        </button>
+                      ) : item.status === "failed" ? (
+                        <button
+                          type="button"
+                          className="oa-btn accent sm"
+                          disabled={inert}
+                          onClick={() => {
+                            if (!inert) onConnect(item.id as ConnectorId);
+                          }}
+                        >
+                          Retry
+                        </button>
+                      ) : item.status === "update_available" ? (
+                        <button
+                          type="button"
+                          className="oa-btn sm"
+                          disabled={inert}
+                          onClick={() => {
+                            if (!inert) onConnect(item.id as ConnectorId);
+                          }}
+                        >
+                          Update
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`oa-btn sm${item.id === "claude-desktop" ? " accent" : ""}`}
+                          disabled={inert}
+                          onClick={() => {
+                            if (!inert) onConnect(item.id as ConnectorId);
+                          }}
+                        >
+                          Connect
+                        </button>
+                      )}
+                    </div>
+                    {item.status === "restart_needed" && (
+                      <div className="oa-ob-note warn" role="status">
+                        {item.restartFailed ? (
+                          <span>{item.note}</span>
+                        ) : (
+                          <span>
+                            <strong>Restart needed:</strong> Restart{" "}
+                            {restartName} once for Open Artifacts tools to
+                            appear.
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {item.status === "failed" && item.note && (
+                      <div className="oa-ob-note err" role="alert">
+                        <span>
+                          {renderNoteWithCodePath(item.note, item.configPath)}
+                        </span>
+                        {item.manualSnippet && !inert && (
+                          <button
+                            type="button"
+                            className="oa-btn sm"
+                            disabled={!onCopyManualSnippet}
+                            onClick={() =>
+                              onCopyManualSnippet?.(
+                                item.id as ConnectorId,
+                                item.manualSnippet as string,
+                              )
+                            }
+                          >
+                            Copy config
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           <div
-            className="oa-card-box"
+            className="oa-onboard-box"
             style={{
               padding: 14,
-              display: "grid",
               gap: 12,
-              alignContent: "space-between",
+              justifyContent: "space-between",
             }}
           >
-            <div style={{ display: "grid", gap: 8 }}>
+            <div className="oa-onboard-folder">
               <strong style={{ fontSize: 12.5 }}>
                 2. Sync a local folder (optional)
               </strong>
@@ -305,7 +362,7 @@ export function OnboardingConnectView({
                   justifyContent: "space-between",
                   gap: 8,
                   padding: "8px 10px",
-                  borderRadius: 7,
+                  borderRadius: 8,
                   background: "var(--oa-surface)",
                   border: "1px solid var(--oa-divider)",
                   fontSize: 12,
@@ -324,11 +381,14 @@ export function OnboardingConnectView({
                   }}
                 >
                   <UiIcon name="folder" size={14} />
-                  {selectedFolderPath ?? "No folder selected yet"}
+                  <span className="oa-onboard-path">
+                    {selectedFolderPath ?? "No folder selected yet"}
+                  </span>
                 </span>
                 <button
                   type="button"
                   className="oa-btn sm"
+                  style={{ flex: "none" }}
                   onClick={onPickFolder}
                 >
                   Choose...
@@ -336,62 +396,51 @@ export function OnboardingConnectView({
               </div>
             </div>
 
-            <div
-              style={{
-                fontSize: 11.5,
-                color: "var(--oa-text-muted)",
-                paddingTop: 8,
-                borderTop: "1px solid var(--oa-divider)",
-              }}
-            >
-              Workspace: <strong>{workspaceHost}</strong> ·{" "}
+            <div className="oa-onboard-workspace">
+              <span>Workspace:</span>
+              <strong style={{ color: "var(--oa-text)" }}>
+                {workspaceHost}
+              </strong>
+              <span>·</span>
               <button
                 type="button"
                 className="oa-btn ghost sm"
                 disabled={!onUseCustomServer}
                 style={{
-                  display: "inline",
                   height: "auto",
                   padding: 0,
+                  fontSize: 11.5,
                   color: "var(--oa-accent-fg)",
-                  whiteSpace: "nowrap",
                 }}
                 onClick={onUseCustomServer}
               >
-                Use custom server URL
+                Switch workspace / custom server
               </button>
             </div>
           </div>
         </div>
-
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            paddingTop: 12,
-            borderTop: "1px solid var(--oa-divider)",
-          }}
-        >
-          <button
-            type="button"
-            className="oa-btn sm"
-            disabled={!onImportFiles}
-            onClick={onImportFiles}
-          >
-            Import existing files or artifacts
-          </button>
-          <button
-            type="button"
-            className="oa-btn dark"
-            onClick={onOpenWorkspace}
-          >
-            Open Workspace &rarr;
-          </button>
-        </div>
       </div>
-    </section>
+
+      <div
+        className="oa-solo-footer"
+        style={{ justifyContent: "space-between", padding: "12px 28px" }}
+      >
+        <button
+          type="button"
+          className="oa-btn sm"
+          disabled={!onImportFiles}
+          onClick={onImportFiles}
+        >
+          Import existing files or artifacts
+        </button>
+        <button
+          type="button"
+          className="oa-btn accent sm"
+          onClick={onOpenWorkspace}
+        >
+          Open Workspace &rarr;
+        </button>
+      </div>
+    </SoloShell>
   );
 }

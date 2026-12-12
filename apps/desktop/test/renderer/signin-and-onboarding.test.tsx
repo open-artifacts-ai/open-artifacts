@@ -218,7 +218,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
   });
 });
 
-describe("OnboardingConnectView (Primary DoR v6 Screen 2 + Companion DoR v2 #2b)", () => {
+describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps card)", () => {
   const sampleConnectors: ConnectorItemState[] = [
     {
       id: "claude-desktop",
@@ -273,7 +273,7 @@ describe("OnboardingConnectView (Primary DoR v6 Screen 2 + Companion DoR v2 #2b)
     expect(
       screen.getByText("Connect your AI apps & local folders"),
     ).toBeInTheDocument();
-    expect(screen.getByText("3 AI apps detected")).toBeInTheDocument();
+    expect(screen.getByText("1 of 3 connected")).toBeInTheDocument();
 
     const connectButtons = screen.getAllByRole("button", { name: "Connect" });
     fireEvent.click(connectButtons[0] as HTMLElement);
@@ -337,5 +337,202 @@ describe("OnboardingConnectView (Primary DoR v6 Screen 2 + Companion DoR v2 #2b)
     );
     fireEvent.click(screen.getByRole("button", { name: "Close window" }));
     expect(onCloseWin).toHaveBeenCalledTimes(1);
+  });
+
+  function renderOnboarding(
+    connectors: ConnectorItemState[],
+    over: Partial<Parameters<typeof OnboardingConnectView>[0]> = {},
+  ) {
+    return render(
+      <OnboardingConnectView
+        os="mac"
+        theme="light"
+        workspaceHost="artifacts.leourbina.com"
+        mcpUrl="https://artifacts.leourbina.com/mcp"
+        selectedFolderPath="~/Documents/Q4 Board"
+        connectors={connectors}
+        onConnect={vi.fn()}
+        onPickFolder={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={vi.fn()}
+        {...over}
+      />,
+    );
+  }
+
+  const app = (
+    id: ConnectorItemState["id"],
+    displayName: string,
+    status: ConnectorItemState["status"],
+    more: Partial<ConnectorItemState> = {},
+  ): ConnectorItemState => ({
+    id,
+    displayName,
+    configPath: null,
+    detected: true,
+    status,
+    ...more,
+  });
+
+  it("sits in the real window: one seamless bar, no title bar of its own, the 740px card", () => {
+    const { container } = renderOnboarding(sampleConnectors);
+
+    expect(container.querySelectorAll(".oa-titlebar")).toHaveLength(1);
+    expect(container.querySelector(".oa-titlebar")).toHaveClass("seamless");
+    expect(container.querySelector(".oa-titlebar")).not.toHaveTextContent(
+      "Welcome to Open Artifacts",
+    );
+    expect(container.querySelector(".oa-win.onboard")).toBeNull();
+    const card = container.querySelector(".oa-solo-card");
+    expect(card).toHaveClass("onboard-full");
+    expect(card).not.toHaveClass("wide");
+    expect(card?.querySelectorAll(".oa-onboard-box")).toHaveLength(2);
+    expect(card?.querySelector(".oa-solo-footer")).toHaveTextContent(
+      "Import existing files or artifacts",
+    );
+    expect(screen.getByRole("button", { name: /Open Workspace/ })).toHaveClass(
+      "accent",
+      "sm",
+    );
+    // Rows scroll inside the box so the footer stays in the window.
+    expect(container.querySelectorAll(".oa-ob-rows > .oa-ob-row")).toHaveLength(
+      3,
+    );
+  });
+
+  it("words the count pill for every mix of states", () => {
+    const cases: Array<[ConnectorItemState["status"][], string, string]> = [
+      [["not_installed", "not_installed"], "2 AI apps detected", "acc"],
+      [["not_installed"], "1 AI app detected", "acc"],
+      [
+        ["connected", "not_installed", "update_available"],
+        "1 of 3 connected",
+        "acc",
+      ],
+      [["connected", "connected"], "All 2 AI apps connected", "ok"],
+      [["connected"], "1 AI app connected", "ok"],
+      [
+        ["restart_needed", "failed", "connected"],
+        "1 restart · 1 failed",
+        "warn",
+      ],
+      [["restart_needed", "connected"], "1 restart needed", "warn"],
+      [["failed", "failed", "connected"], "2 setup failed", "err"],
+    ];
+    const ids = ["claude-desktop", "cursor", "vscode"] as const;
+    for (const [statuses, text, tone] of cases) {
+      const view = renderOnboarding(
+        statuses.map((status, i) => app(ids[i] ?? "codex", `App ${i}`, status)),
+      );
+      const pill = view.container.querySelector(".oa-onboard-head > .oa-pill");
+      expect(pill).toHaveTextContent(text);
+      expect(pill).toHaveClass(tone);
+      view.unmount();
+    }
+  });
+
+  it("draws the Restart and Failed rows and wires Restart, Retry and Copy config", () => {
+    const onConnect = vi.fn();
+    const onRestartApp = vi.fn();
+    const onCopyManualSnippet = vi.fn();
+    const { container } = renderOnboarding(
+      [
+        app("claude-desktop", "Claude Desktop & Code", "restart_needed", {
+          note: "Connected. Restart Claude Desktop once for Open Artifacts tools to appear.",
+        }),
+        app("cursor", "Cursor", "failed", {
+          configPath: "/Users/leo/.cursor/mcp.json",
+          note: "Could not write ~/.cursor/mcp.json (read-only).",
+          manualSnippet: '{"mcpServers":{}}',
+        }),
+        app("codex", "Codex / ChatGPT", "connected"),
+        app("vscode", "VS Code", "update_available"),
+      ],
+      { onConnect, onRestartApp, onCopyManualSnippet },
+    );
+
+    const rows = container.querySelectorAll(".oa-ob-row");
+    expect(rows).toHaveLength(4);
+
+    expect(rows[0]?.querySelector(".oa-ob-note.warn")).toHaveTextContent(
+      "Restart needed: Restart Claude once for Open Artifacts tools to appear.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
+
+    expect(
+      rows[1]?.querySelector(".oa-ob-name .oa-pill.err"),
+    ).toHaveTextContent("Failed");
+    const failedNote = rows[1]?.querySelector(".oa-ob-note.err");
+    expect(failedNote).toHaveTextContent(
+      "Could not write ~/.cursor/mcp.json (read-only).",
+    );
+    expect(failedNote?.querySelector("code")).toHaveTextContent(
+      "~/.cursor/mcp.json",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onConnect).toHaveBeenCalledWith("cursor");
+    fireEvent.click(screen.getByRole("button", { name: "Copy config" }));
+    expect(onCopyManualSnippet).toHaveBeenCalledWith(
+      "cursor",
+      '{"mcpServers":{}}',
+    );
+
+    expect(rows[2]).toHaveTextContent("Connected");
+    expect(rows[2]?.querySelector(".oa-ob-note")).toBeNull();
+
+    expect(rows[3]?.querySelector(".oa-pill.acc")).toHaveTextContent(
+      "Update available",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    expect(onConnect).toHaveBeenCalledWith("vscode");
+  });
+
+  it("says so when the app could not be restarted for the person", () => {
+    const { container } = renderOnboarding([
+      app("claude-desktop", "Claude Desktop & Code", "restart_needed", {
+        restartFailed: true,
+        note: "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
+      }),
+    ]);
+    const note = container.querySelector(".oa-ob-note.warn");
+    expect(note).toHaveTextContent(
+      "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
+    );
+    expect(note).not.toHaveTextContent("Restart needed:");
+    // No handler from the host: the button is there but cannot be pressed.
+    expect(screen.getByRole("button", { name: "Restart" })).toBeDisabled();
+  });
+
+  it("switches workspace and imports from the second column and footer", () => {
+    const onUseCustomServer = vi.fn();
+    const onImportFiles = vi.fn();
+    const view = renderOnboarding(sampleConnectors, {
+      onUseCustomServer,
+      onImportFiles,
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Switch workspace / custom server" }),
+    );
+    expect(onUseCustomServer).toHaveBeenCalledTimes(1);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Import existing files or artifacts",
+      }),
+    );
+    expect(onImportFiles).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    renderOnboarding(sampleConnectors, { selectedFolderPath: null });
+    expect(screen.getByText("No folder selected yet")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Switch workspace / custom server" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", {
+        name: "Import existing files or artifacts",
+      }),
+    ).toBeDisabled();
   });
 });
