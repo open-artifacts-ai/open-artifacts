@@ -12,6 +12,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "tabs:close",
   "tabs:activate",
   "auth:start-sign-in",
+  "auth:cancel-sign-in",
   "auth:sign-out",
   "auth:status",
   "connectors:detect",
@@ -226,6 +227,7 @@ function schemaForChannel(
 ) {
   switch (channel) {
     case "tabs:list":
+    case "auth:cancel-sign-in":
     case "auth:sign-out":
     case "auth:status":
     case "connectors:detect":

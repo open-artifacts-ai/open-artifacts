@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.458.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.2...v0.458.0) (2026-12-12)
+
+
+### Features
+
+* **app:** Global Command Palette (Cmd+K / Ctrl+K) behind app.command_palette ([#4513](https://github.com/open-artifacts-ai/open-artifacts/issues/4513)) ([#4521](https://github.com/open-artifacts-ai/open-artifacts/issues/4521)) ([a02cdc8](https://github.com/open-artifacts-ai/open-artifacts/commit/a02cdc81c6cd2fd1cddbbc13b27f2176d8fc0911))
+
+
+### Bug Fixes
+
+* **viewer:** keep the top bar reachable after rotation on iOS ([#4514](https://github.com/open-artifacts-ai/open-artifacts/issues/4514)) ([#4519](https://github.com/open-artifacts-ai/open-artifacts/issues/4519)) ([0b637f3](https://github.com/open-artifacts-ai/open-artifacts/commit/0b637f3db681f7c36f24b1047c81e67bc401b12c))
+
+## [0.457.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.1...v0.457.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* **desktop:** use the real macOS window buttons and drop the duplicate title bars (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4512](https://github.com/open-artifacts-ai/open-artifacts/issues/4512)) ([8562cd6](https://github.com/open-artifacts-ai/open-artifacts/commit/8562cd66d1539c1638ac8ee02da33906d2e4dd24))
+
+## [0.457.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.0...v0.457.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **folders,library:** FolderView matches Library on mobile ([#4507](https://github.com/open-artifacts-ai/open-artifacts/issues/4507)) ([#4509](https://github.com/open-artifacts-ai/open-artifacts/issues/4509)) ([0aa922b](https://github.com/open-artifacts-ai/open-artifacts/commit/0aa922b86d25783e70c1c720d7a3e7c138b408a3))
+
+## [0.457.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.456.0...v0.457.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** multi-tenant Workspace Address sign-in (Edge-State [#1](https://github.com/open-artifacts-ai/open-artifacts/issues/1), DoR v4) (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4504](https://github.com/open-artifacts-ai/open-artifacts/issues/4504)) ([0d89976](https://github.com/open-artifacts-ai/open-artifacts/commit/0d89976ff0fa201fbcf6e16563a1a3e5410b40d7))
+* **ios:** Share Extension, Voice-to-Comment and Settings/APNs ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 4) ([#4498](https://github.com/open-artifacts-ai/open-artifacts/issues/4498)) ([6cb3ef1](https://github.com/open-artifacts-ai/open-artifacts/commit/6cb3ef154d0bdc3ba0ec32129a3a92695af2be6c))
+
 ## [0.456.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.455.0...v0.456.0) (2026-12-12)
 
 

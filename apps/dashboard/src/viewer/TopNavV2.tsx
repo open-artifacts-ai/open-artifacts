@@ -83,7 +83,10 @@ export function TopNavV2({
   titleReadOnly = false,
   freshTitle = false,
   onFreshTitleEnter,
+  onAttachments,
 }: {
+  /** #4505: opens the Attachments panel tab; present only when artifacts.attachments is on. */
+  onAttachments?: () => void;
   inlineEdit?: { active: boolean; onToggle: () => void; disabled?: boolean };
   docMode?: ReactNode;
   onRequestSignatures?: () => void;
@@ -815,6 +818,32 @@ export function TopNavV2({
                 {asks?.count} ask{asks?.count === 1 ? "" : "s"}
               </ShButton>
             )}
+            {comments && (
+              <ShButton
+                variant="outline"
+                size="xs"
+                className={`h-[26px] gap-1 px-2 text-[length:12px] ${comments.expanded ? "bg-accent" : ""}`}
+                aria-label={
+                  comments.open > 0
+                    ? `Comments, ${comments.open} open`
+                    : comments.chatOnly
+                      ? "Chat"
+                      : "Comments"
+                }
+                aria-expanded={comments.expanded}
+                data-topnav-mobile-comments=""
+                data-oa-keep-selection=""
+                disabled={gone}
+                onClick={comments.onClick}
+              >
+                <MessageSquare aria-hidden="true" className="size-3.5" />
+                {comments.open > 0 && (
+                  <span className="rounded-full bg-primary px-1.5 text-[length:var(--oa-text-xs)] text-primary-foreground">
+                    {comments.open}
+                  </span>
+                )}
+              </ShButton>
+            )}
             {authed && (
               <ShButton
                 variant="outline"
@@ -842,58 +871,64 @@ export function TopNavV2({
                 Share
               </ShButton>
             )}
-            {authed && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <ShButton
-                    variant="outline"
-                    size="xs"
-                    className="h-[26px] px-2 text-[length:12px]"
-                    aria-label="More actions"
+            {/* #4505: signed-out viewers get the menu too (Full screen, Print, Copy link); the auth-only items are already absent from `items`. */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <ShButton
+                  variant="outline"
+                  size="xs"
+                  className="h-[26px] px-2 text-[length:12px]"
+                  aria-label="More actions"
+                >
+                  &bull;&bull;&bull;
+                </ShButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className={TXT}>
+                {inlineEdit && (
+                  <DropdownMenuItem
+                    disabled={gone || inlineEdit.disabled}
+                    onSelect={inlineEdit.onToggle}
                   >
-                    &bull;&bull;&bull;
-                  </ShButton>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className={TXT}>
-                  {comments && (
-                    <DropdownMenuItem
-                      disabled={gone}
-                      onSelect={comments.onClick}
-                    >
-                      {comments.chatOnly ? "Chat" : "Comments"}
-                      {comments.open > 0 && ` (${comments.open})`}
-                    </DropdownMenuItem>
-                  )}
-                  {inlineEdit && (
-                    <DropdownMenuItem
-                      disabled={gone || inlineEdit.disabled}
-                      onSelect={inlineEdit.onToggle}
-                    >
-                      {inlineEdit.active ? "Finish editing" : "Edit"}
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem disabled={gone} onSelect={openFull}>
-                    Full screen
+                    {inlineEdit.active ? "Finish editing" : "Edit"}
                   </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  {items.map((it) =>
-                    it === "separator" ? (
-                      <DropdownMenuSeparator key="separator" />
-                    ) : (
-                      <DropdownMenuItem
-                        key={it.label}
-                        variant={it.danger ? "destructive" : "default"}
-                        disabled={it.disabled}
-                        onSelect={it.onSelect}
-                      >
-                        {it.label}
-                      </DropdownMenuItem>
-                    ),
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
+                )}
+                {onAttachments && (
+                  <DropdownMenuItem disabled={gone} onSelect={onAttachments}>
+                    Attachments
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem disabled={gone} onSelect={openFull}>
+                  Full screen
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {items.map((it) =>
+                  it === "separator" ? (
+                    <DropdownMenuSeparator key="separator" />
+                  ) : (
+                    <DropdownMenuItem
+                      key={it.label}
+                      variant={it.danger ? "destructive" : "default"}
+                      disabled={it.disabled}
+                      onSelect={it.onSelect}
+                    >
+                      {it.label}
+                    </DropdownMenuItem>
+                  ),
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
             {authed && <ForYouBell className="size-[26px]" />}
+            {!authed && (
+              <ShButton
+                asChild
+                size="xs"
+                className="h-[26px] px-2 text-[length:12px] text-primary-foreground hover:text-primary-foreground"
+              >
+                <a href={`${AUTH.login}?next=${encodeURIComponent(next)}`}>
+                  Log in
+                </a>
+              </ShButton>
+            )}
           </div>
         </div>
       </div>

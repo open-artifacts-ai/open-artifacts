@@ -28,12 +28,14 @@ import {
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
+import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import {
   type DesktopWebSessionCookie,
   type ExchangeDesktopAuthCodeOptions,
   type ExchangeDesktopAuthCodeResult,
   exchangeDesktopAuthCode,
   handleDeepLinkCallback,
+  type LoopbackOAuthSession,
   startLoopbackOAuthSession,
 } from "./oauth-loopback.ts";
 
@@ -131,6 +133,7 @@ export interface ElectronModuleLike {
     webContents: {
       send(channel: string, payload: unknown): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
+      insertCSS?(css: string): Promise<unknown>;
       setWindowOpenHandler?(
         handler: (details: { url: string; disposition?: string }) => {
           action: "deny";
@@ -209,11 +212,14 @@ export interface BootElectronDesktopOptions {
   readonly exchangeAuthCode?: (
     opts: ExchangeDesktopAuthCodeOptions,
   ) => Promise<ExchangeDesktopAuthCodeResult>;
+  readonly startLoopbackOAuthSession?: typeof startLoopbackOAuthSession;
   readonly fetchFn?: typeof fetch;
   readonly rendererDistDir?: string;
   readonly preloadEntryPath?: string;
   readonly resourcesDir?: string;
   readonly platform?: NodeJS.Platform;
+  /** macOS version for the native window button geometry. Defaults to the running system's. */
+  readonly macSystemVersion?: string;
   readonly createBusSupervisorFn?: typeof createBusSupervisor;
 }
 
@@ -328,12 +334,36 @@ export function createFileInstanceConfigStore(
   };
 }
 
+const ALLOWED_CHROME_EXTERNAL_SIGNUP_URL = "https://signup.open-artifacts.app";
+
+function isAllowedChromeExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "signup.open-artifacts.app" &&
+      parsed.port === "" &&
+      (parsed.pathname === "" || parsed.pathname === "/") &&
+      parsed.search === "" &&
+      parsed.hash === "" &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Attaches fail-closed navigation, redirect, popup, and OS permission guards onto
  * the privileged `app://desktop` chrome BrowserWindow.
+ *
+ * Always denies in-app popups; only the exact `https://signup.open-artifacts.app`
+ * link is handed off to the OS browser via `openExternal`.
  */
 export function setupChromeWindowGuards(
   webContents: InstanceType<ElectronModuleLike["BrowserWindow"]>["webContents"],
+  opts: { openExternal?: (url: string) => void } = {},
 ): void {
   const guardNav = (e: unknown, rawUrl: unknown) => {
     const decision = decideNavigation({
@@ -349,7 +379,12 @@ export function setupChromeWindowGuards(
 
   webContents.on?.("will-navigate", guardNav);
   webContents.on?.("will-redirect", guardNav);
-  webContents.setWindowOpenHandler?.(() => ({ action: "deny" }));
+  webContents.setWindowOpenHandler?.((details) => {
+    if (isAllowedChromeExternalUrl(details.url)) {
+      opts.openExternal?.(ALLOWED_CHROME_EXTERNAL_SIGNUP_URL);
+    }
+    return { action: "deny" };
+  });
   webContents.session?.setPermissionRequestHandler?.(
     (_wc, _permission, callback) => {
       callback(false);
@@ -440,6 +475,16 @@ export async function bootElectronDesktop(
     );
   }
 
+  const macLights =
+    platform === "darwin"
+      ? macTrafficLights(
+          opts.macSystemVersion ??
+            (
+              process as { getSystemVersion?: () => string }
+            ).getSystemVersion?.(),
+        )
+      : null;
+
   const mainWindow = new BrowserWindow({
     width: 1200,
     height: 820,
@@ -447,12 +492,24 @@ export async function bootElectronDesktop(
     minHeight: 540,
     frame: false,
     titleBarStyle: platform === "darwin" ? "hiddenInset" : "hidden",
+    ...(macLights ? { trafficLightPosition: macLights.position } : {}),
     webPreferences: webPreferencesForZone("chrome", {
       preloadPath: preloadEntryPath,
     }),
   });
 
-  setupChromeWindowGuards(mainWindow.webContents);
+  setupChromeWindowGuards(mainWindow.webContents, {
+    openExternal: (url) => {
+      void shell.openExternal(url);
+    },
+  });
+
+  if (macLights) {
+    const lightsCss = macTrafficLightsCss(macLights);
+    mainWindow.webContents.on?.("dom-ready", () => {
+      void mainWindow.webContents.insertCSS?.(lightsCss)?.catch(() => {});
+    });
+  }
 
   app.on("second-instance", (_event, argv) => {
     mainWindow.show();
@@ -562,12 +619,19 @@ export async function bootElectronDesktop(
   }
 
   const exchangeAuthCode = opts.exchangeAuthCode ?? exchangeDesktopAuthCode;
+  const startLoopbackSession =
+    opts.startLoopbackOAuthSession ?? startLoopbackOAuthSession;
   const fetchImpl = opts.fetchFn ?? fetch;
   const instanceConfigStore = createFileInstanceConfigStore(
     join(userDataDir, "instance-origin.json"),
     { allowDevHttp },
   );
   let quitting = false;
+  let activeSignInSession: LoopbackOAuthSession | null = null;
+  // Bumped by every sign-in start, cancel and quit, so an attempt that was
+  // cancelled before its loopback server finished binding never opens the
+  // browser, and one cancelled during the token exchange never returns a token.
+  let signInRunSeq = 0;
 
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
@@ -670,10 +734,21 @@ export async function bootElectronDesktop(
     trayHost,
     busSupervisor,
     signInRunner: async (origin) => {
-      const session = await startLoopbackOAuthSession({
+      const runSeq = ++signInRunSeq;
+      if (activeSignInSession) {
+        const previous = activeSignInSession;
+        activeSignInSession = null;
+        await previous.cancel().catch(() => {});
+      }
+      const session = await startLoopbackSession({
         instanceOrigin: origin,
         allowDevHttp,
       });
+      if (runSeq !== signInRunSeq) {
+        await session.cancel().catch(() => {});
+        throw new Error("Sign-in failed: cancelled");
+      }
+      activeSignInSession = session;
       let resolveDeepLink:
         | ((value: ReturnType<typeof handleDeepLinkCallback>) => void)
         | null = null;
@@ -698,16 +773,32 @@ export async function bootElectronDesktop(
         if (!outcome.ok) {
           throw new Error(`Sign-in failed: ${outcome.reason}`);
         }
-        return await exchangeAuthCode({
+        const exchanged = await exchangeAuthCode({
           instanceOrigin: origin,
           allowDevHttp,
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
         });
+        if (runSeq !== signInRunSeq) {
+          throw new Error("Sign-in failed: cancelled");
+        }
+        return exchanged;
       } finally {
-        activeDeepLinkHandler = null;
+        if (activeSignInSession === session) {
+          activeSignInSession = null;
+          activeDeepLinkHandler = null;
+        }
         await session.cancel();
+      }
+    },
+    cancelSignIn: async () => {
+      signInRunSeq += 1;
+      if (activeSignInSession) {
+        const pending = activeSignInSession;
+        activeSignInSession = null;
+        activeDeepLinkHandler = null;
+        await pending.cancel().catch(() => {});
       }
     },
     onInstallSessionCookie: async (origin, cookie) => {
@@ -799,6 +890,12 @@ export async function bootElectronDesktop(
     void runtime.handleCloseAttempt();
   });
   app.on("will-quit", () => {
+    signInRunSeq += 1;
+    if (activeSignInSession) {
+      const pending = activeSignInSession;
+      activeSignInSession = null;
+      void pending.cancel().catch(() => {});
+    }
     if (tray && !trayDestroyed) {
       trayDestroyed = true;
       tray.destroy();

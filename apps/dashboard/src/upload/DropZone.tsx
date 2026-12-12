@@ -287,7 +287,7 @@ export function DropZone({
               <div className="libv2-popover libv2-upload-pop">
                 <div className="flex items-center justify-between gap-2">
                   <strong className="text-[13px] font-semibold">
-                    Upload to Library
+                    Upload to {folderName ?? "Library"}
                   </strong>
                   <button
                     type="button"

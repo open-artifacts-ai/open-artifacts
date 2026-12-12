@@ -1,8 +1,9 @@
 import type { ConnectorDocsId, ConnectorId } from "@oa/desktop-core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
+import { detectNativeChrome } from "./native-chrome.ts";
 import type {
   ConnectorItemState,
   ConnectorUiStatus,
@@ -14,6 +15,7 @@ import type {
   SyncedFolderState,
   UpdateBannerState,
 } from "./types.ts";
+import { formatSavedWorkspaceInput } from "./workspace-address.ts";
 
 const DEFAULT_ORIGIN = "https://open-artifacts.app";
 
@@ -286,11 +288,18 @@ export interface DesktopAppProps {
  */
 export function DesktopApp({ bridge }: DesktopAppProps) {
   const [os] = useState<DesktopOs>(detectOs);
+  const [nativeChrome] = useState(() => detectNativeChrome(os));
   const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
-  const [signInMode, setSignInMode] = useState<SignInMode>("default");
-  const [workspaceOrigin, setWorkspaceOrigin] = useState(DEFAULT_ORIGIN);
+  const [signInMode, setSignInMode] = useState<SignInMode>("input");
+  const [workspaceOrigin, setWorkspaceOrigin] = useState("");
+  const [signInWorkspaceInput, setSignInWorkspaceInput] = useState("");
+  const [signInWaitingOrigin, setSignInWaitingOrigin] = useState<string | null>(
+    null,
+  );
   const [signInError, setSignInError] = useState<string | null>(null);
+  const hasEditedWorkspaceInputRef = useRef(false);
+  const signInAttemptRef = useRef(0);
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
   const [tabSnapshot, setTabSnapshot] =
@@ -322,6 +331,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
 
         if (auth.instanceOrigin) {
           setWorkspaceOrigin(auth.instanceOrigin);
+          if (!hasEditedWorkspaceInputRef.current) {
+            const formatted = formatSavedWorkspaceInput(auth.instanceOrigin);
+            if (formatted) {
+              setSignInWorkspaceInput(formatted);
+            }
+          }
         }
 
         if (!auth.signedIn) {
@@ -387,30 +402,39 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   }, [bridge, refreshState]);
 
   const workspaceHost = (() => {
+    if (!workspaceOrigin) return "";
     try {
       return new URL(workspaceOrigin).host;
     } catch {
-      return "open-artifacts.app";
+      return "";
     }
   })();
 
-  const handleStartSignIn = (origin: string, fallbackMode: SignInMode) => {
+  const handleStartSignIn = (origin: string) => {
+    const attemptId = ++signInAttemptRef.current;
     setSignInError(null);
+    setSignInWaitingOrigin(origin);
     setSignInMode("waiting");
     if (!bridge) return;
     void bridge.auth
       .startSignIn(origin)
       .then(() => {
+        if (signInAttemptRef.current !== attemptId) return;
         setWorkspaceOrigin(origin);
+        setSignInWaitingOrigin(null);
+        setSignInMode("input");
         return refreshState("onboarding");
       })
-      .catch(() => {
-        setSignInMode(fallbackMode);
-        setSignInError(
-          fallbackMode === "default"
-            ? "Could not complete sign-in in your browser. Please try again."
-            : "Could not reach an Open Artifacts server at that URL. Check the address or VPN connection and try again.",
-        );
+      .catch((err: unknown) => {
+        if (signInAttemptRef.current !== attemptId) return;
+        const msg = err instanceof Error ? err.message : String(err ?? "");
+        if (/\b(cancelled|canceled|timeout|timed out)\b/i.test(msg)) {
+          setSignInMode("cancelled");
+          setSignInError(null);
+        } else {
+          setSignInMode("error");
+          setSignInError(null);
+        }
       });
   };
 
@@ -530,11 +554,16 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     <DesktopShell
       os={os}
       theme={theme}
+      nativeChrome={nativeChrome}
       screen={screen}
       signInMode={signInMode}
       signInServerError={signInError}
+      signInWorkspaceInput={signInWorkspaceInput}
+      signInWaitingOrigin={signInWaitingOrigin}
       workspaceHost={workspaceHost}
-      mcpUrl={`${workspaceOrigin.replace(/\/$/, "")}/mcp`}
+      mcpUrl={
+        workspaceOrigin ? `${workspaceOrigin.replace(/\/$/, "")}/mcp` : ""
+      }
       selectedFolderPath={folders[0]?.localPath ?? null}
       offline={offline}
       liveAgentCount={liveAgentCount}
@@ -544,16 +573,31 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       quitGuardDirtyTabs={quitGuardDirtyTabs}
       connectors={connectors}
       activeFolder={folders[0]}
-      onStartCloudSignIn={() => handleStartSignIn(workspaceOrigin, "default")}
+      onStartSignIn={handleStartSignIn}
+      onReopenBrowser={handleStartSignIn}
       onCancelSignIn={() => {
+        signInAttemptRef.current += 1;
         setSignInError(null);
-        setSignInMode("default");
+        setSignInMode("cancelled");
+        void bridge?.auth.cancelSignIn?.().catch(() => undefined);
+      }}
+      onSignInWorkspaceInputChange={(value) => {
+        hasEditedWorkspaceInputRef.current = true;
+        setSignInWorkspaceInput(value);
+      }}
+      onSignInModeChange={(nextMode) => {
+        setSignInMode(nextMode);
       }}
       onClearSignInError={() => setSignInError(null)}
-      onSubmitCustomOrigin={(origin) => handleStartSignIn(origin, "custom")}
       onUseCustomServer={() => {
         setSignInError(null);
-        setSignInMode("custom");
+        setSignInWaitingOrigin(null);
+        setSignInMode("input");
+        const formatted = formatSavedWorkspaceInput(workspaceOrigin);
+        if (formatted) {
+          hasEditedWorkspaceInputRef.current = true;
+          setSignInWorkspaceInput(formatted);
+        }
         setScreen("signin");
       }}
       onConnectConnector={(id: ConnectorId) => {

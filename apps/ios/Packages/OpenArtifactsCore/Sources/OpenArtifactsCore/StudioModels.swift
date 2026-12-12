@@ -357,6 +357,17 @@ public final class ReaderModel {
     threads.filter { $0.status == "open" && $0.comments.first?.ask == nil }
   }
 
+  /// Agents on this page's threads, for the 1-tap @mention chips (at most 4).
+  public var mentionableAgents: [String] {
+    var seen: [String] = []
+    for t in threads {
+      for c in t.comments where c.author.kind == .agent && !seen.contains(c.author.name) {
+        seen.append(c.author.name)
+      }
+    }
+    return Array(seen.prefix(4))
+  }
+
   /// The count on "Comments (N)": open threads on the page.
   public var commentCount: Int { threads.filter { $0.status == "open" }.count }
 

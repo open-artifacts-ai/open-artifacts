@@ -12,6 +12,7 @@ import { Titlebar } from "./components/Titlebar.tsx";
 import { TrayPopover } from "./components/TrayPopover.tsx";
 import { UpdatePopover } from "./components/UpdatePopover.tsx";
 import { useDismissablePopover } from "./hooks/useDialogFocusTrap.ts";
+import type { NativeChrome } from "./native-chrome.ts";
 import type {
   ConnectorItemState,
   DesktopOs,
@@ -33,10 +34,13 @@ export type DesktopChromeScreen =
 export interface DesktopShellProps {
   os: DesktopOs;
   theme: DesktopTheme;
+  /** Set when the operating system draws the window buttons itself (macOS Electron window). */
+  nativeChrome?: NativeChrome;
   screen: DesktopChromeScreen;
   signInMode?: SignInMode;
   signInServerError?: string | null;
-  signInCustomUrl?: string;
+  signInWorkspaceInput?: string;
+  signInWaitingOrigin?: string | null;
   workspaceHost?: string;
   mcpUrl?: string;
   selectedFolderPath?: string | null;
@@ -54,9 +58,11 @@ export interface DesktopShellProps {
   unlinkConfirmOpenDefault?: boolean;
   trayState?: TrayMenuState;
   trayDecisionPreview?: string;
-  onStartCloudSignIn?: () => void;
+  onStartSignIn?: (origin: string) => void;
+  onReopenBrowser?: (origin: string) => void;
   onCancelSignIn?: () => void;
-  onSubmitCustomOrigin?: (origin: string) => void;
+  onSignInWorkspaceInputChange?: (value: string) => void;
+  onSignInModeChange?: (mode: SignInMode) => void;
   onClearSignInError?: () => void;
   onConnectConnector?: (id: ConnectorId) => void;
   onRedetectConnectors?: () => void;
@@ -89,15 +95,17 @@ export interface DesktopShellProps {
  * Top-level privileged Chrome renderer shell (`oa-app://chrome`) orchestrating
  * Sign-In, 1-Click Connect Onboarding, Multi-Tab Titlebar + Overflow + Auto-Update,
  * Agents & Connections, Synced Folder Edge States, Spotlight Quick Open, Quit Guard,
- * and Tray Popover strictly per DoR v6 (`nfjrqptjXWYuWGpH`) + Companion DoR v2 (`8JEC9LSv77PPVd8a`).
+ * and Tray Popover strictly per DoR v6 (`nfjrqptjXWYuWGpH`) + Companion DoR v4 (`8JEC9LSv77PPVd8a`).
  */
 export function DesktopShell({
   os,
   theme,
+  nativeChrome = null,
   screen,
-  signInMode = "default",
+  signInMode = "input",
   signInServerError = null,
-  signInCustomUrl = "",
+  signInWorkspaceInput,
+  signInWaitingOrigin = null,
   workspaceHost = "open-artifacts.app",
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
@@ -115,9 +123,11 @@ export function DesktopShell({
   unlinkConfirmOpenDefault = false,
   trayState,
   trayDecisionPreview,
-  onStartCloudSignIn,
+  onStartSignIn,
+  onReopenBrowser,
   onCancelSignIn,
-  onSubmitCustomOrigin,
+  onSignInWorkspaceInputChange,
+  onSignInModeChange,
   onClearSignInError,
   onConnectConnector,
   onRedetectConnectors,
@@ -193,6 +203,14 @@ export function DesktopShell({
   }, [theme, os]);
 
   useEffect(() => {
+    if (nativeChrome) {
+      document.documentElement.setAttribute("data-native-chrome", nativeChrome);
+    } else {
+      document.documentElement.removeAttribute("data-native-chrome");
+    }
+  }, [nativeChrome]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         if (showQuitGuard) return;
@@ -209,36 +227,35 @@ export function DesktopShell({
 
   if (screen === "signin") {
     return (
-      <main
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-        }}
-        data-os={os}
-        data-theme={theme}
-      >
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
         <SignInView
           os={os}
           theme={theme}
           mode={localSignInMode}
-          defaultHost={workspaceHost}
-          initialCustomUrl={signInCustomUrl}
+          workspaceInput={signInWorkspaceInput}
+          waitingOrigin={signInWaitingOrigin}
           serverError={signInServerError}
-          onModeChange={setLocalSignInMode}
-          onClearError={onClearSignInError}
-          onStartCloudSignIn={() => {
-            setLocalSignInMode("waiting");
-            onStartCloudSignIn?.();
+          onWorkspaceInputChange={onSignInWorkspaceInputChange}
+          onModeChange={(nextMode) => {
+            setLocalSignInMode(nextMode);
+            onSignInModeChange?.(nextMode);
           }}
-          onReopenBrowser={() => onStartCloudSignIn?.()}
+          onClearError={onClearSignInError}
+          onStartSignIn={(origin) => {
+            setLocalSignInMode("waiting");
+            onStartSignIn?.(origin);
+          }}
+          onReopenBrowser={(origin) => {
+            if (onReopenBrowser) {
+              onReopenBrowser(origin);
+            } else {
+              onStartSignIn?.(origin);
+            }
+          }}
           onCancelSignIn={() => {
-            setLocalSignInMode("default");
+            setLocalSignInMode("cancelled");
             onCancelSignIn?.();
           }}
-          onSubmitCustomOrigin={(origin) => onSubmitCustomOrigin?.(origin)}
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
@@ -248,15 +265,23 @@ export function DesktopShell({
   }
 
   if (screen === "onboarding") {
+    // With no detected AI app the onboarding is one centered card in the
+    // full-window shell; otherwise it is still the wider standalone card.
+    const onboardingEmpty = !connectors.some((c) => c.detected);
     return (
       <main
-        style={{
-          minHeight: "100vh",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-        }}
+        className={onboardingEmpty ? "oa-solo-main" : undefined}
+        style={
+          onboardingEmpty
+            ? undefined
+            : {
+                minHeight: "100vh",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                padding: 16,
+              }
+        }
         data-os={os}
         data-theme={theme}
       >

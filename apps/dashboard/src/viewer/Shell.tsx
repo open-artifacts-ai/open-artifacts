@@ -49,6 +49,8 @@ import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
 import { NotFound } from "../pages/NotFound";
 import { NotPublic } from "../pages/NotPublic";
+import { openPalette } from "../palette/store";
+import { ViewerPaletteActions } from "../palette/useViewerPaletteActions";
 import { BacklinkBar } from "./attachments/BacklinkBar";
 import {
   createBridge,
@@ -84,6 +86,7 @@ import {
   type PanelView,
   useCommentsController,
 } from "./comments/useComments";
+import { pinOuterScroll } from "./comments/viewport";
 import { CommentsResizer, useCommentsWidthVar } from "./commentsWidth";
 import {
   DesignCanvas,
@@ -462,6 +465,8 @@ function Viewer({
       : undefined);
   const attachmentsEnabled = useFlag("artifacts.attachments");
   const topNavV2 = useFlag("viewer.top_nav_v2");
+  // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
+  useEffect(() => pinOuterScroll(), []);
   const designEnabled = useFlag("design.enabled");
   const htmlArtboardsOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const [pickedDesignMode, setPickedDesignMode] =
@@ -2185,6 +2190,8 @@ function Viewer({
       onInteracted: touch,
       onSlideState: (state) => setSlideReport({ frame: el, state }),
       onSlideEscape: () => slideEscape.current(),
+      // #4513: Cmd/Ctrl+K pressed inside the page's frame (no-op unless the palette is mounted).
+      onPaletteOpen: () => openPalette(el),
     });
     bridge.current = b;
     return () => {
@@ -2589,6 +2596,29 @@ function Viewer({
   };
   return (
     <CommentsProvider value={cmt}>
+      {/* #4513: the palette lists this page's own actions first (nothing with the flag off). */}
+      <ViewerPaletteActions
+        artifact={artifact}
+        version={effectiveVersion}
+        canExport={authed && role !== "guest"}
+        onShare={
+          !chromeless &&
+          authed &&
+          role !== "guest" &&
+          (can.share || can.setVisibility)
+            ? () => setPanel(true, "share")
+            : undefined
+        }
+        onVersions={
+          !chromeless && authed
+            ? () => setPanel(!(panelOpen && tab === "versions"), "versions")
+            : undefined
+        }
+        onToggleComments={
+          !chromeless && listButton ? listButton.onClick : undefined
+        }
+        commentCount={listButton ? totalCommentsOpen : undefined}
+      />
       <DocSuggestionsProvider
         value={docSuggestionsCtx ?? slideSuggestions.context}
       >
@@ -2692,6 +2722,11 @@ function Viewer({
                     }
                     comments={commentsButton}
                     asks={asksButton}
+                    onAttachments={
+                      attachmentsEnabled && authed
+                        ? () => setPanel(true, "attachments")
+                        : undefined
+                    }
                     titleReadOnly={docTitleReadOnly}
                     freshTitle={freshDoc}
                     onFreshTitleEnter={

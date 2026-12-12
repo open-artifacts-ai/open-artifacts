@@ -8,6 +8,7 @@ import {
   type ElectronModuleLike,
   registerDesktopSchemes,
 } from "../src/main/electron-main.ts";
+import { startLoopbackOAuthSession } from "../src/main/oauth-loopback.ts";
 
 describe("Electron main-process bootstrap security, single-instance lock & deep links", () => {
   const tempDirs: string[] = [];
@@ -59,11 +60,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       | null = null;
     let permissionCheckHandler: (() => boolean) | null = null;
     let windowCreated = 0;
+    const windowOptions: Array<Record<string, unknown>> = [];
+    const insertCSS = vi.fn(async (_css: string) => "css-key");
     const quit = vi.fn();
     const focus = vi.fn();
     const show = vi.fn();
     const webContentsObj = {
       send: vi.fn(),
+      insertCSS,
       on(event: string, fn: (...args: unknown[]) => void) {
         const list = webContentsListeners.get(event) ?? [];
         list.push(fn);
@@ -112,8 +116,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       BrowserWindow: class MockBrowserWindow {
         contentView = { addChildView: vi.fn(), removeChildView: vi.fn() };
         webContents = webContentsObj;
-        constructor() {
+        constructor(options: Record<string, unknown>) {
           windowCreated += 1;
+          windowOptions.push(options);
         }
         loadURL = vi.fn(async () => {});
         minimize = vi.fn();
@@ -171,6 +176,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       focus,
       show,
       getWindowCreated: () => windowCreated,
+      windowOptions,
+      insertCSS,
       getChromeWindowOpenHandler: () => chromeWindowOpenHandler,
       getPermissionRequestHandler: () => permissionRequestHandler,
       getPermissionCheckHandler: () => permissionCheckHandler,
@@ -747,5 +754,296 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();
     }
+  });
+
+  it("allows only exact https://signup.open-artifacts.app to open externally from chrome window while denying popups, and supersedes prior in-flight loopback OAuth sessions", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedUrls: string[] = [];
+    let firstAuthUrlResolve!: () => void;
+    let secondAuthUrlResolve!: () => void;
+    const firstAuthUrlOpened = new Promise<void>((resolve) => {
+      firstAuthUrlResolve = resolve;
+    });
+    const secondAuthUrlOpened = new Promise<void>((resolve) => {
+      secondAuthUrlResolve = resolve;
+    });
+    let authOpenCount = 0;
+
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      openedUrls.push(url);
+      if (url.includes("/auth/desktop/authorize")) {
+        authOpenCount += 1;
+        if (authOpenCount === 1) firstAuthUrlResolve();
+        if (authOpenCount === 2) secondAuthUrlResolve();
+      }
+    });
+
+    const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+      sessionToken: "tok_second_attempt",
+      instanceOrigin,
+    }));
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+    });
+    expect(booted).not.toBeNull();
+
+    const winOpen = mock.getChromeWindowOpenHandler();
+    expect(winOpen).not.toBeNull();
+
+    // Exact signup URL opens externally and still returns { action: "deny" }.
+    expect(winOpen?.({ url: "https://signup.open-artifacts.app" })).toEqual({
+      action: "deny",
+    });
+    expect(winOpen?.({ url: "https://signup.open-artifacts.app/" })).toEqual({
+      action: "deny",
+    });
+    expect(openedUrls).toEqual([
+      "https://signup.open-artifacts.app",
+      "https://signup.open-artifacts.app",
+    ]);
+
+    // Non-matching schemes, paths, queries, fragments, ports, credentials, or hosts are denied silently.
+    openedUrls.length = 0;
+    for (const blockedUrl of [
+      "http://signup.open-artifacts.app",
+      "https://signup.open-artifacts.app/phish",
+      "https://signup.open-artifacts.app/?next=https://evil.example",
+      "https://signup.open-artifacts.app/#frag",
+      "https://signup.open-artifacts.app:8443/",
+      "https://user@signup.open-artifacts.app/",
+      "https://evil.open-artifacts.app",
+      "javascript:alert(1)",
+    ]) {
+      expect(winOpen?.({ url: blockedUrl })).toEqual({ action: "deny" });
+    }
+    expect(openedUrls).toEqual([]);
+
+    // Start first sign-in attempt, then immediately start a second attempt (e.g. Cancel + retry or Reopen browser).
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
+    expect(startSignIn).toBeDefined();
+
+    const firstPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    await firstAuthUrlOpened;
+
+    const secondPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://artifacts.leourbina.com",
+    });
+    await secondAuthUrlOpened;
+
+    // First attempt was cancelled cleanly when superseded by the second attempt.
+    await expect(firstPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+
+    // Complete the second attempt's loopback callback and verify it succeeds cleanly.
+    const secondAuthUrl = new URL(openedUrls[openedUrls.length - 1] ?? "");
+    const redirectUri = new URL(
+      secondAuthUrl.searchParams.get("redirect_uri") ?? "",
+    );
+    const state = secondAuthUrl.searchParams.get("state") ?? "";
+    redirectUri.searchParams.set("code", "code_second_ok");
+    redirectUri.searchParams.set("state", state);
+    const cbRes = await fetch(redirectUri.href);
+    expect(cbRes.status).toBe(200);
+
+    await expect(secondPromise).resolves.toEqual({
+      ok: true,
+      instanceOrigin: "https://artifacts.leourbina.com",
+    });
+    expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
+    expect(exchangeAuthCode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        instanceOrigin: "https://artifacts.leourbina.com",
+        code: "code_second_ok",
+      }),
+    );
+
+    // auth:cancel-sign-in immediately tears down an active loopback OAuth session.
+    const thirdAuthOpened = new Promise<void>((resolve) => {
+      const prevOpen = mock.electron.shell.openExternal;
+      mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+        await prevOpen(url);
+        if (url.includes("/auth/desktop/authorize")) resolve();
+      });
+    });
+    const thirdPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    await thirdAuthOpened;
+    await expect(
+      mock.ipcHandlers.get("auth:cancel-sign-in")?.(ipcEvent, {}),
+    ).resolves.toEqual({ ok: true });
+    await expect(thirdPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+  it("never opens the browser for a sign-in cancelled while its loopback server is binding, and never returns a token for one cancelled during the token exchange", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedAuthUrls: string[] = [];
+    const gates: {
+      releaseBind?: () => void;
+      bindStarted?: () => void;
+      releaseExchange?: () => void;
+      exchangeStarted?: () => void;
+      authUrlOpened?: () => void;
+    } = {};
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      if (url.includes("/auth/desktop/authorize")) {
+        openedAuthUrls.push(url);
+        gates.authUrlOpened?.();
+      }
+    });
+
+    // Hold the loopback bind until the test releases it.
+    let holdBind = true;
+    const cancelledSessions: Array<() => Promise<void>> = [];
+    const slowLoopback: typeof startLoopbackOAuthSession = async (o) => {
+      if (holdBind) {
+        await new Promise<void>((resolve) => {
+          gates.releaseBind = resolve;
+          gates.bindStarted?.();
+        });
+      }
+      const session = await startLoopbackOAuthSession(o);
+      const cancel = vi.fn(() => session.cancel());
+      cancelledSessions.push(cancel);
+      return { ...session, cancel };
+    };
+
+    // Hold the token exchange until the test releases it.
+    const exchangeAuthCode = vi.fn(
+      async ({ instanceOrigin }: { instanceOrigin: string }) => {
+        await new Promise<void>((resolve) => {
+          gates.releaseExchange = resolve;
+          gates.exchangeStarted?.();
+        });
+        return { sessionToken: "tok_cancelled_late", instanceOrigin };
+      },
+    );
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+      startLoopbackOAuthSession: slowLoopback,
+    });
+    expect(booted).not.toBeNull();
+
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const invoke = (channel: string, payload: unknown) => {
+      const handler = mock.ipcHandlers.get(channel);
+      if (!handler) throw new Error(`no handler for ${channel}`);
+      return handler(ipcEvent, payload);
+    };
+
+    // 1. Cancel arrives while the loopback server is still binding.
+    const binding = new Promise<void>((resolve) => {
+      gates.bindStarted = resolve;
+    });
+    const early = invoke("auth:start-sign-in", {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    const earlyRejected = expect(early).rejects.toThrow(
+      /Sign-in failed: cancelled/,
+    );
+    await binding;
+    await expect(invoke("auth:cancel-sign-in", {})).resolves.toEqual({
+      ok: true,
+    });
+    gates.releaseBind?.();
+    await earlyRejected;
+    expect(openedAuthUrls).toEqual([]);
+    expect(cancelledSessions).toHaveLength(1);
+    expect(cancelledSessions[0]).toHaveBeenCalled();
+
+    // 2. Cancel arrives after the browser callback, while the token exchange is in flight.
+    holdBind = false;
+    const opened = new Promise<void>((resolve) => {
+      gates.authUrlOpened = resolve;
+    });
+    const exchanging = new Promise<void>((resolve) => {
+      gates.exchangeStarted = resolve;
+    });
+    const late = invoke("auth:start-sign-in", {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    const lateRejected = expect(late).rejects.toThrow(
+      /Sign-in failed: cancelled/,
+    );
+    await opened;
+    const authUrl = new URL(openedAuthUrls[0] ?? "");
+    const redirectUri = new URL(authUrl.searchParams.get("redirect_uri") ?? "");
+    redirectUri.searchParams.set("code", "code_late_cancel");
+    redirectUri.searchParams.set(
+      "state",
+      authUrl.searchParams.get("state") ?? "",
+    );
+    expect((await fetch(redirectUri.href)).status).toBe(200);
+    await exchanging;
+    await invoke("auth:cancel-sign-in", {});
+    gates.releaseExchange?.();
+    await lateRejected;
+    expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
+    expect(await invoke("auth:status", {})).toEqual({
+      signedIn: false,
+      instanceOrigin: null,
+    });
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+
+  it("places the real macOS window buttons in the 40px title bar and tells the renderer how much room they take, and leaves other platforms alone", async () => {
+    const boot = async (
+      platform: NodeJS.Platform,
+      macSystemVersion?: string,
+    ) => {
+      const mock = makeMockElectron({ singleInstanceLock: true });
+      const booted = await bootElectronDesktop(mock.electron, {
+        platform,
+        macSystemVersion,
+      });
+      expect(booted).not.toBeNull();
+      for (const fn of mock.webContentsListeners.get("dom-ready") ?? []) fn();
+      for (const fn of mock.appListeners.get("will-quit") ?? []) fn();
+      return mock;
+    };
+
+    // macOS 26 draws 14pt buttons 9pt apart: centered at y 13, 60px wide.
+    const tahoe = await boot("darwin", "26.1.0");
+    expect(tahoe.windowOptions[0]).toMatchObject({
+      frame: false,
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 14, y: 13 },
+    });
+    expect(tahoe.insertCSS).toHaveBeenCalledWith(
+      ":root{--oa-native-lights-width:60px}",
+    );
+
+    // Earlier releases draw 12pt buttons 8pt apart: centered at y 14, 52px wide.
+    const sequoia = await boot("darwin", "15.6.1");
+    expect(sequoia.windowOptions[0]).toMatchObject({
+      trafficLightPosition: { x: 14, y: 14 },
+    });
+    expect(sequoia.insertCSS).toHaveBeenCalledWith(
+      ":root{--oa-native-lights-width:52px}",
+    );
+
+    const windows = await boot("win32");
+    expect(windows.windowOptions[0]).toMatchObject({
+      frame: false,
+      titleBarStyle: "hidden",
+    });
+    expect(windows.windowOptions[0]).not.toHaveProperty("trafficLightPosition");
+    expect(windows.insertCSS).not.toHaveBeenCalled();
   });
 });

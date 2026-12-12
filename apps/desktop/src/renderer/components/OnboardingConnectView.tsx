@@ -2,6 +2,7 @@ import type { ConnectorId } from "@oa/desktop-core";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
 import { OaMark, UiIcon } from "./Icons.tsx";
+import { SoloShell } from "./SoloShell.tsx";
 
 export interface OnboardingConnectViewProps {
   os: DesktopOs;
@@ -51,63 +52,19 @@ export function OnboardingConnectView({
 
   if (detected.length === 0) {
     return (
-      <section
-        className="oa-win onboard onboard-empty"
-        data-os={os}
-        data-theme={theme}
-        aria-label="Welcome to Open Artifacts"
+      <SoloShell
+        os={os}
+        theme={theme}
+        label="Welcome to Open Artifacts"
+        className="onboard-empty"
+        wide
+        onWindowMinimize={onWindowMinimize}
+        onWindowMaximize={onWindowMaximize}
+        onWindowClose={onWindowClose}
       >
-        <header className="oa-titlebar">
-          <div className="oa-tb-left">
-            <div className="oa-mac-lights" aria-hidden="true">
-              <span className="oa-ml r" />
-              <span className="oa-ml y" />
-              <span className="oa-ml g" />
-            </div>
-            <span
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 7,
-                fontWeight: 600,
-                fontSize: 12.5,
-              }}
-            >
-              <OaMark size={16} />
-              Welcome to Open Artifacts
-            </span>
-          </div>
-          <div className="oa-win-ctl">
-            <button
-              type="button"
-              aria-label="Minimize window"
-              disabled={!onWindowMinimize}
-              onClick={onWindowMinimize}
-            >
-              &#8722;
-            </button>
-            <button
-              type="button"
-              aria-label="Maximize window"
-              disabled={!onWindowMaximize}
-              onClick={onWindowMaximize}
-            >
-              &#9633;
-            </button>
-            <button
-              type="button"
-              aria-label="Close window"
-              disabled={!onWindowClose}
-              onClick={onWindowClose}
-            >
-              &#10005;
-            </button>
-          </div>
-        </header>
-
         <div className="oa-solo-body" style={{ padding: "30px 30px 26px" }}>
           <div className="oa-app-tile">
-            <UiIcon name="radio" size={28} />
+            <UiIcon name="radio" size={26} />
           </div>
           <h1 className="oa-solo-h" style={{ fontSize: 18 }}>
             No desktop AI apps found on this computer
@@ -170,7 +127,7 @@ export function OnboardingConnectView({
             </button>
           </div>
         </div>
-      </section>
+      </SoloShell>
     );
   }
 

@@ -1,187 +1,102 @@
-import { type FormEvent, useState } from "react";
+import { type ChangeEvent, type FormEvent, useState } from "react";
 import type { DesktopOs, DesktopTheme, SignInMode } from "../types.ts";
-import { OaMark } from "./Icons.tsx";
-
-// biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in custom server URLs
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-
-function parseHttpsOrigin(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) {
-    throw new Error("Invalid URL");
-  }
-  const url = new URL(trimmed);
-  if (url.protocol !== "https:" || !url.hostname) {
-    throw new Error("HTTPS required");
-  }
-  if (url.username || url.password) {
-    throw new Error("Credentials disallowed");
-  }
-  return url.origin;
-}
+import { resolveWorkspaceAddress } from "../workspace-address.ts";
+import { OaMark, UiIcon } from "./Icons.tsx";
+import { SoloShell } from "./SoloShell.tsx";
 
 export interface SignInViewProps {
   os: DesktopOs;
   theme: DesktopTheme;
   mode: SignInMode;
-  defaultHost?: string;
-  initialCustomUrl?: string;
+  initialWorkspaceInput?: string;
+  workspaceInput?: string;
+  waitingOrigin?: string | null;
   serverError?: string | null;
+  onWorkspaceInputChange?: (value: string) => void;
   onModeChange?: (mode: SignInMode) => void;
   onClearError?: () => void;
-  onStartCloudSignIn: () => void;
-  onReopenBrowser: () => void;
+  onStartSignIn: (origin: string) => void;
+  onReopenBrowser: (origin: string) => void;
   onCancelSignIn: () => void;
-  onSubmitCustomOrigin: (origin: string) => void;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
 }
 
 /**
- * First-run Sign-In & Custom Instance window matching Edge-States Companion DoR v2 #1
- * (Cloud Sign-In, System Browser Handoff, and Self-Hosted URL + Error).
+ * First-run Multi-Tenant Workspace Address Sign-In ported from Edge-States
+ * Companion DoR #1 (`8JEC9LSv77PPVd8a`): the v4 card body (Hosted Slug, Custom
+ * Domain, Browser Handoff, Unreachable Error, and Cancelled) inside the v5
+ * full-window shell, with no title bar of its own.
  */
 export function SignInView({
   os,
   theme,
   mode,
-  defaultHost = "open-artifacts.app",
-  initialCustomUrl = "",
+  initialWorkspaceInput = "",
+  workspaceInput,
+  waitingOrigin = null,
   serverError = null,
+  onWorkspaceInputChange,
   onModeChange,
   onClearError,
-  onStartCloudSignIn,
+  onStartSignIn,
   onReopenBrowser,
   onCancelSignIn,
-  onSubmitCustomOrigin,
   onWindowMinimize,
   onWindowMaximize,
   onWindowClose,
 }: SignInViewProps) {
-  const [customUrl, setCustomUrl] = useState(initialCustomUrl);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [uncontrolledInput, setUncontrolledInput] = useState(
+    initialWorkspaceInput,
+  );
+  const currentInput =
+    workspaceInput !== undefined ? workspaceInput : uncontrolledInput;
   const browserName = os === "mac" ? "Safari" : "Microsoft Edge";
-  const activeError = localError ?? serverError;
+  const res = resolveWorkspaceAddress(currentInput);
 
-  const handleSwitchMode = (nextMode: SignInMode) => {
-    setLocalError(null);
-    onClearError?.();
-    onModeChange?.(nextMode);
-  };
-
-  const handleCustomSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    try {
-      const normalized = parseHttpsOrigin(customUrl);
-      setLocalError(null);
-      onSubmitCustomOrigin(normalized);
-    } catch {
-      setLocalError(
-        "Enter a valid HTTPS Open Artifacts server URL (for example, https://artifacts.example.com).",
-      );
+  const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const nextValue = e.target.value;
+    if (workspaceInput === undefined) {
+      setUncontrolledInput(nextValue);
+    }
+    onWorkspaceInputChange?.(nextValue);
+    if (mode === "error" || mode === "cancelled") {
+      onModeChange?.("input");
+      onClearError?.();
     }
   };
 
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (res.status === "valid") {
+      onStartSignIn(res.url);
+    }
+  };
+
+  const isWaiting = mode === "waiting";
+  const isUnreachable = mode === "error";
+  const isCancelled = mode === "cancelled";
+  const inputInvalid = res.status === "invalid" || isUnreachable;
+  const canContinue = res.status === "valid";
+  const targetUrl = waitingOrigin || (res.status === "valid" ? res.url : "");
+  const resolvedUrlForErr =
+    waitingOrigin || (res.status === "valid" ? res.url : currentInput.trim());
+
   return (
-    <section
-      className="oa-win solo"
-      data-os={os}
-      data-theme={theme}
-      aria-label="Sign in to Open Artifacts"
+    <SoloShell
+      os={os}
+      theme={theme}
+      label="Sign in to Open Artifacts"
+      className="signin"
+      onWindowMinimize={onWindowMinimize}
+      onWindowMaximize={onWindowMaximize}
+      onWindowClose={onWindowClose}
     >
-      <header className="oa-titlebar">
-        <div className="oa-tb-left">
-          <div className="oa-mac-lights" aria-hidden="true">
-            <span className="oa-ml r" />
-            <span className="oa-ml y" />
-            <span className="oa-ml g" />
-          </div>
-          <span style={{ fontWeight: 600, fontSize: 12.5 }}>
-            Open Artifacts
-          </span>
-        </div>
-        <div className="oa-win-ctl">
-          <button
-            type="button"
-            aria-label="Minimize window"
-            disabled={!onWindowMinimize}
-            onClick={onWindowMinimize}
-          >
-            &#8722;
-          </button>
-          <button
-            type="button"
-            aria-label="Maximize window"
-            disabled={!onWindowMaximize}
-            onClick={onWindowMaximize}
-          >
-            &#9633;
-          </button>
-          <button
-            type="button"
-            aria-label="Close window"
-            disabled={!onWindowClose}
-            onClick={onWindowClose}
-          >
-            &#10005;
-          </button>
-        </div>
-      </header>
-
-      {mode === "default" && (
-        <div className="oa-solo-body">
+      {isWaiting ? (
+        <div className="oa-solo-body signin-waiting">
           <div className="oa-app-tile">
-            <OaMark size={30} />
-          </div>
-          <h1 className="oa-solo-h">Sign in to Open Artifacts</h1>
-          <p className="oa-solo-p">
-            Continue in your browser with Google, Microsoft, Apple, or email.
-            Desktop connects your workspace automatically.
-          </p>
-          <button
-            type="button"
-            className="oa-btn accent"
-            style={{ width: "100%", maxWidth: 320, height: 38, fontSize: 13.5 }}
-            onClick={onStartCloudSignIn}
-          >
-            Continue in browser
-          </button>
-          {serverError && (
-            <div
-              className="oa-banner err"
-              role="alert"
-              style={{ width: "100%", maxWidth: 320, textAlign: "left" }}
-            >
-              <span>{serverError}</span>
-            </div>
-          )}
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              fontSize: 12,
-              color: "var(--oa-text-muted)",
-            }}
-          >
-            <span>Workspace:</span>
-            <code>{defaultHost}</code>
-          </div>
-          <button
-            type="button"
-            className="oa-btn ghost sm"
-            onClick={() => handleSwitchMode("custom")}
-          >
-            Use a self-hosted server
-          </button>
-        </div>
-      )}
-
-      {mode === "waiting" && (
-        <div className="oa-solo-body">
-          <div className="oa-app-tile">
-            <OaMark size={30} />
+            <OaMark size={28} />
           </div>
           <div
             style={{
@@ -195,15 +110,36 @@ export function SignInView({
             <span className="oa-spinner" aria-hidden="true" />
             <span>Waiting for sign-in in {browserName}...</span>
           </div>
+          {targetUrl && (
+            <span className="oa-host-chip">
+              <UiIcon
+                name="lock"
+                size={13}
+                style={{ color: "var(--oa-accent-fg)" }}
+              />
+              <span>{targetUrl}</span>
+            </span>
+          )}
           <p className="oa-solo-p">
-            Finish authenticating in your browser window. You will return
-            straight to 1-Click Connect once signed in.
+            Finish authenticating in your browser window. Desktop will connect
+            your workspace and return straight to 1-Click Connect.
           </p>
-          <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              gap: 8,
+              marginTop: 6,
+            }}
+          >
             <button
               type="button"
               className="oa-btn sm"
-              onClick={onReopenBrowser}
+              disabled={!targetUrl}
+              onClick={() => {
+                if (targetUrl) onReopenBrowser(targetUrl);
+              }}
             >
               Reopen browser
             </button>
@@ -216,76 +152,114 @@ export function SignInView({
             </button>
           </div>
         </div>
-      )}
+      ) : (
+        <>
+          <div className="oa-solo-body signin">
+            <div className="oa-app-tile">
+              <OaMark size={28} />
+            </div>
+            <h1 className="oa-solo-h">Sign in to Open Artifacts</h1>
+            <p className="oa-solo-p">
+              Enter your workspace name or custom domain to continue in{" "}
+              {browserName} with Google, Microsoft, Apple, or email.
+            </p>
+            <form className="oa-signin-form" onSubmit={handleSubmit}>
+              <label
+                className="oa-field-label"
+                htmlFor="oa-workspace-address-input"
+              >
+                <span>Workspace address</span>
+                <span className="oa-field-hint-tag">Slug or HTTPS domain</span>
+              </label>
+              <input
+                id="oa-workspace-address-input"
+                className={`oa-input${inputInvalid ? " err" : ""}`}
+                type="text"
+                value={currentInput}
+                onChange={handleInputChange}
+                placeholder="hq or artifacts.yourcompany.com"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={inputInvalid ? "true" : "false"}
+              />
 
-      {mode === "custom" && (
-        <form className="oa-solo-body left" onSubmit={handleCustomSubmit}>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <div className="oa-app-tile sm">
-              <OaMark size={24} />
-            </div>
-            <div>
-              <h1 className="oa-solo-h" style={{ fontSize: 17 }}>
-                Connect to a self-hosted server
-              </h1>
-              <div style={{ fontSize: 12.5, color: "var(--oa-text-muted)" }}>
-                Enter your team Open Artifacts instance address
-              </div>
-            </div>
+              {!isUnreachable && res.status === "valid" && (
+                <div className="oa-resolve-row valid">
+                  <span className="oa-resolve-url">
+                    <UiIcon name="lock" size={13} />
+                    <span>{res.url}</span>
+                  </span>
+                  <span className="oa-resolve-kind">{res.kind}</span>
+                </div>
+              )}
+
+              {!isUnreachable && res.status === "invalid" && (
+                <div className="oa-resolve-row invalid" role="alert">
+                  <span>{res.error}</span>
+                </div>
+              )}
+
+              {!isUnreachable && res.status === "empty" && (
+                <div className="oa-resolve-row">
+                  <span>
+                    Type a hosted slug like <code>hq</code> or a custom domain
+                    like <code>artifacts.leourbina.com</code>.
+                  </span>
+                </div>
+              )}
+
+              {isUnreachable && (
+                <div className="oa-banner err" role="alert">
+                  <span>
+                    {serverError ? (
+                      serverError
+                    ) : (
+                      <>
+                        Could not reach an Open Artifacts workspace at{" "}
+                        <code>{resolvedUrlForErr}</code>. Check the address or
+                        VPN connection and try again.
+                      </>
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {isCancelled && (
+                <div className="oa-banner info" role="status">
+                  <span>
+                    Browser sign-in was cancelled or timed out. Continue when
+                    ready, or enter a different workspace address.
+                  </span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="oa-btn accent"
+                style={{
+                  width: "100%",
+                  height: 38,
+                  fontSize: 13.5,
+                  marginTop: 2,
+                }}
+                disabled={!canContinue}
+              >
+                {isUnreachable ? "Try again in browser" : "Continue in browser"}
+              </button>
+            </form>
           </div>
-
-          <label
-            style={{
-              display: "grid",
-              gap: 6,
-              fontSize: 12,
-              fontWeight: 600,
-              color: "var(--oa-text-2)",
-            }}
-          >
-            Server URL
-            <input
-              type="url"
-              className={`oa-input${activeError ? " err" : ""}`}
-              value={customUrl}
-              onChange={(e) => {
-                setCustomUrl(e.target.value);
-                if (localError) setLocalError(null);
-                if (serverError) onClearError?.();
-              }}
-              placeholder="https://artifacts.company.com"
-              aria-invalid={activeError ? "true" : "false"}
-            />
-          </label>
-
-          {activeError && (
-            <div className="oa-banner err" role="alert">
-              <span>{activeError}</span>
-            </div>
-          )}
-
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 8,
-              marginTop: 4,
-            }}
-          >
-            <button
-              type="button"
-              className="oa-btn ghost sm"
-              onClick={() => handleSwitchMode("default")}
+          <footer className="oa-solo-footer">
+            <span>New to Open Artifacts?</span>
+            <a
+              href="https://signup.open-artifacts.app"
+              target="_blank"
+              rel="noopener noreferrer"
             >
-              Back to cloud sign-in
-            </button>
-            <button type="submit" className="oa-btn accent">
-              Continue
-            </button>
-          </div>
-        </form>
+              Sign up
+            </a>
+          </footer>
+        </>
       )}
-    </section>
+    </SoloShell>
   );
 }

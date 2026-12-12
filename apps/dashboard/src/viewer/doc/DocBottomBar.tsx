@@ -57,6 +57,7 @@ import { errorCopy } from "../../api/errorCopy";
 import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
+import { editorKeepsLinkKey } from "../../palette/shortcut";
 import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
 import {
   DOC_ASK_AGENT_EVENT,
@@ -1180,6 +1181,8 @@ export function DocBottomBar({
   const keyboard = useKeyboardOpen();
 
   // Mod-K opens the link popover from the editor when directEditing (parity with Toolbar.tsx).
+  // #4513: with the palette on, only on a selection or a link (Mod-Shift-K is the palette's).
+  const paletteOn = useFlag("app.command_palette");
   useEffect(() => {
     if (!directEditing) return;
     const dom = editor.view.dom;
@@ -1187,7 +1190,8 @@ export function DocBottomBar({
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&
-        e.key.toLowerCase() === "k"
+        e.key.toLowerCase() === "k" &&
+        editorKeepsLinkKey(editor, e, paletteOn)
       ) {
         e.preventDefault();
         setLinkOpen(true);
@@ -1195,7 +1199,7 @@ export function DocBottomBar({
     };
     dom.addEventListener("keydown", onKey);
     return () => dom.removeEventListener("keydown", onKey);
-  }, [editor, directEditing]);
+  }, [editor, directEditing, paletteOn]);
 
   // Mirror live formatting & empty-doc state from Tiptap.
   const editorState = useEditorState({
