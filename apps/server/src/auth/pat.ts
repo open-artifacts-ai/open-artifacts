@@ -7,6 +7,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { USE_WRITE_MS } from "../services/agent-usage.js";
 import { noteMemberFirst } from "../services/analytics.js";
+import { noteReferralStep } from "../services/referral-qualify.js";
 import { sha256Hex } from "../util/crypto.js";
 
 /** last_used_at is written at most this often (USE_WRITE_MS). */
@@ -79,8 +80,10 @@ export async function verifyPat(
     if (ctx) ctx.waitUntil(upd);
     else await upd;
     // #2479: the token's first use is an agent connecting (no-op unless analytics is on).
-    if (row.lastUsedAt == null)
+    if (row.lastUsedAt == null) {
       await noteMemberFirst(env, row.userId, "agent_connected", ctx);
+      noteReferralStep(env, row.userId, "connected_agent", ctx);
+    }
   }
   return {
     userId: row.userId,
