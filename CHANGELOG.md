@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.458.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.2...v0.458.0) (2026-12-12)
+
+
+### Features
+
+* **app:** Global Command Palette (Cmd+K / Ctrl+K) behind app.command_palette ([#4513](https://github.com/open-artifacts-ai/open-artifacts/issues/4513)) ([#4521](https://github.com/open-artifacts-ai/open-artifacts/issues/4521)) ([a02cdc8](https://github.com/open-artifacts-ai/open-artifacts/commit/a02cdc81c6cd2fd1cddbbc13b27f2176d8fc0911))
+
+
+### Bug Fixes
+
+* **viewer:** keep the top bar reachable after rotation on iOS ([#4514](https://github.com/open-artifacts-ai/open-artifacts/issues/4514)) ([#4519](https://github.com/open-artifacts-ai/open-artifacts/issues/4519)) ([0b637f3](https://github.com/open-artifacts-ai/open-artifacts/commit/0b637f3db681f7c36f24b1047c81e67bc401b12c))
+
 ## [0.457.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.1...v0.457.2) (2026-12-12)
 
 
