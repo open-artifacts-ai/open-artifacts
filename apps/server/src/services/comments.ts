@@ -48,6 +48,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import {
+  designBoardInVersion,
   type PageProof,
   pageOf,
   type RequestCaller,
@@ -165,7 +166,6 @@ import {
   viewerRosterAgents,
 } from "./comment-agents.js";
 import {
-  designBoardInVersion,
   verifyQuote,
   versionEntryHash,
   versionFormat,
@@ -417,12 +417,23 @@ export async function checkAnchor(
         "Slides support whole-deck notes only.",
       );
     // #4540: a Design page takes artboard pins, behind design.html_artboards.
-    if (
+    const boardPin =
       input.artboardId !== undefined &&
       format === "design" &&
-      (await artboardPins?.())
-    ) {
-      await beforeVerify?.();
+      (await artboardPins?.()) === true;
+    if (!boardPin && (format === "html" || format === "design"))
+      throw new ApiError("invalid_anchor", "Pins are not available on html", [
+        { path: ["kind"], message: "Pins are not available on html" },
+      ]);
+    if (!boardPin && input.artboardId !== undefined)
+      throw new ApiError(
+        "invalid_anchor",
+        "Artboard pins are for Design pages",
+        [{ path: ["artboardId"], message: "Not a Design page" }],
+      );
+    // Rate limit first: the hash may cost an R2 read (a pre-digest version).
+    await beforeVerify?.();
+    if (boardPin && input.artboardId !== undefined) {
       if (!(await designBoardInVersion(env, a.id, version, input.artboardId)))
         throw new ApiError(
           "anchor_not_in_version",
@@ -436,23 +447,8 @@ export async function checkAnchor(
         );
       // The board is the anchor: a Design edit changes the source, not the pin's place.
       const { page: _page, ...pin } = input;
-      return {
-        anchor: { ...pin, version, contentHash: null },
-        version,
-      };
+      return { anchor: { ...pin, version, contentHash: null }, version };
     }
-    if (format === "html" || format === "design")
-      throw new ApiError("invalid_anchor", "Pins are not available on html", [
-        { path: ["kind"], message: "Pins are not available on html" },
-      ]);
-    if (input.artboardId !== undefined)
-      throw new ApiError(
-        "invalid_anchor",
-        "Artboard pins are for Design pages",
-        [{ path: ["artboardId"], message: "Not a Design page" }],
-      );
-    // Rate limit first: the hash may cost an R2 read (a pre-digest version).
-    await beforeVerify?.();
     // The server stamps the hash from the version's own bytes: a client's value is ignored.
     const entry = await versionEntryHash(env, a.id, version);
     if (entry === null)

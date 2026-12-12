@@ -42,6 +42,7 @@ const API = [
   "nativeCommandState",
   "nativeCreateState",
   "nativeSnapshot",
+  "designBoardInVersion",
   "copyPage",
   "ownsRealPage",
   "indexPageVersion",
