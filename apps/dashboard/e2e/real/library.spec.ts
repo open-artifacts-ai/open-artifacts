@@ -39,7 +39,12 @@ test("published artifacts appear; format filter and search narrow them", {
   await expect(link(script)).toHaveCount(0);
   await expect(link(site)).toHaveCount(0);
 
-  await page.getByRole("button", { name: "Clear all" }).click();
+  // #4391: Clear all lives inside the Filter popover (no external chip strip).
+  await page.locator("[data-library-filter-trigger]").click();
+  await expect(pop).toBeVisible();
+  await pop.getByRole("button", { name: "Clear all" }).click();
+  await page.keyboard.press("Escape");
+  await expect(pop).toBeHidden();
   await expect(link(script)).toBeVisible();
 
   // Indexing is async (contract C3): reload the results page until the hit lands.
