@@ -857,7 +857,8 @@ describe("#1218 Bitter-Lesson L2: closed-loop FTS5 memory_search & verbatim memo
         }),
       );
       expect(deniedScope.isError).toBe(true);
-      expect(deniedScope.content[0]?.text).toMatch(/^forbidden:/);
+      // #4452: the schema no longer advertises them, so the SDK rejects them.
+      expect(deniedScope.content[0]?.text).toMatch(/Invalid arguments.*scopes/);
     }
 
     const readMem = asResult(
@@ -4640,7 +4641,7 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
           .sort(),
       ).toEqual([globMem.id, projMem.id].sort());
 
-      // Explicit non-memory scopes on /memory/mcp are refused with forbidden.
+      // Explicit non-memory scopes on /memory/mcp are refused (#4452: at the schema).
       for (const scopes of [
         ["versions"],
         ["threads"],
@@ -4654,7 +4655,7 @@ describe("PR #4228 Codex v5 regression suite (Findings 1, 2, 5a, 5b, 6, 7, 8, 9)
           }),
         );
         expect(denied.isError).toBe(true);
-        expect(denied.content[0]?.text).toMatch(/^forbidden:/);
+        expect(denied.content[0]?.text).toMatch(/Invalid arguments.*scopes/);
       }
 
       // Reading workspace artifact or thread via /memory/mcp memory_read is refused with forbidden.
