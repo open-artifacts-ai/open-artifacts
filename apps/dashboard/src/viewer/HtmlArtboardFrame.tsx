@@ -22,26 +22,41 @@ export function HtmlArtboardFrame({
   name,
   file,
   height,
+  width,
   imageBase,
   live,
   active,
   outline,
+  chrome = false,
+  scale = 1,
+  selected = false,
   onSelect,
   onActivate,
   onDeactivate,
+  onHydrate,
 }: {
   id: string;
   name: string;
   /** Served path of the board's file, such as design/artboards/<sha256>.html. */
   file: string;
   height: number;
+  /** Board width in canvas units; with scale it hides the chip on tiny boards. */
+  width?: number;
   imageBase?: string;
   live: boolean;
   active: boolean;
   outline?: number;
+  /** The html-artboards chrome (shield chip, active ring) is drawn. */
+  chrome?: boolean;
+  /** Canvas scale, so the chip and ring keep a constant screen size. */
+  scale?: number;
+  /** This board is the selected one (the chip then names the gesture). */
+  selected?: boolean;
   onSelect: () => void;
   onActivate: (id: string) => void;
   onDeactivate: () => void;
+  /** Click on a virtualized card: bring this board into the live set. */
+  onHydrate?: () => void;
 }) {
   const [nonce] = useState(newNonce);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -90,10 +105,35 @@ export function HtmlArtboardFrame({
       window.removeEventListener("message", onMessage);
     };
   }, [active, nonce]);
+  // The chip never clips or collides on a board drawn under 140px or zoomed far out.
+  const showChip =
+    scale >= 0.35 && (width === undefined || width * scale >= 140);
   const style = {
     height,
     outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
   };
+  if (!showing && chrome)
+    return (
+      <button
+        type="button"
+        data-artboard-content
+        data-html-placeholder=""
+        data-html-virtualized=""
+        aria-label={`Show ${name}`}
+        className="oa-design-virt-card"
+        style={style}
+        onClick={onHydrate}
+      >
+        <span className="oa-design-virt-wire" aria-hidden="true">
+          <span className="oa-design-virt-bar" style={{ width: "55%" }} />
+          <span className="oa-design-virt-bar" style={{ width: "85%" }} />
+          <span className="oa-design-virt-bar" style={{ width: "70%" }} />
+        </span>
+        <span className="oa-design-virt-copy">
+          0 iframe cost · Zoom in or click to hydrate
+        </span>
+      </button>
+    );
   if (!showing)
     return (
       <div
@@ -109,8 +149,17 @@ export function HtmlArtboardFrame({
     <div
       ref={wrapper}
       data-artboard-content
+      data-html-active={chrome && active ? "" : undefined}
       className="relative overflow-clip rounded-md border border-border bg-white"
-      style={style}
+      style={
+        chrome && active
+          ? {
+              ...style,
+              borderColor: "var(--oa-accent)",
+              boxShadow: `0 0 0 ${2 / scale}px var(--oa-accent)`,
+            }
+          : style
+      }
     >
       <iframe
         ref={frame}
@@ -126,10 +175,20 @@ export function HtmlArtboardFrame({
         // biome-ignore lint/a11y/useKeyWithClickEvents: see above.
         <div
           data-html-shield=""
-          className="absolute inset-0"
+          className={`absolute inset-0${chrome ? " cursor-grab" : ""}`}
           onClick={onSelect}
           onDoubleClick={() => onActivate(id)}
-        />
+        >
+          {chrome && showChip && (
+            <span
+              data-html-shield-chip=""
+              className="oa-design-shield-chip"
+              style={{ fontSize: Math.max(10.5, 10.5 / scale) }}
+            >
+              {selected ? "Shield on · Double-click to interact" : "Shield on"}
+            </span>
+          )}
+        </div>
       )}
     </div>
   );

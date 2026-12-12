@@ -54,11 +54,15 @@ const native = {
   html: field({ "artboards/hero.html": "<p>x</p>" }),
 } as unknown as NonNullable<DesignSource["native"]>;
 
+const selectSpy = vi.fn();
 const mount = (
   flags: Record<string, boolean>,
   mode = "read-only",
   artboard = board.id,
   value: NonNullable<DesignSource["native"]> = native,
+  pinned = false,
+  commitOverride: Record<string, unknown> = {},
+  compact = false,
 ) => {
   lastClient.setQueryData<Me>(qk.me, {
     ...fixtures.me,
@@ -71,6 +75,7 @@ const mount = (
     clearError: vi.fn(),
     undo: vi.fn(),
     submit: vi.fn(),
+    ...commitOverride,
   } as never;
   const comments = {
     enabled: false,
@@ -85,10 +90,17 @@ const mount = (
       native={value}
       imageBase="https://content.example.test/c/abc/"
       selection={{ page: value.layout.value[0]?.id, artboard }}
-      onSelect={vi.fn()}
-      cameras={[{}, vi.fn()] as never}
+      onSelect={selectSpy}
+      cameras={
+        [
+          pinned
+            ? { [value.layout.value[0]?.id ?? ""]: { x: 32, y: 48, scale: 1 } }
+            : {},
+          vi.fn(),
+        ] as never
+      }
       shown
-      compact={false}
+      compact={compact}
       commentsOpen={false}
       comments={comments}
       version={1}
@@ -225,3 +237,257 @@ it.each([
     else expect(item).not.toHaveAttribute("aria-disabled");
   },
 );
+
+const HINT = "[data-design-canvas-hint='interactive']";
+const secondId = "33333333-3333-4333-8333-333333333333";
+
+it("flag on: the HTML board shows a kind badge and its src, the plain board does not", () => {
+  const { container } = mount(both, "read-only", board.id, native, true);
+  const badges = container.querySelectorAll("[data-design-board-kind='html']");
+  expect(badges).toHaveLength(1);
+  expect(badges[0]?.textContent).toBe("HTML · 320×200");
+  expect(container.querySelector("[data-design-board-src]")?.textContent).toBe(
+    "artboards/hero.html",
+  );
+  expect(container.querySelector("[data-html-shield-chip]")).not.toBeNull();
+});
+
+it("flag on: activating a board shows the hint, dims siblings and Esc clears both", () => {
+  const { container } = mount(both);
+  expect(container.querySelector(HINT)).toBeNull();
+  fireEvent.doubleClick(
+    container.querySelector("[data-html-shield]") as Element,
+  );
+  expect(container.querySelector(HINT)?.textContent).toContain(
+    "Interactive: Hero (shield off)",
+  );
+  expect(container.querySelector("[data-html-active]")).not.toBeNull();
+  const dimmed = container.querySelectorAll("[data-html-dimmed]");
+  expect(dimmed).toHaveLength(1);
+  expect(dimmed[0]?.id).toBe(`board-${secondId}`);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(container.querySelector(HINT)).toBeNull();
+  expect(container.querySelector("[data-html-dimmed]")).toBeNull();
+});
+
+it("flag off: none of the html chrome hooks exist", () => {
+  const { container } = mount({ "design.enabled": true });
+  for (const hook of [
+    "[data-design-board-kind]",
+    "[data-design-board-src]",
+    "[data-html-shield-chip]",
+    "[data-html-dimmed]",
+    "[data-html-active]",
+    HINT,
+  ])
+    expect(container.querySelector(hook)).toBeNull();
+});
+
+const VIRT = "[data-html-virtualized]";
+const HINT_VIRT = "[data-design-canvas-hint='virtualized']";
+
+it("flag on: 20 HTML boards show virtualized cards, badges and the count hint", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+  );
+  const live = container.querySelectorAll("iframe").length;
+  expect(live).toBeGreaterThan(0);
+  expect(container.querySelectorAll(VIRT)).toHaveLength(20 - live);
+  expect(container.querySelector(HINT_VIRT)?.textContent).toBe(
+    `Viewport Virtualization: ${live} / 20 live iframes mounted (cap = 12)`,
+  );
+  const badges = [...container.querySelectorAll("[data-design-board-live]")];
+  expect(badges.filter((b) => b.textContent === "Virtualized")).toHaveLength(
+    20 - live,
+  );
+  expect(
+    badges.filter((b) => /^Live #\d+$/.test(b.textContent ?? "")),
+  ).toHaveLength(live);
+  expect(container.querySelector(VIRT)?.textContent).toContain(
+    "0 iframe cost · Zoom in or click to hydrate",
+  );
+});
+
+it("flag on: the fit-all camera on 20 boards shows 12 live and 8 virtualized", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  expect(container.querySelectorAll(VIRT)).toHaveLength(8);
+  expect(container.querySelector(HINT_VIRT)?.textContent).toContain("12 / 20");
+});
+
+it("flag on: clicking a virtualized card selects that board", () => {
+  selectSpy.mockClear();
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  const card = container.querySelector(VIRT) as HTMLElement;
+  const section = card.closest("section") as HTMLElement;
+  fireEvent.click(card);
+  expect(selectSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ artboard: section.id.replace("board-", "") }),
+  );
+});
+
+it("flag on: no count hint while 12 or fewer HTML boards exist", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(12, 0),
+  );
+  expect(container.querySelector(HINT_VIRT)).toBeNull();
+  expect(container.querySelector(VIRT)).toBeNull();
+});
+
+it("flag off: the placeholder is not a button and there is no count hint", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  expect(container.querySelector("[data-html-placeholder]")).not.toBeNull();
+  for (const hook of [VIRT, HINT_VIRT, "[data-design-board-live]"])
+    expect(container.querySelector(hook)).toBeNull();
+  expect(container.querySelector("button[data-html-placeholder]")).toBeNull();
+});
+
+const PILL = "[data-design-float-pill]";
+
+it("draws the floating pill with Select, Hand and zoom in order when both flags are on", () => {
+  const { container } = mount(
+    { "design.enabled": true, [DESIGN_HTML_ARTBOARDS_FLAG]: true },
+    "current",
+  );
+  const pill = container.querySelector(PILL) as HTMLElement;
+  expect(pill.classList.contains("oa-float-pill")).toBe(true);
+  const select = screen.getByRole("button", { name: "Select" });
+  const hand = screen.getByRole("button", { name: /Pan Canvas/ });
+  const zoom = screen.getByRole("button", { name: /^Canvas zoom/ });
+  for (const button of [select, hand, zoom]) {
+    expect(pill.contains(button)).toBe(true);
+  }
+  const order = (a: Node, b: Node) =>
+    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(order(select, hand)).toBeTruthy();
+  expect(order(hand, zoom)).toBeTruthy();
+  expect(container.querySelector("[data-design-tool='present']")).toBeNull();
+  expect(screen.getByRole("group", { name: "Canvas controls" })).toBeTruthy();
+});
+
+it("keeps the top-right zoom and the old pill when the html flag is off", () => {
+  const { container } = mount({ "design.enabled": true }, "current");
+  expect(container.querySelector(PILL)).toBeNull();
+  expect(container.querySelector(".oa-float-pill")).toBeNull();
+  expect(container.querySelector(".absolute.top-3.right-4")).not.toBeNull();
+  expect(container.querySelector("[data-design-tool]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Pan Canvas" })).toBeTruthy();
+});
+
+const saving = { status: "saving", canSubmit: false };
+const html = { "design.enabled": true, [DESIGN_HTML_ARTBOARDS_FLAG]: true };
+
+it("saves silently with the html flag on: no text, a data attribute", () => {
+  const { container } = mount(html, "current", board.id, native, false, saving);
+  expect(screen.queryByText("Saving Canvas…")).toBeNull();
+  expect(
+    container
+      .querySelector('section[aria-label="Canvas"]')
+      ?.hasAttribute("data-design-saving"),
+  ).toBe(true);
+});
+
+it("shows the Saving Canvas text with the html flag off, and the same data attribute", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "current",
+    board.id,
+    native,
+    false,
+    saving,
+  );
+  expect(screen.getByText("Saving Canvas…")).toBeTruthy();
+  expect(
+    container
+      .querySelector('section[aria-label="Canvas"]')
+      ?.hasAttribute("data-design-saving"),
+  ).toBe(true);
+});
+
+it("flag on: a conflict commit renders the error bar in flow above the workspace", () => {
+  const clearError = vi.fn();
+  const { container } = mount(
+    both,
+    "current",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(2, 0),
+    false,
+    {
+      status: "conflict",
+      error: "Save conflict",
+      intent: {
+        source: "canvas",
+        target: { operation: "geometry", page: "p", artboard: "b" },
+        command: {},
+      },
+      errorDetails: { currentVersion: 7 },
+      clearError,
+    },
+  );
+  const bar = container.querySelector("[data-design-save-error]");
+  expect(bar?.textContent).toContain("v7");
+  const workspace = container.querySelector("[data-design-workspace]");
+  expect(bar?.parentElement).toBe(workspace?.parentElement);
+  expect(bar?.nextElementSibling).toBe(workspace);
+  fireEvent.click(
+    container.querySelector("[data-design-reload-latest]") as HTMLElement,
+  );
+  expect(clearError).toHaveBeenCalledWith("canvas");
+});
+
+it("flag on: a virtualized card shows only the Virtualized badge", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+  );
+  const virtualized = container.querySelectorAll(
+    "[data-design-board-live='virtualized']",
+  ).length;
+  expect(virtualized).toBeGreaterThan(0);
+  expect(container.querySelectorAll("[data-design-board-kind]")).toHaveLength(
+    20 - virtualized,
+  );
+  expect(container.querySelectorAll("[data-design-board-src]")).toHaveLength(
+    20 - virtualized,
+  );
+});
+
+it("flag on: the compact virtualization hint is one short line", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+    {},
+    true,
+  );
+  const live = container.querySelectorAll("iframe").length;
+  const hint = container.querySelector(HINT_VIRT);
+  expect(hint?.hasAttribute("data-compact")).toBe(true);
+  expect(hint?.textContent).toBe(`${live} / 20 live iframes (cap 12)`);
+});

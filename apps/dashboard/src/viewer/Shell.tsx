@@ -3,6 +3,7 @@ import {
   type ArtifactSummary,
   type Capabilities,
   type CommentThread,
+  DESIGN_HTML_ARTBOARDS_FLAG,
   DOCS_SUGGESTING_FLAG,
   INBOX_READ_MAX_THREADS,
   INLINE_EDIT_FLAG,
@@ -93,6 +94,12 @@ import {
   useDesignSnapshot,
 } from "./DesignCanvas";
 import { useDesignViewport } from "./DesignWorkspaceControls";
+import {
+  type DesignPickedMode,
+  designCanEdit,
+  designModeFor,
+  designModePill,
+} from "./designMode";
 import { type DesignSelection, liveDesignSelection } from "./designSelection";
 import { DocEditor, type DocLabel, DocState } from "./doc/DocEditor";
 import { DocModeSwitcher } from "./doc/DocModeSwitcher";
@@ -461,6 +468,9 @@ function Viewer({
   // #4514: a rotation must not leave the document scrolled, with the top bar above the screen.
   useEffect(() => pinOuterScroll(), []);
   const designEnabled = useFlag("design.enabled");
+  const htmlArtboardsOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
+  const [pickedDesignMode, setPickedDesignMode] =
+    useState<DesignPickedMode>("editing");
   const design = fmt === "design" && designEnabled;
   const slides = fmt === "slides" && slidesOn;
   const slidesManualEditOn = slides && slidesManualEditFlag;
@@ -1545,17 +1555,21 @@ function Viewer({
   const caps = artifact.capabilities;
   const live = caps.db || caps.viewer || caps.storage;
   const compactDesign = useDesignViewport();
-  const designMode = explicitVersion
-    ? "pinned"
-    : shown &&
-        authed &&
-        can.edit &&
-        !gone &&
-        !chromeless &&
-        !readOnly &&
-        !(design && compactDesign)
-      ? "current"
-      : "read-only";
+  const designCanEditBase = designCanEdit({
+    shown,
+    authed,
+    canEdit: can.edit,
+    gone: !!gone,
+    chromeless: !!chromeless,
+    readOnly: !!readOnly,
+    compact: !!(design && compactDesign),
+  });
+  const designMode = designModeFor({
+    explicitVersion: !!explicitVersion,
+    canEditBase: designCanEditBase,
+    compact: !!(design && compactDesign),
+    picked: htmlArtboardsOn ? pickedDesignMode : "editing",
+  });
   const designCommit = useDesignCommit(
     artifact.id,
     designMode,
@@ -2688,6 +2702,22 @@ function Viewer({
                           onChange={handleSlideModeChange}
                           disabled={gone !== null}
                         />
+                      ) : design && designModePill(htmlArtboardsOn, shown) ? (
+                        <DocModeSwitcher
+                          surface="design"
+                          suggesting={false}
+                          mode={
+                            designMode === "current" ? "editing" : "viewing"
+                          }
+                          canEdit={designCanEditBase && !explicitVersion}
+                          canComment={cmt.canComment}
+                          onChange={(m) =>
+                            setPickedDesignMode(
+                              m === "viewing" ? "viewing" : "editing",
+                            )
+                          }
+                          disabled={gone !== null}
+                        />
                       ) : undefined
                     }
                     comments={commentsButton}
@@ -2778,6 +2808,22 @@ function Viewer({
                           canEdit={slideCanEdit}
                           canComment={slideCanComment}
                           onChange={handleSlideModeChange}
+                          disabled={gone !== null}
+                        />
+                      ) : design && designModePill(htmlArtboardsOn, shown) ? (
+                        <DocModeSwitcher
+                          surface="design"
+                          suggesting={false}
+                          mode={
+                            designMode === "current" ? "editing" : "viewing"
+                          }
+                          canEdit={designCanEditBase && !explicitVersion}
+                          canComment={cmt.canComment}
+                          onChange={(m) =>
+                            setPickedDesignMode(
+                              m === "viewing" ? "viewing" : "editing",
+                            )
+                          }
                           disabled={gone !== null}
                         />
                       ) : undefined

@@ -1,5 +1,6 @@
 import {
   DESIGN_HTML_ARTBOARDS_FLAG,
+  DESIGN_HTML_LIVE_FRAMES,
   DESIGN_HYBRID_CSS,
   DESIGN_POSITION_LIMIT,
   DESIGN_PRIMITIVE_MAX_BOARDS,
@@ -34,7 +35,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@oa/ui/shadcn";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Crosshair,
   File,
@@ -63,6 +68,7 @@ import {
   useState,
 } from "react";
 import { ApiClientError, api } from "../api/client";
+import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
@@ -76,6 +82,7 @@ import {
   type MeasuredDraft,
 } from "./DesignMeasuredDialog";
 import { DesignPageDialog } from "./DesignPageDialog";
+import { DesignSaveErrorBar } from "./DesignSaveErrorBar";
 import {
   DESIGN_ZOOM_MAX,
   DESIGN_ZOOM_MIN,
@@ -466,20 +473,28 @@ export function DesignCanvas({
   const designOn = useFlag("design.enabled");
   const htmlFlagOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const htmlEnabled = designOn && htmlFlagOn;
+  const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: a frame stays active only on the page it was activated on.
   useEffect(() => setActiveHtml(undefined), [page?.id]);
-  const liveHtml = liveHtmlArtboards(
-    artboards.flatMap((board, index) =>
-      isDesignHtmlArtboard(board) ? [{ id: board.id, rect: rects[index] }] : [],
-    ),
-    {
-      ...viewport,
-      width: canvas.current?.clientWidth || 1200,
-      height: canvas.current?.clientHeight || 800,
-    },
-    activeHtml,
-  );
+  // Without an image base no iframe can mount, so no board counts as live.
+  const liveHtml = imageBase
+    ? liveHtmlArtboards(
+        artboards.flatMap((board, index) =>
+          isDesignHtmlArtboard(board)
+            ? [{ id: board.id, rect: rects[index] }]
+            : [],
+        ),
+        {
+          ...viewport,
+          width: canvas.current?.clientWidth || 1200,
+          height: canvas.current?.clientHeight || 800,
+        },
+        activeHtml,
+      )
+    : new Set<string>();
+  const htmlCount = artboards.filter(isDesignHtmlArtboard).length;
+  const liveOrder = [...liveHtml];
   const selectedArtboard =
     selection.artboard ??
     artboards.find((artboard) =>
@@ -3343,6 +3358,79 @@ export function DesignCanvas({
       }}
     />
   );
+  const saveErrorBar =
+    htmlEnabled && editable && (error || failedCanvas) ? (
+      <DesignSaveErrorBar
+        error={{
+          kind: commit.status === "conflict" ? "conflict" : "error",
+          message: error || commit.error || "Couldn't save Design changes.",
+        }}
+        target={
+          failedLayerLabel ||
+          artboards.find((board) => board.id === canvasIntent?.target.artboard)
+            ?.name ||
+          page?.name
+        }
+        currentVersion={
+          (commit.errorDetails as { currentVersion?: number } | undefined)
+            ?.currentVersion
+        }
+        busy={saving}
+        retryLabel={
+          canvasIntent &&
+          ["geometry", "layer-geometry"].includes(
+            canvasIntent.target.operation ?? "",
+          )
+            ? "Retry position or size"
+            : canvasIntent?.target.operation === "rename-page"
+              ? "Retry page rename"
+              : "Retry Canvas change"
+        }
+        onRetry={
+          failedCanvas &&
+          commit.retryable &&
+          (!failedLayerId || failedLayerLabel)
+            ? () =>
+                void ("componentOp" in canvasIntent.command
+                  ? sendComponent(canvasIntent)
+                  : sendLayout(canvasIntent))
+            : undefined
+        }
+        onReview={
+          failedCanvas &&
+          commit.status === "conflict" &&
+          failedLayerId &&
+          failedLayerLabel
+            ? () => {
+                commit.clearError("canvas");
+                setError("");
+                onSelect({
+                  page: canvasIntent.target.page,
+                  artboard: canvasIntent.target.artboard,
+                  element: failedLayerId,
+                  focus: true,
+                });
+              }
+            : undefined
+        }
+        onDiscard={() => {
+          commit.clearError("canvas");
+          setPreview(undefined);
+          setError("");
+        }}
+        onReloadLatest={() => {
+          commit.clearError("canvas");
+          setPreview(undefined);
+          setError("");
+          void queryClient.invalidateQueries({
+            queryKey: qk.artifact(artifactId),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["design", artifactId],
+          });
+        }}
+      />
+    ) : null;
   const workspaceView = (
     <section
       ref={workspace}
@@ -3350,7 +3438,11 @@ export function DesignCanvas({
       aria-label="Design workspace"
       aria-hidden={editingDefinition ? true : undefined}
       inert={Boolean(editingDefinition)}
-      className="absolute inset-0 isolate flex bg-background"
+      className={
+        htmlEnabled
+          ? "relative isolate flex min-h-0 flex-1 bg-background"
+          : "absolute inset-0 isolate flex bg-background"
+      }
       style={editingDefinition ? { ...style, visibility: "hidden" } : style}
       onKeyDown={onWorkspaceKey}
     >
@@ -3499,13 +3591,51 @@ export function DesignCanvas({
         </aside>
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
-        <div className="absolute top-3 right-4 z-30">
-          <DesignZoom
-            scale={viewport.scale}
-            zoom={zoom}
-            fit={() => setCamera(undefined)}
-          />
-        </div>
+        {htmlEnabled && activeHtml && !compact && (
+          <div
+            role="status"
+            data-design-canvas-hint="interactive"
+            className="oa-design-canvas-hint"
+          >
+            <span>
+              <strong>Interactive:</strong>{" "}
+              {artboards.find((board) => board.id === activeHtml)?.name} (shield
+              off)
+            </span>
+            <kbd>Esc</kbd>
+            <span className="text-muted-foreground">to pan canvas</span>
+          </div>
+        )}
+        {htmlEnabled && !activeHtml && htmlCount > DESIGN_HTML_LIVE_FRAMES && (
+          <div
+            role="status"
+            data-design-canvas-hint="virtualized"
+            data-compact={compact ? "" : undefined}
+            className="oa-design-canvas-hint"
+          >
+            {compact ? (
+              <span>
+                {liveHtml.size} / {htmlCount} live iframes (cap{" "}
+                {DESIGN_HTML_LIVE_FRAMES})
+              </span>
+            ) : (
+              <span>
+                <strong>Viewport Virtualization:</strong> {liveHtml.size} /{" "}
+                {htmlCount} live iframes mounted (cap ={" "}
+                {DESIGN_HTML_LIVE_FRAMES})
+              </span>
+            )}
+          </div>
+        )}
+        {!(htmlEnabled && !compact) && (
+          <div className="absolute top-3 right-4 z-30">
+            <DesignZoom
+              scale={viewport.scale}
+              zoom={zoom}
+              fit={() => setCamera(undefined)}
+            />
+          </div>
+        )}
         <p
           title={selectionPath.join(" / ")}
           className="pointer-events-none absolute top-4 left-4 z-20 max-w-[60%] truncate text-xs text-muted-foreground"
@@ -3517,7 +3647,7 @@ export function DesignCanvas({
               · <span>Outside Artboard</span>
             </>
           )}
-          {saving && (
+          {saving && !htmlEnabled && (
             <>
               {" "}
               · <span role="status">Saving Canvas…</span>
@@ -3595,7 +3725,14 @@ export function DesignCanvas({
               )}
           </div>
         )}
-        <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm">
+        <div
+          className={
+            htmlEnabled && !compact
+              ? "oa-float-pill absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit"
+              : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
+          }
+          data-design-float-pill={htmlEnabled && !compact ? "" : undefined}
+        >
           {compact ? (
             <>
               <DesignReviewButton
@@ -3690,6 +3827,20 @@ export function DesignCanvas({
               addElementDisabled={!!commands.addLayer.disabledReason}
               hand={hand}
               setHand={setHand}
+              chrome={
+                htmlEnabled
+                  ? {
+                      zoom: (
+                        <DesignZoom
+                          variant="pill"
+                          scale={viewport.scale}
+                          zoom={zoom}
+                          fit={() => setCamera(undefined)}
+                        />
+                      ),
+                    }
+                  : undefined
+              }
             />
           )}
         </div>
@@ -3711,7 +3862,7 @@ export function DesignCanvas({
               commit.error && <p role="alert">{commit.error}</p>}
           </div>
         )}
-        {editable && (error || failedCanvas) && (
+        {editable && !htmlEnabled && (error || failedCanvas) && (
           <div className="absolute inset-x-2 top-14 z-30 rounded-md border border-border bg-background p-2 text-sm">
             <p role="alert" className="text-destructive">
               {error || commit.error}
@@ -3784,6 +3935,7 @@ export function DesignCanvas({
         <section
           ref={canvas}
           aria-label="Canvas"
+          data-design-saving={saving ? "" : undefined}
           tabIndex={-1}
           className={`absolute inset-0 touch-none overflow-clip [clip-path:inset(var(--design-canvas-top)_0_0)] ${hand ? "cursor-grab" : ""}`}
           onClick={(event) => {
@@ -3856,6 +4008,11 @@ export function DesignCanvas({
                   aria-label={artboard.name}
                   data-artboard-position={`${rect.x},${rect.y}`}
                   data-artboard-size={`${rect.width},${rect.height}`}
+                  data-html-dimmed={
+                    htmlEnabled && activeHtml && activeHtml !== artboard.id
+                      ? ""
+                      : undefined
+                  }
                   className={`absolute ${hand ? "" : "pointer-events-auto"} ${transient ? "z-20" : selectedArtboard === artboard.id ? "z-10" : ""}`}
                   style={{
                     left: position.x,
@@ -3892,6 +4049,47 @@ export function DesignCanvas({
                         {artboard.device}
                       </span>
                     )}
+                    {htmlEnabled && isDesignHtmlArtboard(artboard) && (
+                      <>
+                        {liveHtml.has(artboard.id) && viewport.scale >= 0.4 && (
+                          <span
+                            data-design-board-kind="html"
+                            className="oa-design-board-kind"
+                          >
+                            HTML · {Math.round(size.width)}×
+                            {Math.round(size.height)}
+                          </span>
+                        )}
+                        {viewport.scale >= 0.65 && (
+                          <>
+                            {liveHtml.has(artboard.id) && (
+                              <span
+                                data-design-board-src=""
+                                className="truncate font-normal text-muted-foreground"
+                              >
+                                {artboard.src}
+                              </span>
+                            )}
+                            <span
+                              data-design-board-live={
+                                liveHtml.has(artboard.id)
+                                  ? liveOrder.indexOf(artboard.id) + 1
+                                  : "virtualized"
+                              }
+                              className={
+                                liveHtml.has(artboard.id)
+                                  ? "oa-design-board-kind"
+                                  : "oa-design-board-kind oa-design-board-kind-muted"
+                              }
+                            >
+                              {liveHtml.has(artboard.id)
+                                ? `Live #${liveOrder.indexOf(artboard.id) + 1}`
+                                : "Virtualized"}
+                            </span>
+                          </>
+                        )}
+                      </>
+                    )}
                   </Button>
                   {isDesignHtmlArtboard(artboard) ? (
                     <HtmlArtboardFrame
@@ -3902,9 +4100,13 @@ export function DesignCanvas({
                         designHtmlFilePath(artboard.src)
                       }
                       height={size.height}
+                      width={size.width}
                       imageBase={imageBase}
                       live={htmlEnabled && liveHtml.has(artboard.id)}
                       active={activeHtml === artboard.id}
+                      chrome={htmlEnabled}
+                      scale={viewport.scale}
+                      selected={selectedArtboard === artboard.id}
                       outline={
                         selectedArtboard === artboard.id
                           ? 2 / viewport.scale
@@ -3915,6 +4117,13 @@ export function DesignCanvas({
                       }
                       onActivate={setActiveHtml}
                       onDeactivate={() => setActiveHtml(undefined)}
+                      onHydrate={() => {
+                        onSelect({ page: page?.id, artboard: artboard.id });
+                        if (canvas.current)
+                          setCamera(
+                            fitArtboards(canvas.current, [rects[index]]),
+                          );
+                      }}
                     />
                   ) : (
                     <ArtboardContent
@@ -4253,7 +4462,17 @@ export function DesignCanvas({
   return (
     <>
       {mainWorkspace}
-      {workspaceView}
+      {htmlEnabled ? (
+        <div
+          className="absolute inset-0 flex flex-col"
+          style={editingDefinition ? { visibility: "hidden" } : undefined}
+        >
+          {saveErrorBar}
+          {workspaceView}
+        </div>
+      ) : (
+        workspaceView
+      )}
     </>
   );
 }
