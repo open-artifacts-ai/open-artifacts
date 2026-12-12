@@ -514,6 +514,150 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(screen.getByText("1-Click Connect Setup")).toBeInTheDocument();
   });
 
+  it("shows what a Connect click did (restart needed, failed), restarts the app on click, and falls back to asking the person", async () => {
+    let signedIn = false;
+    // What detection can see: only whether each config has the entry.
+    const configured = new Set<string>();
+    const detect = vi.fn().mockImplementation(async () => [
+      {
+        id: "claude-desktop",
+        displayName: "Claude Desktop",
+        configPath:
+          "/Users/leo/Library/Application Support/Claude/claude_desktop_config.json",
+        detected: true,
+        status: configured.has("claude-desktop")
+          ? "connected"
+          : "not_installed",
+      },
+      {
+        id: "cursor",
+        displayName: "Cursor",
+        configPath: "/Users/leo/.cursor/mcp.json",
+        detected: true,
+        status: configured.has("cursor") ? "connected" : "not_installed",
+      },
+    ]);
+    const connect = vi.fn().mockImplementation(async (id: string) => {
+      if (id === "claude-desktop") {
+        configured.add(id);
+        return { ok: true, id, status: "restart_needed", changed: true };
+      }
+      return {
+        ok: false,
+        id,
+        status: "failed",
+        configPath: "/Users/leo/.cursor/mcp.json",
+        error: "EACCES: permission denied, open '/Users/leo/.cursor/mcp.json'",
+        manualSnippet: '{"mcpServers":{"open-artifacts":{}}}',
+      };
+    });
+    const restartApp = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        id: "claude-desktop",
+        reason: "quit_timeout",
+      })
+      .mockResolvedValueOnce({ ok: true, id: "claude-desktop" });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const bridge: ChromeDesktopApi = {
+      tabs: {
+        list: vi.fn().mockResolvedValue(null),
+        open: vi.fn(),
+        close: vi.fn(),
+        activate: vi.fn().mockResolvedValue({ ok: true }),
+      },
+      auth: {
+        startSignIn: vi.fn().mockImplementation(async () => {
+          signedIn = true;
+          return { ok: true };
+        }),
+        signOut: vi.fn(),
+        status: vi.fn().mockImplementation(async () => ({
+          signedIn,
+          instanceOrigin: "https://open-artifacts.app",
+        })),
+      },
+      connectors: { detect, connect, updateAll: vi.fn(), restartApp },
+      folders: {
+        pickAndAdd: vi.fn(),
+        list: vi.fn().mockResolvedValue([]),
+        remove: vi.fn(),
+      },
+      app: {
+        status: vi
+          .fn()
+          .mockResolvedValue({ offline: false, liveAgentCount: 0 }),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    const { container, unmount } = render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+      target: { value: "hq" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("2 AI apps detected")).toBeInTheDocument(),
+    );
+    // Onboarding fills the window: no card with its own title bar.
+    expect(container.querySelector("main")).toHaveClass("oa-solo-main");
+    expect(container.querySelectorAll(".oa-titlebar")).toHaveLength(1);
+
+    // Claude Desktop connects but needs a restart to load the tools.
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Connect" })[0] as HTMLElement,
+    );
+    await waitFor(() =>
+      expect(screen.getByText("1 restart needed")).toBeInTheDocument(),
+    );
+    expect(connect).toHaveBeenCalledWith("claude-desktop");
+    expect(container.querySelector(".oa-ob-note.warn")).toHaveTextContent(
+      "Restart needed: Restart Claude once for Open Artifacts tools to appear.",
+    );
+
+    // Cursor's config cannot be written.
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(screen.getByText("1 restart · 1 failed")).toBeInTheDocument(),
+    );
+    expect(container.querySelector(".oa-ob-note.err")).toHaveTextContent(
+      "Could not write ~/.cursor/mcp.json (read-only).",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Copy config" }));
+    expect(writeText).toHaveBeenCalledWith(
+      '{"mcpServers":{"open-artifacts":{}}}',
+    );
+
+    // First Restart click: the app would not quit, so the row asks the person.
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    await waitFor(() =>
+      expect(container.querySelector(".oa-ob-note.warn")).toHaveTextContent(
+        "Couldn't restart automatically. Quit and reopen Claude Desktop to finish connecting.",
+      ),
+    );
+    expect(restartApp).toHaveBeenCalledWith("claude-desktop");
+
+    // Second click works: the row is simply connected.
+    fireEvent.click(screen.getByRole("button", { name: "Restart" }));
+    await waitFor(() =>
+      expect(screen.getByText("1 setup failed")).toBeInTheDocument(),
+    );
+    expect(restartApp).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(".oa-ob-note.warn")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restart" })).toBeNull();
+    unmount();
+  });
+
   it("wires Slice 2b-2 window controls, folder reveal/resume/retry, connector docs, quit guard events, and view visibility", async () => {
     const minimize = vi.fn().mockResolvedValue({ ok: true });
     const reveal = vi.fn().mockResolvedValue({ ok: true });

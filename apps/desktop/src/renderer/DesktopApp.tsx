@@ -2,6 +2,14 @@ import type { ConnectorDocsId, ConnectorId } from "@oa/desktop-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
+import {
+  applyConnectorOutcomes,
+  type ConnectorOutcome,
+  type ConnectorOutcomes,
+  outcomeFromConnectError,
+  outcomeFromConnectResult,
+  outcomeFromRestartResult,
+} from "./connector-outcomes.ts";
 import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
 import { detectNativeChrome } from "./native-chrome.ts";
 import type {
@@ -305,6 +313,25 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const [tabSnapshot, setTabSnapshot] =
     useState<TabBarSnapshot>(EMPTY_TAB_SNAPSHOT);
   const [connectors, setConnectors] = useState<ConnectorItemState[]>([]);
+  const [connectorOutcomes, setConnectorOutcomes] = useState<ConnectorOutcomes>(
+    {},
+  );
+  // Detection cannot see "restart needed" or "failed"; the last click can.
+  const shownConnectors = useMemo(
+    () => applyConnectorOutcomes(connectors, connectorOutcomes),
+    [connectors, connectorOutcomes],
+  );
+  const rememberOutcome = useCallback(
+    (id: ConnectorId, outcome: ConnectorOutcome | null) => {
+      setConnectorOutcomes((prev) => {
+        const next = { ...prev };
+        if (outcome) next[id] = outcome;
+        else delete next[id];
+        return next;
+      });
+    },
+    [],
+  );
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
@@ -571,7 +598,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       updateState={updateState}
       quickOpenItems={quickOpenItems}
       quitGuardDirtyTabs={quitGuardDirtyTabs}
-      connectors={connectors}
+      connectors={shownConnectors}
       activeFolder={folders[0]}
       onStartSignIn={handleStartSignIn}
       onReopenBrowser={handleStartSignIn}
@@ -590,6 +617,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }}
       onClearSignInError={() => setSignInError(null)}
       onUseCustomServer={() => {
+        setConnectorOutcomes({});
         setSignInError(null);
         setSignInWaitingOrigin(null);
         setSignInMode("input");
@@ -602,11 +630,39 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }}
       onConnectConnector={(id: ConnectorId) => {
         if (!bridge) return;
+        const item = connectors.find((c) => c.id === id) ?? {
+          id,
+          displayName: id,
+        };
         void bridge.connectors
           .connect(id)
+          .then(
+            (res) => rememberOutcome(id, outcomeFromConnectResult(res, item)),
+            () => rememberOutcome(id, outcomeFromConnectError(item)),
+          )
           .then(() => refreshState())
           .catch(() => undefined);
       }}
+      onRestartApp={
+        bridge?.connectors.restartApp
+          ? (id: ConnectorId) => {
+              const item = connectors.find((c) => c.id === id) ?? {
+                id,
+                displayName: id,
+              };
+              void bridge.connectors
+                .restartApp?.(id)
+                .then(
+                  (res) =>
+                    rememberOutcome(id, outcomeFromRestartResult(res, item)),
+                  () =>
+                    rememberOutcome(id, outcomeFromRestartResult(null, item)),
+                )
+                .then(() => refreshState())
+                .catch(() => undefined);
+            }
+          : undefined
+      }
       onRedetectConnectors={() => {
         if (!bridge) return;
         void bridge.connectors

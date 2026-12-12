@@ -1,6 +1,8 @@
 import { initialDesign } from "@oa/render/design";
 import {
   DESIGN_FIELDS,
+  DESIGN_HTML_ARTBOARD_MAX_BYTES,
+  DESIGN_HTML_TOTAL_MAX_BYTES,
   DesignAppearanceSchema,
   type DesignApplySchema,
   DesignComponentError,
@@ -9,7 +11,11 @@ import {
   DesignComponentsSchema,
   type DesignCreateSchema,
   DesignElementIdSchema,
+  DesignHtmlBodySchema,
   DesignHtmlError,
+  type DesignHtmlFileRef,
+  DesignHtmlFileRefSchema,
+  DesignHtmlPatchValueSchema,
   DesignLabelSchema,
   DesignLayoutSchema,
   type DesignSource,
@@ -18,6 +24,9 @@ import {
   type DesignUndoSchema,
   designAppearanceField,
   designFreeSizingIssue,
+  designHtmlBlobBytes,
+  designHtmlSrcOf,
+  INLINE_EDIT_LIMITS,
   parseDesignHtmlShorthand,
   projectDesignComponents,
   resolveDesignAppearance,
@@ -26,7 +35,7 @@ import {
   validateDesignHtmlArtboards,
   viewerPath,
 } from "@oa/shared";
-import type { z } from "zod";
+import { z } from "zod";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
 import {
@@ -36,6 +45,7 @@ import {
   nativeCreateState,
   nativeSnapshot,
   type RequestCaller,
+  readNativeHtmlBody,
 } from "../page-reads/index.js";
 import type { AgentAttr } from "./agent-usage.js";
 import {
@@ -46,6 +56,7 @@ import {
   isDesignHtmlArtboardsEnabled,
   requireDesignEnabled,
 } from "./design-enabled.js";
+import { applyHtmlInlinePatches } from "./inline-edit-patch.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
 type Apply = z.infer<typeof DesignApplySchema>;
@@ -55,7 +66,7 @@ type Field = PublicChange["field"] | "components";
 type Change = {
   field: Field;
   revision: string | null;
-  value: PublicChange["value"] | DesignComponents;
+  value: PublicChange["value"] | DesignComponents | DesignHtmlFileRef;
   merge?: true;
 };
 type Guard = Pick<Change, "field" | "revision">;
@@ -264,8 +275,16 @@ function readField(
     return source.native?.elements[elementId(field)] ?? absent;
   if (field.startsWith("appearance."))
     return source.native?.appearance?.[elementId(field)] ?? absent;
+  if (isHtmlField(field))
+    return {
+      value: source.native?.html?.value?.[designHtmlSrcOf(field)] ?? null,
+      revision: source.native?.html?.revision ?? null,
+    };
   return source.fields[field as keyof typeof DESIGN_FIELDS];
 }
+
+const isHtmlField = (field: string): field is `html.${string}` =>
+  field.startsWith("html.");
 
 function normalize(changes: PublicChange[]): PublicChange[] {
   const seen = new Set<Field>();
@@ -277,6 +296,60 @@ function normalize(changes: PublicChange[]): PublicChange[] {
           `Field ${field} occurs more than once.`,
         );
       seen.add(field);
+      if (isHtmlField(field)) {
+        if (merge)
+          throw new ApiError(
+            "bad_request",
+            "Merge requires an appearance object.",
+            { field },
+          );
+        if (value === "")
+          throw new ApiError(
+            "bad_request",
+            "An HTML Artboard file cannot be empty.",
+            {
+              reason: "design_html_empty",
+              field,
+            },
+          );
+        const parsedHtml = z
+          .union([DesignHtmlBodySchema, DesignHtmlPatchValueSchema])
+          .safeParse(value);
+        if (!parsedHtml.success)
+          throw new ApiError(
+            "bad_request",
+            `Invalid value for ${field}.`,
+            parsedHtml.error.issues,
+          );
+        const body = parsedHtml.data;
+        const encoder = new TextEncoder();
+        const bytes =
+          typeof body === "string"
+            ? encoder.encode(body).length
+            : body.patches.reduce(
+                (sum, { beforeText, afterText }) =>
+                  sum +
+                  encoder.encode(beforeText).length +
+                  encoder.encode(afterText).length,
+                0,
+              );
+        const limit =
+          typeof body === "string"
+            ? DESIGN_HTML_ARTBOARD_MAX_BYTES
+            : INLINE_EDIT_LIMITS.maxRequestTextBytes;
+        if (bytes > limit)
+          throw new ApiError(
+            "too_large",
+            "The HTML Artboard edit is too large.",
+            {
+              reason: "design_html_too_large",
+              field,
+              bytes,
+              limit,
+            },
+          );
+        return { field, revision, value: body };
+      }
       const schema =
         field === "layout"
           ? DesignLayoutSchema
@@ -383,15 +456,18 @@ function applyChanges(
     elements: { ...current.native.elements },
     appearance: current.native.appearance && { ...current.native.appearance },
   };
+  // One revision covers the whole html map, so two boards in one request still undo.
+  const htmlRevision = crypto.randomUUID();
   const inverse = changes.map(({ field, value, merge }) => {
-    const revision = crypto.randomUUID();
+    const revision = isHtmlField(field) ? htmlRevision : crypto.randomUUID();
     const original = readField(current, field);
     if (
       field === "layout" ||
       field === "styles" ||
       field === "components" ||
       field.startsWith("element.") ||
-      field.startsWith("appearance.")
+      field.startsWith("appearance.") ||
+      isHtmlField(field)
     ) {
       if (!native)
         throw new ApiError(
@@ -425,6 +501,17 @@ function applyChanges(
       } else if (field === "styles") {
         native.styles = {
           value: DesignStylesSchema.nullable().parse(value),
+          revision,
+        };
+      } else if (isHtmlField(field)) {
+        const src = designHtmlSrcOf(field);
+        // A ref comes from a server-resolved write or an undo receipt, never from the public API.
+        const stored =
+          typeof value === "string"
+            ? value
+            : DesignHtmlFileRefSchema.parse(value);
+        native.html = {
+          value: { ...native.html?.value, [src]: stored },
           revision,
         };
       } else if (field.startsWith("appearance.")) {
@@ -473,6 +560,19 @@ function applyChanges(
         `Artboard ${htmlIssue.src} has no file.`,
         htmlIssue,
       );
+    }
+    const htmlTotal = designHtmlBlobBytes(native.html?.value);
+    if (htmlTotal > DESIGN_HTML_TOTAL_MAX_BYTES) {
+      if (!applying)
+        throw conflict(
+          current,
+          changes.map(({ field }) => field).filter(isHtmlField),
+        );
+      throw new ApiError("too_large", "HTML Artboard files are too large.", {
+        reason: "design_html_too_large",
+        total: htmlTotal,
+        limit: DESIGN_HTML_TOTAL_MAX_BYTES,
+      });
     }
     if (
       !htmlEnabled &&
@@ -573,6 +673,91 @@ function componentTargets(op: DesignComponentOp) {
   };
 }
 
+/** Turn html.<slug> bodies and patches into content-addressed file refs; blobs collect the new bytes. */
+async function resolveHtmlChanges(
+  env: Env,
+  authority: NonNullable<Parameters<typeof readNativeHtmlBody>[1]>,
+  current: DesignSource & { version: number },
+  changes: Change[],
+  blobs: Record<string, string>,
+): Promise<Change[]> {
+  if (!current.native)
+    throw new ApiError("bad_request", "This Design uses the sample layout.");
+  // Check against the layout this request leaves behind, so a board it removes takes no write.
+  const layoutChange = changes.filter(({ field }) => field === "layout").at(-1);
+  const nextLayout = layoutChange
+    ? DesignLayoutSchema.safeParse(layoutChange.value)
+    : undefined;
+  const boards = new Set(
+    (nextLayout?.success
+      ? nextLayout.data
+      : current.native.layout.value
+    ).flatMap(({ boards }) =>
+      boards.flatMap(({ kind, src }) =>
+        kind === "html" && src !== undefined ? [src] : [],
+      ),
+    ),
+  );
+  const out: Change[] = [];
+  for (const change of changes) {
+    const { field, value } = change;
+    if (!isHtmlField(field)) {
+      out.push(change);
+      continue;
+    }
+    const src = designHtmlSrcOf(field);
+    if (!boards.has(src) || current.native.html?.value?.[src] === undefined)
+      throw new ApiError("bad_request", `Artboard ${src} has no file.`, {
+        reason: "design_html_src_missing",
+        src,
+      });
+    const patchValue = DesignHtmlPatchValueSchema.safeParse(value);
+    let body: string;
+    if (typeof value === "string") body = value;
+    else if (patchValue.success) {
+      const outcome = applyHtmlInlinePatches(
+        await readNativeHtmlBody(env, authority, src),
+        patchValue.data.patches,
+      );
+      if (!outcome.ok) {
+        if (outcome.reason === "before_text_mismatch")
+          throw conflict(current, [field], {
+            reason: "design_html_patch_conflict",
+            patchIndex: outcome.patchIndex,
+            actualText: outcome.actualText,
+          });
+        throw new ApiError("bad_request", outcome.message, {
+          reason: "design_html_patch_refused",
+          code: outcome.code,
+          patchIndex: outcome.patchIndex,
+        });
+      }
+      body = outcome.content;
+    } else throw new ApiError("bad_request", `Invalid value for ${field}.`);
+    const bytes = new TextEncoder().encode(body).length;
+    if (bytes === 0)
+      throw new ApiError(
+        "bad_request",
+        "An HTML Artboard file cannot be empty.",
+        {
+          reason: "design_html_empty",
+          field,
+        },
+      );
+    if (bytes > DESIGN_HTML_ARTBOARD_MAX_BYTES)
+      throw new ApiError("too_large", "The HTML Artboard edit is too large.", {
+        reason: "design_html_too_large",
+        field,
+        bytes,
+        limit: DESIGN_HTML_ARTBOARD_MAX_BYTES,
+      });
+    const stored = await storeDesignHtmlFiles({ [src]: body });
+    Object.assign(blobs, stored.blobs);
+    out.push({ ...change, value: stored.refs[src] as DesignHtmlFileRef });
+  }
+  return out;
+}
+
 export async function commitDesign(
   env: Env,
   who: RequestCaller,
@@ -655,6 +840,8 @@ export async function commitDesign(
         dependencies = expected;
       } else {
         changes = normalized ?? [];
+        if (!htmlEnabled && changes.some(({ field }) => isHtmlField(field)))
+          throw htmlDisabled();
         const invalid = changes.filter(
           ({ field, revision }) => readField(base, field).revision !== revision,
         );
@@ -676,6 +863,8 @@ export async function commitDesign(
         throw new ApiError("bad_request", "Unsupported Design undo receipt.");
       changes = Array.isArray(receipt) ? receipt : receipt.changes;
       dependencies = Array.isArray(receipt) ? [] : receipt.guards;
+      if (!htmlEnabled && changes.some(({ field }) => isHtmlField(field)))
+        throw htmlDisabled();
     } else {
       throw new ApiError("bad_request", "Missing Design changes.");
     }
@@ -727,6 +916,17 @@ export async function commitDesign(
         },
       );
     }
+    const htmlBlobs: Record<string, string> = {};
+    if (applying && changes.some(({ field }) => isHtmlField(field))) {
+      if (!htmlEnabled) throw htmlDisabled();
+      changes = await resolveHtmlChanges(
+        env,
+        state.authority,
+        current,
+        changes,
+        htmlBlobs,
+      );
+    }
     const { next, inverse } = applyChanges(
       current,
       changes,
@@ -752,7 +952,7 @@ export async function commitDesign(
       const published = await commitNativeVersion(
         env,
         state.authority,
-        { source: next, inverse: JSON.stringify(receiptInverse) },
+        { source: next, inverse: JSON.stringify(receiptInverse), htmlBlobs },
         ctx,
       );
       return result(published.version);

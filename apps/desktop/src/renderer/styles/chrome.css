@@ -123,19 +123,7 @@ summary:focus-visible {
   box-shadow: var(--oa-win-shadow);
 }
 
-.oa-win.onboard {
-  max-width: 740px;
-  min-height: auto;
-  margin: 0 auto;
-  border-radius: 12px;
-  overflow: hidden;
-  background: var(--oa-surface);
-  border: 1px solid var(--oa-divider);
-  box-shadow: var(--oa-win-shadow);
-}
-
-[data-os="win"] .oa-win.solo,
-[data-os="win"] .oa-win.onboard {
+[data-os="win"] .oa-win.solo {
   border-radius: 8px;
 }
 
@@ -638,6 +626,10 @@ summary:focus-visible {
   max-width: 540px;
 }
 
+.oa-solo-card.onboard-full {
+  max-width: 740px;
+}
+
 /* Standalone Sign-In & Onboarding Cards */
 .oa-solo-body {
   padding: 34px 32px 30px;
@@ -872,34 +864,165 @@ summary:focus-visible {
 }
 
 /* Onboarding 2-Col Grid */
-.oa-onboard-pad {
-  padding: 28px 32px;
-  background: var(--oa-surface);
+/* 1-Click Connect onboarding card (Edge-States Companion DoR v7) */
+.oa-onboard-body {
+  padding: 26px 28px 22px;
   display: grid;
-  gap: 18px;
+  gap: 16px;
 }
 
-.oa-onboard-grid {
+.oa-onboard-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.oa-onboard-cols {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 14px;
 }
 
-.oa-card-box {
+.oa-onboard-box {
   border-radius: 10px;
   border: 1px solid var(--oa-divider);
   background: var(--oa-surface-2);
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  /* A long folder path or file name must shorten, not widen the column. */
+  min-width: 0;
 }
 
-.oa-card-box-head {
+.oa-onboard-folder {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.oa-onboard-box-h {
   padding: 10px 13px;
   border-bottom: 1px solid var(--oa-divider);
   font-weight: 700;
   font-size: 12.5px;
   background: var(--oa-surface);
+}
+
+/* More apps than fit scroll inside the box; header, folder column and footer stay put. */
+.oa-ob-rows {
+  max-height: min(440px, 50vh);
+  overflow-y: auto;
+}
+
+.oa-ob-row {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oa-ob-row:last-child {
+  border-bottom: 0;
+}
+
+.oa-ob-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oa-ob-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.oa-ob-name > img,
+.oa-ob-name > svg {
+  flex: none;
+}
+
+.oa-ob-name > strong {
+  font-size: 12.5px;
+}
+
+.oa-ob-note {
+  font-size: 11.5px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+/* A path longer than its row gives way in the middle, so the folder's own
+   name stays in view; only then does the name itself shorten. */
+.oa-onboard-path {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.oa-onboard-path-head,
+.oa-onboard-path-tail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oa-onboard-path-head {
+  flex: 0 1000 auto;
+  min-width: 0;
+}
+
+/* Keep room for the ellipsis itself. */
+.oa-onboard-path-head.long {
+  min-width: 1.4em;
+}
+
+/* The name never gives way while the middle still can; it only shortens
+   when it alone is wider than the row. */
+.oa-onboard-path-tail {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.oa-onboard-path-head.long + .oa-onboard-path-tail {
+  max-width: calc(100% - 1.4em);
+}
+
+.oa-ob-note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.oa-ob-note.warn {
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+}
+
+.oa-ob-note.err {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+}
+
+.oa-onboard-workspace {
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+  padding-top: 9px;
+  border-top: 1px solid var(--oa-divider);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
 }
 
 .oa-sp-row {
@@ -1216,13 +1339,6 @@ summary:focus-visible {
   .oa-tab-more.oa-more-compact-only {
     display: inline-flex;
   }
-  .oa-onboard-pad {
-    padding: 16px;
-    gap: 14px;
-  }
-  .oa-onboard-grid {
-    grid-template-columns: 1fr;
-  }
   .oa-solo-body {
     padding: 24px 18px 22px;
   }
@@ -1262,15 +1378,15 @@ summary:focus-visible {
 
 /* macOS Electron window: the system draws the real buttons at the title bar's
    left edge, so keep their slot and do not draw a second set. */
-[data-native-chrome="mac"] .oa-win:not(.onboard) .oa-mac-lights {
+[data-native-chrome="mac"] .oa-win .oa-mac-lights {
   width: var(--oa-native-lights-width, 60px);
 }
 
-[data-native-chrome="mac"] .oa-win:not(.onboard) .oa-ml {
+[data-native-chrome="mac"] .oa-win .oa-ml {
   visibility: hidden;
 }
 
 /* The real buttons stay 14px from the window edge at every width. */
-[data-native-chrome="mac"] .oa-win:not(.onboard) .oa-titlebar {
+[data-native-chrome="mac"] .oa-win .oa-titlebar {
   padding-left: 14px;
 }

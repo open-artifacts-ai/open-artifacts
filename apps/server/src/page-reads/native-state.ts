@@ -177,12 +177,17 @@ async function authoredPlan(
   undoBase?: number,
   operation?: DesignComponentOp["kind"],
   proof?: PageProof<"publish">,
+  htmlBlobs?: Record<string, string>,
 ) {
   const plan = planDesignFiles(
     DESIGN_SOURCE,
-    renderDesign(source),
+    { ...renderDesign(source), ...htmlBlobs },
     0,
     designHtmlInlineBytes(source.native?.html?.value),
+    Object.values(htmlBlobs ?? {}).reduce(
+      (sum, html) => sum + utf8Encoder.encode(html).length,
+      0,
+    ),
   );
   const paths = new Set<string>();
   // Every referenced HTML file rides along, including a deleted board's so undo can bring it back.
@@ -250,6 +255,8 @@ async function authoredPlan(
     const uploadId = uploads?.[path];
     const keep = kept.get(path);
     if (htmlPaths.has(path)) {
+      // A body written with this commit is inline in the plan already.
+      if (htmlBlobs?.[path] !== undefined) continue;
       const sha = path.slice("design/artboards/".length, -".html".length);
       if (!keep || (keep.digest !== undefined && keep.digest !== sha))
         throw new ApiError(
@@ -440,7 +447,7 @@ export async function commitNativeVersion(
   values: {
     source: DesignSource;
     inverse: string;
-    /** Content-addressed HTML files written with a create, by served path. */
+    /** Content-addressed HTML files written with this commit, by served path. */
     htmlBlobs?: Record<string, string>;
   },
   ctx?: Ctx,
@@ -525,11 +532,58 @@ export async function commitNativeVersion(
           applying ? undefined : command.version - 1,
           "componentOp" in command ? command.componentOp?.kind : undefined,
           proof,
+          values.htmlBlobs,
         ),
         receipt: { actor, requestId, fingerprint, inverse: values.inverse },
       },
     },
   );
+}
+
+/**
+ * The stored body of one HTML Artboard at the command's head: a legacy inline
+ * string, or the content-addressed file named by the head manifest.
+ */
+export async function readNativeHtmlBody(
+  env: Env,
+  authority: NativeAuthority,
+  src: string,
+): Promise<string> {
+  const state = authorities.get(authority);
+  if (!state || !state.proof || !state.current)
+    throw new Error("no native authority");
+  const { proof, current, id } = state;
+  const stored = current.native?.html?.value?.[src];
+  const fileMissing = () =>
+    new ApiError("bad_request", "An HTML Artboard file is missing.", {
+      reason: "design_html_file_missing",
+      path: src,
+    });
+  if (typeof stored === "string") return stored;
+  if (!stored) throw fileMissing();
+  const access = await nativePredicate(env, proof, "publish");
+  const row = await env.DB.prepare(
+    `select manifest from versions where artifact_id = ? and version = ? and native_design = 1 and format = 'html' and ${access.sql}`,
+  )
+    .bind(id, current.version, ...access.params)
+    .first<{ manifest: string }>();
+  const entry = row
+    ? (JSON.parse(row.manifest) as ManifestEntry[]).find(
+        (file) => file.path === stored.file,
+      )
+    : undefined;
+  const sha = stored.file.slice("design/artboards/".length, -".html".length);
+  if (!entry || (entry.digest !== undefined && entry.digest !== sha))
+    throw fileMissing();
+  const object = await env.FILES.get(entry.key);
+  if (!object) throw fileMissing();
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      await object.arrayBuffer(),
+    );
+  } catch {
+    throw fileMissing();
+  }
 }
 
 /** Private leaf only: validates the authority before any store/commit effect. */

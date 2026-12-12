@@ -26,6 +26,7 @@ import type {
   ConnectConnectorResult,
   DetectedConnector,
 } from "./connector-executor.ts";
+import type { RestartConnectorAppResult } from "./connector-restart.ts";
 import {
   type EncryptedTokenStore,
   type IpcMainAdapter,
@@ -141,6 +142,14 @@ export interface DesktopRuntimeOptions {
   onClearSessionCookies?: (instanceOrigin: string) => Promise<void> | void;
   detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
   connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
+  /**
+   * Quits and reopens an AI app so it loads its new config. Only ever called
+   * for an explicit click in the chrome. Without it the request is refused and
+   * the screen asks the person to restart the app.
+   */
+  restartConnectorAppFn?: (
+    id: ConnectorId,
+  ) => Promise<RestartConnectorAppResult>;
   flushDirtyTabs?: (dirtyTabs: readonly DesktopTabSummary[]) => Promise<void>;
   /**
    * Optional static override for Quonfig `desktop.local_sync`. When omitted,
@@ -746,6 +755,10 @@ export function createDesktopRuntime(
   // Bumped by every sign-in start, cancel and sign-out. An attempt commits
   // its token, cookie and workspace only while it is still the latest.
   let signInGeneration = 0;
+  const restartsInFlight = new Map<
+    ConnectorId,
+    Promise<RestartConnectorAppResult>
+  >();
 
   const notifyStateChanged = (): void => {
     refreshTrayMenu();
@@ -876,6 +889,25 @@ export function createDesktopRuntime(
         }
         notifyStateChanged();
         return { updated };
+      },
+      restartApp: (id) => {
+        const restart = opts.restartConnectorAppFn;
+        if (!restart) {
+          return Promise.resolve<RestartConnectorAppResult>({
+            ok: false,
+            id,
+            reason: "unsupported",
+          });
+        }
+        // A second click while the app is still quitting joins the first.
+        const running = restartsInFlight.get(id);
+        if (running) return running;
+        const run = restart(id).finally(() => {
+          restartsInFlight.delete(id);
+          notifyStateChanged();
+        });
+        restartsInFlight.set(id, run);
+        return run;
       },
       openDocs: (connectorId: ConnectorDocsId) => {
         const docsUrl = CONNECTOR_DOCS_URLS[connectorId];

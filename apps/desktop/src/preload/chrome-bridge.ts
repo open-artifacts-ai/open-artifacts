@@ -52,6 +52,7 @@ export interface ChromeDesktopApi {
     readonly connect: (connectorId: ConnectorId) => Promise<unknown>;
     readonly updateAll: () => Promise<unknown>;
     readonly openDocs?: (connectorId: ConnectorDocsId) => Promise<unknown>;
+    readonly restartApp?: (connectorId: ConnectorId) => Promise<unknown>;
   };
   readonly folders: {
     readonly pickAndAdd: () => Promise<unknown>;
@@ -137,6 +138,10 @@ export function createChromeBridge(
       updateAll: () => invoke("connectors:update-all", {}),
       openDocs: (connectorId: ConnectorDocsId) =>
         invoke("connectors:open-docs", {
+          connectorId: clampString(connectorId, MAX_ID_LEN),
+        }),
+      restartApp: (connectorId: ConnectorId) =>
+        invoke("connectors:restart-app", {
           connectorId: clampString(connectorId, MAX_ID_LEN),
         }),
     }),

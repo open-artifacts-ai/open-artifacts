@@ -383,6 +383,324 @@ it("the Design tool descriptions state the HTML caps", () => {
     expect(text(name)).toContain("128 KiB");
     expect(text(name)).toContain("256 KiB");
   }
-  expect(text("design_apply")).toContain("cannot be edited here");
+  expect(text("design_apply")).toContain("html.<slug>");
+  expect(text("design_apply")).not.toContain("cannot be edited here");
   expect(text("design_inspect")).toContain("{file, bytes}");
+});
+
+const htmlEdits = async () => {
+  const o = await owned();
+  const write = async (
+    id: string,
+    version: number,
+    changes: { slug: string; value: unknown; revision?: string | null }[],
+    e: Env = both,
+  ) => {
+    const snap = await o.read(id, version);
+    return o.post(
+      designPath(id),
+      {
+        requestId: req(),
+        baseVersion: version,
+        changes: changes.map(({ slug, value, revision }) => ({
+          field: `html.${slug}`,
+          revision:
+            revision === undefined
+              ? (snap.native?.html?.revision ?? null)
+              : revision,
+          value,
+        })),
+      },
+      e,
+    );
+  };
+  const undo = (id: string, version: number) =>
+    o.post(`${designPath(id)}/undo`, { requestId: req(), version });
+  return { ...o, write, undo };
+};
+const refOf = async (
+  read: (
+    id: string,
+    v?: number,
+  ) => Promise<z.infer<typeof DesignSnapshotSchema>>,
+  id: string,
+  v: number,
+  slug: string,
+) => read(id, v).then((s) => s.native?.html?.value?.[`artboards/${slug}.html`]);
+
+it("replaces one board's file, keeps the sibling blob and serves the new bytes", async () => {
+  const { create, read, write, serve } = await htmlEdits();
+  const id = await create(htmlBundle(["<p>one</p>", "<p>two</p>"]));
+  const before = await refOf(read, id, 1, "b1");
+  const res = await write(id, 1, [{ slug: "b0", value: "<p>changed</p>" }]);
+  expect(res.status, await res.clone().text()).toBe(200);
+  const path = designHtmlBlobPath(await sha256("<p>changed</p>"));
+  expect(await refOf(read, id, 2, "b0")).toEqual({
+    file: path,
+    bytes: "<p>changed</p>".length,
+  });
+  expect(await refOf(read, id, 2, "b1")).toEqual(before);
+  const manifest = await manifestOf(id, 2);
+  expect(blobPaths(manifest).map((f) => f.path)).toContain(path);
+  expect(await (await serve(id, 2, path)).text()).toContain("<p>changed</p>");
+  const sibling = (before as { file: string }).file;
+  expect((await serve(id, 2, sibling)).status).toBe(200);
+});
+
+it("stores one blob when two boards carry the identical body", async () => {
+  const { create, write, read } = await htmlEdits();
+  const id = await create(htmlBundle(["<p>a</p>", "<p>b</p>"]));
+  const res = await write(id, 1, [
+    { slug: "b0", value: "<p>same</p>" },
+    { slug: "b1", value: "<p>same</p>" },
+  ]);
+  expect(res.status, await res.clone().text()).toBe(200);
+  expect(await refOf(read, id, 2, "b0")).toEqual(
+    await refOf(read, id, 2, "b1"),
+  );
+  const path = designHtmlBlobPath(await sha256("<p>same</p>"));
+  expect(
+    blobPaths(await manifestOf(id, 2)).filter((f) => f.path === path),
+  ).toHaveLength(1);
+});
+
+it("undoes a body replacement and serves the old blob again", async () => {
+  const { create, write, undo, read, serve } = await htmlEdits();
+  const id = await create(htmlBundle(["<p>old</p>"]));
+  const old = await refOf(read, id, 1, "b0");
+  expect(
+    (await write(id, 1, [{ slug: "b0", value: "<p>new</p>" }])).status,
+  ).toBe(200);
+  const undone = await undo(id, 2);
+  expect(undone.status, await undone.clone().text()).toBe(200);
+  expect(await refOf(read, id, 3, "b0")).toEqual(old);
+  expect(
+    await (await serve(id, 3, (old as { file: string }).file)).text(),
+  ).toContain("<p>old</p>");
+});
+
+it("edits two boards in one apply and undoes both", async () => {
+  const { create, write, undo, read } = await htmlEdits();
+  const id = await create(htmlBundle(["<p>a</p>", "<p>b</p>"]));
+  const a = await refOf(read, id, 1, "b0");
+  const b = await refOf(read, id, 1, "b1");
+  const res = await write(id, 1, [
+    { slug: "b0", value: "<p>A2</p>" },
+    { slug: "b1", value: "<p>B2</p>" },
+  ]);
+  expect(res.status, await res.clone().text()).toBe(200);
+  const undone = await undo(id, 2);
+  expect(undone.status, await undone.clone().text()).toBe(200);
+  expect(await refOf(read, id, 3, "b0")).toEqual(a);
+  expect(await refOf(read, id, 3, "b1")).toEqual(b);
+});
+
+it("refuses a stale html revision with the html field named", async () => {
+  const { create, write } = await htmlEdits();
+  const id = await create(htmlBundle(["<p>a</p>"]));
+  const res = await write(id, 1, [
+    { slug: "b0", value: "<p>x</p>", revision: req() },
+  ]);
+  expect(res.status).toBe(409);
+  const body = (await res.json()) as {
+    error: { code: string; details: { fields: { field: string }[] } };
+  };
+  expect(body.error.code).toBe("version_conflict");
+  expect(body.error.details.fields[0].field).toBe("html.b0");
+});
+
+it("refuses an oversize body and an oversize total, not a 500", async () => {
+  const { create, write } = await htmlEdits();
+  const id = await create(htmlBundle(["<p>a</p>", "<p>b</p>"]));
+  const big = await write(id, 1, [
+    { slug: "b0", value: "x".repeat(128 * 1024 + 1) },
+  ]);
+  expect(big.status).toBe(400);
+  const multi = await write(id, 1, [
+    { slug: "b0", value: "\u00e9".repeat(64 * 1024 + 1) },
+  ]);
+  expect(multi.status).toBe(413);
+  expect(await multi.json()).toMatchObject({
+    error: { details: { reason: "design_html_too_large" } },
+  });
+  const total = await write(id, 1, [
+    { slug: "b0", value: `a${"x".repeat(128 * 1024 - 1)}` },
+    { slug: "b1", value: `b${"y".repeat(128 * 1024 - 1)}` },
+  ]);
+  expect(total.status, await total.clone().text()).toBe(200);
+  const id2 = await create(htmlBundle(["<p>a</p>", "<p>b</p>", "<p>c</p>"]));
+  const s = await write(id2, 1, [
+    { slug: "b0", value: `a${"x".repeat(100 * 1024)}` },
+    { slug: "b1", value: `b${"y".repeat(100 * 1024)}` },
+    { slug: "b2", value: `c${"z".repeat(100 * 1024)}` },
+  ]);
+  expect(s.status).toBe(413);
+  expect(await s.json()).toMatchObject({
+    error: { details: { reason: "design_html_too_large" } },
+  });
+});
+
+it("refuses an unknown or deleted slug, an empty body and merge", async () => {
+  const { create, write, setLayout, read, post } = await htmlEdits();
+  const id = await create(htmlBundle(["<p>a</p>", "<p>b</p>"]));
+  const unknown = await write(id, 1, [{ slug: "nope", value: "<p>x</p>" }]);
+  expect(unknown.status).toBe(400);
+  expect(await unknown.json()).toMatchObject({
+    error: { details: { reason: "design_html_src_missing" } },
+  });
+  const empty = await write(id, 1, [{ slug: "b0", value: "" }]);
+  expect(empty.status).toBe(400);
+  const snap = await read(id, 1);
+  const merged = await post(designPath(id), {
+    requestId: req(),
+    baseVersion: 1,
+    changes: [
+      {
+        field: "html.b0",
+        revision: snap.native?.html?.revision ?? null,
+        value: "<p>x</p>",
+        merge: true,
+      },
+    ],
+  });
+  expect(merged.status).toBe(400);
+  const removed = await setLayout(id, 1, (l) => {
+    l[0].boards = l[0].boards.slice(1);
+  });
+  expect(removed.status).toBe(200);
+  const gone = await write(id, 2, [{ slug: "b0", value: "<p>x</p>" }]);
+  expect(gone.status).toBe(400);
+  expect(await gone.json()).toMatchObject({
+    error: { details: { reason: "design_html_src_missing" } },
+  });
+});
+
+it("applies a leaf patch and leaves every other byte alone", async () => {
+  const { create, write, serve, read } = await htmlEdits();
+  const source =
+    '<div class="a" data-x="1">\n  <h1>Hello</h1>\n  <p>World</p>\n</div>\n';
+  const id = await create(htmlBundle([source]));
+  const res = await write(id, 1, [
+    {
+      slug: "b0",
+      value: {
+        patches: [
+          {
+            locator: { kind: "element_path", path: "h1" },
+            beforeText: "Hello",
+            afterText: "Bonjour",
+          },
+        ],
+      },
+    },
+  ]);
+  expect(res.status, await res.clone().text()).toBe(200);
+  const ref = (await refOf(read, id, 2, "b0")) as { file: string };
+  expect(await (await serve(id, 2, ref.file)).text()).toContain(
+    source.replace("Hello", "Bonjour"),
+  );
+});
+
+it("reports a patch beforeText mismatch as a conflict and a script patch as refused", async () => {
+  const { create, write } = await htmlEdits();
+  const id = await create(
+    htmlBundle(['<h1>Hello</h1><script>var a = "x";</script>']),
+  );
+  const mismatch = await write(id, 1, [
+    {
+      slug: "b0",
+      value: {
+        patches: [
+          {
+            locator: { kind: "element_path", path: "h1" },
+            beforeText: "Nope",
+            afterText: "Z",
+          },
+        ],
+      },
+    },
+  ]);
+  expect(mismatch.status).toBe(409);
+  expect(await mismatch.json()).toMatchObject({
+    error: {
+      code: "version_conflict",
+      details: { reason: "design_html_patch_conflict" },
+    },
+  });
+  const refused = await write(id, 1, [
+    {
+      slug: "b0",
+      value: {
+        patches: [
+          {
+            locator: { kind: "element_path", path: "script" },
+            beforeText: 'var a = "x";',
+            afterText: "evil()",
+          },
+        ],
+      },
+    },
+  ]);
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({
+    error: { details: { reason: "design_html_patch_refused" } },
+  });
+});
+
+it("replaces a legacy inline board and undo restores the string", async () => {
+  const { owner, post, read, serve } = await owned();
+  const source = initialDesign("blank");
+  if (!source.native) throw new Error("no native");
+  source.native.layout.value = [
+    { id: req(), name: "Page 1", boards: [board(0) as never] },
+  ];
+  source.native.html = {
+    value: { "artboards/b0.html": "<p>inline</p>" },
+    revision: req(),
+  };
+  const state = await nativeCreateState(
+    both,
+    requestCallerFor({
+      kind: "user",
+      user: {
+        id: owner.userId,
+        email: "x@x.com",
+        name: null,
+        lastSeenAt: null,
+        role: "member",
+      },
+    }),
+    null,
+    { title: "Legacy", requestId: req() },
+  );
+  const { id } = await commitNativeVersion(both, state.authority, {
+    source,
+    inverse: "[]",
+  });
+  const v1 = await read(id);
+  const applied = await post(designPath(id), {
+    requestId: req(),
+    baseVersion: 1,
+    changes: [
+      {
+        field: "html.b0",
+        revision: v1.native?.html?.revision ?? null,
+        value: "<p>replaced</p>",
+      },
+    ],
+  });
+  expect(applied.status, await applied.clone().text()).toBe(200);
+  const path = designHtmlBlobPath(await sha256("<p>replaced</p>"));
+  expect(
+    (await read(id)).native?.html?.value?.["artboards/b0.html"],
+  ).toMatchObject({ file: path });
+  expect(await (await serve(id, 2, path)).text()).toContain("<p>replaced</p>");
+  const undone = await post(`${designPath(id)}/undo`, {
+    requestId: req(),
+    version: 2,
+  });
+  expect(undone.status, await undone.clone().text()).toBe(200);
+  expect((await read(id)).native?.html?.value?.["artboards/b0.html"]).toBe(
+    "<p>inline</p>",
+  );
 });

@@ -19,6 +19,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "connectors:connect",
   "connectors:update-all",
   "connectors:open-docs",
+  "connectors:restart-app",
   "folders:pick-and-add",
   "folders:list",
   "folders:remove",
@@ -249,6 +250,7 @@ function schemaForChannel(
     case "auth:start-sign-in":
       return authStartPayloadSchema(allowDevHttp);
     case "connectors:connect":
+    case "connectors:restart-app":
       return ConnectorConnectPayload;
     case "connectors:open-docs":
       return ConnectorDocsPayload;
