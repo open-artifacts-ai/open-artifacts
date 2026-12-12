@@ -531,6 +531,43 @@ it("inline edit on: Esc and design.escape call onEscape and keep the board activ
   expect(shield()).toBeNull();
 });
 
+it("a scoped inline design.escape exits inline edit only; an unknown scope is refused", () => {
+  const onEscape = vi.fn();
+  render(<InlineHarness inline={{ on: true, onPatches: vi.fn(), onEscape }} />);
+  sendFromFrame({ type: "design.escape", protocol: 1, scope: "inline" });
+  expect(onEscape).toHaveBeenCalledTimes(1);
+  sendFromFrame({ type: "design.escape", protocol: 1, scope: "board" });
+  expect(onEscape).toHaveBeenCalledTimes(1);
+  expect(shield()).toBeNull();
+});
+
+it("a scoped inline design.escape with inline edit off does not drop the shield", () => {
+  const onEscape = vi.fn();
+  render(
+    <InlineHarness inline={{ on: false, onPatches: vi.fn(), onEscape }} />,
+  );
+  sendFromFrame({ type: "design.escape", protocol: 1, scope: "inline" });
+  expect(onEscape).not.toHaveBeenCalled();
+});
+
+it("shows the editing caption while a frame leaf has focus and hides it on blur or turn-off", () => {
+  const caption = () => document.querySelector("[data-design-inline-caption]");
+  const { rerender } = render(
+    <InlineHarness inline={{ on: true, onPatches: vi.fn() }} />,
+  );
+  expect(caption()).toBeNull();
+  sendFromFrame({ type: "inlineEdit.focus", leafId: "leaf-1" });
+  expect(caption()?.textContent).toMatch(
+    /^Editing text node · artboards\/.+\.html · Enter commits$/,
+  );
+  sendFromFrame({ type: "inlineEdit.focus", leafId: null });
+  expect(caption()).toBeNull();
+  sendFromFrame({ type: "inlineEdit.focus", leafId: "leaf-1" });
+  expect(caption()).not.toBeNull();
+  rerender(<InlineHarness inline={{ on: false, onPatches: vi.fn() }} />);
+  expect(caption()).toBeNull();
+});
+
 it("inline edit off: Esc still deactivates the board and never calls onEscape", () => {
   const onEscape = vi.fn();
   render(

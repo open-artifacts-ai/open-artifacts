@@ -42,6 +42,7 @@ const INLINE_TYPES = new Set([
   "inlineEdit.errorCleared",
   "inlineEdit.patch",
   "inlineEdit.state",
+  "inlineEdit.focus",
   "inlineEdit.flushed",
   "inlineEdit.error",
 ]);
@@ -119,10 +120,14 @@ export function HtmlArtboardFrame({
   inlineRef.current = inlineEdit;
   const inlineOn = armed && showing && !!inlineEdit?.on;
   const erroredLeaves = useRef(new Set<string>());
+  // A leaf of this board holds the caret. The frame reports no leaf position,
+  // so the caption sits at the board's top edge.
+  const [editingLeaf, setEditingLeaf] = useState(false);
   // A silent save changes `file`; the frame keeps the file it loaded with while
   // editing so the caret and the DOM survive, and reloads once edit mode ends.
   const frozenFile = useRef<string>(undefined);
   if (!inlineOn) {
+    if (editingLeaf) setEditingLeaf(false);
     frozenFile.current = undefined;
     erroredLeaves.current.clear();
   } else frozenFile.current ??= file;
@@ -201,6 +206,15 @@ export function HtmlArtboardFrame({
         return;
       const inline = inlineRef.current;
       if (data.type === "design.escape") {
+        const scope = (data as { scope?: unknown }).scope;
+        // The leaf's own Esc is only ever about inline edit; anything else
+        // carrying a scope is refused.
+        if (scope === "inline") {
+          setEditingLeaf(false);
+          if (inline?.on && inline.onEscape) inline.onEscape();
+          return;
+        }
+        if (scope !== undefined) return;
         if (inline?.on && inline.onEscape) inline.onEscape();
         else restore.current();
         return;
@@ -235,6 +249,8 @@ export function HtmlArtboardFrame({
             afterText,
           })),
         );
+      else if (message.type === "inlineEdit.focus")
+        setEditingLeaf(message.leafId !== null);
       else if (message.type === "inlineEdit.state")
         inline.onState?.({
           active: message.active,
@@ -332,6 +348,22 @@ export function HtmlArtboardFrame({
         src={withShellNonce(new URL(servedFile, imageBase).href, nonce)}
         className="block size-full border-0 bg-white"
       />
+      {inlineOn && editingLeaf && (
+        <span
+          data-design-inline-caption=""
+          className="pointer-events-none absolute z-10 inline-flex items-center rounded-md font-mono font-semibold leading-none"
+          style={{
+            left: `${8 / scale}px`,
+            top: `${8 / scale}px`,
+            padding: "0.4em 0.8em",
+            background: "var(--oa-accent)",
+            color: "var(--oa-accent-text)",
+            fontSize: 10.5 / scale,
+          }}
+        >
+          {`Editing text node · artboards/${file.split("/").pop()} · Enter commits`}
+        </span>
+      )}
       {!armed && (
         // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only shield; the board's name button is the keyboard route to selection.
         // biome-ignore lint/a11y/useKeyWithClickEvents: see above.

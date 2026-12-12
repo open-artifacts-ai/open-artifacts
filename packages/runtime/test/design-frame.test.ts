@@ -80,7 +80,7 @@ it("leaves Escape to the slide player on a slide deck and stops after abort", ()
   }
 });
 
-it("lets an Escape in an active inline-edit leaf blur it and only a second Escape leave the board (#4539)", async () => {
+it("an Escape in an active inline-edit leaf blurs it and posts a scoped inline escape; the next bare Escape leaves the board (#4539)", async () => {
   const { createRuntime } = await import("../src/index.js");
   const schemas = await import("../src/schemas.js");
   const originalParent = window.parent;
@@ -131,13 +131,20 @@ it("lets an Escape in an active inline-edit leaf blur it and only a second Escap
     leaf.focus();
     expect(document.activeElement).toBe(leaf);
     esc({}, leaf);
-    expect(escapes()).toHaveLength(0);
     expect(document.activeElement).not.toBe(leaf);
-    esc({}, document.body);
     expect(escapes()).toHaveLength(1);
-    expect(escapes()[0]?.[0]).toMatchObject({
+    expect(escapes()[0]?.[0]).toEqual({
+      oa: 1,
+      type: "design.escape",
+      protocol: 1,
       nonce: "nonce01234567890123456",
+      scope: "inline",
     });
+    esc({ shiftKey: true }, leaf);
+    expect(escapes()).toHaveLength(1);
+    esc({}, document.body);
+    expect(escapes()).toHaveLength(2);
+    expect(escapes()[1]?.[0]).not.toHaveProperty("scope");
   } finally {
     abort.abort();
     Object.defineProperty(window, "parent", {
