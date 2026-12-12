@@ -66,6 +66,10 @@ export const LIMITS = {
   softDeleteDays: 30,
   uploadTtlHours: 24,
   uploadUrlTtlSec: 3600,
+  /** #4263: the most decoded bytes one append_upload_chunk call carries (base64 of it is the 128 KB inline budget). */
+  uploadChunkBytes: 96 * 1024,
+  /** #4263: chunks per upload: enough for fileBytes at the chunk size, rounded up. */
+  uploadChunksMax: 300,
   thumbnailBytes: 200 * 1024,
   extractedTextBytes: 1024 * 1024,
   /** Search indexes only the first this-many bytes of an artifact's entry file. */
