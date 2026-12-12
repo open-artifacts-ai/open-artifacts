@@ -301,6 +301,7 @@ export {
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
+  alwaysOnSessionCharsFor,
   memoryConsentSummary,
   memoryFolderMeta,
   parseStoredSources,

@@ -358,21 +358,15 @@ describe("update and its refusals", () => {
     );
   });
 
-  it("alwaysOn with a project is bad_request; global alwaysOn creates a pending confirmation proposal and stays off until confirmed", async () => {
+  it("#4446: alwaysOn with a project creates a pending proposal in that project; global alwaysOn creates a pending confirmation proposal and stays off until confirmed", async () => {
     const u = await person("always");
-    for (const alwaysOn of [true, false])
-      expect(
-        (
-          await err(
-            save(u, {
-              ...uniq(1),
-              project: "github.com/o/r",
-              alwaysOn,
-            } as never),
-          )
-        ).code,
-      ).toBe("bad_request");
-    expect(await n("select 1 from folders where space_id = ?", u.id)).toBe(0);
+    const inProject = await save(u, {
+      ...uniq(1),
+      project: "github.com/o/r",
+      alwaysOn: true,
+    } as never);
+    expect(inProject.scope).toBe("github.com/o/r");
+    expect(inProject.alwaysOnProposal?.status).toBe("pending");
     const saved = await save(u, { ...uniq(2), alwaysOn: true } as never);
     expect(saved.alwaysOnProposal?.status).toBe("pending");
     expect(saved.alwaysOnProposal?.artifactId).toBe(saved.id);

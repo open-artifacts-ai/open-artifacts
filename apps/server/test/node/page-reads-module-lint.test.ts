@@ -89,6 +89,7 @@ const API = [
   "WIDEN_MAX_PAGES",
   "accessQuery",
   "allocateVersion",
+  "alwaysOnSessionCharsFor",
   "ancestorLevelsQuery",
   "anyOutsideGrantRaw",
   "applyInlineEdit",
