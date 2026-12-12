@@ -74,6 +74,10 @@ export type CommentAuthor = z.infer<typeof CommentAuthorSchema>;
 export const COMMENT_KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const ASK_QUESTION_MAX = 1000;
 export const ASK_LABEL_MAX = 120;
+/** #4510: the refusal a create carrying `shape` or `signoffAction` gets. Sign-off asks are retired; stored ones still read. */
+export const SIGNOFF_RETIRED_MESSAGE =
+  "Sign-off asks are retired. Use an ask with options, or request_signatures for formal signatures.";
+
 /** #3798: what a sign-off does not do, as a verb phrase ("open the waitlist"). 1 to 80 characters, one line. */
 export const ASK_SIGNOFF_ACTION_MAX = 80;
 export const ASK_DETAIL_MAX = 500;
@@ -585,22 +589,16 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
 
 /**
  * An ask as a client sends it: addressees by key. MCP-only in v1: the REST
- * bodies (NewThreadBody, ReplyBody) do not take it.
+ * bodies (NewThreadBody, ReplyBody) do not take it. #4510: `shape` and
+ * `signoffAction` are declared (as unknown) only so the refine can refuse them
+ * instead of the schema stripping them into a plain ask. Other unknown keys
+ * are still stripped. Stored and read asks keep their own schema.
  */
 export const AskInputSchema = z
   .object({
-    shape: z.literal("signoff").optional(),
-    /** #3798: sign-off only. What a Ready does not do, a verb phrase that completes "It doesn't" ("open the waitlist"). Trimmed, 1 to 80 characters, one line. Set once, when the ask is posted. */
-    signoffAction: z
-      .string()
-      .trim()
-      .min(1)
-      .max(ASK_SIGNOFF_ACTION_MAX)
-      .regex(
-        /^[^\p{Cc}\p{Cf}\u2028\u2029]+$/u,
-        "signoffAction must be one line of plain text",
-      )
-      .optional(),
+    /** #4510: retired; refused by the refine below. */
+    shape: z.unknown().optional().meta({ deprecated: true }),
+    signoffAction: z.unknown().optional().meta({ deprecated: true }),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
     options: optionRules(AskInputOptionSchema)
       .refine(
@@ -650,24 +648,10 @@ export const AskInputSchema = z
       .optional(),
   })
   .refine(recommendedIsAnOption, recommendedMsg)
-  .refine((a) => a.signoffAction === undefined || a.shape === "signoff", {
-    message: "signoffAction only applies to a sign-off ask (shape: signoff)",
-    path: ["signoffAction"],
-  })
-  .refine(
-    (a) =>
-      !a.shape ||
-      (!a.recommended &&
-        !a.decider &&
-        a.options.length === 2 &&
-        a.options.some((o) => o.id === "ready" && o.label === "Ready") &&
-        a.options.some((o) => o.id === "not_yet" && o.label === "Not yet") &&
-        a.options.every((o) => !o.action && !o.picture && !o.detail)),
-    {
-      message:
-        "Sign-off requires just Ready (ready) and Not yet (not_yet), with no decider or recommendation",
-    },
-  );
+  .refine((a) => a.shape === undefined && a.signoffAction === undefined, {
+    message: SIGNOFF_RETIRED_MESSAGE,
+    path: ["shape"],
+  });
 export type AskInput = z.infer<typeof AskInputSchema>;
 
 const extras = {

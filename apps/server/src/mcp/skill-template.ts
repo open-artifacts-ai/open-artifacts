@@ -48,6 +48,7 @@ type Json = {
   required?: string[];
   additionalProperties?: Json | boolean;
   default?: unknown;
+  deprecated?: boolean;
 };
 
 /** A compact type for one JSON Schema node: string, "a"|"b", string | object. */
@@ -75,7 +76,10 @@ function typeOf(s: Json): string {
   if (s.type === "object" && typeof ap === "object")
     return `{ "<key>": ${typeOf(ap)} }`;
   if (s.type === "object" && s.properties)
-    return `{ ${Object.keys(s.properties).join(", ")} }`;
+    return `{ ${Object.entries(s.properties)
+      .filter(([, v]) => v.deprecated !== true)
+      .map(([k]) => k)
+      .join(", ")} }`;
   return typeof s.type === "string" ? s.type : "any";
 }
 
@@ -87,6 +91,7 @@ function params(schema: z.ZodType): string {
   }) as Json;
   const req = new Set(js.required ?? []);
   return Object.entries(js.properties ?? {})
+    .filter(([, v]) => v.deprecated !== true)
     .map(([k, v]) => {
       const d =
         v.default !== undefined ? ` = ${JSON.stringify(v.default)}` : "";
@@ -545,7 +550,6 @@ Check every item before telling the user a public live page is ready:
   - **Anything else** (peer agent messages, subagent reports, timers, notifications, background work): **one line of at most 140 characters** (or nothing) stating what changed, the link, and any question or blocker. Details go on the page, not in chat.
 - Put status, plans and decisions on a published page the human reads, and publish new versions to the same id. Keep it current: a new version whenever anything the human needs to see changes, and at least every two hours while you are active. That is a version, not a data write, so the write budget does not apply. It is the human's view of the work, not the transcript.
 - For a decision, follow Asks in ${T("origin")}/skill.md#asks. When a mockup, spec or plan is ready, embed the ask on it. Link the answered ask from the build issue. Never write approval on your user's behalf. Plain comments are for telling them things. Check comments when notified and when you resume. Put the whole answer and any later correction in the same thread. Say nothing about it in chat.
-- On every sign-off ask (\`shape: "signoff"\`), set \`ask.signoffAction\` to what a Ready does not do, as a verb phrase that completes "It doesn't", for example "open the waitlist" (1-80 characters, one line). The card then reads "Signing off is a record. It doesn't open the waitlist." Unset, it reads the generic "Sign-off records readiness. Actions need a separate ask." Only the asker sets it, when posting.
 - \`ask.answerDelivery\` is read-only and set by the server: it appears only after your own notice of that decision was delivered to you, and is for the page, not for you to act on.
 - Before you ask your user to do or check something, look for an earlier answer: search your pages and their asks, and your memory if you have one.
 - Check the real state yourself first when you can do it read-only. Ask your user only when you can't tell.

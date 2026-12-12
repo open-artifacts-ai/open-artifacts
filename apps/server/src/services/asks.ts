@@ -311,7 +311,12 @@ export const reconcileAsks = (
             (who !== decider && c.ask.history?.some((p) => p.by.ref === who))
               ? 1
               : 0;
-          const open = t.status === "open" && !answered ? 1 : 0;
+          // #4510: a stored sign-off has no way to be answered any more (no buttons),
+          // so it never waits on anyone: its row stays, closed. The DO keeps the votes.
+          const open =
+            t.status === "open" && !answered && c.ask.shape !== "signoff"
+              ? 1
+              : 0;
           want.set(`${c.id}|${who}`, {
             thread_id: t.id,
             comment_id: c.id,

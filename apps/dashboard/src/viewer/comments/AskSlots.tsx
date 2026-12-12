@@ -451,12 +451,6 @@ function AskSlotCard({
     !slot.ask.closed &&
     decided === null &&
     who;
-  const canPickSignoff =
-    !viewerReadOnly &&
-    isSignoff &&
-    !risky &&
-    !slot.ask.closed &&
-    !!slot.ask.canSignOff;
   const contextHref = `${viewerPath(home.artifactId)}?thread=${encodeURIComponent(slot.threadId)}`;
 
   return (
@@ -537,18 +531,10 @@ function AskSlotCard({
               ? "Verification required — review and answer in context."
               : "Action ask — review and answer in context."}
           </p>
-        ) : canPickSignoff ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              data-ask-slot-option="ready"
-              disabled={myPick?.optionId === "ready"}
-              onClick={() => pickOption("ready")}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-[var(--oa-surface)] px-2.5 py-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {myPick?.optionId === "ready" ? "✓ Ready" : "Ready"}
-            </button>
-          </div>
+        ) : isSignoff ? (
+          <p data-ask-slot-readonly="" className={`m-0 ${TXT} ${MUTED}`}>
+            Sign-off (retired). Open the thread to read the recorded votes.
+          </p>
         ) : canPickStandard ? (
           <div className="flex flex-col gap-1.5">
             {slot.ask.role === "weigh" && myPickLabel && (

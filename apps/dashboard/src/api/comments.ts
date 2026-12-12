@@ -1131,22 +1131,6 @@ export const useWithdrawAsk = (id: string) =>
     ),
   );
 
-export const useReaskSplit = (id: string) =>
-  useRefetching(
-    id,
-    false,
-    false,
-    (v: { thread: string; comment: string; decider: string }, x) =>
-      api.send(
-        "POST",
-        R.commentAskDecider(id, v.thread, v.comment),
-        { reaskTo: v.decider },
-        CommentSchema,
-        undefined,
-        x,
-      ),
-  );
-
 export const usePassAsk = (id: string) =>
   useRefetching(
     id,

@@ -36,7 +36,17 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { FolderOpen, RadioIcon, Settings, Sparkles } from "lucide-react";
+import {
+  Archive,
+  FolderOpen,
+  Inbox as InboxIcon,
+  LayoutGrid,
+  RadioIcon,
+  Settings,
+  Share,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import {
   type ChangeEvent,
   type DragEvent,
@@ -102,55 +112,19 @@ import { UpdateChip, UpdateDot } from "./UpdateChip";
 import { UserAvatar } from "./UserAvatar";
 import { instanceUpdate, shouldNudge } from "./update";
 
-const icon = (d: string) => (
-  <svg
-    viewBox="0 0 16 16"
-    width="16"
-    height="16"
-    fill="none"
-    stroke="currentColor"
-    strokeWidth="1.5"
-    strokeLinecap="round"
-    strokeLinejoin="round"
-    aria-hidden="true"
-  >
-    <path d={d} />
-  </svg>
-);
+// #4525: every rail icon is a Lucide icon at one weight: 16px, stroke 1.75 on
+// Lucide's 24px grid (about 1.2px rendered), like the folder icons below.
+const RAIL_ICON = { size: 16, strokeWidth: 1.75, "aria-hidden": true } as const;
 const I = {
-  inbox: icon(
-    "M2.5 9.5V4a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v5.5M2.5 9.5h3l1 2h3l1-2h3M2.5 9.5V12a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V9.5",
-  ),
-  lib: icon("M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"),
-  share: icon("M10.5 5.5 13 8l-2.5 2.5M13 8H5a3 3 0 0 0-3 3"),
-  archive: icon("M2 3h12v3H2zM3.5 6v7h9V6M6 8h4"),
-  trash: icon("M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 7v4M9.5 7v4"),
-  // #1293: Lucide "radio", at the other icons' 16px and 1.5px stroke.
-  agents: (
-    <RadioIcon
-      size={16}
-      strokeWidth={1.5}
-      absoluteStrokeWidth
-      aria-hidden="true"
-    />
-  ),
-  gear: (
-    <Settings
-      size={16}
-      strokeWidth={1.5}
-      absoluteStrokeWidth
-      aria-hidden="true"
-    />
-  ),
-  memory: (
-    <Sparkles
-      size={15}
-      strokeWidth={1.9}
-      absoluteStrokeWidth
-      aria-hidden="true"
-      className="oa-memory-icon"
-    />
-  ),
+  inbox: <InboxIcon {...RAIL_ICON} />,
+  lib: <LayoutGrid {...RAIL_ICON} />,
+  share: <Share {...RAIL_ICON} />,
+  archive: <Archive {...RAIL_ICON} />,
+  trash: <Trash2 {...RAIL_ICON} />,
+  // #1293: Lucide "radio".
+  agents: <RadioIcon {...RAIL_ICON} />,
+  gear: <Settings {...RAIL_ICON} />,
+  memory: <Sparkles {...RAIL_ICON} className="oa-memory-icon" />,
 };
 
 /** Routes that render without the app shell (edge pages, viewer owns its chrome). */
@@ -953,12 +927,7 @@ function Sidebar({
                             aria-current="page"
                             onClick={(e) => go(e, `/f/${memoryProject.id}`)}
                           >
-                            <FolderOpen
-                              size={15}
-                              strokeWidth={1.5}
-                              absoluteStrokeWidth
-                              aria-hidden="true"
-                            />
+                            <FolderOpen {...RAIL_ICON} />
                             <span title={memoryProject.name}>
                               {memoryProject.name}
                             </span>

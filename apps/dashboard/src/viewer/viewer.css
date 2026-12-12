@@ -4583,6 +4583,59 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   cursor: not-allowed;
 }
 
+/* Design save error bar (#4139): same look as the Slides bar. */
+.oa-save-error-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--oa-danger-soft);
+  border-bottom: 1px solid var(--oa-danger);
+  color: var(--oa-danger);
+  font-size: 12.5px;
+  flex: none;
+}
+
+.oa-save-error-msg {
+  font-weight: 500;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.oa-save-error-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.oa-save-error-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.oa-save-error-btn.primary {
+  background: var(--oa-danger);
+  border-color: var(--oa-danger);
+  color: #ffffff;
+}
+
+.oa-save-error-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .oa-viewer[data-presenting] .oa-slides-filmstrip,
 .oa-viewer[data-presenting] .oa-slides-canvas-stage,
 .oa-viewer[data-presenting] .oa-slides-bottom-dock,
@@ -4716,4 +4769,258 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 .oa-doc-img-sug-badge.is-del {
   border-color: var(--oa-danger);
   color: var(--oa-danger);
+}
+
+/* Design HTML artboard chrome (#4246): shield chip, board kind badge, hint. */
+.oa-design-shield-chip {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--oa-border);
+  background: color-mix(in srgb, var(--oa-surface) 90%, transparent);
+  color: var(--oa-text-muted);
+  font-family: var(--oa-font-mono, ui-monospace, monospace);
+  font-weight: 500;
+  line-height: 1;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.oa-design-board-kind {
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--oa-accent) 45%, transparent);
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent);
+  font-family: var(--oa-font-mono, ui-monospace, monospace);
+  font-size: 0.8em;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+[data-html-dimmed] {
+  opacity: 0.58;
+  transition: opacity 0.15s ease;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) [data-html-dimmed] {
+    opacity: 0.45;
+  }
+}
+:root[data-theme="dark"] [data-html-dimmed] {
+  opacity: 0.45;
+}
+.oa-design-canvas-hint {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--oa-accent);
+  background: var(--oa-surface);
+  box-shadow: var(--oa-shadow-pill);
+  color: var(--oa-text);
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+/* Compact: keep clear of the top-right zoom control. */
+.oa-design-canvas-hint[data-compact] {
+  top: 56px;
+  flex-wrap: nowrap;
+  border-radius: 12px;
+  white-space: nowrap;
+}
+.oa-design-canvas-hint kbd {
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface-2);
+  font-family: var(--oa-font-mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* Virtualized HTML artboard card (#4246). */
+.oa-design-virt-card {
+  display: flex;
+  width: 100%;
+  min-height: 152px;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 16px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--oa-border);
+  background: var(--oa-surface-2);
+  text-align: left;
+  cursor: pointer;
+}
+.oa-design-virt-wire {
+  display: grid;
+  gap: 6px;
+}
+.oa-design-virt-bar {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--oa-divider);
+}
+.oa-design-virt-copy {
+  font-size: 11px;
+  color: var(--oa-text-muted);
+}
+.oa-design-board-kind-muted {
+  border-color: var(--oa-divider);
+  background: var(--oa-surface);
+  color: var(--oa-text-muted);
+}
+
+/* Design Present mode (#4246): full-bleed stage, one board, floating bar. */
+.oa-design-present-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px 20px 62px;
+  background: #050505;
+  color: #f3f4f6;
+  outline: none;
+}
+
+.oa-design-present-board {
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid #262c38;
+  background: var(--oa-surface);
+  color: var(--oa-text);
+}
+
+.oa-design-present-bar {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(24, 28, 35, 0.94);
+  border: 1px solid #323a48;
+  color: #e5e7eb;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.oa-design-present-bar button {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 999px;
+  color: inherit;
+  opacity: 0.8;
+}
+
+.oa-design-present-bar button:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.oa-design-present-bar button:disabled {
+  opacity: 0.35;
+}
+
+.oa-design-present-bar kbd {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #323a48;
+  font: 500 11px / 1.4 var(--oa-font-mono);
+}
+
+.oa-design-present-name {
+  opacity: 0.75;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oa-design-present-bar .oa-design-present-done {
+  padding: 0 12px;
+  background: rgba(255, 255, 255, 0.12);
+  font-weight: 600;
+}
+
+/* Design phone layout at 390px (#4246 Section 4): stepper and Done bar. */
+.oa-design-stepper {
+  position: absolute;
+  left: 50%;
+  bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 3.5rem);
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font-family: var(--oa-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+}
+.oa-design-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.oa-design-step-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.oa-design-done-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  color: var(--oa-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.oa-design-done-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text, #fff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
 }

@@ -1154,6 +1154,24 @@ export const tokens = sqliteTable("tokens", {
   scope: text("scope").notNull().default("full"),
 });
 
+// #3998 Slice 2: write-only stream keys, in their own table so code that does
+// not know them never authenticates one (see migration 0101). `epoch` is the
+// owner's session_epoch at mint: a bump (suspend, role change, identity reset)
+// ends the key for good.
+export const streamKeys = sqliteTable("stream_keys", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  label: text("label").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  streamName: text("stream_name").notNull(),
+  epoch: integer("epoch").notNull(),
+  createdAt: integer("created_at").notNull(),
+  lastUsedAt: integer("last_used_at"),
+  revokedAt: integer("revoked_at"),
+});
+
 // #1291 the bus: one row per machine a member approved through the device
 // flow. token_hash is the sha256 of its bus-only `oa_machine_...` token (the
 // token itself is never stored). Revoked rows stay (revoked_at) so the

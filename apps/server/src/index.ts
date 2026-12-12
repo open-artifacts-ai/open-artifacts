@@ -142,6 +142,14 @@ async function mcpWithPatUnguarded(
   const pat = await verifyPat(env, token, ctx);
   const row = pat ? await getUserWithEpoch(env, pat.userId) : null;
   if (!pat || !row) return mcpUnauthorized(env, undefined, endpoint);
+  // #3998: a stream key is write-only and bound to one stream; it never
+  // reaches the tools, on either endpoint.
+  if (pat.scope === "stream")
+    return errorJson(
+      403,
+      "insufficient_scope",
+      "This API key can only produce its own stream",
+    );
   const { user, sessionEpoch } = row;
   // Members only, never a capped caller (a guest, a restricted member): the
   // same rule as an OAuth grant (canConnect).

@@ -149,6 +149,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "mobile.apns_push": false,
       "viewer.top_nav_v2": false,
       "app.command_palette": false,
+      "billing.referral_invites": false,
     });
   });
 });
@@ -761,6 +762,7 @@ describe("GET /api/v1/me flags payload", () => {
       "mobile.apns_push": false,
       "viewer.top_nav_v2": false,
       "app.command_palette": false,
+      "billing.referral_invites": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

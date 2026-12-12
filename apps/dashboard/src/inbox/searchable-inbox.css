@@ -1126,6 +1126,11 @@
   cursor: pointer;
 }
 
+/* #4515: text shown only at the phone breakpoint (see the 640px block). */
+.oa-ib-mob-only {
+  display: none;
+}
+
 .oa-ib-mob-select-lbl {
   display: none;
   font-size: 12px;
@@ -1772,12 +1777,45 @@
   .oa-ib-mob-hide {
     display: none;
   }
+  .oa-ib-mob-only {
+    display: inline;
+  }
+  /* Visually hidden on phones, still the control's accessible name. */
+  .oa-ib-mob-sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  /* #4515 (Design micro-spec on the issue): title and compact controls share one
+     32px row; the ? shortcuts button is hidden (no keyboard on phones). */
   .oa-ib-head {
-    margin-bottom: 8px;
+    flex-wrap: nowrap;
+    min-height: 32px;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .oa-ib-title {
+    font-size: 20px;
+    font-weight: 600;
+    flex: none;
+  }
+  .oa-ib-head-actions {
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-width: 0;
   }
   .oa-ib-head-actions,
   .oa-ib-help-wrap {
     position: static;
+  }
+  .oa-ib-help-wrap {
+    display: none;
   }
   .oa-ib-help-popover {
     right: 0;
@@ -1785,17 +1823,17 @@
     width: min(260px, 100%);
     max-width: 100%;
   }
-  .oa-ib-seg button {
-    min-height: 40px;
-    padding: 4px 11px;
+  .oa-ib-seg {
+    height: 28px;
+    padding: 2px;
   }
-  .oa-ib-help-btn {
-    width: 40px;
-    height: 40px;
+  .oa-ib-seg button {
+    height: 22px;
+    padding: 0 8px;
   }
   .oa-ib-sort-trigger {
-    height: 40px;
-    padding: 0 10px;
+    height: 28px;
+    padding: 0 8px;
   }
   .oa-ib-sort-label {
     font-size: 12px;
@@ -1808,13 +1846,16 @@
     width: min(264px, calc(100% - 16px));
   }
   .oa-ib-tab-btn {
+    height: 34px;
     padding: 0 10px;
   }
   .oa-ib-saved-wrap {
     position: static;
+    padding-bottom: 0;
   }
   .oa-ib-saved-trigger {
-    min-height: 36px;
+    height: 28px;
+    gap: 4px;
     padding: 0 8px;
   }
   .oa-ib-saved-popover {
@@ -1824,11 +1865,11 @@
     max-width: none;
   }
   .oa-ib-filter-bar {
-    min-height: 44px;
+    min-height: 34px;
     padding: 2px 8px 2px 10px;
   }
   .oa-ib-search-input {
-    min-height: 40px;
+    min-height: 28px;
   }
   .oa-ib-preset-strip {
     flex-wrap: nowrap;
@@ -1841,8 +1882,9 @@
     display: none;
   }
   .oa-ib-preset-pill {
-    min-height: 34px;
-    padding: 0 11px;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
   }
   .oa-ib-saved-field {
     min-height: 40px;
@@ -1860,8 +1902,8 @@
     padding: 0 12px;
   }
   .oa-ib-pager-btn {
-    width: 36px;
-    height: 36px;
+    width: 28px;
+    height: 28px;
   }
   .oa-ib-away-toggle,
   .oa-ib-grp-toggle {

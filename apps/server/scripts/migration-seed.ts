@@ -80,6 +80,7 @@ export const SHAPE = {
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
+  stream_keys: 500, // #3998: write-only stream keys, a few members at most
   passkeys: 2_000, // #2263
   pick_assertions: 1_000,
   passkey_settings: 1_000,
@@ -1228,6 +1229,24 @@ export const RULES: Record<string, Rule> = {
         updates: c.int(2),
         created_at: c.time(),
         last_sent_at: null,
+      };
+    },
+  },
+  stream_keys: {
+    rows: (c) => Math.min(c.count("stream_keys"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        id: c.id("sk"),
+        user_id: u.id,
+        label: `stream key ${i}`,
+        token_hash: `${c.id("h")}sk${i}`,
+        stream_name: "metrics",
+        epoch: 0,
+        created_at: c.time(),
+        last_used_at: null,
+        revoked_at: null,
       };
     },
   },

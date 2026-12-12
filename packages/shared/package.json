@@ -22,6 +22,11 @@
       "types": "./dist/mocks/index.d.ts",
       "import": "./dist/mocks/index.js"
     },
+    "./streams": {
+      "types": "./dist/streams.d.ts",
+      "import": "./dist/streams.js",
+      "default": "./dist/streams.js"
+    },
     "./secrets": {
       "types": "./dist/secrets.d.ts",
       "import": "./dist/secrets.js",
