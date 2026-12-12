@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.461.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.460.0...v0.461.0) (2026-12-12)
+
+
+### Features
+
+* **design:** Present, Ask Agent and phone layout for HTML artboards ([#4246](https://github.com/open-artifacts-ai/open-artifacts/issues/4246) Slice 2b) ([#4535](https://github.com/open-artifacts-ai/open-artifacts/issues/4535)) ([5722286](https://github.com/open-artifacts-ai/open-artifacts/commit/5722286fb063bc1f7127a2fe39279f8751f100c2))
+* **referrals:** report owner first publish and agent connect to LoginGate (Refs open-artifacts-cloud[#883](https://github.com/open-artifacts-ai/open-artifacts/issues/883)) ([#4529](https://github.com/open-artifacts-ai/open-artifacts/issues/4529)) ([9651562](https://github.com/open-artifacts-ai/open-artifacts/commit/9651562fa274275a9237e493ab50d6fd3eff48b8))
+* **referrals:** Settings &gt; Plan & Invites and Library invite strip (cloud[#862](https://github.com/open-artifacts-ai/open-artifacts/issues/862) Slice 3) ([#4524](https://github.com/open-artifacts-ai/open-artifacts/issues/4524)) ([a5ac82c](https://github.com/open-artifacts-ai/open-artifacts/commit/a5ac82c5f1e5d3b382d0033d0b8243c2755405ca))
+* **streams:** write-only stream keys and oa-bus stream producer CLI ([#3998](https://github.com/open-artifacts-ai/open-artifacts/issues/3998) slice 2) ([#4532](https://github.com/open-artifacts-ai/open-artifacts/issues/4532)) ([98705f2](https://github.com/open-artifacts-ai/open-artifacts/commit/98705f27f46afb58550a581ac29afea9368ed6c8))
+
+
+### Bug Fixes
+
+* **test:** wait for the page facet option before Enter in the Decisions tab autocomplete test ([#4533](https://github.com/open-artifacts-ai/open-artifacts/issues/4533)) ([85f472c](https://github.com/open-artifacts-ai/open-artifacts/commit/85f472c34be37bd04326bf7b37f8767ec4ba3cfb))
+
 ## [0.460.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.459.1...v0.460.0) (2026-12-12)
 
 
