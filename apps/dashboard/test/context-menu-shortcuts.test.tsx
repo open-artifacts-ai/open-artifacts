@@ -1,7 +1,13 @@
 import { DEFAULT_RUNTIME_FLAGS } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  type ContextMenuSpec,
+  LibraryContextMenuProvider,
+  useLibraryContextMenu,
+} from "../src/library/ContextMenu";
 import { arts, installHarness, mount, server } from "./harness";
 
 installHarness();
@@ -34,198 +40,230 @@ function enableFlags() {
   server.use(...handlers);
 }
 
+function AutoOpenMenu({ spec }: { spec: ContextMenuSpec }) {
+  const { openMenu } = useLibraryContextMenu();
+  useEffect(() => {
+    openMenu(spec);
+  }, [openMenu, spec]);
+  return null;
+}
+
+function renderOpenMenu(spec: ContextMenuSpec) {
+  setViewport(1280, 900);
+  return render(
+    <LibraryContextMenuProvider>
+      <AutoOpenMenu spec={spec} />
+    </LibraryContextMenuProvider>,
+  );
+}
+
+function buildSpySpec(overrides?: { disabledIds?: string[] }) {
+  const disabled = new Set(overrides?.disabledIds ?? []);
+  const spies = {
+    open: vi.fn(),
+    edit: vi.fn(),
+    rename: vi.fn(),
+    move: vi.fn(),
+    share: vi.fn(),
+    copy: vi.fn(),
+    archive: vi.fn(),
+    del: vi.fn(),
+  };
+  const spec: ContextMenuSpec = {
+    targetId: "artifact:test-1",
+    title: "Quarterly Memo",
+    metaLabel: "Artifact",
+    anchor: { x: 100, y: 100 },
+    mode: "menu",
+    groups: [
+      [
+        {
+          id: "open",
+          label: "Open",
+          icon: null,
+          shortcut: "Enter",
+          disabled: disabled.has("open"),
+          onSelect: spies.open,
+        },
+        {
+          id: "edit",
+          label: "Edit",
+          icon: null,
+          shortcut: "E",
+          disabled: disabled.has("edit"),
+          onSelect: spies.edit,
+        },
+        {
+          id: "rename",
+          label: "Rename…",
+          icon: null,
+          shortcut: "F2",
+          disabled: disabled.has("rename"),
+          onSelect: spies.rename,
+        },
+        {
+          id: "move",
+          label: "Move to folder…",
+          icon: null,
+          shortcut: "M",
+          disabled: disabled.has("move"),
+          onSelect: spies.move,
+        },
+        {
+          id: "share",
+          label: "Share…",
+          icon: null,
+          shortcut: "S",
+          disabled: disabled.has("share"),
+          onSelect: spies.share,
+        },
+        {
+          id: "copy",
+          label: "Copy link",
+          icon: null,
+          shortcut: "C",
+          disabled: disabled.has("copy"),
+          onSelect: spies.copy,
+        },
+      ],
+      [
+        {
+          id: "archive",
+          label: "Archive",
+          icon: null,
+          shortcut: "A",
+          disabled: disabled.has("archive"),
+          onSelect: spies.archive,
+        },
+        {
+          id: "delete",
+          label: "Delete",
+          icon: null,
+          shortcut: "⌫",
+          danger: true,
+          disabled: disabled.has("delete"),
+          onSelect: spies.del,
+        },
+      ],
+    ],
+  };
+  return { spec, spies };
+}
+
 afterEach(() => {
   vi.useRealTimers();
   setViewport(origInnerWidth, origInnerHeight);
 });
 
-async function openArtifactContextMenu() {
-  const a0 = arts[0];
-  const titleLink = await screen.findByRole("link", { name: a0?.title });
-  const card = titleLink.closest("article") as HTMLElement;
-  fireEvent.contextMenu(card, { clientX: 200, clientY: 200 });
-  const menu = await screen.findByRole("menu", {
-    name: `Actions for ${a0?.title}`,
-  });
-  return { menu, card };
-}
-
 describe("Context menu keyboard shortcuts (#4472)", () => {
-  it("pressing E triggers Edit and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
+  const cases: Array<
+    [string, string, keyof ReturnType<typeof buildSpySpec>["spies"]]
+  > = [
+    ["e", "Edit (lowercase e)", "edit"],
+    ["E", "Edit (uppercase E without Shift, e.g. Caps Lock)", "edit"],
+    ["F2", "Rename (F2)", "rename"],
+    ["m", "Move to folder (m)", "move"],
+    ["s", "Share (s)", "share"],
+    ["c", "Copy link (c)", "copy"],
+    ["a", "Archive (a)", "archive"],
+    ["Backspace", "Delete (Backspace -> ⌫)", "del"],
+    ["Delete", "Delete (Delete -> ⌫)", "del"],
+  ];
 
-    const editItem = within(menu).queryByRole("menuitem", { name: /^Edit$/i });
-    if (!editItem) return;
+  for (const [key, label, spyKey] of cases) {
+    it(`triggers ${label} and closes menu`, async () => {
+      const { spec, spies } = buildSpySpec();
+      renderOpenMenu(spec);
+      const menu = await screen.findByRole("menu", {
+        name: "Actions for Quarterly Memo",
+      });
+
+      fireEvent.keyDown(menu, { key });
+
+      expect(spies[spyKey]).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    });
+  }
+
+  it("ignores disabled items and leaves menu open", async () => {
+    const { spec, spies } = buildSpySpec({
+      disabledIds: ["edit", "rename", "delete"],
+    });
+    renderOpenMenu(spec);
+    const menu = await screen.findByRole("menu", {
+      name: "Actions for Quarterly Memo",
+    });
 
     fireEvent.keyDown(menu, { key: "e" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("pressing F2 triggers Rename and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    const renameItem = within(menu).queryByRole("menuitem", {
-      name: /Rename…/i,
-    });
-    if (!renameItem) return;
-
     fireEvent.keyDown(menu, { key: "F2" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-    await screen.findByRole("dialog", { name: "Rename page" });
-  });
-
-  it("pressing M triggers Move to folder and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    const moveItem = within(menu).queryByRole("menuitem", {
-      name: /Move to folder…/i,
-    });
-    if (!moveItem) return;
-
-    fireEvent.keyDown(menu, { key: "m" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("pressing S triggers Share and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    const shareItem = within(menu).queryByRole("menuitem", {
-      name: /Share…/i,
-    });
-    if (!shareItem) return;
-
-    fireEvent.keyDown(menu, { key: "s" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("pressing C triggers Copy link and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    fireEvent.keyDown(menu, { key: "c" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("pressing A triggers Archive and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    const archiveItem = within(menu).queryByRole("menuitem", {
-      name: /Archive/i,
-    });
-    if (!archiveItem) return;
-
-    fireEvent.keyDown(menu, { key: "a" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("pressing Backspace triggers Delete and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    const deleteItem = within(menu).queryByRole("menuitem", {
-      name: /Delete/i,
-    });
-    if (!deleteItem) return;
-
     fireEvent.keyDown(menu, { key: "Backspace" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+
+    expect(spies.edit).not.toHaveBeenCalled();
+    expect(spies.rename).not.toHaveBeenCalled();
+    expect(spies.del).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
   });
 
-  it("pressing Delete also triggers the ⌫ shortcut item and closes menu", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    const deleteItem = within(menu).queryByRole("menuitem", {
-      name: /Delete/i,
+  it("ignores modifier combos (Cmd/Ctrl/Alt/Shift) and key repeat", async () => {
+    const { spec, spies } = buildSpySpec();
+    renderOpenMenu(spec);
+    const menu = await screen.findByRole("menu", {
+      name: "Actions for Quarterly Memo",
     });
-    if (!deleteItem) return;
-
-    fireEvent.keyDown(menu, { key: "Delete" });
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
-  });
-
-  it("ignores shortcuts when modifier keys are held (Cmd+C, Ctrl+C, Alt+A)", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
 
     fireEvent.keyDown(menu, { key: "c", metaKey: true });
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-
     fireEvent.keyDown(menu, { key: "c", ctrlKey: true });
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-
     fireEvent.keyDown(menu, { key: "a", altKey: true });
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-  });
-
-  it("Enter still activates the focused menu item, not the Enter-hinted Open item", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    fireEvent.keyDown(menu, { key: "ArrowDown" });
-    const focusedEl = document.activeElement;
-    expect(focusedEl).toBeTruthy();
-
-    // Enter should NOT be intercepted by shortcut handler
-    // (our code explicitly skips Enter and Space)
-    fireEvent.keyDown(focusedEl as HTMLElement, { key: "Enter" });
-  });
-
-  it("Space is not intercepted by shortcut handler", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
-    fireEvent.keyDown(menu, { key: "ArrowDown" });
-    fireEvent.keyDown(menu, { key: " " });
-    // Just verify Space does not crash or trigger an unrelated shortcut
-  });
-
-  it("shift+letter does NOT trigger shortcut (avoids ambiguity)", async () => {
-    setViewport(1280, 900);
-    enableFlags();
-    mount("/");
-    await screen.findByRole("heading", { level: 1, name: "Library" });
-    const { menu } = await openArtifactContextMenu();
-
     fireEvent.keyDown(menu, { key: "E", shiftKey: true });
+    fireEvent.keyDown(menu, { key: "Backspace", repeat: true });
+
+    expect(spies.copy).not.toHaveBeenCalled();
+    expect(spies.archive).not.toHaveBeenCalled();
+    expect(spies.edit).not.toHaveBeenCalled();
+    expect(spies.del).not.toHaveBeenCalled();
     expect(screen.getByRole("menu")).toBeInTheDocument();
+  });
+
+  it("does not hijack Enter or Space away from the focused menuitem", async () => {
+    const { spec, spies } = buildSpySpec();
+    renderOpenMenu(spec);
+    const menu = await screen.findByRole("menu", {
+      name: "Actions for Quarterly Memo",
+    });
+
+    // Move focus to the second item ("Edit"), leaving "Open" (shortcut: Enter) unfocused.
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    const editBtn = screen.getByRole("menuitem", { name: /Edit/ });
+    expect(document.activeElement).toBe(editBtn);
+
+    // keyDown(Enter) and keyDown(Space) on the focused item must NOT fire Open ("Enter" hint).
+    fireEvent.keyDown(editBtn, { key: "Enter" });
+    fireEvent.keyDown(editBtn, { key: " " });
+    expect(spies.open).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    // Native button click (triggered by browser on Enter/Space) activates the focused item.
+    fireEvent.click(editBtn);
+    expect(spies.edit).toHaveBeenCalledTimes(1);
+    expect(spies.open).not.toHaveBeenCalled();
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("works end-to-end on a real Library artifact context menu", async () => {
+    setViewport(1280, 900);
+    enableFlags();
+    mount("/");
+    await screen.findByRole("heading", { level: 1, name: "Library" });
+    const a0 = arts[0];
+    const titleLink = await screen.findByRole("link", { name: a0?.title });
+    const card = titleLink.closest("article") as HTMLElement;
+    fireEvent.contextMenu(card, { clientX: 200, clientY: 200 });
+    const menu = await screen.findByRole("menu", {
+      name: `Actions for ${a0?.title}`,
+    });
+
+    // Copy link ("C") is always present and enabled on artifact cards.
+    fireEvent.keyDown(menu, { key: "c" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });

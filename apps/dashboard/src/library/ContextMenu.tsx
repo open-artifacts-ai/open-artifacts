@@ -917,20 +917,27 @@ function ContextMenuPopover({
     } else if (e.key === "Tab") {
       onClose({ restoreFocus: false });
     } else if (
+      !e.repeat &&
       !e.metaKey &&
       !e.ctrlKey &&
       !e.altKey &&
+      !e.shiftKey &&
       !e.nativeEvent?.isComposing &&
       e.key !== "Enter" &&
-      e.key !== " "
+      e.key !== " " &&
+      !(
+        e.target instanceof HTMLElement &&
+        (e.target.tagName === "INPUT" ||
+          e.target.tagName === "TEXTAREA" ||
+          e.target.isContentEditable)
+      )
     ) {
       const matched = flatItems.find((item) => {
         if (!item.shortcut || item.disabled) return false;
         const sc = item.shortcut;
         if (sc === "⌫") return e.key === "Backspace" || e.key === "Delete";
-        if (sc.startsWith("F") && sc.length > 1) return e.key === sc;
-        if (sc.length === 1)
-          return e.key.toLowerCase() === sc.toLowerCase() && !e.shiftKey;
+        if (/^F\d{1,2}$/.test(sc)) return e.key === sc;
+        if (sc.length === 1) return e.key.toLowerCase() === sc.toLowerCase();
         return false;
       });
       if (matched) {
