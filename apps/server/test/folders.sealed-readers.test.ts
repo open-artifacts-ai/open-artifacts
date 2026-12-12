@@ -188,7 +188,9 @@ describe("the inbox", () => {
     expect(ids).not.toContain(sealedPage);
     expect(JSON.stringify(items)).not.toContain("memory");
     // The count reads the same filter: only the open page's ask.
-    expect(await needsYouCount(E, callerOf(ed.member) as never)).toBe(1);
+    expect(
+      (await needsYouCount(E, callerOf(ed.member) as never)).needsYou,
+    ).toBe(1);
     // The owner's own Memory is still theirs: an ask to the owner would list.
   });
 });
