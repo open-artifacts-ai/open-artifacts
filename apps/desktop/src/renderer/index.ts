@@ -44,6 +44,7 @@ export {
   DesktopShell,
   type DesktopShellProps,
 } from "./DesktopShell.tsx";
+export { detectNativeChrome, type NativeChrome } from "./native-chrome.ts";
 export type {
   ConnectorItemState,
   ConnectorUiStatus,

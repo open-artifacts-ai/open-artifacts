@@ -60,11 +60,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       | null = null;
     let permissionCheckHandler: (() => boolean) | null = null;
     let windowCreated = 0;
+    const windowOptions: Array<Record<string, unknown>> = [];
+    const insertCSS = vi.fn(async (_css: string) => "css-key");
     const quit = vi.fn();
     const focus = vi.fn();
     const show = vi.fn();
     const webContentsObj = {
       send: vi.fn(),
+      insertCSS,
       on(event: string, fn: (...args: unknown[]) => void) {
         const list = webContentsListeners.get(event) ?? [];
         list.push(fn);
@@ -113,8 +116,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       BrowserWindow: class MockBrowserWindow {
         contentView = { addChildView: vi.fn(), removeChildView: vi.fn() };
         webContents = webContentsObj;
-        constructor() {
+        constructor(options: Record<string, unknown>) {
           windowCreated += 1;
+          windowOptions.push(options);
         }
         loadURL = vi.fn(async () => {});
         minimize = vi.fn();
@@ -172,6 +176,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       focus,
       show,
       getWindowCreated: () => windowCreated,
+      windowOptions,
+      insertCSS,
       getChromeWindowOpenHandler: () => chromeWindowOpenHandler,
       getPermissionRequestHandler: () => permissionRequestHandler,
       getPermissionCheckHandler: () => permissionCheckHandler,
@@ -994,5 +1000,50 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();
     }
+  });
+
+  it("places the real macOS window buttons in the 40px title bar and tells the renderer how much room they take, and leaves other platforms alone", async () => {
+    const boot = async (
+      platform: NodeJS.Platform,
+      macSystemVersion?: string,
+    ) => {
+      const mock = makeMockElectron({ singleInstanceLock: true });
+      const booted = await bootElectronDesktop(mock.electron, {
+        platform,
+        macSystemVersion,
+      });
+      expect(booted).not.toBeNull();
+      for (const fn of mock.webContentsListeners.get("dom-ready") ?? []) fn();
+      for (const fn of mock.appListeners.get("will-quit") ?? []) fn();
+      return mock;
+    };
+
+    // macOS 26 draws 14pt buttons 9pt apart: centered at y 13, 60px wide.
+    const tahoe = await boot("darwin", "26.1.0");
+    expect(tahoe.windowOptions[0]).toMatchObject({
+      frame: false,
+      titleBarStyle: "hiddenInset",
+      trafficLightPosition: { x: 14, y: 13 },
+    });
+    expect(tahoe.insertCSS).toHaveBeenCalledWith(
+      ":root{--oa-native-lights-width:60px}",
+    );
+
+    // Earlier releases draw 12pt buttons 8pt apart: centered at y 14, 52px wide.
+    const sequoia = await boot("darwin", "15.6.1");
+    expect(sequoia.windowOptions[0]).toMatchObject({
+      trafficLightPosition: { x: 14, y: 14 },
+    });
+    expect(sequoia.insertCSS).toHaveBeenCalledWith(
+      ":root{--oa-native-lights-width:52px}",
+    );
+
+    const windows = await boot("win32");
+    expect(windows.windowOptions[0]).toMatchObject({
+      frame: false,
+      titleBarStyle: "hidden",
+    });
+    expect(windows.windowOptions[0]).not.toHaveProperty("trafficLightPosition");
+    expect(windows.insertCSS).not.toHaveBeenCalled();
   });
 });

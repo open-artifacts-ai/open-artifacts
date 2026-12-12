@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
 import { type DesktopChromeScreen, DesktopShell } from "./DesktopShell.tsx";
+import { detectNativeChrome } from "./native-chrome.ts";
 import type {
   ConnectorItemState,
   ConnectorUiStatus,
@@ -287,6 +288,7 @@ export interface DesktopAppProps {
  */
 export function DesktopApp({ bridge }: DesktopAppProps) {
   const [os] = useState<DesktopOs>(detectOs);
+  const [nativeChrome] = useState(() => detectNativeChrome(os));
   const [theme, setTheme] = useState<DesktopTheme>(detectTheme);
   const [screen, setScreen] = useState<DesktopChromeScreen>("signin");
   const [signInMode, setSignInMode] = useState<SignInMode>("input");
@@ -552,6 +554,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     <DesktopShell
       os={os}
       theme={theme}
+      nativeChrome={nativeChrome}
       screen={screen}
       signInMode={signInMode}
       signInServerError={signInError}

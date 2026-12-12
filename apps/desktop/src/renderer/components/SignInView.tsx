@@ -2,6 +2,7 @@ import { type ChangeEvent, type FormEvent, useState } from "react";
 import type { DesktopOs, DesktopTheme, SignInMode } from "../types.ts";
 import { resolveWorkspaceAddress } from "../workspace-address.ts";
 import { OaMark, UiIcon } from "./Icons.tsx";
+import { SoloShell } from "./SoloShell.tsx";
 
 export interface SignInViewProps {
   os: DesktopOs;
@@ -23,9 +24,10 @@ export interface SignInViewProps {
 }
 
 /**
- * First-run Multi-Tenant Workspace Address Sign-In window ported verbatim from
- * Edge-States Companion DoR v4 #1 (`8JEC9LSv77PPVd8a`):
- * Hosted Slug, Custom Domain, Browser Handoff, Unreachable Error, and Cancelled.
+ * First-run Multi-Tenant Workspace Address Sign-In ported from Edge-States
+ * Companion DoR #1 (`8JEC9LSv77PPVd8a`): the v4 card body (Hosted Slug, Custom
+ * Domain, Browser Handoff, Unreachable Error, and Cancelled) inside the v5
+ * full-window shell, with no title bar of its own.
  */
 export function SignInView({
   os,
@@ -82,51 +84,15 @@ export function SignInView({
     waitingOrigin || (res.status === "valid" ? res.url : currentInput.trim());
 
   return (
-    <section
-      className="oa-win solo signin"
-      data-os={os}
-      data-theme={theme}
-      aria-label="Sign in to Open Artifacts"
+    <SoloShell
+      os={os}
+      theme={theme}
+      label="Sign in to Open Artifacts"
+      className="signin"
+      onWindowMinimize={onWindowMinimize}
+      onWindowMaximize={onWindowMaximize}
+      onWindowClose={onWindowClose}
     >
-      <header className="oa-titlebar">
-        <div className="oa-tb-left">
-          <div className="oa-mac-lights" aria-hidden="true">
-            <span className="oa-ml r" />
-            <span className="oa-ml y" />
-            <span className="oa-ml g" />
-          </div>
-          <span style={{ fontWeight: 600, fontSize: 12.5 }}>
-            Open Artifacts
-          </span>
-        </div>
-        <div className="oa-win-ctl">
-          <button
-            type="button"
-            aria-label="Minimize window"
-            disabled={!onWindowMinimize}
-            onClick={onWindowMinimize}
-          >
-            &#8722;
-          </button>
-          <button
-            type="button"
-            aria-label="Maximize window"
-            disabled={!onWindowMaximize}
-            onClick={onWindowMaximize}
-          >
-            &#9633;
-          </button>
-          <button
-            type="button"
-            aria-label="Close window"
-            disabled={!onWindowClose}
-            onClick={onWindowClose}
-          >
-            &#10005;
-          </button>
-        </div>
-      </header>
-
       {isWaiting ? (
         <div className="oa-solo-body signin-waiting">
           <div className="oa-app-tile">
@@ -294,6 +260,6 @@ export function SignInView({
           </footer>
         </>
       )}
-    </section>
+    </SoloShell>
   );
 }
