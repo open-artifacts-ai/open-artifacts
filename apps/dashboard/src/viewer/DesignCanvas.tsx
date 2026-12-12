@@ -72,6 +72,11 @@ import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
+import {
+  type DesignAskAnchor,
+  DesignAskComposer,
+  DesignAskTrigger,
+} from "./DesignAskAgent";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
 import { DesignInlineEditor } from "./DesignInlineEditor";
 import { DesignInstanceProperties } from "./DesignInstanceProperties";
@@ -477,6 +482,7 @@ export function DesignCanvas({
   const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
   const [presenting, setPresenting] = useState(false);
+  const [askAnchor, setAskAnchor] = useState<DesignAskAnchor | null>(null);
   const [presentIndex, setPresentIndex] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a frame stays active only on the page it was activated on.
   useEffect(() => {
@@ -508,6 +514,49 @@ export function DesignCanvas({
     artboards.find((artboard) =>
       visibleLayers(artboard).some((item) => item.id === selection.element),
     )?.id;
+  const askBoard =
+    artboards.find(({ id }) => id === selectedArtboard) ?? artboards[0];
+  const askAllowed =
+    htmlEnabled &&
+    !compact &&
+    editable &&
+    comments.enabled &&
+    comments.canComment &&
+    !!askBoard;
+  const toggleAsk = () => {
+    if (!askAllowed || !askBoard) return;
+    setAskAnchor((open) =>
+      open
+        ? null
+        : {
+            artboardId: askBoard.id,
+            artboardName: askBoard.name,
+            elementId: element?.id ?? null,
+            elementLabel: label ?? null,
+          },
+    );
+  };
+  const toggleAskRef = useRef(toggleAsk);
+  toggleAskRef.current = toggleAsk;
+  useEffect(() => {
+    if (!askAllowed) {
+      setAskAnchor(null);
+      return;
+    }
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "j"
+      ) {
+        e.preventDefault();
+        toggleAskRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [askAllowed]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: leaving the captured workspace scope cancels measurement.
   useEffect(() => {
@@ -3733,6 +3782,15 @@ export function DesignCanvas({
               )}
           </div>
         )}
+        {askAllowed && askAnchor && (
+          <DesignAskComposer
+            artifactId={artifactId}
+            guest={comments.guest}
+            canMention={comments.canMention}
+            anchor={askAnchor}
+            onClose={() => setAskAnchor(null)}
+          />
+        )}
         <div
           className={
             htmlEnabled && !compact
@@ -3856,6 +3914,12 @@ export function DesignCanvas({
                             setPresenting(true);
                           }
                         : undefined,
+                      ask: askAllowed ? (
+                        <DesignAskTrigger
+                          open={!!askAnchor}
+                          onToggle={toggleAsk}
+                        />
+                      ) : undefined,
                     }
                   : undefined
               }
