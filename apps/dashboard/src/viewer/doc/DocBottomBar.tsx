@@ -25,6 +25,7 @@ import {
   TooltipTrigger,
 } from "@oa/ui/shadcn";
 import type { Editor } from "@tiptap/core";
+import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEditorState } from "@tiptap/react";
 import {
   Check,
@@ -57,7 +58,11 @@ import { BUS_POLL_MS, useArtifact } from "../../api/queries";
 import { useFlag } from "../../api/useFlag";
 import { AppMark } from "../../bus/AgentApp";
 import { trackViewportVar, useKeyboardOpen } from "../comments/viewport";
-import { insertDocImage } from "./DocImageNode";
+import {
+  DOC_ASK_AGENT_EVENT,
+  docImageSource,
+  insertDocImage,
+} from "./DocImageNode";
 import { LINK_REFUSED, toAllowedHref } from "./extensions";
 import type { DocMode } from "./suggestions";
 import { ariaShortcut, LINK_KEYS, shortcutText } from "./Toolbar";
@@ -125,6 +130,29 @@ export function extractAskAnchor(
   const { state } = editor;
   let { from, to } = state.selection;
   const docSize = state.doc.content.size;
+
+  // A selected image anchors on its doc.md line, like a block of text (#4400).
+  const picked = (state.selection as { node?: PMNode }).node;
+  if (picked?.type.name === "docImage" && picked.attrs.imageId) {
+    const exact = docImageSource(picked.attrs.alt, picked.attrs.imageId);
+    const before = state.doc.textBetween(
+      Math.max(0, from - ANCHOR_LIMITS.context),
+      from,
+      " ",
+    );
+    const after = state.doc.textBetween(
+      to,
+      Math.min(docSize, to + ANCHOR_LIMITS.context),
+      " ",
+    );
+    return {
+      kind: "block",
+      label: `Image: "${truncateLabel(picked.attrs.alt || picked.attrs.caption || "Untitled image")}"`,
+      exact: exact.slice(0, ANCHOR_LIMITS.exact),
+      prefix: before.slice(-ANCHOR_LIMITS.context),
+      suffix: after.slice(0, ANCHOR_LIMITS.context),
+    };
+  }
 
   // If the DOM selection inside the editor is non-empty before ProseMirror's
   // selectionchange observer has flushed, resolve it directly.
@@ -1243,6 +1271,13 @@ export function DocBottomBar({
     },
     [askReady, editor, isEmptyDoc, scheduleFocus],
   );
+
+  // The selected image's Ask Agent button opens the composer on it (#4400).
+  useEffect(() => {
+    const onAsk = () => openAsk("button");
+    window.addEventListener(DOC_ASK_AGENT_EVENT, onAsk);
+    return () => window.removeEventListener(DOC_ASK_AGENT_EVENT, onAsk);
+  }, [openAsk]);
 
   const closeAsk = useCallback(
     (restoreFocus?: "editor" | "trigger") => {

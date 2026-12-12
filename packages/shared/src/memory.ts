@@ -358,6 +358,20 @@ export const MemorySearchInputSchema = z
   .strict();
 export type MemorySearchInput = z.infer<typeof MemorySearchInputSchema>;
 
+/**
+ * The `/memory/mcp` connection reaches only the owner's private Memory folder,
+ * so its `memory_search` advertises only that scope (#4452). The server still
+ * refuses the others if a client sends them anyway.
+ */
+export const MemoryOnlySearchInputSchema = z
+  .object({
+    q: z.string().trim().min(1).max(500),
+    scopes: z.array(z.literal("memory")).min(1).max(1).optional(),
+    project: ProjectKeySchema.optional(),
+    limit: z.number().int().min(1).max(30).optional(),
+  })
+  .strict();
+
 export const MemoryReadInputSchema = z
   .object({
     kind: z.enum(["memory", "artifact", "thread", "decision"]),
@@ -519,6 +533,11 @@ export interface MemorySearchHit {
 export interface MemorySearchOutput {
   query: string;
   hits: MemorySearchHit[];
+  /**
+   * "hybrid": meaning and keyword lists were fused. "keyword": keywords only,
+   * because recall by meaning is not set up, is paused, or failed for this call.
+   */
+  recall: "hybrid" | "keyword";
 }
 
 export interface MemoryReadComment {

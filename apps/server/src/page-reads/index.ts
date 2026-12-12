@@ -334,6 +334,7 @@ export {
   rejectMemoryAlwaysOnProposal,
 } from "./memory-always-on.js";
 export { memoryRead, memorySearch } from "./memory-l2.js";
+export { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 export {
   isScopeCap,
   scopeCapStatements,
