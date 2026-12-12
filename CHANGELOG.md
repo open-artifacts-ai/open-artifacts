@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.448.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.447.0...v0.448.0) (2026-12-12)
+
+
+### Features
+
+* **docs:** copy image assets when a doc is forked or copied ([#4482](https://github.com/open-artifacts-ai/open-artifacts/issues/4482)) ([47bf539](https://github.com/open-artifacts-ai/open-artifacts/commit/47bf53937cf0d2c4f41b9aadd000b131e370c3f2))
+
+
+### Bug Fixes
+
+* **test:** pin system time in pause-notification test ([#4476](https://github.com/open-artifacts-ai/open-artifacts/issues/4476)) ([#4481](https://github.com/open-artifacts-ai/open-artifacts/issues/4481)) ([0b0bf54](https://github.com/open-artifacts-ai/open-artifacts/commit/0b0bf544ab15b3e233ec882018427f6c528686d4))
+
 ## [0.447.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.446.1...v0.447.0) (2026-12-12)
 
 

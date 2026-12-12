@@ -197,6 +197,9 @@ describe("Settings › Notifications (step 3)", () => {
   });
 
   it("Pause sets a time, says when it ends, and Resume clears it", async () => {
+    // Pin to a fixed time so the formatted "Paused until HH:MM" is deterministic
+    // and never flakes across a minute boundary (#4476).
+    vi.setSystemTime(new Date(2026, 5, 15, 14, 0, 0, 0));
     server.use(...createHandlers({ events, forYou: "mixed" }));
     await page();
     const puts = calls("PUT");
