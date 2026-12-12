@@ -4,6 +4,7 @@ import { FlaskConical } from "lucide-react";
 import { type ReactNode, useEffect } from "react";
 import { hasFeature } from "../api/contract";
 import { useLoginSettings } from "../api/loginSettings";
+import { useReferralsOn } from "../api/referrals";
 import { useFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
 import { useMachinesAccess } from "../bus/access";
@@ -144,6 +145,8 @@ export function SettingsLayout() {
   // top-level Agents page, so its Settings tab goes away when the flag is on.
   const agentsConsolidated = useFlag("agents.consolidated_view");
   const labs = useFlag(LABS_EARLY_ACCESS_FLAG);
+  // cloud#862 Slice 3 (Design of Record zM5vcdAGCiDCTQP8): the owner's tab.
+  const invites = useReferralsOn();
   const login = useLoginSettings(
     role === "owner" || role === "admin",
   ).isSuccess;
@@ -197,7 +200,7 @@ export function SettingsLayout() {
                 data-icon="flask-conical"
               />
             )}
-            {t.label}
+            {t.plan && invites ? "Plan & Invites" : t.label}
             {t.to === "/settings/members" && departed.length > 0 && (
               <AttentionDot />
             )}

@@ -82,6 +82,10 @@ import { z } from "zod";
  * to Web Push (#4453 Slice 2). Off, the `/api/v1/me/push/apns` routes 404, no
  * APNs request is ever sent, and Settings > Notifications lists no iPhones
  * (fail closed). It also needs the four APNS_* secrets.
+ * `billing.referral_invites`: Settings > Plan & Invites and the Library invite
+ * strip (open-artifacts-cloud#862 Slice 3): six invites per owner that earn
+ * free months. Hosted only, owner only. Off, the `/api/v1/referrals` routes
+ * 404 and neither surface renders (fail closed).
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -131,6 +135,8 @@ export const MOBILE_APNS_PUSH_FLAG = "mobile.apns_push" as const;
 export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 /** Runtime flag key for the global command palette, Cmd+K / Ctrl+K (#4513). Off by default; off, nothing mounts. */
 export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
+/** Runtime flag key for referral invites that earn free months (cloud#862). */
+export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -170,6 +176,7 @@ export const RUNTIME_FLAGS = [
   MOBILE_APNS_PUSH_FLAG,
   VIEWER_TOP_NAV_V2_FLAG,
   APP_COMMAND_PALETTE_FLAG,
+  REFERRAL_INVITES_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -234,6 +241,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [MOBILE_APNS_PUSH_FLAG]: false,
   [VIEWER_TOP_NAV_V2_FLAG]: false,
   [APP_COMMAND_PALETTE_FLAG]: false,
+  [REFERRAL_INVITES_FLAG]: false,
 };
 
 /**
@@ -277,6 +285,7 @@ export const RuntimeFlagsSchema = z.object({
   [MOBILE_APNS_PUSH_FLAG]: z.boolean().default(false),
   [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
+  [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -456,6 +465,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [MOBILE_APNS_PUSH_FLAG]: { tier: "internal" },
   [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
+  [REFERRAL_INVITES_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */
