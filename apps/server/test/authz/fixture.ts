@@ -109,7 +109,12 @@ export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   // #1499, #3488, #3526, #3929, #3996, #4363, #4005, #4142, #4143, #4145, #4308, #4263: runtime-flagged surfaces are off in production;
   // the authz matrix proves every route's policy with the flags on.
   FLAG_OVERRIDES:
-    "folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true,library.pins=true,artifacts.attachments=true,artifacts.relink_agent=true,docs.images=true,artifacts.react_runtime=true",
+    "folders.enabled=true,design.enabled=true,slides.enabled=true,slides.manual_edit=true,artifacts.pdf_export=true,artifacts.esigning=true,inbox.search_v2=true,artifacts.inline_edit=true,docs.suggesting_and_ask_bar=true,labs.early_access=true,library.pins=true,artifacts.attachments=true,artifacts.relink_agent=true,docs.images=true,artifacts.react_runtime=true,mobile.apns_push=true",
+  // #4453: the APNs routes need all four secrets (fixture values; nothing is sent).
+  APNS_KEY_P8: "fixture",
+  APNS_KEY_ID: "FIXTUREKEY",
+  APNS_TEAM_ID: "FIXTURETEAM",
+  APNS_BUNDLE_ID: "ai.openartifacts.app",
   ...(HOSTED_RUN ? STAGING_SETTINGS : {}),
   ...mail.env,
   RL_ANON: ADMIT as never,
@@ -814,6 +819,18 @@ export async function buildWorld(): Promise<World> {
           id,
           u(who),
           `https://push.invalid/${id}`,
+          Date.now(),
+        );
+      return id;
+    },
+    apnsDeviceId: async (who) => {
+      const id = newId();
+      if (TRAITS[who].session)
+        await run(
+          "insert into apns_devices (id, user_id, device_token, environment, bundle_id, created_at) values (?, ?, ?, 'production', 'ai.openartifacts.app', ?)",
+          id,
+          u(who),
+          id.padEnd(64, "a"),
           Date.now(),
         );
       return id;

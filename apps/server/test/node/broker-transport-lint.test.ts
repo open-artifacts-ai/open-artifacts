@@ -46,6 +46,8 @@ const FETCHES: Record<string, string> = {
     "PostHog capture (activation #2479 & MCP tracking #4251): hosted only, only with a POSTHOG_KEY secret; never a broker",
   "services/web-push.ts: sendPush: sub.endpoint":
     "a member's browser push service (#2512 S5): fcm.googleapis.com, Mozilla autopush, *.push.apple.com or *.notify.windows.com only (pushEndpointOk); only with a VAPID key pair",
+  "services/apns.ts: sendApns: `https://${apnsHost(device.environment)}/3/device/${device.device_token}`":
+    "Apple Push (#4453 Slice 2): api.push.apple.com or api.sandbox.push.apple.com only (apnsHost, a fixed pair); only with all four APNS_* secrets and mobile.apns_push on; never a broker",
   "services/release.ts: checkLatestRelease: alias":
     "the default fetcher for the GitHub releases API and latest-release page",
   "services/github-app.ts: githubApiFetch: url.toString()":

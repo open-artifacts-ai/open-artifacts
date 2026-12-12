@@ -6,6 +6,7 @@ import {
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
+  MOBILE_APNS_PUSH_FLAG,
   REACT_RUNTIME_FLAG,
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
@@ -226,6 +227,22 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/me/push/subscriptions": { user: "the caller" },
   "PATCH /api/v1/me/push/subscriptions/:id": { user: "the caller" },
   "DELETE /api/v1/me/push/subscriptions/:id": { user: "the caller" },
+  // #4453 Slice 2: the caller's own iPhones (Apple Push). 404 while mobile.apns_push is off.
+  // The handler also answers 404 without the APNS_* secrets, and takes only a
+  // signed-in browser session or a full-access personal token (never a
+  // read-only token, which the gate above refuses first).
+  "GET /api/v1/me/push/apns": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
+  "POST /api/v1/me/push/apns": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
+  "DELETE /api/v1/me/push/apns/:id": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
   "GET /api/v1/members": { org: "members.manage" },
   "POST /api/v1/members": { org: "members.manage" },
   "PATCH /api/v1/members/:id": { org: "members.manage" },

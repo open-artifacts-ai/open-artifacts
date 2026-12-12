@@ -60,6 +60,10 @@ export const R = {
   /** PATCH PushSubscriptionPatchBody (`{ needsYou?, updates? }`) -> 200 { needsYou, updates }: this browser's switches. DELETE -> 204: removes it. The caller's own subscription only (404 otherwise); a person in a browser (a token gets 404). */
   mePushSubscription: (id: string) =>
     `/api/v1/me/push/subscriptions/${seg(id)}`,
+  /** #4453 Slice 2 (404 while `mobile.apns_push` is off or APNs is not configured). GET -> ApnsDevices: the caller's own iPhones. POST ApnsRegisterBody -> 201 `{ id }`: registers one (upsert on the device token; the token moves from another member; 10 per member, the oldest dropped). A signed-in browser session or a full-access personal token; a read-only token is refused. */
+  meApnsDevices: "/api/v1/me/push/apns",
+  /** DELETE -> 204: removes the caller's own iPhone (404 otherwise). Same callers as R.meApnsDevices. */
+  meApnsDevice: (id: string) => `/api/v1/me/push/apns/${seg(id)}`,
   /** GET (ListQuery) -> Page<ArtifactSummary>; POST PublishInput (JSON) -> PublishResult. Inline content (content, text files and base64 together) is limited to LIMITS.inlineBytes (128 KB): over it, or a body over twice that plus 64 KB, 413 too_large (INLINE_TOO_LARGE_MESSAGE); larger files go through R.uploads then files: { path: { uploadId } }. Publishing to an uploaded/reserved id with no existing artifact requires title; the server returns 400 without it. Create only: an existing artifact's id is 400 bad_request (details { path: "id", reason: "not_reserved" }); publish a new version with POST R.versions(id). (MCP publish_artifact with an id does publish a new version.) */
   artifacts: A,
   /** GET -> ArtifactSummary; PATCH ArtifactPatch -> ArtifactPatchResult; DELETE soft-delete -> 204 */

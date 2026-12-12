@@ -357,6 +357,49 @@ export const PushSubscriptionPatchBodySchema = z
     (b) => b.needsYou !== undefined || b.updates !== undefined,
     "send needsYou or updates",
   );
+/**
+ * #4453 Slice 2: an iPhone's Apple Push registration (POST R.meApnsDevices).
+ * The token is the hex string iOS hands the app (64 to 200 hex characters,
+ * which covers today's 32-byte tokens and Apple's longer ones). The bundle id
+ * must be a reverse-DNS name and equal the server's APNS_BUNDLE_ID (the route
+ * answers 400 otherwise). Unknown keys are refused.
+ */
+export const ApnsRegisterBodySchema = z.strictObject({
+  deviceToken: z
+    .string()
+    .regex(
+      /^[0-9a-fA-F]{64,200}$/,
+      "deviceToken must be 64 to 200 hex characters",
+    )
+    .transform((t) => t.toLowerCase()),
+  environment: z.enum(["sandbox", "production"]),
+  bundleId: z
+    .string()
+    .max(155)
+    .regex(
+      /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/,
+      "bundleId must be a reverse-DNS name",
+    ),
+  label: z.string().max(80).optional(),
+  installationId: z.uuid().optional(),
+});
+export type ApnsRegisterBody = z.infer<typeof ApnsRegisterBodySchema>;
+
+export const ApnsDevicesSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      label: z.string().nullable(),
+      environment: z.enum(["sandbox", "production"]),
+      createdAt: Iso,
+      lastSentAt: Iso.nullable(),
+      lastProviderStatus: z.number().int().nullable().optional(),
+      lastProviderReason: z.string().max(200).nullable().optional(),
+    }),
+  ),
+});
+export type ApnsDevices = z.infer<typeof ApnsDevicesSchema>;
+
 export type PushSubscriptionPatchBody = z.infer<
   typeof PushSubscriptionPatchBodySchema
 >;
