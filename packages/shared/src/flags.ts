@@ -119,6 +119,8 @@ export const DOCS_IMAGES_FLAG = "docs.images" as const;
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
+/** Runtime flag key for 2-bar viewer top nav redesign (#4439). */
+export const VIEWER_TOP_NAV_V2_FLAG = "viewer.top_nav_v2" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",
@@ -151,6 +153,7 @@ export const RUNTIME_FLAGS = [
   DOCS_IMAGES_FLAG,
   ONBOARDING_INSPIRATION_FLAG,
   REACT_RUNTIME_FLAG,
+  VIEWER_TOP_NAV_V2_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -211,6 +214,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [DOCS_IMAGES_FLAG]: false,
   [ONBOARDING_INSPIRATION_FLAG]: false,
   [REACT_RUNTIME_FLAG]: false,
+  [VIEWER_TOP_NAV_V2_FLAG]: false,
 };
 
 /**
@@ -250,6 +254,7 @@ export const RuntimeFlagsSchema = z.object({
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
   [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
+  [VIEWER_TOP_NAV_V2_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -425,6 +430,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
   [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
+  [VIEWER_TOP_NAV_V2_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

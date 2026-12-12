@@ -66,9 +66,9 @@ export const RECALL_TOP_K = 100;
 export const RECALL_MIN_SCORE = 0.7;
 // The model's 8,192-token window may be shared by a whole batch, so keep each
 // batch well under it (16 x 1,600 chars is about 6,400 tokens).
-const BATCH = 16;
+export const BATCH = 16;
 const BATCHES_PER_TICK = 4;
-const MAX_CHARS = 1600;
+export const MAX_CHARS = 1600;
 
 type Embedder = {
   run(
@@ -134,7 +134,7 @@ export function isAllowanceError(e: unknown): boolean {
   );
 }
 
-async function embed(env: Env, texts: string[]): Promise<number[][]> {
+export async function embed(env: Env, texts: string[]): Promise<number[][]> {
   const ai = env.AI as unknown as Embedder | undefined;
   if (!ai) throw new Error("recall_unbound");
   const out = (await ai.run(RECALL_MODEL, {
@@ -487,6 +487,14 @@ export async function embedUserWords(
  * index error, or when the budget runs out; the caller falls back to keywords.
  * The index filter narrows the search, but access is decided in D1.
  */
+/** The query text as one vector. */
+export async function embedQuery(env: Env, text: string): Promise<number[]> {
+  const [vector] = await embed(env, [
+    RECALL_QUERY_PREFIX + text.slice(0, MAX_CHARS),
+  ]);
+  return vector as number[];
+}
+
 export async function meaningIds(
   env: Env,
   userId: string,
@@ -498,11 +506,18 @@ export async function meaningIds(
     /** The agent filter, applied before the nearest-100 cut. */
     agent?: string;
     guest?: boolean;
+    /** What to search: recorded words (default) or memory pages (#4452). */
+    source?: "word" | "page";
+    /** The query already embedded (embedQuery), so one search embeds once. */
+    queryVector?: Promise<number[]>;
   },
 ): Promise<string[]> {
   const index = env.RECALL_INDEX;
   if (!index) throw new Error("recall_unbound");
-  const filter: Record<string, unknown> = { u: userId, s: "word" };
+  const filter: Record<string, unknown> = {
+    u: userId,
+    s: q.source ?? "word",
+  };
   if (q.artifactId) filter.a = q.artifactId;
   if (q.agent) filter[q.guest ? "ga" : "fa"] = await agentKey(q.agent);
   if (q.sinceMs !== undefined || q.beforeMs !== undefined)
@@ -511,10 +526,8 @@ export async function meaningIds(
       ...(q.beforeMs !== undefined ? { $lt: q.beforeMs } : {}),
     };
   const run = async () => {
-    const [vector] = await embed(env, [
-      RECALL_QUERY_PREFIX + q.text.slice(0, MAX_CHARS),
-    ]);
-    const found = await index.query(vector as number[], {
+    const vector = await (q.queryVector ?? embedQuery(env, q.text));
+    const found = await index.query(vector, {
       topK: RECALL_TOP_K,
       returnMetadata: "none",
       filter: filter as VectorizeVectorMetadataFilter,

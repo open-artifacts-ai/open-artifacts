@@ -28,11 +28,17 @@ import { LoadError } from "../layout/LoadError";
 import { AppLink } from "../library/AppLink";
 import { relativeTime } from "../library/time";
 import { PAGE } from "../library/ui";
+import { Tip } from "../viewer/comments/threadAgents";
 import "../library/dndContextMenu.css";
 import "./memoryUi.css";
 import { DragGhostPill } from "./DragGhostPill";
 import { getTransparentDragImage } from "./FolderDndContext";
 import { MEMORY_DRAG_TYPE, setMemoryGlobalDrag } from "./memoryDragStore";
+
+export const ALWAYS_ON_TIP =
+  "Loaded automatically into every agent session's instructions (counts toward your Always-on character budget).";
+export const ON_DEMAND_TIP =
+  "Stored privately and fetched only when an agent searches or reads your Memory (does not use your Always-on budget).";
 
 function formatKb(bytes: number): string {
   const kb = bytes / 1024;
@@ -212,20 +218,28 @@ function MemoryItemRow({
             </span>
           )}
           {!isPending && isAlwaysOn && (
-            <span
-              className="oa-mem-badge oa-mem-badge-memory"
-              data-memory-always-on-badge=""
-            >
-              Always-on
-            </span>
+            <Tip text={ALWAYS_ON_TIP}>
+              <span
+                className="oa-mem-badge oa-mem-badge-memory"
+                data-memory-always-on-badge=""
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip trigger must take keyboard focus (#4448)
+                tabIndex={0}
+              >
+                Always-on
+              </span>
+            </Tip>
           )}
           {!isPending && !isAlwaysOn && (
-            <span
-              className="oa-mem-badge-ondemand"
-              data-memory-ondemand-badge=""
-            >
-              On-demand
-            </span>
+            <Tip text={ON_DEMAND_TIP}>
+              <span
+                className="oa-mem-badge-ondemand"
+                data-memory-ondemand-badge=""
+                // biome-ignore lint/a11y/noNoninteractiveTabindex: the tooltip trigger must take keyboard focus (#4448)
+                tabIndex={0}
+              >
+                On-demand
+              </span>
+            </Tip>
           )}
         </AppLink>
         <span className="oa-mem-item-sub" style={{ marginTop: 3 }}>

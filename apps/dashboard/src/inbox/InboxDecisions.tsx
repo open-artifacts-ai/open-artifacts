@@ -473,6 +473,7 @@ export function InboxDecisions({ urlSearch }: { urlSearch: InboxUrlSearch }) {
             ? me.inbox.unreadUpdates
             : undefined
         }
+        openDecisionsCount={me?.inbox?.openDecisions}
         onSelect={(id) =>
           void navigate({
             to: "/inbox",

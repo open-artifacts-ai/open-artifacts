@@ -43,6 +43,7 @@ const LIVE_1: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_rel",
@@ -79,6 +80,7 @@ const LIVE_2: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_lib",
@@ -113,6 +115,7 @@ const AWAY_1: InboxSearchItem = {
   agentState: "away",
   agentHarness: "claude-code",
   liveBucket: "away",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_oauth_1",

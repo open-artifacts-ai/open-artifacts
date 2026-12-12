@@ -207,7 +207,7 @@ When a self-hosted instance connects its GitHub App and your agent connection or
 
 With `memory.enabled` enabled on the instance, these read-only tools search and read your private memory notes and readable workspace context:
 
-- `memory_search`: full-text search across your private memory notes and readable workspace context (decisions, comment threads, and page revisions). Filter by scopes, project, or limit; returns ranked snippets and exact pointers to pass to `memory_read`.
+- `memory_search`: search your private memory notes and readable workspace context (decisions, comment threads, and page revisions) by meaning and keywords. With recall by meaning set up it finds a note or decision whose words differ from your query, and `recall` says `hybrid`; without it, or when it is paused, search is keyword-only and `recall` says `keyword`. Filter by scopes, project, or limit; returns ranked snippets and exact pointers to pass to `memory_read`. On the private Memory connection (`/memory/mcp`) only the `memory` scope exists.
 - `memory_read`: reads verbatim lines from a private memory note or a readable workspace artifact, comment thread, or decision returned by `memory_search`, enforcing per-user access controls and comment masking.
 
 ## Live streams

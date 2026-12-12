@@ -1772,6 +1772,7 @@ export const MeSchema = z.object({
     .object({
       needsYou: z.number().int().min(0),
       unreadUpdates: z.number().int().min(0),
+      openDecisions: z.number().int().min(0).optional(),
     })
     .optional(),
   /** #3947: evaluated runtime rollout flags. Booleans only: never raw rules, segments or SDK keys. */

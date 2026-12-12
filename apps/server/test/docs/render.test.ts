@@ -50,3 +50,39 @@ describe("doc render links", () => {
     );
   });
 });
+
+describe("doc render images (#4400)", () => {
+  const doc = (attrs: Record<string, unknown>): DocJSON => ({
+    type: "doc",
+    content: [{ type: "docImage", attrs }],
+  });
+
+  it("writes a figure with the private image route, alt, width and caption", () => {
+    const out = docToHtml(
+      doc({
+        imageId: "img_01JFX9K2",
+        alt: 'R2 "flow"',
+        caption: "Fig <1>",
+        width: "wide",
+      }),
+      "T",
+      "art_1",
+    );
+    expect(out).toContain(
+      '<figure data-width="wide"><img src="/api/v1/artifacts/art_1/doc/images/img_01JFX9K2" alt="R2 &quot;flow&quot;"><figcaption>Fig &lt;1&gt;</figcaption></figure>',
+    );
+    expect(out).toContain("@media print");
+  });
+
+  it("omits the figcaption without a caption and drops a bad id or unknown artifact", () => {
+    expect(
+      docToHtml(doc({ imageId: "a", width: "x" }), "T", "art_1"),
+    ).toContain(
+      '<figure data-width="fit"><img src="/api/v1/artifacts/art_1/doc/images/a" alt=""></figure>',
+    );
+    expect(
+      docToHtml(doc({ imageId: '"><script>' }), "T", "art_1"),
+    ).not.toContain("<figure");
+    expect(docToHtml(doc({ imageId: "a" }), "T")).not.toContain("<figure");
+  });
+});

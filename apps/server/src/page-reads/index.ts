@@ -130,7 +130,9 @@ export {
 export {
   type InboxDecisionActorHint,
   type InboxMentionRef,
+  type InboxProjectRef,
   clearInboxLaterKeys,
+  countOpenDecisionsForUser,
   countPromotedInboxItems,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,
@@ -141,6 +143,7 @@ export {
   readInboxMentionRefs,
   readInboxUnreadUpdatesPage,
   readInboxUpdateRows,
+  readProjectsForPages,
   readPromotedInboxItems,
   readVisibleFoldersForPages,
 } from "./inbox-search.js";
@@ -338,6 +341,7 @@ export {
   rejectMemoryAlwaysOnProposal,
 } from "./memory-always-on.js";
 export { memoryRead, memorySearch } from "./memory-l2.js";
+export { embedMemoryPages, reconcileUserWords } from "./memory-recall.js";
 export {
   isScopeCap,
   scopeCapStatements,

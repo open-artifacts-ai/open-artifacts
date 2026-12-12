@@ -2671,6 +2671,14 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         });
       }, "write"),
     ),
+    // #4400: a doc's inline image bytes (the real route 404s with docs.images
+    // off; the mock always serves, the dashboard hides the UI by the flag).
+    http.get(`${A}/doc/images/:imageId`, () =>
+      HttpResponse.text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2a5bd7"/><stop offset="1" stop-color="#7c3aed"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><polyline fill="none" stroke="#fff" stroke-width="6" points="40,300 140,240 240,260 340,160 440,180 540,70 600,90"/></svg>',
+        { headers: { "content-type": "image/svg+xml" } },
+      ),
+    ),
     // #1100 (#2496, #2140): a doc's Save version and restore. The mock
     // has no room: both add a version as the room would.
     http.post(
