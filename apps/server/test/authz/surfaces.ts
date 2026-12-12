@@ -2371,6 +2371,8 @@ export type OrgReal = {
   busRoleProposalId: string;
   /** An enrolled device owned by the caller in the local matrix. */
   subscriptionId: string;
+  /** #4453: an iPhone (APNs device) owned by the caller in the local matrix. */
+  apnsDeviceId: string;
   /** #4145 Slice 2: a saved inbox filter owned by the caller in the local matrix. */
   inboxFilterId: string;
   /** An address nobody holds (an invite). */
@@ -2672,6 +2674,25 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     real: {
       req: () => ({ path: "", body: {} }),
       allow: badRequest,
+    },
+  },
+  // #4453 Slice 2: the caller's own iPhones (mobile.apns_push on and the APNS_*
+  // secrets set in the matrix env). A real write only touches their own rows.
+  "POST /api/v1/me/push/apns": {
+    refuse: {
+      req: async () => ({ path: "", body: {} }),
+      allow: badRequest,
+    },
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: badRequest,
+    },
+  },
+  "DELETE /api/v1/me/push/apns/:id": {
+    real: {
+      needs: ["apnsDeviceId"],
+      req: (r) => ({ path: `/api/v1/me/push/apns/${r.apnsDeviceId}` }),
+      allow: ok(204),
     },
   },
   "PATCH /api/v1/me/push/subscriptions/:id": {
@@ -3741,6 +3762,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/me/push/test", U, [200, 404]],
   ["GET /api/v1/me/push/subscriptions", U, [200, 404]],
   ["POST /api/v1/me/push/subscriptions", U],
+  ["GET /api/v1/me/push/apns", U, [200]],
+  ["POST /api/v1/me/push/apns", U],
+  ["DELETE /api/v1/me/push/apns/:id", U],
   ["PATCH /api/v1/me/push/subscriptions/:id", U],
   ["DELETE /api/v1/me/push/subscriptions/:id", U],
   ["GET /api/v1/members", org("members.manage"), [200]],

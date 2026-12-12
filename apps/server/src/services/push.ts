@@ -38,6 +38,7 @@ import { itemExcerpt } from "./inbox-items.js";
 import { mutedSet } from "./inbox-mutes.js";
 import { getSettings } from "./members.js";
 import { getPrefs, pauseState, quietState } from "./notification-prefs.js";
+import { deliverTo } from "./push-devices.js";
 import { getUser } from "./users.js";
 import { pushEndpointOk, pushKeysOk, pushOn, sendPush } from "./web-push.js";
 
@@ -338,31 +339,24 @@ async function recipients(
   // the flag is off or the secrets are missing: the statement below is then
   // exactly today's.
   const phones = [...(await apnsDeviceUsers(env, ids))];
-  if (phones.length > 0) {
-    const { results } = await env.DB.prepare(
-      `select p.user_id as id,
-         (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
-         (select max(t) from (
-            select max(last_sent_at) as t from push_subscriptions s where s.user_id = p.user_id
-            union all select max(last_sent_at) from apns_devices a where a.user_id = p.user_id)) as last
-       from (select user_id from push_subscriptions where user_id in (${marks})
-             union select value from json_each(?${ids.length + 1})) p
-       left join notification_prefs n on n.user_id = p.user_id
-       where ${level}`,
-    )
-      .bind(...ids, JSON.stringify(phones))
-      .all<Recipient>();
-    return results;
-  }
+  const withPhones = phones.length > 0;
   const { results } = await env.DB.prepare(
     `select p.user_id as id,
        (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
-       (select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id) as last
-     from (select distinct user_id from push_subscriptions where user_id in (${marks})) p
+       ${
+         withPhones
+           ? "(select max(t) from (select max(last_sent_at) as t from push_subscriptions s where s.user_id = p.user_id union all select max(last_sent_at) from apns_devices a where a.user_id = p.user_id))"
+           : "(select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id)"
+       } as last
+     from (${
+       withPhones
+         ? `select user_id from push_subscriptions where user_id in (${marks}) union select value from json_each(?${ids.length + 1})`
+         : `select distinct user_id from push_subscriptions where user_id in (${marks})`
+     }) p
      left join notification_prefs n on n.user_id = p.user_id
      where ${level}`,
   )
-    .bind(...ids)
+    .bind(...ids, ...(withPhones ? [JSON.stringify(phones)] : []))
     .all<Recipient>();
   return results;
 }
@@ -1054,23 +1048,27 @@ async function drainMember(
       }
       break;
     }
-    const payload = pushPayload(due, prefs.lockScreenDetail, title);
-    // An iPhone gets the same text and link as a browser (APNs never throws).
-    if ("phone" in device) {
-      const sent = await sendApnsRecorded(env, device.phone, payload, now);
-      if (sent.sent) ok++;
-      if (sent.removed) removed++;
-      continue;
-    }
-    const s = device.web;
     // Every enrolled device gets it; one device's failure never stops the others.
-    let r: Awaited<ReturnType<typeof sendPush>>;
+    const s = "web" in device ? device.web : undefined;
+    let r: Awaited<ReturnType<typeof deliverTo>>;
     try {
-      r = await sendPush(env, s, payload, now);
+      r = await deliverTo(
+        env,
+        device,
+        pushPayload(due, prefs.lockScreenDetail, title),
+        now,
+      );
     } catch (e) {
-      logWarn("push_send_failed", e, { subscription: s.id });
+      logWarn("push_send_failed", e, { subscription: s?.id });
       continue;
     }
+    // An iPhone: Apple's answer is already recorded on its row (APNs never throws).
+    if (typeof r === "object" && "phone" in r) {
+      if (r.phone.sent) ok++;
+      if (r.phone.removed) removed++;
+      continue;
+    }
+    if (!s) continue;
     if (typeof r === "object" && r.providerBody === null) {
       ok++;
       await stmt(
