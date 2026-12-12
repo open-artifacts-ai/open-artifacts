@@ -871,3 +871,10 @@
 .oa-dnd-tree-row.oa-mem-rail-target.oa-dnd-tree-over {
   box-shadow: inset 0 0 0 2px var(--oa-accent);
 }
+
+/* Badges are tooltip triggers (#4448): show a visible ring on keyboard focus. */
+.oa-mem-badge:focus-visible,
+.oa-mem-badge-ondemand:focus-visible {
+  outline: 2px solid var(--oa-focus-ring, currentColor);
+  outline-offset: 2px;
+}
