@@ -4804,6 +4804,14 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   opacity: 0.58;
   transition: opacity 0.15s ease;
 }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) [data-html-dimmed] {
+    opacity: 0.45;
+  }
+}
+:root[data-theme="dark"] [data-html-dimmed] {
+  opacity: 0.45;
+}
 .oa-design-canvas-hint {
   position: absolute;
   top: 12px;
@@ -4829,6 +4837,9 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
 /* Compact: keep clear of the top-right zoom control. */
 .oa-design-canvas-hint[data-compact] {
   top: 56px;
+  flex-wrap: nowrap;
+  border-radius: 12px;
+  white-space: nowrap;
 }
 .oa-design-canvas-hint kbd {
   padding: 2px 5px;

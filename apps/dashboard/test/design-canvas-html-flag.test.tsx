@@ -62,6 +62,7 @@ const mount = (
   value: NonNullable<DesignSource["native"]> = native,
   pinned = false,
   commitOverride: Record<string, unknown> = {},
+  compact = false,
 ) => {
   lastClient.setQueryData<Me>(qk.me, {
     ...fixtures.me,
@@ -99,7 +100,7 @@ const mount = (
         ] as never
       }
       shown
-      compact={false}
+      compact={compact}
       commentsOpen={false}
       comments={comments}
       version={1}
@@ -473,4 +474,20 @@ it("flag on: a virtualized card shows only the Virtualized badge", () => {
   expect(container.querySelectorAll("[data-design-board-src]")).toHaveLength(
     20 - virtualized,
   );
+});
+
+it("flag on: the compact virtualization hint is one short line", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+    {},
+    true,
+  );
+  const live = container.querySelectorAll("iframe").length;
+  const hint = container.querySelector(HINT_VIRT);
+  expect(hint?.hasAttribute("data-compact")).toBe(true);
+  expect(hint?.textContent).toBe(`${live} / 20 live iframes (cap 12)`);
 });

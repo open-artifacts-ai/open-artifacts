@@ -11,12 +11,16 @@ function Harness({
   live = true,
   onSelect = vi.fn(),
   start = false,
+  scale,
+  width,
 }: {
   chrome?: boolean;
   selected?: boolean;
   live?: boolean;
   onSelect?: () => void;
   start?: boolean;
+  scale?: number;
+  width?: number;
 }) {
   const [active, setActive] = useState(start);
   return (
@@ -29,6 +33,8 @@ function Harness({
         name="Hero"
         file="design/artboards/hero.html"
         height={400}
+        width={width}
+        scale={scale}
         imageBase={BASE}
         live={live}
         chrome={chrome}
@@ -129,6 +135,17 @@ it("chrome on: the shield has a chip whose text follows selection", () => {
   ref.unmount();
   render(<Harness chrome />);
   expect(chip()?.textContent).toBe("Shield on");
+});
+
+it("chrome on: the chip hides under 140px rendered width or scale 0.35", () => {
+  const ref = render(<Harness chrome width={400} scale={0.5} />);
+  expect(chip()).not.toBeNull();
+  ref.unmount();
+  const narrow = render(<Harness chrome width={400} scale={0.3} />);
+  expect(chip()).toBeNull();
+  narrow.unmount();
+  render(<Harness chrome width={200} scale={0.6} />);
+  expect(chip()).toBeNull();
 });
 
 it("chrome off: no chip and no grab cursor", () => {

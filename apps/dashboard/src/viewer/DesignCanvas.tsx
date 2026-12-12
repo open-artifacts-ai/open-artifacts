@@ -3613,10 +3613,18 @@ export function DesignCanvas({
             data-compact={compact ? "" : undefined}
             className="oa-design-canvas-hint"
           >
-            <span>
-              <strong>Viewport Virtualization:</strong> {liveHtml.size} /{" "}
-              {htmlCount} live iframes mounted (cap = {DESIGN_HTML_LIVE_FRAMES})
-            </span>
+            {compact ? (
+              <span>
+                {liveHtml.size} / {htmlCount} live iframes (cap{" "}
+                {DESIGN_HTML_LIVE_FRAMES})
+              </span>
+            ) : (
+              <span>
+                <strong>Viewport Virtualization:</strong> {liveHtml.size} /{" "}
+                {htmlCount} live iframes mounted (cap ={" "}
+                {DESIGN_HTML_LIVE_FRAMES})
+              </span>
+            )}
           </div>
         )}
         {!(htmlEnabled && !compact) && (
@@ -4092,6 +4100,7 @@ export function DesignCanvas({
                         designHtmlFilePath(artboard.src)
                       }
                       height={size.height}
+                      width={size.width}
                       imageBase={imageBase}
                       live={htmlEnabled && liveHtml.has(artboard.id)}
                       active={activeHtml === artboard.id}

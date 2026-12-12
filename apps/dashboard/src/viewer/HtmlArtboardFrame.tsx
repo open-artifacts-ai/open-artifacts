@@ -22,6 +22,7 @@ export function HtmlArtboardFrame({
   name,
   file,
   height,
+  width,
   imageBase,
   live,
   active,
@@ -39,6 +40,8 @@ export function HtmlArtboardFrame({
   /** Served path of the board's file, such as design/artboards/<sha256>.html. */
   file: string;
   height: number;
+  /** Board width in canvas units; with scale it hides the chip on tiny boards. */
+  width?: number;
   imageBase?: string;
   live: boolean;
   active: boolean;
@@ -102,6 +105,9 @@ export function HtmlArtboardFrame({
       window.removeEventListener("message", onMessage);
     };
   }, [active, nonce]);
+  // The chip never clips or collides on a board drawn under 140px or zoomed far out.
+  const showChip =
+    scale >= 0.35 && (width === undefined || width * scale >= 140);
   const style = {
     height,
     outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
@@ -173,7 +179,7 @@ export function HtmlArtboardFrame({
           onClick={onSelect}
           onDoubleClick={() => onActivate(id)}
         >
-          {chrome && (
+          {chrome && showChip && (
             <span
               data-html-shield-chip=""
               className="oa-design-shield-chip"
