@@ -560,7 +560,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     );
     expect(pageGroupBtn).toHaveAttribute("aria-pressed", "true");
 
-    // Multi-item live page group is collapsed by default with count badge, Open page, Snooze all & Done all.
+    // Multi-item live page group is collapsed by default with count badge, Open page and Snooze all.
+    // Ask-only group: Done all is hidden (#4433 hide_done_show_withdraw).
     const relSection = await screen.findByRole("region", {
       name: "Release Checklist v0.42",
     });
@@ -569,8 +570,8 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
       within(relSection).getByRole("link", { name: "Open page" }),
     ).toHaveAttribute("href", "/a/a_rel");
     expect(
-      within(relSection).getByRole("button", { name: /Done all/i }),
-    ).toBeInTheDocument();
+      within(relSection).queryByRole("button", { name: /Done all/i }),
+    ).toBeNull();
     expect(
       within(relSection).getByRole("button", { name: /Snooze all/i }),
     ).toBeInTheDocument();

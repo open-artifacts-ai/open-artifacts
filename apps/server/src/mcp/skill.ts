@@ -378,7 +378,8 @@ type EtagEnv = Pick<
  * ETag: version, plan and the template's hash (a git-less build keeps one
  * VERSION across template changes), plus the data-doc limit when
  * DATA_DOC_BYTES overrides the plan's, and "nospaces-" (with that
- * template's hash) without the spaces feature. The host is fixed per deploy.
+ * template's hash) without the spaces feature, and "-bus" with the bus on
+ * (#1486: busLine changes the bytes). The host is fixed per deploy.
  * A harness render adds a hash of its note, so a table or wording change is a
  * new ETag rather than a 304 under the same VERSION.
  */
@@ -392,14 +393,16 @@ export const skillEtag = (
   const hosted = env.HOSTED === "1" ? "-hosted" : "";
   const spaces = spacesIn(env);
   const baseHash = spaces ? SKILL_HASH : SKILL_HASH_NO_SPACES;
-  const note = harnessNote(harness, busOn(env));
+  const on = busOn(env);
+  const note = harnessNote(harness, on);
   const docs = docsAvailable(env) ? "-docs" : "";
+  const bus = on ? "-bus" : "";
   const features = formatFeaturesOf(env, flags ?? offlineFlags(env as Env));
   const hash = hasRuntimeFormatFlag(features)
     ? fnv(`${baseHash}\0${coreFormatHabits(features)}`)
     : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${tpl}${note ? `-${fnv(note)}` : ""}"`;
 };
 
 /** ETag for GET /skill/<part>.md (#3169). */
@@ -416,6 +419,7 @@ export const skillPartEtag = (
     ? SKILL_PART_HASHES[part]
     : SKILL_PART_HASHES_NO_SPACES[part];
   const docs = docsAvailable(env) ? "-docs" : "";
+  const bus = busOn(env) ? "-bus" : "";
   const flagAware = isFlagAwarePart(part);
   const features = flagAware
     ? formatFeaturesOf(env, flags ?? offlineFlags(env as Env))
@@ -433,7 +437,7 @@ export const skillPartEtag = (
           )
         : baseHash;
   const tpl = spaces ? hash : `nospaces-${hash}`;
-  return `"${VERSION}-${plan}${doc}${hosted}${docs}-${part}-${tpl}"`;
+  return `"${VERSION}-${plan}${doc}${hosted}${docs}${bus}-${part}-${tpl}"`;
 };
 
 const serveMarkdown = async (

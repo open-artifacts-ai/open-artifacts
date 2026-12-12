@@ -9,6 +9,7 @@ import {
   DesignSourceSchema,
   type DesignUndoSchema,
   designAppearanceField,
+  designHtmlBytes,
   digestId,
   type Member,
   viewerPath,
@@ -175,7 +176,12 @@ async function authoredPlan(
   operation?: DesignComponentOp["kind"],
   proof?: PageProof<"publish">,
 ) {
-  const plan = planDesignFiles(DESIGN_SOURCE, renderDesign(source));
+  const plan = planDesignFiles(
+    DESIGN_SOURCE,
+    renderDesign(source),
+    0,
+    designHtmlBytes(source.native?.html?.value),
+  );
   const paths = new Set<string>();
   const seenInline = new Set<string>();
   const previous = new Map(authoredImages(current.native));
@@ -259,7 +265,8 @@ export async function nativeCreateState(
   requestCallerOf(who);
   if (who.kind !== "user") throw missing();
   const actor = await actorOf(who.user, agent);
-  const { requestId, title, spaceId, template, pages, styles } = input;
+  const { requestId, title, spaceId, template, pages, styles, files, html } =
+    input;
   const id = digestId(
     await digest(JSON.stringify(["design-create", actor, requestId])),
   );
@@ -271,6 +278,8 @@ export async function nativeCreateState(
       ...(template === "blank" ? ["blank"] : []),
       ...(pages === undefined ? [] : [pages]),
       ...(styles === undefined ? [] : [{ styles }]),
+      ...(files === undefined ? [] : [{ files }]),
+      ...(html === undefined ? [] : [{ html }]),
     ]),
   );
   const row = await env.DB.prepare(
@@ -448,7 +457,12 @@ export async function commitNativeVersion(
         design: {
           authority,
           creationId: id,
-          plan: planDesignFiles(DESIGN_SOURCE, renderDesign(values.source)),
+          plan: planDesignFiles(
+            DESIGN_SOURCE,
+            renderDesign(values.source),
+            0,
+            designHtmlBytes(values.source.native?.html?.value),
+          ),
           receipt: { actor, requestId, fingerprint, inverse: "[]" },
         },
       },
