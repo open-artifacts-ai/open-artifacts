@@ -5,6 +5,8 @@ import {
   type DesignResolvedNode,
   DOC_ENTRY,
   designArtboardPreset,
+  designHtmlFilePath,
+  designHtmlServedPath,
   type GetArtifactResult,
   type ListQuery,
   projectDesignComponents,
@@ -245,7 +247,10 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
               size,
               t.caller,
               contentViewer(env, user.id, t.sessionEpoch),
-              board.src,
+              board.src
+                ? (designHtmlServedPath(native, board.src) ??
+                    designHtmlFilePath(board.src))
+                : undefined,
             );
           }
           properties = {

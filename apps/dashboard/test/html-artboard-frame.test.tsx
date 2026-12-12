@@ -23,7 +23,7 @@ function Harness({
       <HtmlArtboardFrame
         id="b1"
         name="Hero"
-        src="artboards/hero.html"
+        file="design/artboards/hero.html"
         height={400}
         imageBase={BASE}
         live={live}

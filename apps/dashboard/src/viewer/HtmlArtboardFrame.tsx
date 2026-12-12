@@ -1,4 +1,4 @@
-import { designHtmlFilePath, withShellNonce } from "@oa/shared";
+import { withShellNonce } from "@oa/shared";
 import { useEffect, useRef, useState } from "react";
 
 const newNonce = () => {
@@ -20,7 +20,7 @@ const newNonce = () => {
 export function HtmlArtboardFrame({
   id,
   name,
-  src,
+  file,
   height,
   imageBase,
   live,
@@ -32,7 +32,8 @@ export function HtmlArtboardFrame({
 }: {
   id: string;
   name: string;
-  src: string;
+  /** Served path of the board's file, such as design/artboards/<sha256>.html. */
+  file: string;
   height: number;
   imageBase?: string;
   live: boolean;
@@ -117,10 +118,7 @@ export function HtmlArtboardFrame({
         sandbox="allow-scripts allow-forms"
         loading="lazy"
         referrerPolicy="no-referrer"
-        src={withShellNonce(
-          new URL(designHtmlFilePath(src), imageBase).href,
-          nonce,
-        )}
+        src={withShellNonce(new URL(file, imageBase).href, nonce)}
         className="block size-full border-0 bg-white"
       />
       {!active && (

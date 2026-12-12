@@ -2,7 +2,6 @@ import { designBoardMeasurement } from "@oa/render/design";
 import {
   checkEntry,
   designBoardPath,
-  designHtmlFilePath,
   IMAGE_CONTENT_TYPES,
   imageKind,
   imageSize,
@@ -436,8 +435,8 @@ export async function captureDesignBoard(
   viewport: { width: number; height: number },
   caller: Caller,
   viewer: ContentViewer | null,
-  /** An HTML Artboard is captured from its own file (#4246). */
-  htmlSrc?: string,
+  /** An HTML Artboard is captured from its own served file, such as design/artboards/<sha256>.html (#4246). */
+  htmlFile?: string,
 ) {
   if (caller.kind !== "user") throw new ApiError("not_found", "Not found");
   // A read-only Design snapshot never authorizes a Browser Run allocation.
@@ -474,12 +473,12 @@ export async function captureDesignBoard(
   try {
     const result = await shoot(
       binding,
-      `${contentOrigin(env)}${prefix}${htmlSrc ? designHtmlFilePath(htmlSrc) : designBoardPath(boardId)}`,
+      `${contentOrigin(env)}${prefix}${htmlFile ?? designBoardPath(boardId)}`,
       DESIGN_PREVIEW_LIMITS.totalMs,
       DESIGN_PREVIEW_LIMITS.navigationMs,
       null,
       await signCapture(env, id, version, now, THUMB.urlTtlSec),
-      htmlSrc ? { ...viewport, html: true } : viewport,
+      htmlFile ? { ...viewport, html: true } : viewport,
     );
     if (result?.geometry)
       return { bytes: result.bytes, geometry: result.geometry };

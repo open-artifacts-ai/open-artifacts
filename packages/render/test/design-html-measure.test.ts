@@ -56,3 +56,42 @@ it("the Preview links an HTML board instead of nesting a frame", () => {
   expect(index).not.toContain("<iframe");
   expect(index).toContain('<a href="artboards/hero.html"');
 });
+
+it("re-emits only legacy inline HTML files and links a referenced file by its content path (#4422)", () => {
+  const source = initialDesign("blank");
+  const native = source.native;
+  if (!native) throw new Error("no native");
+  const board = (n: string) => ({
+    id: crypto.randomUUID(),
+    name: n,
+    device: "desktop" as const,
+    kind: "html" as const,
+    src: `artboards/${n}.html`,
+    size: { width: 320, height: 200 },
+    elements: [],
+  });
+  native.layout.value = [
+    {
+      id: crypto.randomUUID(),
+      name: "Page 1",
+      boards: [board("legacy"), board("fresh")],
+    },
+  ];
+  const file = `design/artboards/${"c".repeat(64)}.html`;
+  native.html = {
+    value: {
+      "artboards/legacy.html": "<p>inline</p>",
+      "artboards/fresh.html": { file, bytes: 5 },
+    },
+    revision: "r",
+  };
+  const files = renderDesign(source);
+  expect(files["design/artboards/legacy.html"]).toBe("<p>inline</p>");
+  expect(files[file]).toBeUndefined();
+  expect(
+    Object.keys(files).filter((path) => path.startsWith("design/artboards/")),
+  ).toEqual(["design/artboards/legacy.html"]);
+  const index = files["design/index.html"] ?? "";
+  expect(index).toContain('<a href="artboards/legacy.html"');
+  expect(index).toContain(`<a href="artboards/${"c".repeat(64)}.html"`);
+});
