@@ -349,7 +349,8 @@ export function useSlidesEditor({
       },
     );
 
-    if (canEdit && entryPath) {
+    // #4232 Slice 3: commenters read deck.html too, to suggest canvas edits.
+    if (entryPath) {
       void fetch(
         R.versionFile(artifactId, fetchVer, entryPath),
         requestInit({ method: "GET", signal: abort.signal, cache: "no-store" }),
@@ -375,7 +376,9 @@ export function useSlidesEditor({
           });
         })
         .catch(() => {});
+    }
 
+    if (canEdit && entryPath) {
       void api
         .get(
           R.presenterNotes(artifactId, fetchVer),
@@ -871,6 +874,22 @@ export function useSlidesEditor({
     [canEdit, commitDeckMutation],
   );
 
+  /** Replace the deck with an earlier snapshot (session Undo of an accepted suggestion, #4232). */
+  const restoreDeck = useCallback(
+    (
+      nextDeck: SlidesManifest,
+      nextHtml: string,
+      selectedIndex: number,
+    ): boolean => {
+      if (!canEdit || !deckRef.current || deckHtmlRef.current === null) {
+        return false;
+      }
+      commitDeckMutation(nextDeck, nextHtml, notesRef.current, selectedIndex);
+      return true;
+    },
+    [canEdit, commitDeckMutation],
+  );
+
   const moveElement = useCallback(
     (slideIndex: number, elementId: string, x: number, y: number) =>
       runCanvasMutation((curDeck, curHtml, curNotes) =>
@@ -1219,6 +1238,8 @@ export function useSlidesEditor({
     canMutateDeck: Boolean(canEdit && deck && deckHtml !== null),
     canEditCanvas,
     usedElementIds: usedElementIdsRef.current as ReadonlySet<string>,
+    mutateCanvas: runCanvasMutation,
+    restoreDeck,
     addSlide,
     duplicateSlide,
     reorderSlide,

@@ -276,6 +276,7 @@ export function formatAuditHow(e: AuditEvent): string {
     const agent = str(e.display?.credLabel) ?? str(e.display?.credClient);
     return agent ? `through their agent ${agent}` : "through an agent";
   }
+  if (cred?.kind === "gateway_grant") return "through an agent (MCP gateway)";
   if (cred?.kind === "pat") {
     const label = str(e.display?.credLabel);
     return label ? `through token ${label}` : "through a token";
@@ -308,6 +309,8 @@ export function formatAuditDoneBy(e: AuditEvent): string {
     if (label || client) return `${label ?? client}, an agent of ${actor}`;
     return `An agent of ${actor}`;
   }
+  if (cred?.kind === "gateway_grant")
+    return `An agent of ${actor}, through the MCP gateway`;
   if (cred?.kind === "pat") {
     const label = str(e.display?.credLabel);
     return label
