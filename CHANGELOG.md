@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.462.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.461.0...v0.462.0) (2026-12-12)
+
+
+### Features
+
+* **desktop:** 1-Click Connect onboarding in the real window, with restart and failed rows (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4530](https://github.com/open-artifacts-ai/open-artifacts/issues/4530)) ([8452f66](https://github.com/open-artifacts-ai/open-artifacts/commit/8452f66bb6aca09349066188e26d19c2a0d2f5ca))
+
 ## [0.461.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.460.0...v0.461.0) (2026-12-12)
 
 
