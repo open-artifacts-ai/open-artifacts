@@ -141,7 +141,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "retryRead [f7f73ae408c5] return settle(store, read, read(), start);": 2,
       "settle [cda1580a2190] const r = await (attempt === 1 ? first : read());": 2,
-      "retryingD1 [9e77f0b36f6f] export function retryingD1<T extends D1Database | und...": 1,
+      "retryingD1 [8c1290eca0c4] export function retryingD1<T extends D1Database | und...": 1,
       "retryingD1 [004f843b18de] if (!db || wrappers.has(db)) return db;": 1,
       "retryingD1 [3d8aacf371be] wrappers.add(w);": 1,
       "retryingKv [c8f8380a008f] export function retryingKv<T extends KVNamespace | un...": 1,
