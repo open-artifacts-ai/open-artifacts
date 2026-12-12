@@ -151,6 +151,8 @@ export interface BridgeOptions {
   onSlideState?: (state: SlideState) => void;
   /** Escape from the active slide iframe; the shell decides whether it is presenting. */
   onSlideEscape?: () => void;
+  /** #4513: Cmd/Ctrl+K pressed inside the frame and not handled by the page. */
+  onPaletteOpen?: () => void;
   /** The document scrolled (runtime `scroll`, throttled). */
   onScroll?: (pos: ScrollPos) => void;
   /** Text selected or a field focused in the frame, or no longer. */
@@ -814,6 +816,16 @@ export function createBridge(opts: BridgeOptions) {
       } else {
         disableSlidesFrame();
       }
+      return;
+    }
+    if (
+      e.data?.oa === 1 &&
+      e.data.type === "palette.open" &&
+      e.data.protocol === 1 &&
+      e.data.nonce === current.nonce &&
+      Object.keys(e.data).length === 4
+    ) {
+      opts.onPaletteOpen?.();
       return;
     }
     const slideState = parseSlideState(e.data, current.nonce);

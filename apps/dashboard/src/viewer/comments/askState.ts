@@ -17,7 +17,8 @@ export const isSendingAsk = (ask: AskT | undefined): boolean =>
 export const needsMe = (ask: AskT): boolean => {
   // A withdrawn or replaced card waits for no one (#2511).
   if (ask.withdrawn || ask.replacedBy) return false;
-  if (ask.shape) return !!ask.canSignOff && !myPickOf(ask);
+  // #4510: a retired sign-off waits for no one.
+  if (ask.shape) return false;
   if (ask.role === "decide") return !ask.answer;
   if (ask.role === "weigh") return !myPickOf(ask) && !ask.answer;
   return !ask.answer && ask.to.some((a) => a.me);

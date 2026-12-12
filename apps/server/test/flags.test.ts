@@ -148,6 +148,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "artifacts.react_runtime": false,
       "mobile.apns_push": false,
       "viewer.top_nav_v2": false,
+      "app.command_palette": false,
       "billing.referral_invites": false,
     });
   });
@@ -760,6 +761,7 @@ describe("GET /api/v1/me flags payload", () => {
       "artifacts.react_runtime": false,
       "mobile.apns_push": false,
       "viewer.top_nav_v2": false,
+      "app.command_palette": false,
       "billing.referral_invites": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.

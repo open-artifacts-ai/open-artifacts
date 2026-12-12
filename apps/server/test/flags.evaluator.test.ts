@@ -92,6 +92,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.react_runtime": false,
       "mobile.apns_push": false,
       "viewer.top_nav_v2": false,
+      "app.command_palette": false,
       "billing.referral_invites": false,
     });
   });

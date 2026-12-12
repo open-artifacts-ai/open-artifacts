@@ -51,6 +51,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.react_runtime",
       "mobile.apns_push",
       "viewer.top_nav_v2",
+      "app.command_palette",
       "billing.referral_invites",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(

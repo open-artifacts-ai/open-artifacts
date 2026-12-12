@@ -1608,10 +1608,9 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     resolveRefetch();
   });
 
-  it("renders weigh-in and sign-off picks optimistically on inline AskSlots and rolls back on error (#4190)", async () => {
+  it("renders weigh-in picks optimistically on inline AskSlots and rolls back on error (#4190)", async () => {
     enablePhase2();
     let resolveWeigh!: (res: Response) => void;
-    let resolveSignoff!: (res: Response) => void;
     const me = { kind: "user" as const, id: "me", name: "Me", me: true };
     const sam = { kind: "user" as const, id: "sam", name: "Sam", me: false };
     serve([
@@ -1642,13 +1641,6 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
             resolveWeigh = r;
           }),
       ),
-      http.post(
-        `*${R.commentAnswer(HOME, "t-signoff-slot", "c-signoff-slot")}`,
-        () =>
-          new Promise<Response>((r) => {
-            resolveSignoff = r;
-          }),
-      ),
     );
 
     mount(viewerPath(OWNED));
@@ -1670,24 +1662,17 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
       ).toHaveTextContent("✓ Your view: Yes, Friday"),
     );
 
-    // Sign-off click immediately shows "✓ Ready" before POST resolves.
-    fireEvent.click(
-      within(card("signoff-slot") as HTMLElement).getByRole("button", {
-        name: "Ready",
-      }),
-    );
-    await waitFor(() =>
-      expect(
-        within(card("signoff-slot") as HTMLElement).getByRole("button", {
-          name: "✓ Ready",
-        }),
-      ).toBeDisabled(),
-    );
+    // #4510: a stored sign-off slot offers no Ready or Not yet button.
+    const retired = card("signoff-slot") as HTMLElement;
+    expect(
+      within(retired).queryByRole("button", { name: /Ready|Not yet/ }),
+    ).toBeNull();
+    expect(retired.querySelector("[data-ask-slot-option]")).toBeNull();
+    expect(retired.textContent).toContain("Sign-off (retired)");
 
-    // Errors roll both back cleanly.
+    // Errors roll the weigh-in back cleanly.
     await act(async () => {
       resolveWeigh(new HttpResponse(null, { status: 500 }));
-      resolveSignoff(new HttpResponse(null, { status: 500 }));
     });
     await waitFor(() =>
       expect(
@@ -1697,16 +1682,6 @@ describe("placed ask cards answer-in-place (#2456 Phase 2, asks.phase2=true)", (
     expect(
       card("weigh-slot")?.querySelector("[data-ask-slot-weighed]"),
     ).toBeNull();
-    await waitFor(() =>
-      expect(
-        card("signoff-slot")?.querySelector("[data-ask-slot-error]"),
-      ).not.toBeNull(),
-    );
-    expect(
-      within(card("signoff-slot") as HTMLElement).getByRole("button", {
-        name: "Ready",
-      }),
-    ).toBeEnabled();
   });
 
   it("scopes disabled:opacity-100 strictly to sending state on inline weigh-in slots", async () => {
