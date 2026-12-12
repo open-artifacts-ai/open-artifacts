@@ -57,6 +57,8 @@ export type InboxSearchUpdateRow = {
 type UserCaller = Extract<RequestCaller, { kind: "user" }>;
 type ReadOpts = {
   excludeMemory?: boolean;
+  /** Unread rows only (the Updates tab's default view, #4550). */
+  unreadOnly?: boolean;
   interrupt?: "everything" | "mentions" | "none";
 };
 
@@ -103,6 +105,7 @@ export async function readInboxUpdateRows(
           : undefined,
         eq(inboxItems.userId, who.user.id),
         eq(inboxItems.level, "update"),
+        opts?.unreadOnly ? isNull(inboxItems.readAt) : undefined,
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
       ),
