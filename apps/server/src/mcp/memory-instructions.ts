@@ -112,20 +112,49 @@ export function renderAlwaysOn(
 }
 
 /**
+ * #4446 budget rule. Always-on rules are budgeted PER SCOPE: the Global scope
+ * and each project scope may each hold up to `MEMORY_LIMITS.alwaysOnChars` (or
+ * the workspace's effective limit), enforced when a rule is confirmed. A
+ * session loads exactly two scopes together, Global plus the one project its
+ * verified bus namespace resolves to, so the loaded text is at most two
+ * blocks, each refused (never cut short) past `maxChars`. A project's rules
+ * never load in a session for another project, so they never count there.
+ */
+export const MEMORY_INSTRUCTIONS_WITH_PROJECT_MAX_CHARS =
+  memoryPreamble.length +
+  2 +
+  MEMORY_ALWAYS_ON_MAX_CHARS +
+  2 +
+  MEMORY_ALWAYS_ON_MAX_CHARS +
+  200;
+
+/** The heading over a project's always-on block; the key is a validated ProjectKey. */
+const projectHeading = (key: string): string =>
+  `Always-on rules for project ${key} (these win over global):`;
+
+/**
  * The complete `/memory/mcp` session instructions: the compact static preamble,
- * then the always-on rules block (budgeted up to `MEMORY_LIMITS.alwaysOnChars`
- * on its own) when there is one. Strictly enforces
- * `block.length <= MEMORY_ALWAYS_ON_MAX_CHARS`, refusing rather than
- * truncating.
+ * then the Global always-on rules block (budgeted up to `MEMORY_LIMITS.alwaysOnChars`
+ * on its own) when there is one, then, only when the session's project has
+ * Always-on rules, that project's own block under its own budget (see
+ * MEMORY_INSTRUCTIONS_WITH_PROJECT_MAX_CHARS). Strictly enforces
+ * `block.length <= maxChars` per block, refusing rather than truncating.
  */
 export function memoryInstructions(opts: {
   alwaysOn: readonly AlwaysOnItem[];
+  /** #4446: the session project's Always-on rules, loaded only for that project key. */
+  project?: { key: string; alwaysOn: readonly AlwaysOnItem[] };
   /** #4336: the install ceiling the rules were loaded under (default `MEMORY_ALWAYS_ON_MAX_CHARS`). */
   maxChars?: number;
 }): string {
-  const block = renderAlwaysOn(
-    opts.alwaysOn,
-    opts.maxChars ?? MEMORY_ALWAYS_ON_MAX_CHARS,
-  );
-  return block ? `${memoryPreamble}\n\n${block}` : memoryPreamble;
+  const maxChars = opts.maxChars ?? MEMORY_ALWAYS_ON_MAX_CHARS;
+  const parts = [memoryPreamble];
+  const block = renderAlwaysOn(opts.alwaysOn, maxChars);
+  if (block) parts.push(block);
+  if (opts.project) {
+    const projectBlock = renderAlwaysOn(opts.project.alwaysOn, maxChars);
+    if (projectBlock)
+      parts.push(`${projectHeading(opts.project.key)}\n${projectBlock}`);
+  }
+  return parts.join("\n\n");
 }

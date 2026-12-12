@@ -344,11 +344,8 @@ export const SaveMemoryInputSchema = z
   .refine((v) => (v.id === undefined) === (v.expectedVersion === undefined), {
     message: "expectedVersion goes with id",
     path: ["expectedVersion"],
-  })
-  .refine((v) => !(v.alwaysOn !== undefined && v.project !== undefined), {
-    message: "alwaysOn is only valid for global memory",
-    path: ["alwaysOn"],
   });
+// #4446: alwaysOn is valid with a project too; the rule then loads only in that project's sessions.
 export type SaveMemoryInput = z.infer<typeof SaveMemoryInputSchema>;
 
 export const MemorySearchInputSchema = z

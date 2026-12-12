@@ -1040,6 +1040,8 @@ export const MemoryScopeStatsSchema = z.object({
   bytes: z.number().int().min(0),
   bytesLimit: z.number().int().min(1),
   projectKey: z.string().optional(),
+  /** #4446: Always-on proposals waiting on the owner in this project, so the rail count needs no extra query. */
+  alwaysOnPendingCount: z.number().int().min(0).optional(),
 });
 export type MemoryScopeStats = z.infer<typeof MemoryScopeStatsSchema>;
 

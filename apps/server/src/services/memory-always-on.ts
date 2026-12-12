@@ -60,10 +60,13 @@ function formatProposalBody(args: {
   title: string;
   summary: string;
   body: string;
+  projectKey?: string;
   sources?: readonly MemorySource[];
 }): string {
   const lines = [
-    `Agent proposed making this global memory rule **always-on** (injected into every session's L0 instructions):`,
+    args.projectKey
+      ? `Agent proposed making this memory rule for project ${args.projectKey} **always-on** (injected into every session of that project, and no other):`
+      : `Agent proposed making this global memory rule **always-on** (injected into every session's L0 instructions):`,
     "",
     `**${args.title}**`,
     args.summary,
@@ -162,6 +165,7 @@ export async function attachAlwaysOnConfirmCard(args: {
   summary: string;
   priorSummary?: string | null;
   body: string;
+  projectKey?: string;
   sources?: readonly MemorySource[];
   credential?: MemoryCredential;
   writeGuard?: MemoryWriteGuard;
@@ -177,6 +181,7 @@ export async function attachAlwaysOnConfirmCard(args: {
     priorSummary,
     body,
     sources,
+    projectKey,
     credential,
     writeGuard,
   } = args;
@@ -198,7 +203,9 @@ export async function attachAlwaysOnConfirmCard(args: {
   const rejectOptionId = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposalId}`;
   const discardOptionId = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposalId}`;
   const question = clip(
-    `Allow "${title}" as an always-on global memory rule?`,
+    projectKey
+      ? `Allow "${title}" as an always-on memory rule for project ${projectKey}?`
+      : `Allow "${title}" as an always-on global memory rule?`,
     ASK_QUESTION_MAX,
   );
   const who: CommentWho = { kind: "user", id: user.id, agent };
@@ -246,7 +253,7 @@ export async function attachAlwaysOnConfirmCard(args: {
       who,
       viewer,
       {
-        body: formatProposalBody({ title, summary, body, sources }),
+        body: formatProposalBody({ title, summary, body, projectKey, sources }),
         anchor: { kind: "note" },
         notifyPageAgent: false,
         ask: {

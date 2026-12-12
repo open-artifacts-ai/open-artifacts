@@ -217,7 +217,14 @@ async function mcpWithPatUnguarded(
   let alwaysOn: Awaited<ReturnType<typeof loadPerUserAlwaysOn>> = [];
   if (endpoint === MEMORY_MCP_PATH) {
     try {
-      alwaysOn = await loadPerUserAlwaysOn(env, link.req, user, ctx, patCred);
+      alwaysOn = await loadPerUserAlwaysOn(
+        env,
+        link.req,
+        user,
+        ctx,
+        patCred,
+        link.identity?.namespace,
+      );
     } catch (e) {
       if (e instanceof ApiError && e.code === "unauthorized") {
         return mcpUnauthorized(env, e.message, endpoint);

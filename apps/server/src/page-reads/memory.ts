@@ -654,22 +654,36 @@ export type LoadedAlwaysOnItem = {
   createdAt: number;
   lastUsedAt: number | null;
   hitCount: number;
+  /** #4446: set only on a project's own rule: the project key the session resolved to. Global rules omit it. */
+  project?: string;
 };
 
 /**
- * Loads THIS user's active, non-expired always-on global memory items for
+ * Loads THIS user's active, non-expired always-on memory items for
  * per-request `/memory/mcp` instructions (never cached across users).
  * Orders hot/recent first, keeps items within the L0 budget, and records L0
  * hit/usage tracking. The budget is `opts.maxChars`: the install ceiling
  * (#4336), never a workspace override lowered below usage, so lowering the
  * limit never stops an existing rule from loading. Defaults to
  * `MEMORY_LIMITS.alwaysOnChars`.
+ *
+ * #4446 scope rule: Global Always-on rules load in every session. A project's
+ * Always-on rules load only when the session's project key (the explicit
+ * `opts.project` or the verified bus namespace, resolved the same way as
+ * load_memory) resolves to that project's folder. The budget is per scope:
+ * Global and the one matching project each fit within `maxChars` on their own
+ * (the same per-scope limit enforced when a rule is confirmed), so a session
+ * never loads more than two blocks of at most `maxChars` each.
  */
 export async function loadAlwaysOnForInstructions(
   env: Env,
   userId: string,
   ctx?: Ctx,
-  opts?: { credential?: MemoryCredential; maxChars?: number },
+  opts?: {
+    credential?: MemoryCredential;
+    maxChars?: number;
+    busNamespace?: string;
+  },
 ): Promise<LoadedAlwaysOnItem[]> {
   const maxChars = opts?.maxChars ?? MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS;
   const root = await sealedRoot(env, userId);
@@ -678,35 +692,65 @@ export async function loadAlwaysOnForInstructions(
     return [];
   }
   const now = Date.now();
-  const items = (await scopeItems(env, userId, root.id))
-    .filter((i) => i.alwaysOn === 1 && isLiveItem(i, now))
-    .sort(hotOrder);
-  if (items.length === 0) {
+  const alwaysOnOf = (items: ScopeItem[]) =>
+    items.filter((i) => i.alwaysOn === 1 && isLiveItem(i, now)).sort(hotOrder);
+  const globalItems = alwaysOnOf(await scopeItems(env, userId, root.id));
+  let projectKey: string | undefined;
+  let projectItems: ScopeItem[] = [];
+  const rawProject = normalizeBusNamespace(opts?.busNamespace);
+  if (rawProject !== undefined) {
+    const key = await resolveProjectKey(env, userId, rawProject);
+    const pf = key === undefined ? null : await projectFolder(env, userId, key);
+    if (key !== undefined && pf) {
+      projectKey = key;
+      projectItems = alwaysOnOf(await scopeItems(env, userId, pf.folderId));
+    }
+  }
+  if (globalItems.length === 0 && projectItems.length === 0) {
     await recheckLiveMemoryAccess(env, userId, opts?.credential);
     return [];
   }
-  const bodies = await Promise.all(items.map((i) => readBody(env, i.manifest)));
+  const readAll = (items: ScopeItem[]) =>
+    Promise.all(items.map((i) => readBody(env, i.manifest)));
+  const [globalBodies, projectBodies] = await Promise.all([
+    readAll(globalItems),
+    readAll(projectItems),
+  ]);
   // Re-verify live credential/grant & member eligibility AFTER reading R2/D1
   // content and BEFORE touching usage or releasing L0 instructions.
   await recheckLiveMemoryAccess(env, userId, opts?.credential);
-  const selected: LoadedAlwaysOnItem[] = [];
-  let chars = 0;
-  for (let idx = 0; idx < items.length; idx++) {
-    const it = items[idx] as ScopeItem;
-    const body = bodies[idx] as string;
-    const lineLen = `- ${it.title}: ${body}`.length;
-    const sep = selected.length > 0 ? 1 : 0;
-    if (chars + sep + lineLen > maxChars) continue;
-    chars += sep + lineLen;
-    selected.push({
-      id: it.id,
-      title: it.title,
-      body,
-      createdAt: it.createdAt,
-      lastUsedAt: it.lastUsedAt,
-      hitCount: it.hitCount,
-    });
-  }
+  const fit = (
+    items: ScopeItem[],
+    bodies: string[],
+    project?: string,
+  ): LoadedAlwaysOnItem[] => {
+    const selected: LoadedAlwaysOnItem[] = [];
+    let chars = 0;
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx] as ScopeItem;
+      const body = bodies[idx] as string;
+      const lineLen = `- ${it.title}: ${body}`.length;
+      const sep = selected.length > 0 ? 1 : 0;
+      if (chars + sep + lineLen > maxChars) continue;
+      chars += sep + lineLen;
+      selected.push({
+        id: it.id,
+        title: it.title,
+        body,
+        createdAt: it.createdAt,
+        lastUsedAt: it.lastUsedAt,
+        hitCount: it.hitCount,
+        ...(project !== undefined ? { project } : {}),
+      });
+    }
+    return selected;
+  };
+  const selected = [
+    ...fit(globalItems, globalBodies),
+    ...(projectKey !== undefined
+      ? fit(projectItems, projectBodies, projectKey)
+      : []),
+  ];
   if (selected.length > 0) {
     await touchMemoryUsage(
       env,
@@ -924,6 +968,8 @@ export type SaveMemoryCoreResult = {
     summary: string;
     priorSummary?: string | null;
     body: string;
+    /** #4446: set when the rule lives in a project; it then loads only in that project's sessions. */
+    projectKey?: string;
     sources?: MemorySource[];
   };
 };
@@ -1212,8 +1258,9 @@ export async function saveMemoryCore(
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
   const { id, title, summary, body, alwaysOn, sources, ttl } = input;
   // #4447: auto-default from bus namespace when project is omitted, unless
-  // alwaysOn is set (alwaysOn true/false is global-only) or we are updating an
-  // existing global item by id without specifying project.
+  // alwaysOn is set (an Always-on change targets a project only when `project`
+  // is passed explicitly, #4446) or we are updating an existing global item by
+  // id without specifying project.
   const validBusNs = normalizeBusNamespace(opts?.busNamespace);
   let rawProject: string | undefined;
   if (input.project !== undefined) {
@@ -1289,8 +1336,7 @@ export async function saveMemoryCore(
     // requesting alwaysOn: true OR editing an already-active always-on rule
     // (unless demoting with alwaysOn: false) requires human tap confirmation.
     const needsAlwaysOnConfirm =
-      scope === "global" &&
-      (alwaysOn === true || (alwaysOn === undefined && it.alwaysOn === 1));
+      alwaysOn === true || (alwaysOn === undefined && it.alwaysOn === 1);
     if (needsAlwaysOnConfirm) {
       await checkAlwaysOnCap(env, user, existingItems, title, body, id, now);
     }
@@ -1384,6 +1430,7 @@ export async function saveMemoryCore(
                     ? capturedPriorSummary
                     : it.summary,
                 body,
+                ...(project !== undefined ? { projectKey: project } : {}),
                 ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
               },
             }
@@ -1450,7 +1497,7 @@ export async function saveMemoryCore(
   const storedSources =
     sources && sources.length > 0 ? JSON.stringify(sources) : null;
   const expiresAt = typeof ttl === "number" ? now + ttl * 1000 : null;
-  const needsAlwaysOnConfirm = scope === "global" && alwaysOn === true;
+  const needsAlwaysOnConfirm = alwaysOn === true;
 
   let folderId = "";
   let made: Awaited<ReturnType<typeof createSealedPage>> | undefined;
@@ -1561,6 +1608,7 @@ export async function saveMemoryCore(
             title,
             summary,
             body,
+            ...(project !== undefined ? { projectKey: project } : {}),
             ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
           },
         }
@@ -1774,12 +1822,13 @@ export async function memoryFolderMeta(
       .bind(userId, folder.id)
       .first<{ key: string }>();
     // #4446: project folders carry the per-item map too, so a memory moved
-    // here keeps its Pending approval / Always-on state. Always-on loading is
-    // counted at the Global root only, so the scope meter stays 0.
+    // here keeps its Pending approval / Always-on state; the project's own
+    // Always-on meter counts only this project's rules (budget is per scope).
     return {
       scope,
-      alwaysOnCount: 0,
-      alwaysOnChars: 0,
+      alwaysOnCount,
+      alwaysOnChars:
+        alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0,
       alwaysOnLimit,
       itemCount,
       itemLimit: MEMORY_LIMITS.scopeItems,
@@ -1802,7 +1851,10 @@ export async function memoryFolderMeta(
             coalesce((select sum(${ITEM_BYTES_SQL})
                         from artifacts a
                         join versions v on v.artifact_id = a.id and v.version = a.current_version
-                       where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null), 0) as bytes
+                       where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null), 0) as bytes,
+            (select count(distinct a.id) from artifacts a
+               join memory_always_on_proposals p on p.artifact_id = a.id and p.status = 'pending'
+              where a.folder_id = f.id and a.space_id = ?1 and a.deleted_at is null) as pendingCount
        from folders f
        left join memory_projects mp on mp.folder_id = f.id and mp.user_id = ?1
       where f.space_id = ?1 and f.parent_id = ?2 and f.kind = 'sealed' and f.deleted_at is null
@@ -1814,6 +1866,7 @@ export async function memoryFolderMeta(
       projectKey: string | null;
       itemCount: number;
       bytes: number;
+      pendingCount: number;
     }>();
 
   const subfolders: Record<string, MemoryScopeStats> = {};
@@ -1824,6 +1877,9 @@ export async function memoryFolderMeta(
       bytes: row.bytes ?? 0,
       bytesLimit: MEMORY_LIMITS.projectBytes,
       ...(row.projectKey ? { projectKey: row.projectKey } : {}),
+      ...(row.pendingCount > 0
+        ? { alwaysOnPendingCount: row.pendingCount }
+        : {}),
     };
   }
 

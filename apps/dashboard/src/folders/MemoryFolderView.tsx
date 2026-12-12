@@ -37,6 +37,8 @@ import { MEMORY_DRAG_TYPE, setMemoryGlobalDrag } from "./memoryDragStore";
 
 export const ALWAYS_ON_TIP =
   "Loaded automatically into every agent session's instructions (counts toward your Always-on character budget).";
+export const PROJECT_ALWAYS_ON_TIP =
+  "Loaded automatically into the instructions of agent sessions for this project only (counts toward this project's Always-on character budget).";
 export const ON_DEMAND_TIP =
   "Stored privately and fetched only when an agent searches or reads your Memory (does not use your Always-on budget).";
 
@@ -119,8 +121,8 @@ function MemoryItemRow({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [menuOpen]);
-  const isAlwaysOn =
-    scope === "global" && Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
+  // #4446: Always-on is a property of the memory in either scope.
+  const isAlwaysOn = Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
   const isPending = Boolean(p.alwaysOnPending ?? itemMeta?.alwaysOnPending);
   const chars = p.chars ?? itemMeta?.chars;
   const askArtifactId = itemMeta?.pendingAskArtifactId;
@@ -218,7 +220,9 @@ function MemoryItemRow({
             </span>
           )}
           {!isPending && isAlwaysOn && (
-            <Tip text={ALWAYS_ON_TIP}>
+            <Tip
+              text={scope === "project" ? PROJECT_ALWAYS_ON_TIP : ALWAYS_ON_TIP}
+            >
               <span
                 className="oa-mem-badge oa-mem-badge-memory"
                 data-memory-always-on-badge=""
@@ -726,7 +730,11 @@ export function MemoryFolderView({
             </div>
             <div className="oa-mem-meter-foot">
               <span className="font-mono">{projectKey ?? folder.name}</span>
-              <span>Project rules win on conflict with global rules</span>
+              <span data-memory-project-always-on="">
+                {alwaysOnCount > 0
+                  ? `${alwaysOnCount} Always-on ${alwaysOnCount === 1 ? "rule" : "rules"} (${alwaysOnChars.toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars), loaded only in this project's sessions`
+                  : "Project rules win on conflict with global rules"}
+              </span>
             </div>
           </div>
         )}

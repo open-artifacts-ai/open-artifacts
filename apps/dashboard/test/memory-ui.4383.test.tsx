@@ -393,6 +393,57 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
     );
   });
 
+  it("#4446: a project folder shows the Always-on badge on an Always-on row beside a Pending approval row, and its own Always-on meter line", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    const proj = makeSealedProject({
+      memory: {
+        // biome-ignore lint/style/noNonNullAssertion: makeSealedProject always sets memory
+        ...makeSealedProject().memory!,
+        alwaysOnCount: 1,
+        alwaysOnChars: 42,
+        items: {
+          [alwaysOnPage.id]: { alwaysOn: true, chars: 42 },
+          [pendingPage.id]: {
+            alwaysOnPending: true,
+            pendingAskArtifactId: "AskArt000001",
+            pendingAskThreadId: "AskThread001",
+          },
+        },
+      },
+    });
+    server.use(
+      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}`, () =>
+        HttpResponse.json(proj),
+      ),
+      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}/children`, () =>
+        HttpResponse.json({
+          folders: [],
+          items: [alwaysOnPage, pendingPage],
+          nextCursor: null,
+        }),
+      ),
+    );
+    mount(`/f/${MEMORY_PROJ_ID}`);
+    const aoRow = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-memory-item="${alwaysOnPage.id}"]`,
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(aoRow).toHaveAttribute("data-memory-always-on", "true");
+    expect(within(aoRow).getByText("Always-on")).toBeInTheDocument();
+    expect(within(aoRow).queryByText("On-demand")).toBeNull();
+    const pRow = document.querySelector<HTMLElement>(
+      `[data-memory-item="${pendingPage.id}"]`,
+    ) as HTMLElement;
+    expect(within(pRow).getByText("Pending approval")).toBeInTheDocument();
+    expect(within(pRow).getByText("Review →")).toBeInTheDocument();
+    expect(
+      document.querySelector("[data-memory-project-always-on]")?.textContent,
+    ).toContain("1 Always-on rule");
+  });
+
   it("owner sees drag grip handles and ••• menu button; non-owner sees neither", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     const root = makeSealedRoot();
@@ -836,6 +887,34 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     expect(railBadge()).toHaveTextContent("2");
     expect(railBadge()).toHaveAttribute("title", "2 pending approval");
     expect(railBadge()).toHaveTextContent("2 pending approval");
+  });
+
+  it("#4446: the rail count includes pending proposals inside a project folder", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    const root = pendingRoot(1);
+    serve(
+      {
+        ...root,
+        memory: {
+          // biome-ignore lint/style/noNonNullAssertion: pendingRoot always sets memory
+          ...root.memory!,
+          subfolders: {
+            [MEMORY_PROJ_ID]: {
+              itemCount: 2,
+              itemLimit: 100,
+              bytes: 10,
+              bytesLimit: 1000,
+              alwaysOnPendingCount: 2,
+            },
+          },
+        },
+      },
+      [dragPage],
+    );
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    await waitFor(() => expect(railBadge()).not.toBeNull());
+    expect(railBadge()).toHaveTextContent("3");
+    expect(railBadge()).toHaveAttribute("title", "3 pending approval");
   });
 
   it("hides the badge once the pending count drops to zero", async () => {

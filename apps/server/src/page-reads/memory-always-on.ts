@@ -316,6 +316,8 @@ export async function confirmMemoryAlwaysOnProposal(
     );
   }
 
+  // #4446: the budget is per scope, so only the rules in the SAME folder as the
+  // candidate (Global root or one project folder) count against it and can be demoted.
   // Check existing active always-on items so complete instructions never exceed MEMORY_LIMITS.alwaysOnChars.
   // Coldest items (oldest last_used_at, fewest hits, oldest created_at) demote to L1 if needed.
   // page-read-ok: own-rows the owner's own active always-on memory items
@@ -329,6 +331,7 @@ export async function confirmMemoryAlwaysOnProposal(
        join versions v on v.artifact_id = a.id and v.version = a.current_version
       where a.space_id = ?1 and ${sealedRaw("a")} and a.deleted_at is null
         and ${EFFECTIVE_ALWAYS_ON_SQL} and a.id <> ?2
+        and a.folder_id is (select ac.folder_id from artifacts ac where ac.id = ?2)
         and (mm.expires_at is null or mm.expires_at > ?3)`,
   )
     .bind(proposal.userId, proposal.artifactId, now)
@@ -411,6 +414,7 @@ export async function confirmMemoryAlwaysOnProposal(
        and a2.deleted_at is null
        and (coalesce(mm2.always_on, 0) = 1 and mm2.always_on_version = a2.current_version and mm2.always_on_title = a2.title)
        and a2.id <> memory_always_on_proposals.artifact_id
+       and a2.folder_id is (select ac2.folder_id from artifacts ac2 where ac2.id = memory_always_on_proposals.artifact_id)
        and (mm2.expires_at is null or mm2.expires_at > ${liveNowMsSql})
        and a2.id not in (select value from json_each(?8))
   ), 0)`;
