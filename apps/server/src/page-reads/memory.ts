@@ -1784,33 +1784,32 @@ export async function memoryConsentSummary(
 }
 
 /**
- * #4446: the live Always-on chars (rule lengths plus one newline between rules,
- * as the folder meter counts them) of ONE scope folder, optionally leaving one
- * page out. Used for the per-scope budget checks outside confirm: the proposal
- * card snapshot and the move guard.
+ * #4446: the Always-on text a session loads that would sit beside the memory
+ * `artifactId`, with that memory itself left out: its own scope's other rules
+ * plus the scope that loads with it (Global beside a project, the largest
+ * project beside Global). The Ask card snapshot of the one session budget.
  */
-export async function alwaysOnCharsInFolder(
+export async function alwaysOnSessionCharsFor(
   env: Env,
   userId: string,
-  folderId: string | null,
-  opts?: { excludeArtifactId?: string; now?: number },
-): Promise<{ chars: number; count: number }> {
-  if (folderId === null) return { chars: 0, count: 0 };
-  const now = opts?.now ?? Date.now();
-  // page-read-ok: own-rows always-on char sum for one of the caller's own sealed Memory folders; reads no page words
+  artifactId: string,
+): Promise<number> {
+  // page-read-ok: own-rows the candidate memory's own folder id; reads no page words
   const row = await env.DB.prepare(
-    `select count(*) as n, coalesce(sum(coalesce(mm.always_on_chars, 0)), 0) as chars
-       from artifacts a
-       join memory_meta mm on mm.artifact_id = a.id
-      where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null
-        and ${EFFECTIVE_ALWAYS_ON_SQL}
-        and (mm.expires_at is null or mm.expires_at > ?3)
-        and a.id <> ?4`,
+    "select folder_id as folderId from artifacts where id = ?1 and space_id = ?2",
   )
-    .bind(folderId, userId, now, opts?.excludeArtifactId ?? "")
-    .first<{ n: number; chars: number }>();
-  const n = row?.n ?? 0;
-  return { count: n, chars: n > 0 ? (row?.chars ?? 0) + (n - 1) : 0 };
+    .bind(artifactId, userId)
+    .first<{ folderId: string | null }>();
+  const folderId = row?.folderId ?? "";
+  const totals = await alwaysOnScopeTotals(env, userId, {
+    excludeArtifactId: artifactId,
+  });
+  const own =
+    folderId === totals.rootId
+      ? totals.global
+      : (totals.projects.get(folderId) ?? { chars: 0, count: 0 });
+  const other = alwaysOnOtherScope(totals, folderId);
+  return own.chars + (own.chars > 0 && other.chars > 0 ? 1 : 0) + other.chars;
 }
 
 export type AlwaysOnScopeChars = { chars: number; count: number };
