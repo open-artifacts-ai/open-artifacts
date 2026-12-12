@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.463.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.462.0...v0.463.0) (2026-12-12)
+
+
+### Features
+
+* **design:** replace an HTML Artboard file through design_apply html.&lt;slug&gt; ([#4539](https://github.com/open-artifacts-ai/open-artifacts/issues/4539) PR A) ([#4546](https://github.com/open-artifacts-ai/open-artifacts/issues/4546)) ([695b530](https://github.com/open-artifacts-ai/open-artifacts/commit/695b53017495fcc3d26a8e46fd95fe79e7f3d10a))
+
+
+### Bug Fixes
+
+* **viewer:** unify Slides and Design AskAgentComposer ([#4541](https://github.com/open-artifacts-ai/open-artifacts/issues/4541)) ([#4544](https://github.com/open-artifacts-ai/open-artifacts/issues/4544)) ([71db686](https://github.com/open-artifacts-ai/open-artifacts/commit/71db6862be4d9dc57a9ef2be25e4b11406388bdd))
+
 ## [0.462.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.461.0...v0.462.0) (2026-12-12)
 
 
