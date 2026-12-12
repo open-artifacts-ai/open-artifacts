@@ -442,11 +442,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // P3 T10 (404 without the spaces feature); the service checks the target
   // space (publishTarget).
   [`POST ${ARTS}/move`]: art("move", signedIn),
-  // #1499: same-space page filing into/out of a folder (no plan/spaces gate in My Artifacts).
   // #4478: the owner's Always-on toggle on a memory row (service: the caller's own memory only).
   [`POST ${ARTS}/memory-always-on`]: {
     user: "owner of the memory (the service reads only the caller's own memory)",
   },
+  // #1499: same-space page filing into/out of a folder (no plan/spaces gate in My Artifacts).
   [`POST ${ARTS}/folder`]: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
   },

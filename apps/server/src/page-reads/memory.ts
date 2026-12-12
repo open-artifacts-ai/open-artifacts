@@ -1682,7 +1682,7 @@ export async function memoryItemForAlwaysOnToggle(
   if (!it) return null;
   const items = await scopeItems(env, userId, it.folderId);
   const row = items.find((i) => i.id === id);
-  if (!row) return null;
+  if (!row || !isLiveItem(row, Date.now())) return null;
   // page-read-ok: not-page-data the caller's own project-to-folder map (key only)
   const proj = await env.DB.prepare(
     "select key from memory_projects where user_id = ?1 and folder_id = ?2",
@@ -1699,6 +1699,39 @@ export async function memoryItemForAlwaysOnToggle(
     pending: row.alwaysOnPending === 1,
     ...(proj ? { project: proj.key } : {}),
   };
+}
+
+/**
+ * #4478: the safety demote for the row menu's Remove from Always-on. One guarded
+ * D1 batch: clears `always_on`, rejects the item's pending proposals, and writes
+ * the audit row (`auditStmt`, built by the caller from the guard's condition).
+ * It is gated on live membership only (no create entitlement, caps, new version
+ * or expectedVersion), so an owner on a view-only or lapsed plan, or in a scope
+ * already over cap, can still turn off a rule that loads into sessions.
+ * Returns the batch time (the `decided_at` of the rejected proposals) so the
+ * caller can withdraw their Ask cards.
+ */
+export async function demoteMemoryAlwaysOn(
+  env: Env,
+  userId: string,
+  id: string,
+  auditStmt: (when: { sql: string; args: unknown[] }) => D1PreparedStatement,
+): Promise<number> {
+  const guard = liveMemoryMemberGuard(env, userId);
+  const at = Date.now();
+  const when = {
+    sql: `exists (select 1 from artifacts da where da.id = ? and da.space_id = ? and da.deleted_at is null) and ${guard.sql}`,
+    params: [id, userId, ...guard.params],
+  };
+  // The audit row is last and carries the same condition, so it exists only if
+  // the guard held when the batch ran.
+  const results = await env.DB.batch([
+    ...clearMemoryAlwaysOnStmts(env.DB, id, at, when),
+    auditStmt({ sql: when.sql, args: when.params }),
+  ]);
+  if (!results[results.length - 1]?.meta.changes)
+    throw new ApiError("unauthorized", "Your membership is no longer valid.");
+  return at;
 }
 
 export type MemoryConsentSummary = {

@@ -943,7 +943,8 @@ export function MemoryFolderView({
         {scope === "project" && projectKey && (
           <p className="oa-mem-sec-sub" data-memory-project-subtitle="">
             Loaded only when an agent works in <code>{projectKey}</code>. Use{" "}
-            <code>•••</code> to move a memory back to Global.
+            <code>•••</code> to move a memory back to Global or toggle
+            Always-on.
           </p>
         )}
 
@@ -953,7 +954,7 @@ export function MemoryFolderView({
             <div className="oa-mem-sub-label">
               {scope === "global"
                 ? `Global memories (${itemCount > pages.length ? `${pages.length} shown of ${itemCount}` : pages.length})`
-                : `Project memories (${Math.max(itemCount, pages.length)})`}
+                : `Project memories (${itemCount > pages.length ? `${pages.length} shown of ${itemCount}` : pages.length})`}
             </div>
             {scope === "global" && (
               <p className="oa-mem-sec-sub" data-memory-global-subtitle="">

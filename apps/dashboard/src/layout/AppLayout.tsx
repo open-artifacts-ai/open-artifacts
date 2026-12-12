@@ -925,7 +925,11 @@ function Sidebar({
                     )}
                     {memoryProject && (
                       <SidebarMenuItem data-memory-rail-project="">
-                        <SidebarMenuButton asChild isActive className="pl-6">
+                        <SidebarMenuButton
+                          asChild
+                          isActive
+                          className="pl-[22px]"
+                        >
                           <a
                             href={`/f/${memoryProject.id}`}
                             aria-current="page"

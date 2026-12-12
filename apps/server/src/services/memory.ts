@@ -8,9 +8,11 @@ import type {
 } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logWarn } from "../log.js";
 import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
 import {
   forgetMemory as forgetMemoryCore,
+  demoteMemoryAlwaysOn,
   memoryItemForAlwaysOnToggle,
   type RequestCaller,
   saveMemoryCore,
@@ -161,10 +163,26 @@ export async function setMemoryAlwaysOn(
 ): Promise<MemoryAlwaysOnToggleOutput> {
   const item = await memoryItemForAlwaysOnToggle(env, user.id, id);
   if (!item) throw new ApiError("not_found", "Not found");
-  // Already in the asked state (or a card is already open): nothing to change.
-  if (alwaysOn && item.alwaysOn) return { id, alwaysOn: true };
+  // Already in the asked state: nothing to change. A pending item already has
+  // its Ask card open, so a second Make Always-on must not churn versions/cards.
+  if (alwaysOn && (item.alwaysOn || item.pending))
+    return { id, alwaysOn: item.alwaysOn };
   if (!alwaysOn && !item.alwaysOn && !item.pending)
     return { id, alwaysOn: false };
+  if (!alwaysOn) {
+    // The safety action: a dedicated demote gated on live membership only.
+    const at = await demoteMemoryAlwaysOn(env, user.id, id, (when) =>
+      audit(
+        env,
+        "memory.always_on_change",
+        { type: "artifact", id },
+        userActor(user.id),
+        { spaceId: user.id, detail: { to: "off" }, when },
+      ),
+    );
+    await withdrawRejectedMemoryAlwaysOnCards(env, id, at);
+    return { id, alwaysOn: false };
+  }
   const res = await saveMemory(
     env,
     user,
@@ -180,13 +198,19 @@ export async function setMemoryAlwaysOn(
     null,
     ctx,
   );
-  await audit(
-    env,
-    "memory.always_on_change",
-    { type: "artifact", id },
-    userActor(user.id),
-    { spaceId: user.id, detail: { to: alwaysOn ? "proposed" : "off" } },
-  ).run();
+  // The proposal's own record is the Ask card; the audit row follows the save.
+  // A failed audit insert is logged, never a 500 on a change that stands.
+  try {
+    await audit(
+      env,
+      "memory.always_on_change",
+      { type: "artifact", id },
+      userActor(user.id),
+      { spaceId: user.id, detail: { to: "proposed" } },
+    ).run();
+  } catch (error) {
+    logWarn("memory_always_on_audit_failed", error, { artifactId: id });
+  }
   return {
     id,
     alwaysOn: false,

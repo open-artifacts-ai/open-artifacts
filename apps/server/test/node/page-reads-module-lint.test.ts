@@ -136,6 +136,7 @@ const API = [
   "deleteFolderShare",
   "deletePendingMemoryAlwaysOnProposal",
   "deleteTransferredSlugRedirectsStmt",
+  "demoteMemoryAlwaysOn",
   "deriveSuggestedFolderName",
   "discardConfirmTokenEffect",
   "discardMemoryAlwaysOnProposal",

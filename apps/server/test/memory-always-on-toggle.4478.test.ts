@@ -10,13 +10,17 @@ import {
 } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { withBrokerProps } from "../src/auth/broker-transport.js";
+import { PLAN_KEY } from "../src/billing/plan.js";
 import type { Env } from "../src/env.js";
 import { invalidateAlwaysOnOverride } from "../src/flags/memory-limit.js";
 import {
   ensureMemoryRoot,
   ensureProjectFolder,
+  loadAlwaysOnForInstructions,
   MEMORY_ALWAYS_ON_CONFIRM_PREFIX,
   saveMemory,
+  setMemoryAlwaysOn,
 } from "../src/services/memory.js";
 import { getUser } from "../src/services/users.js";
 import { api, errOf, login } from "./helpers.js";
@@ -86,7 +90,8 @@ describe("#4478 Always-on toggle", () => {
   it("owner demotes an Always-on memory at once, in Global and in a project, with an audit row", async () => {
     const { user, cookie } = await person("d1");
     for (const extra of [{}, { project: KEY }]) {
-      const saved = await save(user, `dem-${newId().slice(0, 4)}`, {
+      const title = `dem-${newId().slice(0, 4)}`;
+      const saved = await save(user, title, {
         ...extra,
         alwaysOn: true,
       });
@@ -105,6 +110,13 @@ describe("#4478 Always-on toggle", () => {
       );
       expect(ok.status).toBe(200);
       expect((await row(saved.id))?.v).toBe(1);
+      const loaded = async () =>
+        (
+          await loadAlwaysOnForInstructions(ON, user.id, undefined, {
+            ...(extra.project ? { busNamespace: KEY } : {}),
+          })
+        ).map((i) => i.title);
+      expect(await loaded()).toContain(title);
 
       const res = await toggle(cookie, saved.id, false);
       expect(res.status).toBe(200);
@@ -113,6 +125,7 @@ describe("#4478 Always-on toggle", () => {
         alwaysOn: false,
       });
       expect((await row(saved.id))?.v).toBe(0);
+      expect(await loaded()).not.toContain(title);
       const a = await env.DB.prepare(
         "select actor_id as actor, detail from audit_events where action = 'memory.always_on_change' and target_id = ?",
       )
@@ -190,5 +203,98 @@ describe("#4478 Always-on toggle", () => {
       ON,
     );
     expect(anon.status).toBeGreaterThanOrEqual(401);
+  });
+  it("a second Make Always-on on a pending item changes nothing (no new version, no new card)", async () => {
+    const { user, cookie } = await person("p1");
+    const saved = await save(user, `pend-${tag}`);
+    const first = await toggle(cookie, saved.id, true);
+    expect(first.status).toBe(200);
+    const versionOf = async () =>
+      (
+        await env.DB.prepare(
+          "select current_version as v from artifacts where id = ?",
+        )
+          .bind(saved.id)
+          .first<{ v: number }>()
+      )?.v;
+    const v1 = await versionOf();
+    const second = await toggle(cookie, saved.id, true);
+    expect(second.status).toBe(200);
+    expect(((await second.json()) as MemoryAlwaysOnToggleOutput).proposal).toBe(
+      undefined,
+    );
+    expect(await versionOf()).toBe(v1);
+    expect(await pendingCount(saved.id)).toBe(1);
+  });
+
+  it("an expired memory is not found for the toggle", async () => {
+    const { user, cookie } = await person("x1");
+    const saved = await save(user, `exp-${tag}`);
+    await env.DB.prepare(
+      "update memory_meta set expires_at = ?1 where artifact_id = ?2",
+    )
+      .bind(Date.now() - 1000, saved.id)
+      .run();
+    expect((await toggle(cookie, saved.id, true)).status).toBe(404);
+    expect(await pendingCount(saved.id)).toBe(0);
+  });
+
+  it("Remove from Always-on still works on a lapsed (view-only) plan, where a save is refused", async () => {
+    const { user } = await person("v1");
+    const saved = await save(user, `vo-${tag}`);
+    const other = await save(user, `vo2-${tag}`);
+    await env.DB.prepare(
+      "update memory_meta set always_on = 1, always_on_version = (select current_version from artifacts where id = ?1), always_on_title = (select title from artifacts where id = ?1), always_on_chars = 10 where artifact_id = ?1",
+    )
+      .bind(saved.id)
+      .run();
+    const prev = await env.DB.prepare(
+      "select value from settings where key = ?",
+    )
+      .bind(PLAN_KEY)
+      .first<{ value: string }>();
+    const lapsed = JSON.stringify({
+      tier: "solo",
+      status: "lapsed",
+      trialEndsAt: null,
+      graceUntil: null,
+      version: 2,
+      asOf: Date.now(),
+    });
+    const hosted = {
+      ...(ON as object),
+      HOSTED: "1",
+      OWNER_EMAIL: `nobody-${tag}@x.com`,
+    } as unknown as Env;
+    try {
+      await env.DB.prepare(
+        "insert into settings (key, value) values (?1, ?2) on conflict (key) do update set value = excluded.value",
+      )
+        .bind(PLAN_KEY, lapsed)
+        .run();
+      const billing = {
+        fetch: async () => new Response("{}", { status: 200 }),
+      } as unknown as Fetcher;
+      await withBrokerProps({ props: { BILLING: billing } }, async () => {
+        // A content save is refused on the view-only plan; the demote is not.
+        await expect(
+          setMemoryAlwaysOn(hosted, user, other.id, true),
+        ).rejects.toBeTruthy();
+        expect(await pendingCount(other.id)).toBe(0);
+        expect((await row(saved.id))?.v).toBe(1);
+        const out = await setMemoryAlwaysOn(hosted, user, saved.id, false);
+        expect(out).toMatchObject({ id: saved.id, alwaysOn: false });
+        expect((await row(saved.id))?.v).toBe(0);
+      });
+    } finally {
+      if (prev)
+        await env.DB.prepare("update settings set value = ?1 where key = ?2")
+          .bind(prev.value, PLAN_KEY)
+          .run();
+      else
+        await env.DB.prepare("delete from settings where key = ?1")
+          .bind(PLAN_KEY)
+          .run();
+    }
   });
 });

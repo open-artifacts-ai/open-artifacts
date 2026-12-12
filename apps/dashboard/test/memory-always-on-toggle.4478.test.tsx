@@ -346,4 +346,75 @@ describe("Memory row menu Always-on toggle and nested rail project (#4478)", () 
     await waitFor(() => expect(rowOf(alwaysOnPage.id)).not.toBeNull());
     expect(document.querySelector("[data-memory-rail-project]")).toBeNull();
   });
+  it("a Global (root) row gets the same Always-on items, and a pending row only Review", async () => {
+    serveProject();
+    server.use(
+      http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}/children`, () =>
+        HttpResponse.json({
+          folders: [],
+          items: [alwaysOnPage, onDemandPage],
+          nextCursor: null,
+        }),
+      ),
+    );
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Memory" });
+    const on = await openMenu(alwaysOnPage.id);
+    expect(within(on).getByText("Remove from Always-on")).toBeInTheDocument();
+    const off = await openMenu(onDemandPage.id);
+    expect(within(off).getByText("Make Always-on")).toBeInTheDocument();
+  });
+
+  it("the project subtitle names the Always-on toggle; the header counts rendered rows", async () => {
+    serveProject();
+    mount(`/f/${MEMORY_PROJ_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "open-artifacts" });
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-memory-project-subtitle]"),
+      ).not.toBeNull(),
+    );
+    expect(
+      document.querySelector("[data-memory-project-subtitle]")?.textContent,
+    ).toContain("move a memory back to Global or toggle Always-on.");
+    // meta says 2 items, 3 rows render: the label never undercounts the rows.
+    expect(screen.getByText("Project memories (3)")).toBeInTheDocument();
+  });
+
+  it("the rail keeps the Memory pending count next to the nested project", async () => {
+    serveProject();
+    const root = makeSealedRoot({
+      memory: {
+        // biome-ignore lint/style/noNonNullAssertion: makeSealedRoot always sets memory
+        ...makeSealedRoot().memory!,
+        items: {
+          [pendingPage.id]: {
+            alwaysOnPending: true,
+            pendingAskArtifactId: "AskArt000001",
+            pendingAskThreadId: "AskThread001",
+          },
+        },
+      },
+    });
+    server.use(
+      http.get("*/api/v1/folders", () =>
+        HttpResponse.json({ items: [root], nextCursor: null }),
+      ),
+      http.get(`*/api/v1/folders/${MEMORY_ROOT_ID}`, () =>
+        HttpResponse.json(root),
+      ),
+    );
+    mount(`/f/${MEMORY_PROJ_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "open-artifacts" });
+    await waitFor(() =>
+      expect(
+        document.querySelector("[data-memory-rail-project]"),
+      ).not.toBeNull(),
+    );
+    await waitFor(() =>
+      expect(
+        document.querySelector('nav a[href="/memory"] [data-nav-count]'),
+      ).toHaveAttribute("title", "1 pending approval"),
+    );
+  });
 });
