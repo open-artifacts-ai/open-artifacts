@@ -6687,7 +6687,11 @@ describe("asks for you with a single ask (#1614)", () => {
       expect(document.querySelector("[data-thread][data-active]")).toBeTruthy(),
     );
     focus.mockClear();
-    fireEvent.click(b);
+    // #4066: opening the comments surface hands the pill from the top bar into
+    // the comments header, so re-query the live pill before the second click.
+    fireEvent.click(
+      await screen.findByRole("button", { name: /1 ask for you$/ }),
+    );
     await waitFor(() => expect(focus).toHaveBeenCalledWith("t-ask"));
   });
 });
