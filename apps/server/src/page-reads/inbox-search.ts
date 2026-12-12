@@ -57,64 +57,10 @@ export type InboxSearchUpdateRow = {
 type UserCaller = Extract<RequestCaller, { kind: "user" }>;
 type ReadOpts = {
   excludeMemory?: boolean;
+  /** Unread rows only (the Updates tab's default view, #4550). */
+  unreadOnly?: boolean;
   interrupt?: "everything" | "mentions" | "none";
 };
-
-/**
- * Which update rows `who` sees: the Updates tab search, the bell popover and
- * the unread badge (/me) all use this one rule, so their numbers agree (#4550).
- */
-function updateRowsWhere(who: UserCaller, opts?: ReadOpts) {
-  return and(
-    readableSql(who),
-    or(
-      eq(inboxItems.kind, "share"),
-      and(commentsReadableSql(who), eq(artifacts.comments, 1)),
-    ),
-    listFilterSql(who, "all"),
-    opts?.excludeMemory ? notSealedPageSql() : undefined,
-    opts?.interrupt === "everything"
-      ? notInArray(inboxItems.kind, ["reply", "share"])
-      : undefined,
-    eq(inboxItems.userId, who.user.id),
-    eq(inboxItems.level, "update"),
-  );
-}
-
-/**
- * The unread update count the Updates tab shows (#4550): unread rows among the
- * same newest MAX_SEARCH_UPDATES that an Updates search loads, so `/me`'s
- * `inbox.unreadUpdates` equals that search's default (unread-only) total.
- */
-export async function countInboxUnreadUpdates(
-  env: Env,
-  who: UserCaller,
-  opts?: ReadOpts,
-): Promise<number> {
-  requestCallerOf(who);
-  const db = pageDb(env);
-  const recent = db
-    .select({ readAt: inboxItems.readAt })
-    .from(inboxItems)
-    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
-    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
-    .leftJoin(shares, callerShareOn(who))
-    .where(
-      and(
-        updateRowsWhere(who, opts),
-        isNull(artifacts.deletedAt),
-        inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
-      ),
-    )
-    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
-    .limit(MAX_SEARCH_UPDATES)
-    .as("recent_updates");
-  const r = await db
-    .select({ n: sql<number>`count(*)` })
-    .from(recent)
-    .where(isNull(recent.readAt));
-  return Number(r[0]?.n ?? 0);
-}
 
 /**
  * ACL-scoped update rows for `who` (up to MAX_SEARCH_UPDATES, newest first),
@@ -147,7 +93,19 @@ export async function readInboxUpdateRows(
     .leftJoin(shares, callerShareOn(who))
     .where(
       and(
-        updateRowsWhere(who, opts),
+        readableSql(who),
+        or(
+          eq(inboxItems.kind, "share"),
+          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+        ),
+        listFilterSql(who, "all"),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        opts?.interrupt === "everything"
+          ? notInArray(inboxItems.kind, ["reply", "share"])
+          : undefined,
+        eq(inboxItems.userId, who.user.id),
+        eq(inboxItems.level, "update"),
+        opts?.unreadOnly ? isNull(inboxItems.readAt) : undefined,
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),
       ),
@@ -969,7 +927,18 @@ export async function readInboxUnreadUpdatesPage(
     .leftJoin(shares, callerShareOn(who))
     .where(
       and(
-        updateRowsWhere(who, opts),
+        readableSql(who),
+        or(
+          eq(inboxItems.kind, "share"),
+          and(commentsReadableSql(who), eq(artifacts.comments, 1)),
+        ),
+        listFilterSql(who, "all"),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        opts?.interrupt === "everything"
+          ? notInArray(inboxItems.kind, ["reply", "share"])
+          : undefined,
+        eq(inboxItems.userId, who.user.id),
+        eq(inboxItems.level, "update"),
         isNull(inboxItems.readAt),
         isNull(artifacts.deletedAt),
         inArray(inboxItems.kind, [...SHOWN_INBOX_KINDS]),

@@ -28,10 +28,6 @@ import { takeAll } from "../email/send.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
-import {
-  countInboxUnreadUpdates,
-  type RequestCaller,
-} from "../page-reads/index.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
@@ -40,8 +36,6 @@ import { isOutsideUser } from "./mention-guards.js";
 import { queueMentionPush, queuePush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
-
-type RequestUserCaller = Extract<RequestCaller, { kind: "user" }>;
 
 /**
  * #3024 step 5: the kinds the For you list shows, from @oa/shared. An item of
@@ -725,12 +719,18 @@ export async function unreadUpdateCount(
   caller: Me,
   opts?: InboxOpts,
 ): Promise<number> {
-  // #4550: the same rows the Updates tab search reads, so the badge and the
-  // tab's unread total are one number.
-  return countInboxUnreadUpdates(env, caller as RequestUserCaller, {
-    ...(opts?.excludeMemory ? { excludeMemory: true } : {}),
-    ...(opts?.interrupt ? { interrupt: opts.interrupt } : {}),
-  });
+  const r = await getDb(env)
+    .select({ n: sql<number>`count(*)` })
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .where(
+      and(
+        mineOn(caller, "update", opts),
+        isNull(inboxItems.readAt),
+        sql`${inboxItems.kind} in (${SHOWN_KINDS_SQL})`,
+      ),
+    );
+  return r[0]?.n ?? 0;
 }
 
 const encodeCursor = (createdAt: number, id: string): string =>

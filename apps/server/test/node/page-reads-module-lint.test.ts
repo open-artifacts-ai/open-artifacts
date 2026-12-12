@@ -120,7 +120,6 @@ const API = [
   "captureMovedPages",
   "checkNothingLeft",
   "clearInboxLaterKeys",
-  "countInboxUnreadUpdates",
   "countOpenDecisionsForUser",
   "countPromotedInboxItems",
   "clearMemoryAlwaysOnOnRename",

@@ -116,12 +116,12 @@ describe("/me unreadUpdates equals the Updates tab's search total (#4550)", () =
     expect(badge).toBe(tab);
   });
 
-  it("counts within the newest rows an Updates search loads", async () => {
+  it("finds unread updates older than the newest 500 rows", async () => {
     const reader = await mk("c-many");
     const id = await page(reader);
     const base = Date.now();
-    // 20 old unread rows, then 500 newer ones, all read: the Updates search
-    // loads the newest 500 and finds nothing unread.
+    // 20 old unread rows under 500 newer read ones. The Updates search used
+    // to load the newest 500 rows of any state and show 0 while /me said 20.
     await updates(reader, id, 20, base);
     await updates(reader, id, 500, base + 1_000);
     await markRead(
@@ -129,7 +129,7 @@ describe("/me unreadUpdates equals the Updates tab's search total (#4550)", () =
       `artifact_id = '${id}' and created_at >= ${base + 1_000}`,
     );
     const { badge, tab } = await both(reader);
-    expect(tab).toBe(0);
+    expect(tab).toBe(20);
     expect(badge).toBe(tab);
   });
 });

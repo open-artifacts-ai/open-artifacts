@@ -54,6 +54,12 @@ import { shownEffectiveName } from "./users.js";
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
 type SearchOpts = {
   excludeMemory?: boolean;
+  /**
+   * Load unread update rows only (the Updates tab's default view): the
+   * MAX_SEARCH_UPDATES window then holds the unread ones, not the newest
+   * rows of any state, so the total matches `/me`'s unreadUpdates (#4550).
+   */
+  unreadUpdatesOnly?: boolean;
   foldersEnabled?: boolean;
   /** @internal Test hook observing the request loader after Phase 1 and after Phase 2. */
   onThreadLoader?: (
@@ -1196,7 +1202,10 @@ async function gatherInboxCandidates(
   const [inbox, updateRows, decisions] = await Promise.all([
     inboxPromise,
     needUpdates
-      ? readInboxUpdateRows(env, caller, enrichedOpts)
+      ? readInboxUpdateRows(env, caller, {
+          ...enrichedOpts,
+          unreadOnly: opts.unreadUpdatesOnly === true,
+        })
       : Promise.resolve<InboxSearchUpdateRow[]>([]),
     needDecisions
       ? listMyDecisions(env, caller, {
@@ -1879,6 +1888,14 @@ function predictPageGroupedPhase2Candidates(
   return reachable;
 }
 
+/** The query asks for read updates too: is:read, is:done or -is:unread (#4389). */
+function asksForReadUpdates(parsed: ReturnType<typeof parseInboxQuery>) {
+  return (
+    parsed.filters.is.some((v) => v === "read" || v === "done") ||
+    parsed.filters.notIs.includes("unread")
+  );
+}
+
 /**
  * ACL-scoped GitHub-style inbox search (#4145 Slice 1).
  * Supports Q1 qualifiers, Q2 `group=date|page` & 25/page pagination, and Q4
@@ -1895,11 +1912,13 @@ export async function searchInbox(
   const foldersEnabled =
     opts.foldersEnabled ?? (await isFoldersEnabled(env, caller));
   const outsider = isOutsiderViewer(caller);
+  const unreadUpdatesOnly =
+    query.scope === "updates" && !asksForReadUpdates(parsed);
   const candidates = await gatherInboxCandidates(
     env,
     caller,
     query.scope,
-    opts,
+    { ...opts, unreadUpdatesOnly },
     nowMs,
     foldersEnabled,
     outsider,
@@ -2092,15 +2111,12 @@ export async function searchInbox(
 
     // #4389: Updates tab defaults to unread-only unless the user explicitly
     // asks for read/done items via is:read, is:done, or -is:unread.
-    if (query.scope === "updates") {
-      const hasExplicitReadFilter =
-        parsed.filters.is.some((v) => v === "read" || v === "done") ||
-        parsed.filters.notIs.includes("unread");
-      if (!hasExplicitReadFilter) {
-        structurallyMatched = structurallyMatched.filter(
-          (c) => c.item.readAt === null,
-        );
-      }
+    // The rows are already unread-only (loaded so); this keeps the rule for
+    // decision rows and any future source.
+    if (unreadUpdatesOnly) {
+      structurallyMatched = structurallyMatched.filter(
+        (c) => c.item.readAt === null,
+      );
     }
 
     // #4433: needs_you hides snoozed items by default; only visible via
