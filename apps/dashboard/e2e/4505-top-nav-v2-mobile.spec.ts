@@ -103,3 +103,53 @@ for (const theme of ["light", "dark"] as const) {
     }
   }
 }
+
+// #4505 (iOS standalone PWA, viewport-fit=cover): the mobile bar owns the
+// status-bar inset and .oa-bare gives its own up, so it is padded exactly once.
+// Chromium has no notch, so the test re-injects the page's own rules with
+// env(safe-area-inset-top, 0px) replaced by 47px (an iPhone's inset).
+test("390px bar pads the status-bar inset once, and 0px where there is none", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(url({ asks: false, edit: false, attachments: false }));
+  const bar = page.locator("[data-topnav-mobile]");
+  await expect(bar).toBeVisible();
+  const measure = () =>
+    page.evaluate(() => {
+      const bare = document.querySelector<HTMLElement>(".oa-bare");
+      const el = document.querySelector<HTMLElement>("[data-topnav-mobile]");
+      if (!bare || !el) throw new Error("missing .oa-bare or mobile bar");
+      return {
+        bare: Number.parseFloat(getComputedStyle(bare).paddingTop),
+        bar: Number.parseFloat(getComputedStyle(el).paddingTop),
+        top: el.getBoundingClientRect().top,
+        position: getComputedStyle(el).position,
+      };
+    });
+  // No inset: the bar is unchanged (py-2 = 8px) and sits at the top.
+  expect(await measure()).toMatchObject({
+    bare: 0,
+    bar: 8,
+    top: 0,
+    position: "sticky",
+  });
+  await page.evaluate(() => {
+    const css: string[] = [];
+    for (const sheet of Array.from(document.styleSheets)) {
+      for (const rule of Array.from(sheet.cssRules)) {
+        if (rule.cssText.includes("safe-area-inset-top")) {
+          css.push(
+            rule.cssText.replaceAll("env(safe-area-inset-top, 0px)", "47px"),
+          );
+        }
+      }
+    }
+    const style = document.createElement("style");
+    style.textContent = css.join("\n");
+    document.head.append(style);
+  });
+  // A 47px inset: the bar takes it (8 + 47), .oa-bare does not (no double pad).
+  await expect.poll(async () => (await measure()).bar).toBe(55);
+  expect(await measure()).toMatchObject({ bare: 0, top: 0 });
+});

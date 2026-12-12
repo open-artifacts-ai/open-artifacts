@@ -528,6 +528,35 @@ a.oa-lpill-gone {
     z-index: 21;
     padding-top: calc(8px + env(safe-area-inset-top, 0px));
   }
+  /* #4505: the v2 top nav (viewer.top_nav_v2) owns the inset like .oa-vt does:
+     its mobile bar is sticky from y=0 and pads itself, so .oa-bare gives up its
+     own padding (no double inset). With a guest bar the guest bar owns it. */
+  .oa-bare:has(
+    > .oa-viewer:first-child > [data-topnav-mobile],
+    > .oa-viewer:first-child > [data-topnav-bar1],
+    > .oa-vstack:first-child .oa-viewer > [data-topnav-mobile]
+  ):not(:has([data-guest-bar])) {
+    padding-top: 0;
+  }
+  html:not([data-oa-vv-panned])
+    .oa-bare:has(
+      > .oa-viewer:first-child > [data-topnav-mobile],
+      > .oa-viewer:first-child > [data-topnav-bar1],
+      > .oa-vstack:first-child .oa-viewer > [data-topnav-mobile]
+    ):not(:has([data-guest-bar]))::before {
+    display: none;
+  }
+  .oa-bare:has(
+      > .oa-viewer:first-child > [data-topnav-mobile],
+      > .oa-viewer:first-child > [data-topnav-bar1],
+      > .oa-vstack:first-child .oa-viewer > [data-topnav-mobile]
+    ):not(:has([data-guest-bar]))
+    [data-topnav-mobile] {
+    position: sticky;
+    top: 0;
+    z-index: 21;
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  }
   .oa-bare:has(
     > .oa-viewer:first-child > [data-guest-bar],
     > .oa-vstack:first-child .oa-viewer > [data-guest-bar]
