@@ -718,14 +718,57 @@ export async function loadAlwaysOnForInstructions(
   return selected;
 }
 
+/**
+ * #4447: resolves a `project` key the caller passed (or auto-defaulted from
+ * the bus namespace) into the canonical key stored in `memory_projects`.
+ *
+ * 1. Exact match → use it.
+ * 2. No exact match AND the key contains no `/` → look for a unique
+ *    `memory_projects.key` owned by this user whose last segment matches
+ *    (case-insensitive `key like '%/' || lower(?)` with an exact suffix check).
+ *    Exactly one hit → use that full key. Zero or ≥2 → keep the literal
+ *    (the caller will get "no project memory" or an error, never a wrong project).
+ * 3. `undefined` input → returns `undefined` (global scope).
+ */
+async function resolveProjectKey(
+  env: Env,
+  userId: string,
+  project: string | undefined,
+): Promise<string | undefined> {
+  if (project === undefined) return undefined;
+  // page-read-ok: not-page-data the caller's own project-key existence check; no page row or words
+  const exact = await env.DB.prepare(
+    `select 1 as ok from memory_projects where user_id = ?1 and key = ?2`,
+  )
+    .bind(userId, project)
+    .first<{ ok: number }>();
+  if (exact) return project;
+  if (project.includes("/")) return project;
+  const lower = project.toLowerCase();
+  // page-read-ok: not-page-data the caller's own project-key suffix lookup; no page row or words
+  const { results } = await env.DB.prepare(
+    `select key from memory_projects
+      where user_id = ?1 and key like '%/' || ?2
+      and lower(substr(key, length(key) - length(?2))) = '/' || ?2`,
+  )
+    .bind(userId, lower)
+    .all<{ key: string }>();
+  // Unambiguous: exactly one project ends with this short name.
+  if (results.length === 1) return (results[0] as { key: string }).key;
+  // Ambiguous (0 or ≥2): keep the literal — the caller gets "no project memory".
+  return project;
+}
+
 export async function loadMemory(
   env: Env,
   user: Member,
   input: LoadMemoryInput,
   ctx?: Ctx,
-  opts?: { credential?: MemoryCredential },
+  opts?: { credential?: MemoryCredential; busNamespace?: string },
 ): Promise<LoadMemoryOutput> {
-  const { project } = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
+  const parsed = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
+  const rawProject = parsed.project ?? opts?.busNamespace;
+  const project = await resolveProjectKey(env, user.id, rawProject);
   const now = Date.now();
   const root = await sealedRoot(env, user.id);
   const out: LoadMemoryOutput = {
@@ -1144,10 +1187,20 @@ export async function saveMemoryCore(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard; credential?: MemoryCredential },
+  opts?: {
+    writeGuard?: MemoryWriteGuard;
+    credential?: MemoryCredential;
+    busNamespace?: string;
+  },
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
-  const { project, id, title, summary, body, alwaysOn, sources, ttl } = input;
+  const { id, title, summary, body, alwaysOn, sources, ttl } = input;
+  // #4447: auto-default from bus namespace when project is omitted, unless
+  // alwaysOn is set (alwaysOn is global-only; auto-defaulting to a project
+  // scope would silently conflict with the global-only constraint).
+  const rawProject =
+    input.project ?? (alwaysOn !== true ? opts?.busNamespace : undefined);
+  const project = await resolveProjectKey(env, user.id, rawProject);
   const bytes = utf8(title) + utf8(summary) + utf8(body);
   if (bytes > MEMORY_LIMITS.itemBytes)
     throw new ApiError(
