@@ -845,7 +845,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       mineOn: 3,
       cols: 11,
       awayCount: 10,
-      unreadUpdateCount: 8,
       updatesPage: 13,
       mentionsOfMe: 10,
       markRead: 2,
