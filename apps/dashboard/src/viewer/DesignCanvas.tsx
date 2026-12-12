@@ -100,6 +100,7 @@ import {
   DesignZoom,
   designIcon,
 } from "./DesignWorkspaceControls";
+import { loadCameras, saveCameras } from "./designCameraStore";
 import { designKeyboardCommand, runDesignCommand } from "./designCommands";
 import { flowPeers, insertFlow } from "./designFlowSlots";
 import {
@@ -183,35 +184,9 @@ export function useDesignSnapshot(
 export function useDesignCameras(artifactId: string) {
   const [cameraByPage, setCameraByPage] = useState<
     Record<string, Camera | undefined>
-  >(() => {
-    try {
-      return Object.fromEntries(
-        Object.entries(
-          JSON.parse(
-            localStorage.getItem(`oa:design-camera:${artifactId}`) ?? "{}",
-          ) as Record<string, Camera>,
-        ).filter(
-          ([, view]) =>
-            view &&
-            Number.isFinite(view.x) &&
-            Number.isFinite(view.y) &&
-            Number.isFinite(view.scale) &&
-            view.scale > 0,
-        ),
-      );
-    } catch {
-      return {};
-    }
-  });
+  >(() => loadCameras(artifactId));
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        `oa:design-camera:${artifactId}`,
-        JSON.stringify(cameraByPage),
-      );
-    } catch {
-      /* Camera remains available for this session. */
-    }
+    saveCameras(artifactId, cameraByPage);
   }, [artifactId, cameraByPage]);
   return [cameraByPage, setCameraByPage] as const;
 }
