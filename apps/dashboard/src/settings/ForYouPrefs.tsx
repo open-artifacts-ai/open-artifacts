@@ -518,7 +518,7 @@ function Devices({
       <b id="oa-devices" className="block font-semibold">
         Your devices
       </b>
-      {items.length === 0 && pushKey === null && (
+      {items.length === 0 && phones.length === 0 && pushKey === null && (
         <p className={`m-0 mt-1 ${MUTED_SM}`}>
           This site can't send notifications yet. An owner can turn that on by
           upgrading the instance.
@@ -637,15 +637,15 @@ function Devices({
             <li className={ROW}>
               <span className="min-w-0">
                 <span className={`block ${MUTED_SM}`}>No devices yet</span>
-                {perm === "denied" && (
-                  <span className={`block ${MUTED_SM}`}>
-                    Your browser is blocking notifications.
-                  </span>
-                )}
               </span>
             </li>
           )}
       </ul>
+      {perm === "denied" && pushKey !== null && supported && (
+        <p className={`m-0 mt-1 ${MUTED_SM}`}>
+          Your browser is blocking notifications.
+        </p>
+      )}
       <p className={`m-0 mt-1 ${MUTED_SM}`}>
         {iosNeedsHomeScreen()
           ? "Add your iPhone: open this site in Safari, tap Share, tap Add to Home Screen, then turn it on there."

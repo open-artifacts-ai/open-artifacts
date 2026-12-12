@@ -5,11 +5,15 @@ import { R } from "@oa/shared";
 import { createHandlers } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { events, installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
 installHarness();
+afterEach(() => {
+  vi.unstubAllGlobals();
+  delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+});
 
 function serve(on: boolean, items: unknown[]) {
   const asked: string[] = [];
@@ -86,5 +90,39 @@ describe("Settings > Notifications: iPhones (#4453)", () => {
     expect(within(region).queryByText("Leo's iPhone")).toBeNull();
     expect(region.querySelector("[data-device='iphone']")).toBeNull();
     expect(s.asked).toEqual([]);
+  });
+
+  it("flag on: the iPhones show in a browser with no Web Push support, with no 'can't send' notice", async () => {
+    serve(true, [phone()]);
+    mount("/settings/notifications");
+    const region = await devices();
+    await within(region).findByText("Leo's iPhone");
+    expect(
+      within(region).queryByText(/can't send notifications yet/),
+    ).toBeNull();
+  });
+
+  it("a blocked browser keeps its hint when an iPhone is listed", async () => {
+    vi.stubGlobal("Notification", { permission: "denied" });
+    vi.stubGlobal("PushManager", function PushManager() {});
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: {
+        register: async () => ({
+          active: {},
+          pushManager: { getSubscription: async () => null },
+        }),
+        getRegistration: async () => undefined,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    });
+    serve(true, [phone()]);
+    mount("/settings/notifications");
+    const region = await devices();
+    await within(region).findByText("Leo's iPhone");
+    expect(
+      within(region).getByText("Your browser is blocking notifications."),
+    ).toBeInTheDocument();
   });
 });
