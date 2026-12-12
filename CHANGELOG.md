@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.468.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.467.0...v0.468.0) (2026-12-12)
+
+
+### Features
+
+* **streams:** oa-bus keys create approved in a browser ([#3998](https://github.com/open-artifacts-ai/open-artifacts/issues/3998) slice 3b) ([#4573](https://github.com/open-artifacts-ai/open-artifacts/issues/4573)) ([67d98cc](https://github.com/open-artifacts-ai/open-artifacts/commit/67d98ccfe7ce023d71a7484e58f190c31ad8aa7c))
+
 ## [0.467.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.466.1...v0.467.0) (2026-12-12)
 
 
