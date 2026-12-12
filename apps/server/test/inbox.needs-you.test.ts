@@ -405,7 +405,11 @@ describe("GET R.meInbox: Needs you", () => {
     const r = await api(app, R.me, u.cookie);
     const j = (await r.json()) as Me;
     // S2: the share that gave u the page is the one unread update.
-    expect(j.inbox).toEqual({ needsYou: 2, unreadUpdates: 1 });
+    expect(j.inbox).toEqual({
+      needsYou: 2,
+      unreadUpdates: 1,
+      openDecisions: 2,
+    });
     expect((await inbox(u)).counts.needsYou).toBe(2);
   });
 

@@ -41,6 +41,7 @@ const LIVE_ASK_1: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_rel",
@@ -77,6 +78,7 @@ const LIVE_ASK_2: InboxSearchItem = {
   agentState: "live",
   agentHarness: "antigravity",
   liveBucket: "live",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_lib",
@@ -111,6 +113,7 @@ const AWAY_ASK_1: InboxSearchItem = {
   agentState: "away",
   agentHarness: "claude-code",
   liveBucket: "away",
+  project: null,
   decision: {
     status: "open",
     threadId: "t_oauth_1",
@@ -154,6 +157,7 @@ const MENTION_ITEM: InboxSearchItem = {
   agentState: null,
   agentHarness: null,
   liveBucket: "live",
+  project: null,
 };
 
 const LEGACY_INBOX: Inbox = {
@@ -341,6 +345,7 @@ function setupMock(opts?: {
           },
           { value: "Infra", label: "Infra", id: "fld_infra", count: 2 },
         ],
+        project: [],
       };
       const filtered = catalog[kind].filter(
         (f) => !q || f.label.toLowerCase().includes(q),
@@ -1479,7 +1484,7 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     });
     await waitFor(() =>
       expect(
-        document.querySelector('[data-decisions-token="is:changed"]'),
+        document.querySelector('[data-inbox-token="is:changed"]'),
       ).not.toBeNull(),
     );
     const decisionsTab = within(
