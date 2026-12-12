@@ -21,6 +21,9 @@ export const nativeCreateState: typeof import("./native-state.js").nativeCreateS
 export const nativeCommandState: typeof import("./native-state.js").nativeCommandState =
   async (...args) =>
     await (await import("./native-state.js")).nativeCommandState(...args);
+export const readNativeHtmlBody: typeof import("./native-state.js").readNativeHtmlBody =
+  async (...args) =>
+    await (await import("./native-state.js")).readNativeHtmlBody(...args);
 export const nativeSnapshot: typeof import("./native-state.js").nativeSnapshot =
   async (...args) =>
     await (await import("./native-state.js")).nativeSnapshot(...args);

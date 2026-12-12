@@ -249,6 +249,7 @@ const API = [
   "readLinkedAgentOverrideRow",
   "readPromotedInboxItems",
   "readMemoryAlwaysOnDiscardState",
+  "readNativeHtmlBody",
   "readPresenterNotes",
   "readProjectsForPages",
   "readVersionSnapshotForSigning",
