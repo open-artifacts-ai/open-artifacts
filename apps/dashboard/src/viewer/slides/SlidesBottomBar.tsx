@@ -103,6 +103,8 @@ export interface SlidesBottomBarProps {
   slide: SlideAskAnchor;
   notesOpen: boolean;
   sourceMode: boolean;
+  /** Show the canvas tool group (defaults to Editing for editors; Suggesting passes Color / Delete, #4232). */
+  canvasTools?: boolean;
   hasSelectedElement?: boolean;
   selectedElementColor?: string | null;
   onAddText?: () => void;
@@ -130,6 +132,7 @@ export function SlidesBottomBar({
   slide,
   notesOpen,
   sourceMode,
+  canvasTools,
   hasSelectedElement = false,
   selectedElementColor = null,
   onAddText,
@@ -155,6 +158,7 @@ export function SlidesBottomBar({
   const submitShortcut = mac ? "⌘↵" : "Ctrl+↵";
 
   const showEditorTools = canEdit && mode === "editing";
+  const showCanvasTools = canvasTools ?? showEditorTools;
   const visible = mode !== "viewing" && (showEditorTools || canComment);
 
   const openAsk = useCallback(() => {
@@ -525,7 +529,7 @@ export function SlidesBottomBar({
         aria-label="Slide tools"
         data-slides-floating-bar=""
       >
-        {showEditorTools &&
+        {showCanvasTools &&
           (onAddText || onAddShape || onCycleColor || onDeleteElement) && (
             <>
               <div className="oa-fb-group" data-slides-canvas-tools="">

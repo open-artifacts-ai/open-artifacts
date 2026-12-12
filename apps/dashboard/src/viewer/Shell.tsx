@@ -145,7 +145,12 @@ import { SlidesErrorBanner } from "./slides/SlidesErrorBanner";
 import { SlidesFilmstrip } from "./slides/SlidesFilmstrip";
 import { SlidesNotesDrawer } from "./slides/SlidesNotesDrawer";
 import { SlidesVisualCanvas } from "./slides/SlidesVisualCanvas";
-import { parseSlideCanvas } from "./slides/slideCanvasHtml";
+import {
+  nextCanvasPaletteColor,
+  parseSlideCanvas,
+} from "./slides/slideCanvasHtml";
+import { buildSlideEdit } from "./slides/slideSuggestions";
+import { useSlideSuggestions } from "./slides/useSlideSuggestions";
 import { useSlidesEditor } from "./slides/useSlidesEditor";
 import { TitleBar } from "./TitleBar";
 import { useArtifactSideEffects } from "./useArtifactSideEffects";
@@ -1120,6 +1125,9 @@ function Viewer({
     },
     [sendSlideCommand],
   );
+  const pendingSelectElRef = useRef<string | null>(null);
+  const selectSlideRef = useRef(selectSlide);
+  selectSlideRef.current = selectSlide;
 
   const handleSlideAdd = useCallback(() => {
     const nextIdx = slidesEditor.addSlide();
@@ -1159,30 +1167,82 @@ function Viewer({
         Math.max(0, slidesEditor.deck.slides.length - 1),
       )
     : 0;
+  // #4232 Slice 3: Suggesting mode posts tracked slide edits as note threads
+  // and shows them in the shared Comments & Suggestions rail.
+  const slideSuggestions = useSlideSuggestions({
+    artifactId: artifact.id,
+    guest: cmt.guest,
+    enabled: slidesEditorEnabled && canReadCmt && cmt.enabled,
+    canEdit: slideCanEdit,
+    canComment: slideCanComment,
+    viewerId: meId ?? null,
+    threads: cmt.threads,
+    editor: slidesEditor,
+    onFocus: (index, elementId) => {
+      if (index !== safeSlideIdx) {
+        pendingSelectElRef.current = elementId;
+        selectSlideRef.current(index);
+      } else {
+        setSelectedCanvasElId(elementId);
+      }
+    },
+  });
+  const slideSuggesting =
+    slideSuggestions.context !== null &&
+    slideCanComment &&
+    effectiveSlideMode === "suggesting";
   const showVisualCanvas =
     slides &&
     slidesEditorEnabled &&
-    slideCanEdit &&
-    effectiveSlideMode === "editing" &&
+    ((slideCanEdit && effectiveSlideMode === "editing") || slideSuggesting) &&
     !presentingSlides &&
     !readingSlides &&
     !slideSourceMode;
+  const canvasDeck = slideSuggesting
+    ? (slideSuggestions.preview?.deck ?? null)
+    : slidesEditor.deck;
+  const canvasHtml = slideSuggesting
+    ? (slideSuggestions.preview?.html ?? null)
+    : slidesEditor.deckHtml;
   const currentSlideCanvas = useMemo(
     () =>
       showVisualCanvas
-        ? parseSlideCanvas(
-            slidesEditor.deck,
-            slidesEditor.deckHtml,
-            safeSlideIdx,
-            { usedIds: slidesEditor.usedElementIds },
-          )
+        ? parseSlideCanvas(canvasDeck, canvasHtml, safeSlideIdx, {
+            usedIds: slidesEditor.usedElementIds,
+          })
         : null,
     [
       showVisualCanvas,
+      canvasDeck,
+      canvasHtml,
+      slidesEditor.usedElementIds,
+      safeSlideIdx,
+    ],
+  );
+  /** Suggesting mode: turn a canvas change into a tracked suggestion against the real deck. */
+  const suggestCanvasChange = useCallback(
+    (elementId: string, change: Parameters<typeof buildSlideEdit>[1]): void => {
+      const real = parseSlideCanvas(
+        slidesEditor.deck,
+        slidesEditor.deckHtml,
+        safeSlideIdx,
+        { usedIds: slidesEditor.usedElementIds },
+      );
+      const el = real?.elements.find((e) => e.id === elementId);
+      if (!real || !el) return;
+      void slideSuggestions.suggest(
+        real.slideId,
+        elementId,
+        change.op,
+        buildSlideEdit(el, change),
+      );
+    },
+    [
       slidesEditor.deck,
       slidesEditor.deckHtml,
       slidesEditor.usedElementIds,
       safeSlideIdx,
+      slideSuggestions.suggest,
     ],
   );
   const visualCanvasActive = showVisualCanvas && currentSlideCanvas !== null;
@@ -1200,7 +1260,10 @@ function Viewer({
   const activeSlideIdForSelection = currentSlideCanvas?.slideId ?? null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: clear selection strictly when slide or canvas availability changes
   useEffect(() => {
-    setSelectedCanvasElId(null);
+    // A suggestion card focused on another slide selects its element there (#4232).
+    const pendingEl = pendingSelectElRef.current;
+    pendingSelectElRef.current = null;
+    setSelectedCanvasElId(pendingEl);
   }, [activeSlideIdForSelection, visualCanvasActive]);
 
   const handleCanvasAddText = useCallback(() => {
@@ -1215,17 +1278,43 @@ function Viewer({
 
   const handleCanvasCycleColor = useCallback(() => {
     if (!selectedCanvasElement) return;
+    if (slideSuggesting) {
+      const el = selectedCanvasElement;
+      suggestCanvasChange(el.id, {
+        op: "color",
+        color: nextCanvasPaletteColor(
+          el.kind === "shape" ? (el.fill ?? el.color) : el.color,
+        ),
+      });
+      return;
+    }
     slidesEditor.cycleElementColor(safeSlideIdx, selectedCanvasElement.id);
-  }, [slidesEditor.cycleElementColor, safeSlideIdx, selectedCanvasElement]);
+  }, [
+    slidesEditor.cycleElementColor,
+    safeSlideIdx,
+    selectedCanvasElement,
+    slideSuggesting,
+    suggestCanvasChange,
+  ]);
 
   const handleCanvasDeleteElement = useCallback(() => {
     if (!selectedCanvasElement) return;
+    if (slideSuggesting) {
+      suggestCanvasChange(selectedCanvasElement.id, { op: "delete" });
+      return;
+    }
     const res = slidesEditor.deleteElement(
       safeSlideIdx,
       selectedCanvasElement.id,
     );
     if (res) setSelectedCanvasElId(res.selectedElementId);
-  }, [slidesEditor.deleteElement, safeSlideIdx, selectedCanvasElement]);
+  }, [
+    slidesEditor.deleteElement,
+    safeSlideIdx,
+    selectedCanvasElement,
+    slideSuggesting,
+    suggestCanvasChange,
+  ]);
 
   const slideEditBusy =
     slidesManualEditOn &&
@@ -2483,7 +2572,9 @@ function Viewer({
   };
   return (
     <CommentsProvider value={cmt}>
-      <DocSuggestionsProvider value={docSuggestionsCtx}>
+      <DocSuggestionsProvider
+        value={docSuggestionsCtx ?? slideSuggestions.context}
+      >
         <div
           ref={viewerElement}
           className="oa-viewer"
@@ -2899,6 +2990,17 @@ function Viewer({
                             : undefined
                         }
                       />
+                      {slideSuggesting && slideSuggestions.postError && (
+                        <SlidesErrorBanner
+                          error={{
+                            kind: "suggestion",
+                            message: slideSuggestions.postError,
+                          }}
+                          onRetry={slideSuggestions.clearPostError}
+                          onKeepMine={slideSuggestions.clearPostError}
+                          onReloadLatest={slideSuggestions.clearPostError}
+                        />
+                      )}
                       <div
                         className="oa-slides-stage-area"
                         hidden={readingSlides}
@@ -2929,7 +3031,20 @@ function Viewer({
                               selectedCanvasElement?.id ?? null
                             }
                             onSelectElement={setSelectedCanvasElId}
+                            suggesting={slideSuggesting}
                             onMoveElement={(elId, x, y) => {
+                              if (slideSuggesting) {
+                                const el = currentSlideCanvas.elements.find(
+                                  (e) => e.id === elId,
+                                );
+                                if (el) {
+                                  suggestCanvasChange(elId, {
+                                    op: "box",
+                                    box: { x, y, w: el.w, h: el.h },
+                                  });
+                                }
+                                return;
+                              }
                               slidesEditor.moveElement(
                                 safeSlideIdx,
                                 elId,
@@ -2938,6 +3053,10 @@ function Viewer({
                               );
                             }}
                             onResizeElement={(elId, box) => {
+                              if (slideSuggesting) {
+                                suggestCanvasChange(elId, { op: "box", box });
+                                return;
+                              }
                               slidesEditor.resizeElement(
                                 safeSlideIdx,
                                 elId,
@@ -2945,6 +3064,13 @@ function Viewer({
                               );
                             }}
                             onEditElementText={(elId, nextText) => {
+                              if (slideSuggesting) {
+                                suggestCanvasChange(elId, {
+                                  op: "text",
+                                  text: nextText,
+                                });
+                                return;
+                              }
                               slidesEditor.updateElementText(
                                 safeSlideIdx,
                                 elId,
@@ -2952,6 +3078,10 @@ function Viewer({
                               );
                             }}
                             onDeleteElement={(elId) => {
+                              if (slideSuggesting) {
+                                suggestCanvasChange(elId, { op: "delete" });
+                                return;
+                              }
                               const res = slidesEditor.deleteElement(
                                 safeSlideIdx,
                                 elId,
@@ -3054,8 +3184,21 @@ function Viewer({
                                     : selectedCanvasElement.color
                                   : null
                               }
-                              onAddText={handleCanvasAddText}
-                              onAddShape={handleCanvasAddShape}
+                              canvasTools={
+                                effectiveSlideMode === "editing"
+                                  ? slideCanEdit
+                                  : visualCanvasActive && slideSuggesting
+                              }
+                              onAddText={
+                                slideSuggesting
+                                  ? undefined
+                                  : handleCanvasAddText
+                              }
+                              onAddShape={
+                                slideSuggesting
+                                  ? undefined
+                                  : handleCanvasAddShape
+                              }
                               onCycleColor={handleCanvasCycleColor}
                               onDeleteElement={handleCanvasDeleteElement}
                               onToggleNotes={() =>

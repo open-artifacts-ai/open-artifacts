@@ -81,6 +81,7 @@ import {
 } from "./audit.js";
 import { wipeUserBus } from "./bus.js";
 import { revokeUserGithubFollows } from "./github.js";
+import { memberIndexReady } from "./member-index.js";
 import { invitedByKey, purgeSeededWelcome } from "./onboarding.js";
 import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "./outside.js";
 import { inviteReach, waysOf } from "./reach.js";
@@ -1337,6 +1338,14 @@ export async function eraseMember(
     await checkNothingLeft(env, id);
     throw active();
   }
+  // The erase update queued their real old address for the membership index
+  // (trigger member_index_upd). Where no index is kept (not hosted, or not
+  // ready) nothing will ever drain it, so it must not outlive the erase; where
+  // it is kept, the drain removes the address from the index and clears it.
+  if (!memberIndexReady(env))
+    await stmt(env.DB, "delete from member_index_outbox where email = ?1")
+      .bind(row.email)
+      .run();
   try {
     // Belt and braces: the removal already revoked them, and the row is
     // refused everywhere; a KV grant this misses is still refused.
@@ -1363,7 +1372,7 @@ const KEY = {
 // Per-user notice dismissals (services/notices.ts USER_NOTICE_PREFIX, one
 // row per member who dismissed) stay out: notices.ts reads the caller's own.
 const SETTINGS_ALL =
-  "select key, value from settings where substr(key, 1, 12) <> 'notice_user:'";
+  "select key, value from settings where substr(key, 1, 12) <> 'notice_user:' and substr(key, 1, 16) <> 'gateway_revoked:'";
 
 /** Every install-wide settings row (one prepared D1 statement); /me also
  * reads the latest-release row from it, so that costs no extra query. */

@@ -22,6 +22,7 @@ import {
   ADAPTER_CAPS,
   type DaemonClient,
   Hello,
+  HelloRefused,
   isMachineToken,
   LINK_KIND_HEADER,
   LINK_PROOF_ARG,
@@ -1079,6 +1080,9 @@ type LinkOutcome = {
   kind?: string;
 };
 
+/** #4443: what one link attempt learned, even when it ran past its budget. */
+type LinkSeen = { key?: string; refused?: boolean };
+
 /**
  * Per-machine local stdio MCP proxy for Open Artifacts (#3995).
  *
@@ -1102,7 +1106,10 @@ type LinkOutcome = {
  * the daemon is temporarily down for that harness, the proxy degrades within
  * `LINK_MS` and forwards `X-OA-Agent-Link-Kind` without a proof: reads still
  * succeed, while writes fail closed on the server with a retryable `not_linked`
- * error until a valid proof is bound on a subsequent call.
+ * error until a valid proof is bound on a subsequent call. Once the daemon has
+ * confirmed a session's proof, a later transient bind failure still sends that
+ * same proof (#4443). Only a missing answer counts as transient: any daemon
+ * answer that does not bind (including a refused hello) withdraws it.
  *
  * Token refreshes are serialized via SingleFlightTokenStore so concurrent
  * sessions never race or invalidate each other's tokens, and revoking the
@@ -1114,6 +1121,12 @@ export class ArtifactsMcpProxy {
   private readonly clientName: string;
   /** session key -> its proof; in memory only, never written or logged. */
   private readonly proofs = new Map<string, string>();
+  /**
+   * #4443: session keys whose proof the daemon confirmed bound. A later
+   * re-bind with no answer (slow or unreachable daemon) still sends that
+   * proof; the server stays the judge. Any non-binding answer forgets it.
+   */
+  private readonly confirmed = new Set<string>();
 
   constructor(private readonly deps: ArtifactsProxyDeps) {
     const endpoint = deps.endpoint ?? "/mcp";
@@ -1161,7 +1174,10 @@ export class ArtifactsMcpProxy {
       p = (this.deps.random?.() ?? randomBytes(32)).toString("base64url");
       if (this.proofs.size >= PROOFS_MAX) {
         const oldest = this.proofs.keys().next().value;
-        if (oldest !== undefined) this.proofs.delete(oldest);
+        if (oldest !== undefined) {
+          this.proofs.delete(oldest);
+          this.confirmed.delete(oldest);
+        }
       }
       this.proofs.set(sessionKey, p);
     }
@@ -1178,22 +1194,41 @@ export class ArtifactsMcpProxy {
   private async link(meta: unknown): Promise<LinkOutcome> {
     if (!this.deps.connect) return {};
     let resolvedKind: string | undefined;
+    const seen: LinkSeen = {};
     const result = await within<
       Pick<DaemonClient, "close">,
       LinkOutcome | undefined
     >(this.deps.linkMs ?? LINK_MS, (st) =>
-      this.openLink(meta, st, (k) => {
-        resolvedKind = k;
-      }),
+      this.openLink(
+        meta,
+        st,
+        (k) => {
+          resolvedKind = k;
+        },
+        seen,
+      ),
     );
-    if (result) return result;
-    return resolvedKind ? { kind: resolvedKind } : {};
+    if (result?.proof) return result;
+    const out = result ?? (resolvedKind ? { kind: resolvedKind } : {});
+    // #4443: a slow or unreachable daemon is not a refusal. Keep sending the
+    // proof this session already bound instead of none at all.
+    const key = seen.key;
+    if (key === undefined || seen.refused) return out;
+    const proof = this.confirmed.has(key) ? this.proofs.get(key) : undefined;
+    return proof ? { ...out, proof } : out;
+  }
+
+  /** #4443: the daemon answered and did not bind; stop vouching for this session. */
+  private refuse(key: string, seen: LinkSeen): void {
+    seen.refused = true;
+    this.confirmed.delete(key);
   }
 
   private async openLink(
     meta: unknown,
     st: { client?: Pick<DaemonClient, "close">; late?: boolean },
     onKind: (kind: string) => void,
+    seen: LinkSeen = {},
   ): Promise<LinkOutcome> {
     const connect = this.deps.connect;
     if (!connect) return {};
@@ -1222,6 +1257,7 @@ export class ArtifactsMcpProxy {
       }
       kind = session.hello.kind;
       onKind(kind);
+      seen.key = session.key;
       if (st.late) return { kind };
       const client = await connect(session.hello);
       st.client = client;
@@ -1255,13 +1291,21 @@ export class ArtifactsMcpProxy {
             timer.unref?.();
           }),
         ]);
-        return r.type === "link_proofed" && r.bound && !st.late
-          ? { proof, kind }
-          : { kind };
+        if (r.type === "link_proofed" && r.bound) {
+          // Bound even when it lands after the budget: the next call can use it.
+          this.confirmed.add(session.key);
+          return st.late ? { kind } : { proof, kind };
+        }
+        // Any answer but a bind is a refusal, even one that lands late.
+        this.refuse(session.key, seen);
+        return { kind };
       } finally {
         clearTimeout(timer);
       }
-    } catch {
+    } catch (e) {
+      // The daemon no longer attests this session: never fall back (#4443).
+      if (e instanceof HelloRefused && seen.key !== undefined)
+        this.refuse(seen.key, seen);
       return kind ? { kind } : {};
     } finally {
       st.client?.close();

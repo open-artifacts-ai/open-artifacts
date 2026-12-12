@@ -26,6 +26,10 @@ const READS: Record<string, string> = {
     "fail closed: hosted Microsoft/GitHub login requires the broker transport (#3087)",
   "auth/config.ts: appleConfig":
     "fail closed: hosted Apple login requires the broker transport (#3087)",
+  "mcp/gateway-entry.ts: isGatewayCall":
+    "tightens (#849 Slice 3): the MCP gateway's verified identity (ctx.props.mcpGateway) is honoured only on a hosted install, at /mcp; self-host ignores the props",
+  "services/member-index.ts: memberIndexReady":
+    "reports (#849 Slice 3): only a hosted install with the login gate and its keys tells the platform's membership index which people it has; self-host never calls it",
   "services/hosted-optout.ts: hostedOptoutOn":
     "tightens (#2652): only a hosted install, once the platform switched it on, asks the platform's opt-out list before an outside share email (fail closed) and reports opt-outs to it; self-host never calls it",
   "auth/config.ts: codesAvailable":
