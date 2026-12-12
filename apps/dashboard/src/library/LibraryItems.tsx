@@ -173,6 +173,7 @@ export function LibraryItems({
   currentFolderId?: string | null;
   currentFolderName?: string | null;
   folderSealed?: boolean;
+  /** Legacy (library.header_v2 off) FolderView only: one full-width column on phones. */
   mobileSingleColumn?: boolean;
   /** When provided, selection mode is controlled externally (e.g. LibraryToolbarV2 or FolderView header Select/Done) with zero standalone Select row at rest. */
   selecting?: boolean;
