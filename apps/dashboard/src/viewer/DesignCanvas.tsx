@@ -3610,6 +3610,7 @@ export function DesignCanvas({
           <div
             role="status"
             data-design-canvas-hint="virtualized"
+            data-compact={compact ? "" : undefined}
             className="oa-design-canvas-hint"
           >
             <span>
@@ -4040,45 +4041,47 @@ export function DesignCanvas({
                         {artboard.device}
                       </span>
                     )}
-                    {htmlEnabled &&
-                      isDesignHtmlArtboard(artboard) &&
-                      viewport.scale >= 0.65 && (
-                        <>
-                          {liveHtml.has(artboard.id) && (
-                            <>
-                              <span
-                                data-design-board-kind="html"
-                                className="oa-design-board-kind"
-                              >
-                                HTML · {Math.round(size.width)}×
-                                {Math.round(size.height)}
-                              </span>
+                    {htmlEnabled && isDesignHtmlArtboard(artboard) && (
+                      <>
+                        {liveHtml.has(artboard.id) && viewport.scale >= 0.4 && (
+                          <span
+                            data-design-board-kind="html"
+                            className="oa-design-board-kind"
+                          >
+                            HTML · {Math.round(size.width)}×
+                            {Math.round(size.height)}
+                          </span>
+                        )}
+                        {viewport.scale >= 0.65 && (
+                          <>
+                            {liveHtml.has(artboard.id) && (
                               <span
                                 data-design-board-src=""
                                 className="truncate font-normal text-muted-foreground"
                               >
                                 {artboard.src}
                               </span>
-                            </>
-                          )}
-                          <span
-                            data-design-board-live={
-                              liveHtml.has(artboard.id)
-                                ? liveOrder.indexOf(artboard.id) + 1
-                                : "virtualized"
-                            }
-                            className={
-                              liveHtml.has(artboard.id)
-                                ? "oa-design-board-kind"
-                                : "oa-design-board-kind oa-design-board-kind-muted"
-                            }
-                          >
-                            {liveHtml.has(artboard.id)
-                              ? `Live #${liveOrder.indexOf(artboard.id) + 1}`
-                              : "Virtualized"}
-                          </span>
-                        </>
-                      )}
+                            )}
+                            <span
+                              data-design-board-live={
+                                liveHtml.has(artboard.id)
+                                  ? liveOrder.indexOf(artboard.id) + 1
+                                  : "virtualized"
+                              }
+                              className={
+                                liveHtml.has(artboard.id)
+                                  ? "oa-design-board-kind"
+                                  : "oa-design-board-kind oa-design-board-kind-muted"
+                              }
+                            >
+                              {liveHtml.has(artboard.id)
+                                ? `Live #${liveOrder.indexOf(artboard.id) + 1}`
+                                : "Virtualized"}
+                            </span>
+                          </>
+                        )}
+                      </>
+                    )}
                   </Button>
                   {isDesignHtmlArtboard(artboard) ? (
                     <HtmlArtboardFrame

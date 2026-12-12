@@ -4797,6 +4797,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   text-align: center;
   pointer-events: none;
 }
+/* Compact: keep clear of the top-right zoom control. */
+.oa-design-canvas-hint[data-compact] {
+  top: 56px;
+}
 .oa-design-canvas-hint kbd {
   padding: 2px 5px;
   border-radius: 4px;
