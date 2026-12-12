@@ -623,8 +623,8 @@ test("Design workspace supports canvas navigation, inspection and phone review",
     })
     .toBeLessThan(1300);
   await expect(
-    workspace.getByText("Saving Canvas…", { exact: true }),
-  ).toBeHidden();
+    workspace.getByRole("region", { name: "Canvas", exact: true }),
+  ).not.toHaveAttribute("data-design-saving");
   await shot("768-dark-resize-persisted");
 });
 
@@ -655,8 +655,8 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
   await expect(
     canvas.getByRole("region", { name: "Desktop Artboard 1" }),
   ).toBeVisible();
-  const saving = page.getByText("Saving Canvas…", { exact: true });
-  await expect(saving).toBeHidden();
+  const saving = canvas;
+  await expect(saving).not.toHaveAttribute("data-design-saving");
   const shapes = page.getByRole("button", { name: "Shapes and controls" });
   const saved: { id: string; version: number; color: string }[] = [];
   for (const [name, fill, color] of [
@@ -730,7 +730,7 @@ test("rectangle and ellipse use persisted shape properties and pinned HTML", asy
     await properties.getByRole("button", { name: "Save properties" }).click();
     await expect(surface).toHaveCSS("width", "120px");
     await expect(surface).toHaveCSS("background-color", color);
-    await expect(saving).toBeHidden();
+    await expect(saving).not.toHaveAttribute("data-design-saving");
     if (name === "Rectangle") {
       const locate = page.getByRole("button", {
         name: "Locate selection",

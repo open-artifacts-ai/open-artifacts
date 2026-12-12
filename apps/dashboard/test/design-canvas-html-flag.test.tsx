@@ -61,6 +61,7 @@ const mount = (
   artboard = board.id,
   value: NonNullable<DesignSource["native"]> = native,
   pinned = false,
+  commitOverride: Record<string, unknown> = {},
 ) => {
   lastClient.setQueryData<Me>(qk.me, {
     ...fixtures.me,
@@ -73,6 +74,7 @@ const mount = (
     clearError: vi.fn(),
     undo: vi.fn(),
     submit: vi.fn(),
+    ...commitOverride,
   } as never;
   const comments = {
     enabled: false,
@@ -390,4 +392,34 @@ it("keeps the top-right zoom and the old pill when the html flag is off", () => 
   expect(container.querySelector(".absolute.top-3.right-4")).not.toBeNull();
   expect(container.querySelector("[data-design-tool]")).toBeNull();
   expect(screen.getByRole("button", { name: "Pan Canvas" })).toBeTruthy();
+});
+
+const saving = { status: "saving", canSubmit: false };
+const html = { "design.enabled": true, [DESIGN_HTML_ARTBOARDS_FLAG]: true };
+
+it("saves silently with the html flag on: no text, a data attribute", () => {
+  const { container } = mount(html, "current", board.id, native, false, saving);
+  expect(screen.queryByText("Saving Canvas…")).toBeNull();
+  expect(
+    container
+      .querySelector('section[aria-label="Canvas"]')
+      ?.hasAttribute("data-design-saving"),
+  ).toBe(true);
+});
+
+it("shows the Saving Canvas text with the html flag off", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "current",
+    board.id,
+    native,
+    false,
+    saving,
+  );
+  expect(screen.getByText("Saving Canvas…")).toBeTruthy();
+  expect(
+    container
+      .querySelector('section[aria-label="Canvas"]')
+      ?.hasAttribute("data-design-saving"),
+  ).toBe(false);
 });

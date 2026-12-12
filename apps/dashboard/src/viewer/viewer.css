@@ -4554,6 +4554,63 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   cursor: not-allowed;
 }
 
+/* Design save error bar (#4139): same look as the Slides bar. */
+.oa-save-error-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--oa-danger-soft);
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--oa-danger) 35%, var(--oa-border));
+  color: var(--oa-danger);
+  font-size: 12px;
+  flex: none;
+}
+
+.oa-save-error-msg {
+  font-weight: 500;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.oa-save-error-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.oa-save-error-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font-family: var(--oa-font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.oa-save-error-btn.primary {
+  background: var(--oa-danger);
+  border-color: var(--oa-danger);
+  color: #ffffff;
+}
+
+.oa-save-error-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .oa-viewer[data-presenting] .oa-slides-filmstrip,
 .oa-viewer[data-presenting] .oa-slides-canvas-stage,
 .oa-viewer[data-presenting] .oa-slides-bottom-dock,

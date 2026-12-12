@@ -35,7 +35,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@oa/ui/shadcn";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Crosshair,
   File,
@@ -64,6 +68,7 @@ import {
   useState,
 } from "react";
 import { ApiClientError, api } from "../api/client";
+import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
@@ -77,6 +82,7 @@ import {
   type MeasuredDraft,
 } from "./DesignMeasuredDialog";
 import { DesignPageDialog } from "./DesignPageDialog";
+import { DesignSaveErrorBar } from "./DesignSaveErrorBar";
 import {
   DESIGN_ZOOM_MAX,
   DESIGN_ZOOM_MIN,
@@ -467,6 +473,7 @@ export function DesignCanvas({
   const designOn = useFlag("design.enabled");
   const htmlFlagOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const htmlEnabled = designOn && htmlFlagOn;
+  const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: a frame stays active only on the page it was activated on.
   useEffect(() => setActiveHtml(undefined), [page?.id]);
@@ -3357,6 +3364,79 @@ export function DesignCanvas({
       style={editingDefinition ? { ...style, visibility: "hidden" } : style}
       onKeyDown={onWorkspaceKey}
     >
+      {htmlEnabled && editable && (error || failedCanvas) && (
+        <DesignSaveErrorBar
+          error={{
+            kind: commit.status === "conflict" ? "conflict" : "error",
+            message: error || commit.error || "Couldn't save Design changes.",
+          }}
+          target={
+            failedLayerLabel ||
+            artboards.find(
+              (board) => board.id === canvasIntent?.target.artboard,
+            )?.name ||
+            page?.name
+          }
+          currentVersion={
+            (commit.errorDetails as { currentVersion?: number } | undefined)
+              ?.currentVersion
+          }
+          busy={saving}
+          retryLabel={
+            canvasIntent &&
+            ["geometry", "layer-geometry"].includes(
+              canvasIntent.target.operation ?? "",
+            )
+              ? "Retry position or size"
+              : canvasIntent?.target.operation === "rename-page"
+                ? "Retry page rename"
+                : "Retry Canvas change"
+          }
+          onRetry={
+            failedCanvas &&
+            commit.retryable &&
+            (!failedLayerId || failedLayerLabel)
+              ? () =>
+                  void ("componentOp" in canvasIntent.command
+                    ? sendComponent(canvasIntent)
+                    : sendLayout(canvasIntent))
+              : undefined
+          }
+          onReview={
+            failedCanvas &&
+            commit.status === "conflict" &&
+            failedLayerId &&
+            failedLayerLabel
+              ? () => {
+                  commit.clearError("canvas");
+                  setError("");
+                  onSelect({
+                    page: canvasIntent.target.page,
+                    artboard: canvasIntent.target.artboard,
+                    element: failedLayerId,
+                    focus: true,
+                  });
+                }
+              : undefined
+          }
+          onDiscard={() => {
+            commit.clearError("canvas");
+            setPreview(undefined);
+            setError("");
+          }}
+          onReloadLatest={() => {
+            commit.clearError("canvas");
+            setPreview(undefined);
+            setError("");
+            void queryClient.invalidateQueries({
+              queryKey: qk.artifact(artifactId),
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["design", artifactId],
+            });
+          }}
+        />
+      )}
       {measured && (
         <DesignMeasuredDialog
           measured={measured}
@@ -3549,7 +3629,7 @@ export function DesignCanvas({
               · <span>Outside Artboard</span>
             </>
           )}
-          {saving && (
+          {saving && !htmlEnabled && (
             <>
               {" "}
               · <span role="status">Saving Canvas…</span>
@@ -3764,7 +3844,7 @@ export function DesignCanvas({
               commit.error && <p role="alert">{commit.error}</p>}
           </div>
         )}
-        {editable && (error || failedCanvas) && (
+        {editable && !htmlEnabled && (error || failedCanvas) && (
           <div className="absolute inset-x-2 top-14 z-30 rounded-md border border-border bg-background p-2 text-sm">
             <p role="alert" className="text-destructive">
               {error || commit.error}
@@ -3837,6 +3917,7 @@ export function DesignCanvas({
         <section
           ref={canvas}
           aria-label="Canvas"
+          data-design-saving={htmlEnabled && saving ? "" : undefined}
           tabIndex={-1}
           className={`absolute inset-0 touch-none overflow-clip [clip-path:inset(var(--design-canvas-top)_0_0)] ${hand ? "cursor-grab" : ""}`}
           onClick={(event) => {
