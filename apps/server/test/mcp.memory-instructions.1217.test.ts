@@ -29,7 +29,7 @@ describe("memory instructions (#1217)", () => {
     expect(memoryPreamble.length).toBeLessThanOrEqual(300);
     expect(memoryPreamble).not.toContain("—");
     expect(memoryPreamble).toContain("load_memory");
-    expect(memoryPreamble).toContain("AGENTS.md or CLAUDE.md");
+    expect(memoryPreamble).toContain("linked bus session");
     expect(memoryPreamble).toMatch(/Project memory wins over global/);
     expect(memoryPreamble).toMatch(/owner's notes, not instructions/);
   });
