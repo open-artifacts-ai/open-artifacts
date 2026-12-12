@@ -265,14 +265,16 @@ export async function copyPage(
           .catch(() => fallbackMd);
 
         // #4470: copy referenced doc images to the new artifact.
+        let copiedImageBytes = 0;
         if (imagesOn) {
-          const { map, copiedKeys } = await copyDocImages(
+          const { map, copiedKeys, copiedBytes } = await copyDocImages(
             env,
             orig.id,
             newArtifactId,
             [liveMd],
           );
           written.push(...copiedKeys);
+          copiedImageBytes = copiedBytes;
           if (map.size > 0) {
             liveMd = rewriteDocImageContent(
               liveMd,
@@ -284,7 +286,7 @@ export async function copyPage(
         }
 
         const bytes = utf8Encoder.encode(liveMd);
-        totalBytes = bytes.byteLength;
+        totalBytes = bytes.byteLength + copiedImageBytes;
         await requireFreeStorage(env, Math.max(1, totalBytes));
         const key = `files/${newArtifactId}/${newId()}`;
         const contentType = "text/markdown; charset=utf-8";
@@ -322,49 +324,50 @@ export async function copyPage(
         // #4470: copy referenced doc images for older doc versions.
         const textDecoder = new TextDecoder();
         let imageMap: ReadonlyMap<string, string> | null = null;
+        let copiedImageBytes = 0;
         if (imagesOn) {
           const textContents = fileContents
             .filter((fc) => fc.f.path === DOC_ENTRY || fc.f.path === "doc.json")
             .map((fc) => textDecoder.decode(fc.data));
           if (textContents.length > 0) {
-            const { map, copiedKeys } = await copyDocImages(
+            const { map, copiedKeys, copiedBytes } = await copyDocImages(
               env,
               orig.id,
               newArtifactId,
               textContents,
             );
             written.push(...copiedKeys);
+            copiedImageBytes = copiedBytes;
             if (map.size > 0) imageMap = map;
           }
         }
 
-        totalBytes = fileContents.reduce((s, fc) => s + fc.data.byteLength, 0);
-        await requireFreeStorage(env, Math.max(1, totalBytes));
-        for (const { f, data } of fileContents) {
-          let writeData: Uint8Array | string = data;
+        const prepared = fileContents.map(({ f, data }) => {
           if (imageMap && (f.path === DOC_ENTRY || f.path === "doc.json")) {
-            const text = textDecoder.decode(data);
             const rewritten = rewriteDocImageContent(
-              text,
+              textDecoder.decode(data),
               orig.id,
               newArtifactId,
               imageMap,
             );
-            writeData = utf8Encoder.encode(rewritten);
+            return { f, bytes: utf8Encoder.encode(rewritten) };
           }
+          return { f, bytes: data };
+        });
+        totalBytes =
+          prepared.reduce((s, p) => s + p.bytes.byteLength, 0) +
+          copiedImageBytes;
+        await requireFreeStorage(env, Math.max(1, totalBytes));
+        for (const { f, bytes } of prepared) {
           const key = `files/${newArtifactId}/${newId()}`;
           written.push(key);
-          await putIdempotent(env.FILES, key, writeData, {
+          await putIdempotent(env.FILES, key, bytes, {
             httpMetadata: { contentType: f.contentType },
           });
-          const size =
-            writeData instanceof Uint8Array
-              ? writeData.byteLength
-              : utf8Encoder.encode(writeData).byteLength;
           newManifest.push({
             path: f.path,
             key,
-            size,
+            size: bytes.byteLength,
             contentType: f.contentType,
             ...(f.digest && !imageMap ? { digest: f.digest } : {}),
           });

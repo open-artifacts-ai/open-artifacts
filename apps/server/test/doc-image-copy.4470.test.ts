@@ -41,7 +41,6 @@ const person = async (name: string): Promise<Who> => {
 };
 
 let owner: Who;
-let viewer: Who;
 let artId: string;
 let imageId1: string;
 let imageId2: string;
@@ -98,7 +97,7 @@ beforeAll(async () => {
   (env as { PLAN?: string }).PLAN = "paid";
   resetFlagsMemoryCache();
   owner = await person("own");
-  viewer = await person("view");
+  await person("view");
 
   // Create a doc and upload two images.
   const r = await api(app, R.artifacts, owner.cookie, {
@@ -230,6 +229,36 @@ describe("copyDocImages unit (#4470)", () => {
       expect(obj!.customMetadata?.artifactId).toBe(newArt);
     }
   });
+
+  it("copies images referenced via oa-doc-image:// scheme and doc.json docImage nodes", async () => {
+    const newArt = newId();
+    const md = `![scheme](oa-doc-image://${imageId1})`;
+    const docJson = JSON.stringify({
+      type: "doc",
+      content: [
+        {
+          type: "docImage",
+          attrs: { imageId: imageId2, src: null, alt: "json" },
+        },
+      ],
+    });
+    const { map, copiedKeys, copiedBytes } = await copyDocImages(
+      env as unknown as Env,
+      artId,
+      newArt,
+      [md, docJson],
+    );
+    expect(map.get(imageId1)).toBe(imageId1);
+    expect(map.get(imageId2)).toBe(imageId2);
+    expect(copiedKeys.length).toBe(2);
+    expect(copiedBytes).toBeGreaterThan(0);
+
+    for (const id of [imageId1, imageId2]) {
+      const obj = await FILES.get(`doc-images/${newArt}/${id}`);
+      expect(obj).toBeTruthy();
+      expect(obj!.customMetadata?.artifactId).toBe(newArt);
+    }
+  });
 });
 
 describe("doc image copy via HTTP copy (#4470): flag on", () => {
@@ -290,24 +319,39 @@ describe("doc image copy via HTTP copy (#4470): flag on", () => {
     expect(imgR2.headers.get("content-type")).toBe("image/png");
   });
 
-  it("viewer who can read only the copy can load its images", async () => {
+  it("viewer who can read only the copy can load both images and cannot load the source images", async () => {
+    const copyOnly = await person("copyonly");
     resetFlagsMemoryCache();
     const sr = await api(app, R.shares(copyId), owner.cookie, {
       method: "PUT",
-      body: { email: `dic-view-${tag}@x.com`, role: "viewer" },
+      body: { email: `dic-copyonly-${tag}@x.com`, role: "viewer" },
     });
     expect(sr.status, await sr.clone().text()).toBe(200);
 
+    // Copy-only viewer CANNOT read either image from the source artifact.
     resetFlagsMemoryCache();
-    const imgR = await api(
+    const srcR = await api(
       app,
-      docImageUrl(copyId, newImgId1),
-      viewer.cookie,
+      docImageUrl(artId, imageId1),
+      copyOnly.cookie,
       {},
       ON,
     );
-    expect(imgR.status).toBe(200);
-    expect(imgR.headers.get("content-type")).toBe("image/png");
+    expect(srcR.status).toBe(404);
+
+    // Copy-only viewer CAN read BOTH images from the copy.
+    for (const imgId of [newImgId1, newImgId2]) {
+      resetFlagsMemoryCache();
+      const imgR = await api(
+        app,
+        docImageUrl(copyId, imgId),
+        copyOnly.cookie,
+        {},
+        ON,
+      );
+      expect(imgR.status).toBe(200);
+      expect(imgR.headers.get("content-type")).toBe("image/png");
+    }
   });
 
   it("original images are independent of the copy", async () => {

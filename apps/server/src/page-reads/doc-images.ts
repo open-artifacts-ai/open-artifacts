@@ -128,11 +128,37 @@ export async function getDocImage(
 
 const DOC_IMAGE_URL_RE =
   /\/api\/v1\/artifacts\/([\w-]+)\/doc\/images\/([\w-]+)/g;
+const DOC_IMAGE_SCHEME_RE = /oa-doc-image:\/\/([\w-]+)/g;
+
+function walkDocJsonImages(node: unknown, ids: Set<string>): void {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) walkDocJsonImages(item, ids);
+    return;
+  }
+  const rec = node as Record<string, unknown>;
+  if (rec.type === "docImage" && rec.attrs && typeof rec.attrs === "object") {
+    const imageId = (rec.attrs as Record<string, unknown>).imageId;
+    if (typeof imageId === "string" && isId(imageId)) ids.add(imageId);
+  }
+  if (Array.isArray(rec.content)) walkDocJsonImages(rec.content, ids);
+}
 
 function extractImageIds(sourceId: string, content: string): Set<string> {
   const ids = new Set<string>();
   for (const m of content.matchAll(DOC_IMAGE_URL_RE)) {
-    if (m[1] === sourceId && m[2]) ids.add(m[2]);
+    if (m[1] === sourceId && m[2] && isId(m[2])) ids.add(m[2]);
+  }
+  for (const m of content.matchAll(DOC_IMAGE_SCHEME_RE)) {
+    if (m[1] && isId(m[1])) ids.add(m[1]);
+  }
+  const trimmed = content.trimStart();
+  if (trimmed.startsWith("{")) {
+    try {
+      walkDocJsonImages(JSON.parse(trimmed), ids);
+    } catch {
+      // Not valid JSON (e.g., markdown starting with '{'); regex scans above suffice.
+    }
   }
   return ids;
 }
@@ -146,32 +172,33 @@ export async function copyDocImages(
   sourceId: string,
   newArtifactId: string,
   contents: readonly string[],
-): Promise<{ map: ImageIdMap; copiedKeys: string[] }> {
+): Promise<{ map: ImageIdMap; copiedKeys: string[]; copiedBytes: number }> {
   const ids = new Set<string>();
   for (const c of contents) {
     for (const id of extractImageIds(sourceId, c)) ids.add(id);
   }
-  if (ids.size === 0) return { map: new Map(), copiedKeys: [] };
+  if (ids.size === 0) return { map: new Map(), copiedKeys: [], copiedBytes: 0 };
 
   const map = new Map<string, string>();
   const copiedKeys: string[] = [];
+  let copiedBytes = 0;
   const queue = [...ids];
   let pos = 0;
 
   async function work() {
     while (pos < queue.length) {
-      const oldId = queue[pos++];
-      const srcKey = r2Key(sourceId, oldId);
+      const imageId = queue[pos++];
+      if (!imageId || !isId(imageId)) continue;
+      const srcKey = r2Key(sourceId, imageId);
       const obj = await env.FILES.get(srcKey).catch(() => null);
       if (!obj) {
-        logError("copy_doc_image_missing", { sourceId, imageId: oldId });
+        logError("copy_doc_image_missing", { sourceId, imageId });
         continue;
       }
       const meta = obj.customMetadata;
       if (meta?.artifactId && meta.artifactId !== sourceId) continue;
       const data = new Uint8Array(await obj.arrayBuffer());
-      const newImageId = newId();
-      const dstKey = r2Key(newArtifactId, newImageId);
+      const dstKey = r2Key(newArtifactId, imageId);
       await env.FILES.put(dstKey, data, {
         httpMetadata: {
           contentType:
@@ -179,8 +206,9 @@ export async function copyDocImages(
         },
         customMetadata: { artifactId: newArtifactId },
       });
-      map.set(oldId, newImageId);
+      map.set(imageId, imageId);
       copiedKeys.push(dstKey);
+      copiedBytes += data.byteLength;
     }
   }
 
@@ -189,7 +217,7 @@ export async function copyDocImages(
     () => work(),
   );
   await Promise.all(workers);
-  return { map, copiedKeys };
+  return { map, copiedKeys, copiedBytes };
 }
 
 export function rewriteDocImageContent(
