@@ -195,3 +195,61 @@ export function phoneToolbarHidden(keyboardOpen: boolean): boolean {
     window.matchMedia("(pointer: coarse)").matches;
   return touch && !!window.visualViewport && !keyboardOpen;
 }
+
+/**
+ * #4514: with a viewer mounted the document never scrolls (html and body are
+ * overflow:hidden, the frame scrolls inside itself), so any outer scroll offset
+ * is stale, left behind by iOS after a rotation. It carries the top bar above
+ * the visible area, where it cannot be reached. Returns true when it reset one.
+ * It leaves alone a pinch-zoomed page (the reader panned it) and an open
+ * keyboard (iOS pans the page to show the field).
+ */
+export function resetOuterScroll(): boolean {
+  const vv = window.visualViewport;
+  if ((vv?.scale ?? 1) > 1.01) return false;
+  if (keyboardInset() > 0) return false;
+  const el = document.scrollingElement;
+  if (!el || (el.scrollTop === 0 && el.scrollLeft === 0)) return false;
+  window.scrollTo(0, 0);
+  return true;
+}
+
+/**
+ * Keeps the outer document at 0,0 while a viewer is mounted (#4514): on
+ * rotation (orientationchange, resize, visual viewport resize), once more on
+ * the next two frames (iOS applies the new size late), and on any outer scroll.
+ * Returns the unsubscribe.
+ */
+export function pinOuterScroll(): () => void {
+  const frames = new Set<number>();
+  const settle = () => {
+    resetOuterScroll();
+    // Two frames: iOS reports the rotated size, then lays out, a frame later.
+    const a = requestAnimationFrame(() => {
+      frames.delete(a);
+      resetOuterScroll();
+      const b = requestAnimationFrame(() => {
+        frames.delete(b);
+        resetOuterScroll();
+      });
+      frames.add(b);
+    });
+    frames.add(a);
+  };
+  const onScroll = () => {
+    resetOuterScroll();
+  };
+  window.addEventListener("orientationchange", settle);
+  window.addEventListener("resize", settle);
+  window.addEventListener("scroll", onScroll);
+  const vv = window.visualViewport;
+  vv?.addEventListener("resize", settle);
+  return () => {
+    window.removeEventListener("orientationchange", settle);
+    window.removeEventListener("resize", settle);
+    window.removeEventListener("scroll", onScroll);
+    vv?.removeEventListener("resize", settle);
+    for (const f of frames) cancelAnimationFrame(f);
+    frames.clear();
+  };
+}
