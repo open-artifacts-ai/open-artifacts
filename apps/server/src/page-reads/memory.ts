@@ -20,6 +20,7 @@ import {
   newId,
   PLAN_STALE_MS,
   type ProjectKey,
+  ProjectKeySchema,
   parseTier,
   type SaveMemoryInput,
   SaveMemoryInputSchema,
@@ -718,14 +719,72 @@ export async function loadAlwaysOnForInstructions(
   return selected;
 }
 
+/**
+ * #4447: validates and normalizes a verified bus session namespace before it
+ * can be used as an automatic `project` default. Empty or non-ProjectKey
+ * namespaces are ignored so they never bypass schema validation.
+ */
+function normalizeBusNamespace(ns: string | undefined): string | undefined {
+  if (!ns) return undefined;
+  const normalized = ns.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return ProjectKeySchema.safeParse(normalized).success
+    ? normalized
+    : undefined;
+}
+
+/**
+ * #4447: resolves a `project` key the caller passed (or auto-defaulted from
+ * the bus namespace) into the canonical key stored in `memory_projects`.
+ *
+ * 1. Exact match → use it.
+ * 2. No exact match AND the key contains no `/` → look for a unique
+ *    `memory_projects.key` owned by this user whose last segment matches
+ *    (case-insensitive `key like '%/' || lower(?)` with an exact suffix check).
+ *    Exactly one hit → use that full key. Zero or ≥2 → keep the literal
+ *    (the caller will get "no project memory" or an error, never a wrong project).
+ * 3. `undefined` input → returns `undefined` (global scope).
+ */
+async function resolveProjectKey(
+  env: Env,
+  userId: string,
+  project: string | undefined,
+): Promise<string | undefined> {
+  if (project === undefined) return undefined;
+  // page-read-ok: not-page-data the caller's own project-key existence check; no page row or words
+  const exact = await env.DB.prepare(
+    `select 1 as ok from memory_projects where user_id = ?1 and key = ?2`,
+  )
+    .bind(userId, project)
+    .first<{ ok: number }>();
+  if (exact) return project;
+  if (project.includes("/")) return project;
+  const lower = project.toLowerCase();
+  // page-read-ok: not-page-data the caller's own project-key suffix lookup; no page row or words
+  const { results } = await env.DB.prepare(
+    `select key from memory_projects
+      where user_id = ?1 and key like '%/' || ?2
+      and lower(substr(key, length(key) - length(?2))) = '/' || ?2`,
+  )
+    .bind(userId, lower)
+    .all<{ key: string }>();
+  // Unambiguous: exactly one project ends with this short name.
+  if (results.length === 1) return (results[0] as { key: string }).key;
+  // Ambiguous (0 or ≥2): keep the literal — the caller gets "no project memory".
+  return project;
+}
+
 export async function loadMemory(
   env: Env,
   user: Member,
   input: LoadMemoryInput,
   ctx?: Ctx,
-  opts?: { credential?: MemoryCredential },
+  opts?: { credential?: MemoryCredential; busNamespace?: string },
 ): Promise<LoadMemoryOutput> {
-  const { project } = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
+  const parsed = parse<LoadMemoryInput>(LoadMemoryInputSchema, input);
+  const rawProject =
+    parsed.project ?? normalizeBusNamespace(opts?.busNamespace);
+  const project = await resolveProjectKey(env, user.id, rawProject);
   const now = Date.now();
   const root = await sealedRoot(env, user.id);
   const out: LoadMemoryOutput = {
@@ -1144,10 +1203,36 @@ export async function saveMemoryCore(
   rawInput: SaveMemoryInput,
   agent: AgentAttr | null,
   ctx?: Ctx,
-  opts?: { writeGuard?: MemoryWriteGuard; credential?: MemoryCredential },
+  opts?: {
+    writeGuard?: MemoryWriteGuard;
+    credential?: MemoryCredential;
+    busNamespace?: string;
+  },
 ): Promise<SaveMemoryCoreResult> {
   const input = parse<SaveMemoryInput>(SaveMemoryInputSchema, rawInput);
-  const { project, id, title, summary, body, alwaysOn, sources, ttl } = input;
+  const { id, title, summary, body, alwaysOn, sources, ttl } = input;
+  // #4447: auto-default from bus namespace when project is omitted, unless
+  // alwaysOn is set (alwaysOn true/false is global-only) or we are updating an
+  // existing global item by id without specifying project.
+  const validBusNs = normalizeBusNamespace(opts?.busNamespace);
+  let rawProject: string | undefined;
+  if (input.project !== undefined) {
+    rawProject = input.project;
+  } else if (alwaysOn !== undefined) {
+    rawProject = undefined;
+  } else if (id !== undefined && validBusNs !== undefined) {
+    const [existing, root] = await Promise.all([
+      memoryItem(env, user.id, id),
+      sealedRoot(env, user.id),
+    ]);
+    rawProject =
+      existing && root && existing.folderId === root.id
+        ? undefined
+        : validBusNs;
+  } else {
+    rawProject = validBusNs;
+  }
+  const project = await resolveProjectKey(env, user.id, rawProject);
   const bytes = utf8(title) + utf8(summary) + utf8(body);
   if (bytes > MEMORY_LIMITS.itemBytes)
     throw new ApiError(
@@ -1625,36 +1710,6 @@ export async function memoryFolderMeta(
   const bytesLimit =
     scope === "global" ? MEMORY_LIMITS.globalBytes : MEMORY_LIMITS.projectBytes;
 
-  if (scope === "project") {
-    // page-read-ok: own-rows byte and item counts for the caller's own sealed project memory folder; reads no page words
-    const stats = await env.DB.prepare(
-      `select count(*) as itemCount,
-              coalesce(sum(${ITEM_BYTES_SQL}), 0) as bytes
-         from artifacts a
-         join versions v on v.artifact_id = a.id and v.version = a.current_version
-        where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null`,
-    )
-      .bind(folder.id, userId)
-      .first<{ itemCount: number; bytes: number }>();
-    // page-read-ok: not-page-data the caller's own project key for this sealed subfolder; reads no page words
-    const proj = await env.DB.prepare(
-      `select key from memory_projects where user_id = ?1 and folder_id = ?2`,
-    )
-      .bind(userId, folder.id)
-      .first<{ key: string }>();
-    return {
-      scope,
-      alwaysOnCount: 0,
-      alwaysOnChars: 0,
-      alwaysOnLimit,
-      itemCount: stats?.itemCount ?? 0,
-      itemLimit: MEMORY_LIMITS.scopeItems,
-      bytes: stats?.bytes ?? 0,
-      bytesLimit,
-      ...(proj?.key ? { projectKey: proj.key } : {}),
-    };
-  }
-
   const now = Date.now();
   // page-read-ok: own-rows byte, always-on, and char metadata for the caller's own sealed Memory root; reads no page words
   const { results: itemRows } = await env.DB.prepare(
@@ -1711,6 +1766,30 @@ export async function memoryFolderMeta(
         : {}),
     };
   }
+  if (scope === "project") {
+    // page-read-ok: not-page-data the caller's own project key for this sealed subfolder; reads no page words
+    const proj = await env.DB.prepare(
+      `select key from memory_projects where user_id = ?1 and folder_id = ?2`,
+    )
+      .bind(userId, folder.id)
+      .first<{ key: string }>();
+    // #4446: project folders carry the per-item map too, so a memory moved
+    // here keeps its Pending approval / Always-on state. Always-on loading is
+    // counted at the Global root only, so the scope meter stays 0.
+    return {
+      scope,
+      alwaysOnCount: 0,
+      alwaysOnChars: 0,
+      alwaysOnLimit,
+      itemCount,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+      bytes,
+      bytesLimit,
+      ...(proj?.key ? { projectKey: proj.key } : {}),
+      items,
+    };
+  }
+
   const alwaysOnChars =
     alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0;
 

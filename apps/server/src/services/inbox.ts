@@ -12,6 +12,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
+  countOpenDecisionsForUser,
   countPromotedInboxItems,
   type RequestCaller,
   readInboxUnreadUpdatesPage,
@@ -180,6 +181,23 @@ export async function needsYouCount(
       machines.length,
     NEEDS_YOU_MAX,
   );
+}
+
+/**
+ * #4420: count of open asks addressed to the user, excluding snoozed/later,
+ * matching needsYou semantics for the Decisions badge.
+ */
+export async function openDecisionsCount(
+  env: Env,
+  caller: Me,
+  opts?: InboxOpts,
+): Promise<number> {
+  const n = await countOpenDecisionsForUser(
+    env,
+    caller as Extract<RequestCaller, { kind: "user" }>,
+    opts,
+  );
+  return Math.min(n, NEEDS_YOU_MAX);
 }
 
 export { unreadUpdateCount };
@@ -710,7 +728,7 @@ async function tellAsker(
       row.thread_id,
     );
     const c = t.comments.find((x) => x.id === commentId);
-    if (!c || c.author.kind !== "user" || !c.author.agent) return;
+    if (c?.author.kind !== "user" || !c.author.agent) return;
     await notifyAskLater(
       env,
       row.artifact_id,

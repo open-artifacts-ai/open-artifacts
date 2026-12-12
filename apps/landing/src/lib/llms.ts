@@ -64,6 +64,7 @@ export async function llmsTxt(): Promise<string> {
     "## Connect another agent",
     section(byId("connect-agents"), "Steps"),
     `To let agents on your user's machines message each other, install the bus: see ${SITE}/docs/agent-bus.md`,
+    `To move your user's artifacts from their past Claude chats, read /skill/import.md on their instance (guide: ${SITE}/docs/move-from-claude.md).`,
     "## Tools",
     tools.map((t) => `- \`${t.name}\`: ${t.description}`).join("\n"),
     section(byId("mcp-tools"), "Large files"),

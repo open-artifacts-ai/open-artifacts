@@ -87,6 +87,10 @@ Publish a private starter page on Open Artifacts introducing what we're working 
 
 Some ChatGPT plans allow reading pages only. If ChatGPT refuses to publish, it can still read your pages and comments.
 
+## Move your old artifacts
+
+To bring over the pages and apps you made in past Claude chats, see [Move your artifacts from Claude](/docs/move-from-claude/).
+
 ## A second instance
 
 You may belong to more than one Open Artifacts instance, for example your own and a team's.

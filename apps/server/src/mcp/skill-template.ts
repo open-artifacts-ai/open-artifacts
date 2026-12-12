@@ -587,6 +587,8 @@ Move the user's existing artifacts into ${T("host")} directly from their chat hi
 - If past-chat search returns multiple versions or edits of the same artifact, publish the oldest version first with \`publish_artifact\`, then publish each later version to the same \`id\` with a short \`message\` so version history stays at one URL.
 - If past-chat search returns only the latest version, publish that latest version and tell the user only the latest version was available.
 - Keep inline \`content\` under ${INLINE}; for larger files use the upload flow in ${T("origin")}/skill/files.md.
+<!--if:reactRuntime-->- Where \`publish_artifact\` accepts \`importKey\`, pass \`importKey: "<chat id or title>/<artifact name>"\`: publishing again with the same key updates the same artifact instead of making a copy, so a re-run is safe. Where the tool accepts chunked upload, use it for files over 128 KB instead of \`curl -T\`; shell-less clients (Claude on the web, desktop Chat and mobile) have no \`curl\`.
+<!--/if:reactRuntime-->
 
 ### 3. Map formats (React becomes a working page)
 
@@ -595,15 +597,39 @@ Move the user's existing artifacts into ${T("host")} directly from their chat hi
 - **Code**: \`format: "code"\` with \`language\` set (for example \`"python"\`, \`"typescript"\`).
 - **SVG**: \`format: "image"\` with \`entry: "<name>.svg"\` (or \`format: "html"\` if scripted/interactive).
 - **Mermaid**: \`format: "markdown"\` inside a fenced \`\`\`mermaid block.
-- **Interactive React / JSX** (single-file JSX components): wrap each one into a self-contained working \`format: "html"\` page that runs directly in the sandboxed viewer with no broken bare imports:
-  - Emit a complete \`index.html\` with \`<div id="root"></div>\`, responsive layout (full width on large screens, readable on a phone), and ${LINK_RULE}
-  - Load React 18 and ReactDOM plus JSX compilation in the browser (for example via \`<script type="importmap">\` pointing \`react\`, \`react-dom\`, \`react-dom/client\`, \`lucide-react\` and \`recharts\` at \`https://esm.sh/...\` with \`?deps=react@18.3.1,react-dom@18.3.1\`, and \`@babel/standalone\` for JSX, or compile the JSX cleanly to plain JS). Include Tailwind CSS (\`https://cdn.tailwindcss.com\`) whenever the component uses Tailwind classes.
-  - Inline lightweight Tailwind equivalents for any \`@/components/ui/*\` primitives the component imports (such as Button, Card, Input, Tabs, Badge, Select, Switch) so no unresolved \`@/\` imports remain.
-  - Mount the default-exported component into \`#root\`.
-  - **Fidelity notes**:
-    - Built-in assistant AI calls inside an artifact cannot run in a static page: replace them with a clear disabled/placeholder notice in the UI and tell the user.
-    - Built-in artifact storage (\`window.storage\`) does not exist here: replace it with \`localStorage\` for browser-local state (or \`window.openArtifacts.db\` from ${T("origin")}/skill/live-data.md if the user wants synced data) and tell the user what changed.
-    - If a complex wrapped page needs a tweak after opening, tell the user they can ask to fix it in place (new version on the same \`id\`).
+- **Interactive React / JSX** (single-file JSX components): turn each one into a working \`format: "html"\` page that runs in the sandboxed viewer with no broken bare imports. Emit a complete \`index.html\` with \`<div id="root"></div>\`, a responsive layout (full width on large screens, readable on a phone), and ${LINK_RULE} Mount the default-exported component into \`#root\`.
+<!--if:reactRuntime-->  - Use the Open Artifacts React runtime. The whole wrapper is two script tags, no CDN and no compile step:
+
+    \`\`\`html
+    <div id="root"></div>
+    <script type="module" src="/_oa/react-v1/boot.js"></script>
+    <script type="text/oa-jsx">
+    // the component's JSX or TSX source, with a default export
+    </script>
+    \`\`\`
+
+  - The runtime compiles JSX and TypeScript in the page and maps these imports to pre-bundled copies: \`react\`, \`react-dom\`, \`react-dom/client\`, \`react/jsx-runtime\` (React 18.3.1), \`lucide-react\`, \`recharts\`, \`clsx\`, \`tailwind-merge\`, \`@/lib/utils\` (\`cn\`), and \`@/components/ui/<name>\` (shadcn primitives backed by Radix). Tailwind classes and the shadcn color tokens (\`--background\`, \`--foreground\`, \`--primary\`, \`--muted\`, \`--border\` and so on) are already loaded, and light and dark follow \`openArtifacts.theme\`. Leave the \`@/\` imports as they are: they resolve, so do not inline copies of the primitives.
+  - Any other bare import (for example \`d3\`, \`three\`, \`katex\`) is an error on the page. For those, add an import map with a pinned version before the boot script, such as \`{"imports":{"d3":"https://esm.sh/d3@7.9.0","three":"https://esm.sh/three@0.170.0","katex":"https://esm.sh/katex@0.16.11"}}\`, and check the page renders. If the library is not one of these, tell the user it was not moved as a working page.
+  - If \`/_oa/react-v1/boot.js\` does not load on this instance, publish the page with the plain ESM recipe in your next try and tell the user.
+<!--/if:reactRuntime--><!--if:!reactRuntime-->  - Use a plain ESM page:
+    - Add \`<script type="importmap">\` mapping \`react\`, \`react-dom\`, \`react-dom/client\`, \`react/jsx-runtime\`, \`lucide-react\` and \`recharts\` to \`https://esm.sh/...\` URLs with a pinned version and \`?deps=react@18.3.1,react-dom@18.3.1\`.
+    - Compile JSX in the page with \`@babel/standalone\`: put the component in \`<script type="text/babel" data-type="module" data-presets="react,typescript">\`, and import from \`react/jsx-runtime\` or \`react\` as the component expects.
+    - Include Tailwind (\`https://cdn.tailwindcss.com\`) when the component uses Tailwind classes. Define the shadcn color tokens (\`--background\`, \`--foreground\`, \`--card\`, \`--primary\`, \`--muted\`, \`--muted-foreground\`, \`--border\`, \`--input\`, \`--ring\`, \`--radius\`) for \`:root\` and \`.dark\`, and set \`document.documentElement.classList.toggle("dark", openArtifacts.theme === "dark")\` once, then again inside \`openArtifacts.onTheme\`.
+    - Inline lightweight Tailwind versions of any \`@/components/ui/*\` primitives the component imports (Button, Card, Input, Tabs, Badge, Select, Switch) and of \`cn\`, so no unresolved \`@/\` imports remain.
+<!--/if:!reactRuntime-->  - **Storage and state.** \`localStorage\` and \`sessionStorage\` throw a SecurityError in the sandboxed viewer, so a page that touches them crashes on load. Never use them, and never replace \`window.storage\` with them.
+    - Per-viewer private state (preferences, drafts, "my" progress): \`window.openArtifacts.storage\` (\`get\`, \`set\`, \`delete\`, \`list\`, all async), published with \`capabilities: { storage: true }\`.
+    - State every viewer shares (a list, a poll, a board): \`window.openArtifacts.db\` (see ${T("origin")}/skill/live-data.md), published with \`capabilities: { db: true }\`.
+    - If leftover \`localStorage\` or \`sessionStorage\` calls are hard to rewrite, put this at the top of the page's script instead, and say state resets on reload: \`const mem = new Map(); const memStore = { getItem: (k) => (mem.has(k) ? mem.get(k) : null), setItem: (k, v) => void mem.set(k, String(v)), removeItem: (k) => void mem.delete(k), clear: () => mem.clear() }; for (const n of ["localStorage", "sessionStorage"]) Object.defineProperty(window, n, { value: memStore, configurable: true });\`
+    - Built-in assistant AI calls (\`window.claude\`, \`fetch\` to an assistant API) cannot run in a published page: replace them with a clear disabled notice in the UI and tell the user.
+    - \`window.fs.readFile\` (files the user attached in the chat) does not exist here. Replace it with an \`<input type="file">\` that reads the chosen file with \`FileReader\`, show a note that the viewer must pick the file again, and tell the user the attached data did not come along.
+    - If a complex page needs a tweak after opening, the user can ask to fix it in place (a new version on the same \`id\`).
+- **Images, SVG and Markdown**
+  - SVG: the file must start with \`<svg xmlns="http://www.w3.org/2000/svg" viewBox="...">\`; add both if missing. Publish a plain SVG as \`format: "image"\`. If it uses an external font, \`<a href>\`, \`:hover\`, \`<foreignObject>\` or \`<script>\`, publish it as \`format: "html"\` instead, so it stays interactive.
+  - \`/api/placeholder/<w>/<h>\` image URLs only work inside Claude. Replace each with an inline SVG data URI of that size, for example \`data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 <w> <h>'><rect width='100%25' height='100%25' fill='%23e5e7eb'/></svg>\` (percent-encode \`#\` and \`%\`).
+  - Markdown that contains raw HTML tags (\`<div>\`, \`<img>\`, \`<details>\` and so on) publishes as \`format: "html"\`, not \`"markdown"\`, or the tags are lost.
+  - Images the user uploaded to the chat (\`blob:\` URLs, "uploaded file" references) are not in the artifact's source and cannot be moved from search results. Publish without them, leave a visible note in the page where each one was, and list them in the report.
+- **Never publish a partial copy.** If past-chat search returned only an excerpt, a summary, or code you had to reconstruct, do not publish it. Send that artifact to the fallback in step 1 (open that chat and say "move this artifact to Open Artifacts") and list it in the report.
+- **Before every publish, check:** no \`localStorage\` or \`sessionStorage\` left (or the in-memory wrapper is in place); no \`/api/placeholder/\`; no unresolved \`@/\` imports; each SVG has \`xmlns\` and \`viewBox\`<!--if:reactRuntime-->; each artifact has a stable \`importKey\` where \`publish_artifact\` accepts it (see step 2)<!--/if:reactRuntime-->.
 
 ### 4. Report back
 

@@ -343,6 +343,7 @@ export type AutocompleteContext =
         | "agent"
         | "page"
         | "folder"
+        | "project"
         | "updated"
         | "before"
         | "after";
@@ -359,6 +360,7 @@ const QUALIFIER_ALIAS_MAP: Record<
   | "agent"
   | "page"
   | "folder"
+  | "project"
   | "updated"
   | "before"
   | "after"
@@ -372,6 +374,10 @@ const QUALIFIER_ALIAS_MAP: Record<
   page: "page",
   artifact: "page",
   folder: "folder",
+  project: "project",
+  ns: "project",
+  namespace: "project",
+  repo: "project",
   updated: "updated",
   before: "before",
   after: "after",
@@ -431,7 +437,10 @@ export function getAutocompleteContext(
       if (val.startsWith('"') || val.startsWith("'")) val = val.slice(1);
       if (val.endsWith('"') || val.endsWith("'")) val = val.slice(0, -1);
       const facetKind: InboxFacetKind | null =
-        mapped === "page" || mapped === "folder" || mapped === "from"
+        mapped === "page" ||
+        mapped === "folder" ||
+        mapped === "from" ||
+        mapped === "project"
           ? mapped
           : null;
       return {
@@ -485,6 +494,7 @@ const QUALIFIER_KEY_SPECS: readonly {
     description: "Folder name or none",
     requiresFolders: true,
   },
+  { key: "project:", description: "Project / namespace" },
   { key: "updated:", description: "Time window (24h, 7d, today…)" },
   { key: "-", description: "Exclude a qualifier or word" },
 ];
@@ -548,6 +558,7 @@ const STATIC_VALUES: Readonly<Record<string, readonly StaticSpec[]>> = {
     { value: "me", description: "Items from you" },
   ],
   folder: [{ value: "none", description: "Pages without a folder" }],
+  project: [],
 };
 
 export function getStaticSuggestions(
