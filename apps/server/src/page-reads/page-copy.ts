@@ -54,6 +54,7 @@ import { docCreationOpen } from "../services/doc-switch.js";
 import { docsAvailable } from "../services/docs-available.js";
 import type { ManifestEntry } from "../services/manifest.js";
 import { outsideAddress, outsideSharingOn } from "../services/outside.js";
+import { noteReferralStep } from "../services/referral-qualify.js";
 import { MAX_SHARES } from "../services/shares.js";
 import { isSlidesEnabled } from "../services/slides.js";
 import { assignArtifactSlug, isSlugUrlsEnabled } from "../services/slugs.js";
@@ -679,6 +680,7 @@ export async function copyPage(
         noteMemberFirst(env, user.id, "first_page_published", ctx),
       ]),
     );
+    noteReferralStep(env, user.id, "published_artifact", ctx);
 
     return getSummary(env, who, newArtifactId);
   } catch (e) {

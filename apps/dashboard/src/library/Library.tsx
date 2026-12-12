@@ -62,6 +62,7 @@ import { Filters } from "./Filters";
 import { FirstSetupAsk } from "./FirstSetupAsk";
 import { GetStarted } from "./GetStarted";
 import { InspirationShelf } from "./InspirationShelf";
+import { InviteStrip } from "./InviteStrip";
 import { LibraryIcon } from "./icons";
 import { LibraryCreationCluster } from "./LibraryCreationCluster";
 import {
@@ -518,6 +519,8 @@ export function Library({ scope }: { scope: Scope }) {
           <MemberGetStarted />
           {/* #2577: asked once, after the first agent is connected. */}
           <FirstSetupAsk />
+          {/* cloud#862: the owner's invites, under Get started. */}
+          <InviteStrip />
         </>
       )}
       {!headerV2 && me.status === "authed" && !guest && (

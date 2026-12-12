@@ -335,5 +335,90 @@ export async function listUserDecisions(
   return { entries: hits.map((hit) => entry(env, hit, agent)), nextCursor };
 }
 
+/** #4549: a decision row with the ask state materialized on it (null on a row from before). */
+export type DecisionRow = {
+  kind: Word["kind"];
+  artifactId: string;
+  threadId: string;
+  commentId: string;
+  question: string | null;
+  text: string | null;
+  optionLabel: string | null;
+  optionId: string | null;
+  at: string;
+  askState: "live" | "withdrawn" | "replaced" | "agent" | null;
+  was: { optionId: string; label: string; at: string } | null;
+  final: { by: string; label: string; ownWords: boolean } | null;
+};
+
+/**
+ * #4549: the caller's newest decision rows (same scope as
+ * `listUserDecisions`: their own words, comments on, readable, not sealed
+ * when asked) with the ask state each row carries, so Inbox > Decisions needs
+ * no Durable Object read. A guest reads the masked labels.
+ */
+export async function listDecisionRows(
+  env: Env,
+  caller: Caller,
+  input: { limit: number; kinds: readonly Word["kind"][] },
+  opts?: ScopeOpts,
+): Promise<DecisionRow[]> {
+  const scope = wordScope(caller, input, opts);
+  const hits = (await selectHits(env, scope, {
+    cols: sql`, w.ask_state as askState, w.ask_was as askWas, w.ask_final as askFinal`,
+    order: NEWEST,
+    limit: input.limit,
+  })) as (Hit & {
+    askState: DecisionRow["askState"];
+    askWas: string | null;
+    askFinal: string | null;
+  })[];
+  const guest = scope.guest;
+  return hits.map((h) => {
+    const was = h.askWas
+      ? (JSON.parse(h.askWas) as {
+          optionId: string;
+          label: string;
+          guestLabel: string;
+          at: string;
+        })
+      : null;
+    const final = h.askFinal
+      ? (JSON.parse(h.askFinal) as {
+          by: string;
+          label: string;
+          guestLabel: string;
+          ownWords: boolean;
+        })
+      : null;
+    return {
+      kind: h.kind,
+      artifactId: h.artifactId,
+      threadId: h.threadId,
+      commentId: h.commentId,
+      question: h.question,
+      text: h.text,
+      optionLabel: h.optionLabel,
+      optionId: h.optionId,
+      at: h.at,
+      askState: h.askState,
+      was: was
+        ? {
+            optionId: was.optionId,
+            label: guest ? was.guestLabel : was.label,
+            at: was.at,
+          }
+        : null,
+      final: final
+        ? {
+            by: final.by,
+            label: guest ? final.guestLabel : final.label,
+            ownWords: final.ownWords,
+          }
+        : null,
+    };
+  });
+}
+
 /** Erasure keeps the users row. Removing its projection also cascades to keyword rows. */
 export const ERASE_USER_WORDS_SQL = "delete from user_words where user_id = ?1";

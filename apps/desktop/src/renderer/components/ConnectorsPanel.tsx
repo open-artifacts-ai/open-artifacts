@@ -1,9 +1,10 @@
 import type { ConnectorId } from "@oa/desktop-core";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useDismissablePopover } from "../hooks/useDialogFocusTrap.ts";
 import type { ConnectorItemState, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
 import { UiIcon } from "./Icons.tsx";
+import { renderNoteWithCodePath } from "./NoteWithPath.tsx";
 
 export interface ConnectorsPanelProps {
   theme: DesktopTheme;
@@ -34,23 +35,6 @@ function statusPill(item: ConnectorItemState) {
     default:
       return <span className="oa-pill">Not installed</span>;
   }
-}
-
-function renderNoteWithCodePath(
-  note: string,
-  configPath: string | null,
-): ReactNode {
-  if (!configPath || !note.includes(configPath)) {
-    return note;
-  }
-  const idx = note.indexOf(configPath);
-  return (
-    <>
-      {note.slice(0, idx)}
-      <code>{configPath}</code>
-      {note.slice(idx + configPath.length)}
-    </>
-  );
 }
 
 /**

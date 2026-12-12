@@ -1379,7 +1379,9 @@ test("Canvas saves desktop and touch Artboard moves and sizes through MCP", asyn
     page.getByRole("button", { name: `Resize ${name}`, exact: true });
   const ready = async () => {
     await expect(add).toBeEnabled();
-    await expect(page.getByText("Saving Canvas…")).toHaveCount(0);
+    await expect(
+      page.getByRole("region", { name: "Canvas", exact: true }),
+    ).not.toHaveAttribute("data-design-saving");
   };
 
   try {
@@ -3287,9 +3289,9 @@ test("keyboard users create, resize, and preview a Design at desktop width", asy
     exact: true,
   });
   await expect(board).toBeVisible();
-  await expect(page.getByText("Saving Canvas…", { exact: true })).toHaveCount(
-    0,
-  );
+  await expect(
+    page.getByRole("region", { name: "Canvas", exact: true }),
+  ).not.toHaveAttribute("data-design-saving");
   await activate(
     page
       .getByRole("group", { name: "Canvas tools" })

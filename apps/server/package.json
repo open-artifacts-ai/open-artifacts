@@ -37,6 +37,7 @@
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^20.19.43",
     "drizzle-kit": "^0.31.11",
+    "happy-dom": "^20.14.6",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12",
     "wrangler": "^4.151.1"

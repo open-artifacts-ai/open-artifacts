@@ -20,6 +20,8 @@ export interface ConnectorItemState {
   readonly status: ConnectorUiStatus;
   readonly note?: string;
   readonly manualSnippet?: string;
+  /** A Restart click could not restart the app; the person has to. */
+  readonly restartFailed?: boolean;
 }
 
 export type UpdateBannerState =

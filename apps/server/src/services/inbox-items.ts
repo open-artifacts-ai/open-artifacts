@@ -305,6 +305,17 @@ export async function deliverSharedMentions(
 }
 
 export async function deliverGroupMentions(env: Env, groupId: string) {
+  // A group with no member gives no one new access, so there is nothing to
+  // deliver. Without this, a mapping for an empty group scanned every
+  // artifact of every space (an org mapping covers them all), one Durable
+  // Object call each in sequence, inside waitUntil (#4536).
+  const member = await stmt(
+    env.DB,
+    "select 1 from directory_members where group_id = ? limit 1",
+  )
+    .bind(groupId)
+    .first();
+  if (!member) return;
   const { results } = await stmt(
     env.DB,
     `select s.id from spaces s where s.kind='shared' and s.deleted_at is null

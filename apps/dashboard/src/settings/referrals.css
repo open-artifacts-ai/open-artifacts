@@ -1,0 +1,357 @@
+/* Referral invites (open-artifacts-cloud#862 Slice 3). Ported from the Design
+   of Record zM5vcdAGCiDCTQP8 v1 (Settings > Plan & Invites, the Library Get
+   Started strip, Phone 390px), on the product's own --oa-* tokens. */
+
+.oa-ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font: 600 11px / 1.1 var(--oa-font-sans, inherit);
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+  white-space: nowrap;
+}
+.oa-ref-pill[data-tone="ok"] {
+  border-color: color-mix(in srgb, var(--oa-success) 45%, transparent);
+  background: var(--oa-success-soft);
+  color: var(--oa-success);
+}
+.oa-ref-pill[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--oa-warning) 45%, transparent);
+  background: var(--oa-warning-soft);
+  color: var(--oa-warning);
+}
+
+.oa-ref-btn {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text);
+  font: 500 12.5px / 1 var(--oa-font-sans, inherit);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.oa-ref-btn:hover:not(:disabled) {
+  background: var(--oa-surface-2);
+}
+.oa-ref-btn:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: 2px;
+}
+.oa-ref-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.oa-ref-btn[data-variant="primary"] {
+  background: var(--oa-accent);
+  border-color: var(--oa-accent);
+  color: var(--oa-accent-text);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .oa-ref-btn[data-variant="primary"] {
+    font-weight: 600;
+  }
+}
+:root[data-theme="dark"] .oa-ref-btn[data-variant="primary"] {
+  font-weight: 600;
+}
+.oa-ref-btn[data-size="xs"] {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+.oa-ref-btn[data-variant="danger"] {
+  color: var(--oa-danger);
+  border-color: color-mix(in srgb, var(--oa-danger) 45%, transparent);
+  background: var(--oa-danger-soft);
+}
+
+/* The 6-dot tracker */
+.oa-ref-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.oa-ref-dot {
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 2px solid var(--oa-border);
+  background: transparent;
+  display: inline-block;
+}
+.oa-ref-dot[data-state="earned"] {
+  border-color: var(--oa-success);
+  background: var(--oa-success);
+}
+.oa-ref-dot[data-state="joined"] {
+  border-color: var(--oa-warning);
+  background: var(--oa-warning-soft);
+}
+
+/* Page head */
+.oa-ref-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+  scroll-margin-top: 16px;
+}
+.oa-ref-head h2 {
+  margin: 0 0 2px;
+  font-size: 16px;
+  font-weight: 700;
+}
+.oa-ref-head p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--oa-text-muted);
+}
+
+/* Invite hero */
+.oa-ref-hero {
+  border-radius: 10px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  padding: 16px 18px;
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.oa-ref-hero-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.oa-ref-tally {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.oa-ref-stat {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+}
+.oa-ref-explain {
+  font-size: 12.5px;
+  color: var(--oa-text-2);
+}
+.oa-ref-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.oa-ref-actions[data-maxed] {
+  opacity: 0.55;
+}
+.oa-ref-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font: 500 12px / 1 var(--oa-font-mono, ui-monospace, monospace);
+  color: var(--oa-text-2);
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+.oa-ref-note {
+  font-size: 11.5px;
+  color: var(--oa-text-muted);
+}
+.oa-ref-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--oa-divider);
+}
+.oa-ref-input {
+  flex: 1;
+  min-width: 200px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-bg);
+  color: var(--oa-text);
+  font: 400 12.5px / 1 var(--oa-font-sans, inherit);
+}
+.oa-ref-input:focus {
+  outline: none;
+  border-color: var(--oa-accent);
+}
+.oa-ref-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  color: var(--oa-danger);
+}
+
+/* Lists */
+.oa-ref-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.oa-ref-label span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--oa-text-muted);
+}
+.oa-ref-list {
+  border-radius: 9px;
+  border: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  overflow: hidden;
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.oa-ref-list:last-child {
+  margin-bottom: 0;
+}
+.oa-ref-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--oa-divider);
+}
+.oa-ref-row:last-child {
+  border-bottom: 0;
+}
+.oa-ref-row-main {
+  min-width: 0;
+}
+.oa-ref-row[data-state="revoked"] .oa-ref-row-main {
+  opacity: 0.6;
+}
+.oa-ref-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--oa-text);
+  overflow-wrap: anywhere;
+}
+.oa-ref-row-sub {
+  font-size: 12px;
+  color: var(--oa-text-muted);
+  margin-top: 2px;
+}
+.oa-ref-row-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.oa-ref-empty {
+  padding: 11px 14px;
+  font-size: 12px;
+  color: var(--oa-text-muted);
+}
+
+/* Library Get Started strip */
+.oa-ref-strip {
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--oa-accent) 35%, var(--oa-divider));
+  background: var(--oa-surface-2);
+  padding: 13px 15px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.oa-ref-strip-main {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.oa-ref-strip-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.oa-ref-strip-top strong {
+  font-size: 13.5px;
+}
+.oa-ref-strip-sub {
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+.oa-ref-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Phone (Design of Record section 5): one column, full-width CTAs, and
+   16px inputs so iOS never zooms. */
+@media (max-width: 600px) {
+  .oa-ref-hero {
+    padding: 12px;
+    gap: 8px;
+  }
+  .oa-ref-hero-title {
+    font-size: 13.5px;
+  }
+  .oa-ref-actions .oa-ref-btn,
+  .oa-ref-form .oa-ref-btn {
+    width: 100%;
+  }
+  .oa-ref-input {
+    min-width: 0;
+    flex-basis: 100%;
+    height: 36px;
+  }
+  .oa-ref-row {
+    padding: 9px 11px;
+  }
+  .oa-ref-row-title {
+    font-size: 12.5px;
+  }
+  .oa-ref-row-sub {
+    font-size: 11px;
+  }
+  .oa-ref-row .oa-ref-pill {
+    font-size: 10.5px;
+  }
+}
+
+/* Touch screens: 16px so iOS Safari never zooms into the field (#3438). */
+@media (pointer: coarse), (hover: none), (max-width: 767px) {
+  .oa-ref-input {
+    font-size: 16px;
+  }
+}

@@ -92,6 +92,12 @@ import {
 } from "../hosted/spaces.js";
 import { OtpLatestInputSchema } from "../hosted/test-hooks.js";
 import { newId } from "../ids.js";
+import {
+  ReferralCreateInputSchema,
+  type ReferralInvite,
+  ReferralRevokeInputSchema,
+  type ReferralsView,
+} from "../referrals.js";
 import { AUDIT_TEAM_WINDOW_DAYS, AUDIT_WINDOW_HEADER } from "../routes.js";
 import type {
   AccessLevel,
@@ -166,6 +172,12 @@ export type HostedMockOptions = {
   billing?: PlanView;
   /** POST R.billingCheckout / R.billingPortal / R.billingUsage answer 503 billing_unavailable. */
   billingDown?: boolean;
+  /**
+   * cloud#862 Slice 3: the owner's referral invites (R.referrals*). Unset,
+   * the routes 404 as with `billing.referral_invites` off; "down" answers 503
+   * referrals_unavailable. Creating and revoking change this copy in place.
+   */
+  referrals?: ReferralsView | "down";
   /**
    * Seed these emails as lapsed guests (removed when their last share went):
    * inviting or restoring one answers 409 guest_lapsed (default none).
@@ -722,6 +734,21 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
 
   // ---- derived views --------------------------------------------------------
   const isAdmin = () => me.user.role === "owner" || me.user.role === "admin";
+  // cloud#862: a deep copy, so creating and revoking never touch the caller's.
+  const refs: ReferralsView | "down" | undefined =
+    o.referrals === undefined || o.referrals === "down"
+      ? o.referrals
+      : (JSON.parse(JSON.stringify(o.referrals)) as ReferralsView);
+  const refOk = (request: Request) =>
+    !o.selfHosted &&
+    refs !== undefined &&
+    !c.isAnon(request) &&
+    me.user.role === "owner";
+  const refDown = () =>
+    err(
+      "referrals_unavailable",
+      "Invites aren't available right now. Try again in a minute.",
+    );
   const billing: PlanView = o.billing ?? {
     tier: "business",
     status: "active",
@@ -1668,6 +1695,69 @@ export function createHostedMock(o: HostedMockOptions, c: HostedCtx) {
         month: new Date().toISOString().slice(0, 7),
         count: billing.creatorsThisMonth ?? 0,
       });
+    }),
+    // -- referral invites (cloud#862 Slice 3): the owner only, on hosted.
+    http.get("*/api/v1/referrals", ({ request }) => {
+      if (!refOk(request)) return notFound();
+      if (refs === "down") return refDown();
+      return HttpResponse.json(refs);
+    }),
+    http.post("*/api/v1/referrals/invites", async ({ request }) => {
+      if (!refOk(request)) return notFound();
+      const r = await c.body(request, ReferralCreateInputSchema);
+      if (r.error) return r.error;
+      if (refs === "down" || !refs) return refDown();
+      if (refs.quota.left <= 0)
+        return err("invites_used", "All 6 invites are used.");
+      const email = r.data.email?.trim().toLowerCase() || null;
+      if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))
+        return err("bad_request", "That doesn't look like an email address.");
+      if (email && email === me.user.email.toLowerCase())
+        return err("self_invite", "You can't invite your own address.");
+      if (
+        email &&
+        refs.invites.some((i) => i.sentTo === email && i.state !== "revoked")
+      )
+        return err("already_invited", "You already invited that address.");
+      const code = `OA-${newId().slice(0, 4).toUpperCase()}-${newId().slice(0, 4).toUpperCase()}`;
+      const made: ReferralInvite = {
+        code,
+        sentTo: email,
+        joinedAs: null,
+        state: "unused",
+        event: null,
+        createdAt: new Date().toISOString(),
+        joinedAt: null,
+        earnedAt: null,
+        link: `https://open-artifacts.com/i/${code}`,
+      };
+      refs.invites.unshift(made);
+      refs.quota = {
+        ...refs.quota,
+        used: refs.quota.used + 1,
+        left: refs.quota.left - 1,
+      };
+      return HttpResponse.json(refs, { status: 201 });
+    }),
+    http.post("*/api/v1/referrals/revoke", async ({ request }) => {
+      if (!refOk(request)) return notFound();
+      const r = await c.body(request, ReferralRevokeInputSchema);
+      if (r.error) return r.error;
+      if (refs === "down" || !refs) return refDown();
+      const inv = refs.invites.find((i) => i.code === r.data.code);
+      if (!inv) return notFound();
+      if (inv.state !== "unused")
+        return err(
+          "invite_not_pending",
+          "Someone already signed up with that invite, or it was taken back.",
+        );
+      inv.state = "revoked";
+      refs.quota = {
+        ...refs.quota,
+        used: refs.quota.used - 1,
+        left: refs.quota.left + 1,
+      };
+      return HttpResponse.json(refs);
     }),
     // -- solo_unpaid (view-only, the owner included): publishing, restoring,
     // uploads, live-data and storage writes answer 403 plan_read_only. Reads,

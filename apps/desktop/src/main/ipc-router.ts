@@ -64,6 +64,7 @@ export interface DesktopIpcHandlers {
     connect(connectorId: ConnectorId): Promise<unknown>;
     updateAll(): Promise<unknown>;
     openDocs(connectorId: ConnectorDocsId): Promise<unknown> | unknown;
+    restartApp(connectorId: ConnectorId): Promise<unknown>;
   };
   readonly folders: {
     addPickedFolder(pickedPath: string): Promise<unknown>;
@@ -157,6 +158,10 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.connectors.detect();
       case "connectors:connect":
         return opts.connectors.connect(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
+      case "connectors:restart-app":
+        return opts.connectors.restartApp(
           (validated as { connectorId: ConnectorId }).connectorId,
         );
       case "connectors:update-all":

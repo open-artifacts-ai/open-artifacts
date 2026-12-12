@@ -367,7 +367,7 @@ describe("Inbox > Decisions tab (#4358)", () => {
 
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "page:doc" } });
-    await screen.findByRole("listbox", {
+    const listbox = await screen.findByRole("listbox", {
       name: "Search qualifier suggestions",
     });
     await waitFor(() =>
@@ -379,6 +379,15 @@ describe("Inbox > Decisions tab (#4358)", () => {
             u.searchParams.get("q") === "doc",
         ),
       ).toBe(true),
+    );
+
+    // The facet request going out is not the option being there: Enter only
+    // applies an option once the response has rendered and the first one is
+    // highlighted. Before that, Enter commits the raw text ("page:doc").
+    await waitFor(() =>
+      expect(
+        within(listbox).getByRole("option", { name: /Document Attachments/ }),
+      ).toHaveAttribute("aria-selected", "true"),
     );
 
     // Keyboard: Enter applies the first option.

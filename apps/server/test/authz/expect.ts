@@ -447,6 +447,9 @@ function guardExpected(
     // #2552: the version machines run: the uncapped owner, cookie session only.
     case "bus.run_version":
     case "bus.updates_paused":
+    // cloud#862: the owner's referral invites, cookie session only (the
+    // handler refuses bearer auth; tested in referrals.862.test.ts).
+    case "referrals.manage":
       return yes(t.role === "owner" && !t.capped);
     // Any /api/v1 credential (session or PAT), the uncapped owner's only.
     case "broker.check":

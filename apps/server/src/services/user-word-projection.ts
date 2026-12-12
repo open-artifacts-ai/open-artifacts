@@ -87,15 +87,18 @@ export function projectWords(c: StoredComment): Word[] {
   return rows;
 }
 
-// The index never stores another owner's private agent handles in a guest's searchable text.
-export function guestWords(c: StoredComment, row: Word) {
+/** Agent names a guest must not see in another owner's words, masked to "agent". */
+function guestPairs(c: StoredComment, userId: string): [string, string][] {
   const agents = [
     ...(c.mentions ?? []),
     ...(c.ask?.to ?? []).flatMap((p) => (p.kind === "agent" ? [p] : [])),
   ];
-  const pairs: [string, string][] = agents
-    .filter((p) => p.owner !== row.userId)
-    .map((p) => [p.name, "agent"]);
+  return agents.filter((p) => p.owner !== userId).map((p) => [p.name, "agent"]);
+}
+
+// The index never stores another owner's private agent handles in a guest's searchable text.
+export function guestWords(c: StoredComment, row: Word) {
+  const pairs = guestPairs(c, row.userId);
   return {
     question: row.question === null ? null : maskBody(row.question, pairs),
     text: maskBody(row.text, pairs),
@@ -118,4 +121,81 @@ export function askingAgent(
       : plainAgentName(agent.identity.name);
   if (author.ref === userId) return plainAgentName(agent.name);
   return isPrivateAgent(agent.via) ? null : knownProduct(agent.name);
+}
+
+/**
+ * #4549: the ask's live state, materialized on each decision row of
+ * `user_words` so Inbox > Decisions reads it from D1 instead of every
+ * decision's Durable Object. `askState`: "live", or why the row is not a
+ * decision to show ("withdrawn", "replaced", or "agent" when the final answer
+ * is not a typed human's). `was`: the decision this one changed (#2381, the
+ * same rule as the thread view). `final`: the ask's current answer.
+ */
+export type AskFacts = {
+  askState: "live" | "withdrawn" | "replaced" | "agent";
+  was: {
+    optionId: string;
+    label: string;
+    guestLabel: string;
+    at: string;
+  } | null;
+  final: {
+    by: string;
+    label: string;
+    guestLabel: string;
+    ownWords: boolean;
+  } | null;
+};
+
+export function askFacts(c: StoredComment, userId: string): AskFacts | null {
+  const a = c.ask;
+  if (!a) return null;
+  const pairs = guestPairs(c, userId);
+  const label = (id: string) => a.options.find((o) => o.id === id)?.label ?? id;
+  const answer = a.answer;
+  const askState = a.withdrawn
+    ? "withdrawn"
+    : a.replacedBy
+      ? "replaced"
+      : answer && !(answer.by.kind === "user" && isTyped(answer.by))
+        ? "agent"
+        : "live";
+  let was: AskFacts["was"] = null;
+  if (answer) {
+    const mine = (a.history ?? []).filter(
+      (p) =>
+        p.by.ref === answer.by.ref &&
+        p.decision === true &&
+        p.ownWords === undefined,
+    );
+    const current = answer.startedFromOptionId ?? answer.optionId;
+    for (let i = mine.length - 1; i >= 0; i--) {
+      const p = mine[i];
+      if (p && p.optionId !== current) {
+        const text = label(p.optionId);
+        was = {
+          optionId: p.optionId,
+          label: text,
+          guestLabel: maskBody(text, pairs),
+          at: p.at,
+        };
+        break;
+      }
+    }
+  }
+  const finalText = answer
+    ? (answer.ownWords ?? (answer.optionId ? label(answer.optionId) : ""))
+    : "";
+  return {
+    askState,
+    was,
+    final: answer
+      ? {
+          by: answer.by.ref,
+          label: finalText,
+          guestLabel: maskBody(finalText, pairs),
+          ownWords: answer.ownWords !== undefined,
+        }
+      : null,
+  };
 }

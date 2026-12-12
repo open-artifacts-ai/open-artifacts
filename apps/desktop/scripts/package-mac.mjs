@@ -24,6 +24,13 @@ const REPO_ROOT = dirname(dirname(DESKTOP_ROOT));
 export const MAC_BUNDLE_ID = "com.openartifacts.desktop";
 export const MAC_APP_NAME = "Open Artifacts";
 export const MAC_PROTOCOL_SCHEME = "open-artifacts";
+/**
+ * The sentence macOS shows under "Open Artifacts wants access to control
+ * Claude", the first time the onboarding Restart button is used. Without it
+ * macOS refuses without asking. Leo's pick of 2026-12-12 (#4270).
+ */
+export const MAC_APPLE_EVENTS_USAGE =
+  "Open Artifacts only uses this to quit and reopen the app when you click Restart.";
 
 export function resolveDesktopVersion(desktopRoot = DESKTOP_ROOT) {
   const candidates = [
@@ -72,7 +79,7 @@ function plistReplaceString(plistPath, key, value) {
   );
 }
 
-function configureInfoPlist(plistPath, version) {
+export function configureInfoPlist(plistPath, version) {
   plistReplaceString(plistPath, "CFBundleName", MAC_APP_NAME);
   plistReplaceString(plistPath, "CFBundleDisplayName", MAC_APP_NAME);
   plistReplaceString(plistPath, "CFBundleExecutable", MAC_APP_NAME);
@@ -81,6 +88,11 @@ function configureInfoPlist(plistPath, version) {
   plistReplaceString(plistPath, "CFBundleVersion", version);
   plistReplaceString(plistPath, "CFBundleShortVersionString", version);
   plistReplaceString(plistPath, "LSMinimumSystemVersion", "13.0");
+  plistReplaceString(
+    plistPath,
+    "NSAppleEventsUsageDescription",
+    MAC_APPLE_EVENTS_USAGE,
+  );
 
   const urlTypesJson = JSON.stringify([
     {
@@ -154,8 +166,17 @@ function signTarget(targetPath, identity, entitlementsPath) {
 /**
  * Signs nested frameworks, dylibs, and helper apps inside-out before signing the outer
  * `.app` bundle (avoiding Apple's deprecated `codesign --deep` for Developer ID signing).
+ *
+ * Nested code is signed with `nestedEntitlementsPath`; only the outer bundle gets
+ * `entitlementsPath`, which is the one that may ask to control other apps.
  */
-function signMacAppBundle(appBundlePath, identity, entitlementsPath) {
+export function signMacAppBundle(
+  appBundlePath,
+  identity,
+  entitlementsPath,
+  nestedEntitlementsPath,
+  sign = signTarget,
+) {
   const frameworksDir = join(appBundlePath, "Contents", "Frameworks");
   if (existsSync(frameworksDir)) {
     const entries = readdirSync(frameworksDir);
@@ -167,30 +188,30 @@ function signMacAppBundle(appBundlePath, identity, entitlementsPath) {
       const helpersDir = join(versionsA, "Helpers");
       if (existsSync(helpersDir)) {
         for (const helper of readdirSync(helpersDir)) {
-          signTarget(join(helpersDir, helper), identity, entitlementsPath);
+          sign(join(helpersDir, helper), identity, nestedEntitlementsPath);
         }
       }
       const libsDir = join(versionsA, "Libraries");
       if (existsSync(libsDir)) {
         for (const lib of readdirSync(libsDir)) {
           if (lib.endsWith(".dylib")) {
-            signTarget(join(libsDir, lib), identity, null);
+            sign(join(libsDir, lib), identity, null);
           }
         }
       }
-      signTarget(fwPath, identity, entitlementsPath);
+      sign(fwPath, identity, nestedEntitlementsPath);
     }
     // 2. Sign standalone .dylibs and Electron Helper .app bundles.
     for (const entry of entries) {
       if (entry.endsWith(".dylib")) {
-        signTarget(join(frameworksDir, entry), identity, null);
+        sign(join(frameworksDir, entry), identity, null);
       } else if (entry.endsWith(".app")) {
-        signTarget(join(frameworksDir, entry), identity, entitlementsPath);
+        sign(join(frameworksDir, entry), identity, nestedEntitlementsPath);
       }
     }
   }
   // 3. Sign the outer Open Artifacts.app bundle last.
-  signTarget(appBundlePath, identity, entitlementsPath);
+  sign(appBundlePath, identity, entitlementsPath);
 }
 
 function ensureBuiltDist(desktopRoot) {
@@ -309,7 +330,17 @@ export async function packageMacApp(opts = {}) {
     "packaging",
     "entitlements.mac.plist",
   );
-  signMacAppBundle(appBundlePath, identity, entitlementsPath);
+  const nestedEntitlementsPath = join(
+    desktopRoot,
+    "packaging",
+    "entitlements.mac.inherit.plist",
+  );
+  signMacAppBundle(
+    appBundlePath,
+    identity,
+    entitlementsPath,
+    nestedEntitlementsPath,
+  );
   execFileSync(
     "/usr/bin/codesign",
     ["--verify", "--deep", "--strict", appBundlePath],

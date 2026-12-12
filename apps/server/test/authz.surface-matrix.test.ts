@@ -1026,9 +1026,15 @@ describe("scripts/authz-probe.ts against this world (read-only cells)", () => {
     ...SURFACES.filter((s) => !s.mutates && !notOffered(s)).map((s) => s.name),
     // realOnly: no refusal mode holds in this world (the instance routes
     // above run them for real).
-    // A switched-off route is the instance routes' deny for everyone.
+    // A switched-off route is the instance routes' deny for everyone, as is
+    // a hosted-only route off hosted (the probe script can't tell a hosted
+    // install; the instance routes above check that deny).
     ...ORG_SURFACES.filter(
-      (s) => !s.mutates && !s.realOnly && !switchedOff(s.route),
+      (s) =>
+        !s.mutates &&
+        !s.realOnly &&
+        !switchedOff(s.route) &&
+        !(s.hostedOnly && E.HOSTED !== "1"),
     ).map((s) => s.route),
     ...SPACE_SURFACES.filter((s) => !s.mutates).map((s) => s.name),
   ];

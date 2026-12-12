@@ -20,7 +20,9 @@ export interface DocModeSwitcherProps {
   onChange: (mode: DocMode) => void;
   disabled?: boolean;
   /** Artifact surface label/copy variant ("doc" default, "slides" for #4232). */
-  surface?: "doc" | "slides";
+  surface?: "doc" | "slides" | "design";
+  /** Render the Suggesting item (default true). Design has no suggestion model. */
+  suggesting?: boolean;
 }
 
 /**
@@ -37,15 +39,21 @@ export function DocModeSwitcher({
   onChange,
   disabled = false,
   surface = "doc",
+  suggesting = true,
 }: DocModeSwitcherProps) {
   const isSlides = surface === "slides";
-  const noun = isSlides ? "Slide" : "Document";
+  const isDesign = surface === "design";
+  const noun = isSlides ? "Slide" : isDesign ? "Design" : "Document";
   const readOnly = !canEdit && !canComment;
   const effectiveMode: DocMode = readOnly
     ? "viewing"
     : !canEdit && mode === "editing"
-      ? "suggesting"
-      : mode;
+      ? suggesting
+        ? "suggesting"
+        : "viewing"
+      : !suggesting && mode === "suggesting"
+        ? "viewing"
+        : mode;
 
   const pillClass =
     effectiveMode === "suggesting"
@@ -111,25 +119,31 @@ export function DocModeSwitcher({
             {canEdit
               ? isSlides
                 ? "Edit slides, order, and speaker notes directly"
-                : "Edit document text directly"
-              : "Commenters can suggest or view only"}
+                : isDesign
+                  ? "Edit artboards and layers directly"
+                  : "Edit document text directly"
+              : suggesting
+                ? "Commenters can suggest or view only"
+                : "Only editors can edit"}
           </span>
         </DropdownMenuItem>
-        <DropdownMenuItem
-          className={`oa-mode-opt ${effectiveMode === "suggesting" ? "on" : ""}`}
-          data-mode-pick="suggesting"
-          onSelect={() => onChange("suggesting")}
-        >
-          <span className="oa-mode-opt-top">
-            <span>Suggesting</span>
-            <span className="oa-mode-tag-ok">Tracked</span>
-          </span>
-          <span className="oa-mode-opt-sub">
-            {isSlides
-              ? "Edits become Accept / Reject proposals"
-              : "Edits become Accept / Reject suggestions"}
-          </span>
-        </DropdownMenuItem>
+        {suggesting && (
+          <DropdownMenuItem
+            className={`oa-mode-opt ${effectiveMode === "suggesting" ? "on" : ""}`}
+            data-mode-pick="suggesting"
+            onSelect={() => onChange("suggesting")}
+          >
+            <span className="oa-mode-opt-top">
+              <span>Suggesting</span>
+              <span className="oa-mode-tag-ok">Tracked</span>
+            </span>
+            <span className="oa-mode-opt-sub">
+              {isSlides
+                ? "Edits become Accept / Reject proposals"
+                : "Edits become Accept / Reject suggestions"}
+            </span>
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           className={`oa-mode-opt ${effectiveMode === "viewing" ? "on" : ""}`}
           data-mode-pick="viewing"

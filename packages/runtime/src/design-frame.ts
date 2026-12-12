@@ -6,6 +6,26 @@
  */
 export function installDesignFrame(nonce: string, signal?: AbortSignal) {
   const onKeyDown = (event: KeyboardEvent) => {
+    // Inline text edit: the runtime's leaf handler has already committed and
+    // blurred the leaf and prevented the default. That first Esc leaves inline
+    // edit (the host flushes, then stays Interactive) instead of the board.
+    if (
+      event.key === "Escape" &&
+      event.defaultPrevented &&
+      !event.isComposing &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      event.target instanceof HTMLElement &&
+      event.target.hasAttribute("data-oa-inline-leaf")
+    ) {
+      window.parent.postMessage(
+        { oa: 1, type: "design.escape", protocol: 1, nonce, scope: "inline" },
+        "*",
+      );
+      return;
+    }
     if (
       event.key !== "Escape" ||
       event.defaultPrevented ||

@@ -66,7 +66,7 @@ export async function scanFirstComments(
   try {
     const { results: marks } = await stmt(
       env.DB,
-      "select key, value from settings where key in (?1, ?2, ?3, 'user_words_backfill', 'user_words_mirror_backfill')",
+      "select key, value from settings where key in (?1, ?2, ?3, 'user_words_backfill', 'user_words_mirror_backfill', 'user_words_ask_state_backfill')",
     )
       .bind(
         FIRST_COMMENT_SCAN_DONE_KEY,
@@ -80,6 +80,28 @@ export async function scanFirstComments(
     if (words)
       await backfillUserWords(env, words).catch((error) =>
         logWarn("user_words_backfill_failed", {
+          code: error instanceof Error ? error.name : "error",
+        }),
+      );
+    // #4549: once no pass is running, re-project every page so decision rows
+    // gain their ask state. The marker hands over in one batch, never twice.
+    if (
+      words === undefined &&
+      mark("user_words_ask_state_backfill") !== undefined
+    )
+      await env.DB.batch([
+        stmt(
+          env.DB,
+          `insert into settings (key, value) select 'user_words_backfill', ?1
+          where exists (select 1 from settings where key = 'user_words_ask_state_backfill')
+          on conflict (key) do nothing`,
+        ).bind(JSON.stringify({ artifactId: "", after: 0 })),
+        stmt(
+          env.DB,
+          "delete from settings where key = 'user_words_ask_state_backfill'",
+        ),
+      ]).catch((error) =>
+        logWarn("user_words_ask_state_backfill_failed", {
           code: error instanceof Error ? error.name : "error",
         }),
       );

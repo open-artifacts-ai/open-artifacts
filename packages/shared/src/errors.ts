@@ -79,6 +79,12 @@ export const ERROR_CODES = [
   "plan_limit",
   "billing_unavailable",
   "no_billing_customer",
+  // Referral invites (open-artifacts-cloud#862 Slice 3).
+  "referrals_unavailable",
+  "invites_used",
+  "self_invite",
+  "already_invited",
+  "invite_not_pending",
   // Comments (#682).
   "invalid_anchor",
   "invalid_body",
@@ -269,6 +275,16 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   billing_unavailable: 503,
   /** R.billingPortal on a plan with no Stripe customer (provisioned or comped): there is no portal to open. */
   no_billing_customer: 409,
+  /** R.referrals* while the platform can't be reached, answers something unknown, or has no invites for this instance. */
+  referrals_unavailable: 503,
+  /** POST R.referralInvites with all six invites used. */
+  invites_used: 409,
+  /** POST R.referralInvites to the owner's own address. */
+  self_invite: 400,
+  /** POST R.referralInvites to an address with a live invite already. */
+  already_invited: 409,
+  /** POST R.referralRevoke on an invite someone already signed up with, or one already revoked. */
+  invite_not_pending: 409,
   /** Comments (#682). */
   invalid_anchor: 400,
   invalid_body: 400,

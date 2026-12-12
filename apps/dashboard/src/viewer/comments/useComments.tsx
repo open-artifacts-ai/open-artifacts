@@ -53,7 +53,12 @@ export type Rect = { x: number; y: number; width: number; height: number };
 export type PinPoint = Exclude<
   Extract<ArtifactToShell, { type: "comment.pin" }>["pin"],
   { kind: "element" }
->;
+> & {
+  /** #4540: a Design artboard pin; x and y are fractions of that board. */
+  artboardId?: string;
+};
+/** #4540: a pin placed on a Design artboard (fractions of the board). */
+export type BoardPin = { artboardId: string; x: number; y: number };
 /** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
 export type PanelView = "comments" | "decisions" | "chat";
 /** A piece of state the shell owns, so it outlives a version swap (#3821). */
@@ -199,6 +204,8 @@ export type CommentsApi = {
   ) => void;
   onOpen: (id: string) => void;
   onPin: (p: PinPoint, at?: { x: number; y: number }) => void;
+  /** #4540: the Design Pin tool placed a pin on an artboard; opens its draft in the rail. */
+  onBoardPin: (p: BoardPin) => void;
   /** Esc in the frame: leaves pin mode (page code can send it; it only ever leaves). */
   onEscape: () => void;
   /** #1732: text is selected in the frame and the reader may comment on it (Select mode). */
@@ -303,6 +310,7 @@ export function useCommentsController({
   viewerId = null,
   outsider = false,
   locateElement,
+  locateArtboard,
   shown = true,
   suspendSelection = false,
   activeState,
@@ -344,6 +352,8 @@ export function useCommentsController({
   /** A frame event that needs the list in view (the panel or sheet, if folded). */
   openSurface: (returnFocusTo?: HTMLElement | null) => void;
   locateElement?: (id: string) => void;
+  /** #4540: bring a Design artboard into view (an artboard pin's card was picked). */
+  locateArtboard?: (id: string) => void;
 }): CommentsApi {
   const id = artifact.id;
   // #4201: a Viewer without comments.read never fetches comments, chat, or
@@ -601,9 +611,11 @@ export function useCommentsController({
       const anchor = threads.find((thread) => thread.id === tid)?.anchor;
       if (anchor?.kind === "text" && anchor.elementId && locateElement)
         locateElement(anchor.elementId);
+      else if (anchor?.kind === "pin" && anchor.artboardId && locateArtboard)
+        locateArtboard(anchor.artboardId);
       else getBridge()?.focusComment?.(tid);
     },
-    [getBridge, locateElement, setActive, threads],
+    [getBridge, locateArtboard, locateElement, setActive, threads],
   );
   const [revealed, setRevealed] = useState<{ id: string | null; tick: number }>(
     { id: null, tick: 0 },
@@ -688,6 +700,27 @@ export function useCommentsController({
         setWantPin(false);
       // #2019: beside the flag, the box needs no list; on a phone the sheet opens.
       if (!(at && besideRef.current)) surface.current();
+    },
+    [id, viewerId, setView],
+  );
+  // #4540: the Design canvas has its own Pin tool (not the frame's pin mode).
+  const onBoardPin = useCallback(
+    (pin: BoardPin) => {
+      if (!mayRef.current) return;
+      if (!gates.current.pin()) return;
+      if (draftRef.current && (dirty.current || typed.current)) {
+        // Never swap the draft under typed words: show it, so it can be sent or discarded.
+        surface.current();
+        return;
+      }
+      dirty.current = false;
+      typed.current = false;
+      draftText.current = "";
+      if (shownRef.current) clearCommentDraft(id, "__new__", viewerId);
+      setView("comments");
+      setDraft({ pin });
+      setPinAt(null);
+      surface.current();
     },
     [id, viewerId, setView],
   );
@@ -898,6 +931,7 @@ export function useCommentsController({
       onPositions,
       onOpen,
       onPin,
+      onBoardPin,
       onEscape,
       hasSelection: selected,
       onSelection,
@@ -959,6 +993,7 @@ export function useCommentsController({
       onPositions,
       onOpen,
       onPin,
+      onBoardPin,
       onEscape,
       selected,
       onSelection,

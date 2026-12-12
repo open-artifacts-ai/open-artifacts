@@ -70,6 +70,7 @@ import {
   formatMemoryReaches,
   memoryConsentSummary,
 } from "../services/memory.js";
+import { noteReferralStep } from "../services/referral-qualify.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import {
   type McpTrackingState,
@@ -327,6 +328,7 @@ async function apiFetch(
       );
       // #2479: an agent connected (first time for this member; a no-op unless analytics is on).
       await noteMemberFirst(env, user.id, "agent_connected", ctx);
+      noteReferralStep(env, user.id, "connected_agent", ctx);
     }
     return res;
   }

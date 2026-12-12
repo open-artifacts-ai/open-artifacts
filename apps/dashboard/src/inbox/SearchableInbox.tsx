@@ -2256,13 +2256,21 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const warnings = data?.parsed.warnings ?? parsedLocal.warnings;
   const isInitialLoading = (searchQuery.isPending && !data) || isOutOfRangePage;
 
+  // #4550: a tab's badge is its own number. The active tab shows its settled
+  // search total; never the placeholder (the previous tab's data, kept while
+  // the new search loads). Every other moment reads `/me`, whose counts use
+  // the same rows as each tab's default search, so the number does not jump.
   const viewCountFor = (id: "needs_you" | "updates") => {
-    if (state.scope === id && !state.q.trim() && data) return data.total;
-    if (id === "needs_you" && me?.inbox) return me.inbox.needsYou;
-    if (id === "updates" && me?.inbox && me.inbox.unreadUpdates > 0) {
-      return me.inbox.unreadUpdates;
-    }
-    return undefined;
+    if (
+      state.scope === id &&
+      !state.q.trim() &&
+      data &&
+      data.scope === id &&
+      !searchQuery.isPlaceholderData
+    )
+      return data.total;
+    if (!me?.inbox) return undefined;
+    return id === "needs_you" ? me.inbox.needsYou : me.inbox.unreadUpdates;
   };
 
   const allPillCount =

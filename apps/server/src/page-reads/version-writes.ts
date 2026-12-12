@@ -88,6 +88,7 @@ import {
   refuseMemoryCaps,
   refuseMemoryShape,
 } from "../services/memory-shape.js";
+import { noteReferralStep } from "../services/referral-qualify.js";
 import { isSlidesEnabled } from "../services/slides.js";
 import {
   assignArtifactSlug,
@@ -1574,6 +1575,7 @@ export async function publishNative(
   // #2479: the first page each member publishes (not the seeded Welcome or the
   // provisioner's self-test, which share its title); a no-op unless analytics is on.
   if (create) await noteMemberFirst(env, user.id, "first_page_published", ctx);
+  if (create) noteReferralStep(env, user.id, "published_artifact", ctx);
   logPublishTiming(env, id, create, at);
   const warning = dataWritersWarning({
     visibility: visibility ?? prior.visibility,

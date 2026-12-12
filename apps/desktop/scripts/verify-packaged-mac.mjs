@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MAC_APPLE_EVENTS_USAGE } from "./package-mac.mjs";
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(SCRIPTS_DIR);
@@ -26,6 +27,25 @@ const packagedBus = join(
   "runtime",
   "oa-bus.mjs",
 );
+
+// 0. The bundle tells macOS why it may ask to control another app (the onboarding
+//    Restart button). Without this sentence macOS refuses without asking.
+const appleEventsUsage = execFileSync(
+  "/usr/bin/plutil",
+  [
+    "-extract",
+    "NSAppleEventsUsageDescription",
+    "raw",
+    join(appBundle, "Contents", "Info.plist"),
+  ],
+  { encoding: "utf8" },
+).trim();
+if (appleEventsUsage !== MAC_APPLE_EVENTS_USAGE) {
+  throw new Error(
+    `Info.plist NSAppleEventsUsageDescription is ${JSON.stringify(appleEventsUsage)}`,
+  );
+}
+console.log(`[verify-packaged-mac] Automation usage: ${appleEventsUsage}`);
 
 // 1. Verify bundled oa-bus.mjs executes under ELECTRON_RUN_AS_NODE=1 with empty PATH.
 const tmpBusHome = mkdtempSync(join(tmpdir(), "oa-pkg-bus-"));

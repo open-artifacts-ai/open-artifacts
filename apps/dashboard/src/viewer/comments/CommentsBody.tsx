@@ -99,7 +99,7 @@ import {
   recentMentionKeys,
   recordRecentMentions,
 } from "./mentionRecency";
-import { pinChanged } from "./model";
+import { pinChanged, pinNumberOf } from "./model";
 import { takeNoteQuote, useNoteQuote } from "./noteQuote";
 import { usePageAgentChip } from "./notifyChip";
 import { type NotifyRecipient, WhoIsNotified } from "./notifyMenu";
@@ -2180,6 +2180,18 @@ function Quote({ t, api }: { t: CommentThread; api: CommentsApi }) {
         Whole page
       </p>
     );
+  if (a.kind === "pin" && a.artboardId) {
+    // #4540: a Design artboard pin: its number matches the dot on the board.
+    const n = pinNumberOf(api.threads, t.id);
+    return (
+      <p className={`${TXT} ${MUTED}`} data-artboard-pin={a.artboardId}>
+        <strong className="font-semibold text-foreground">
+          {n ? `Pin #${n}` : "Pin"}
+        </strong>
+        {state === "orphan" ? " · Artboard removed" : ""}
+      </p>
+    );
+  }
   if (a.kind === "pin") {
     // Only when both hashes are known and differ (a pdf's hash covers the whole file, so the note says file).
     const changed = pinChanged(a.contentHash, api.contentHash);

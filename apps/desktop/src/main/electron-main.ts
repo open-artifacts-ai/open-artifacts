@@ -20,6 +20,7 @@ import {
 import { createAppProtocolHandler } from "./app-protocol.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
 import { connectConnector, detectConnectors } from "./connector-executor.ts";
+import { restartConnectorApp } from "./connector-restart.ts";
 import {
   createDesktopRuntime,
   type DesktopRuntime,
@@ -213,6 +214,7 @@ export interface BootElectronDesktopOptions {
     opts: ExchangeDesktopAuthCodeOptions,
   ) => Promise<ExchangeDesktopAuthCodeResult>;
   readonly startLoopbackOAuthSession?: typeof startLoopbackOAuthSession;
+  readonly restartConnectorApp?: typeof restartConnectorApp;
   readonly fetchFn?: typeof fetch;
   readonly rendererDistDir?: string;
   readonly preloadEntryPath?: string;
@@ -871,6 +873,8 @@ export async function bootElectronDesktop(
         verifyHandshake: async () => ({ ok: true }),
       });
     },
+    restartConnectorAppFn: (id) =>
+      (opts.restartConnectorApp ?? restartConnectorApp)(id),
   });
 
   runtimeRef = runtime;
