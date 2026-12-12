@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.456.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.455.0...v0.456.0) (2026-12-12)
+
+
+### Features
+
+* **ios:** native Inbox, Library/Folders, WKWebView Reader and Comments/Asks sheet ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 3) ([#4496](https://github.com/open-artifacts-ai/open-artifacts/issues/4496)) ([cc81296](https://github.com/open-artifacts-ai/open-artifacts/commit/cc81296618e6f85a22536fe0eabdb6571bea2615))
+
 ## [0.455.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.454.0...v0.455.0) (2026-12-12)
 
 
