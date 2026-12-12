@@ -32,6 +32,7 @@ import "../library/dndContextMenu.css";
 import "./memoryUi.css";
 import { DragGhostPill } from "./DragGhostPill";
 import { getTransparentDragImage } from "./FolderDndContext";
+import { MEMORY_DRAG_TYPE, setMemoryGlobalDrag } from "./memoryDragStore";
 
 function formatKb(bytes: number): string {
   const kb = bytes / 1024;
@@ -181,7 +182,7 @@ function MemoryItemRow({
           title={
             scope === "global"
               ? "Drag to move to a project"
-              : "Drag to Global memories"
+              : "Drag onto Memory in the left rail for Global"
           }
           draggable
           onDragStart={handleDragStart}
@@ -521,15 +522,13 @@ export function MemoryFolderView({
     },
   });
 
-  const handleDrop = useCallback(
-    (e: DragEvent, folderId: string, folderName: string) => {
-      e.preventDefault();
+  // Clear the drag here (after the drop is dispatched), never from a document
+  // drop listener: that would unmount the targets before React sees the drop.
+  const moveDropped = useCallback(
+    (artifactId: string, folderId: string, folderName: string) => {
       setDropTargetId(null);
-      // Clear here (after the drop is dispatched), never from a document drop
-      // listener: that would unmount the zone before React sees the drop.
       setMemDrag(null);
       setGhostPos(null);
-      const artifactId = e.dataTransfer.getData("application/x-memory-item");
       if (!artifactId) return;
       const item = pages.find((p) => p.id === artifactId);
       dropMut.mutate(
@@ -545,6 +544,31 @@ export function MemoryFolderView({
     },
     [pages, dropMut],
   );
+
+  const handleDrop = useCallback(
+    (e: DragEvent, folderId: string, folderName: string) => {
+      e.preventDefault();
+      moveDropped(
+        e.dataTransfer.getData(MEMORY_DRAG_TYPE),
+        folderId,
+        folderName,
+      );
+    },
+    [moveDropped],
+  );
+
+  // #4441: while a project memory is dragged, the left-rail Memory item is the
+  // Global drop target (DoR gpKtJnQuMzsioG8k). Same move as the ••• menu.
+  const globalFolderId = folder.parentId;
+  const railGlobalTarget = isOwner && scope === "project" && globalFolderId;
+  useEffect(() => {
+    if (!memDrag || !railGlobalTarget) return;
+    setMemoryGlobalDrag({
+      drop: (artifactId) =>
+        moveDropped(artifactId, railGlobalTarget, "Global memories"),
+    });
+    return () => setMemoryGlobalDrag(null);
+  }, [memDrag, railGlobalTarget, moveDropped]);
 
   const sortedPages = [...pages].sort((a, b) => {
     const aPending = Boolean(
@@ -722,7 +746,7 @@ export function MemoryFolderView({
             <span>
               {scope === "global"
                 ? "→ drop on a project below to narrow its scope"
-                : "→ drop on Global memories below to widen its scope"}
+                : "→ drop on Memory in the left rail to widen its scope to Global"}
             </span>
           </div>
         )}
@@ -853,37 +877,6 @@ export function MemoryFolderView({
             Always-on.
           </p>
         )}
-
-        {/* #4441: Global drop zone, shown while a project memory is dragged. */}
-        {isOwner &&
-          memDrag &&
-          dragUiReady &&
-          scope === "project" &&
-          folder.parentId && (
-            // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only drop target; the keyboard path is the ••• menu's Move to Global memories.
-            <div
-              className={`oa-mem-global-zone${dropTargetId === folder.parentId ? " oa-mem-drop-target" : ""}`}
-              data-memory-global-drop=""
-              onDragOver={(e) =>
-                handleDragOver(
-                  e as unknown as DragEvent,
-                  folder.parentId as string,
-                )
-              }
-              onDragLeave={handleDragLeave}
-              onDrop={(e) =>
-                handleDrop(
-                  e as unknown as DragEvent,
-                  folder.parentId as string,
-                  "Global memories",
-                )
-              }
-            >
-              {dropTargetId === folder.parentId
-                ? "Drop to move to Global memories"
-                : "Drag here to move to Global memories"}
-            </div>
-          )}
 
         {/* Memory items list */}
         {sortedPages.length > 0 && (

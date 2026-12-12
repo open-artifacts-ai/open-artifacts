@@ -585,8 +585,7 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     expect(row).not.toHaveAttribute("data-memory-dragging");
   });
 
-  it("a project view shows a Global drop zone while dragging and highlights it on hover", async () => {
-    setFlags({ "folders.enabled": true, "memory.enabled": true });
+  const serveProject = () => {
     const proj = makeSealedProject();
     server.use(
       http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}`, () =>
@@ -596,22 +595,45 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
         HttpResponse.json({ folders: [], items: [dragPage], nextCursor: null }),
       ),
     );
+  };
+  const railMemoryItem = () =>
+    document
+      .querySelector('nav a[href="/memory"]')
+      ?.closest("li") as HTMLElement;
+
+  it("a project view has no in-page Global zone; the rail Memory item becomes the Global target while dragging", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serveProject();
     mount(`/f/${MEMORY_PROJ_ID}`);
-    const grip = await screen.findByTitle("Drag to Global memories");
-    expect(document.querySelector("[data-memory-global-drop]")).toBeNull();
+    const grip = await screen.findByTitle(
+      "Drag onto Memory in the left rail for Global",
+    );
+    await waitFor(() => expect(railMemoryItem()).toBeTruthy());
+    expect(railMemoryItem()).not.toHaveAttribute("data-drop-target");
     const dataTransfer = mkTransfer();
     fireEvent.dragStart(grip, { dataTransfer });
-    const zone = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        "[data-memory-global-drop]",
-      );
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
-    });
-    expect(zone).not.toHaveClass("oa-mem-drop-target");
-    fireEvent.dragOver(zone, { dataTransfer });
-    expect(zone).toHaveClass("oa-mem-drop-target");
-    expect(zone).toHaveTextContent("Drop to move to Global memories");
+    await waitFor(() =>
+      expect(railMemoryItem()).toHaveAttribute(
+        "data-drop-target",
+        "memory-global",
+      ),
+    );
+    expect(document.querySelector("[data-memory-global-drop]")).toBeNull();
+    expect(document.body).not.toHaveTextContent("Drag here to move to Global");
+    expect(railMemoryItem()).not.toHaveClass("oa-dnd-tree-over");
+    fireEvent.dragOver(railMemoryItem(), { dataTransfer });
+    expect(railMemoryItem()).toHaveClass("oa-dnd-tree-over");
+    fireEvent.dragLeave(railMemoryItem());
+    expect(railMemoryItem()).not.toHaveClass("oa-dnd-tree-over");
+  });
+
+  it("the rail Memory item is not a drop target while dragging from Global", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serve(makeSealedRoot(), [dragPage]);
+    mount(`/f/${MEMORY_ROOT_ID}`);
+    await startRootDrag();
+    expect(railMemoryItem()).not.toHaveAttribute("data-drop-target");
+    fireEvent.dragEnd(document);
   });
 
   const moveCalls = (out: ReturnType<typeof calls>) =>
@@ -674,38 +696,60 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     dragUiGone(row);
   });
 
-  it("dropping on the Global zone moves the memory to the parent folder", async () => {
+  it("dropping on the left-rail Memory item moves the memory to Global, then clears the drag UI", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
-    const proj = makeSealedProject();
-    server.use(
-      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}`, () =>
-        HttpResponse.json(proj),
-      ),
-      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}/children`, () =>
-        HttpResponse.json({ folders: [], items: [dragPage], nextCursor: null }),
-      ),
-    );
+    serveProject();
     const out = calls("POST");
     mount(`/f/${MEMORY_PROJ_ID}`);
-    const grip = await screen.findByTitle("Drag to Global memories");
+    const grip = await screen.findByTitle(
+      "Drag onto Memory in the left rail for Global",
+    );
+    const row = document.querySelector<HTMLElement>(
+      `[data-memory-item="${dragPage.id}"]`,
+    ) as HTMLElement;
     const dataTransfer = mkTransfer();
     fireEvent.dragStart(grip, { dataTransfer });
-    const zone = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>(
-        "[data-memory-global-drop]",
-      );
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
-    });
-    fireEvent.dragOver(zone, { dataTransfer });
-    // The browser fires drop on the zone before any document-level cleanup.
-    fireEvent.drop(zone, { dataTransfer });
+    await waitFor(() =>
+      expect(railMemoryItem()).toHaveAttribute(
+        "data-drop-target",
+        "memory-global",
+      ),
+    );
+    fireEvent.dragOver(railMemoryItem(), { dataTransfer });
+    expect(railMemoryItem()).toHaveClass("oa-dnd-tree-over");
+    fireEvent.drop(railMemoryItem(), { dataTransfer });
     await waitFor(() => expect(moveCalls(out)).toHaveLength(1));
     expect(moveCalls(out)[0]?.body).toEqual({ folderId: MEMORY_ROOT_ID });
-    await waitFor(() =>
-      expect(document.querySelector("[data-memory-global-drop]")).toBeNull(),
+    await waitFor(() => dragUiGone(row));
+    expect(railMemoryItem()).not.toHaveAttribute("data-drop-target");
+    expect(railMemoryItem()).not.toHaveClass("oa-dnd-tree-over");
+  });
+
+  it("a cancelled drag from a project (document dragend) clears the rail ring and pill without moving", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    serveProject();
+    const out = calls("POST");
+    mount(`/f/${MEMORY_PROJ_ID}`);
+    const grip = await screen.findByTitle(
+      "Drag onto Memory in the left rail for Global",
     );
-    expect(document.querySelector("[data-drag-ghost]")).toBeNull();
+    const row = document.querySelector<HTMLElement>(
+      `[data-memory-item="${dragPage.id}"]`,
+    ) as HTMLElement;
+    const dataTransfer = mkTransfer();
+    fireEvent.dragStart(grip, { dataTransfer });
+    await waitFor(() =>
+      expect(railMemoryItem()).toHaveAttribute(
+        "data-drop-target",
+        "memory-global",
+      ),
+    );
+    fireEvent.dragOver(railMemoryItem(), { dataTransfer });
+    fireEvent.dragEnd(document);
+    await waitFor(() => dragUiGone(row));
+    expect(railMemoryItem()).not.toHaveAttribute("data-drop-target");
+    expect(railMemoryItem()).not.toHaveClass("oa-dnd-tree-over");
+    expect(moveCalls(out)).toHaveLength(0);
   });
 
   it("a document dragend (escape, or a drop outside the window) clears the pill, dim and ring", async () => {
@@ -780,6 +824,8 @@ describe("Memory drag pill and rail badge (#4441, #4383)", () => {
     serve(pendingRoot(2), [dragPage]);
     mount("/");
     await screen.findByRole("navigation", { name: "Primary" });
+    // Let every query the shell started settle before asserting absence.
+    await waitFor(() => expect(lastClient.isFetching()).toBe(0));
     expect(document.querySelector('nav a[href="/memory"]')).toBeNull();
     expect(railBadge()).toBeNull();
   });
