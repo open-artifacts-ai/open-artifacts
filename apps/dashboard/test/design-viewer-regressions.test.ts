@@ -1,5 +1,6 @@
 import type { DesignLayout } from "@oa/shared";
 import { expect, it } from "vitest";
+import { buildDesignAskBody } from "../src/viewer/DesignAskAgent";
 import {
   fitArtboards,
   layerDelta,
@@ -129,4 +130,21 @@ it("designModePill shows only with the HTML artboards gate on", () => {
   expect(designModePill(false, true)).toBe(false);
   expect(designModePill(true, false)).toBe(false);
   expect(designModePill(true, true)).toBe(true);
+});
+
+it("buildDesignAskBody tags the artboard, the selected layer and the target", () => {
+  const anchor = { artboardId: "b1", artboardName: " Hero " };
+  expect(buildDesignAskBody({ prompt: " go ", anchor, targetName: null })).toBe(
+    "[artboard:b1 · Hero] go",
+  );
+  expect(
+    buildDesignAskBody({
+      prompt: "go",
+      anchor: { ...anchor, elementId: "e1", elementLabel: "Title" },
+      targetName: "ada",
+    }),
+  ).toBe("@ada [artboard:b1 · Hero · Element: Title (e1)] go");
+  expect(buildDesignAskBody({ prompt: " ", anchor, targetName: null })).toBe(
+    "",
+  );
 });

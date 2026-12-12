@@ -11,6 +11,9 @@ const newNonce = () => {
     .replace(/=+$/, "");
 };
 
+const DOUBLE_TAP_MS = 300;
+const DOUBLE_TAP_PX = 10;
+
 /**
  * An HTML Artboard: a sandboxed frame on the content origin. At rest a
  * transparent shield sits over it so the canvas keeps pan, zoom and selection.
@@ -26,10 +29,12 @@ export function HtmlArtboardFrame({
   imageBase,
   live,
   active,
+  present = false,
   outline,
   chrome = false,
   scale = 1,
   selected = false,
+  compact = false,
   onSelect,
   onActivate,
   onDeactivate,
@@ -45,6 +50,8 @@ export function HtmlArtboardFrame({
   imageBase?: string;
   live: boolean;
   active: boolean;
+  /** Present mode: no shield, no outside-click exit; Esc still leaves. */
+  present?: boolean;
   outline?: number;
   /** The html-artboards chrome (shield chip, active ring) is drawn. */
   chrome?: boolean;
@@ -52,6 +59,8 @@ export function HtmlArtboardFrame({
   scale?: number;
   /** This board is the selected one (the chip then names the gesture). */
   selected?: boolean;
+  /** Phone layout: a double tap drops the shield and the chip says so. */
+  compact?: boolean;
   onSelect: () => void;
   onActivate: (id: string) => void;
   onDeactivate: () => void;
@@ -62,20 +71,25 @@ export function HtmlArtboardFrame({
   const frame = useRef<HTMLIFrameElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const showing = live && !!imageBase;
+  const armed = active || present;
+  // The last touch release, to pair two taps by their event timeStamps.
+  const lastTap = useRef<{ t: number; x: number; y: number }>(undefined);
+  const downAt = useRef<{ x: number; y: number }>(undefined);
   const restore = useRef(onDeactivate);
   restore.current = onDeactivate;
   useEffect(() => {
-    if (active && !showing) restore.current();
-  }, [active, showing]);
+    if (armed && !showing) restore.current();
+  }, [armed, showing]);
   useEffect(() => {
-    if (!active) return;
+    if (!armed) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing) restore.current();
     };
     const onPointer = (event: PointerEvent) => {
       if (
-        event.target instanceof Node &&
-        wrapper.current?.contains(event.target)
+        present ||
+        (event.target instanceof Node &&
+          wrapper.current?.contains(event.target))
       )
         return;
       restore.current();
@@ -104,10 +118,11 @@ export function HtmlArtboardFrame({
       window.removeEventListener("pointerdown", onPointer, true);
       window.removeEventListener("message", onMessage);
     };
-  }, [active, nonce]);
+  }, [armed, present, nonce]);
   // The chip never clips or collides on a board drawn under 140px or zoomed far out.
+  // On the phone the one board is fit to the screen, so its chip always shows.
   const showChip =
-    scale >= 0.35 && (width === undefined || width * scale >= 140);
+    compact || (scale >= 0.35 && (width === undefined || width * scale >= 140));
   const style = {
     height,
     outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
@@ -170,7 +185,7 @@ export function HtmlArtboardFrame({
         src={withShellNonce(new URL(file, imageBase).href, nonce)}
         className="block size-full border-0 bg-white"
       />
-      {!active && (
+      {!armed && (
         // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only shield; the board's name button is the keyboard route to selection.
         // biome-ignore lint/a11y/useKeyWithClickEvents: see above.
         <div
@@ -178,6 +193,49 @@ export function HtmlArtboardFrame({
           className={`absolute inset-0${chrome ? " cursor-grab" : ""}`}
           onClick={onSelect}
           onDoubleClick={() => onActivate(id)}
+          onPointerDown={
+            chrome && compact
+              ? (event) => {
+                  downAt.current = { x: event.clientX, y: event.clientY };
+                }
+              : undefined
+          }
+          onPointerUp={
+            chrome && compact
+              ? (event) => {
+                  if (event.pointerType !== "touch") return;
+                  const down = downAt.current;
+                  downAt.current = undefined;
+                  if (
+                    down &&
+                    Math.hypot(event.clientX - down.x, event.clientY - down.y) >
+                      DOUBLE_TAP_PX
+                  ) {
+                    // A pan or pinch release, not a tap.
+                    lastTap.current = undefined;
+                    return;
+                  }
+                  const previous = lastTap.current;
+                  const near =
+                    previous &&
+                    event.timeStamp - previous.t <= DOUBLE_TAP_MS &&
+                    Math.hypot(
+                      event.clientX - previous.x,
+                      event.clientY - previous.y,
+                    ) <= DOUBLE_TAP_PX;
+                  if (near) {
+                    lastTap.current = undefined;
+                    onActivate(id);
+                  } else {
+                    lastTap.current = {
+                      t: event.timeStamp,
+                      x: event.clientX,
+                      y: event.clientY,
+                    };
+                  }
+                }
+              : undefined
+          }
         >
           {chrome && showChip && (
             <span
@@ -185,7 +243,11 @@ export function HtmlArtboardFrame({
               className="oa-design-shield-chip"
               style={{ fontSize: Math.max(10.5, 10.5 / scale) }}
             >
-              {selected ? "Shield on · Double-click to interact" : "Shield on"}
+              {compact
+                ? "Tap twice to interact"
+                : selected
+                  ? "Shield on · Double-click to interact"
+                  : "Shield on"}
             </span>
           )}
         </div>

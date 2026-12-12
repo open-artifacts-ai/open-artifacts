@@ -41,6 +41,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   File,
   Layers,
@@ -72,6 +74,11 @@ import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
+import {
+  type DesignAskAnchor,
+  DesignAskComposer,
+  DesignAskTrigger,
+} from "./DesignAskAgent";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
 import { DesignInlineEditor } from "./DesignInlineEditor";
 import { DesignInstanceProperties } from "./DesignInstanceProperties";
@@ -82,6 +89,7 @@ import {
   type MeasuredDraft,
 } from "./DesignMeasuredDialog";
 import { DesignPageDialog } from "./DesignPageDialog";
+import { DesignPresentStage } from "./DesignPresentStage";
 import { DesignSaveErrorBar } from "./DesignSaveErrorBar";
 import {
   DESIGN_ZOOM_MAX,
@@ -465,34 +473,49 @@ export function DesignCanvas({
   const suppressClick = useRef(false);
   const artboards = page?.boards ?? [];
   const rects = artboardRects(artboards);
-  const viewport =
-    camera ??
-    (canvas.current
-      ? fitArtboards(canvas.current, rects)
-      : { x: 32, y: 48, scale: 1 });
   const designOn = useFlag("design.enabled");
   const htmlFlagOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const htmlEnabled = designOn && htmlFlagOn;
+  // Phone layout (#4246): the default camera fits one board at a time. Pages
+  // without an HTML board keep the existing review layout.
+  const phoneFit =
+    htmlEnabled && compact && artboards.some(({ kind }) => kind === "html");
+  const [focusIndex, setFocusIndex] = useState(0);
+  const focusAt = Math.min(focusIndex, Math.max(rects.length - 1, 0));
+  const fitDefault = (node: HTMLElement) =>
+    fitArtboards(node, phoneFit && rects[focusAt] ? [rects[focusAt]] : rects);
+  const viewport =
+    camera ??
+    (canvas.current ? fitDefault(canvas.current) : { x: 32, y: 48, scale: 1 });
   const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
+  const [presenting, setPresenting] = useState(false);
+  const [askAnchor, setAskAnchor] = useState<DesignAskAnchor | null>(null);
+  const [presentIndex, setPresentIndex] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a frame stays active only on the page it was activated on.
-  useEffect(() => setActiveHtml(undefined), [page?.id]);
+  useEffect(() => {
+    setActiveHtml(undefined);
+    setPresenting(false);
+    setFocusIndex(0);
+  }, [page?.id]);
   // Without an image base no iframe can mount, so no board counts as live.
-  const liveHtml = imageBase
-    ? liveHtmlArtboards(
-        artboards.flatMap((board, index) =>
-          isDesignHtmlArtboard(board)
-            ? [{ id: board.id, rect: rects[index] }]
-            : [],
-        ),
-        {
-          ...viewport,
-          width: canvas.current?.clientWidth || 1200,
-          height: canvas.current?.clientHeight || 800,
-        },
-        activeHtml,
-      )
-    : new Set<string>();
+  // Present mounts its own single frame, so the canvas frees all of its own.
+  const liveHtml =
+    imageBase && !presenting
+      ? liveHtmlArtboards(
+          artboards.flatMap((board, index) =>
+            isDesignHtmlArtboard(board)
+              ? [{ id: board.id, rect: rects[index] }]
+              : [],
+          ),
+          {
+            ...viewport,
+            width: canvas.current?.clientWidth || 1200,
+            height: canvas.current?.clientHeight || 800,
+          },
+          activeHtml,
+        )
+      : new Set<string>();
   const htmlCount = artboards.filter(isDesignHtmlArtboard).length;
   const liveOrder = [...liveHtml];
   const selectedArtboard =
@@ -500,6 +523,63 @@ export function DesignCanvas({
     artboards.find((artboard) =>
       visibleLayers(artboard).some((item) => item.id === selection.element),
     )?.id;
+  const askBoard =
+    artboards.find(({ id }) => id === selectedArtboard) ?? artboards[0];
+  const askAllowed =
+    htmlEnabled &&
+    editable &&
+    comments.enabled &&
+    comments.canComment &&
+    !!askBoard;
+  const toggleAsk = () => {
+    if (!askAllowed || !askBoard) return;
+    setAskAnchor((open) =>
+      open
+        ? null
+        : {
+            artboardId: askBoard.id,
+            artboardName: askBoard.name,
+            elementId: element?.id ?? null,
+            elementLabel: label ?? null,
+          },
+    );
+  };
+  const startPresent = () => {
+    const at = artboards.findIndex(({ id }) => id === selectedArtboard);
+    setActiveHtml(undefined);
+    setPresentIndex(Math.max(at, 0));
+    setPresenting(true);
+  };
+  const stepBoard = (delta: number) => {
+    const next = focusAt + delta;
+    const target = artboards[next];
+    if (!target) return;
+    setFocusIndex(next);
+    setCamera(undefined);
+    setActiveHtml(undefined);
+    onSelect({ page: page?.id, artboard: target.id });
+  };
+  const toggleAskRef = useRef(toggleAsk);
+  toggleAskRef.current = toggleAsk;
+  useEffect(() => {
+    if (!askAllowed || presenting) {
+      setAskAnchor(null);
+      return;
+    }
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "j"
+      ) {
+        e.preventDefault();
+        toggleAskRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [askAllowed, presenting]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: leaving the captured workspace scope cancels measurement.
   useEffect(() => {
@@ -2010,7 +2090,7 @@ export function DesignCanvas({
     const node = canvas.current;
     if (!node) return;
     setCamera((previous) => {
-      const view = previous ?? fitArtboards(node, rects);
+      const view = previous ?? fitDefault(node);
       const scale = Math.min(
         DESIGN_ZOOM_MAX,
         Math.max(Math.min(DESIGN_ZOOM_MIN, view.scale), view.scale * factor),
@@ -2044,7 +2124,7 @@ export function DesignCanvas({
         });
       } else {
         setCamera((previous) => {
-          const view = previous ?? fitArtboards(node, rects);
+          const view = previous ?? fitDefault(node);
           const unit =
             event.deltaMode === 1
               ? 16
@@ -3591,6 +3671,22 @@ export function DesignCanvas({
         </aside>
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
+        {phoneFit && activeHtml && (
+          <div className="oa-design-done-bar" data-design-done-bar="">
+            <span className="truncate">
+              Interactive ·{" "}
+              {artboards.find((board) => board.id === activeHtml)?.name}
+            </span>
+            <button
+              type="button"
+              className="oa-design-done-btn"
+              data-design-done=""
+              onClick={() => setActiveHtml(undefined)}
+            >
+              Done
+            </button>
+          </div>
+        )}
         {htmlEnabled && activeHtml && !compact && (
           <div
             role="status"
@@ -3627,7 +3723,7 @@ export function DesignCanvas({
             )}
           </div>
         )}
-        {!(htmlEnabled && !compact) && (
+        {!(htmlEnabled && !compact) && !(phoneFit && activeHtml) && (
           <div className="absolute top-3 right-4 z-30">
             <DesignZoom
               scale={viewport.scale}
@@ -3654,7 +3750,7 @@ export function DesignCanvas({
             </>
           )}
         </p>
-        {selected && boardIndex >= 0 && !hand && (
+        {selected && boardIndex >= 0 && !hand && !(phoneFit && activeHtml) && (
           <div
             ref={selectionActions}
             className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-border bg-card p-1 shadow-sm"
@@ -3725,15 +3821,81 @@ export function DesignCanvas({
               )}
           </div>
         )}
+        {askAllowed && askAnchor && (
+          <DesignAskComposer
+            artifactId={artifactId}
+            guest={comments.guest}
+            canMention={comments.canMention}
+            anchor={askAnchor}
+            onClose={() => setAskAnchor(null)}
+          />
+        )}
+        {phoneFit && !activeHtml && artboards.length > 1 && (
+          <div className="oa-design-stepper" data-design-stepper-bar="">
+            <button
+              type="button"
+              className="oa-design-step-btn"
+              data-design-step-prev=""
+              aria-label="Previous board"
+              disabled={focusAt <= 0}
+              onClick={() => stepBoard(-1)}
+            >
+              <ChevronLeft {...designIcon} />
+            </button>
+            <span data-design-stepper="" role="status">
+              {focusAt + 1} / {artboards.length}
+            </span>
+            <button
+              type="button"
+              className="oa-design-step-btn"
+              data-design-step-next=""
+              aria-label="Next board"
+              disabled={focusAt >= artboards.length - 1}
+              onClick={() => stepBoard(1)}
+            >
+              <ChevronRight {...designIcon} />
+            </button>
+          </div>
+        )}
         <div
           className={
-            htmlEnabled && !compact
+            htmlEnabled
               ? "oa-float-pill absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit"
               : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
           }
-          data-design-float-pill={htmlEnabled && !compact ? "" : undefined}
+          data-design-float-pill={htmlEnabled ? "" : undefined}
+          style={phoneFit && activeHtml ? { display: "none" } : undefined}
         >
-          {compact ? (
+          {phoneFit ? (
+            <>
+              <button
+                type="button"
+                className="oa-fb-btn"
+                data-design-tool="canvas"
+                aria-pressed="true"
+                onClick={() => {
+                  setDrawer(undefined);
+                  setAskAnchor(null);
+                  setPresenting(false);
+                }}
+              >
+                Canvas
+              </button>
+              {artboards.length > 0 && (
+                <button
+                  type="button"
+                  className="oa-fb-btn"
+                  data-design-tool="present"
+                  onClick={startPresent}
+                >
+                  Present
+                </button>
+              )}
+              {askAllowed && (
+                <DesignAskTrigger open={!!askAnchor} onToggle={toggleAsk} />
+              )}
+            </>
+          ) : compact ? (
             <>
               <DesignReviewButton
                 label="Pages and layers"
@@ -3838,6 +4000,13 @@ export function DesignCanvas({
                           fit={() => setCamera(undefined)}
                         />
                       ),
+                      onPresent: artboards.length ? startPresent : undefined,
+                      ask: askAllowed ? (
+                        <DesignAskTrigger
+                          open={!!askAnchor}
+                          onToggle={toggleAsk}
+                        />
+                      ) : undefined,
                     }
                   : undefined
               }
@@ -4001,6 +4170,13 @@ export function DesignCanvas({
                 preview?.id === artboard.id ? preview : undefined;
               const position = transient?.position ?? rect;
               const size = transient?.size ?? rect;
+              // Narrow HTML board headers (#4246): drop the src path, then the
+              // device preset, so the name stays readable. Flag off: unchanged.
+              const headerWidth = size.width * viewport.scale;
+              const htmlHeader = htmlEnabled && isDesignHtmlArtboard(artboard);
+              const showPreset =
+                viewport.scale >= 0.65 && (!htmlHeader || headerWidth >= 240);
+              const showSrc = headerWidth >= 300;
               return (
                 <section
                   key={artboard.id}
@@ -4043,9 +4219,18 @@ export function DesignCanvas({
                       nudgeArtboard(event, artboard.id, rect)
                     }
                   >
-                    <span className="truncate">{artboard.name}</span>
-                    {viewport.scale >= 0.65 && (
-                      <span className="font-normal capitalize text-muted-foreground">
+                    <span
+                      className={
+                        htmlHeader ? "max-w-full shrink-0 truncate" : "truncate"
+                      }
+                    >
+                      {artboard.name}
+                    </span>
+                    {showPreset && (
+                      <span
+                        data-design-board-device=""
+                        className="font-normal capitalize text-muted-foreground"
+                      >
                         {artboard.device}
                       </span>
                     )}
@@ -4062,10 +4247,10 @@ export function DesignCanvas({
                         )}
                         {viewport.scale >= 0.65 && (
                           <>
-                            {liveHtml.has(artboard.id) && (
+                            {liveHtml.has(artboard.id) && showSrc && (
                               <span
                                 data-design-board-src=""
-                                className="truncate font-normal text-muted-foreground"
+                                className="min-w-0 truncate font-normal text-muted-foreground"
                               >
                                 {artboard.src}
                               </span>
@@ -4105,6 +4290,7 @@ export function DesignCanvas({
                       live={htmlEnabled && liveHtml.has(artboard.id)}
                       active={activeHtml === artboard.id}
                       chrome={htmlEnabled}
+                      compact={compact}
                       scale={viewport.scale}
                       selected={selectedArtboard === artboard.id}
                       outline={
@@ -4466,9 +4652,61 @@ export function DesignCanvas({
         <div
           className="absolute inset-0 flex flex-col"
           style={editingDefinition ? { visibility: "hidden" } : undefined}
+          inert={presenting}
         >
           {saveErrorBar}
           {workspaceView}
+          {presenting && artboards.length > 0 && (
+            <DesignPresentStage
+              boards={artboards.map((board, index) => ({
+                id: board.id,
+                name: board.name,
+                width: rects[index].width,
+                height: rects[index].height,
+              }))}
+              index={presentIndex}
+              compact={compact}
+              onIndex={setPresentIndex}
+              onExit={() => setPresenting(false)}
+              renderBoard={(shown) => {
+                const board = artboards.find(({ id }) => id === shown.id);
+                if (!board) return null;
+                return isDesignHtmlArtboard(board) ? (
+                  <HtmlArtboardFrame
+                    id={board.id}
+                    name={board.name}
+                    file={
+                      designHtmlServedPath(native, board.src) ??
+                      designHtmlFilePath(board.src)
+                    }
+                    height={shown.height}
+                    imageBase={imageBase}
+                    live={true}
+                    active={false}
+                    present
+                    onSelect={() => {}}
+                    onActivate={() => {}}
+                    onDeactivate={() => setPresenting(false)}
+                  />
+                ) : (
+                  <ArtboardContent
+                    artboard={modelForBoard(board)}
+                    height={shown.height}
+                    elements={native.elements}
+                    projection={projection}
+                    appearance={shownAppearance}
+                    styles={native.styles}
+                    artifactId={artifactId}
+                    imageVersion={assetVersion ?? version}
+                    imageBase={imageBase}
+                    imagePreviews={imagePreviews}
+                    version={version}
+                    onSelect={() => {}}
+                  />
+                );
+              }}
+            />
+          )}
         </div>
       ) : (
         workspaceView

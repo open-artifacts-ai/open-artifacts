@@ -6,7 +6,13 @@ import {
   type Me,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
 import { DesignCanvas } from "../src/viewer/DesignCanvas";
@@ -60,7 +66,7 @@ const mount = (
   mode = "read-only",
   artboard = board.id,
   value: NonNullable<DesignSource["native"]> = native,
-  pinned = false,
+  pinned: boolean | number = false,
   commitOverride: Record<string, unknown> = {},
   compact = false,
 ) => {
@@ -94,7 +100,13 @@ const mount = (
       cameras={
         [
           pinned
-            ? { [value.layout.value[0]?.id ?? ""]: { x: 32, y: 48, scale: 1 } }
+            ? {
+                [value.layout.value[0]?.id ?? ""]: {
+                  x: 32,
+                  y: 48,
+                  scale: pinned === true ? 1 : pinned,
+                },
+              }
             : {},
           vi.fn(),
         ] as never
@@ -252,6 +264,22 @@ it("flag on: the HTML board shows a kind badge and its src, the plain board does
   expect(container.querySelector("[data-html-shield-chip]")).not.toBeNull();
 });
 
+it("flag on: a narrow HTML board header drops the src path and device preset, keeps the name", () => {
+  // 320px board at 65% zoom renders a 208px header.
+  const { container } = mount(both, "read-only", board.id, native, 0.65);
+  const header = container.querySelector(
+    `#board-${board.id} [data-artboard-select]`,
+  );
+  expect(header?.textContent).toContain("Hero");
+  expect(header?.querySelector("[data-design-board-src]")).toBeNull();
+  expect(header?.querySelector("[data-design-board-device]")).toBeNull();
+  expect(header?.querySelector("[data-design-board-kind]")).not.toBeNull();
+  // The plain board's header is not an HTML header: its preset stays.
+  expect(
+    container.querySelector(`#board-${secondId} [data-design-board-device]`),
+  ).not.toBeNull();
+});
+
 it("flag on: activating a board shows the hint, dims siblings and Esc clears both", () => {
   const { container } = mount(both);
   expect(container.querySelector(HINT)).toBeNull();
@@ -382,7 +410,9 @@ it("draws the floating pill with Select, Hand and zoom in order when both flags 
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
   expect(order(select, hand)).toBeTruthy();
   expect(order(hand, zoom)).toBeTruthy();
-  expect(container.querySelector("[data-design-tool='present']")).toBeNull();
+  const presentButton = container.querySelector("[data-design-tool='present']");
+  expect(presentButton).not.toBeNull();
+  expect(order(zoom, presentButton as Node)).toBeTruthy();
   expect(screen.getByRole("group", { name: "Canvas controls" })).toBeTruthy();
 });
 
@@ -490,4 +520,277 @@ it("flag on: the compact virtualization hint is one short line", () => {
   const hint = container.querySelector(HINT_VIRT);
   expect(hint?.hasAttribute("data-compact")).toBe(true);
   expect(hint?.textContent).toBe(`${live} / 20 live iframes (cap 12)`);
+});
+
+const STAGE = "[data-design-present-stage]";
+const POS = "[data-design-present-position]";
+const present = () =>
+  fireEvent.click(screen.getByRole("button", { name: /Present/ }));
+const stageFrames = () => document.querySelectorAll(`${STAGE} iframe`);
+
+it("present: the stage mounts one frame, the canvas frees its own, and the first board is the selected one", () => {
+  const { container } = mount(both);
+  expect(container.querySelectorAll("iframe")).toHaveLength(1);
+  present();
+  const stage = document.querySelector(STAGE);
+  expect(stage?.getAttribute("role")).toBe("dialog");
+  expect(stage?.getAttribute("aria-label")).toBe("Present");
+  expect(stageFrames()).toHaveLength(1);
+  expect(container.querySelectorAll("iframe")).toHaveLength(0);
+  expect(stage?.querySelector("[data-html-shield]")).toBeNull();
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  expect(
+    document.querySelector("[data-design-present-bar]")?.textContent,
+  ).toContain("Hero (320×200)");
+});
+
+it("present: the arrows, Home and End step and Esc leaves, restoring the canvas frames", () => {
+  const { container } = mount(both);
+  present();
+  fireEvent.click(
+    document.querySelector("[data-design-present-next]") as Element,
+  );
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  expect(stageFrames()).toHaveLength(0);
+  fireEvent.keyDown(document, { key: "ArrowLeft" });
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  fireEvent.keyDown(document, { key: "End" });
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  fireEvent.keyDown(document, { key: "Home" });
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  fireEvent.keyDown(document, { key: "ArrowRight" });
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(container.querySelectorAll("iframe")).toHaveLength(1);
+});
+
+it("present: a pointerdown on the bar does not exit, and the frame's Escape does", () => {
+  mount(both);
+  present();
+  fireEvent.pointerDown(
+    document.querySelector("[data-design-present-bar]") as Element,
+  );
+  expect(document.querySelector(STAGE)).not.toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+});
+
+it("present: no Present button with the html flag off", () => {
+  mount({ "design.enabled": true });
+  expect(screen.queryByRole("button", { name: /Present/ })).toBeNull();
+});
+
+const touchTap = (el: Element, timeStamp: number, x = 5, downX = x) => {
+  fireEvent(
+    el,
+    createEvent.pointerDown(el, {
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: downX,
+      clientY: 5,
+    }),
+  );
+  const event = createEvent.pointerUp(el, {
+    pointerType: "touch",
+    isPrimary: true,
+    clientX: x,
+    clientY: 5,
+  });
+  Object.defineProperty(event, "timeStamp", { value: timeStamp });
+  fireEvent(el, event);
+};
+
+it("phone: one board fits, the stepper moves, tap twice shows the Done bar and Done restores the shield", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  const stepper = () =>
+    container.querySelector("[data-design-stepper]")?.textContent;
+  expect(stepper()).toBe("1 / 2");
+  expect(
+    container.querySelector("[data-design-float-pill]")?.textContent,
+  ).toContain("Present");
+  expect(screen.queryByRole("button", { name: "Pages and layers" })).toBeNull();
+  fireEvent.click(
+    container.querySelector("[data-design-step-next]") as HTMLElement,
+  );
+  expect(stepper()).toBe("2 / 2");
+  expect(selectSpy).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      artboard: "33333333-3333-4333-8333-333333333333",
+    }),
+  );
+  fireEvent.click(
+    container.querySelector("[data-design-step-prev]") as HTMLElement,
+  );
+  const shield = container.querySelector("[data-html-shield]") as Element;
+  expect(shield.textContent).toContain("Tap twice to interact");
+  touchTap(shield, 100);
+  touchTap(shield, 300);
+  expect(container.querySelector("[data-html-shield]")).toBeNull();
+  expect(
+    container.querySelector("[data-design-done-bar]")?.textContent,
+  ).toContain("Interactive · Hero");
+  expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Canvas zoom/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Locate selection" })).toBeNull();
+  fireEvent.click(container.querySelector("[data-design-done]") as HTMLElement);
+  expect(screen.queryByRole("button", { name: /^Canvas zoom/ })).not.toBeNull();
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+  expect(container.querySelector("[data-design-done-bar]")).toBeNull();
+});
+
+it("phone: a release after finger travel, or a second tap far away, is not a double tap", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  const shield = container.querySelector("[data-html-shield]") as Element;
+  touchTap(shield, 100, 80, 5);
+  touchTap(shield, 200, 80);
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+  touchTap(shield, 300, 5);
+  touchTap(shield, 400, 30);
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+});
+
+it("present: the workspace is inert, Tab stays in the stage, focus returns on exit, Cmd+J does nothing", () => {
+  const { container } = mount(both);
+  const opener = screen.getByRole("button", { name: /Present/ });
+  opener.focus();
+  fireEvent.click(opener);
+  expect(
+    (container.querySelector("[data-design-workspace]") as HTMLElement).closest(
+      "[inert]",
+    ),
+  ).not.toBeNull();
+  const next = document.querySelector(
+    "[data-design-present-next]",
+  ) as HTMLElement;
+  next.focus();
+  fireEvent.keyDown(document, { key: "Tab" });
+  expect(document.querySelector(STAGE)?.contains(document.activeElement)).toBe(
+    true,
+  );
+  fireEvent.keyDown(window, { key: "j", metaKey: true });
+  expect(document.querySelector("[data-design-ask-composer]")).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});
+
+it("present: leaving fullscreen exits", async () => {
+  let fullscreen: Element | null = null;
+  Object.defineProperty(document, "fullscreenElement", {
+    configurable: true,
+    get: () => fullscreen,
+  });
+  Object.defineProperty(HTMLElement.prototype, "requestFullscreen", {
+    configurable: true,
+    value(this: Element) {
+      fullscreen = this;
+      return Promise.resolve();
+    },
+  });
+  try {
+    mount(both);
+    present();
+    await act(async () => {});
+    expect(document.querySelector(STAGE)).not.toBeNull();
+    fullscreen = null;
+    fireEvent(document, new Event("fullscreenchange"));
+    expect(document.querySelector(STAGE)).toBeNull();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen");
+  }
+});
+
+it("phone: a conflict still renders the save error bar", () => {
+  const { container } = mount(
+    both,
+    "current",
+    board.id,
+    native,
+    false,
+    {
+      status: "conflict",
+      error: "Save conflict",
+      intent: {
+        source: "canvas",
+        target: { operation: "geometry", page: "p", artboard: "b" },
+        command: {},
+      },
+      clearError: vi.fn(),
+    },
+    true,
+  );
+  expect(container.querySelector("[data-design-save-error]")).not.toBeNull();
+});
+
+it("phone with the html flag off: the old pill stays and there is no stepper", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  expect(
+    screen.getByRole("button", { name: "Pages and layers" }),
+  ).not.toBeNull();
+  expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(container.querySelector("[data-design-float-pill]")).toBeNull();
+});
+
+it("phone with the html flag on: primitive-only pages keep the pill, a page with an HTML board gets the stepper", () => {
+  const plainOnly = {
+    ...native,
+    layout: field([
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Page 1",
+        boards: [
+          {
+            id: secondId,
+            name: "Plain",
+            device: "desktop" as const,
+            position: { x: 0, y: 0 },
+            elements: [],
+          },
+        ],
+      },
+    ]),
+  } as unknown as NonNullable<DesignSource["native"]>;
+  const first = mount(both, "read-only", secondId, plainOnly, false, {}, true);
+  expect(
+    screen.getByRole("button", { name: "Pages and layers" }),
+  ).not.toBeNull();
+  expect(first.container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(first.container.querySelector("[data-design-stepper]")).toBeNull();
+  first.unmount();
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  expect(container.querySelector("[data-design-stepper]")).not.toBeNull();
 });

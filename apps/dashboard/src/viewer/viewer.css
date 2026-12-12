@@ -4886,3 +4886,141 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   background: var(--oa-surface);
   color: var(--oa-text-muted);
 }
+
+/* Design Present mode (#4246): full-bleed stage, one board, floating bar. */
+.oa-design-present-stage {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px 20px 62px;
+  background: #050505;
+  color: #f3f4f6;
+  outline: none;
+}
+
+.oa-design-present-board {
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid #262c38;
+  background: var(--oa-surface);
+  color: var(--oa-text);
+}
+
+.oa-design-present-bar {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(24, 28, 35, 0.94);
+  border: 1px solid #323a48;
+  color: #e5e7eb;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.oa-design-present-bar button {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 999px;
+  color: inherit;
+  opacity: 0.8;
+}
+
+.oa-design-present-bar button:hover:not(:disabled) {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.oa-design-present-bar button:disabled {
+  opacity: 0.35;
+}
+
+.oa-design-present-bar kbd {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid #323a48;
+  font: 500 11px / 1.4 var(--oa-font-mono);
+}
+
+.oa-design-present-name {
+  opacity: 0.75;
+  max-width: 40vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.oa-design-present-bar .oa-design-present-done {
+  padding: 0 12px;
+  background: rgba(255, 255, 255, 0.12);
+  font-weight: 600;
+}
+
+/* Design phone layout at 390px (#4246 Section 4): stepper and Done bar. */
+.oa-design-stepper {
+  position: absolute;
+  left: 50%;
+  bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 3.5rem);
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font-family: var(--oa-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+}
+.oa-design-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.oa-design-step-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.oa-design-done-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  color: var(--oa-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.oa-design-done-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text, #fff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
