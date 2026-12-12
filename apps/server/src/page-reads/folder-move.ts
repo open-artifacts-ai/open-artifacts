@@ -45,7 +45,12 @@ import {
   type FolderLifecycleRow,
   MAX_FOLDER_DEPTH,
 } from "./folders-lifecycle.js";
-import { alwaysOnCharsInFolder, EFFECTIVE_ALWAYS_ON_SQL } from "./memory.js";
+import {
+  alwaysOnOtherScope,
+  alwaysOnReserveChars,
+  alwaysOnScopeTotals,
+  EFFECTIVE_ALWAYS_ON_SQL,
+} from "./memory.js";
 
 /**
  * #1499 slice 1, PR 4: Same-space folder move (`POST /api/v1/folders/:id/move`)
@@ -535,11 +540,12 @@ export async function moveFolder(
 }
 
 /**
- * #4446 move rule: Always-on budgets are per scope (Global, or one project), and
- * a move keeps a rule Always-on. So a move of an active Always-on rule into
- * another scope is refused with `memory_full` when the rule would not fit the
- * destination scope's effective limit next to the rules already there; nothing
- * is demoted by a move. A rule that is only Pending approval, or not Always-on,
+ * #4446 move rule: one Always-on budget per session (Global plus the one
+ * project loaded with it), and a move keeps a rule Always-on. So a move of an
+ * active Always-on rule is refused with `memory_full` when it would not fit the
+ * workspace's effective limit next to the rules that load with it (into Global:
+ * Global plus the largest project; into project P: Global plus P); nothing is
+ * demoted by a move. A rule that is only Pending approval, or not Always-on,
  * moves freely: the budget is checked when the owner approves it.
  */
 async function requireAlwaysOnRoom(
@@ -561,18 +567,22 @@ async function requireAlwaysOnRoom(
     .bind(artifactId, now)
     .first<{ chars: number }>();
   if (!mine) return;
-  const [dest, { limit }] = await Promise.all([
-    alwaysOnCharsInFolder(env, user.id, destId, {
-      excludeArtifactId: artifactId,
-      now,
-    }),
+  const [totals, { limit }] = await Promise.all([
+    alwaysOnScopeTotals(env, user.id, { excludeArtifactId: artifactId, now }),
     resolveMemoryAlwaysOnLimit(env, user),
   ]);
-  const total = dest.chars + (dest.count > 0 ? 1 : 0) + mine.chars;
+  // One budget per session: the rule must fit beside the scope that loads with
+  // it (Global beside the largest project, a project beside Global).
+  const dest =
+    destId === totals.rootId
+      ? totals.global
+      : (totals.projects.get(destId) ?? { chars: 0, count: 0 });
+  const reserve = alwaysOnReserveChars(alwaysOnOtherScope(totals, destId));
+  const total = dest.chars + (dest.count > 0 ? 1 : 0) + mine.chars + reserve;
   if (total > limit) {
     throw new ApiError(
       "memory_full",
-      `Moving this Always-on rule would put that scope at ${total} of ${limit} Always-on characters. Trim a rule there, or remove this rule from Always-on, first.`,
+      `Moving this Always-on rule would put a session at ${total} of ${limit} Always-on characters (Global and one project load together). Trim a rule there, or remove this rule from Always-on, first.`,
       { totalChars: total, limit },
     );
   }

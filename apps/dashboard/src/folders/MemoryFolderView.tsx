@@ -38,7 +38,7 @@ import { MEMORY_DRAG_TYPE, setMemoryGlobalDrag } from "./memoryDragStore";
 export const ALWAYS_ON_TIP =
   "Loaded automatically into every agent session's instructions (counts toward your Always-on character budget).";
 export const PROJECT_ALWAYS_ON_TIP =
-  "Loaded automatically into the instructions of agent sessions for this project only (counts toward this project's Always-on character budget).";
+  "Loaded automatically into the instructions of agent sessions for this project only (counts toward your Always-on character budget).";
 export const ON_DEMAND_TIP =
   "Stored privately and fetched only when an agent searches or reads your Memory (does not use your Always-on budget).";
 
@@ -250,6 +250,9 @@ function MemoryItemRow({
           )}
         </AppLink>
         <span className="oa-mem-item-sub" style={{ marginTop: 3 }}>
+          {scope === "project" && projectName
+            ? `Project: ${projectName} · `
+            : ""}
           {isAlwaysOn && typeof chars === "number"
             ? `${chars.toLocaleString("en-US")} chars · `
             : ""}
@@ -260,9 +263,6 @@ function MemoryItemRow({
               you ·{" "}
             </span>
           )}
-          {scope === "project" && projectName
-            ? `Project: ${projectName} · `
-            : ""}
           v{p.currentVersion} · Updated {relativeTime(p.updatedAt)}
         </span>
         {isPending && reviewHref && (
@@ -426,6 +426,7 @@ export function MemoryFolderView({
     meta?.scope ?? (folder.parentId === null ? "global" : "project");
   const alwaysOnCount = meta?.alwaysOnCount ?? 0;
   const alwaysOnChars = meta?.alwaysOnChars ?? 0;
+  const alwaysOnOtherChars = meta?.alwaysOnOtherChars ?? 0;
   const alwaysOnLimit = meta?.alwaysOnLimit ?? MEMORY_LIMITS.alwaysOnChars;
   const itemCount = meta?.itemCount ?? pages.length;
   const itemLimit = meta?.itemLimit ?? MEMORY_LIMITS.scopeItems;
@@ -704,7 +705,7 @@ export function MemoryFolderView({
               <span>
                 {alwaysOnChars >= alwaysOnLimit
                   ? `Always-on limit reached (${alwaysOnLimit.toLocaleString("en-US")} chars). Save as regular memory or trim an existing rule first.`
-                  : `${alwaysOnCount} ${alwaysOnCount === 1 ? "rule" : "rules"} loaded at every session start`}
+                  : `${alwaysOnCount} ${alwaysOnCount === 1 ? "rule" : "rules"} loaded at every session start${alwaysOnOtherChars > 0 ? `, plus your largest project's (${alwaysOnOtherChars.toLocaleString("en-US")} chars)` : ""}`}
               </span>
               <span className="font-mono" data-memory-scope-count="">
                 {itemCount} / {itemLimit} items · {formatKb(bytes)} /{" "}
@@ -740,7 +741,7 @@ export function MemoryFolderView({
               <span className="font-mono">{projectKey ?? folder.name}</span>
               <span data-memory-project-always-on="">
                 {alwaysOnCount > 0
-                  ? `${alwaysOnCount} Always-on ${alwaysOnCount === 1 ? "rule" : "rules"} (${alwaysOnChars.toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars), loaded only in this project's sessions`
+                  ? `${alwaysOnCount} Always-on ${alwaysOnCount === 1 ? "rule" : "rules"} loaded only in this project's sessions (${alwaysOnChars.toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars with Global's)`
                   : "Project rules win on conflict with global rules"}
               </span>
             </div>

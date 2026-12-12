@@ -442,6 +442,15 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
     expect(
       document.querySelector("[data-memory-project-always-on]")?.textContent,
     ).toContain("1 Always-on rule");
+    // DoR State 4: the pill and the row meta lead with the project.
+    expect(
+      document.querySelector("[data-memory-sealed-badge]")?.textContent,
+    ).toBe("Project memory · Private");
+    expect(
+      aoRow
+        .querySelector(".oa-mem-item-sub")
+        ?.textContent?.startsWith(`Project: ${proj.name} · `),
+    ).toBe(true);
   });
 
   it("owner sees drag grip handles and ••• menu button; non-owner sees neither", async () => {

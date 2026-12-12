@@ -495,7 +495,7 @@ export type EarlyAccessFeature = z.infer<typeof EarlyAccessFeatureSchema>;
  * Settings > Experimental's Always-on limit panel (GET/PATCH
  * R.settingsEarlyAccess, #4336; present only while `memory.enabled` is on).
  * `defaultLimit` is the install ceiling (Quonfig, else compiled); `usageChars`
- * and `usageCount` are the caller's own live Global Always-on usage.
+ * and `usageCount` are the caller's live per-session Always-on usage: Global plus the largest project (#4446).
  */
 export const MemoryAlwaysOnLimitViewSchema = z.object({
   limit: z.number().int().min(1),

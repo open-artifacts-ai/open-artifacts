@@ -6,7 +6,13 @@ import type { MemoryWriteGuard } from "../mcp/memory-auth.js";
 import { MEMORY_ALWAYS_ON_BLOCK_MAX_CHARS } from "../mcp/memory-instructions.js";
 import { softDelete } from "../services/artifacts.js";
 import { mintRequestCaller } from "./caller.js";
-import { EFFECTIVE_ALWAYS_ON_SQL, liveMemoryMemberGuard } from "./memory.js";
+import {
+  alwaysOnOtherScope,
+  alwaysOnReserveChars,
+  alwaysOnScopeTotals,
+  EFFECTIVE_ALWAYS_ON_SQL,
+  liveMemoryMemberGuard,
+} from "./memory.js";
 import { sealedRaw } from "./sealed.js";
 
 // #1218: D1 persistence for always-on rule confirmation Ask card proposals
@@ -247,6 +253,7 @@ export async function confirmMemoryAlwaysOnProposal(
   // page-read-ok: own-rows the owner's own sealed memory item, its current version, TTL, and live effective always-on status
   const item = await env.DB.prepare(
     `select a.id as id, a.title as title, a.current_version as version, v.manifest as manifest,
+            a.folder_id as folderId,
             mm.expires_at as expiresAt,
             case when ${EFFECTIVE_ALWAYS_ON_SQL} then 1 else 0 end as effectiveAlwaysOn
        from artifacts a
@@ -260,6 +267,7 @@ export async function confirmMemoryAlwaysOnProposal(
       title: string;
       version: number;
       manifest: string;
+      folderId: string | null;
       expiresAt: number | null;
       effectiveAlwaysOn: number;
     }>();
@@ -316,10 +324,13 @@ export async function confirmMemoryAlwaysOnProposal(
     );
   }
 
-  // #4446: the budget is per scope, so only the rules in the SAME folder as the
-  // candidate (Global root or one project folder) count against it and can be demoted.
-  // Check existing active always-on items so complete instructions never exceed MEMORY_LIMITS.alwaysOnChars.
-  // Coldest items (oldest last_used_at, fewest hits, oldest created_at) demote to L1 if needed.
+  // #4446 one budget per session: a session loads Global Always-on first, then
+  // the one matching project's, and never more than `maxBlockChars` in total.
+  // So a rule in a scope fits only beside the rules that load with it: a Global
+  // rule beside the largest project, a project rule beside Global. Only the
+  // rules in the candidate's own folder can be demoted (and only for Global,
+  // as before); a project rule that does not fit is refused, never made room
+  // for by demoting. `reserve` is what the other scope keeps free.
   // page-read-ok: own-rows the owner's own active always-on memory items
   const { results: active } = await env.DB.prepare(
     `select a.id as id, a.title as title, a.created_at as createdAt,
@@ -331,10 +342,10 @@ export async function confirmMemoryAlwaysOnProposal(
        join versions v on v.artifact_id = a.id and v.version = a.current_version
       where a.space_id = ?1 and ${sealedRaw("a")} and a.deleted_at is null
         and ${EFFECTIVE_ALWAYS_ON_SQL} and a.id <> ?2
-        and a.folder_id is (select ac.folder_id from artifacts ac where ac.id = ?2)
+        and a.folder_id is ?4
         and (mm.expires_at is null or mm.expires_at > ?3)`,
   )
-    .bind(proposal.userId, proposal.artifactId, now)
+    .bind(proposal.userId, proposal.artifactId, now, item.folderId)
     .all<{
       id: string;
       title: string;
@@ -343,6 +354,16 @@ export async function confirmMemoryAlwaysOnProposal(
       hitCount: number;
       manifest: string;
     }>();
+
+  const totals = await alwaysOnScopeTotals(env, proposal.userId, {
+    excludeArtifactId: proposal.artifactId,
+    now,
+  });
+  const isGlobalScope = item.folderId === totals.rootId;
+  const reserve = alwaysOnReserveChars(
+    alwaysOnOtherScope(totals, item.folderId ?? ""),
+  );
+  const otherScopeName = isGlobalScope ? "your largest project's" : "Global";
 
   const activeLens = await Promise.all(
     active.map(async (row) => ({
@@ -368,22 +389,40 @@ export async function confirmMemoryAlwaysOnProposal(
     (sum, row, idx) => sum + row.len + (idx > 0 ? 1 : 0),
     0,
   );
-  if (existingChars > maxBlockChars) {
+  const existingSessionChars =
+    existingChars + (existingChars > 0 && !isGlobalScope ? reserve : 0);
+  if (existingSessionChars > maxBlockChars) {
     throw new ApiError(
       "memory_full",
-      `Always-on memory is already ${existingChars} of ${maxBlockChars} characters. Trim an existing always-on rule or raise the limit in Settings > Experimental first.`,
-      { totalChars: existingChars, limit: maxBlockChars, overCap: true },
+      `Always-on memory is already ${existingSessionChars} of ${maxBlockChars} characters. Trim an existing always-on rule or raise the limit in Settings > Experimental first.`,
+      { totalChars: existingSessionChars, limit: maxBlockChars, overCap: true },
     );
   }
 
   let usedChars = candidateLen;
   const demotedIds: string[] = [];
   for (const row of activeLens) {
-    if (usedChars + 1 + row.len <= maxBlockChars) {
+    if (
+      usedChars + 1 + row.len <=
+      maxBlockChars - (isGlobalScope ? 0 : reserve)
+    ) {
       usedChars += 1 + row.len;
     } else {
       demotedIds.push(row.id);
     }
+  }
+  // Global keeps its demote rule (coldest rules drop to L1) but never to make
+  // room for a project; a project rule is refused instead of demoting anything.
+  if (
+    (!isGlobalScope && demotedIds.length > 0) ||
+    usedChars + reserve > maxBlockChars
+  ) {
+    const total = usedChars + reserve;
+    throw new ApiError(
+      "memory_full",
+      `Always-on memory would be ${total} of ${maxBlockChars} characters, because a session loads Global rules and one project's rules together. Trim ${otherScopeName} or this scope's Always-on rules first.`,
+      { totalChars: total, limit: maxBlockChars },
+    );
   }
 
   // Enforce BOTH exact wording (`a.current_version = p.version AND a.title = p.title`),
@@ -464,7 +503,7 @@ export async function confirmMemoryAlwaysOnProposal(
       proposal.title,
       candidateLen,
       JSON.stringify(demotedIds),
-      maxBlockChars,
+      maxBlockChars - reserve,
     ),
     env.DB.prepare(
       `insert into memory_meta (artifact_id, user_id, always_on, always_on_version, always_on_title, always_on_chars, last_used_at, hit_count)

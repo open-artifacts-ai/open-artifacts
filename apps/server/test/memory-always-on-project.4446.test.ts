@@ -1,7 +1,7 @@
 // #4446 line 2 (Leo's decision RwPQLa5ivJfmTEBX, "Keep it"): Always-on and a
 // pending Always-on approval survive a move between Global and a project; a
 // project's Always-on rules load only in that project's sessions; the budget
-// is per scope. Real saves, real confirm card answers and real move routes.
+// is one per session (Global + the project). Real saves, real confirm card answers and real move routes.
 import { env } from "cloudflare:workers";
 import { type FolderDetail, type Member, newId, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
@@ -13,6 +13,7 @@ import {
   loadPerUserAlwaysOn,
 } from "../src/mcp/memory-server.js";
 import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
+import { memoryConsentSummary } from "../src/page-reads/index.js";
 import {
   ensureMemoryRoot,
   ensureProjectFolder,
@@ -270,20 +271,37 @@ describe("#4446 a project's Always-on loads only in that project's sessions", ()
   });
 });
 
-describe("#4446 the Always-on budget is per scope", () => {
-  it("a project rule confirms although Global is nearly full, and each scope loads its own full block", async () => {
-    const { user, cookie } = await person("p5");
-    const body = "x".repeat(15_000);
-    // Six ~15k rules fill ~90k of the 100k Global budget.
-    for (let i = 0; i < 6; i++) {
-      const s = await propose(user, `fill${i}-${tag}`, { body });
-      expect((await confirm(cookie, s)).status).toBe(200);
-    }
-    // A shared budget would refuse this (90k + 15k > 100k); per scope it fits.
-    const p = await propose(user, `proj-${tag}`, { project: KEY_A, body });
-    expect((await confirm(cookie, p)).status).toBe(200);
-    expect((await alwaysOnRow(p.id))?.alwaysOn).toBe(1);
+const BODY = "x".repeat(15_000);
+const line = (i: { title: string; body: string }) =>
+  `- ${i.title}: ${i.body}`.length;
+const sumLines = (xs: readonly { title: string; body: string }[]) =>
+  xs.reduce((n, i, idx) => n + line(i) + (idx > 0 ? 1 : 0), 0);
 
+/** Proposes and confirms `n` ~15k Always-on rules in a scope (Global when `project` is omitted). */
+async function fill(
+  user: Member,
+  cookie: string,
+  prefix: string,
+  n: number,
+  project?: string,
+) {
+  const ids: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const s = await propose(user, `${prefix}${i}-${tag}`, {
+      body: BODY,
+      ...(project ? { project } : {}),
+    });
+    expect((await confirm(cookie, s)).status).toBe(200);
+    ids.push(s.id);
+  }
+  return ids;
+}
+
+describe("#4446 ONE Always-on budget per session (Global + the project)", () => {
+  it("a session never loads more than the limit in total; Global loads first, the project fits beside it", async () => {
+    const { user, cookie } = await person("p5");
+    await fill(user, cookie, "g", 3); // ~45k Global
+    await fill(user, cookie, "a", 3, KEY_A); // ~45k project: 90k together fits
     const loaded = await loadPerUserAlwaysOn(
       ON,
       initialize(),
@@ -292,91 +310,93 @@ describe("#4446 the Always-on budget is per scope", () => {
       undefined,
       KEY_A,
     );
-    const line = (i: { title: string; body: string }) =>
-      `- ${i.title}: ${i.body}`.length;
-    const sum = (xs: typeof loaded) =>
-      xs.reduce((n, i, idx) => n + line(i) + (idx > 0 ? 1 : 0), 0);
-    const global = loaded.filter((i) => i.project === undefined);
-    const project = loaded.filter((i) => i.project === KEY_A);
-    expect(global).toHaveLength(6);
-    expect(project).toHaveLength(1);
-    expect(sum(global)).toBeLessThanOrEqual(100_000);
-    expect(sum(project)).toBeLessThanOrEqual(100_000);
-    // A project session never loads more than one block per scope.
-    expect(sum(loaded)).toBeGreaterThan(100_000);
+    expect(loaded.filter((i) => i.project === undefined)).toHaveLength(3);
+    expect(loaded.filter((i) => i.project === KEY_A)).toHaveLength(3);
+    expect(sumLines(loaded)).toBeLessThanOrEqual(100_000);
+    // Another 15k project rule would make Global + project 105k: refused up front.
+    await expect(
+      propose(user, `more-${tag}`, { project: KEY_A, body: BODY }),
+    ).rejects.toMatchObject({ code: "memory_full" });
   });
 
-  it("a seventh Global rule is still refused by the Global budget", async () => {
+  it("confirming a project proposal near the combined limit is refused with memory_full (nothing is demoted)", async () => {
     const { user, cookie } = await person("p6");
-    const body = "x".repeat(15_000);
-    for (let i = 0; i < 6; i++) {
-      const s = await propose(user, `f${i}-${tag}`, { body });
-      expect((await confirm(cookie, s)).status).toBe(200);
-    }
-    await expect(propose(user, `over-${tag}`, { body })).rejects.toMatchObject({
-      code: "memory_full",
+    // Proposed while there was room, so the card is open when Global fills up.
+    const pend = await propose(user, `pp-${tag}`, {
+      project: KEY_A,
+      body: BODY,
     });
+    const globals = await fill(user, cookie, "gg", 6); // ~90k Global
+    const res = await confirm(cookie, pend);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(await res.json())).toContain("memory_full");
+    expect((await alwaysOnRow(pend.id))?.alwaysOn ?? 0).toBe(0);
+    for (const id of globals) expect((await alwaysOnRow(id))?.alwaysOn).toBe(1);
+  });
+
+  it("confirming a Global proposal is blocked by the largest project (Global + largest project <= limit)", async () => {
+    const { user, cookie } = await person("p6b");
+    const pend = await propose(user, `gp-${tag}`, { body: BODY });
+    await fill(user, cookie, "big", 6, KEY_A); // ~90k in the largest project
+    await fill(user, cookie, "small", 1, KEY_B);
+    const res = await confirm(cookie, pend);
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(await res.json())).toContain("memory_full");
+    expect((await alwaysOnRow(pend.id))?.alwaysOn ?? 0).toBe(0);
+  });
+
+  it("a seventh Global rule is still refused by the limit", async () => {
+    const { user, cookie } = await person("p6c");
+    await fill(user, cookie, "f", 6);
+    await expect(
+      propose(user, `over-${tag}`, { body: BODY }),
+    ).rejects.toMatchObject({ code: "memory_full" });
   });
 });
 
-describe("#4446 a move never overfills the destination scope", () => {
-  it("moving a 15k Always-on rule into a project holding ~90k is refused with memory_full; the rule stays put and still loads; a roomy project accepts it", async () => {
-    const { user, cookie, a, b } = await person("p7");
-    const body = "x".repeat(15_000);
-    for (let i = 0; i < 6; i++) {
-      const s = await propose(user, `pf${i}-${tag}`, {
-        project: KEY_A,
-        body,
-      });
-      expect((await confirm(cookie, s)).status).toBe(200);
-    }
-    const g = await propose(user, `mv-${tag}`, { body });
-    expect((await confirm(cookie, g)).status).toBe(200);
-
-    const refused = await move(cookie, g.id, a.folderId);
+describe("#4446 a move never overfills the session budget", () => {
+  it("moving a 15k Always-on rule into a project that fits alone but not beside Global is refused; the rule stays put and still loads", async () => {
+    const { user, cookie, a } = await person("p7");
+    await fill(user, cookie, "g", 2); // ~30k Global
+    await fill(user, cookie, "a", 4, KEY_A); // ~60k project: 90k with Global
+    const [mv] = await fill(user, cookie, "mv", 1, KEY_B); // 15k in project B
+    // Alone, A + mv is ~75k; beside Global's ~30k it is ~105k.
+    const refused = await move(cookie, mv as string, a.folderId);
     expect(refused.status).toBeGreaterThanOrEqual(400);
     expect(JSON.stringify(await refused.json())).toContain("memory_full");
-    // Still in Global, still Always-on, still loads in every session.
-    expect((await alwaysOnRow(g.id))?.alwaysOn).toBe(1);
-    expect(await sessionTitles(user)).toEqual([
-      { title: `mv-${tag}`, project: undefined },
-    ]);
-    const projA = await detail(cookie, a.folderId);
-    expect(projA.memory?.alwaysOnChars ?? 0).toBeLessThanOrEqual(100_000);
-
-    // A project with room takes it, and it loads there only.
-    expect((await move(cookie, g.id, b.folderId)).status).toBe(200);
-    expect((await sessionTitles(user, KEY_B)).map((i) => i.title)).toEqual([
-      `mv-${tag}`,
-    ]);
-    expect(await sessionTitles(user)).toEqual([]);
+    expect((await alwaysOnRow(mv as string))?.alwaysOn).toBe(1);
+    expect((await sessionTitles(user, KEY_B)).map((i) => i.title)).toContain(
+      `mv0-${tag}`,
+    );
   });
 
-  it("a pending (not yet Always-on) rule moves into a full scope freely; approval is where the budget is checked", async () => {
+  it("a move into Global is refused when Global + the largest project would pass the limit", async () => {
+    const { user, cookie } = await person("p7b");
+    await fill(user, cookie, "g", 3); // ~45k Global
+    await fill(user, cookie, "a", 3, KEY_A); // ~45k project A
+    const [mv] = await fill(user, cookie, "mv", 1, KEY_B);
+    // Global 45k + largest project 45k + 15k = 105k.
+    const refused = await move(cookie, mv as string, await rootId(user.id));
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(await refused.json())).toContain("memory_full");
+    expect((await alwaysOnRow(mv as string))?.alwaysOn).toBe(1);
+  });
+
+  it("a pending (not yet Always-on) rule moves into a full project freely; approval is where the budget is checked", async () => {
     const { user, cookie, a } = await person("p8");
-    const body = "x".repeat(15_000);
-    for (let i = 0; i < 6; i++) {
-      const s = await propose(user, `pg${i}-${tag}`, {
-        project: KEY_A,
-        body,
-      });
-      expect((await confirm(cookie, s)).status).toBe(200);
-    }
-    const pend = await propose(user, `pend-${tag}`, { body });
+    const pend = await propose(user, `pend-${tag}`, { body: BODY });
+    await fill(user, cookie, "pg", 6, KEY_A);
     expect((await move(cookie, pend.id, a.folderId)).status).toBe(200);
     expect(await proposalStatus(pend.id)).toBe("pending");
+    expect((await confirm(cookie, pend)).status).toBeGreaterThanOrEqual(400);
   });
 });
 
-describe("#4446 the proposal card snapshot is the candidate's own scope", () => {
-  it("a project proposal's currentAlwaysOnChars counts that project, not Global", async () => {
+describe("#4446 the proposal card snapshot is the session budget", () => {
+  it("a project proposal's currentAlwaysOnChars counts Global's Always-on beside that project", async () => {
     const { user, cookie } = await person("p9");
-    const body = "x".repeat(15_000);
-    for (let i = 0; i < 6; i++) {
-      const s = await propose(user, `sg${i}-${tag}`, { body });
-      expect((await confirm(cookie, s)).status).toBe(200);
-    }
-    const p = await propose(user, `sp-${tag}`, { project: KEY_A, body });
+    await fill(user, cookie, "sg", 2); // ~30k Global
+    const p = await propose(user, `sp-${tag}`, { project: KEY_A, body: BODY });
     const thread = (await (
       await api(app, R.comments(p.id), cookie, {}, ON)
     ).json()) as {
@@ -389,13 +409,36 @@ describe("#4446 the proposal card snapshot is the candidate's own scope", () => 
     const snap = thread.threads
       .flatMap((t) => t.comments)
       .find((c) => c.ask?.memoryProposal)?.ask?.memoryProposal;
-    expect(snap?.currentAlwaysOnChars).toBe(0);
+    expect(snap?.currentAlwaysOnChars).toBeGreaterThanOrEqual(30_000);
+    expect(snap?.currentAlwaysOnChars).toBeLessThan(30_100);
+  });
+
+  it("the project folder meter measures Global + that project; Global's meter adds the largest project", async () => {
+    const { user, cookie, a } = await person("p9b");
+    await fill(user, cookie, "mg", 2);
+    await fill(user, cookie, "ma", 1, KEY_A);
+    const proj = await detail(cookie, a.folderId);
+    expect(proj.memory?.alwaysOnCount).toBe(1);
+    expect(proj.memory?.alwaysOnOtherChars).toBeGreaterThanOrEqual(30_000);
+    expect(proj.memory?.alwaysOnChars).toBeGreaterThanOrEqual(45_000);
+    const root = await detail(cookie, await rootId(user.id));
+    expect(root.memory?.alwaysOnCount).toBe(2);
+    expect(root.memory?.alwaysOnOtherChars).toBeGreaterThanOrEqual(15_000);
+    expect(root.memory?.alwaysOnChars).toBe(proj.memory?.alwaysOnChars);
+    // The limit panel and the consent reach report the same real per-session
+    // maximum (Global + largest project), not Global alone (#4479).
+    const summary = await memoryConsentSummary(ON, user.id);
+    expect(summary.sessionAlwaysOnChars).toBe(root.memory?.alwaysOnChars);
+    expect(summary.sessionAlwaysOnCount).toBe(3);
+    expect(summary.alwaysOnChars).toBeLessThan(
+      summary.sessionAlwaysOnChars ?? 0,
+    );
   });
 });
 
 describe("#4446 session instructions text", () => {
   const item = (title: string) => ({ title, body: "b", createdAt: 1 });
-  it("adds the project block only when the session has project rules, each block under its own cap", () => {
+  it("adds the project block only when the session has project rules; Global + project share one cap", () => {
     expect(memoryInstructions({ alwaysOn: [item("g")] })).not.toContain(
       "Always-on rules for project",
     );
@@ -406,12 +449,12 @@ describe("#4446 session instructions text", () => {
     expect(text).toContain("- g: b");
     expect(text).toContain(`Always-on rules for project ${KEY_A}`);
     expect(text).toContain("- p: b");
-    expect(() =>
-      memoryInstructions({
-        alwaysOn: [],
-        project: { key: KEY_A, alwaysOn: [item("p"), item("q")] },
-        maxChars: 10,
-      }),
-    ).toThrow();
+    // "- g: b" is 6 chars, "- p: b" is 6, plus one newline between: 13 in all.
+    const both = {
+      alwaysOn: [item("g")],
+      project: { key: KEY_A, alwaysOn: [item("p")] },
+    };
+    expect(() => memoryInstructions({ ...both, maxChars: 13 })).not.toThrow();
+    expect(() => memoryInstructions({ ...both, maxChars: 12 })).toThrow();
   });
 });

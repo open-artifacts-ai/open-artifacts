@@ -1063,7 +1063,13 @@ export type MemoryItemMeta = z.infer<typeof MemoryItemMetaSchema>;
 export const FolderMemoryMetaSchema = z.object({
   scope: z.enum(["global", "project"]),
   alwaysOnCount: z.number().int().min(0),
+  /**
+   * #4446: the Always-on text a session loads that includes this folder's own
+   * rules: this scope's chars plus `alwaysOnOtherChars` (one budget per session).
+   */
   alwaysOnChars: z.number().int().min(0),
+  /** #4446: the other scope's chars that load beside this one (Global: the largest project; a project: Global). */
+  alwaysOnOtherChars: z.number().int().min(0).optional(),
   alwaysOnLimit: z.number().int().min(1),
   itemCount: z.number().int().min(0),
   itemLimit: z.number().int().min(1),

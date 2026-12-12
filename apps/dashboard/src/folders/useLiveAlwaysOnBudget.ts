@@ -10,7 +10,7 @@ import { api } from "../api/client";
 import { fk, useFolder } from "../api/folders";
 import { qk } from "../api/queries";
 
-/** #4335: the live Always-on budget (of its own scope) an open proposal card measures against. */
+/** #4335/#4446: the live Always-on budget (the whole session: this scope plus the scope that loads beside it) an open proposal card measures against. */
 export type LiveAlwaysOnBudget = {
   currentAlwaysOnChars: number;
   maxAlwaysOnChars: number;
@@ -33,7 +33,7 @@ export function memoryScopeFolderOf(
 }
 
 /**
- * The live budget from the scope folder's metadata (Global root or project). The proposed
+ * The live session budget from the scope folder's metadata (Global root or project). The proposed
  * item's own always-on line is left out, as the server's confirmation leaves
  * it out (`a.id <> proposal.artifact_id`), so a re-proposed rule never counts
  * twice.
@@ -43,15 +43,21 @@ export function liveAlwaysOnBudgetOf(
   artifactId: string,
 ): LiveAlwaysOnBudget | undefined {
   if (meta?.scope !== "global" && meta?.scope !== "project") return undefined;
-  let current = meta.alwaysOnChars;
+  // #4446: one budget per session. `alwaysOnChars` is this scope's rules plus
+  // `alwaysOnOtherChars` (Global for a project, the largest project for
+  // Global), so the card measures the whole session, not one scope.
+  const other = meta.alwaysOnOtherChars ?? 0;
+  const otherWithSep = other > 0 ? other + 1 : 0;
+  // alwaysOnChars = own + (own > 0 && other > 0 ? 1 : 0) + other
+  let own =
+    meta.alwaysOnCount > 0 ? Math.max(0, meta.alwaysOnChars - otherWithSep) : 0;
   const self = meta.items?.[artifactId];
   if (self?.alwaysOn && self.chars !== undefined) {
-    // alwaysOnChars = sum(chars) + (count - 1) newlines.
-    current =
-      meta.alwaysOnCount > 1 ? Math.max(0, current - self.chars - 1) : 0;
+    // own = sum(chars) + (count - 1) newlines.
+    own = meta.alwaysOnCount > 1 ? Math.max(0, own - self.chars - 1) : 0;
   }
   return {
-    currentAlwaysOnChars: current,
+    currentAlwaysOnChars: own + (own > 0 && other > 0 ? 1 : 0) + other,
     maxAlwaysOnChars: meta.alwaysOnLimit,
   };
 }

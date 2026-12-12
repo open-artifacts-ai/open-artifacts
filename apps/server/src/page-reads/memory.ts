@@ -668,12 +668,12 @@ export type LoadedAlwaysOnItem = {
  * `MEMORY_LIMITS.alwaysOnChars`.
  *
  * #4446 scope rule: Global Always-on rules load in every session. A project's
- * Always-on rules load only when the session's project key (the explicit
- * `opts.project` or the verified bus namespace, resolved the same way as
- * load_memory) resolves to that project's folder. The budget is per scope:
- * Global and the one matching project each fit within `maxChars` on their own
- * (the same per-scope limit enforced when a rule is confirmed), so a session
- * never loads more than two blocks of at most `maxChars` each.
+ * Always-on rules load only when the session's verified bus namespace EXACTLY
+ * equals that project's key (no short-name suffix guess, unlike load_memory).
+ * One budget per session: Global loads first, then the project's rules in the
+ * room left under `maxChars`, so a session never loads more than `maxChars` of
+ * rules in total. Write-time checks (confirm, move) keep Global plus any one
+ * project within the limit; this cap is only a backstop.
  */
 export async function loadAlwaysOnForInstructions(
   env: Env,
@@ -699,14 +699,12 @@ export async function loadAlwaysOnForInstructions(
   let projectItems: ScopeItem[] = [];
   const rawProject = normalizeBusNamespace(opts?.busNamespace);
   if (rawProject !== undefined) {
-    // Instructions are pushed into the session unasked, so a bare namespace
-    // like `web` never guesses a project by suffix; load_memory still does.
-    const key = await resolveProjectKey(env, userId, rawProject, {
-      exactOnly: true,
-    });
-    const pf = key === undefined ? null : await projectFolder(env, userId, key);
-    if (key !== undefined && pf) {
-      projectKey = key;
+    // Instructions are pushed into the session unasked, so the verified bus
+    // namespace must EXACTLY equal a project key. No short-name or suffix
+    // guess (load_memory still resolves those): no match loads Global only.
+    const pf = await projectFolder(env, userId, rawProject);
+    if (pf) {
+      projectKey = rawProject;
       projectItems = alwaysOnOf(await scopeItems(env, userId, pf.folderId));
     }
   }
@@ -726,8 +724,9 @@ export async function loadAlwaysOnForInstructions(
   const fit = (
     items: ScopeItem[],
     bodies: string[],
+    room: number,
     project?: string,
-  ): LoadedAlwaysOnItem[] => {
+  ): { selected: LoadedAlwaysOnItem[]; chars: number } => {
     const selected: LoadedAlwaysOnItem[] = [];
     let chars = 0;
     for (let idx = 0; idx < items.length; idx++) {
@@ -735,7 +734,7 @@ export async function loadAlwaysOnForInstructions(
       const body = bodies[idx] as string;
       const lineLen = `- ${it.title}: ${body}`.length;
       const sep = selected.length > 0 ? 1 : 0;
-      if (chars + sep + lineLen > maxChars) continue;
+      if (chars + sep + lineLen > room) continue;
       chars += sep + lineLen;
       selected.push({
         id: it.id,
@@ -747,12 +746,20 @@ export async function loadAlwaysOnForInstructions(
         ...(project !== undefined ? { project } : {}),
       });
     }
-    return selected;
+    return { selected, chars };
   };
+  // One budget per session: Global first, then the project in what is left.
+  // Write-time checks keep Global + project within the limit, so this cap is a
+  // backstop (a limit lowered below usage), never the normal way rules drop.
+  const globalFit = fit(globalItems, globalBodies, maxChars);
+  const projectRoom = Math.max(
+    0,
+    maxChars - globalFit.chars - (globalFit.chars > 0 ? 1 : 0),
+  );
   const selected = [
-    ...fit(globalItems, globalBodies),
+    ...globalFit.selected,
     ...(projectKey !== undefined
-      ? fit(projectItems, projectBodies, projectKey)
+      ? fit(projectItems, projectBodies, projectRoom, projectKey).selected
       : []),
   ];
   if (selected.length > 0) {
@@ -797,8 +804,6 @@ async function resolveProjectKey(
   env: Env,
   userId: string,
   project: string | undefined,
-  /** #4446: automatic instruction loads match the key exactly; no short-name suffix guess. */
-  opts?: { exactOnly?: boolean },
 ): Promise<string | undefined> {
   if (project === undefined) return undefined;
   // page-read-ok: not-page-data the caller's own project-key existence check; no page row or words
@@ -808,7 +813,7 @@ async function resolveProjectKey(
     .bind(userId, project)
     .first<{ ok: number }>();
   if (exact) return project;
-  if (project.includes("/") || opts?.exactOnly) return project;
+  if (project.includes("/")) return project;
   const lower = project.toLowerCase();
   // page-read-ok: not-page-data the caller's own project-key suffix lookup; no page row or words
   const { results } = await env.DB.prepare(
@@ -1058,6 +1063,8 @@ async function checkAlwaysOnCap(
   candidateBody: string,
   replacingId: string | undefined,
   now: number,
+  /** #4446: the scope folder the rule would live in; one budget per session. */
+  folderId: string,
 ): Promise<void> {
   const { limit: maxBlockChars } = await resolveMemoryAlwaysOnLimit(env, user);
   const candidateLen = `- ${candidateTitle}: ${candidateBody}`.length;
@@ -1071,7 +1078,19 @@ async function checkAlwaysOnCap(
   const active = existingItems.filter(
     (i) => i.alwaysOn === 1 && i.id !== replacingId && isLiveItem(i, now),
   );
-  if (active.length === 0) return;
+  const totals = await alwaysOnScopeTotals(env, user.id, {
+    excludeArtifactId: replacingId,
+    now,
+  });
+  const reserve = alwaysOnReserveChars(alwaysOnOtherScope(totals, folderId));
+  if (active.length === 0) {
+    if (candidateLen + reserve <= maxBlockChars) return;
+    throw new ApiError(
+      "memory_full",
+      `Always-on memory would be ${candidateLen + reserve} of ${maxBlockChars} characters, because a session loads Global rules and one project's rules together. Trim ${folderId === totals.rootId ? "your largest project's" : "Global"} Always-on rules first.`,
+      { totalChars: candidateLen + reserve, limit: maxBlockChars, coldest: [] },
+    );
+  }
   const bodies = await Promise.all(
     active.map((i) => readBody(env, i.manifest)),
   );
@@ -1087,7 +1106,7 @@ async function checkAlwaysOnCap(
     (sum, m, idx) => sum + m.chars + (idx > 0 ? 1 : 0),
     0,
   );
-  const totalChars = existingChars + 1 + candidateLen;
+  const totalChars = existingChars + 1 + candidateLen + reserve;
   if (totalChars <= maxBlockChars) return;
   const coldest = [...measured]
     .sort(
@@ -1342,7 +1361,16 @@ export async function saveMemoryCore(
     const needsAlwaysOnConfirm =
       alwaysOn === true || (alwaysOn === undefined && it.alwaysOn === 1);
     if (needsAlwaysOnConfirm) {
-      await checkAlwaysOnCap(env, user, existingItems, title, body, id, now);
+      await checkAlwaysOnCap(
+        env,
+        user,
+        existingItems,
+        title,
+        body,
+        id,
+        now,
+        folderId,
+      );
     }
     const nextSources =
       sources !== undefined
@@ -1527,6 +1555,7 @@ export async function saveMemoryCore(
         body,
         undefined,
         now,
+        folderId,
       );
     }
     if (!input.confirmNew && planned.folderExists) {
@@ -1633,6 +1662,9 @@ export type MemoryConsentSummary = {
   globalItems: number;
   alwaysOnCount: number;
   alwaysOnChars: number;
+  /** #4446: the most Always-on text one session loads: Global plus the largest project (one budget). */
+  sessionAlwaysOnChars?: number;
+  sessionAlwaysOnCount?: number;
   projectCount: number;
   projectNames: string[];
   projectItems: number;
@@ -1675,7 +1707,9 @@ export function formatMemoryReaches(
   return {
     reaches_state: "populated",
     global_label: "Global memory",
-    global_summary: `${pluralCount(summary.globalItems, "item", "items")} · ${summary.alwaysOnCount.toLocaleString("en-US")} always-on (${summary.alwaysOnChars.toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars)`,
+    // #4446: a session loads Global plus its project's rules under one limit,
+    // so report the real per-session maximum (Global + the largest project).
+    global_summary: `${pluralCount(summary.globalItems, "item", "items")} · ${(summary.sessionAlwaysOnCount ?? summary.alwaysOnCount).toLocaleString("en-US")} always-on (${(summary.sessionAlwaysOnChars ?? summary.alwaysOnChars).toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars in the biggest session)`,
     projects_label: `Project folders (${summary.projectCount.toLocaleString("en-US")})`,
     projects_summary: `${projectList} · ${pluralCount(summary.projectItems, "item", "items")}`,
     reaches_guard: "Does not reach your shared artifacts, folders, or spaces.",
@@ -1734,10 +1768,15 @@ export async function memoryConsentSummary(
     name: string;
     itemCount: number;
   }[];
+  const session = sessionAlwaysOnMax(
+    await alwaysOnScopeTotals(env, userId, { now }),
+  );
   return {
     globalItems,
     alwaysOnCount,
     alwaysOnChars,
+    sessionAlwaysOnChars: session.chars,
+    sessionAlwaysOnCount: session.count,
     projectCount: projects.length,
     projectNames: projects.map((p) => p.name),
     projectItems: projects.reduce((sum, p) => sum + (p.itemCount ?? 0), 0),
@@ -1772,6 +1811,96 @@ export async function alwaysOnCharsInFolder(
     .first<{ n: number; chars: number }>();
   const n = row?.n ?? 0;
   return { count: n, chars: n > 0 ? (row?.chars ?? 0) + (n - 1) : 0 };
+}
+
+export type AlwaysOnScopeChars = { chars: number; count: number };
+
+export type AlwaysOnScopeTotals = {
+  rootId: string | null;
+  global: AlwaysOnScopeChars;
+  /** Each project folder's own live Always-on chars (rule lengths plus newlines between rules). */
+  projects: Map<string, AlwaysOnScopeChars>;
+};
+
+/**
+ * #4446 one-budget rule: a session loads Global Always-on first, then the one
+ * matching project's, and never more than the workspace limit in total. So the
+ * live totals of every scope are needed together. `excludeArtifactId` leaves
+ * one memory out of every scope (the candidate being confirmed or moved).
+ */
+export async function alwaysOnScopeTotals(
+  env: Env,
+  userId: string,
+  opts?: { excludeArtifactId?: string; now?: number },
+): Promise<AlwaysOnScopeTotals> {
+  const root = await sealedRoot(env, userId);
+  const empty: AlwaysOnScopeTotals = {
+    rootId: root?.id ?? null,
+    global: { chars: 0, count: 0 },
+    projects: new Map(),
+  };
+  if (!root) return empty;
+  const now = opts?.now ?? Date.now();
+  // page-read-ok: own-rows always-on char sums per sealed Memory folder of the caller; reads no page words
+  const { results } = await env.DB.prepare(
+    `select a.folder_id as folderId, count(*) as n,
+            coalesce(sum(coalesce(mm.always_on_chars, 0)), 0) as raw
+       from artifacts a
+       join memory_meta mm on mm.artifact_id = a.id
+       join folders f on f.id = a.folder_id and (f.id = ?3 or f.parent_id = ?3)
+      where a.space_id = ?1 and a.deleted_at is null
+        and ${EFFECTIVE_ALWAYS_ON_SQL}
+        and (mm.expires_at is null or mm.expires_at > ?2)
+        and a.id <> ?4
+      group by a.folder_id`,
+  )
+    .bind(userId, now, root.id, opts?.excludeArtifactId ?? "")
+    .all<{ folderId: string; n: number; raw: number }>();
+  for (const row of results) {
+    const scope = { chars: row.raw + (row.n - 1), count: row.n };
+    if (row.folderId === root.id) empty.global = scope;
+    else empty.projects.set(row.folderId, scope);
+  }
+  return empty;
+}
+
+/** The largest project scope, by chars (an empty scope when no project has Always-on rules). */
+export function largestAlwaysOnProject(
+  totals: AlwaysOnScopeTotals,
+): AlwaysOnScopeChars {
+  let best: AlwaysOnScopeChars = { chars: 0, count: 0 };
+  for (const p of totals.projects.values()) if (p.chars > best.chars) best = p;
+  return best;
+}
+
+/**
+ * The Always-on text that loads in a session TOGETHER with a rule in
+ * `folderId`: a Global rule shares sessions with the largest project, a
+ * project rule with Global.
+ */
+export function alwaysOnOtherScope(
+  totals: AlwaysOnScopeTotals,
+  folderId: string,
+): AlwaysOnScopeChars {
+  return folderId === totals.rootId
+    ? largestAlwaysOnProject(totals)
+    : totals.global;
+}
+
+/** Chars a scope's rules must leave free for `other` (its one newline separator included). */
+export const alwaysOnReserveChars = (other: AlwaysOnScopeChars): number =>
+  other.chars > 0 ? other.chars + 1 : 0;
+
+/** The most Always-on text any session can load: Global plus the largest project. */
+export function sessionAlwaysOnMax(
+  totals: AlwaysOnScopeTotals,
+): AlwaysOnScopeChars {
+  const p = largestAlwaysOnProject(totals);
+  const g = totals.global;
+  return {
+    chars: g.chars + p.chars + (g.chars > 0 && p.chars > 0 ? 1 : 0),
+    count: g.count + p.count,
+  };
 }
 
 /**
@@ -1854,13 +1983,16 @@ export async function memoryFolderMeta(
       .bind(userId, folder.id)
       .first<{ key: string }>();
     // #4446: project folders carry the per-item map too, so a memory moved
-    // here keeps its Pending approval / Always-on state; the project's own
-    // Always-on meter counts only this project's rules (budget is per scope).
+    // here keeps its Pending approval / Always-on state. One budget per
+    // session: the meter counts this project's rules plus Global's.
+    const totals = await alwaysOnScopeTotals(env, userId, { now });
+    const other = alwaysOnOtherScope(totals, folder.id);
+    const own = alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0;
     return {
       scope,
       alwaysOnCount,
-      alwaysOnChars:
-        alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0,
+      alwaysOnChars: own + (own > 0 && other.chars > 0 ? 1 : 0) + other.chars,
+      alwaysOnOtherChars: other.chars,
       alwaysOnLimit,
       itemCount,
       itemLimit: MEMORY_LIMITS.scopeItems,
@@ -1871,8 +2003,15 @@ export async function memoryFolderMeta(
     };
   }
 
-  const alwaysOnChars =
+  const ownChars =
     alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0;
+  // #4446: one budget per session, so Global's meter also holds the largest
+  // project's rules (the most that can load beside Global).
+  const otherChars = largestAlwaysOnProject(
+    await alwaysOnScopeTotals(env, userId, { now }),
+  ).chars;
+  const alwaysOnChars =
+    ownChars + (ownChars > 0 && otherChars > 0 ? 1 : 0) + otherChars;
 
   // page-read-ok: own-rows per-project subfolder counts and keys under the caller's own Memory root; reads no page words
   const { results: subRows } = await env.DB.prepare(
@@ -1919,6 +2058,7 @@ export async function memoryFolderMeta(
     scope,
     alwaysOnCount,
     alwaysOnChars,
+    alwaysOnOtherChars: otherChars,
     alwaysOnLimit,
     itemCount,
     itemLimit: MEMORY_LIMITS.scopeItems,

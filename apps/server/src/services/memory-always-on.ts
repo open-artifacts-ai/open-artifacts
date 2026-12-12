@@ -20,7 +20,8 @@ import {
 } from "../mcp/memory-auth.js";
 import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
-  alwaysOnCharsInFolder,
+  alwaysOnOtherScope,
+  alwaysOnScopeTotals,
   askExistsInStore,
   confirmMemoryAlwaysOnProposal,
   deletePendingMemoryAlwaysOnProposal,
@@ -212,19 +213,27 @@ export async function attachAlwaysOnConfirmCard(args: {
     caller: args.caller,
   };
 
-  // #4446: the snapshot is the budget of the candidate's own scope folder
-  // (Global root or one project), never the Global-only consent summary.
+  // #4446: the snapshot is the session budget the candidate loads under: its
+  // own scope's other rules plus the scope that loads beside it (Global beside
+  // a project, the largest project beside Global). One limit for both.
   const folderRow = await env.DB.prepare(
     "select folder_id as folderId from artifacts where id = ?",
   )
     .bind(artifactId)
     .first<{ folderId: string | null }>();
-  const [currentAlwaysOn, alwaysOnLimit] = await Promise.all([
-    alwaysOnCharsInFolder(env, user.id, folderRow?.folderId ?? null, {
-      excludeArtifactId: artifactId,
-    }),
+  const [totals, alwaysOnLimit] = await Promise.all([
+    alwaysOnScopeTotals(env, user.id, { excludeArtifactId: artifactId }),
     resolveMemoryAlwaysOnLimit(env, user),
   ]);
+  const folderId = folderRow?.folderId ?? "";
+  const own =
+    folderId === totals.rootId
+      ? totals.global
+      : (totals.projects.get(folderId) ?? { chars: 0, count: 0 });
+  const other = alwaysOnOtherScope(totals, folderId);
+  const currentAlwaysOn = {
+    chars: own.chars + (own.chars > 0 && other.chars > 0 ? 1 : 0) + other.chars,
+  };
   const ruleText = body.trim() ? `${title}: ${body.trim()}` : title;
   const ruleChars = `- ${title}: ${body}`.length;
 

@@ -231,6 +231,27 @@ describe("#4335 live Always-on budget helpers", () => {
       liveAlwaysOnBudgetOf(memoryMeta(7_000, { scope: "project" }), ART_A),
     ).toEqual({ currentAlwaysOnChars: 7_000, maxAlwaysOnChars: MAX });
     expect(liveAlwaysOnBudgetOf(undefined, ART_A)).toBeUndefined();
+    // #4446: one budget per session. A project's meta carries Global's chars
+    // (alwaysOnOtherChars) and the card measures own rules beside them.
+    // Project: 7,000 own + 1 newline + 30,000 Global = 37,001.
+    expect(
+      liveAlwaysOnBudgetOf(
+        memoryMeta(37_001, { scope: "project", alwaysOnOtherChars: 30_000 }),
+        ART_A,
+      )?.currentAlwaysOnChars,
+    ).toBe(37_001);
+    // The proposed rule is the project's only one: only Global counts.
+    expect(
+      liveAlwaysOnBudgetOf(
+        memoryMeta(30_500, {
+          scope: "project",
+          alwaysOnCount: 1,
+          alwaysOnOtherChars: 30_000,
+          items: { [ART_A]: { alwaysOn: true, chars: 499 } },
+        }),
+        ART_A,
+      )?.currentAlwaysOnChars,
+    ).toBe(30_000);
   });
 });
 

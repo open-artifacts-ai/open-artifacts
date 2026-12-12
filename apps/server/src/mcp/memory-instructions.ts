@@ -112,13 +112,16 @@ export function renderAlwaysOn(
 }
 
 /**
- * #4446 budget rule. Always-on rules are budgeted PER SCOPE: the Global scope
- * and each project scope may each hold up to `MEMORY_LIMITS.alwaysOnChars` (or
- * the workspace's effective limit), enforced when a rule is confirmed. A
- * session loads exactly two scopes together, Global plus the one project its
- * verified bus namespace resolves to, so the loaded text is at most two
- * blocks, each refused (never cut short) past `maxChars`. A project's rules
- * never load in a session for another project, so they never count there.
+ * #4446 budget rule: ONE budget per session. A session loads the Global
+ * Always-on rules first, then the one project its verified bus namespace
+ * resolves to, in the room left under `maxChars` (`MEMORY_LIMITS.alwaysOnChars`
+ * or the workspace's effective limit), so together they never pass the limit.
+ * Writes enforce it: confirming or moving a rule into Global needs Global plus
+ * the largest project within the limit, into project P needs Global plus P
+ * within it; otherwise `memory_full`. The cap here is the backstop, and a block
+ * that would pass it is refused (never cut short). A project's rules never
+ * load in a session for another project. The static preamble and the project
+ * heading line are outside the budget.
  */
 
 /** The heading over a project's always-on block; the key is a validated ProjectKey. */
@@ -127,11 +130,10 @@ const projectHeading = (key: string): string =>
 
 /**
  * The complete `/memory/mcp` session instructions: the compact static preamble,
- * then the Global always-on rules block (budgeted up to `MEMORY_LIMITS.alwaysOnChars`
- * on its own) when there is one, then, only when the session's project has
- * Always-on rules, that project's own block under its own budget (see
- * the per-scope budget rule above). Strictly enforces
- * `block.length <= maxChars` per block, refusing rather than truncating.
+ * then the Global always-on rules block when there is one, then, only when the
+ * session's project has Always-on rules, that project's block in the room left
+ * (see the one-budget rule above). Strictly enforces global + project
+ * <= `maxChars`, refusing rather than truncating.
  */
 export function memoryInstructions(opts: {
   alwaysOn: readonly AlwaysOnItem[];
@@ -145,7 +147,11 @@ export function memoryInstructions(opts: {
   const block = renderAlwaysOn(opts.alwaysOn, maxChars);
   if (block) parts.push(block);
   if (opts.project) {
-    const projectBlock = renderAlwaysOn(opts.project.alwaysOn, maxChars);
+    // One budget: the project block gets what Global left (and its separator).
+    const projectBlock = renderAlwaysOn(
+      opts.project.alwaysOn,
+      Math.max(0, maxChars - block.length - (block ? 1 : 0)),
+    );
     if (projectBlock)
       parts.push(`${projectHeading(opts.project.key)}\n${projectBlock}`);
   }
