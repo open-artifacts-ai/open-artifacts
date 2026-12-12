@@ -196,6 +196,9 @@ export function phoneToolbarHidden(keyboardOpen: boolean): boolean {
   return touch && !!window.visualViewport && !keyboardOpen;
 }
 
+/** The selector viewer.css locks the document with: no outer scroll while it matches. */
+const OUTER_LOCK = "html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack)";
+
 /**
  * #4514: with a viewer mounted the document never scrolls (html and body are
  * overflow:hidden, the frame scrolls inside itself), so any outer scroll offset
@@ -205,6 +208,9 @@ export function phoneToolbarHidden(keyboardOpen: boolean): boolean {
  * keyboard (iOS pans the page to show the field).
  */
 export function resetOuterScroll(): boolean {
+  // Only while viewer.css's lock is in force (html and body overflow:hidden);
+  // a page where the document is meant to scroll is never yanked to the top.
+  if (!document.documentElement.matches(OUTER_LOCK)) return false;
   const vv = window.visualViewport;
   if ((vv?.scale ?? 1) > 1.01) return false;
   if (keyboardInset() > 0) return false;

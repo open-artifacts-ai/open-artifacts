@@ -6,6 +6,13 @@ import {
 } from "../src/viewer/comments/viewport";
 
 let top = 0;
+
+/** The viewer's CSS lock: .oa-bare > .oa-viewer under html. */
+const lock = (on: boolean) => {
+  document.body.innerHTML = on
+    ? '<main class="oa-bare"><div class="oa-viewer"></div></main>'
+    : '<main><div class="oa-viewer"></div></main>';
+};
 let scrollTo: ReturnType<typeof vi.fn>;
 
 const vv = (height: number, scale = 1) => {
@@ -22,6 +29,7 @@ const vv = (height: number, scale = 1) => {
 
 beforeEach(() => {
   top = 0;
+  lock(true);
   vi.stubGlobal("innerHeight", 844);
   Object.defineProperty(document.documentElement, "scrollTop", {
     get: () => top,
@@ -59,6 +67,14 @@ describe("resetOuterScroll (#4514)", () => {
     vv(844);
     expect(resetOuterScroll()).toBe(false);
     expect(scrollTo).not.toHaveBeenCalled();
+  });
+  it("does nothing where the document is meant to scroll (no CSS lock)", () => {
+    vv(844);
+    lock(false);
+    top = 390;
+    expect(resetOuterScroll()).toBe(false);
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(top).toBe(390);
   });
   it("leaves a pinch-zoomed page alone", () => {
     vv(844, 2);
@@ -105,6 +121,18 @@ describe("pinOuterScroll (#4514)", () => {
     top = 120;
     vi.advanceTimersToNextFrame();
     expect(top).toBe(0);
+    off();
+  });
+
+  it("does not yank a scrolling page on scroll or rotation without the lock", () => {
+    vv(844);
+    lock(false);
+    const off = pinOuterScroll();
+    top = 390;
+    window.dispatchEvent(new Event("scroll"));
+    window.dispatchEvent(new Event("orientationchange"));
+    vi.advanceTimersToNextFrame();
+    expect(top).toBe(390);
     off();
   });
 
