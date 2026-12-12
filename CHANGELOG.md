@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.457.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.457.0...v0.457.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **folders,library:** FolderView matches Library on mobile ([#4507](https://github.com/open-artifacts-ai/open-artifacts/issues/4507)) ([#4509](https://github.com/open-artifacts-ai/open-artifacts/issues/4509)) ([0aa922b](https://github.com/open-artifacts-ai/open-artifacts/commit/0aa922b86d25783e70c1c720d7a3e7c138b408a3))
+
 ## [0.457.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.456.0...v0.457.0) (2026-12-12)
 
 
