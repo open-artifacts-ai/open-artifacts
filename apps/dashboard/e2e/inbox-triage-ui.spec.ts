@@ -673,9 +673,9 @@ test("keyboard shortcuts (j -> x -> e, j -> h) work outside inputs and ignore ty
     page.locator('[data-inbox-search-row="m_live_3"]'),
   ).toHaveAttribute("data-focused", "true");
   await page.keyboard.press("e");
-  await expect(
-    page.locator('[data-inbox-search-row="m_live_3"]'),
-  ).toHaveCount(0);
+  await expect(page.locator('[data-inbox-search-row="m_live_3"]')).toHaveCount(
+    0,
+  );
   expect(bulkCalls[0]).toEqual({
     action: "done",
     itemIds: ["m_live_3"],

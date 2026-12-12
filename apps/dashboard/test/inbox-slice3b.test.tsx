@@ -939,7 +939,9 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     setupMock({ failBulk: true, items: [LIVE_1, MENTION_1] });
     mount("/inbox");
 
-    await screen.findByText("Sam Rivera mentioned you: Ship notes for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
     fireEvent.click(
       document.querySelector(
         '[data-inbox-row-checkbox="m_live_1"]',
@@ -968,7 +970,9 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox");
 
-    await screen.findByText("Sam Rivera mentioned you: Ship notes for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
     const searchInput = screen.getByRole("combobox", {
       name: "Search inbox query",
     });
@@ -1105,7 +1109,9 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox");
 
-    await screen.findByText("Sam Rivera mentioned you: Ship notes for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
 
     // Focus first row (MENTION_1) via j.
     fireEvent.keyDown(window, { key: "j" });
@@ -1308,7 +1314,9 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox");
 
-    await screen.findByText("Sam Rivera mentioned you: Ship notes for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
 
     // Select both live rows and click Done -> server responds { updated: 0, skipped: 2 }.
     fireEvent.click(
@@ -1361,7 +1369,9 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
     });
     mount("/inbox");
 
-    await screen.findByText("Sam Rivera mentioned you: Ship notes for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
 
     // Move keyboard focus to the second row (m_live_2).
     fireEvent.keyDown(window, { key: "j" });
@@ -2297,7 +2307,9 @@ describe("Inbox snooze + withdraw (#4433)", () => {
     const { bulkRequests } = setupMock({ items: [snoozed, LIVE_2] });
     mount("/inbox?q=is%3Asnoozed");
 
-    await screen.findByText("Sam Rivera mentioned you: Ship notes for v0.42.1?");
+    await screen.findByText(
+      "Sam Rivera mentioned you: Ship notes for v0.42.1?",
+    );
     const row = document.querySelector(
       '[data-inbox-search-row="m_live_1"]',
     ) as HTMLElement;
