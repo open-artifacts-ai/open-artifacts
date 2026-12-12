@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.459.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.459.0...v0.459.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **ui:** crisp, uniform left-rail sidebar icons ([#4525](https://github.com/open-artifacts-ai/open-artifacts/issues/4525)) ([#4526](https://github.com/open-artifacts-ai/open-artifacts/issues/4526)) ([a9a394a](https://github.com/open-artifacts-ai/open-artifacts/commit/a9a394a291f6e67d4b6cae6c63e9958ef64d46e2))
+
 ## [0.459.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.458.0...v0.459.0) (2026-12-12)
 
 
