@@ -43,6 +43,7 @@ const API = [
   "nativeCreateState",
   "nativeSnapshot",
   "copyPage",
+  "ownsRealPage",
   "indexPageVersion",
   "seedPageSearch",
   "syncPageTitle",

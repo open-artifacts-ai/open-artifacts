@@ -16,8 +16,8 @@ import { isInstanceOwner } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { logWarn } from "../log.js";
+import { ownsRealPage } from "../page-reads/index.js";
 import { LoginGateError, loginGateCall } from "./login-gate.js";
-import { NOT_A_WELCOME, SELF_TEST } from "./onboarding.js";
 import { getUser } from "./users.js";
 
 export const REFERRAL_QUALIFY_PATH = "/referrals/qualify";
@@ -51,9 +51,6 @@ const SETTLE = `insert into settings (key, value) values ('${SETTLED_KEY}', ?1)
 const HOLD = `insert into settings (key, value) values ('${NEXT_KEY}', ?1)
   on conflict (key) do update set value = excluded.value`;
 const READ = `select key, value from settings where key in ('${SETTLED_KEY}', '${NEXT_KEY}')`;
-/** A real page of the owner's: not the provisioner's self-test, not the seeded Welcome. */
-const REAL_PAGE = `select 1 as x from artifacts where owner_id = ?1 and deleted_at is null
-  and not ${SELF_TEST} and ${NOT_A_WELCOME} limit 1`;
 
 /** Reads the markers into memory; true when a call may be made now. */
 async function open(env: Env): Promise<boolean> {
@@ -80,10 +77,7 @@ async function run(env: Env, userId: string, event: ReferralEvent) {
     notOwner.set(userId, referralClock.now() + COOLDOWN_MS);
     return;
   }
-  if (
-    event === "published_artifact" &&
-    !(await stmt(env.DB, REAL_PAGE).bind(userId).first())
-  )
+  if (event === "published_artifact" && !(await ownsRealPage(env, userId)))
     return;
   // Hold before the call: a hang, a crash or a refusal all cool down, and a
   // concurrent publish in this isolate sees it.
