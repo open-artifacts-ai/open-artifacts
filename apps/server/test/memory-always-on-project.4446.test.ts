@@ -8,7 +8,11 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { Env } from "../src/env.js";
 import { memoryInstructions } from "../src/mcp/memory-instructions.js";
-import { loadPerUserAlwaysOn } from "../src/mcp/memory-server.js";
+import {
+  createMemoryServer,
+  loadPerUserAlwaysOn,
+} from "../src/mcp/memory-server.js";
+import { mcpHandler, mintMcpCaller } from "../src/mcp/server.js";
 import {
   ensureMemoryRoot,
   ensureProjectFolder,
@@ -114,6 +118,55 @@ const initialize = () =>
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
   });
 
+/** Runs a real `initialize` through createMemoryServer and returns the session instructions. */
+async function sessionInstructions(user: Member, ns?: string) {
+  const alwaysOn = await loadPerUserAlwaysOn(
+    ON,
+    initialize(),
+    user,
+    undefined,
+    undefined,
+    ns,
+  );
+  const res = await mcpHandler(
+    ON,
+    () =>
+      createMemoryServer({
+        env: ON,
+        user,
+        caller: mintMcpCaller(user),
+        agent: AGENT,
+        credential: { kind: "oauth_grant", grantId: null },
+        alwaysOn,
+      }),
+    "/memory/mcp",
+  ).fetch(
+    new Request("https://x/memory/mcp", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "t", version: "1" },
+        },
+      }),
+    }),
+  );
+  const text = await res.text();
+  const data = text.split("\n").find((l) => l.startsWith("data:"));
+  const json = JSON.parse(data ? data.slice(5) : text) as {
+    result: { instructions: string };
+  };
+  return json.result.instructions;
+}
+
 const sessionTitles = async (user: Member, ns?: string) =>
   (
     await loadPerUserAlwaysOn(ON, initialize(), user, undefined, undefined, ns)
@@ -181,11 +234,33 @@ describe("#4446 a project's Always-on loads only in that project's sessions", ()
     expect(await sessionTitles(user, "github.com/acme/unbound")).toEqual([
       { title: `glob-${tag}`, project: undefined },
     ]);
-    // A short name resolves like load_memory does.
+    // The automatic load never guesses by short name (load_memory still does):
+    // a bare `beta` namespace loads Global only, not another repo's rules.
     expect((await sessionTitles(user, "beta")).map((i) => i.title)).toEqual([
       `glob-${tag}`,
-      `beta-${tag}`,
     ]);
+  });
+
+  it("the initialize instructions carry the project block for that project only; a Global session has none", async () => {
+    const { user, cookie } = await person("p3b");
+    for (const [title, project] of [
+      [`ig-${tag}`, undefined],
+      [`ia-${tag}`, KEY_A],
+      [`ib-${tag}`, KEY_B],
+    ] as const) {
+      const s = await propose(user, title, project ? { project } : {});
+      expect((await confirm(cookie, s)).status).toBe(200);
+    }
+    const a = await sessionInstructions(user, KEY_A);
+    expect(a).toContain(`- ig-${tag}:`);
+    expect(a).toContain(`Always-on rules for project ${KEY_A}`);
+    expect(a).toContain(`- ia-${tag}:`);
+    expect(a).not.toContain(`ib-${tag}`);
+    const none = await sessionInstructions(user);
+    expect(none).toContain(`- ig-${tag}:`);
+    expect(none).not.toContain("Always-on rules for project");
+    expect(none).not.toContain(`ia-${tag}`);
+    expect(none).not.toContain(`ib-${tag}`);
   });
 
   it("a pending (unconfirmed) project rule never loads", async () => {
@@ -241,6 +316,80 @@ describe("#4446 the Always-on budget is per scope", () => {
     await expect(propose(user, `over-${tag}`, { body })).rejects.toMatchObject({
       code: "memory_full",
     });
+  });
+});
+
+describe("#4446 a move never overfills the destination scope", () => {
+  it("moving a 15k Always-on rule into a project holding ~90k is refused with memory_full; the rule stays put and still loads; a roomy project accepts it", async () => {
+    const { user, cookie, a, b } = await person("p7");
+    const body = "x".repeat(15_000);
+    for (let i = 0; i < 6; i++) {
+      const s = await propose(user, `pf${i}-${tag}`, {
+        project: KEY_A,
+        body,
+      });
+      expect((await confirm(cookie, s)).status).toBe(200);
+    }
+    const g = await propose(user, `mv-${tag}`, { body });
+    expect((await confirm(cookie, g)).status).toBe(200);
+
+    const refused = await move(cookie, g.id, a.folderId);
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(await refused.json())).toContain("memory_full");
+    // Still in Global, still Always-on, still loads in every session.
+    expect((await alwaysOnRow(g.id))?.alwaysOn).toBe(1);
+    expect(await sessionTitles(user)).toEqual([
+      { title: `mv-${tag}`, project: undefined },
+    ]);
+    const projA = await detail(cookie, a.folderId);
+    expect(projA.memory?.alwaysOnChars ?? 0).toBeLessThanOrEqual(100_000);
+
+    // A project with room takes it, and it loads there only.
+    expect((await move(cookie, g.id, b.folderId)).status).toBe(200);
+    expect((await sessionTitles(user, KEY_B)).map((i) => i.title)).toEqual([
+      `mv-${tag}`,
+    ]);
+    expect(await sessionTitles(user)).toEqual([]);
+  });
+
+  it("a pending (not yet Always-on) rule moves into a full scope freely; approval is where the budget is checked", async () => {
+    const { user, cookie, a } = await person("p8");
+    const body = "x".repeat(15_000);
+    for (let i = 0; i < 6; i++) {
+      const s = await propose(user, `pg${i}-${tag}`, {
+        project: KEY_A,
+        body,
+      });
+      expect((await confirm(cookie, s)).status).toBe(200);
+    }
+    const pend = await propose(user, `pend-${tag}`, { body });
+    expect((await move(cookie, pend.id, a.folderId)).status).toBe(200);
+    expect(await proposalStatus(pend.id)).toBe("pending");
+  });
+});
+
+describe("#4446 the proposal card snapshot is the candidate's own scope", () => {
+  it("a project proposal's currentAlwaysOnChars counts that project, not Global", async () => {
+    const { user, cookie } = await person("p9");
+    const body = "x".repeat(15_000);
+    for (let i = 0; i < 6; i++) {
+      const s = await propose(user, `sg${i}-${tag}`, { body });
+      expect((await confirm(cookie, s)).status).toBe(200);
+    }
+    const p = await propose(user, `sp-${tag}`, { project: KEY_A, body });
+    const thread = (await (
+      await api(app, R.comments(p.id), cookie, {}, ON)
+    ).json()) as {
+      threads: {
+        comments: {
+          ask?: { memoryProposal?: { currentAlwaysOnChars: number } };
+        }[];
+      }[];
+    };
+    const snap = thread.threads
+      .flatMap((t) => t.comments)
+      .find((c) => c.ask?.memoryProposal)?.ask?.memoryProposal;
+    expect(snap?.currentAlwaysOnChars).toBe(0);
   });
 });
 

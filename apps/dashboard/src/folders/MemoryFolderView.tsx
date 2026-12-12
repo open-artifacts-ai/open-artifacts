@@ -74,6 +74,8 @@ type MemoryItemProps = {
     destName: string,
   ) => void;
   onDeleted: (item: ArtifactSummary) => void;
+  /** The project folder's name, shown as `Project: <name>` on rows inside a project. */
+  projectName?: string;
   /** #4441: id of the memory being dragged, to dim its source row. */
   draggingId?: string | null;
   onItemDragStart?: (
@@ -89,6 +91,7 @@ function MemoryItemRow({
   itemMeta,
   isOwner,
   parentFolderId,
+  projectName,
   subfolders,
   onMoved,
   onDeleted,
@@ -257,6 +260,9 @@ function MemoryItemRow({
               you ·{" "}
             </span>
           )}
+          {scope === "project" && projectName
+            ? `Project: ${projectName} · `
+            : ""}
           v{p.currentVersion} · Updated {relativeTime(p.updatedAt)}
         </span>
         {isPending && reviewHref && (
@@ -662,7 +668,9 @@ export function MemoryFolderView({
               data-memory-sealed-badge=""
             >
               <Lock aria-hidden="true" />
-              Private to you, never shared
+              {scope === "project"
+                ? "Project memory · Private"
+                : "Private to you, never shared"}
             </span>
           </div>
         </div>
@@ -933,6 +941,7 @@ export function MemoryFolderView({
                     itemMeta={itemMeta}
                     isOwner={isOwner}
                     parentFolderId={folder.parentId}
+                    projectName={scope === "project" ? folder.name : undefined}
                     subfolders={subfolders}
                     onMoved={handleMoved}
                     onDeleted={handleDeleted}

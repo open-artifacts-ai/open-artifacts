@@ -324,7 +324,7 @@ export const SaveMemoryInputSchema = z
       .refine((s) => !/[\r\n]/.test(s), "one line"),
     /** Bytes are checked by checkMemoryCaps (too_large), not by zod. */
     body: z.string(),
-    /** Global only: true proposes an always-on confirm Ask card; false demotes to L1. */
+    /** True proposes an always-on confirm Ask card (Global: every session; a project: that project's sessions only); false demotes to L1. */
     alwaysOn: z.boolean().optional(),
     /** Optional provenance pointers to original artifacts, threads, decisions, or URLs. */
     sources: MemorySourcesSchema.optional(),

@@ -699,7 +699,11 @@ export async function loadAlwaysOnForInstructions(
   let projectItems: ScopeItem[] = [];
   const rawProject = normalizeBusNamespace(opts?.busNamespace);
   if (rawProject !== undefined) {
-    const key = await resolveProjectKey(env, userId, rawProject);
+    // Instructions are pushed into the session unasked, so a bare namespace
+    // like `web` never guesses a project by suffix; load_memory still does.
+    const key = await resolveProjectKey(env, userId, rawProject, {
+      exactOnly: true,
+    });
     const pf = key === undefined ? null : await projectFolder(env, userId, key);
     if (key !== undefined && pf) {
       projectKey = key;
@@ -793,6 +797,8 @@ async function resolveProjectKey(
   env: Env,
   userId: string,
   project: string | undefined,
+  /** #4446: automatic instruction loads match the key exactly; no short-name suffix guess. */
+  opts?: { exactOnly?: boolean },
 ): Promise<string | undefined> {
   if (project === undefined) return undefined;
   // page-read-ok: not-page-data the caller's own project-key existence check; no page row or words
@@ -802,7 +808,7 @@ async function resolveProjectKey(
     .bind(userId, project)
     .first<{ ok: number }>();
   if (exact) return project;
-  if (project.includes("/")) return project;
+  if (project.includes("/") || opts?.exactOnly) return project;
   const lower = project.toLowerCase();
   // page-read-ok: not-page-data the caller's own project-key suffix lookup; no page row or words
   const { results } = await env.DB.prepare(
@@ -968,8 +974,6 @@ export type SaveMemoryCoreResult = {
     summary: string;
     priorSummary?: string | null;
     body: string;
-    /** #4446: set when the rule lives in a project; it then loads only in that project's sessions. */
-    projectKey?: string;
     sources?: MemorySource[];
   };
 };
@@ -1430,7 +1434,6 @@ export async function saveMemoryCore(
                     ? capturedPriorSummary
                     : it.summary,
                 body,
-                ...(project !== undefined ? { projectKey: project } : {}),
                 ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
               },
             }
@@ -1608,7 +1611,6 @@ export async function saveMemoryCore(
             title,
             summary,
             body,
-            ...(project !== undefined ? { projectKey: project } : {}),
             ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
           },
         }
@@ -1740,6 +1742,36 @@ export async function memoryConsentSummary(
     projectNames: projects.map((p) => p.name),
     projectItems: projects.reduce((sum, p) => sum + (p.itemCount ?? 0), 0),
   };
+}
+
+/**
+ * #4446: the live Always-on chars (rule lengths plus one newline between rules,
+ * as the folder meter counts them) of ONE scope folder, optionally leaving one
+ * page out. Used for the per-scope budget checks outside confirm: the proposal
+ * card snapshot and the move guard.
+ */
+export async function alwaysOnCharsInFolder(
+  env: Env,
+  userId: string,
+  folderId: string | null,
+  opts?: { excludeArtifactId?: string; now?: number },
+): Promise<{ chars: number; count: number }> {
+  if (folderId === null) return { chars: 0, count: 0 };
+  const now = opts?.now ?? Date.now();
+  // page-read-ok: own-rows always-on char sum for one of the caller's own sealed Memory folders; reads no page words
+  const row = await env.DB.prepare(
+    `select count(*) as n, coalesce(sum(coalesce(mm.always_on_chars, 0)), 0) as chars
+       from artifacts a
+       join memory_meta mm on mm.artifact_id = a.id
+      where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null
+        and ${EFFECTIVE_ALWAYS_ON_SQL}
+        and (mm.expires_at is null or mm.expires_at > ?3)
+        and a.id <> ?4`,
+  )
+    .bind(folderId, userId, now, opts?.excludeArtifactId ?? "")
+    .first<{ n: number; chars: number }>();
+  const n = row?.n ?? 0;
+  return { count: n, chars: n > 0 ? (row?.chars ?? 0) + (n - 1) : 0 };
 }
 
 /**

@@ -120,13 +120,6 @@ export function renderAlwaysOn(
  * blocks, each refused (never cut short) past `maxChars`. A project's rules
  * never load in a session for another project, so they never count there.
  */
-export const MEMORY_INSTRUCTIONS_WITH_PROJECT_MAX_CHARS =
-  memoryPreamble.length +
-  2 +
-  MEMORY_ALWAYS_ON_MAX_CHARS +
-  2 +
-  MEMORY_ALWAYS_ON_MAX_CHARS +
-  200;
 
 /** The heading over a project's always-on block; the key is a validated ProjectKey. */
 const projectHeading = (key: string): string =>
@@ -137,7 +130,7 @@ const projectHeading = (key: string): string =>
  * then the Global always-on rules block (budgeted up to `MEMORY_LIMITS.alwaysOnChars`
  * on its own) when there is one, then, only when the session's project has
  * Always-on rules, that project's own block under its own budget (see
- * MEMORY_INSTRUCTIONS_WITH_PROJECT_MAX_CHARS). Strictly enforces
+ * the per-scope budget rule above). Strictly enforces
  * `block.length <= maxChars` per block, refusing rather than truncating.
  */
 export function memoryInstructions(opts: {

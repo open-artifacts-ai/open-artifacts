@@ -298,6 +298,7 @@ export {
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
+  alwaysOnCharsInFolder,
   memoryConsentSummary,
   memoryFolderMeta,
   parseStoredSources,

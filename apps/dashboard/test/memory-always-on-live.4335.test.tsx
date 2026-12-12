@@ -27,8 +27,8 @@ import { qk } from "../src/api/queries";
 import { makeQueryClient } from "../src/api/queryClient";
 import { MemoryAlwaysOnAskCard } from "../src/folders/MemoryAlwaysOnAskCard";
 import {
-  globalMemoryRootOf,
   liveAlwaysOnBudgetOf,
+  memoryScopeFolderOf,
   useLiveAlwaysOnBudget,
 } from "../src/folders/useLiveAlwaysOnBudget";
 import { AskBlock } from "../src/viewer/comments/asks";
@@ -185,18 +185,21 @@ const cardOf = (artifactId: string) =>
   );
 
 describe("#4335 live Always-on budget helpers", () => {
-  it("globalMemoryRootOf finds the Global Memory root only for pages directly in it", () => {
-    expect(globalMemoryRootOf(memoryPage(ART_A))).toBe(ROOT_ID);
+  it("memoryScopeFolderOf finds the sealed folder a memory page is in, Global root or project (#4446)", () => {
+    expect(memoryScopeFolderOf(memoryPage(ART_A))).toEqual({
+      id: ROOT_ID,
+      scope: "global",
+    });
     expect(
-      globalMemoryRootOf({
+      memoryScopeFolderOf({
         ...memoryPage(ART_A),
         folder: { id: PROJ_ID, name: "proj", parentId: ROOT_ID },
       }),
-    ).toBeUndefined();
+    ).toEqual({ id: PROJ_ID, scope: "project" });
     expect(
-      globalMemoryRootOf({ ...memoryPage(ART_A), folderSealed: false }),
+      memoryScopeFolderOf({ ...memoryPage(ART_A), folderSealed: false }),
     ).toBeUndefined();
-    expect(globalMemoryRootOf(undefined)).toBeUndefined();
+    expect(memoryScopeFolderOf(undefined)).toBeUndefined();
   });
 
   it("liveAlwaysOnBudgetOf reads the live chars and cap, leaving the proposed item's own line out", () => {
@@ -223,10 +226,10 @@ describe("#4335 live Always-on budget helpers", () => {
         ART_A,
       )?.currentAlwaysOnChars,
     ).toBe(0);
-    // Project scope and missing meta give no live budget.
+    // #4446: a project's own meta gives its own live budget; missing meta gives none.
     expect(
-      liveAlwaysOnBudgetOf(memoryMeta(0, { scope: "project" }), ART_A),
-    ).toBeUndefined();
+      liveAlwaysOnBudgetOf(memoryMeta(7_000, { scope: "project" }), ART_A),
+    ).toEqual({ currentAlwaysOnChars: 7_000, maxAlwaysOnChars: MAX });
     expect(liveAlwaysOnBudgetOf(undefined, ART_A)).toBeUndefined();
   });
 });
@@ -471,6 +474,58 @@ describe("#4335 AskBlock: accepting Proposal A updates open Proposal B without a
     ).toBeInTheDocument();
   });
 
+  it("#4446: a project proposal measures against its project's budget, not the stale Global snapshot", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    // The card was made while Global held 90,000 (its snapshot); the project holds 20,000.
+    const thread = proposalThread(ART_A, 90_000, 15_000);
+    const comment = thread.comments[0] as (typeof thread.comments)[number];
+    const projectMeta = memoryMeta(20_000, {
+      scope: "project",
+      bytesLimit: MEMORY_LIMITS.projectBytes,
+    });
+    server.use(
+      http.get(`*${R.folder(PROJ_ID)}`, () =>
+        HttpResponse.json({
+          ...memoryRoot(projectMeta),
+          id: PROJ_ID,
+          parentId: ROOT_ID,
+          name: "open-artifacts",
+        }),
+      ),
+      http.get(`*${R.artifact(ART_A)}`, () =>
+        HttpResponse.json({
+          ...memoryPage(ART_A),
+          folder: { id: PROJ_ID, name: "open-artifacts", parentId: ROOT_ID },
+        }),
+      ),
+    );
+    render(
+      <QueryClientProvider client={await clientWithMe()}>
+        <div data-test-card={ART_A}>
+          <AskBlock
+            artifactId={ART_A}
+            thread={thread}
+            c={comment}
+            from={false}
+          />
+        </div>
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(cardOf(ART_A)).toHaveAttribute("data-memory-budget", "live"),
+    );
+    const card = cardOf(ART_A) as HTMLElement;
+    expect(card).not.toHaveAttribute("data-memory-over-cap");
+    expect(
+      within(card).getByText(
+        /Loads in this project's sessions \(\+15,000 chars -> 35,001 \/ 100,000 chars\)/,
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByRole("button", { name: /Add to Always-on/i }),
+    ).toBeEnabled();
+  });
+
   it("an edit of the memory page (a new version) refetches the live budget", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     let liveChars = 10_000;
@@ -573,18 +628,16 @@ describe("Memory folder header has no Share button; regular folders keep Share",
         HttpResponse.json({ folders: [], items: [], nextCursor: null }),
       ),
     );
-    for (const [id, name] of [
-      [ROOT_ID, "Memory"],
-      [PROJ_ID, "open-artifacts"],
+    for (const [id, name, pill] of [
+      [ROOT_ID, "Memory", "Private to you, never shared"],
+      [PROJ_ID, "open-artifacts", "Project memory · Private"],
     ] as const) {
       mount(`/f/${id}`);
       await screen.findByRole("heading", { level: 1, name });
       const header = document.querySelector<HTMLElement>(
         "[data-memory-folder] [data-folder-header]",
       ) as HTMLElement;
-      expect(
-        within(header).getByText("Private to you, never shared"),
-      ).toBeInTheDocument();
+      expect(within(header).getByText(pill)).toBeInTheDocument();
       expect(within(header).queryByRole("button")).toBeNull();
       expect(screen.queryByRole("button", { name: /^Share/ })).toBeNull();
       expect(screen.queryByRole("button", { name: "Folder menu" })).toBeNull();

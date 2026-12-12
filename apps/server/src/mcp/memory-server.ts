@@ -262,7 +262,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     {
       title: "Load Memory",
       description:
-        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
+        "Load your owner's shared memory: L0 always-on rules (global, plus the session project's own), L1 global index (titles, summaries, provenance sources), and full project memory. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
       inputSchema: LoadMemoryInputSchema,
       annotations: {
         title: "Load Memory",

@@ -20,6 +20,7 @@ import {
 } from "../mcp/memory-auth.js";
 import { isMemoryEnabled } from "../mcp/oauth-api.js";
 import {
+  alwaysOnCharsInFolder,
   askExistsInStore,
   confirmMemoryAlwaysOnProposal,
   deletePendingMemoryAlwaysOnProposal,
@@ -31,7 +32,6 @@ import {
   MEMORY_ALWAYS_ON_DISCARD_PREFIX,
   MEMORY_ALWAYS_ON_REJECT_PREFIX,
   type MemoryAlwaysOnProposalRow,
-  memoryConsentSummary,
   type RequestCaller,
   readMemoryAlwaysOnDiscardState,
   recordMemoryAlwaysOnProposal,
@@ -60,13 +60,13 @@ function formatProposalBody(args: {
   title: string;
   summary: string;
   body: string;
-  projectKey?: string;
   sources?: readonly MemorySource[];
 }): string {
   const lines = [
-    args.projectKey
-      ? `Agent proposed making this memory rule for project ${args.projectKey} **always-on** (injected into every session of that project, and no other):`
-      : `Agent proposed making this global memory rule **always-on** (injected into every session's L0 instructions):`,
+    // #4446: scope-neutral on purpose. The card outlives a move between Global
+    // and projects, so it names no scope; the Ask card UI shows where the rule
+    // loads from the page's CURRENT folder.
+    `Agent proposed making this memory rule **always-on** (injected into the L0 instructions of the sessions its scope covers: every session for Global memory, only that project's sessions for a project memory):`,
     "",
     `**${args.title}**`,
     args.summary,
@@ -165,7 +165,6 @@ export async function attachAlwaysOnConfirmCard(args: {
   summary: string;
   priorSummary?: string | null;
   body: string;
-  projectKey?: string;
   sources?: readonly MemorySource[];
   credential?: MemoryCredential;
   writeGuard?: MemoryWriteGuard;
@@ -181,7 +180,6 @@ export async function attachAlwaysOnConfirmCard(args: {
     priorSummary,
     body,
     sources,
-    projectKey,
     credential,
     writeGuard,
   } = args;
@@ -203,9 +201,7 @@ export async function attachAlwaysOnConfirmCard(args: {
   const rejectOptionId = `${MEMORY_ALWAYS_ON_REJECT_PREFIX}${proposalId}`;
   const discardOptionId = `${MEMORY_ALWAYS_ON_DISCARD_PREFIX}${proposalId}`;
   const question = clip(
-    projectKey
-      ? `Allow "${title}" as an always-on memory rule for project ${projectKey}?`
-      : `Allow "${title}" as an always-on global memory rule?`,
+    `Allow "${title}" as an always-on memory rule?`,
     ASK_QUESTION_MAX,
   );
   const who: CommentWho = { kind: "user", id: user.id, agent };
@@ -216,8 +212,17 @@ export async function attachAlwaysOnConfirmCard(args: {
     caller: args.caller,
   };
 
-  const [currentSummary, alwaysOnLimit] = await Promise.all([
-    memoryConsentSummary(env, user.id),
+  // #4446: the snapshot is the budget of the candidate's own scope folder
+  // (Global root or one project), never the Global-only consent summary.
+  const folderRow = await env.DB.prepare(
+    "select folder_id as folderId from artifacts where id = ?",
+  )
+    .bind(artifactId)
+    .first<{ folderId: string | null }>();
+  const [currentAlwaysOn, alwaysOnLimit] = await Promise.all([
+    alwaysOnCharsInFolder(env, user.id, folderRow?.folderId ?? null, {
+      excludeArtifactId: artifactId,
+    }),
     resolveMemoryAlwaysOnLimit(env, user),
   ]);
   const ruleText = body.trim() ? `${title}: ${body.trim()}` : title;
@@ -253,7 +258,7 @@ export async function attachAlwaysOnConfirmCard(args: {
       who,
       viewer,
       {
-        body: formatProposalBody({ title, summary, body, projectKey, sources }),
+        body: formatProposalBody({ title, summary, body, sources }),
         anchor: { kind: "note" },
         notifyPageAgent: false,
         ask: {
@@ -286,7 +291,7 @@ export async function attachAlwaysOnConfirmCard(args: {
           kind: "always_on_memory",
           ruleText,
           ruleChars,
-          currentAlwaysOnChars: currentSummary.alwaysOnChars,
+          currentAlwaysOnChars: currentAlwaysOn.chars,
           maxAlwaysOnChars: alwaysOnLimit.limit,
           options: {
             always: confirmOptionId,

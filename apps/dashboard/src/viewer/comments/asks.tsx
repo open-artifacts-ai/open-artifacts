@@ -1822,6 +1822,7 @@ export function AskBlock({
         maxAlwaysOnChars={proposal.maxAlwaysOnChars}
         liveAlwaysOnChars={memoryLive.live?.currentAlwaysOnChars}
         liveMaxAlwaysOnChars={memoryLive.live?.maxAlwaysOnChars}
+        scope={memoryLive.scope}
         initialPick={initialPick}
         disabled={!canAnswerProposal}
         sending={answer.isPending || isSendingAnswer(ask.answer)}
