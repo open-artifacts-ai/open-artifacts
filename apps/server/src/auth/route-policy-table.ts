@@ -861,6 +861,26 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     signed:
       "bus machine token (oa_machine_), D1; records a proposal only; its member under a plan cap is refused (#1299)",
   },
+  // #3998 Slice 3b: `oa-bus keys create --scope stream`. A bus machine token
+  // may only open a pending request and poll it with its secret; it never
+  // mints. A person approves on the page below (cookie session of the
+  // machine's own user, form CSRF); 404 while the bus or the streams flag is off.
+  "POST /api/v1/bus/stream-keys/requests": {
+    signed:
+      "bus machine token (oa_machine_), D1; records a pending request only, never mints; the streams flag, rate limited per user and machine",
+  },
+  "POST /api/v1/bus/stream-keys/requests/poll": {
+    signed:
+      "bus machine token (oa_machine_) and the request's polling secret, D1; returns the key once after a person approved",
+  },
+  "GET /bus/stream-keys/approve/:id": {
+    public:
+      "stream key approval page; hops to sign-in, interactive session of the machine's own user, the streams flag",
+  },
+  "POST /bus/stream-keys/approve/:id": {
+    public:
+      "stream key decision; interactive session of the machine's own user, form CSRF, the mint goes through the stream_keys service (cap, audit, epoch), single use",
+  },
   // #1346: an agent's reach proposal, the link rules above: a bus machine
   // token records it, the member confirms on the one-time page below.
   "POST /api/v1/bus/reach/proposals": {

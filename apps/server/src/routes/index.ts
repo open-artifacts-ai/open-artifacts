@@ -4,6 +4,7 @@ import { mountBusPage } from "../bus/page.js";
 import { mountReachConfirm } from "../bus/reach-confirm.js";
 import { mountRoleConfirm } from "../bus/role-confirm.js";
 import { mountBus } from "../bus/routes.js";
+import { mountStreamKeyRequests } from "../bus/stream-key-requests.js";
 import { mountEsigning } from "../esigning/routes.js";
 import type { AppEnv } from "../http/middleware.js";
 import { mountOAuth } from "../mcp/oauth.js";
@@ -91,6 +92,7 @@ export function mountRoutes(app: AppType): void {
   mountAdmin(app);
   mountOAuth(app);
   mountBus(app);
+  mountStreamKeyRequests(app);
   mountRoleConfirm(app);
   mountLinkConfirm(app);
   mountReachConfirm(app);

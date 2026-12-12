@@ -53,6 +53,10 @@ export const BUS_ROUTES = {
    * 50). 404 while the bus is off.
    */
   linkReport: "/api/v1/bus/link-report",
+  /** `POST`, machine token (#3998 Slice 3b): `oa-bus keys create` opens a pending stream-key request. Mints nothing. */
+  streamKeyRequests: "/api/v1/bus/stream-keys/requests",
+  /** `POST`, machine token and the request's polling secret: the approved key, once. */
+  streamKeyPoll: "/api/v1/bus/stream-keys/requests/poll",
 } as const;
 
 /** Most remote hosts one batch device-flow approval may provision (#3995). */

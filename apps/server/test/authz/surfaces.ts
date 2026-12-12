@@ -4177,6 +4177,13 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "GET /bus/links/confirm/:token",
   "POST /bus/links/confirm/view",
   "POST /bus/links/confirm",
+  // #3998 Slice 3b: stream key requests (a machine token, checked by the
+  // handler) and their approval page (session of the machine's user, form
+  // token); covered by bus/stream-key-requests.3998.test.ts.
+  "POST /api/v1/bus/stream-keys/requests",
+  "POST /api/v1/bus/stream-keys/requests/poll",
+  "GET /bus/stream-keys/approve/:id",
+  "POST /bus/stream-keys/approve/:id",
   // #1346: an agent's reach proposal (a machine token, checked by the
   // handler) and its confirm page (the same rules); covered by
   // bus/reach.proposals.test.ts.

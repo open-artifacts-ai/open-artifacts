@@ -410,6 +410,10 @@ export const R = {
   busReachProposals: "/api/v1/bus/reach/proposals",
   /** GET (a bus machine token only) -> { creds: { cred, first_linked_at, last_linked_at, last_ref }[], misses: { at, cred, why }[] }: the member's hub link report (#3593), for `oa-bus doctor`. 404 while the bus is off. */
   busLinkReport: "/api/v1/bus/link-report",
+  /** POST StreamKeyRequestInput (a bus machine token only) -> StreamKeyRequestCreated (#3998 Slice 3b): opens a pending, single-use request, about 10 minutes, for a write-only stream key. It mints nothing: a person approves it at `approveUrl` in a browser. 404 while the bus or `artifacts.streams` is off; 429 rate_limited / pending_limit. */
+  busStreamKeyRequests: "/api/v1/bus/stream-keys/requests",
+  /** POST StreamKeyPollInput (a bus machine token and the request's polling secret) -> StreamKeyPollResult: the key is returned once, on the first poll after approval. */
+  busStreamKeyPoll: "/api/v1/bus/stream-keys/requests/poll",
   /** GET -> Settings; PATCH SettingsPatch -> Settings (hosted: spaceManagerMappings, settings.manage, audited settings.space_manager_mappings) */
   settings: "/api/v1/settings",
   /** GET -> LoginSettings (owner or admin); PUT LoginProviderPut { provider, enabled } updates one link-only provider and returns LoginSettings. PUT LoginSettingsPut -> LoginSettings with applying: true (owner only, needs a fresh login; 403 domain_unproven, 409 apply_pending when nothing can apply it or an earlier change is still applying; hosted with the platform gate: the platform applies it and redeploys in about a minute; 403 forbidden { reason: plan_required | google_required | email_codes_on | install_not_serving }, 400 bad_request { reason }, 429 rate_limited, 503 login_unavailable: the change may still take effect, check back before trying again; only a request that never left says nothing changed). #2520 */

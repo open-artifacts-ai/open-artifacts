@@ -13,6 +13,7 @@ import { doctor } from "./commands/doctor.ts";
 import { freehandHello } from "./commands/freehand-hello.ts";
 import { global } from "./commands/global.ts";
 import { install, loginStep } from "./commands/install.ts";
+import { keysCreate } from "./commands/keys.ts";
 import { leads } from "./commands/leads.ts";
 import { link } from "./commands/link.ts";
 import { logs } from "./commands/logs.ts";
@@ -53,6 +54,7 @@ const TERMINAL = new Set([
   "restore",
   "start",
   "stream",
+  "keys",
   "version",
   "help",
 ]);
@@ -277,6 +279,8 @@ async function dispatch(cmd: Command, ctx: Ctx): Promise<number | undefined> {
       );
     case "stream":
       return stream(cmd, ctx);
+    case "keys":
+      return keysCreate(cmd, ctx);
     case "menubar":
       return menubarCommand({ sub: cmd.sub }, ctx);
     case "link":

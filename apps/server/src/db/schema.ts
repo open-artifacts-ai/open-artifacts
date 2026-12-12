@@ -1172,6 +1172,29 @@ export const streamKeys = sqliteTable("stream_keys", {
   revokedAt: integer("revoked_at"),
 });
 
+// #3998 Slice 3b: a pending request for a stream key, made by a bus machine
+// and approved by the person in a browser (migration 0102). sealed_key is the
+// minted key, encrypted, until the CLI claims it.
+export const streamKeyRequests = sqliteTable("stream_key_requests", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  machineId: text("machine_id").notNull(),
+  streamName: text("stream_name").notNull(),
+  label: text("label").notNull(),
+  userCode: text("user_code").notNull().unique(),
+  pollHash: text("poll_hash").notNull().unique(),
+  outcome: text("outcome").notNull().default("pending"),
+  createdAt: integer("created_at").notNull(),
+  expiresAt: integer("expires_at").notNull(),
+  lastPollAt: integer("last_poll_at"),
+  decidedAt: integer("decided_at"),
+  keyId: text("key_id"),
+  sealedKey: text("sealed_key"),
+  claimedAt: integer("claimed_at"),
+});
+
 // #1291 the bus: one row per machine a member approved through the device
 // flow. token_hash is the sha256 of its bus-only `oa_machine_...` token (the
 // token itself is never stored). Revoked rows stay (revoked_at) so the
