@@ -88,6 +88,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "artifacts.relink_agent": false,
       "docs.images": false,
       "onboarding.inspiration_v1": false,
+      "artifacts.react_runtime": false,
     });
   });
 
