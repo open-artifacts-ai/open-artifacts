@@ -26,6 +26,7 @@ export function HtmlArtboardFrame({
   imageBase,
   live,
   active,
+  present = false,
   outline,
   chrome = false,
   scale = 1,
@@ -45,6 +46,8 @@ export function HtmlArtboardFrame({
   imageBase?: string;
   live: boolean;
   active: boolean;
+  /** Present mode: no shield, no outside-click exit; Esc still leaves. */
+  present?: boolean;
   outline?: number;
   /** The html-artboards chrome (shield chip, active ring) is drawn. */
   chrome?: boolean;
@@ -62,20 +65,22 @@ export function HtmlArtboardFrame({
   const frame = useRef<HTMLIFrameElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const showing = live && !!imageBase;
+  const armed = active || present;
   const restore = useRef(onDeactivate);
   restore.current = onDeactivate;
   useEffect(() => {
-    if (active && !showing) restore.current();
-  }, [active, showing]);
+    if (armed && !showing) restore.current();
+  }, [armed, showing]);
   useEffect(() => {
-    if (!active) return;
+    if (!armed) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !event.isComposing) restore.current();
     };
     const onPointer = (event: PointerEvent) => {
       if (
-        event.target instanceof Node &&
-        wrapper.current?.contains(event.target)
+        present ||
+        (event.target instanceof Node &&
+          wrapper.current?.contains(event.target))
       )
         return;
       restore.current();
@@ -104,7 +109,7 @@ export function HtmlArtboardFrame({
       window.removeEventListener("pointerdown", onPointer, true);
       window.removeEventListener("message", onMessage);
     };
-  }, [active, nonce]);
+  }, [armed, present, nonce]);
   // The chip never clips or collides on a board drawn under 140px or zoomed far out.
   const showChip =
     scale >= 0.35 && (width === undefined || width * scale >= 140);
@@ -170,7 +175,7 @@ export function HtmlArtboardFrame({
         src={withShellNonce(new URL(file, imageBase).href, nonce)}
         className="block size-full border-0 bg-white"
       />
-      {!active && (
+      {!armed && (
         // biome-ignore lint/a11y/noStaticElementInteractions: a pointer-only shield; the board's name button is the keyboard route to selection.
         // biome-ignore lint/a11y/useKeyWithClickEvents: see above.
         <div

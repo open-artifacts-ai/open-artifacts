@@ -82,6 +82,7 @@ import {
   type MeasuredDraft,
 } from "./DesignMeasuredDialog";
 import { DesignPageDialog } from "./DesignPageDialog";
+import { DesignPresentStage } from "./DesignPresentStage";
 import { DesignSaveErrorBar } from "./DesignSaveErrorBar";
 import {
   DESIGN_ZOOM_MAX,
@@ -475,24 +476,31 @@ export function DesignCanvas({
   const htmlEnabled = designOn && htmlFlagOn;
   const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
+  const [presenting, setPresenting] = useState(false);
+  const [presentIndex, setPresentIndex] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a frame stays active only on the page it was activated on.
-  useEffect(() => setActiveHtml(undefined), [page?.id]);
+  useEffect(() => {
+    setActiveHtml(undefined);
+    setPresenting(false);
+  }, [page?.id]);
   // Without an image base no iframe can mount, so no board counts as live.
-  const liveHtml = imageBase
-    ? liveHtmlArtboards(
-        artboards.flatMap((board, index) =>
-          isDesignHtmlArtboard(board)
-            ? [{ id: board.id, rect: rects[index] }]
-            : [],
-        ),
-        {
-          ...viewport,
-          width: canvas.current?.clientWidth || 1200,
-          height: canvas.current?.clientHeight || 800,
-        },
-        activeHtml,
-      )
-    : new Set<string>();
+  // Present mounts its own single frame, so the canvas frees all of its own.
+  const liveHtml =
+    imageBase && !presenting
+      ? liveHtmlArtboards(
+          artboards.flatMap((board, index) =>
+            isDesignHtmlArtboard(board)
+              ? [{ id: board.id, rect: rects[index] }]
+              : [],
+          ),
+          {
+            ...viewport,
+            width: canvas.current?.clientWidth || 1200,
+            height: canvas.current?.clientHeight || 800,
+          },
+          activeHtml,
+        )
+      : new Set<string>();
   const htmlCount = artboards.filter(isDesignHtmlArtboard).length;
   const liveOrder = [...liveHtml];
   const selectedArtboard =
@@ -3838,6 +3846,16 @@ export function DesignCanvas({
                           fit={() => setCamera(undefined)}
                         />
                       ),
+                      onPresent: artboards.length
+                        ? () => {
+                            const at = artboards.findIndex(
+                              ({ id }) => id === selectedArtboard,
+                            );
+                            setActiveHtml(undefined);
+                            setPresentIndex(Math.max(at, 0));
+                            setPresenting(true);
+                          }
+                        : undefined,
                     }
                   : undefined
               }
@@ -4469,6 +4487,57 @@ export function DesignCanvas({
         >
           {saveErrorBar}
           {workspaceView}
+          {presenting && artboards.length > 0 && (
+            <DesignPresentStage
+              boards={artboards.map((board, index) => ({
+                id: board.id,
+                name: board.name,
+                width: rects[index].width,
+                height: rects[index].height,
+              }))}
+              index={presentIndex}
+              compact={compact}
+              onIndex={setPresentIndex}
+              onExit={() => setPresenting(false)}
+              renderBoard={(shown) => {
+                const board = artboards.find(({ id }) => id === shown.id);
+                if (!board) return null;
+                return isDesignHtmlArtboard(board) ? (
+                  <HtmlArtboardFrame
+                    id={board.id}
+                    name={board.name}
+                    file={
+                      designHtmlServedPath(native, board.src) ??
+                      designHtmlFilePath(board.src)
+                    }
+                    height={shown.height}
+                    imageBase={imageBase}
+                    live={true}
+                    active={false}
+                    present
+                    onSelect={() => {}}
+                    onActivate={() => {}}
+                    onDeactivate={() => setPresenting(false)}
+                  />
+                ) : (
+                  <ArtboardContent
+                    artboard={modelForBoard(board)}
+                    height={shown.height}
+                    elements={native.elements}
+                    projection={projection}
+                    appearance={shownAppearance}
+                    styles={native.styles}
+                    artifactId={artifactId}
+                    imageVersion={assetVersion ?? version}
+                    imageBase={imageBase}
+                    imagePreviews={imagePreviews}
+                    version={version}
+                    onSelect={() => {}}
+                  />
+                );
+              }}
+            />
+          )}
         </div>
       ) : (
         workspaceView

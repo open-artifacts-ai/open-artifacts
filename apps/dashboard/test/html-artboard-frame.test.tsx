@@ -202,3 +202,28 @@ it("chrome off: a non-live board keeps the plain placeholder", () => {
     "DIV",
   );
 });
+
+it("present: no shield, an outside pointerdown does not leave, Escape does", () => {
+  const onDeactivate = vi.fn();
+  render(
+    <HtmlArtboardFrame
+      id="b1"
+      name="Hero"
+      file="design/artboards/hero.html"
+      height={400}
+      imageBase={BASE}
+      live
+      active={false}
+      present
+      onSelect={vi.fn()}
+      onActivate={vi.fn()}
+      onDeactivate={onDeactivate}
+    />,
+  );
+  expect(shield()).toBeNull();
+  expect(frame()).not.toBeNull();
+  fireEvent.pointerDown(document.body);
+  expect(onDeactivate).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onDeactivate).toHaveBeenCalledTimes(1);
+});

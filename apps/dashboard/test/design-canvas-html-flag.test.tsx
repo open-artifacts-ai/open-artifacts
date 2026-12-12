@@ -382,7 +382,9 @@ it("draws the floating pill with Select, Hand and zoom in order when both flags 
     a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
   expect(order(select, hand)).toBeTruthy();
   expect(order(hand, zoom)).toBeTruthy();
-  expect(container.querySelector("[data-design-tool='present']")).toBeNull();
+  const presentButton = container.querySelector("[data-design-tool='present']");
+  expect(presentButton).not.toBeNull();
+  expect(order(zoom, presentButton as Node)).toBeTruthy();
   expect(screen.getByRole("group", { name: "Canvas controls" })).toBeTruthy();
 });
 
@@ -490,4 +492,63 @@ it("flag on: the compact virtualization hint is one short line", () => {
   const hint = container.querySelector(HINT_VIRT);
   expect(hint?.hasAttribute("data-compact")).toBe(true);
   expect(hint?.textContent).toBe(`${live} / 20 live iframes (cap 12)`);
+});
+
+const STAGE = "[data-design-present-stage]";
+const POS = "[data-design-present-position]";
+const present = () =>
+  fireEvent.click(screen.getByRole("button", { name: /Present/ }));
+const stageFrames = () => document.querySelectorAll(`${STAGE} iframe`);
+
+it("present: the stage mounts one frame, the canvas frees its own, and the first board is the selected one", () => {
+  const { container } = mount(both);
+  expect(container.querySelectorAll("iframe")).toHaveLength(1);
+  present();
+  const stage = document.querySelector(STAGE);
+  expect(stage?.getAttribute("role")).toBe("dialog");
+  expect(stage?.getAttribute("aria-label")).toBe("Present");
+  expect(stageFrames()).toHaveLength(1);
+  expect(container.querySelectorAll("iframe")).toHaveLength(0);
+  expect(stage?.querySelector("[data-html-shield]")).toBeNull();
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  expect(
+    document.querySelector("[data-design-present-bar]")?.textContent,
+  ).toContain("Hero (320×200)");
+});
+
+it("present: the arrows, Home and End step and Esc leaves, restoring the canvas frames", () => {
+  const { container } = mount(both);
+  present();
+  fireEvent.click(
+    document.querySelector("[data-design-present-next]") as Element,
+  );
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  expect(stageFrames()).toHaveLength(0);
+  fireEvent.keyDown(document, { key: "ArrowLeft" });
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  fireEvent.keyDown(document, { key: "End" });
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  fireEvent.keyDown(document, { key: "Home" });
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  fireEvent.keyDown(document, { key: "ArrowRight" });
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(container.querySelectorAll("iframe")).toHaveLength(1);
+});
+
+it("present: a pointerdown on the bar does not exit, and the frame's Escape does", () => {
+  mount(both);
+  present();
+  fireEvent.pointerDown(
+    document.querySelector("[data-design-present-bar]") as Element,
+  );
+  expect(document.querySelector(STAGE)).not.toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+});
+
+it("present: no Present button with the html flag off", () => {
+  mount({ "design.enabled": true });
+  expect(screen.queryByRole("button", { name: /Present/ })).toBeNull();
 });
