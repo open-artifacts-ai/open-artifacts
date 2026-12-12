@@ -74,6 +74,7 @@ export function HtmlArtboardFrame({
   const armed = active || present;
   // The last touch release, to pair two taps by their event timeStamps.
   const lastTap = useRef<{ t: number; x: number; y: number }>(undefined);
+  const downAt = useRef<{ x: number; y: number }>(undefined);
   const restore = useRef(onDeactivate);
   restore.current = onDeactivate;
   useEffect(() => {
@@ -191,10 +192,28 @@ export function HtmlArtboardFrame({
           className={`absolute inset-0${chrome ? " cursor-grab" : ""}`}
           onClick={onSelect}
           onDoubleClick={() => onActivate(id)}
+          onPointerDown={
+            chrome && compact
+              ? (event) => {
+                  downAt.current = { x: event.clientX, y: event.clientY };
+                }
+              : undefined
+          }
           onPointerUp={
             chrome && compact
               ? (event) => {
                   if (event.pointerType !== "touch") return;
+                  const down = downAt.current;
+                  downAt.current = undefined;
+                  if (
+                    down &&
+                    Math.hypot(event.clientX - down.x, event.clientY - down.y) >
+                      DOUBLE_TAP_PX
+                  ) {
+                    // A pan or pinch release, not a tap.
+                    lastTap.current = undefined;
+                    return;
+                  }
                   const previous = lastTap.current;
                   const near =
                     previous &&

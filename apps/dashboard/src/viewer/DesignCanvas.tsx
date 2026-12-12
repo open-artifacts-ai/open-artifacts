@@ -560,7 +560,7 @@ export function DesignCanvas({
   const toggleAskRef = useRef(toggleAsk);
   toggleAskRef.current = toggleAsk;
   useEffect(() => {
-    if (!askAllowed) {
+    if (!askAllowed || presenting) {
       setAskAnchor(null);
       return;
     }
@@ -577,7 +577,7 @@ export function DesignCanvas({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [askAllowed]);
+  }, [askAllowed, presenting]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: leaving the captured workspace scope cancels measurement.
   useEffect(() => {
@@ -4634,6 +4634,7 @@ export function DesignCanvas({
         <div
           className="absolute inset-0 flex flex-col"
           style={editingDefinition ? { visibility: "hidden" } : undefined}
+          inert={presenting}
         >
           {saveErrorBar}
           {workspaceView}

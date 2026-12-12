@@ -6,7 +6,13 @@ import {
   type Me,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { createEvent, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
 import { DesignCanvas } from "../src/viewer/DesignCanvas";
@@ -553,11 +559,20 @@ it("present: no Present button with the html flag off", () => {
   expect(screen.queryByRole("button", { name: /Present/ })).toBeNull();
 });
 
-const touchTap = (el: Element, timeStamp: number) => {
+const touchTap = (el: Element, timeStamp: number, x = 5, downX = x) => {
+  fireEvent(
+    el,
+    createEvent.pointerDown(el, {
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: downX,
+      clientY: 5,
+    }),
+  );
   const event = createEvent.pointerUp(el, {
     pointerType: "touch",
     isPrimary: true,
-    clientX: 5,
+    clientX: x,
     clientY: 5,
   });
   Object.defineProperty(event, "timeStamp", { value: timeStamp });
@@ -605,6 +620,77 @@ it("phone: one board fits, the stepper moves, tap twice shows the Done bar and D
   fireEvent.click(container.querySelector("[data-design-done]") as HTMLElement);
   expect(container.querySelector("[data-html-shield]")).not.toBeNull();
   expect(container.querySelector("[data-design-done-bar]")).toBeNull();
+});
+
+it("phone: a release after finger travel, or a second tap far away, is not a double tap", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  const shield = container.querySelector("[data-html-shield]") as Element;
+  touchTap(shield, 100, 80, 5);
+  touchTap(shield, 200, 80);
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+  touchTap(shield, 300, 5);
+  touchTap(shield, 400, 30);
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+});
+
+it("present: the workspace is inert, Tab stays in the stage, focus returns on exit, Cmd+J does nothing", () => {
+  const { container } = mount(both);
+  const opener = screen.getByRole("button", { name: /Present/ });
+  opener.focus();
+  fireEvent.click(opener);
+  expect(
+    (container.querySelector("[data-design-workspace]") as HTMLElement).closest(
+      "[inert]",
+    ),
+  ).not.toBeNull();
+  const next = document.querySelector(
+    "[data-design-present-next]",
+  ) as HTMLElement;
+  next.focus();
+  fireEvent.keyDown(document, { key: "Tab" });
+  expect(document.querySelector(STAGE)?.contains(document.activeElement)).toBe(
+    true,
+  );
+  fireEvent.keyDown(window, { key: "j", metaKey: true });
+  expect(document.querySelector("[data-design-ask-composer]")).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});
+
+it("present: leaving fullscreen exits", async () => {
+  let fullscreen: Element | null = null;
+  Object.defineProperty(document, "fullscreenElement", {
+    configurable: true,
+    get: () => fullscreen,
+  });
+  Object.defineProperty(HTMLElement.prototype, "requestFullscreen", {
+    configurable: true,
+    value(this: Element) {
+      fullscreen = this;
+      return Promise.resolve();
+    },
+  });
+  try {
+    mount(both);
+    present();
+    await act(async () => {});
+    expect(document.querySelector(STAGE)).not.toBeNull();
+    fullscreen = null;
+    fireEvent(document, new Event("fullscreenchange"));
+    expect(document.querySelector(STAGE)).toBeNull();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen");
+  }
 });
 
 it("phone: a conflict still renders the save error bar", () => {

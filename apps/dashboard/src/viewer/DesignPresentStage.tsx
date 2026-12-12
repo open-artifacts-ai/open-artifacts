@@ -57,8 +57,12 @@ export function DesignPresentStage({
     return () => window.removeEventListener("resize", onResize);
   }, []);
   useLayoutEffect(() => {
-    stage.current?.focus();
     const el = stage.current;
+    const opener =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    el?.focus();
     let entered = false;
     const onFullscreen = () => {
       if (entered && document.fullscreenElement !== el) latest.current.onExit();
@@ -72,12 +76,38 @@ export function DesignPresentStage({
       .catch(() => {});
     return () => {
       document.removeEventListener("fullscreenchange", onFullscreen);
+      if (opener?.isConnected) opener.focus();
       if (document.fullscreenElement === el)
         void document.exitFullscreen?.()?.catch(() => {});
     };
   }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Tab" && !event.defaultPrevented) {
+        // Keep focus inside the modal stage: cycle its enabled buttons.
+        const stops = Array.from(
+          stage.current?.querySelectorAll<HTMLElement>(
+            "button:not(:disabled)",
+          ) ?? [],
+        );
+        const first = stops[0];
+        const lastStop = stops[stops.length - 1];
+        const here = document.activeElement;
+        if (!first || !lastStop) {
+          event.preventDefault();
+          stage.current?.focus();
+        } else if (!stage.current?.contains(here) || here === stage.current) {
+          event.preventDefault();
+          (event.shiftKey ? lastStop : first).focus();
+        } else if (event.shiftKey && here === first) {
+          event.preventDefault();
+          lastStop.focus();
+        } else if (!event.shiftKey && here === lastStop) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (
         event.defaultPrevented ||
         event.isComposing ||
