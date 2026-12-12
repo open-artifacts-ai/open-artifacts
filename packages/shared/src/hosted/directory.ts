@@ -240,6 +240,7 @@ export const AuditActionSchema = z.enum([
   "folder.make",
   "folder.rename",
   "folder.move",
+  "memory.always_on_change",
   "folder.merge",
   "folder.merge_undo",
   "folder.share",

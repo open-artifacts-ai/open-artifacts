@@ -2,17 +2,25 @@ import type {
   ForgetMemoryInput,
   ForgetMemoryOutput,
   Member,
+  MemoryAlwaysOnToggleOutput,
   SaveMemoryInput,
   SaveMemoryOutput,
 } from "@oa/shared";
+import { viewerPath } from "@oa/shared";
 import type { Env } from "../env.js";
+import { ApiError, appOrigin } from "../http/errors.js";
+import { logWarn } from "../log.js";
 import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
 import {
+  demoteMemoryAlwaysOn,
+  findPendingMemoryAlwaysOnProposal,
   forgetMemory as forgetMemoryCore,
+  memoryItemForAlwaysOnToggle,
   type RequestCaller,
   saveMemoryCore,
 } from "../page-reads/index.js";
 import type { AgentAttr } from "./agent-usage.js";
+import { audit, userActor } from "./audit.js";
 import {
   attachAlwaysOnConfirmCard,
   withdrawRejectedMemoryAlwaysOnCards,
@@ -139,4 +147,95 @@ export async function forgetMemory(
   if (batchAt !== undefined)
     await withdrawRejectedMemoryAlwaysOnCards(env, out.id, batchAt);
   return out;
+}
+
+/**
+ * #4478: the owner's row-menu Always-on toggle. `alwaysOn: true` goes through
+ * the same save path agents use, so it opens the Ask card and the budget checks
+ * run exactly as for an agent proposal (the rule stays off until the owner
+ * confirms there); a repeat while one is pending returns that same card. `false`
+ * demotes at once, withdraws any pending proposal and its Ask card, and leaves
+ * every other memory alone.
+ * Only the owner's own memory resolves; anyone else gets the same not-found.
+ */
+export async function setMemoryAlwaysOn(
+  env: Env,
+  user: Member,
+  id: string,
+  alwaysOn: boolean,
+  ctx?: Ctx,
+): Promise<MemoryAlwaysOnToggleOutput> {
+  const item = await memoryItemForAlwaysOnToggle(env, user.id, id);
+  if (!item) throw new ApiError("not_found", "Not found");
+  if (alwaysOn && item.alwaysOn) return { id, alwaysOn: true };
+  // A proposal is already pending: hand back its existing Ask card so a second
+  // Make Always-on opens nothing new (no version saved, no second card).
+  if (alwaysOn && item.pending) {
+    const open = await findPendingMemoryAlwaysOnProposal(env, user.id, id);
+    return {
+      id,
+      alwaysOn: false,
+      ...(open
+        ? {
+            proposal: {
+              proposalId: open.id,
+              status: "pending" as const,
+              artifactId: open.askArtifactId,
+              threadId: open.threadId,
+              commentId: open.commentId,
+              url: `${appOrigin(env)}${viewerPath(open.askArtifactId)}?thread=${encodeURIComponent(open.threadId)}`,
+            },
+          }
+        : {}),
+    };
+  }
+  if (!alwaysOn && !item.alwaysOn && !item.pending)
+    return { id, alwaysOn: false };
+  if (!alwaysOn) {
+    // The safety action: a dedicated demote gated on live membership only.
+    const at = await demoteMemoryAlwaysOn(env, user.id, id, (when) =>
+      audit(
+        env,
+        "memory.always_on_change",
+        { type: "artifact", id },
+        userActor(user.id),
+        { spaceId: user.id, detail: { to: "off" }, when },
+      ),
+    );
+    await withdrawRejectedMemoryAlwaysOnCards(env, id, at);
+    return { id, alwaysOn: false };
+  }
+  const res = await saveMemory(
+    env,
+    user,
+    {
+      id,
+      title: item.title,
+      summary: item.summary,
+      body: item.body,
+      expectedVersion: item.version,
+      alwaysOn,
+      ...(item.project ? { project: item.project } : {}),
+    } as never,
+    null,
+    ctx,
+  );
+  // The proposal's own record is the Ask card; the audit row follows the save.
+  // A failed audit insert is logged, never a 500 on a change that stands.
+  try {
+    await audit(
+      env,
+      "memory.always_on_change",
+      { type: "artifact", id },
+      userActor(user.id),
+      { spaceId: user.id, detail: { to: "proposed" } },
+    ).run();
+  } catch (error) {
+    logWarn("memory_always_on_audit_failed", error, { artifactId: id });
+  }
+  return {
+    id,
+    alwaysOn: false,
+    ...(res.alwaysOnProposal ? { proposal: res.alwaysOnProposal } : {}),
+  };
 }

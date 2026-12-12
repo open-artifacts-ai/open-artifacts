@@ -1196,6 +1196,14 @@ export type MoveArtifactFolderInput = z.infer<
   typeof MoveArtifactFolderInputSchema
 >;
 
+/** POST R.memoryAlwaysOn(id): the row menu's Always-on toggle (#4478). */
+export const MemoryAlwaysOnToggleInputSchema = z.strictObject({
+  alwaysOn: z.boolean(),
+});
+export type MemoryAlwaysOnToggleInput = z.infer<
+  typeof MemoryAlwaysOnToggleInputSchema
+>;
+
 /** POST R.suggestFolder: smart non-sealed folder suggestions for publishing/filing (#1499 Slice 2A). */
 export const SuggestFolderInputSchema = z.strictObject({
   title: z.string().max(200).optional(),
