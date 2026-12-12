@@ -18,12 +18,16 @@ import { arts, calls, installHarness, mount, server, wait } from "./harness";
 installHarness();
 installClock();
 
-function flag(on: boolean, extra: Record<string, boolean> = {}) {
+function flag(
+  on: boolean,
+  extra: Record<string, boolean> = {},
+  docs: "on" | "needs_paid" | undefined = "on",
+) {
   server.use(
     http.get("*/api/v1/me", () =>
       HttpResponse.json({
         ...fixtures.me,
-        instance: { ...fixtures.me.instance, docs: "on" },
+        instance: { ...fixtures.me.instance, docs },
         flags: {
           ...DEFAULT_RUNTIME_FLAGS,
           [APP_COMMAND_PALETTE_FLAG]: on,
@@ -368,5 +372,138 @@ describe("Cmd/Ctrl+K and the Tiptap editor", () => {
     cmdK(link, { shiftKey: true });
     expect(dialog()).not.toBeNull();
     link.remove();
+  });
+});
+
+describe("Quick actions run the + New menu's real flows, under its gates", () => {
+  const ALL = { "slides.enabled": true, "design.enabled": true };
+  const openAtRest = async () => {
+    await searchBox();
+    await screen.findByRole("button", { name: "Open command palette" });
+    cmdK();
+    await screen.findAllByRole("option");
+  };
+  const quickRow = (name: RegExp) => screen.findByRole("option", { name });
+  const queryRow = (name: RegExp) => screen.queryByRole("option", { name });
+  // Quick actions beyond the first four show when the query narrows them.
+  const find = async (q: string) => {
+    fireEvent.change(input(), { target: { value: q } });
+  };
+
+  it("shows New Doc, New Slides, New Design and New Folder at rest when every gate is open", async () => {
+    flag(true, ALL);
+    mount("/");
+    await openAtRest();
+    for (const name of [
+      /^New Doc/,
+      /^New Slides/,
+      /^New Design/,
+      /^New Folder/,
+    ])
+      expect(await quickRow(name)).toBeInTheDocument();
+  });
+
+  it("hides each action its flag or access gates, as the + New menu does", async () => {
+    flag(
+      true,
+      {
+        "slides.enabled": false,
+        "design.enabled": false,
+        "folders.enabled": false,
+      },
+      "needs_paid",
+    );
+    mount("/");
+    await openAtRest();
+    await find("new");
+    await wait(PALETTE_DEBOUNCE_MS);
+    for (const name of [
+      /^New Doc/,
+      /^New Slides/,
+      /^New Design/,
+      /^New Folder/,
+    ])
+      expect(queryRow(name)).toBeNull();
+    expect(queryRow(/^Upload files/)).toBeNull();
+    await find("upload");
+    expect(await quickRow(/^Upload files/)).toBeInTheDocument();
+  });
+
+  it("New Doc POSTs a doc and opens it", async () => {
+    flag(true, ALL);
+    const router = mount("/");
+    const posts = calls("POST");
+    await openAtRest();
+    fireEvent.click(await quickRow(/^New Doc/));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toMatch(/^\/a\//),
+    );
+    const made = posts.find((c) => c.path === R.artifacts);
+    expect(made?.body).toMatchObject({ format: "doc", title: "Untitled" });
+    expect(dialog()).toBeNull();
+  });
+
+  it("New Slides POSTs a starter deck and opens it", async () => {
+    flag(true, ALL);
+    const router = mount("/");
+    const posts = calls("POST");
+    await openAtRest();
+    fireEvent.click(await quickRow(/^New Slides/));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toMatch(/^\/a\//),
+    );
+    expect(posts.find((c) => c.path === R.artifacts)?.body).toMatchObject({
+      format: "slides",
+      title: "Untitled slides",
+    });
+  });
+
+  it("New Design POSTs /api/v1/design and opens the canvas", async () => {
+    flag(true, ALL);
+    const bodies: unknown[] = [];
+    server.use(
+      http.post("*/api/v1/design", async ({ request }) => {
+        bodies.push(await request.json());
+        return HttpResponse.json(
+          {
+            format: "design",
+            id: "DsgPalette000001",
+            version: 1,
+            url: "https://example.test/a/DsgPalette000001",
+          },
+          { status: 201 },
+        );
+      }),
+    );
+    const router = mount("/");
+    await openAtRest();
+    fireEvent.click(await quickRow(/^New Design/));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/a/DsgPalette000001"),
+    );
+    expect(bodies[0]).toMatchObject({
+      title: "Untitled design",
+      template: "blank",
+    });
+  });
+
+  it("New Folder opens the Library's New folder dialog", async () => {
+    flag(true, ALL);
+    mount("/");
+    await openAtRest();
+    fireEvent.click(await quickRow(/^New Folder/));
+    expect(await screen.findByLabelText("Folder name")).toBeInTheDocument();
+    expect(dialog()).toBeNull();
+  });
+
+  it("Upload files opens the Library's file picker", async () => {
+    flag(true, ALL);
+    mount("/");
+    await openAtRest();
+    const picker = await screen.findByTestId("sidebar-create-upload-files");
+    const click = vi.spyOn(picker, "click");
+    await find("upload");
+    fireEvent.click(await quickRow(/^Upload files/));
+    expect(click).toHaveBeenCalledOnce();
   });
 });

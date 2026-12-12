@@ -61,8 +61,10 @@ export type PaletteGroup = {
 export type PaletteAccess = {
   guest: boolean;
   canUseBus: boolean;
-  canCreate: boolean;
-  docsOn: boolean;
+  /** What the + New menu would offer here (its own gates, #4513). */
+  canCreateArtifacts: boolean;
+  canCreateFolder: boolean;
+  docs?: "on" | "needs_paid";
   foldersEnabled: boolean;
   slidesEnabled: boolean;
   designEnabled: boolean;
@@ -167,32 +169,80 @@ export function navItems(
 
 export type QuickActionHandlers = {
   newDoc: () => void;
+  newSlides: () => void;
+  newDesign: () => void;
+  /** Present only where the Library shell can open its New folder dialog. */
+  newFolder?: () => void;
+  /** Present only where the Library shell can open its file picker. */
+  upload?: () => void;
   toggleTheme: () => void;
 };
 
-/** Quick actions: creating needs a member who may create; theme is for anyone. */
+/**
+ * Quick actions, in the DoR's order, each under the gate the + New menu puts on
+ * it: Doc (docs on), Slides (`slides.enabled`), Design (`design.enabled`), New
+ * folder (`folders.enabled`, may create folders, shell present), Upload (may
+ * create, shell present). Theme is for anyone.
+ */
 export function quickActionItems(
   a: PaletteAccess,
   h: QuickActionHandlers,
 ): PaletteItem[] {
   const out: PaletteItem[] = [];
-  if (a.canCreate && a.docsOn)
-    out.push({
-      id: "qa-doc",
-      kind: "action",
-      icon: "plus",
-      title: "New Doc",
-      sub: "Start a collaborative document",
-      run: () => h.newDoc(),
-    });
-  out.push({
-    id: "qa-theme",
-    kind: "action",
-    icon: "theme",
-    title: "Toggle Light / Dark theme",
-    sub: "Switch appearance",
-    run: () => h.toggleTheme(),
-  });
+  const row = (
+    id: string,
+    icon: IconName,
+    title: string,
+    sub: string,
+    run: () => void,
+  ) => out.push({ id, kind: "action", icon, title, sub, run });
+  if (a.canCreateArtifacts && a.docs === "on")
+    row(
+      "qa-doc",
+      "plus",
+      "New Doc",
+      "Start a collaborative document",
+      h.newDoc,
+    );
+  if (a.canCreateArtifacts && a.slidesEnabled)
+    row(
+      "qa-slides",
+      "plus",
+      "New Slides",
+      "Create a presentation deck",
+      h.newSlides,
+    );
+  if (a.canCreateArtifacts && a.designEnabled)
+    row(
+      "qa-design",
+      "plus",
+      "New Design",
+      "Open an HTML artboard canvas",
+      h.newDesign,
+    );
+  if (a.foldersEnabled && a.canCreateFolder && h.newFolder)
+    row(
+      "qa-folder",
+      "folder",
+      "New Folder",
+      "Organize artifacts in your library",
+      h.newFolder,
+    );
+  if (a.canCreateArtifacts && h.upload)
+    row(
+      "qa-upload",
+      "pdf",
+      "Upload files",
+      "Import PDF, HTML, Markdown, or images",
+      h.upload,
+    );
+  row(
+    "qa-theme",
+    "theme",
+    "Toggle Light / Dark theme",
+    "Switch appearance",
+    h.toggleTheme,
+  );
   return out;
 }
 

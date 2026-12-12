@@ -6,14 +6,16 @@ import {
   navItems,
   type PaletteAccess,
   type PaletteItem,
+  type QuickActionHandlers,
   quickActionItems,
 } from "../src/palette/groups";
 
 const ACCESS: PaletteAccess = {
   guest: false,
   canUseBus: true,
-  canCreate: true,
-  docsOn: true,
+  canCreateArtifacts: true,
+  canCreateFolder: true,
+  docs: "on",
   foldersEnabled: true,
   slidesEnabled: true,
   designEnabled: true,
@@ -131,13 +133,51 @@ describe("access and flag gates", () => {
     );
   });
 
-  it("creating needs a member who may create", () => {
-    const h = { newDoc: () => {}, toggleTheme: () => {} };
-    expect(quickActionItems(ACCESS, h).map((q) => q.title)).toContain(
+  const H: QuickActionHandlers = {
+    newDoc: () => {},
+    newSlides: () => {},
+    newDesign: () => {},
+    newFolder: () => {},
+    upload: () => {},
+    toggleTheme: () => {},
+  };
+  const quick = (a: PaletteAccess, h = H) =>
+    quickActionItems(a, h).map((q) => q.title);
+
+  it("Quick actions come in the DoR's order, each under its + New menu gate", () => {
+    expect(quick(ACCESS)).toEqual([
       "New Doc",
+      "New Slides",
+      "New Design",
+      "New Folder",
+      "Upload files",
+      "Toggle Light / Dark theme",
+    ]);
+    expect(quick({ ...ACCESS, docs: "needs_paid" })).not.toContain("New Doc");
+    expect(quick({ ...ACCESS, docs: undefined })).not.toContain("New Doc");
+    expect(quick({ ...ACCESS, slidesEnabled: false })).not.toContain(
+      "New Slides",
     );
+    expect(quick({ ...ACCESS, designEnabled: false })).not.toContain(
+      "New Design",
+    );
+    expect(quick({ ...ACCESS, foldersEnabled: false })).not.toContain(
+      "New Folder",
+    );
+    expect(quick({ ...ACCESS, canCreateFolder: false })).not.toContain(
+      "New Folder",
+    );
+    expect(quick(ACCESS, { ...H, newFolder: undefined })).not.toContain(
+      "New Folder",
+    );
+    expect(quick(ACCESS, { ...H, upload: undefined })).not.toContain(
+      "Upload files",
+    );
+  });
+
+  it("a member who may not create artifacts gets only the theme toggle", () => {
     expect(
-      quickActionItems({ ...ACCESS, canCreate: false }, h).map((q) => q.title),
-    ).not.toContain("New Doc");
+      quick({ ...ACCESS, canCreateArtifacts: false, canCreateFolder: false }),
+    ).toEqual(["Toggle Light / Dark theme"]);
   });
 });

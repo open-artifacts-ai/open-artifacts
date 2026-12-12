@@ -1,39 +1,7 @@
 // #4513: the few things the palette does itself rather than by navigating.
 import { PdfExportResultSchema, PublishResultSchema, R } from "@oa/shared";
-import type { QueryClient } from "@tanstack/react-query";
 import { ApiClientError, api } from "../api/client";
 import { toast } from "../layout/toast";
-import { markFresh, NEW_DOC_TOAST } from "../viewer/doc/fresh";
-
-/** The same POST the Library's "New doc" makes, then opens it. */
-export async function createDocFromPalette(
-  qc: QueryClient,
-  go: (path: string) => void,
-  title = "Untitled",
-) {
-  try {
-    const made = await api.send(
-      "POST",
-      R.artifacts,
-      { format: "doc", title: title.slice(0, 200) || "Untitled", content: "" },
-      PublishResultSchema,
-    );
-    void qc.invalidateQueries({ queryKey: ["artifacts"] });
-    markFresh(made.id);
-    go(`/a/${made.id}`);
-    toast({
-      title: "Type a title, then press Enter to start writing.",
-      tone: "neutral",
-      id: NEW_DOC_TOAST,
-    });
-  } catch (e) {
-    toast({
-      title: "Couldn't create the doc.",
-      description: e instanceof Error ? e.message : undefined,
-      tone: "danger",
-    });
-  }
-}
 
 /** Session-only, like the OS preference it overrides: no stored setting exists. */
 export function toggleTheme() {

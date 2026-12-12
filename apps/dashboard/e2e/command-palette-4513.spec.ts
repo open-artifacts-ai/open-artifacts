@@ -9,6 +9,9 @@ import { expect, type Page, test } from "@playwright/test";
 
 const LANDING = "Cd5fGhJkLm6nPqRs";
 const ON = "flags=app.command_palette";
+// Every + New gate open, so Quick actions match the DoR (docs on needs ?mock=newdoc).
+const FULL =
+  "mock=newdoc&flags=app.command_palette,slides.enabled,design.enabled";
 const OFF = "flags=app.command_palette=false";
 const SHOTS = process.env.OA_4513_SHOTS_DIR;
 
@@ -152,6 +155,32 @@ test.describe("app.command_palette ON", () => {
     );
   });
 
+  test("Quick actions follow the + New gates: all four with every flag on, none of them without", async ({
+    page,
+  }) => {
+    await page.goto(`/?${FULL}`);
+    await openPalette(page);
+    for (const name of ["New Doc", "New Slides", "New Design", "New Folder"])
+      await expect(
+        palette(page).getByRole("option", { name: new RegExp(`^${name}`) }),
+      ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.goto(`/?${ON}`);
+    await openPalette(page);
+    await expect(
+      palette(page).getByRole("option", { name: /^New (Doc|Slides|Design)/ }),
+    ).toHaveCount(0);
+  });
+
+  test("New Folder opens the Library's dialog", async ({ page }) => {
+    await page.goto(`/?${FULL}`);
+    await openPalette(page);
+    await palette(page)
+      .getByRole("option", { name: /^New Folder/ })
+      .click();
+    await expect(page.getByLabel("Folder name")).toBeVisible();
+  });
+
   test("a scrim click closes it", async ({ page }) => {
     await page.goto(`/?${ON}`);
     await openPalette(page);
@@ -233,7 +262,7 @@ for (const [size, vp] of Object.entries(SIZES)) {
         await expect(palette(page).getByRole("option").first()).toBeVisible();
       };
       test("closed, recent, filtered", async ({ page }) => {
-        await page.goto(`/?${ON}`);
+        await page.goto(`/?${FULL}`);
         await expect(
           page.getByRole("button", {
             name:
@@ -250,7 +279,7 @@ for (const [size, vp] of Object.entries(SIZES)) {
         await snap(page, `app-${size}-${scheme}-filtered`);
       });
       test("viewer", async ({ page }) => {
-        await page.goto(`/a/${LANDING}?${ON}`);
+        await page.goto(`/a/${LANDING}?${FULL}`);
         await expect(
           page.getByRole("heading", { name: "Landing page" }),
         ).toBeVisible();

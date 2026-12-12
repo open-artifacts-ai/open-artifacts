@@ -17,11 +17,16 @@ import { api } from "../api/client";
 import { useTopFolders } from "../api/folders";
 import { useFlag, useOptionalFlag } from "../api/useFlag";
 import { useMe } from "../auth/useMe";
+import {
+  useCreateDesign,
+  useCreateDoc,
+  useCreateSlides,
+} from "../library/CreateArtifactMenu";
 import { canMeCreate } from "../library/NewDoc";
 import { Snippet } from "../library/Snippet";
 import { relativeTime } from "../library/time";
 import { useLibraryQuery } from "../library/useLibraryQuery";
-import { createDocFromPalette, toggleTheme } from "./actions";
+import { toggleTheme } from "./actions";
 import { desktopProviders } from "./desktop";
 import {
   artifactItem,
@@ -43,6 +48,7 @@ import {
   dismissPalette,
   mountPaletteHost,
   togglePalette,
+  useCreateHost,
   usePaletteState,
   useViewerActions,
 } from "./store";
@@ -65,8 +71,43 @@ function PaletteGate() {
   return state.status === "authed" ? <PaletteRoot me={state.me} /> : null;
 }
 
+/** What creating needs: the Library shell's context, and the real create flows. */
+type PaletteCreate = {
+  docs?: "on" | "needs_paid";
+  canCreateArtifacts: boolean;
+  canCreateFolder: boolean;
+  newDoc: (title?: string) => void;
+  newSlides: () => void;
+  newDesign: () => void;
+  newFolder?: () => void;
+  upload?: () => void;
+};
+
 function PaletteRoot({ me }: { me: Me }) {
   const { open } = usePaletteState();
+  // Where + New would create: the Library shell's context, else the caller's default.
+  const host = useCreateHost();
+  const canCreate = canMeCreate(me);
+  const where = host ?? {
+    docs: canCreate ? me.instance.docs : undefined,
+    canCreateArtifacts: canCreate,
+    canCreateFolder: false,
+  };
+  // The same create flows the + New menu runs. They live here, not in the dialog,
+  // so a create (and Design's move-confirm) outlives the palette closing.
+  const doc = useCreateDoc(where);
+  const slides = useCreateSlides(where);
+  const design = useCreateDesign(where);
+  const create: PaletteCreate = {
+    docs: where.docs,
+    canCreateArtifacts: where.canCreateArtifacts !== false,
+    canCreateFolder: where.canCreateFolder !== false && host !== null,
+    newDoc: (title) => void doc.createDoc(title),
+    newSlides: () => void slides.createSlides(),
+    newDesign: () => void design.createDesign(),
+    newFolder: host?.onNewFolder,
+    upload: host?.onUploadFiles,
+  };
   useEffect(() => mountPaletteHost(), []);
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -80,7 +121,12 @@ function PaletteRoot({ me }: { me: Me }) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-  return open ? <CommandPalette me={me} /> : null;
+  return (
+    <>
+      {open ? <CommandPalette me={me} create={create} /> : null}
+      {design.folderConfirm}
+    </>
+  );
 }
 
 function Highlight({ text, q }: { text: string; q: string }): ReactNode {
@@ -175,7 +221,7 @@ function Row({
   );
 }
 
-function CommandPalette({ me }: { me: Me }) {
+function CommandPalette({ me, create }: { me: Me; create: PaletteCreate }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const mac = useMemo(isMacPlatform, []);
@@ -200,8 +246,9 @@ function CommandPalette({ me }: { me: Me }) {
   const access: PaletteAccess = {
     guest,
     canUseBus: canUseBus(me),
-    canCreate: canMeCreate(me),
-    docsOn: me.instance.docs === "on",
+    canCreateArtifacts: create.canCreateArtifacts,
+    canCreateFolder: create.canCreateFolder,
+    docs: create.docs,
     // Guests never see internal folders.
     foldersEnabled: foldersEnabled && !guest,
     slidesEnabled,
@@ -307,7 +354,11 @@ function CommandPalette({ me }: { me: Me }) {
       desktop: desktopRows,
       nav: navItems(access, me.inbox?.needsYou),
       quick: quickActionItems(access, {
-        newDoc: () => void createDocFromPalette(qc, go),
+        newDoc: () => create.newDoc(),
+        newSlides: create.newSlides,
+        newDesign: create.newDesign,
+        newFolder: create.newFolder,
+        upload: create.upload,
         toggleTheme,
       }),
     });
@@ -327,14 +378,14 @@ function CommandPalette({ me }: { me: Me }) {
         href: `/search?q=${encodeURIComponent(trimmed)}`,
       },
     ];
-    if (access.canCreate && access.docsOn && trimmed)
+    if (access.canCreateArtifacts && access.docs === "on" && trimmed)
       rows.push({
         id: "fb-new",
         kind: "fallback",
         icon: "plus",
         title: `Create new Doc "${label}"`,
         sub: "Start a blank document with this title",
-        run: () => void createDocFromPalette(qc, go, trimmed),
+        run: () => create.newDoc(trimmed),
       });
     return rows;
   })();

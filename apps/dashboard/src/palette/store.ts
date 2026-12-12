@@ -3,6 +3,7 @@
 // so a flag-off install can never open it, whoever asks (a hint, the iframe
 // relay, a key).
 import { useSyncExternalStore } from "react";
+import type { CreateArtifactMenuSharedProps } from "../library/CreateArtifactMenu";
 
 export type ViewerAction = {
   id: string;
@@ -92,3 +93,32 @@ export function togglePalette(opener?: HTMLElement | null) {
   if (state.open) dismissPalette();
   else openPalette(opener);
 }
+
+/**
+ * Where the Library shell would create things right now (its space, open folder
+ * and what the caller may create), registered by the shell while it is on
+ * screen. Null elsewhere (the artifact viewer), where the palette creates at the
+ * caller's default space. The same props the + New menu takes.
+ */
+export type CreateHost = Pick<
+  CreateArtifactMenuSharedProps,
+  | "docs"
+  | "canCreateArtifacts"
+  | "canCreateFolder"
+  | "spaceId"
+  | "folderId"
+  | "folderName"
+  | "onUploadFiles"
+  | "onNewFolder"
+>;
+let createHost: CreateHost | null = null;
+export function setCreateHost(next: CreateHost | null) {
+  createHost = next;
+  emit();
+}
+export const useCreateHost = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => createHost,
+    () => createHost,
+  );

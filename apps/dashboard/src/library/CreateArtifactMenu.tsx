@@ -386,74 +386,82 @@ export function useCreateDesign({
   };
 }
 
-function useCreateArtifactItems(
-  props: CreateArtifactMenuSharedProps,
-  onSelectClose: () => void,
+/**
+ * Creates a blank Doc (in the target space and folder when given) and opens it.
+ * Shared by the + New menus and the command palette (#4513). A needs_paid
+ * instance never creates: it calls `props.onGate` or `openGate` instead.
+ */
+export function useCreateDoc(
+  props: Pick<
+    CreateArtifactMenuSharedProps,
+    "docs" | "spaceId" | "folderId" | "onGate"
+  >,
+  openGate: () => void = () => {},
 ) {
-  const slidesEnabled = useFlag("slides.enabled");
-  const foldersEnabled = useFlag("folders.enabled");
-  const designEnabled = useOptionalFlag("design.enabled");
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [itemBusy, setBusy] = useState(false);
-  const [docsGateOpen, setDocsGateOpen] = useState(false);
-  const {
-    createDesign,
-    busy: designBusy,
-    pendingFolderConfirm,
-    setPendingFolderConfirm,
-  } = useCreateDesign(props);
-  const busy = itemBusy || designBusy;
-  const canCreateArtifacts = props.canCreateArtifacts !== false;
-
-  const createDoc = useCallback(async () => {
-    if (props.docs === "needs_paid") {
-      if (props.onGate) {
-        props.onGate();
-        toast({
-          title: "New doc is off on this instance. The note says why.",
-          tone: "warning",
-        });
-      } else {
-        setDocsGateOpen(true);
+  const [busy, setBusy] = useState(false);
+  const createDoc = useCallback(
+    async (title = "Untitled") => {
+      if (props.docs === "needs_paid") {
+        if (props.onGate) {
+          props.onGate();
+          toast({
+            title: "New doc is off on this instance. The note says why.",
+            tone: "warning",
+          });
+        } else {
+          openGate();
+        }
+        return;
       }
-      return;
-    }
-    if (busy) return;
-    setBusy(true);
-    try {
-      const made = await api.send(
-        "POST",
-        R.artifacts,
-        {
-          format: "doc",
-          title: "Untitled",
-          content: "",
-          ...(props.spaceId ? { spaceId: props.spaceId } : {}),
-          ...(props.folderId ? { folderId: props.folderId } : {}),
-        },
-        PublishResultSchema,
-      );
-      void qc.invalidateQueries({ queryKey: ["artifacts"] });
-      if (props.folderId) void qc.invalidateQueries({ queryKey: ["folders"] });
-      markFresh(made.id);
-      await navigate({ to: `/a/${made.id}` } as never);
-      toast({
-        title: "Type a title, then press Enter to start writing.",
-        tone: "neutral",
-        id: NEW_DOC_TOAST,
-      });
-    } catch (e) {
-      toast({
-        title: "Couldn't create the doc.",
-        description: e instanceof Error ? e.message : undefined,
-        tone: "danger",
-      });
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, navigate, props, qc]);
+      if (busy) return;
+      setBusy(true);
+      try {
+        const made = await api.send(
+          "POST",
+          R.artifacts,
+          {
+            format: "doc",
+            title,
+            content: "",
+            ...(props.spaceId ? { spaceId: props.spaceId } : {}),
+            ...(props.folderId ? { folderId: props.folderId } : {}),
+          },
+          PublishResultSchema,
+        );
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        if (props.folderId)
+          void qc.invalidateQueries({ queryKey: ["folders"] });
+        markFresh(made.id);
+        await navigate({ to: `/a/${made.id}` } as never);
+        toast({
+          title: "Type a title, then press Enter to start writing.",
+          tone: "neutral",
+          id: NEW_DOC_TOAST,
+        });
+      } catch (e) {
+        toast({
+          title: "Couldn't create the doc.",
+          description: e instanceof Error ? e.message : undefined,
+          tone: "danger",
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, navigate, openGate, props, qc],
+  );
+  return { createDoc, busy };
+}
 
+/** Creates a starter Slides deck and opens it (shared with the command palette, #4513). */
+export function useCreateSlides(
+  props: Pick<CreateArtifactMenuSharedProps, "spaceId" | "folderId">,
+) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
   const createSlides = useCallback(async () => {
     if (busy) return;
     setBusy(true);
@@ -495,6 +503,29 @@ function useCreateArtifactItems(
       setBusy(false);
     }
   }, [busy, navigate, props.folderId, props.spaceId, qc]);
+  return { createSlides, busy };
+}
+
+function useCreateArtifactItems(
+  props: CreateArtifactMenuSharedProps,
+  onSelectClose: () => void,
+) {
+  const slidesEnabled = useFlag("slides.enabled");
+  const foldersEnabled = useFlag("folders.enabled");
+  const designEnabled = useOptionalFlag("design.enabled");
+  const [docsGateOpen, setDocsGateOpen] = useState(false);
+  const { createDoc, busy: docBusy } = useCreateDoc(props, () =>
+    setDocsGateOpen(true),
+  );
+  const { createSlides, busy: slidesBusy } = useCreateSlides(props);
+  const {
+    createDesign,
+    busy: designBusy,
+    pendingFolderConfirm,
+    setPendingFolderConfirm,
+  } = useCreateDesign(props);
+  const busy = docBusy || slidesBusy || designBusy;
+  const canCreateArtifacts = props.canCreateArtifacts !== false;
 
   const primaryItems = useMemo<MenuItemDef[]>(() => {
     if (!canCreateArtifacts) return [];
