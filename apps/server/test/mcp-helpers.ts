@@ -23,6 +23,7 @@ export const TOOLS = [
   "design_undo",
   "publish_artifact",
   "create_upload",
+  "append_upload_chunk",
   "attach_artifact",
   "detach_artifact",
   "get_artifact",

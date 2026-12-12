@@ -2073,6 +2073,48 @@ export const SURFACES: readonly Surface[] = [
     })),
     "data",
   ),
+  // #4263: a chunk goes to the caller's own upload (artifacts.react_runtime is
+  // on in the matrix). Reserve one on the artifact first: a caller refused
+  // there is refused here, and one who may upload sends its one byte.
+  mcp(
+    "append_upload_chunk",
+    "upload",
+    async (base: string, cred: Cred, id: string, io?: ProbeIO) => {
+      if (!cred.token) return "deny" as const;
+      const made = await callTool(io, base, cred, "create_upload", {
+        artifactId: id,
+        path: "probe.txt",
+        size: 1,
+        contentType: "text/plain",
+      });
+      if (DENY_MCP.has(made.http)) return "deny" as const;
+      const uploadId = (made.structured as { uploadId?: string } | undefined)
+        ?.uploadId;
+      if (made.isError || !uploadId) {
+        if (
+          made.http === 200 &&
+          /^(not_found|space_forbidden)\b/.test(made.text)
+        )
+          return "deny" as const;
+        throw new Unexpected(
+          `append_upload_chunk: ${made.http} ${made.text.slice(0, 200)}`,
+        );
+      }
+      const o = await callTool(io, base, cred, "append_upload_chunk", {
+        uploadId,
+        index: 0,
+        data: "x",
+        encoding: "utf8",
+        final: true,
+      });
+      if (DENY_MCP.has(o.http)) return "deny" as const;
+      if (o.http === 200 && !o.isError) return "allow" as const;
+      throw new Unexpected(
+        `append_upload_chunk: ${o.http} ${o.text.slice(0, 200)}`,
+      );
+    },
+    "data",
+  ),
   mcp(
     "list_chat",
     "comments.read",
@@ -2371,6 +2413,8 @@ export type OrgReal = {
   busRoleProposalId: string;
   /** An enrolled device owned by the caller in the local matrix. */
   subscriptionId: string;
+  /** #4453: an iPhone (APNs device) owned by the caller in the local matrix. */
+  apnsDeviceId: string;
   /** #4145 Slice 2: a saved inbox filter owned by the caller in the local matrix. */
   inboxFilterId: string;
   /** An address nobody holds (an invite). */
@@ -2672,6 +2716,25 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
     real: {
       req: () => ({ path: "", body: {} }),
       allow: badRequest,
+    },
+  },
+  // #4453 Slice 2: the caller's own iPhones (mobile.apns_push on and the APNS_*
+  // secrets set in the matrix env). A real write only touches their own rows.
+  "POST /api/v1/me/push/apns": {
+    refuse: {
+      req: async () => ({ path: "", body: {} }),
+      allow: badRequest,
+    },
+    real: {
+      req: () => ({ path: "", body: {} }),
+      allow: badRequest,
+    },
+  },
+  "DELETE /api/v1/me/push/apns/:id": {
+    real: {
+      needs: ["apnsDeviceId"],
+      req: (r) => ({ path: `/api/v1/me/push/apns/${r.apnsDeviceId}` }),
+      allow: ok(204),
     },
   },
   "PATCH /api/v1/me/push/subscriptions/:id": {
@@ -3458,6 +3521,26 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(200),
     },
   },
+  // #4478: the owner's Always-on toggle on a memory row. The matrix world runs
+  // with memory.enabled off (MEMORY_OFF), where this route answers 404 to
+  // every caller, so every cell must read "deny"; the owner-only rule is
+  // covered with memory on by test/memory-always-on-toggle.4478.test.ts.
+  "POST /api/v1/artifacts/:id/memory-always-on": {
+    refuse: {
+      req: async () => ({
+        path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
+        body: { alwaysOn: false },
+      }),
+      allow: badRequest,
+    },
+    real: {
+      req: () => ({
+        path: `/api/v1/artifacts/${SOME_ID}/memory-always-on`,
+        body: { alwaysOn: false },
+      }),
+      allow: ok(200),
+    },
+  },
   "POST /api/v1/artifacts/:id/folder": {
     refuse: invalid(),
     real: {
@@ -3741,6 +3824,9 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["POST /api/v1/me/push/test", U, [200, 404]],
   ["GET /api/v1/me/push/subscriptions", U, [200, 404]],
   ["POST /api/v1/me/push/subscriptions", U],
+  ["GET /api/v1/me/push/apns", U, [200]],
+  ["POST /api/v1/me/push/apns", U],
+  ["DELETE /api/v1/me/push/apns/:id", U],
   ["PATCH /api/v1/me/push/subscriptions/:id", U],
   ["DELETE /api/v1/me/push/subscriptions/:id", U],
   ["GET /api/v1/members", org("members.manage"), [200]],
@@ -3789,6 +3875,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PUT /api/v1/folders/:id/shares", U],
   ["DELETE /api/v1/folders/:id/shares/:email", U],
   ["POST /api/v1/artifacts/:id/folder", U],
+  ["POST /api/v1/artifacts/:id/memory-always-on", U],
   // #3929: unpin drops the caller's own pin row only (no page access needed).
   ["DELETE /api/v1/artifacts/:id/pin", U],
   ["GET /api/v1/spaces", U, [200]],

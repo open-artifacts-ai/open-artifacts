@@ -1,5 +1,47 @@
 # Changelog
 
+## [0.455.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.454.0...v0.455.0) (2026-12-12)
+
+
+### Features
+
+* **memory:** Always-on toggle in the row menu and nested project in the rail ([#4478](https://github.com/open-artifacts-ai/open-artifacts/issues/4478)) ([#4494](https://github.com/open-artifacts-ai/open-artifacts/issues/4494)) ([4bfa330](https://github.com/open-artifacts-ai/open-artifacts/commit/4bfa33089329fa8bcf9b9b6c326988a3589e26c8))
+
+## [0.454.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.453.1...v0.454.0) (2026-12-12)
+
+
+### Features
+
+* **design:** content-addressed HTML artboard files and higher caps ([#4422](https://github.com/open-artifacts-ai/open-artifacts/issues/4422)) ([#4495](https://github.com/open-artifacts-ai/open-artifacts/issues/4495)) ([2566332](https://github.com/open-artifacts-ai/open-artifacts/commit/2566332d9d0263d8cd9d790db62448daeb9f7831))
+
+## [0.453.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.453.0...v0.453.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **thumbs:** wait for SVG image load before shooting ([#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263)) ([#4499](https://github.com/open-artifacts-ai/open-artifacts/issues/4499)) ([da67664](https://github.com/open-artifacts-ai/open-artifacts/commit/da67664fea3e8eb5c899854f8d85a58bd952974c))
+
+## [0.453.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.452.0...v0.453.0) (2026-12-12)
+
+
+### Features
+
+* **push:** APNs device registration and delivery bridge behind mobile.apns_push ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 2) ([#4477](https://github.com/open-artifacts-ai/open-artifacts/issues/4477)) ([4ee48e8](https://github.com/open-artifacts-ai/open-artifacts/commit/4ee48e88eb693848f7eefd080abeb1f794f004a9))
+
+## [0.452.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.451.0...v0.452.0) (2026-12-12)
+
+
+### Features
+
+* **import:** chunked MCP upload, Markdown relative/raster images, importKey, SVG thumbnails ([#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263) Slice 2) ([#4432](https://github.com/open-artifacts-ai/open-artifacts/issues/4432)) ([ea7eb87](https://github.com/open-artifacts-ai/open-artifacts/commit/ea7eb87030ec4d224f104fcdc76966df3ceff505))
+
+## [0.451.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.450.1...v0.451.0) (2026-12-12)
+
+
+### Features
+
+* **docs:** tracked image suggestions and edit_doc image blocks for Images in Docs ([#4400](https://github.com/open-artifacts-ai/open-artifacts/issues/4400) Slice 3) ([#4469](https://github.com/open-artifacts-ai/open-artifacts/issues/4469)) ([af58762](https://github.com/open-artifacts-ai/open-artifacts/commit/af58762e39601346434514197c46f4f9c9d6698a))
+
 ## [0.450.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.450.0...v0.450.1) (2026-12-12)
 
 

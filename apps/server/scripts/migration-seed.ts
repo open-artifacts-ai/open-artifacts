@@ -49,6 +49,7 @@ export const SHAPE = {
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
   reserved_artifacts: 1_000,
   uploads: 100_000,
+  upload_chunks: 300, // #4263: chunks of the few uploads still being sent
   user_words: 12_000,
   user_word_vectors: 6_000,
   artifact_asks: 3_000, // asks are rare: about one live artifact in a hundred
@@ -69,6 +70,7 @@ export const SHAPE = {
   memory_always_on_proposals: 500, // #1218: pending/decided always-on confirmation ask-card bindings
   member_index_outbox: 200, // #849: addresses a users change queued; drained within minutes
   gateway_grants: 500, // #849: MCP gateway grants an install has seen
+  apns_devices: 1_000, // #4453: an iPhone for some members who signed the iOS app in
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -143,6 +145,8 @@ export interface Ctx {
   groups: { id: string; email: string }[];
   /** Bus machine ids already written (bus_machine_updates points at them). */
   busMachines: string[];
+  /** Ids of uploads written and not yet received (upload_chunks point at them). */
+  openUploads: string[];
   /** Signature request ids already written (signature_parties/events point at them). */
   signatureRequests: string[];
   /** Signature party ids already written (signature_events may point at them). */
@@ -580,6 +584,9 @@ export const RULES: Record<string, Rule> = {
       const a = c.artifacts[i % c.artifacts.length];
       if (!a) return null;
       const id = c.id("up");
+      const consumed = c.rand() < 0.95 ? 1 : 0;
+      const receivedAt = c.rand() < 0.97 ? c.time() : null;
+      if (!consumed && receivedAt === null) c.openUploads.push(id);
       return {
         id,
         artifact_id: a.id,
@@ -589,8 +596,23 @@ export const RULES: Record<string, Rule> = {
         content_type: c.pick(["text/html", "image/png", "application/pdf"]),
         path: c.pick(["index.html", "img/a.png", "doc.pdf"]),
         created_at: c.time(),
-        consumed: c.rand() < 0.95 ? 1 : 0,
-        received_at: c.rand() < 0.97 ? c.time() : null,
+        consumed,
+        received_at: receivedAt,
+      };
+    },
+  },
+  upload_chunks: {
+    rows: (c) => Math.min(c.count("upload_chunks"), c.openUploads.length),
+    // One chunk 0 per open upload (distinct primary keys).
+    row(i, c) {
+      const id = c.openUploads[i];
+      if (!id) return null;
+      return {
+        upload_id: id,
+        idx: 0,
+        r2_key: `uploads/${id}.parts/0`,
+        size: 1 + c.int(98_304),
+        created_at: c.time(),
       };
     },
   },
@@ -1204,6 +1226,24 @@ export const RULES: Record<string, Rule> = {
         label: null,
         needs_you: 1,
         updates: c.int(2),
+        created_at: c.time(),
+        last_sent_at: null,
+      };
+    },
+  },
+  apns_devices: {
+    rows: (c) => Math.min(c.count("apns_devices"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        id: c.id("ad"),
+        user_id: u.id,
+        device_token: c.id("tok").padEnd(64, "a"),
+        environment: "production",
+        bundle_id: "ai.openartifacts.app",
+        label: null,
+        installation_id: null,
         created_at: c.time(),
         last_sent_at: null,
       };
@@ -1894,6 +1934,7 @@ function context(scale: number, nativeDesign: boolean): Ctx {
     users: [],
     photoMessages: [],
     sharedSpaces: [],
+    openUploads: [],
     artifacts: [],
     groups: [],
     busMachines: [],

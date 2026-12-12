@@ -4,8 +4,10 @@ import {
   DESIGN_ELEMENT_HISTORY_LIMIT,
   DESIGN_SOURCE,
   DesignComponentError,
+  DesignHtmlBlobPathSchema,
   dataWritersWarning,
-  designHtmlBytes,
+  designHtmlBlobs,
+  designHtmlInlineBytes,
   type Format,
   type Member,
   newId,
@@ -96,6 +98,7 @@ import { requireSpaces } from "../services/spaces.js";
 import { MAX_ATTACHMENTS_PER_PAGE } from "./attachments.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { callerNow, sameUserSql } from "./guard.js";
+import { artifactByImportKey } from "./import-keys.js";
 import { clearMemoryAlwaysOnStmts, versionWrittenGuard } from "./memory.js";
 import {
   isScopeCap,
@@ -438,6 +441,22 @@ type DesignWrite = {
  * still unconsumed, evaluated before the consume statement), so a lost race
  * writes nothing: 404 if the artifact is gone, 409 if an upload was used.
  */
+/** Same files by path, size, type and content digest (digest-less entries never match). */
+function sameContent(a: ManifestEntry[], b: ManifestEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  const old = new Map(a.map((e) => [e.path, e]));
+  return b.every((e) => {
+    const o = old.get(e.path);
+    return (
+      o !== undefined &&
+      e.digest !== undefined &&
+      o.digest === e.digest &&
+      o.size === e.size &&
+      o.contentType === e.contentType
+    );
+  });
+}
+
 export async function publishNative(
   env: Env,
   user: Member,
@@ -576,6 +595,56 @@ export async function publishNative(
   /** #3828: the existing page's chat follows its comments setting (null chat). */
   let followsComments = false;
   const newComments = commentsSettingOf(input.comments);
+  // #4263 importKey: refused while artifacts.react_runtime is off; a key this
+  // owner already bound publishes a new version of that artifact.
+  const importKey = input.importKey;
+  let importHit: string | null = null;
+  if (importKey !== undefined) {
+    if (design)
+      throw new ApiError("bad_request", "importKey is not for Design.", {
+        path: "importKey",
+        reason: "not_for_design",
+      });
+    const { requireImportKeys } = await import("../services/import-keys.js");
+    await requireImportKeys(env, callerOf(user), ctx);
+    const hit = await artifactByImportKey(env, user.id, importKey);
+    if (hit?.trashed)
+      throw new ApiError(
+        "conflict",
+        `importKey belongs to ${hit.id}, which is in the trash. Restore it with undelete_artifact, then publish again.`,
+        { path: "importKey", reason: "import_key_trashed", id: hit.id },
+      );
+    if (hit) {
+      if (input.id !== undefined && input.id !== hit.id) {
+        // A fresh create_upload reservation of this owner (no page yet) with
+        // a held key lands as a new version of the key's artifact: its
+        // uploads move there, so the chunks are not sent again.
+        const res = await db
+          .prepare(
+            `select 1 from reserved_artifacts r where r.id = ? and r.user_id = ?
+               and not exists (select 1 from artifacts a where a.id = r.id)`,
+          )
+          .bind(input.id, user.id)
+          .first();
+        if (res)
+          await db
+            .prepare(
+              "update uploads set artifact_id = ? where artifact_id = ? and user_id = ? and consumed = 0",
+            )
+            .bind(hit.id, input.id, user.id)
+            .run();
+        else
+          throw new ApiError(
+            "conflict",
+            `importKey already belongs to ${hit.id}. Publish with id ${hit.id} (create_upload with artifactId ${hit.id} for uploads) to add a version, or use another importKey.`,
+            { path: "importKey", reason: "import_key_taken", id: hit.id },
+          );
+      }
+      importHit = hit.id;
+      input = { ...input, id: hit.id };
+      mode = "any";
+    }
+  }
   if (input.id === undefined) {
     if (mode === "version") throw notFound();
     id = design?.creationId ?? newId();
@@ -634,6 +703,12 @@ export async function publishNative(
           "Slides are disabled on this install.",
         );
       create = false;
+      if (importKey !== undefined && importHit === null)
+        throw new ApiError(
+          "bad_request",
+          "importKey binds when an artifact is created. Leave id out (or use a reserved id) to create it, or drop importKey to publish a version.",
+          { path: "importKey", reason: "import_key_on_existing" },
+        );
       prevOwnerId = a.ownerId;
       prevTitle = a.title;
       prevSlug = a.slug;
@@ -938,6 +1013,31 @@ export async function publishNative(
     presenterNotes: input.presenterNotes,
   });
   mark();
+  // #4263: an importKey re-publish of byte-identical content (same entry,
+  // format and per-file digests, no title or visibility change) writes no
+  // version: the existing one is the answer, so a rerun adds none.
+  if (importHit !== null && !create && !design && uploadIds.length === 0) {
+    const cur = await db
+      .prepare(
+        `select v.entry, v.manifest, ${VERSION_FORMAT_STORAGE}
+         from versions v join artifacts a on a.id = v.artifact_id
+         where v.artifact_id = ? and v.version = ?`,
+      )
+      .bind(id, seen)
+      .first<{ entry: string; manifest: string } & VersionFormatStorage>();
+    const same =
+      cur !== null &&
+      (input.title === undefined || input.title === prevTitle) &&
+      (input.visibility === undefined ||
+        input.visibility === prior.visibility) &&
+      cur.entry === plan.entry &&
+      decodeVersionFormat(cur) === plan.format &&
+      sameContent(JSON.parse(cur.manifest) as ManifestEntry[], manifest);
+    if (same) {
+      if (written.length) await later(ctx, env.FILES.delete(written));
+      return { id, version: seen, url: appOrigin(env) + viewerPath(id) };
+    }
+  }
   // The inline content is in R2 now: drop the plan's copies so they don't
   // stay reachable through the D1 batch and enqueue awaits below.
   plan.files.length = 0;
@@ -1017,8 +1117,8 @@ export async function publishNative(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only, import_key)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${skipCreateWg ? "" : guard}${reservationGuard}`,
         )
@@ -1048,6 +1148,7 @@ export async function publishNative(
           now,
           folderIn,
           attach ? 1 : 0,
+          importKey ?? null,
           ...(links ? [spaceId] : []),
           ...role.params,
           ...(folderIn ? [folderIn, spaceId] : []),
@@ -1332,6 +1433,16 @@ export async function publishNative(
       if (version === undefined) throw e;
     }
     if (isScopeCap(e)) throw scopeFullRefusal("this version");
+    if (
+      importKey !== undefined &&
+      (msg.includes("artifacts.import_key") ||
+        msg.includes("idx_artifacts_owner_import_key"))
+    )
+      throw new ApiError(
+        "conflict",
+        "importKey was claimed by another publish at the same time. Publish again: it will add a version to that artifact.",
+        { path: "importKey", reason: "import_key_taken" },
+      );
     if (msg.includes("UNIQUE constraint failed: artifacts.id"))
       throw new ApiError(
         "conflict",
@@ -1647,6 +1758,17 @@ export async function restoreVersionWithOpts(
             "This version's HTML Artboards are incomplete.",
             htmlIssue,
           );
+        const held = new Map(files.map((file) => [file.path, file]));
+        for (const path of designHtmlBlobs(native.html?.value).keys()) {
+          const file = held.get(path);
+          const sha = path.slice("design/artboards/".length, -".html".length);
+          if (!file || (file.digest !== undefined && file.digest !== sha))
+            throw new ApiError(
+              "bad_request",
+              "This version's HTML Artboards are incomplete.",
+              { reason: "design_html_file_missing", path },
+            );
+        }
         try {
           projectDesignComponents(native);
         } catch (error) {
@@ -1660,7 +1782,8 @@ export async function restoreVersionWithOpts(
         const retainedRenderBytes = files.reduce(
           (bytes, file) =>
             file.path === DESIGN_SOURCE ||
-            file.path.startsWith("design/assets/")
+            file.path.startsWith("design/assets/") ||
+            DesignHtmlBlobPathSchema.safeParse(file.path).success
               ? bytes
               : bytes + file.size,
           0,
@@ -1671,7 +1794,7 @@ export async function restoreVersionWithOpts(
             [DESIGN_SOURCE]: JSON.stringify({ ...target, native }, null, 2),
           },
           retainedRenderBytes,
-          designHtmlBytes(native.html?.value),
+          designHtmlInlineBytes(native.html?.value),
         );
         for (const file of files) {
           if (file.path !== DESIGN_SOURCE)

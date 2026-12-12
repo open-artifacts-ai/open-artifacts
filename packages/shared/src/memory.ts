@@ -459,6 +459,26 @@ export interface MemoryCloseMatch {
   summary: string;
 }
 
+/** #4478: result of the row menu's Always-on toggle. */
+export const MemoryAlwaysOnToggleOutputSchema = z.object({
+  id: z.string(),
+  alwaysOn: z.boolean(),
+  /** Set when a confirmation card is open for this memory (the owner decides there). */
+  proposal: z
+    .object({
+      proposalId: z.string(),
+      status: z.literal("pending"),
+      artifactId: z.string(),
+      threadId: z.string(),
+      commentId: z.string(),
+      url: z.string(),
+    })
+    .optional(),
+});
+export type MemoryAlwaysOnToggleOutput = z.infer<
+  typeof MemoryAlwaysOnToggleOutputSchema
+>;
+
 /** Pending always-on confirmation Ask card reference returned by `save_memory`. */
 export interface MemoryAlwaysOnProposalRef {
   proposalId: string;

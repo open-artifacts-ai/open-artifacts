@@ -22,6 +22,7 @@ import { requireFreeStorage } from "../billing/caps.js";
 import { refuseViewOnly } from "../billing/plan.js";
 import type { Env } from "../env.js";
 import { ApiError, appOrigin } from "../http/errors.js";
+import { purgeUploadChunks } from "../page-reads/index.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
 import { sha256Sink } from "../util/digest.js";
 
@@ -203,6 +204,8 @@ export async function putUpload(
   sig: string,
   req: Request,
   now = Date.now(),
+  /** #4263: the body is the joined chunks of append_upload_chunk (the only PUT that may land on an upload that holds chunks). */
+  chunked = false,
 ): Promise<void> {
   if (!isId(uploadId) || !/^\d{1,12}$/.test(exp) || !sig) throw notFound();
   if (Number(exp) * 1000 <= now) throw notFound();
@@ -251,10 +254,15 @@ export async function putUpload(
   // Unsized: refuse an over-cap instance before storing anything (re-checked on the measured bytes below).
   if (measure) await requireFreeStorage(env, Number(len));
   // Write-once: claim the slot atomically (received_at = -1 while in flight).
+  // A signed PUT never lands on an upload that already holds chunks (#4263).
   const claim = await env.DB.prepare(
-    "update uploads set received_at = -1 where id = ? and received_at is null and consumed = 0",
+    `update uploads set received_at = -1 where id = ? and received_at is null and consumed = 0${
+      chunked
+        ? ""
+        : " and not exists (select 1 from upload_chunks where upload_id = ?)"
+    }`,
   )
-    .bind(uploadId)
+    .bind(...(chunked ? [uploadId] : [uploadId, uploadId]))
     .run();
   if (!claim.meta.changes)
     throw new ApiError(
@@ -355,6 +363,11 @@ export async function sweepUploads(env: Env, now: number): Promise<number> {
     .bind(cutoff, SWEEP_BATCH)
     .all<{ id: string; r2_key: string }>();
   if (results.length) {
+    // #4263: the chunk parts (objects and rows) of these uploads go first.
+    await purgeUploadChunks(
+      env,
+      results.map((r) => r.id),
+    );
     await env.FILES.delete(results.map((r) => r.r2_key));
     await db
       .prepare(

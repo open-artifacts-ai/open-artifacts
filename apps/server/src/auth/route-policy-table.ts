@@ -6,6 +6,8 @@ import {
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
+  MOBILE_APNS_PUSH_FLAG,
+  REACT_RUNTIME_FLAG,
   RELINK_AGENT_FLAG,
   type RuntimeFlagKey,
   SLIDES_MANUAL_EDIT_FLAG,
@@ -225,6 +227,22 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "POST /api/v1/me/push/subscriptions": { user: "the caller" },
   "PATCH /api/v1/me/push/subscriptions/:id": { user: "the caller" },
   "DELETE /api/v1/me/push/subscriptions/:id": { user: "the caller" },
+  // #4453 Slice 2: the caller's own iPhones (Apple Push). 404 while mobile.apns_push is off.
+  // The handler also answers 404 without the APNS_* secrets, and takes only a
+  // signed-in browser session or a full-access personal token (never a
+  // read-only token, which the gate above refuses first).
+  "GET /api/v1/me/push/apns": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
+  "POST /api/v1/me/push/apns": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
+  "DELETE /api/v1/me/push/apns/:id": {
+    user: "the caller",
+    runtimeFlag: MOBILE_APNS_PUSH_FLAG,
+  },
   "GET /api/v1/members": { org: "members.manage" },
   "POST /api/v1/members": { org: "members.manage" },
   "PATCH /api/v1/members/:id": { org: "members.manage" },
@@ -442,6 +460,10 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // P3 T10 (404 without the spaces feature); the service checks the target
   // space (publishTarget).
   [`POST ${ARTS}/move`]: art("move", signedIn),
+  // #4478: the owner's Always-on toggle on a memory row (service: the caller's own memory only).
+  [`POST ${ARTS}/memory-always-on`]: {
+    user: "owner of the memory (the service reads only the caller's own memory)",
+  },
   // #1499: same-space page filing into/out of a folder (no plan/spaces gate in My Artifacts).
   [`POST ${ARTS}/folder`]: {
     user: "owner of My Artifacts, or Manager of the space (the service)",
@@ -1001,6 +1023,11 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   design_undo: art("publish"),
   publish_artifact: { org: "artifact.create" },
   create_upload: { user: "authorizes the target artifact itself" },
+  // #4263: only the upload's creator (the service); 404 while artifacts.react_runtime is off.
+  append_upload_chunk: {
+    user: "the upload's creator only (the service)",
+    runtimeFlag: REACT_RUNTIME_FLAG,
+  },
   get_artifact: art("view"),
   // #4363: the service authorizes edit on parentId and read on artifactId
   // (share on an attachment-only one); off, a clean disabled error.

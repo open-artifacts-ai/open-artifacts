@@ -30,6 +30,7 @@ import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import type { StoredActor, StoredComment } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
+import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import { isOutsideUser } from "./mention-guards.js";
 import { queueMentionPush, queuePush } from "./push.js";
@@ -184,6 +185,11 @@ export async function writeInboxItems(
       .bind(JSON.stringify([...new Set(pushes.map((r) => r.userId))]))
       .all<{ user_id: string }>();
     const hasDevice = new Set(enrolled.results.map((r) => r.user_id));
+    // #4453: an iPhone counts as a device while APNs is on (none otherwise).
+    for (const id of await apnsDeviceUsers(env, [
+      ...new Set(pushes.map((r) => r.userId)),
+    ]))
+      hasDevice.add(id);
     for (const r of pushes) {
       if (!hasDevice.has(r.userId)) continue;
       const item = {

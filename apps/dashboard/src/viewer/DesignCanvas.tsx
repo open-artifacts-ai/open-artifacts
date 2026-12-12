@@ -2,6 +2,7 @@ import {
   DESIGN_HTML_ARTBOARDS_FLAG,
   DESIGN_HYBRID_CSS,
   DESIGN_POSITION_LIMIT,
+  DESIGN_PRIMITIVE_MAX_BOARDS,
   DESIGN_SURFACE_CSS,
   type DesignAppearance,
   DesignAppearanceSchema,
@@ -19,6 +20,8 @@ import {
   designAppearanceField,
   designBoardPath,
   designElementField,
+  designHtmlFilePath,
+  designHtmlServedPath,
   designPath,
   isDesignHtmlArtboard,
   projectDesignComponents,
@@ -1023,7 +1026,11 @@ export function DesignCanvas({
     .flatMap(({ boards }) => boards)
     .reduce((count, board) => count + visibleLayers(board).length, 0);
   const boardLimit =
-    pages.reduce((count, entry) => count + entry.boards.length, 0) >= 12;
+    pages.reduce(
+      (count, entry) =>
+        count + entry.boards.filter(({ kind }) => kind !== "html").length,
+      0,
+    ) >= DESIGN_PRIMITIVE_MAX_BOARDS;
   const components = native.components?.value;
   const componentRevision = native.components?.revision ?? null;
   const componentRevisions = {
@@ -3890,7 +3897,10 @@ export function DesignCanvas({
                     <HtmlArtboardFrame
                       id={artboard.id}
                       name={artboard.name}
-                      src={artboard.src}
+                      file={
+                        designHtmlServedPath(native, artboard.src) ??
+                        designHtmlFilePath(artboard.src)
+                      }
                       height={size.height}
                       imageBase={imageBase}
                       live={htmlEnabled && liveHtml.has(artboard.id)}

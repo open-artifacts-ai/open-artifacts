@@ -440,6 +440,8 @@ export const artifacts = sqliteTable(
      * folder grids until promoted (0); readers of a live parent read it.
      */
     attachmentOnly: integer("attachment_only").notNull().default(0),
+    /** #4263: optional publish_artifact importKey, unique per (owner_id, import_key). */
+    importKey: text("import_key"),
     /** #4286: JSON {identityId, namespace, name, kind} of the explicitly linked agent override. */
     linkedAgentIdentity: text("linked_agent_identity"),
     /** #4286: user id of the person whose agent is explicitly linked. */
@@ -1062,6 +1064,32 @@ export const pushSubscriptions = sqliteTable(
   ],
 );
 
+// #4453 Slice 2: one row per iPhone a member signed the iOS app in on (Apple
+// Push). A device token belongs to one member at a time. Inert while
+// mobile.apns_push is off. Delivery skips a member who is not active.
+export const apnsDevices = sqliteTable(
+  "apns_devices",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    deviceToken: text("device_token").notNull(),
+    environment: text("environment").notNull(),
+    bundleId: text("bundle_id").notNull(),
+    label: text("label"),
+    installationId: text("installation_id"),
+    createdAt: integer("created_at").notNull(),
+    lastSentAt: integer("last_sent_at"),
+    lastProviderStatus: integer("last_provider_status"),
+    lastProviderReason: text("last_provider_reason"),
+  },
+  (t) => [
+    uniqueIndex("apns_devices_token_unique").on(t.deviceToken),
+    index("apns_devices_user_idx").on(t.userId),
+  ],
+);
+
 // #2512 S5: Needs-you items waiting to be pushed. One row per (member, key);
 // send_after holds them for the 10-minute bundle and for quiet hours. The
 // cron tick drains it; a row is deleted as it is claimed.
@@ -1250,6 +1278,21 @@ export const uploads = sqliteTable("uploads", {
   // Client-declared checksum; digest is populated only after R2 verifies the PUT.
   expectedSha256: text("expected_sha256"),
 });
+
+/** #4263: chunks of a shell-less MCP upload, joined on the last chunk. */
+export const uploadChunks = sqliteTable(
+  "upload_chunks",
+  {
+    uploadId: text("upload_id")
+      .notNull()
+      .references(() => uploads.id, { onDelete: "cascade" }),
+    idx: integer("idx").notNull(),
+    r2Key: text("r2_key").notNull(),
+    size: integer("size").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.uploadId, t.idx] })],
+);
 
 // ids handed out by create_upload before the first publish
 export const reservedArtifacts = sqliteTable("reserved_artifacts", {

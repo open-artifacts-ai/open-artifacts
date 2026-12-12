@@ -37,6 +37,7 @@ import {
   captureDesignBoard,
   captureThumbnail,
   HTML_READY,
+  IMAGE_READY,
   THUMB,
   type ThumbResult,
 } from "../src/services/thumbs.js";
@@ -471,6 +472,29 @@ describe("Design preview admission", () => {
     );
     return { id: design.id, boardId };
   };
+
+  it("captures an HTML board from the served file path it is given (#4422)", async () => {
+    const { id, boardId } = await makeDesign();
+    const browser = fake({ geometry });
+    const file = `design/artboards/${"a".repeat(64)}.html`;
+    await captureDesignBoard(
+      designOn(browser),
+      id,
+      1,
+      boardId,
+      { width: 390, height: 600 },
+      memberCaller(owner),
+      null,
+      file,
+    );
+    const navigated = browser.calls.find(
+      ({ method }) => method === "Page.navigate",
+    );
+    expect(String(navigated?.params.url)).toContain(`/${file}`);
+    expect(String(navigated?.params.url)).not.toContain(
+      "/design/artboards/artboards",
+    );
+  });
 
   it("allows shared read inspection while refusing read-only preview before browser allocation", async () => {
     const { id, boardId } = await makeDesign();
@@ -1626,6 +1650,75 @@ describe("thumbnail job on the artifact DO", () => {
   });
 });
 
+// #4263: an SVG artifact gets a real thumbnail from the browser (the renderer
+// shows it as an <img>, so no script in it runs) while artifacts.react_runtime
+// is on; off, it keeps the placeholder as before.
+describe("SVG thumbnails (#4263)", () => {
+  const SVG =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><script>window.top.x=1</script><rect width="10" height="10"/></svg>';
+  const pubSvg = async () =>
+    (
+      await publish(
+        env as Env,
+        owner,
+        {
+          title: `svg ${tag}`,
+          entry: "logo.svg",
+          files: { "logo.svg": SVG },
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+  const flagOn = (f: Fake) =>
+    ({ ...on(f), FLAG_OVERRIDES: "artifacts.react_runtime=true" }) as Env;
+
+  it("flag on: captured, stored, and the capture waits for the renderer's signal", async () => {
+    const id = await pubSvg();
+    const f = fake();
+    expect(await capture(id, 1, f, flagOn(f))).toBe("stored");
+    expect(await hasThumb(id)).toBe(1);
+    expect(f.waited[0]).toMatch(/data-oa-rendered/);
+    expect(f.goto[0]).toMatch(/\/__view$/);
+    expect(await env.FILES.head(key(id))).not.toBeNull();
+  });
+
+  it("flag off: no browser, the placeholder stays", async () => {
+    const id = await pubSvg();
+    const f = fake();
+    expect(await capture(id, 1, f)).toBe("skipped");
+    expect(f.launched).toBe(0);
+    expect(await hasThumb(id)).toBe(0);
+  });
+
+  it("a raster image is still never captured, flag on or off", async () => {
+    const png = btoa(
+      String.fromCharCode(
+        ...[137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82],
+        ...[0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137],
+      ),
+    );
+    const id = (
+      await publish(
+        env as Env,
+        owner,
+        {
+          title: `png ${tag}`,
+          entry: "a.png",
+          files: { "a.png": { base64: png } },
+        } as never,
+        null,
+        undefined,
+        "create",
+      )
+    ).id;
+    const f = fake();
+    expect(await capture(id, 1, f, flagOn(f))).toBe("skipped");
+    expect(f.launched).toBe(0);
+  });
+});
+
 // #4263: pages on /_oa/react-v1 are blank until boot sets data-oa-ready.
 describe("html readiness for react-v1 pages", () => {
   const ready = (o: {
@@ -1657,5 +1750,46 @@ describe("html readiness for react-v1 pages", () => {
   });
   it("gives up waiting after a bounded time", () => {
     expect(ready({ react: true, attr: false, now: 7_000 })).toBe(true);
+  });
+});
+
+// #4263: an SVG image artifact was shot blank before its <img> had painted.
+describe("image readiness", () => {
+  const ready = (o: {
+    attr: boolean;
+    images: { complete: boolean; naturalWidth: number; w: number; h: number }[];
+  }) =>
+    new Function("document", `return ${IMAGE_READY}`)({
+      documentElement: {
+        hasAttribute: (a: string) => o.attr && a === "data-oa-rendered",
+      },
+      images: o.images.map((i) => ({
+        complete: i.complete,
+        naturalWidth: i.naturalWidth,
+        getBoundingClientRect: () => ({ width: i.w, height: i.h }),
+      })),
+    });
+  const loaded = { complete: true, naturalWidth: 300, w: 1168, h: 584 };
+
+  it("waits for the renderer's marker", () => {
+    expect(ready({ attr: false, images: [loaded] })).toBe(false);
+    expect(ready({ attr: true, images: [loaded] })).toBe(true);
+  });
+  it("waits for every image to be complete", () => {
+    expect(
+      ready({ attr: true, images: [{ ...loaded, complete: false }] }),
+    ).toBe(false);
+    expect(
+      ready({ attr: true, images: [{ ...loaded, naturalWidth: 0 }] }),
+    ).toBe(false);
+  });
+  it("waits for a non-zero rendered size", () => {
+    expect(ready({ attr: true, images: [{ ...loaded, w: 0, h: 0 }] })).toBe(
+      false,
+    );
+    expect(ready({ attr: true, images: [{ ...loaded, h: 0 }] })).toBe(false);
+  });
+  it("is ready when the not-shown note replaced the image", () => {
+    expect(ready({ attr: true, images: [] })).toBe(true);
   });
 });

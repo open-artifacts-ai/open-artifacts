@@ -96,6 +96,11 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   request_signatures: { targets: ["id"] },
   withdraw_signature_request: { targets: ["id"] },
   create_upload: { targets: ["artifactId", "attachTo"] },
+  // #4263: the target was checked when the upload was created; this only appends bytes to it.
+  append_upload_chunk: {
+    exempt:
+      "appends bytes to an upload create_upload already authorized and guarded; names no artifact",
+  },
   // #4363: the link row on the parent; neither page may be a memory item.
   attach_artifact: { targets: ["parentId", "artifactId"] },
   detach_artifact: { targets: ["parentId", "artifactId"] },
@@ -209,6 +214,9 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/move": { targets: ID },
   "POST /api/v1/artifacts/:id/folder": { targets: ID },
   "POST /api/v1/artifacts/:id/transfer": { targets: ID },
+  // #4478: the owner's Always-on toggle on a memory row; the handler already
+  // refuses every token, so a token naming a memory item is refused here too.
+  "POST /api/v1/artifacts/:id/memory-always-on": { targets: ID },
   // The source is the named artifact; a copy out of memory is a write of it.
   "POST /api/v1/artifacts/:id/copy": { targets: ID },
   "POST /api/v1/artifacts/:id/versions": { targets: ID },

@@ -730,6 +730,7 @@
 /* #4383 Row popover menu */
 .oa-mem-row-menu {
   position: absolute;
+  top: 42px; /* below the ••• trigger (12px pad + 26px button + 4px) so it stays visible */
   right: 14px;
   z-index: 30;
   width: 238px;

@@ -2,14 +2,18 @@ import {
   DESIGN_ARTBOARD_MAX_SIZE,
   DESIGN_ARTBOARD_MIN_SIZE,
   DESIGN_HTML_ARTBOARD_MAX_BYTES,
+  DESIGN_HTML_MAX_BOARDS,
   DESIGN_HTML_SHORTHAND_GAP,
   DESIGN_HTML_TOTAL_MAX_BYTES,
   DESIGN_POSITION_LIMIT,
   DesignHtmlPathSchema,
-  designHtmlBytes,
+  designHtmlUniqueBytes,
 } from "./design.js";
 
-const MAX_BOARDS = 12;
+const MAX_BOARDS = DESIGN_HTML_MAX_BOARDS;
+/** Auto layout keeps one row up to this many boards, then wraps. */
+const ROW_FREE = 12;
+const ROW_SIZE = 6;
 
 export type DesignHtmlReason =
   | "design_html_no_artboards"
@@ -266,18 +270,40 @@ export function parseDesignHtmlShorthand(html: string): {
       throw bad("data-device must be desktop or mobile.");
     const device = deviceAttr ?? (width <= 480 ? "mobile" : "desktop");
     const previous = boards[boards.length - 1];
-    const position = {
-      x:
-        x ??
-        (previous
-          ? previous.position.x +
-            previous.size.width +
-            DESIGN_HTML_SHORTHAND_GAP
-          : 0),
-      y: y ?? 0,
-    };
+    const index = boards.length;
+    const wrapped = x === undefined && y === undefined && index >= ROW_FREE;
+    let position: { x: number; y: number };
+    if (wrapped) {
+      // Past ROW_FREE boards, auto layout wraps into rows of ROW_SIZE.
+      const rowIndex = Math.floor((index - ROW_FREE) / ROW_SIZE) + 1;
+      const rowStart = ROW_FREE + (rowIndex - 1) * ROW_SIZE;
+      const rowHeight = (from: number, to: number) =>
+        Math.max(0, ...boards.slice(from, to).map((b) => b.size.height));
+      let top = rowHeight(0, ROW_FREE) + DESIGN_HTML_SHORTHAND_GAP;
+      for (let r = 1; r < rowIndex; r++) {
+        const from = ROW_FREE + (r - 1) * ROW_SIZE;
+        top += rowHeight(from, from + ROW_SIZE) + DESIGN_HTML_SHORTHAND_GAP;
+      }
+      const left = boards
+        .slice(rowStart, index)
+        .reduce((sum, b) => sum + b.size.width + DESIGN_HTML_SHORTHAND_GAP, 0);
+      position = { x: left, y: top };
+    } else {
+      position = {
+        x:
+          x ??
+          (previous
+            ? previous.position.x +
+              previous.size.width +
+              DESIGN_HTML_SHORTHAND_GAP
+            : 0),
+        y: y ?? 0,
+      };
+    }
     if (Math.abs(position.x) > DESIGN_POSITION_LIMIT)
-      throw bad("An artboard falls outside the canvas.");
+      throw bad(
+        "An artboard falls outside the canvas. Set data-x and data-y to place it.",
+      );
     const base = slugOf(name);
     let slug = base;
     for (let n = 2; used.has(slug); n++) slug = `${base}-${n}`;
@@ -289,7 +315,7 @@ export function parseDesignHtmlShorthand(html: string): {
     if (new TextEncoder().encode(file).length > DESIGN_HTML_ARTBOARD_MAX_BYTES)
       throw new DesignHtmlError(
         "design_html_too_large",
-        `${src} is over 48 KiB.`,
+        `${src} is over 128 KiB.`,
       );
     files[src] = file;
     boards.push({
@@ -300,10 +326,10 @@ export function parseDesignHtmlShorthand(html: string): {
       size: { width, height },
     });
   }
-  if (designHtmlBytes(files) > DESIGN_HTML_TOTAL_MAX_BYTES)
+  if (designHtmlUniqueBytes(files) > DESIGN_HTML_TOTAL_MAX_BYTES)
     throw new DesignHtmlError(
       "design_html_too_large",
-      "HTML Artboard files must total at most 96 KiB.",
+      "HTML Artboard files must total at most 256 KiB.",
     );
   return { boards, files };
 }

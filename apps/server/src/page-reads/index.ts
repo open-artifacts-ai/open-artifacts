@@ -43,6 +43,17 @@ export {
   unlinkAttachment,
 } from "./attachments.js";
 export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
+export { artifactByImportKey, importKeysOf } from "./import-keys.js";
+export {
+  type ChunkStored,
+  type ChunkUpload,
+  chunkParts,
+  dropChunk,
+  joinedChunks,
+  loadChunkUpload,
+  purgeUploadChunks,
+  putChunk,
+} from "./upload-chunks.js";
 export type { RequestCaller } from "./caller.js";
 export {
   CAPS_ACTIONS,
@@ -304,6 +315,8 @@ export {
   alwaysOnSessionCharsFor,
   memoryConsentSummary,
   memoryFolderMeta,
+  demoteMemoryAlwaysOn,
+  memoryItemForAlwaysOnToggle,
   parseStoredSources,
   projectFolder,
   projectFolderNames,
@@ -319,6 +332,7 @@ export {
   deletePendingMemoryAlwaysOnProposal,
   discardMemoryAlwaysOnProposal,
   findMemoryAlwaysOnProposalByCard,
+  findPendingMemoryAlwaysOnProposal,
   listRejectedMemoryAlwaysOnCards,
   type MemoryAlwaysOnCardRef,
   isDiscardedV1ProposalOption,

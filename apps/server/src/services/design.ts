@@ -21,6 +21,7 @@ import {
   parseDesignHtmlShorthand,
   projectDesignComponents,
   resolveDesignAppearance,
+  storeDesignHtmlFiles,
   validateDesignComponentTransition,
   validateDesignHtmlArtboards,
   viewerPath,
@@ -117,6 +118,8 @@ export async function createDesign(
   if (htmlFiles !== undefined && pages === undefined)
     throw new ApiError("bad_request", "Pass pages with HTML Artboard files.");
   const source = initialDesign(pages === undefined ? template : "blank");
+  const stored =
+    htmlFiles === undefined ? undefined : await storeDesignHtmlFiles(htmlFiles);
   if (pages !== undefined) {
     if (template === "sample")
       throw new ApiError("bad_request", "Use pages with a blank Design.");
@@ -164,8 +167,8 @@ export async function createDesign(
       ...(styles && {
         styles: { value: styles, revision: crypto.randomUUID() },
       }),
-      ...(htmlFiles && {
-        html: { value: htmlFiles, revision: crypto.randomUUID() },
+      ...(stored && {
+        html: { value: stored.refs, revision: crypto.randomUUID() },
       }),
     };
     const htmlIssue = validateDesignHtmlArtboards(source.native);
@@ -184,7 +187,7 @@ export async function createDesign(
     return await commitNativeVersion(
       env,
       state.authority,
-      { source, inverse: "[]" },
+      { source, inverse: "[]", htmlBlobs: stored?.blobs },
       ctx,
     );
   } catch (e) {
