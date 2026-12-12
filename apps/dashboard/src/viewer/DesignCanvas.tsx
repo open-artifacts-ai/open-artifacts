@@ -4366,32 +4366,34 @@ export function DesignCanvas({
                         />
                       ),
                       onPresent: artboards.length ? startPresent : undefined,
-                      editSource: editable
-                        ? {
-                            active: !!sourceTarget,
-                            disabled:
-                              !sourceTarget &&
-                              !(
+                      editSource:
+                        editable && (htmlCount > 0 || !!sourceTarget)
+                          ? {
+                              active: !!sourceTarget,
+                              disabled:
+                                !sourceTarget &&
+                                !(
+                                  selectionBoard &&
+                                  isDesignHtmlArtboard(selectionBoard)
+                                ),
+                              title:
                                 selectionBoard &&
                                 isDesignHtmlArtboard(selectionBoard)
-                              ),
-                            title:
-                              selectionBoard &&
-                              isDesignHtmlArtboard(selectionBoard)
-                                ? "Edit source"
-                                : "Select an HTML Artboard",
-                            onToggle: () => {
-                              if (!sourceTarget) {
-                                if (inlineActive && selectionBoard) {
-                                  sourceAfterFlush.current = selectionBoard.id;
-                                  exitInline(true);
-                                } else setSourceBoard(selectionBoard?.id);
-                              } else if (sourceDirty.current)
-                                setSourceCloseRequest((n) => n + 1);
-                              else setSourceBoard(undefined);
-                            },
-                          }
-                        : undefined,
+                                  ? "Edit source"
+                                  : "Select an HTML Artboard",
+                              onToggle: () => {
+                                if (!sourceTarget) {
+                                  if (inlineActive && selectionBoard) {
+                                    sourceAfterFlush.current =
+                                      selectionBoard.id;
+                                    exitInline(true);
+                                  } else setSourceBoard(selectionBoard?.id);
+                                } else if (sourceDirty.current)
+                                  setSourceCloseRequest((n) => n + 1);
+                                else setSourceBoard(undefined);
+                              },
+                            }
+                          : undefined,
                       pin: pinAllowed
                         ? { on: pinning, set: setPinTool }
                         : undefined,

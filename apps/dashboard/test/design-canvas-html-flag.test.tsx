@@ -1022,6 +1022,30 @@ it("edit source: flag off has no button and no pane", () => {
   expect(container.querySelector(PANE)).toBeNull();
 });
 
+it("edit source: a primitive-only page has no button, so the pill does not widen", () => {
+  const { container } = mount(
+    both,
+    "current",
+    "33333333-3333-4333-8333-000000000000",
+    withBoards(0, 2),
+  );
+  expect(container.querySelector("[data-design-float-pill]")).not.toBeNull();
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+});
+
+it("edit source: a mixed page shows it disabled while a primitive board is selected", () => {
+  const { container } = mount(
+    both,
+    "current",
+    "33333333-3333-4333-8333-000000000000",
+    withBoards(1, 1),
+  );
+  const button = container.querySelector(SOURCE_BTN) as HTMLButtonElement;
+  expect(button).not.toBeNull();
+  expect(button.disabled).toBe(true);
+  expect(button.title).toBe("Select an HTML Artboard");
+});
+
 it("edit source: the HTML flag alone does not show it either", () => {
   const { container } = mount(
     { [DESIGN_HTML_ARTBOARDS_FLAG]: true },
