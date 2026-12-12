@@ -41,8 +41,15 @@ export type RestartConnectorAppResult =
 
 export interface RestartConnectorAppOptions {
   platform?: NodeJS.Platform;
-  /** Runs a program without a shell and resolves with its stdout; rejects on a non-zero exit. */
-  run?: (file: string, args: readonly string[]) => Promise<string>;
+  /**
+   * Runs a program without a shell and resolves with its stdout; rejects on a
+   * non-zero exit, or when it runs longer than `timeoutMs`.
+   */
+  run?: (
+    file: string,
+    args: readonly string[],
+    timeoutMs?: number,
+  ) => Promise<string>;
   /** Waits between checks that the app has quit. */
   wait?: (ms: number) => Promise<void>;
   quitTimeoutMs?: number;
@@ -55,13 +62,22 @@ const OPEN = "/usr/bin/open";
 const DEFAULT_QUIT_TIMEOUT_MS = 5_000;
 const DEFAULT_POLL_MS = 250;
 const COMMAND_TIMEOUT_MS = 10_000;
+/**
+ * The first quit makes macOS ask the person whether Open Artifacts may control
+ * the app, and the command waits on their answer. Give them time to read it.
+ */
+export const QUIT_COMMAND_TIMEOUT_MS = 60_000;
 
-function runFile(file: string, args: readonly string[]): Promise<string> {
+function runFile(
+  file: string,
+  args: readonly string[],
+  timeoutMs: number = COMMAND_TIMEOUT_MS,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       file,
       [...args],
-      { timeout: COMMAND_TIMEOUT_MS, windowsHide: true },
+      { timeout: timeoutMs, windowsHide: true },
       (err, stdout) => {
         if (err) reject(err);
         else resolve(String(stdout));
@@ -99,7 +115,11 @@ export async function restartConnectorApp(
 
   try {
     if (await isRunning()) {
-      await run(OSASCRIPT, ["-e", `tell ${target} to quit`]);
+      await run(
+        OSASCRIPT,
+        ["-e", `tell ${target} to quit`],
+        QUIT_COMMAND_TIMEOUT_MS,
+      );
       let waited = 0;
       while (await isRunning()) {
         if (waited >= quitTimeoutMs) {

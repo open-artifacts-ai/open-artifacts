@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   MAC_RESTARTABLE_APPS,
+  QUIT_COMMAND_TIMEOUT_MS,
   restartConnectorApp,
 } from "../src/main/connector-restart.ts";
 
-type Call = { file: string; args: readonly string[] };
+type Call = { file: string; args: readonly string[]; timeoutMs?: number };
 
 const APP = "/Applications/Claude.app";
 const IS_RUNNING = `application "${APP}" is running`;
@@ -24,8 +25,9 @@ function fakeSystem(opts: {
   return {
     calls,
     waits,
-    run: async (file: string, args: readonly string[]) => {
-      const call = { file, args };
+    run: async (file: string, args: readonly string[], timeoutMs?: number) => {
+      const call: Call =
+        timeoutMs === undefined ? { file, args } : { file, args, timeoutMs };
       calls.push(call);
       if (opts.failOn?.(call)) throw new Error("not allowed");
       if (file === "/usr/bin/osascript" && args[1] === IS_RUNNING) {
@@ -60,13 +62,20 @@ describe("restartConnectorApp (#4270, Product's rules for the Restart button)", 
     expect(res).toEqual({ ok: true, id: "claude-desktop" });
     expect(sys.calls).toEqual([
       { file: "/usr/bin/osascript", args: ["-e", IS_RUNNING] },
-      { file: "/usr/bin/osascript", args: ["-e", QUIT] },
+      // Only the quit waits on the person: macOS asks them once whether Open
+      // Artifacts may control the app, and the command sits behind that question.
+      {
+        file: "/usr/bin/osascript",
+        args: ["-e", QUIT],
+        timeoutMs: QUIT_COMMAND_TIMEOUT_MS,
+      },
       { file: "/usr/bin/osascript", args: ["-e", IS_RUNNING] },
       { file: "/usr/bin/osascript", args: ["-e", IS_RUNNING] },
       { file: "/usr/bin/osascript", args: ["-e", IS_RUNNING] },
       { file: "/usr/bin/open", args: ["-a", APP] },
     ]);
     expect(sys.waits).toEqual([250, 250]);
+    expect(QUIT_COMMAND_TIMEOUT_MS).toBeGreaterThanOrEqual(30_000);
   });
 
   it("just opens an app that is not running", async () => {
