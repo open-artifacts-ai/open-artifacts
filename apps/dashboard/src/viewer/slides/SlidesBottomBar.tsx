@@ -1,47 +1,12 @@
-import {
-  type ArtifactAgent,
-  COMMENT_BODY_MAX,
-  SLIDE_ELEMENT_ID_RE,
-  SLIDE_ID_RE,
-} from "@oa/shared";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@oa/ui/shadcn";
-import {
-  Check,
-  ChevronDown,
-  Code2,
-  Sparkles,
-  Square,
-  StickyNote,
-  Users,
-  X,
-} from "lucide-react";
+import { SLIDE_ELEMENT_ID_RE, SLIDE_ID_RE } from "@oa/shared";
+import { Code2, Sparkles, Square, StickyNote, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useArtifactAgents, useCreateThread } from "../../api/comments";
-import { errorCopy } from "../../api/errorCopy";
-import { BUS_POLL_MS, useArtifact } from "../../api/queries";
-import { AppMark } from "../../bus/AgentApp";
-import {
-  askSubmitNotice,
-  liveAgentsOf,
-  pickDefaultAgent,
-} from "../doc/DocBottomBar";
+import { AskAgentComposer, useAskAgent } from "../AskAgentComposer";
 import type { DocMode } from "../doc/suggestions";
 
 const isMac = () =>
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-
-type AgentChoice =
-  | { kind: "default" }
-  | { kind: "agent"; key: string; name: string }
-  | { kind: "teammates" };
 
 export interface SlideAskAnchor {
   index: number;
@@ -145,12 +110,6 @@ export function SlidesBottomBar({
 }: SlidesBottomBarProps) {
   const [askOpen, setAskOpen] = useState(false);
   const [pinnedAnchor, setPinnedAnchor] = useState<SlideAskAnchor | null>(null);
-  const [prompt, setPrompt] = useState("");
-  const [agentChoice, setAgentChoice] = useState<AgentChoice>({
-    kind: "default",
-  });
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [submitNotice, setSubmitNotice] = useState<string | null>(null);
 
   const askInputRef = useRef<HTMLInputElement>(null);
   const mac = useMemo(() => isMac(), []);
@@ -160,6 +119,34 @@ export function SlidesBottomBar({
   const showEditorTools = canEdit && mode === "editing";
   const showCanvasTools = canvasTools ?? showEditorTools;
   const visible = mode !== "viewing" && (showEditorTools || canComment);
+
+  const activeAnchor = pinnedAnchor ?? slide;
+  const anchorLabel = activeAnchor.elementLabel?.trim()
+    ? `Element: ${activeAnchor.elementLabel.trim()}`
+    : `Slide ${activeAnchor.index + 1}: ${activeAnchor.title.trim() || activeAnchor.id}`;
+
+  const stableSlideId = SLIDE_ID_RE.test(activeAnchor.id)
+    ? activeAnchor.id
+    : undefined;
+  const stableElementId =
+    activeAnchor.elementId && SLIDE_ELEMENT_ID_RE.test(activeAnchor.elementId)
+      ? activeAnchor.elementId
+      : undefined;
+  const ask = useAskAgent({
+    artifactId,
+    guest,
+    canMention,
+    open: askOpen,
+    buildBody: ({ prompt, targetName }) =>
+      buildSlideAskBody({ prompt, slide: activeAnchor, targetName }),
+    threadAnchor: {
+      kind: "note",
+      ...(stableSlideId ? { slideId: stableSlideId } : {}),
+      ...(stableElementId ? { elementId: stableElementId } : {}),
+    },
+    onAskPosted,
+  });
+  const { setError: setSubmitError, setNotice: setSubmitNotice } = ask;
 
   const openAsk = useCallback(() => {
     if (!canComment) return;
@@ -187,6 +174,8 @@ export function SlidesBottomBar({
     slide.title,
     slide.elementId,
     slide.elementLabel,
+    setSubmitError,
+    setSubmitNotice,
   ]);
 
   // Global Cmd+J / Ctrl+J shortcut matching Docs Ask Agent.
@@ -222,112 +211,7 @@ export function SlidesBottomBar({
     setPinnedAnchor(null);
   }, [artifactId]);
 
-  const mentionAllowed = canMention && !guest && askOpen;
-  const agentsQ = useArtifactAgents(artifactId, mentionAllowed, {
-    livePollMs: BUS_POLL_MS,
-    refetchOnMountAlways: true,
-  });
-  const artifactQ = useArtifact(artifactId);
-  const pageAgent = mentionAllowed ? (artifactQ.data?.pageAgent ?? null) : null;
-  const agentsError = mentionAllowed && agentsQ.isError;
-  const liveAgents = useMemo(
-    () => (mentionAllowed && !agentsError ? liveAgentsOf(agentsQ.data) : []),
-    [mentionAllowed, agentsError, agentsQ.data],
-  );
-  const agentsSettled = !mentionAllowed || agentsQ.isSuccess || agentsQ.isError;
-
-  const { targetAgent, pickedOffline } = useMemo(() => {
-    if (!mentionAllowed || agentChoice.kind === "teammates" || agentsError) {
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: false,
-      };
-    }
-    if (agentChoice.kind === "agent") {
-      const picked = liveAgents.find((a) => a.key === agentChoice.key);
-      if (picked) return { targetAgent: picked, pickedOffline: false };
-      return {
-        targetAgent: null as ArtifactAgent | null,
-        pickedOffline: agentsSettled,
-      };
-    }
-    return {
-      targetAgent: pickDefaultAgent(liveAgents, pageAgent?.key ?? null),
-      pickedOffline: false,
-    };
-  }, [
-    mentionAllowed,
-    agentChoice,
-    agentsError,
-    liveAgents,
-    agentsSettled,
-    pageAgent?.key,
-  ]);
-
-  const createThread = useCreateThread(artifactId, guest);
-
-  const activeAnchor = pinnedAnchor ?? slide;
-  const anchorLabel = activeAnchor.elementLabel?.trim()
-    ? `Element: ${activeAnchor.elementLabel.trim()}`
-    : `Slide ${activeAnchor.index + 1}: ${activeAnchor.title.trim() || activeAnchor.id}`;
-
-  const handleSubmit = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const trimmed = prompt.trim();
-    if (!trimmed || createThread.isPending || pickedOffline) return;
-
-    const body = buildSlideAskBody({
-      prompt: trimmed,
-      slide: activeAnchor,
-      targetName: targetAgent?.name ?? null,
-    });
-    if (body.length > COMMENT_BODY_MAX) {
-      setSubmitError(
-        `Prompt exceeds the ${COMMENT_BODY_MAX.toLocaleString("en")}-character limit.`,
-      );
-      return;
-    }
-
-    setSubmitError(null);
-    setSubmitNotice(null);
-    const stableSlideId = SLIDE_ID_RE.test(activeAnchor.id)
-      ? activeAnchor.id
-      : undefined;
-    const stableElementId =
-      activeAnchor.elementId && SLIDE_ELEMENT_ID_RE.test(activeAnchor.elementId)
-        ? activeAnchor.elementId
-        : undefined;
-    try {
-      const created = await createThread.mutateAsync({
-        anchor: {
-          kind: "note",
-          ...(stableSlideId ? { slideId: stableSlideId } : {}),
-          ...(stableElementId ? { elementId: stableElementId } : {}),
-        },
-        body,
-        ...(targetAgent
-          ? { mentions: [{ key: targetAgent.key }] }
-          : agentChoice.kind === "teammates" || pageAgent
-            ? { notifyPageAgent: false }
-            : {}),
-      });
-      setPrompt("");
-      setSubmitNotice(askSubmitNotice(created, targetAgent));
-      if ("id" in created && created.id) {
-        onAskPosted?.(created.id);
-      }
-    } catch (err) {
-      setSubmitError(errorCopy(err, "Couldn't post comment"));
-    }
-  };
-
   if (!visible) return null;
-
-  const showTargetDropdown =
-    mentionAllowed &&
-    (Boolean(targetAgent) ||
-      (pickedOffline && liveAgents.length > 0) ||
-      (agentChoice.kind === "teammates" && liveAgents.length > 0));
 
   return (
     <div
@@ -335,192 +219,34 @@ export function SlidesBottomBar({
       data-slides-bottom-dock=""
     >
       {askOpen && canComment && (
-        <section
+        <AskAgentComposer
+          hook="slides"
           className="oa-ask-composer"
-          data-slides-ask-composer=""
-          aria-label="Ask Agent"
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              setAskOpen(false);
-              setPinnedAnchor(null);
-            }
+          anchorLabel={anchorLabel}
+          anchorTitle={
+            activeAnchor.elementId
+              ? `${anchorLabel} (${activeAnchor.elementId})`
+              : anchorLabel
+          }
+          anchorData={{
+            "slide-id": activeAnchor.id || undefined,
+            "element-id": activeAnchor.elementId || undefined,
           }}
-        >
-          <div className="oa-ask-top">
-            <span
-              className="oa-ask-pill oa-ask-pill-muted"
-              data-slides-ask-anchor=""
-              data-slides-ask-slide-id={activeAnchor.id || undefined}
-              data-slides-ask-element-id={activeAnchor.elementId || undefined}
-              title={
-                activeAnchor.elementId
-                  ? `${anchorLabel} (${activeAnchor.elementId})`
-                  : anchorLabel
-              }
-            >
-              {anchorLabel}
-            </span>
-
-            {showTargetDropdown ? (
-              <DropdownMenu modal={false}>
-                <DropdownMenuTrigger asChild>
-                  {targetAgent ? (
-                    <button
-                      type="button"
-                      className="oa-ask-target"
-                      data-slides-ask-target=""
-                      aria-label={`Target agent: ${targetAgent.name}`}
-                    >
-                      <AppMark
-                        product={targetAgent.product}
-                        kind={targetAgent.appKind}
-                        name={targetAgent.name}
-                        className="size-3"
-                      />
-                      <span className="oa-ask-target-name">
-                        @{targetAgent.name}
-                      </span>
-                      <span
-                        className="oa-ask-dot oa-ask-dot-ok"
-                        aria-hidden="true"
-                      />
-                      <ChevronDown
-                        className="size-3 shrink-0 opacity-75"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="oa-ask-target oa-ask-target-teammates"
-                      data-slides-ask-target=""
-                      aria-label="Target: Teammates"
-                    >
-                      <Users className="size-3 shrink-0" aria-hidden="true" />
-                      <span className="oa-ask-target-name">Teammates</span>
-                      <ChevronDown
-                        className="size-3 shrink-0 opacity-75"
-                        aria-hidden="true"
-                      />
-                    </button>
-                  )}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  side="top"
-                  align="start"
-                  sideOffset={8}
-                  className="oa-fb-menu min-w-[216px]"
-                >
-                  <DropdownMenuLabel className="px-2 py-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Live oa-bus agents
-                  </DropdownMenuLabel>
-                  {liveAgents.map((agent) => {
-                    const selected = agent.key === targetAgent?.key;
-                    return (
-                      <DropdownMenuItem
-                        key={agent.key}
-                        className="oa-fb-menu-item"
-                        onSelect={() =>
-                          setAgentChoice({
-                            kind: "agent",
-                            key: agent.key,
-                            name: agent.name,
-                          })
-                        }
-                      >
-                        <AppMark
-                          product={agent.product}
-                          kind={agent.appKind}
-                          name={agent.name}
-                          className="size-3.5"
-                        />
-                        <span className="oa-fb-menu-main">
-                          <span className="oa-fb-menu-lbl">@{agent.name}</span>
-                        </span>
-                        {selected && (
-                          <Check
-                            className="size-3.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </DropdownMenuItem>
-                    );
-                  })}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    className="oa-fb-menu-item"
-                    onSelect={() => setAgentChoice({ kind: "teammates" })}
-                  >
-                    <Users className="size-3.5 shrink-0" aria-hidden="true" />
-                    <span className="oa-fb-menu-main">
-                      <span className="oa-fb-menu-lbl">Send to teammates</span>
-                    </span>
-                    {agentChoice.kind === "teammates" && (
-                      <Check className="size-3.5 shrink-0" aria-hidden="true" />
-                    )}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <span className="oa-ask-pill oa-ask-pill-muted">
-                {targetAgent ? `@${targetAgent.name}` : "Comments"}
-              </span>
-            )}
-          </div>
-
-          <form
-            className="oa-ask-input-row"
-            onSubmit={(e) => void handleSubmit(e)}
-          >
-            <input
-              ref={askInputRef}
-              type="text"
-              className="oa-ask-input"
-              data-slides-ask-input=""
-              aria-label={`Ask about ${anchorLabel}`}
-              placeholder={
-                targetAgent
-                  ? `Ask @${targetAgent.name} to refine Slide ${activeAnchor.index + 1}…`
-                  : `Leave a note anchored to Slide ${activeAnchor.index + 1}…`
-              }
-              value={prompt}
-              onChange={(e) => {
-                setPrompt(e.target.value);
-                setSubmitError(null);
-              }}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  e.preventDefault();
-                  void handleSubmit();
-                }
-              }}
-            />
-            <button
-              type="submit"
-              className="oa-ask-send"
-              data-slides-ask-send=""
-              disabled={
-                !prompt.trim() || createThread.isPending || pickedOffline
-              }
-            >
-              <span>Send</span>
-              <span className="oa-ask-kbd">{submitShortcut}</span>
-            </button>
-          </form>
-
-          {submitError && (
-            <p className="oa-ask-error" role="alert">
-              {submitError}
-            </p>
-          )}
-          {submitNotice && (
-            <p className="oa-ask-status" role="status">
-              {submitNotice}
-            </p>
-          )}
-        </section>
+          ask={ask}
+          inputRef={askInputRef}
+          inputLabel={`Ask about ${anchorLabel}`}
+          placeholder={
+            ask.targetAgent
+              ? `Ask @${ask.targetAgent.name} to refine Slide ${activeAnchor.index + 1}…`
+              : `Leave a note anchored to Slide ${activeAnchor.index + 1}…`
+          }
+          submitShortcut={submitShortcut}
+          showAgentDot
+          onClose={() => {
+            setAskOpen(false);
+            setPinnedAnchor(null);
+          }}
+        />
       )}
 
       <div
