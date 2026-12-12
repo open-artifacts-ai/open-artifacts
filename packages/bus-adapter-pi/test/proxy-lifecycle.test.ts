@@ -14,7 +14,11 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import extension, { childHoldsMarker, socketPath } from "../assets/oa-bus.ts";
+import extension, {
+  childHoldsMarker,
+  proofStatus,
+  socketPath,
+} from "../assets/oa-bus.ts";
 
 const dirs: string[] = [];
 function tmp() {
@@ -176,4 +180,21 @@ it("verifies the child's exact open marker through a symlinked directory", async
     child.kill();
     await exited;
   }
+});
+
+it("answers 503 when the daemon gives no answer, 409 when it refuses (#4463)", async () => {
+  const yes = () => true;
+  expect(await proofStatus(async () => true, yes)).toBe(200);
+  expect(await proofStatus(async () => false, yes)).toBe(409);
+  expect(
+    await proofStatus(
+      async () => true,
+      () => false,
+    ),
+  ).toBe(409);
+  expect(
+    await proofStatus(async () => {
+      throw new Error("the daemon did not answer link_proof");
+    }, yes),
+  ).toBe(503);
 });
