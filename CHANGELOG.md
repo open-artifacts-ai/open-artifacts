@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.442.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.441.0...v0.442.0) (2026-12-12)
+
+
+### Features
+
+* **onboarding:** First-Run Inspiration & Activation Shelf behind onboarding.inspiration_v1 ([#4424](https://github.com/open-artifacts-ai/open-artifacts/issues/4424)) ([#4440](https://github.com/open-artifacts-ai/open-artifacts/issues/4440)) ([b12c275](https://github.com/open-artifacts-ai/open-artifacts/commit/b12c275422d60776fcbfd461d5f624531a9970f7))
+
+
+### Bug Fixes
+
+* **bus:** keep a session's confirmed link proof when a daemon re-bind is slow ([#4443](https://github.com/open-artifacts-ai/open-artifacts/issues/4443)) ([#4444](https://github.com/open-artifacts-ai/open-artifacts/issues/4444)) ([f9a0530](https://github.com/open-artifacts-ai/open-artifacts/commit/f9a053063452dac61b9f616369d581a896bb616d))
+
+## [0.441.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.440.0...v0.441.0) (2026-12-11)
+
+
+### Features
+
+* **slides:** Suggesting mode with tracked Accept / Reject in the shared rail (Slice 3, [#4232](https://github.com/open-artifacts-ai/open-artifacts/issues/4232)) ([#4436](https://github.com/open-artifacts-ai/open-artifacts/issues/4436)) ([8804340](https://github.com/open-artifacts-ai/open-artifacts/commit/88043405303b8d43e32defb1953ad16a314333b6))
+
 ## [0.440.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.439.0...v0.440.0) (2026-12-11)
 
 
