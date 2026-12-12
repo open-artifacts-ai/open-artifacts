@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.445.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.445.0...v0.445.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **bus:** keep a Pi/omp session's confirmed link proof when the bind stalls ([#4463](https://github.com/open-artifacts-ai/open-artifacts/issues/4463)) ([#4465](https://github.com/open-artifacts-ai/open-artifacts/issues/4465)) ([aeb4ce5](https://github.com/open-artifacts-ai/open-artifacts/commit/aeb4ce5f6a0036fd145f80b40dc1fe4c68edafb6))
+
+## [0.445.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.444.0...v0.445.0) (2026-12-12)
+
+
+### Features
+
+* **import:** /skill/import.md v2, flag-aware React runtime recipe, Claude move docs (Refs [#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263)) ([#4423](https://github.com/open-artifacts-ai/open-artifacts/issues/4423)) ([89520ef](https://github.com/open-artifacts-ai/open-artifacts/commit/89520ef6f7299cc1c6010f652a098fdc831e53d0))
+* **library:** zero-row filter UX with popover-internal pills and divider spacing ([#4391](https://github.com/open-artifacts-ai/open-artifacts/issues/4391), [#4449](https://github.com/open-artifacts-ai/open-artifacts/issues/4449)) ([#4457](https://github.com/open-artifacts-ai/open-artifacts/issues/4457)) ([9c27f42](https://github.com/open-artifacts-ai/open-artifacts/commit/9c27f42e027333f5c61c333c78af20bfcf4cacae))
+* **memory:** explain Always on and On demand with tooltips ([#4448](https://github.com/open-artifacts-ai/open-artifacts/issues/4448)) ([#4459](https://github.com/open-artifacts-ai/open-artifacts/issues/4459)) ([4294663](https://github.com/open-artifacts-ai/open-artifacts/commit/42946634661fa990507f79443fcb27e8aaef052c))
+
+## [0.444.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.443.1...v0.444.0) (2026-12-12)
+
+
+### Features
+
+* **memory:** auto-default project key from bus namespace + short-name fallback ([#4447](https://github.com/open-artifacts-ai/open-artifacts/issues/4447)) ([#4456](https://github.com/open-artifacts-ai/open-artifacts/issues/4456)) ([735d371](https://github.com/open-artifacts-ai/open-artifacts/commit/735d3717b6477ff542c2fdbca2d8757e9c779ead))
+
+## [0.443.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.443.0...v0.443.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **dashboard:** memory drag pill, active upload progress, Memory rail badge ([#4441](https://github.com/open-artifacts-ai/open-artifacts/issues/4441), [#4442](https://github.com/open-artifacts-ai/open-artifacts/issues/4442), [#4383](https://github.com/open-artifacts-ai/open-artifacts/issues/4383)) ([#4450](https://github.com/open-artifacts-ai/open-artifacts/issues/4450)) ([c2121c9](https://github.com/open-artifacts-ai/open-artifacts/commit/c2121c9a550b285f69eb178a9921262895f11149))
+
+## [0.443.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.442.0...v0.443.0) (2026-12-12)
+
+
+### Features
+
+* **react-runtime:** first-party /_oa/react-v1 runtime bundle ([#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263) Slice 1) ([#4425](https://github.com/open-artifacts-ai/open-artifacts/issues/4425)) ([1f9a74a](https://github.com/open-artifacts-ai/open-artifacts/commit/1f9a74a55ba4462717868c2ef95d02e7ce26ec05))
+
 ## [0.442.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.441.0...v0.442.0) (2026-12-12)
 
 

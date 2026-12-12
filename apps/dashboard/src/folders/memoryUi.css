@@ -787,6 +787,7 @@
 .oa-mem-item-row.oa-mem-drop-target {
   background: var(--oa-accent-soft);
   box-shadow: inset 0 0 0 2px var(--oa-accent);
+  border-radius: 9px;
 }
 
 /* #4383 Drag banner */
@@ -858,4 +859,22 @@
     display: inline-flex;
     margin-top: 6px;
   }
+}
+
+/* #4441: source row dims while its memory is dragged (matches Library dragging source). */
+.oa-mem-row-dragging {
+  opacity: 0.42;
+  background: var(--oa-sunken);
+}
+
+/* #4441: the left-rail Memory item is the Global drop target (ring + tint, like a project row). */
+.oa-dnd-tree-row.oa-mem-rail-target.oa-dnd-tree-over {
+  box-shadow: inset 0 0 0 2px var(--oa-accent);
+}
+
+/* Badges are tooltip triggers (#4448): show a visible ring on keyboard focus. */
+.oa-mem-badge:focus-visible,
+.oa-mem-badge-ondemand:focus-visible {
+  outline: 2px solid var(--oa-focus-ring, currentColor);
+  outline-offset: 2px;
 }

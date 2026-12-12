@@ -64,11 +64,12 @@ describe("Library root", () => {
         .querySelector("[data-library-filter-trigger]")
         ?.classList.contains("libv2-btn-warn-soft"),
     ).toBe(true);
-    const strip = screen.getByRole("region", { name: "Active filters" });
-    expect(strip).toHaveTextContent("Needs my answer");
+    // #4391: active pill renders INSIDE the filter popover, not as external chip strip.
+    const pills = pop.querySelector("[data-popover-active-filters]");
+    expect(pills).toHaveTextContent("Needs my answer");
 
     fireEvent.click(
-      within(strip).getByRole("button", { name: "Remove Needs my answer" }),
+      within(pop).getByRole("button", { name: "Remove Needs my answer" }),
     );
     await waitFor(() =>
       expect(router.state.location.search).not.toHaveProperty("asks"),
@@ -176,10 +177,11 @@ describe("Folder view, every depth", () => {
         "[data-library-filter-trigger] [data-filter-count]",
       )?.textContent,
     ).toBe("1");
-    const strip = screen.getByRole("region", { name: "Active filters" });
-    expect(strip).toHaveTextContent("Needs my answer");
+    // #4391: active pill renders INSIDE the filter popover, not as external chip strip.
+    const pills = pop.querySelector("[data-popover-active-filters]");
+    expect(pills).toHaveTextContent("Needs my answer");
     fireEvent.click(
-      within(strip).getByRole("button", { name: "Remove Needs my answer" }),
+      within(pop).getByRole("button", { name: "Remove Needs my answer" }),
     );
     await waitFor(() =>
       expect(router.state.location.search).not.toHaveProperty("asks"),
