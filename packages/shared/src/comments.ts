@@ -589,12 +589,16 @@ const guestName = z.string().max(COMMENT_GUEST_NAME_MAX).optional();
 
 /**
  * An ask as a client sends it: addressees by key. MCP-only in v1: the REST
- * bodies (NewThreadBody, ReplyBody) do not take it. #4510: a loose object, so
- * a retired `shape: "signoff"` reaches the refine and is refused instead of
- * being stripped into a plain ask. Stored and read asks keep their own schema.
+ * bodies (NewThreadBody, ReplyBody) do not take it. #4510: `shape` and
+ * `signoffAction` are declared (as unknown) only so the refine can refuse them
+ * instead of the schema stripping them into a plain ask. Other unknown keys
+ * are still stripped. Stored and read asks keep their own schema.
  */
 export const AskInputSchema = z
-  .looseObject({
+  .object({
+    /** #4510: retired; refused by the refine below. */
+    shape: z.unknown().optional().meta({ deprecated: true }),
+    signoffAction: z.unknown().optional().meta({ deprecated: true }),
     question: z.string().trim().min(1).max(ASK_QUESTION_MAX),
     options: optionRules(AskInputOptionSchema)
       .refine(
@@ -644,7 +648,7 @@ export const AskInputSchema = z
       .optional(),
   })
   .refine(recommendedIsAnOption, recommendedMsg)
-  .refine((a) => !("shape" in a) && !("signoffAction" in a), {
+  .refine((a) => a.shape === undefined && a.signoffAction === undefined, {
     message: SIGNOFF_RETIRED_MESSAGE,
     path: ["shape"],
   });

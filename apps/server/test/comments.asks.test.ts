@@ -2734,6 +2734,19 @@ describe("retired sign-off asks (#4510)", () => {
     ).toBe(true);
   });
 
+  it("any other unknown key is still stripped, not stored", async () => {
+    const parsed = AskInputSchema.parse({
+      question: "Open?",
+      to: [{ key: "me" }],
+      options: OPTS,
+      surprise: "x",
+    });
+    expect(parsed).not.toHaveProperty("surprise");
+    const s = await setup();
+    const t = await ask(s.id, [owner.userId], { surprise: "x" });
+    expect(JSON.stringify(t)).not.toContain("surprise");
+  });
+
   it("a create carrying shape signoff is a 400 bad_request and writes nothing", async () => {
     const s = await setup();
     await expect(

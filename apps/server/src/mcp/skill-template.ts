@@ -48,6 +48,7 @@ type Json = {
   required?: string[];
   additionalProperties?: Json | boolean;
   default?: unknown;
+  deprecated?: boolean;
 };
 
 /** A compact type for one JSON Schema node: string, "a"|"b", string | object. */
@@ -75,7 +76,10 @@ function typeOf(s: Json): string {
   if (s.type === "object" && typeof ap === "object")
     return `{ "<key>": ${typeOf(ap)} }`;
   if (s.type === "object" && s.properties)
-    return `{ ${Object.keys(s.properties).join(", ")} }`;
+    return `{ ${Object.entries(s.properties)
+      .filter(([, v]) => v.deprecated !== true)
+      .map(([k]) => k)
+      .join(", ")} }`;
   return typeof s.type === "string" ? s.type : "any";
 }
 
@@ -87,6 +91,7 @@ function params(schema: z.ZodType): string {
   }) as Json;
   const req = new Set(js.required ?? []);
   return Object.entries(js.properties ?? {})
+    .filter(([, v]) => v.deprecated !== true)
     .map(([k, v]) => {
       const d =
         v.default !== undefined ? ` = ${JSON.stringify(v.default)}` : "";

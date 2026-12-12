@@ -1,5 +1,6 @@
 import type { Comment, CommentAuthor, CommentThread } from "@oa/shared";
 import { describe, expect, it } from "vitest";
+import { needsMe } from "../src/viewer/comments/askState";
 import { decisionsOf, weighIns } from "../src/viewer/comments/decisionsModel";
 
 const person = (id: string, name: string, me = false): CommentAuthor => ({
@@ -49,6 +50,21 @@ const makeThread = (
     } as Comment,
   ],
   ...over,
+});
+
+describe("a stored sign-off waits on no one (#4510)", () => {
+  const open = makeThread("so", {
+    shape: "signoff",
+    signoffState: "waiting",
+    canSignOff: true,
+    to: [me, maya],
+  });
+  it("is not Needs you and is not a Decisions row, so the tab count matches its rows", () => {
+    const ask = open.comments[0]?.ask as NonNullable<Comment["ask"]>;
+    expect(needsMe(ask)).toBe(false);
+    const rows = decisionsOf([open, makeThread("plain", { to: [me, maya] })]);
+    expect(rows.map((d) => d.id)).toEqual(["c-plain"]);
+  });
 });
 
 describe("decisionsModel (#3799, #3802)", () => {
