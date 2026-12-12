@@ -120,6 +120,8 @@ const SESSION_PATHS = [
   // #1346 the reach confirm page, the same.
   "/bus/reach/confirm",
   "/bus/reach/confirm/*",
+  // #3998 Slice 3b the stream key approval page, the same.
+  "/bus/stream-keys/approve/*",
   // #3997 Slice 2: slugged artifact URLs authorize before serving or 308.
   "/:atHandle{@[^/]+}/:slug",
 ] as const;

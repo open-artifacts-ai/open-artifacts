@@ -80,6 +80,7 @@ export const SHAPE = {
   chat_messages: 4_000, // #3624: a conversation on about one page in a hundred
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
+  stream_key_requests: 500, // #3998 Slice 3b: short-lived, swept after an hour
   stream_keys: 500, // #3998: write-only stream keys, a few members at most
   passkeys: 2_000, // #2263
   pick_assertions: 1_000,
@@ -1247,6 +1248,30 @@ export const RULES: Record<string, Rule> = {
         created_at: c.time(),
         last_used_at: null,
         revoked_at: null,
+      };
+    },
+  },
+  stream_key_requests: {
+    rows: (c) => Math.min(c.count("stream_key_requests"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        id: c.id("sr"),
+        user_id: u.id,
+        machine_id: c.id("m"),
+        stream_name: "metrics",
+        label: `stream key request ${i}`,
+        user_code: `K${String(i).padStart(3, "0")}-9Q2P`,
+        poll_hash: `${c.id("h")}sr${i}`,
+        outcome: "pending",
+        created_at: c.time(),
+        expires_at: c.time(),
+        last_poll_at: null,
+        decided_at: null,
+        key_id: null,
+        sealed_key: null,
+        claimed_at: null,
       };
     },
   },
