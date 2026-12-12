@@ -1064,6 +1064,32 @@ export const pushSubscriptions = sqliteTable(
   ],
 );
 
+// #4453 Slice 2: one row per iPhone a member signed the iOS app in on (Apple
+// Push). A device token belongs to one member at a time. Inert while
+// mobile.apns_push is off. Delivery skips a member who is not active.
+export const apnsDevices = sqliteTable(
+  "apns_devices",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    deviceToken: text("device_token").notNull(),
+    environment: text("environment").notNull(),
+    bundleId: text("bundle_id").notNull(),
+    label: text("label"),
+    installationId: text("installation_id"),
+    createdAt: integer("created_at").notNull(),
+    lastSentAt: integer("last_sent_at"),
+    lastProviderStatus: integer("last_provider_status"),
+    lastProviderReason: text("last_provider_reason"),
+  },
+  (t) => [
+    uniqueIndex("apns_devices_token_unique").on(t.deviceToken),
+    index("apns_devices_user_idx").on(t.userId),
+  ],
+);
+
 // #2512 S5: Needs-you items waiting to be pushed. One row per (member, key);
 // send_after holds them for the 10-minute bundle and for quiet hours. The
 // cron tick drains it; a row is deleted as it is claimed.

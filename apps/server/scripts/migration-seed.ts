@@ -70,6 +70,7 @@ export const SHAPE = {
   memory_always_on_proposals: 500, // #1218: pending/decided always-on confirmation ask-card bindings
   member_index_outbox: 200, // #849: addresses a users change queued; drained within minutes
   gateway_grants: 500, // #849: MCP gateway grants an install has seen
+  apns_devices: 1_000, // #4453: an iPhone for some members who signed the iOS app in
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -1225,6 +1226,24 @@ export const RULES: Record<string, Rule> = {
         label: null,
         needs_you: 1,
         updates: c.int(2),
+        created_at: c.time(),
+        last_sent_at: null,
+      };
+    },
+  },
+  apns_devices: {
+    rows: (c) => Math.min(c.count("apns_devices"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      return {
+        id: c.id("ad"),
+        user_id: u.id,
+        device_token: c.id("tok").padEnd(64, "a"),
+        environment: "production",
+        bundle_id: "ai.openartifacts.app",
+        label: null,
+        installation_id: null,
         created_at: c.time(),
         last_sent_at: null,
       };

@@ -16,6 +16,7 @@ import {
   sendTestPush,
 } from "../services/push.js";
 import { pushOn, vapidKeys } from "../services/web-push.js";
+import { mountApns } from "./apns.js";
 import type { AppType } from "./index.js";
 
 /**
@@ -34,6 +35,7 @@ function pushUser(c: Context<AppEnv>, write: boolean) {
 }
 
 export function mountPush(app: AppType): void {
+  mountApns(app);
   app.get(R.mePushKey, async (c) => {
     pushUser(c, false);
     return c.json({ publicKey: (await vapidKeys(c.env)).publicKey });
