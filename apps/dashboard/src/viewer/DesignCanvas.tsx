@@ -1,4 +1,5 @@
 import {
+  DESIGN_HTML_ARTBOARDS_FLAG,
   DESIGN_HYBRID_CSS,
   DESIGN_POSITION_LIMIT,
   DESIGN_SURFACE_CSS,
@@ -19,6 +20,7 @@ import {
   designBoardPath,
   designElementField,
   designPath,
+  isDesignHtmlArtboard,
   projectDesignComponents,
   resolveDesignAppearance,
 } from "@oa/shared";
@@ -58,6 +60,7 @@ import {
   useState,
 } from "react";
 import { ApiClientError, api } from "../api/client";
+import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
 import type { CommentsApi } from "./comments/useComments";
 import { DesignCanvasToolbar } from "./DesignCanvasToolbar";
@@ -101,6 +104,7 @@ import {
   type LayoutBase,
   layerDelta,
   layerShell,
+  liveHtmlArtboards,
   measureLayer,
   orderLayers,
   type Point,
@@ -123,6 +127,7 @@ import {
   snapDelta,
 } from "./designSnap";
 import { SANDBOX } from "./frame";
+import { HtmlArtboardFrame } from "./HtmlArtboardFrame";
 import {
   buildPropertyCommand,
   type DesignEditorState,
@@ -455,6 +460,23 @@ export function DesignCanvas({
     (canvas.current
       ? fitArtboards(canvas.current, rects)
       : { x: 32, y: 48, scale: 1 });
+  const designOn = useFlag("design.enabled");
+  const htmlFlagOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
+  const htmlEnabled = designOn && htmlFlagOn;
+  const [activeHtml, setActiveHtml] = useState<string>();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a frame stays active only on the page it was activated on.
+  useEffect(() => setActiveHtml(undefined), [page?.id]);
+  const liveHtml = liveHtmlArtboards(
+    artboards.flatMap((board, index) =>
+      isDesignHtmlArtboard(board) ? [{ id: board.id, rect: rects[index] }] : [],
+    ),
+    {
+      ...viewport,
+      width: canvas.current?.clientWidth || 1200,
+      height: canvas.current?.clientHeight || 800,
+    },
+    activeHtml,
+  );
   const selectedArtboard =
     selection.artboard ??
     artboards.find((artboard) =>
@@ -1087,6 +1109,7 @@ export function DesignCanvas({
       workbenchRoot ||
       !page ||
       !selectionBoard ||
+      isDesignHtmlArtboard(selectionBoard) ||
       containsInstance(selectionBoard.elements)
     )
       return;
@@ -3646,6 +3669,7 @@ export function DesignCanvas({
               }
               duplicateDisabled={
                 !selectionBoard ||
+                isDesignHtmlArtboard(selectionBoard) ||
                 containsInstance(selectionBoard.elements) ||
                 !canEdit ||
                 boardLimit ||
@@ -3862,92 +3886,114 @@ export function DesignCanvas({
                       </span>
                     )}
                   </Button>
-                  <ArtboardContent
-                    outline={
-                      selectedArtboard === artboard.id
-                        ? 2 / viewport.scale
-                        : undefined
-                    }
-                    artboard={modelForBoard(artboard)}
-                    height={size.height}
-                    elements={native.elements}
-                    projection={projection}
-                    appearance={shownAppearance}
-                    styles={native.styles}
-                    artifactId={artifactId}
-                    imageVersion={assetVersion ?? version}
-                    imageBase={imageBase}
-                    imagePreviews={imagePreviews}
-                    version={version}
-                    selectedElement={element?.id}
-                    selectedIds={selectedIds}
-                    onClippedSelection={
-                      selectedArtboard === artboard.id
-                        ? updateClippedSelection
-                        : undefined
-                    }
-                    onSelect={(id, extend, keyboard) => {
-                      if (keyboard || !suppressClick.current)
-                        selectLayer(id, extend);
-                      suppressClick.current = false;
-                    }}
-                    onLayerPointerDown={(event, id) => {
-                      if (id !== element?.id || element.placement) {
-                        beginLayerDrag(event, id);
-                        return;
+                  {isDesignHtmlArtboard(artboard) ? (
+                    <HtmlArtboardFrame
+                      id={artboard.id}
+                      name={artboard.name}
+                      src={artboard.src}
+                      height={size.height}
+                      imageBase={imageBase}
+                      live={htmlEnabled && liveHtml.has(artboard.id)}
+                      active={activeHtml === artboard.id}
+                      outline={
+                        selectedArtboard === artboard.id
+                          ? 2 / viewport.scale
+                          : undefined
                       }
-                      if (
-                        canvas.current &&
-                        selectedIds.length === 1 &&
-                        !drag.current
-                      )
-                        flow.pointerDown(
-                          event,
-                          id,
-                          artboard,
-                          canvas.current,
-                          commitFlow(artboard, id),
-                        );
-                    }}
-                    labelPreview={
-                      inline &&
-                      inline.board === artboard.id &&
-                      draftLabel !== undefined
-                        ? { id: inline.id, text: draftLabel }
-                        : undefined
-                    }
-                    onEditLabel={
-                      canEdit && !compact && !hand ? openInline : undefined
-                    }
-                    onLayerKeyDown={nudgeLayer}
-                    onReplaceImage={
-                      editable && properties && !lineage
-                        ? (element) => {
-                            onSelect({
-                              page: page?.id,
-                              element,
-                              replaceImage: crypto.randomUUID(),
-                            });
-                            setTab("design");
-                          }
-                        : undefined
-                    }
-                    onOpenArtboard={
-                      workbenchRoot
-                        ? undefined
-                        : (artboardId) => {
-                            const target = pages.find(({ boards }) =>
-                              boards.some(({ id }) => id === artboardId),
-                            );
-                            if (target)
+                      onSelect={() =>
+                        onSelect({ page: page?.id, artboard: artboard.id })
+                      }
+                      onActivate={setActiveHtml}
+                      onDeactivate={() => setActiveHtml(undefined)}
+                    />
+                  ) : (
+                    <ArtboardContent
+                      outline={
+                        selectedArtboard === artboard.id
+                          ? 2 / viewport.scale
+                          : undefined
+                      }
+                      artboard={modelForBoard(artboard)}
+                      height={size.height}
+                      elements={native.elements}
+                      projection={projection}
+                      appearance={shownAppearance}
+                      styles={native.styles}
+                      artifactId={artifactId}
+                      imageVersion={assetVersion ?? version}
+                      imageBase={imageBase}
+                      imagePreviews={imagePreviews}
+                      version={version}
+                      selectedElement={element?.id}
+                      selectedIds={selectedIds}
+                      onClippedSelection={
+                        selectedArtboard === artboard.id
+                          ? updateClippedSelection
+                          : undefined
+                      }
+                      onSelect={(id, extend, keyboard) => {
+                        if (keyboard || !suppressClick.current)
+                          selectLayer(id, extend);
+                        suppressClick.current = false;
+                      }}
+                      onLayerPointerDown={(event, id) => {
+                        if (id !== element?.id || element.placement) {
+                          beginLayerDrag(event, id);
+                          return;
+                        }
+                        if (
+                          canvas.current &&
+                          selectedIds.length === 1 &&
+                          !drag.current
+                        )
+                          flow.pointerDown(
+                            event,
+                            id,
+                            artboard,
+                            canvas.current,
+                            commitFlow(artboard, id),
+                          );
+                      }}
+                      labelPreview={
+                        inline &&
+                        inline.board === artboard.id &&
+                        draftLabel !== undefined
+                          ? { id: inline.id, text: draftLabel }
+                          : undefined
+                      }
+                      onEditLabel={
+                        canEdit && !compact && !hand ? openInline : undefined
+                      }
+                      onLayerKeyDown={nudgeLayer}
+                      onReplaceImage={
+                        editable && properties && !lineage
+                          ? (element) => {
                               onSelect({
-                                page: target.id,
-                                artboard: artboardId,
-                                focus: true,
+                                page: page?.id,
+                                element,
+                                replaceImage: crypto.randomUUID(),
                               });
-                          }
-                    }
-                  />
+                              setTab("design");
+                            }
+                          : undefined
+                      }
+                      onOpenArtboard={
+                        workbenchRoot
+                          ? undefined
+                          : (artboardId) => {
+                              const target = pages.find(({ boards }) =>
+                                boards.some(({ id }) => id === artboardId),
+                              );
+                              if (target)
+                                onSelect({
+                                  page: target.id,
+                                  artboard: artboardId,
+                                  focus: true,
+                                });
+                            }
+                      }
+                    />
+                  )}
                   {editable &&
                     !workbenchRoot &&
                     !hand &&

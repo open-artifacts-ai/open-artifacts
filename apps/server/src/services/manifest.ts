@@ -249,10 +249,12 @@ export function planDesignFiles(
   entry: string,
   files: Record<string, string>,
   retainedRenderBytes = 0,
+  /** HTML Artboard bytes in the source: stored in the source and again as served files (#4246). */
+  htmlBytes = 0,
 ): Plan {
   return planInlineFiles(
     { entry, files, format: "design" },
-    DESIGN_RENDER_BYTES - retainedRenderBytes,
+    DESIGN_RENDER_BYTES - retainedRenderBytes + 3 * htmlBytes,
     (path) =>
       new ApiError("too_large", "Rendered Design exceeds 256 KiB.", {
         path,

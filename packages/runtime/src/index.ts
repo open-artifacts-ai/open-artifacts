@@ -15,6 +15,7 @@ import {
   RuntimeError,
   type Schemas,
 } from "./bridge.js";
+import { installDesignFrame } from "./design-frame.js";
 import { installSlideFrame } from "./slide-frame.js";
 
 /** A db.query page; `restarted` is set when it is the first page again after cursor_stale. */
@@ -299,6 +300,8 @@ export function createRuntime(opts: RuntimeOptions = {}): OpenArtifacts {
   const kind = pageKind();
   if (kind === "html" && bridge.nonce && !bridge.raw)
     installSlideFrame(bridge.nonce, opts.signal);
+  if (kind === "html" && bridge.nonce && !bridge.raw)
+    installDesignFrame(bridge.nonce, opts.signal);
   const themeCbs = new Set<(t: Theme) => void>();
   const subs = new Map<string, Set<(e: ChangeEvent) => void>>();
   /** One subscription ack per collection; every subscriber chains on it. */
