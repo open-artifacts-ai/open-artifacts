@@ -25,15 +25,26 @@ struct ArtifactWebView: UIViewRepresentable {
   }
 
   func updateUIView(_ webView: WKWebView, context: Context) {
-    let request = URLRequest(url: url)
-    webView.load(request)
+    if webView.url != url {
+      webView.load(URLRequest(url: url))
+    }
   }
 
   final class Coordinator: NSObject, WKNavigationDelegate {
     let workspaceOrigin: String
 
     init(workspaceOrigin: String) {
-      self.workspaceOrigin = workspaceOrigin
+      self.workspaceOrigin = workspaceOrigin.lowercased()
+    }
+
+    private func normalizedOrigin(of url: URL) -> String? {
+      guard let scheme = url.scheme?.lowercased(), let host = url.host?.lowercased() else {
+        return nil
+      }
+      if let port = url.port {
+        return "\(scheme)://\(host):\(port)"
+      }
+      return "\(scheme)://\(host)"
     }
 
     func webView(
@@ -46,14 +57,20 @@ struct ArtifactWebView: UIViewRepresentable {
         return
       }
 
-      let targetOrigin = "\(url.scheme ?? "")://\(url.host ?? "")"
-      if targetOrigin == workspaceOrigin {
+      if let targetOrigin = normalizedOrigin(of: url), targetOrigin == workspaceOrigin {
         decisionHandler(.allow)
-      } else {
-        // Open external links in system browser
-        UIApplication.shared.open(url)
-        decisionHandler(.cancel)
+        return
       }
+
+      // Only open user-tapped external HTTP(S) main-frame links in the system browser.
+      // Never auto-open custom schemes (tel:, itms-apps:, etc.) or subframe redirects.
+      let scheme = url.scheme?.lowercased()
+      if navigationAction.targetFrame?.isMainFrame == true,
+         navigationAction.navigationType == .linkActivated,
+         scheme == "https" || scheme == "http" {
+        UIApplication.shared.open(url)
+      }
+      decisionHandler(.cancel)
     }
   }
 }

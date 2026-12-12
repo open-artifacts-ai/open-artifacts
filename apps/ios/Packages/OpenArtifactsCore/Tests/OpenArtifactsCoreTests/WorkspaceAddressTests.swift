@@ -115,4 +115,17 @@ struct WorkspaceAddressTests {
     let b = try WorkspaceAddress(raw: "example.com")
     #expect(a == b)
   }
+
+  @Test("rejects arbitrary non-http schemes and query strings")
+  func rejectsArbitrarySchemesAndQuery() {
+    #expect(throws: WorkspaceAddressError.unsafeScheme("mailto:")) {
+      try WorkspaceAddress(raw: "mailto:user@example.com")
+    }
+    #expect(throws: WorkspaceAddressError.unsafeScheme("vbscript:")) {
+      try WorkspaceAddress(raw: "vbscript:alert(1)")
+    }
+    #expect(throws: WorkspaceAddressError.invalidURL) {
+      try WorkspaceAddress(raw: "https://example.com/?next=evil")
+    }
+  }
 }

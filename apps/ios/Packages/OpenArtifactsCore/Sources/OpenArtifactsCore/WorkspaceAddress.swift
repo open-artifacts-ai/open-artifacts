@@ -13,14 +13,28 @@ public struct WorkspaceAddress: Sendable, Equatable, Hashable, Codable {
       throw WorkspaceAddressError.empty
     }
 
-    for scheme in ["javascript:", "file:", "data:", "ftp:"] {
-      if trimmed.lowercased().hasPrefix(scheme) {
-        throw WorkspaceAddressError.unsafeScheme(scheme)
+    let lowered = trimmed.lowercased()
+    if let colonRange = lowered.range(of: ":"),
+       !lowered.hasPrefix("https://"),
+       !lowered.hasPrefix("http://") {
+      let candidate = String(lowered[..<colonRange.lowerBound])
+      let isScheme =
+        !candidate.isEmpty &&
+        candidate.first!.isLetter &&
+        candidate.allSatisfy { $0.isLetter || $0.isNumber || $0 == "+" || $0 == "." || $0 == "-" }
+      // Reject any non-http(s) URL scheme (e.g. javascript:, file:, data:, mailto:, custom://)
+      // while still allowing bare host:port like localhost:8787 (port is digits after ':').
+      let afterColon = lowered[colonRange.upperBound...]
+      let looksLikeHostPort =
+        !afterColon.isEmpty &&
+        afterColon.prefix(while: { $0 != "/" }).allSatisfy(\.isNumber)
+      if isScheme && !looksLikeHostPort {
+        throw WorkspaceAddressError.unsafeScheme("\(candidate):")
       }
     }
 
     let withScheme: String
-    if trimmed.lowercased().hasPrefix("https://") || trimmed.lowercased().hasPrefix("http://") {
+    if lowered.hasPrefix("https://") || lowered.hasPrefix("http://") {
       withScheme = trimmed
     } else {
       withScheme = "https://\(trimmed)"
@@ -38,6 +52,10 @@ public struct WorkspaceAddress: Sendable, Equatable, Hashable, Codable {
 
     if url.fragment != nil {
       throw WorkspaceAddressError.fragmentNotAllowed
+    }
+
+    if url.query != nil {
+      throw WorkspaceAddressError.invalidURL
     }
 
     let path = url.path

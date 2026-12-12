@@ -239,6 +239,21 @@ struct DesktopAuthClientTests {
     let body = String(data: req.body!, encoding: .utf8)!
     #expect(body.contains("grant_type=authorization_code"))
     #expect(body.contains("code_verifier=test-verifier"))
-    #expect(body.contains("redirect_uri=open-artifacts://auth/callback"))
+    #expect(body.contains("redirect_uri=open-artifacts%3A%2F%2Fauth%2Fcallback"))
+  }
+
+  @Test("rejects insecure HTTP endpoints from discovery")
+  func rejectsInsecureDiscoveryEndpoints() async throws {
+    let transport = MockHTTPTransport()
+    transport.enqueue(.init(json: [
+      "issuer": "https://test.open-artifacts.app",
+      "authorization_endpoint": "http://evil.example.com/authorize",
+      "token_endpoint": "https://test.open-artifacts.app/token",
+    ]))
+    let workspace = try WorkspaceAddress(raw: "https://test.open-artifacts.app")
+    let client = OAuthClient(workspace: workspace, transport: transport)
+    await #expect(throws: OAuthClientError.discoveryFailed("Insecure authorization_endpoint: http")) {
+      try await client.discover()
+    }
   }
 }

@@ -36,33 +36,48 @@ public actor APIClient {
   }
 
   public func inbox(cursor: String? = nil) async throws -> InboxResponse {
-    var path = "/api/v1/me/inbox"
+    var queryItems: [URLQueryItem] = []
     if let cursor {
-      path += "?cursor=\(cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cursor)"
+      queryItems.append(URLQueryItem(name: "cursor", value: cursor))
     }
-    return try await get(path)
+    return try await get("/api/v1/me/inbox", queryItems: queryItems)
   }
 
   public func artifacts(cursor: String? = nil, limit: Int = 25) async throws -> ArtifactListPage {
-    var path = "/api/v1/artifacts?limit=\(limit)"
+    var queryItems = [URLQueryItem(name: "limit", value: String(limit))]
     if let cursor {
-      path += "&cursor=\(cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? cursor)"
+      queryItems.append(URLQueryItem(name: "cursor", value: cursor))
     }
-    return try await get(path)
+    return try await get("/api/v1/artifacts", queryItems: queryItems)
   }
 
   public func artifact(id: String) async throws -> ArtifactSummary {
-    try await get("/api/v1/artifacts/\(id)")
+    guard !id.isEmpty,
+          !id.contains("/"),
+          !id.contains(".."),
+          let encoded = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+      throw APIError.networkError("Invalid artifact id")
+    }
+    return try await get("/api/v1/artifacts/\(encoded)")
   }
 
   public func folders(cursor: String? = nil) async throws -> FolderListPage {
-    try await get("/api/v1/folders?limit=25\(cursor.map { "&cursor=\($0)" } ?? "")")
+    var queryItems = [URLQueryItem(name: "limit", value: "25")]
+    if let cursor {
+      queryItems.append(URLQueryItem(name: "cursor", value: cursor))
+    }
+    return try await get("/api/v1/folders", queryItems: queryItems)
   }
 
   // MARK: - Internal
 
-  private func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
-    let (data, _) = try await authenticatedRequest(path: path, method: "GET")
+  private func get<T: Decodable & Sendable>(
+    _ path: String,
+    queryItems: [URLQueryItem] = []
+  ) async throws -> T {
+    let (data, _) = try await authenticatedRequest(
+      path: path, queryItems: queryItems, method: "GET"
+    )
     do {
       return try JSONDecoder().decode(T.self, from: data)
     } catch {
@@ -72,6 +87,7 @@ public actor APIClient {
 
   private func authenticatedRequest(
     path: String,
+    queryItems: [URLQueryItem] = [],
     method: String,
     body: Data? = nil
   ) async throws -> (Data, HTTPURLResponse) {
@@ -80,14 +96,14 @@ public actor APIClient {
     }
 
     let (data, response) = try await sendRequest(
-      path: path, method: method, body: body, token: credential.accessToken
+      path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken
     )
 
     if response.statusCode == 401 {
       let refreshed = try await attemptTokenRefresh(credential: credential)
       if let refreshed {
         let (retryData, retryResponse) = try await sendRequest(
-          path: path, method: method, body: body, token: refreshed.accessToken
+          path: path, queryItems: queryItems, method: method, body: body, token: refreshed.accessToken
         )
         if retryResponse.statusCode == 401 {
           throw APIError.unauthorized
@@ -104,12 +120,19 @@ public actor APIClient {
 
   private func sendRequest(
     path: String,
+    queryItems: [URLQueryItem],
     method: String,
     body: Data?,
     token: String
   ) async throws -> (Data, HTTPURLResponse) {
-    guard let url = URL(string: "\(workspace.origin)\(path)") else {
+    guard var components = URLComponents(string: "\(workspace.origin)\(path)") else {
       throw APIError.networkError("Invalid URL: \(workspace.origin)\(path)")
+    }
+    if !queryItems.isEmpty {
+      components.queryItems = queryItems
+    }
+    guard let url = components.url else {
+      throw APIError.networkError("Invalid URL components: \(workspace.origin)\(path)")
     }
 
     var request = URLRequest(url: url)

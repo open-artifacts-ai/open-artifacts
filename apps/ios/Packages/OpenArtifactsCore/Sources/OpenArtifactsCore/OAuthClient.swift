@@ -76,11 +76,34 @@ public protocol HTTPTransport: Sendable {
   func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
+private final class SameOriginAuthRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest
+  ) async -> URLRequest? {
+    var next = request
+    let origURL = task.originalRequest?.url
+    let nextURL = request.url
+    let sameOrigin =
+      origURL?.scheme?.lowercased() == nextURL?.scheme?.lowercased() &&
+      origURL?.host?.lowercased() == nextURL?.host?.lowercased() &&
+      origURL?.port == nextURL?.port
+    if !sameOrigin {
+      next.setValue(nil, forHTTPHeaderField: "Authorization")
+    }
+    return next
+  }
+}
+
 public struct URLSessionTransport: HTTPTransport, Sendable {
+  private let delegate = SameOriginAuthRedirectDelegate()
+
   public init() {}
 
   public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await URLSession.shared.data(for: request, delegate: delegate)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw OAuthClientError.invalidResponse
     }
@@ -197,8 +220,26 @@ public actor OAuthClient {
       throw OAuthClientError.discoveryFailed("HTTP \(response.statusCode)")
     }
     let meta = try JSONDecoder().decode(OAuthServerMetadata.self, from: data)
+    try validateEndpoint(meta.authorizationEndpoint, label: "authorization_endpoint")
+    try validateEndpoint(meta.tokenEndpoint, label: "token_endpoint")
+    if let reg = meta.registrationEndpoint {
+      try validateEndpoint(reg, label: "registration_endpoint")
+    }
     metadata = meta
     return meta
+  }
+
+  private func validateEndpoint(_ raw: String, label: String) throws {
+    let allowHTTP = workspace.origin.hasPrefix("http://")
+    guard let url = URL(string: raw),
+          let scheme = url.scheme?.lowercased(),
+          let host = url.host?.lowercased() else {
+      throw OAuthClientError.discoveryFailed("Invalid \(label)")
+    }
+    let isLocal = host == "localhost" || host == "127.0.0.1"
+    guard scheme == "https" || (scheme == "http" && allowHTTP && isLocal) else {
+      throw OAuthClientError.discoveryFailed("Insecure \(label): \(scheme)")
+    }
   }
 
   public func registerClient(name: String = "Open Artifacts iOS") async throws -> String {
@@ -241,7 +282,9 @@ public actor OAuthClient {
     let meta = try await discover()
     let cid = try await registerClient()
 
-    var components = URLComponents(string: meta.authorizationEndpoint)!
+    guard var components = URLComponents(string: meta.authorizationEndpoint) else {
+      throw OAuthClientError.discoveryFailed("Invalid authorization endpoint")
+    }
     components.queryItems = [
       URLQueryItem(name: "response_type", value: "code"),
       URLQueryItem(name: "client_id", value: cid),
@@ -329,6 +372,12 @@ public actor OAuthClient {
 
 // MARK: - Helpers
 
+private let formURLEncodeAllowed: CharacterSet = {
+  var set = CharacterSet.alphanumerics
+  set.insert(charactersIn: "-._~")
+  return set
+}()
+
 private func urlEncode(_ s: String) -> String {
-  s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+  s.addingPercentEncoding(withAllowedCharacters: formURLEncodeAllowed) ?? s
 }
