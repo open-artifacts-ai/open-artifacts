@@ -165,6 +165,7 @@ import {
   viewerRosterAgents,
 } from "./comment-agents.js";
 import {
+  designBoardInVersion,
   verifyQuote,
   versionEntryHash,
   versionFormat,
@@ -194,6 +195,7 @@ import {
   cleanGuestName,
   GUEST_EDIT_MS,
 } from "./comment-rules.js";
+import { isDesignHtmlArtboardsEnabled } from "./design-enabled.js";
 import { addressKey, inBackground, notifyCommented } from "./follows.js";
 import {
   forgetCommentItems,
@@ -375,6 +377,8 @@ export async function checkAnchor(
   raw: unknown,
   /** Runs before the version's file is read: the caller's rate limit, so a refused quote still counts. */
   beforeVerify?: () => Promise<void>,
+  /** #4540: whether this caller has `design.html_artboards`; artboard pins fail closed without it. */
+  artboardPins?: () => Promise<boolean>,
 ): Promise<CheckedAnchor> {
   const p = anchorInputSchema.safeParse(raw);
   if (!p.success)
@@ -412,10 +416,41 @@ export async function checkAnchor(
         "invalid_anchor",
         "Slides support whole-deck notes only.",
       );
+    // #4540: a Design page takes artboard pins, behind design.html_artboards.
+    if (
+      input.artboardId !== undefined &&
+      format === "design" &&
+      (await artboardPins?.())
+    ) {
+      await beforeVerify?.();
+      if (!(await designBoardInVersion(env, a.id, version, input.artboardId)))
+        throw new ApiError(
+          "anchor_not_in_version",
+          "That version has no such artboard",
+          [
+            {
+              path: ["artboardId"],
+              message: "Not an artboard in that version",
+            },
+          ],
+        );
+      // The board is the anchor: a Design edit changes the source, not the pin's place.
+      const { page: _page, ...pin } = input;
+      return {
+        anchor: { ...pin, version, contentHash: null },
+        version,
+      };
+    }
     if (format === "html" || format === "design")
       throw new ApiError("invalid_anchor", "Pins are not available on html", [
         { path: ["kind"], message: "Pins are not available on html" },
       ]);
+    if (input.artboardId !== undefined)
+      throw new ApiError(
+        "invalid_anchor",
+        "Artboard pins are for Design pages",
+        [{ path: ["artboardId"], message: "Not a Design page" }],
+      );
     // Rate limit first: the hash may cost an R2 read (a pre-digest version).
     await beforeVerify?.();
     // The server stamps the hash from the version's own bytes: a client's value is ignored.
@@ -3473,7 +3508,14 @@ async function addThreadInner(
     taken = true;
     await call(() => stub(env, a.id).commentsTake(rateKeyOf(who)));
   };
-  const { anchor, version } = await checkAnchor(env, a, raw.anchor, take);
+  const { anchor, version } = await checkAnchor(
+    env,
+    a,
+    raw.anchor,
+    take,
+    async () =>
+      viewer.caller ? isDesignHtmlArtboardsEnabled(env, viewer.caller) : false,
+  );
   if (!taken) await take();
   const page0 =
     // Members only (#1968): not a signed-out visitor, a guest or a guest-role member.

@@ -19,6 +19,7 @@ import {
   Copy,
   Frame,
   Hand,
+  MapPin,
   MoreHorizontal,
   MousePointer2,
   Play,
@@ -64,7 +65,13 @@ export function DesignCanvasToolbar({
   hand: boolean;
   setHand: (value: boolean) => void;
   /** HTML artboard chrome: labelled pill buttons plus the zoom, Present and Ask slots. */
-  chrome?: { zoom: ReactNode; onPresent?: () => void; ask?: ReactNode };
+  chrome?: {
+    zoom: ReactNode;
+    onPresent?: () => void;
+    ask?: ReactNode;
+    /** #4540: the Pin tool, for a viewer who may comment. */
+    pin?: { on: boolean; set: (on: boolean) => void };
+  };
 }) {
   const insertTrigger = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -101,8 +108,11 @@ export function DesignCanvasToolbar({
             data-design-tool="select"
             title="Select (V)"
             aria-keyshortcuts="V"
-            aria-pressed={!hand}
-            onClick={() => setHand(false)}
+            aria-pressed={!hand && !chrome.pin?.on}
+            onClick={() => {
+              chrome.pin?.set(false);
+              setHand(false);
+            }}
           >
             <MousePointer2 {...designIcon} aria-hidden="true" />
             Select
@@ -275,6 +285,23 @@ export function DesignCanvasToolbar({
             <Hand {...designIcon} />
             <DesignToolHint>Pan Canvas (H)</DesignToolHint>
           </Button>
+        )}
+        {chrome?.pin && (
+          <button
+            type="button"
+            className="oa-fb-btn"
+            data-design-tool="pin"
+            title="Pin a comment (Escape to exit)"
+            aria-label="Pin"
+            aria-pressed={chrome.pin.on}
+            onClick={() => {
+              setHand(false);
+              chrome.pin?.set(true);
+            }}
+          >
+            <MapPin {...designIcon} aria-hidden="true" />
+            Pin
+          </button>
         )}
       </fieldset>
       {chrome && (
