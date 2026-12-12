@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -20,8 +21,11 @@ import {
 } from "../scripts/ensure-electron.mjs";
 import {
   buildPackagedAppPackageJson,
+  configureInfoPlist,
+  MAC_APPLE_EVENTS_USAGE,
   MAC_BUNDLE_ID,
   MAC_PROTOCOL_SCHEME,
+  signMacAppBundle,
 } from "../scripts/package-mac.mjs";
 import { stageBusRuntime } from "../scripts/stage-bus.mjs";
 
@@ -191,6 +195,11 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       "utf8",
     );
     expect(entitlements).toContain("com.apple.security.cs.allow-jit");
+    // Leo's pick of 2026-12-12 (#4270): the app may ask to control another app,
+    // so the onboarding Restart button can quit and reopen Claude Desktop.
+    expect(entitlements).toContain(
+      "com.apple.security.automation.apple-events",
+    );
     // Explicitly no unsigned-executable-memory or invasive OS privacy entitlements.
     expect(entitlements).not.toContain("allow-unsigned-executable-memory");
     expect(entitlements).not.toContain("device.camera");
@@ -231,6 +240,97 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       existsSync(join(DESKTOP_ROOT, "packaging", "icons", "icon.svg")),
     ).toBe(true);
   });
+
+  it("lets only the outer macOS app ask to control other apps, and tells macOS why", () => {
+    // Electron's helpers and frameworks keep JIT only.
+    const nested = readFileSync(
+      join(DESKTOP_ROOT, "packaging", "entitlements.mac.inherit.plist"),
+      "utf8",
+    );
+    const nestedKeys = [...nested.matchAll(/<key>([^<]+)<\/key>/g)].map(
+      (m) => m[1],
+    );
+    expect(nestedKeys).toEqual(["com.apple.security.cs.allow-jit"]);
+    const outer = readFileSync(
+      join(DESKTOP_ROOT, "packaging", "entitlements.mac.plist"),
+      "utf8",
+    );
+    expect(
+      [...outer.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]),
+    ).toEqual([
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.automation.apple-events",
+    ]);
+
+    // Signing: every nested target gets the nested file, the bundle itself the outer one.
+    const tmp = makeTempDir("oa-sign-");
+    const bundle = join(tmp, "Open Artifacts.app");
+    const frameworks = join(bundle, "Contents", "Frameworks");
+    const fw = join(frameworks, "Electron Framework.framework");
+    mkdirSync(join(fw, "Versions", "A", "Helpers"), { recursive: true });
+    mkdirSync(join(fw, "Versions", "A", "Libraries"), { recursive: true });
+    writeFileSync(
+      join(fw, "Versions", "A", "Helpers", "chrome_crashpad_handler"),
+      "",
+    );
+    writeFileSync(
+      join(fw, "Versions", "A", "Libraries", "libffmpeg.dylib"),
+      "",
+    );
+    mkdirSync(join(frameworks, "Open Artifacts Helper (Renderer).app"));
+    const signed: Array<{ target: string; entitlements: string | null }> = [];
+    signMacAppBundle(
+      bundle,
+      "Developer ID Application: Test",
+      "OUTER",
+      "NESTED",
+      (target: string, _identity: string, entitlements: string | null) => {
+        signed.push({ target: target.slice(tmp.length + 1), entitlements });
+      },
+    );
+    expect(signed.at(-1)).toEqual({
+      target: "Open Artifacts.app",
+      entitlements: "OUTER",
+    });
+    const nestedSigned = signed.slice(0, -1);
+    expect(nestedSigned.map((s) => s.entitlements).sort()).toEqual([
+      "NESTED",
+      "NESTED",
+      "NESTED",
+      null,
+    ]);
+    expect(nestedSigned.some((s) => s.entitlements === "OUTER")).toBe(false);
+
+    // The sentence macOS shows with its question. Plain words, no em dash.
+    expect(MAC_APPLE_EVENTS_USAGE).toBe(
+      "Open Artifacts only uses this to quit and reopen the app when you click Restart.",
+    );
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "writes the Automation sentence into the app's Info.plist",
+    () => {
+      const tmp = makeTempDir("oa-plist-");
+      const plist = join(tmp, "Info.plist");
+      writeFileSync(
+        plist,
+        `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleName</key><string>Electron</string></dict></plist>
+`,
+      );
+      configureInfoPlist(plist, "1.2.3");
+      const read = (key: string) =>
+        execFileSync("/usr/bin/plutil", ["-extract", key, "raw", plist], {
+          encoding: "utf8",
+        }).trim();
+      expect(read("NSAppleEventsUsageDescription")).toBe(
+        MAC_APPLE_EVENTS_USAGE,
+      );
+      expect(read("CFBundleIdentifier")).toBe(MAC_BUNDLE_ID);
+      expect(read("CFBundleShortVersionString")).toBe("1.2.3");
+    },
+  );
 
   it("produces a self-contained dist/main/electron-main.mjs with zero non-node bare imports when built", () => {
     const builtMain = join(DESKTOP_ROOT, "dist", "main", "electron-main.mjs");
