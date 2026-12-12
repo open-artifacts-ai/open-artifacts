@@ -662,6 +662,40 @@ describe("skill.md drift", () => {
     expect(plainSent.status).toBe(200);
   });
 
+  it("the plain ETag changes with BUS_HUB at the same VERSION (#1486)", () => {
+    const on = E();
+    const off = E({ BUS_HUB: undefined });
+    expect(busOn(on)).toBe(true);
+    expect(busOn(off)).toBe(false);
+    expect(skillEtag(on)).not.toBe(skillEtag(off));
+    expect(skillEtag(on)).toContain(`"${VERSION}-`);
+    expect(skillEtag(off)).toContain(`"${VERSION}-`);
+    // The agents part renders busLine too.
+    expect(skillPartEtag("agents", on)).not.toBe(skillPartEtag("agents", off));
+  });
+
+  it("a bus-off ETag 200s once BUS_HUB is bound, 304s while unchanged (#1486)", async () => {
+    const offE = E({ BUS_HUB: undefined });
+    const offRes = await get(`${APP}/skill.md`, {}, offE);
+    const offEtag = offRes.headers.get("etag") ?? "";
+    expect(offEtag).not.toBe("");
+    const offMd = await offRes.text();
+
+    const unchanged = await get(
+      `${APP}/skill.md`,
+      { headers: { "if-none-match": offEtag } },
+      offE,
+    );
+    expect(unchanged.status).toBe(304);
+
+    const flipped = await get(`${APP}/skill.md`, {
+      headers: { "if-none-match": offEtag },
+    });
+    expect(flipped.status).toBe(200);
+    expect(flipped.headers.get("etag")).not.toBe(offEtag);
+    expect(await flipped.text()).not.toBe(offMd);
+  });
+
   it.each([
     ["the hub is unbound", { BUS_HUB: undefined }],
     ["the install is hosted", { HOSTED: "1" }],
@@ -987,10 +1021,11 @@ describe("GET /skill.md", () => {
     const etag = r.headers.get("etag");
     // Spaces off (the default test env) with GA folders on: a flag-aware
     // ETag, distinct from the bare no-spaces template hash, which is what
-    // the kill-switched (all flags off) skill still serves.
-    const base = `"${VERSION}-free-nospaces-${SKILL_HASH_NO_SPACES}"`;
-    expect(etag?.startsWith(`"${VERSION}-free-nospaces-`)).toBe(true);
-    expect(etag).toMatch(/-free-nospaces-[0-9a-f]+"$/);
+    // the kill-switched (all flags off) skill still serves. The bus is on
+    // (BUS_HUB bound), so "-bus" (#1486).
+    const base = `"${VERSION}-free-bus-nospaces-${SKILL_HASH_NO_SPACES}"`;
+    expect(etag?.startsWith(`"${VERSION}-free-bus-nospaces-`)).toBe(true);
+    expect(etag).toMatch(/-free-bus-nospaces-[0-9a-f]+"$/);
     expect(etag).not.toBe(base);
     const off = await get(
       `${APP}/skill.md`,
