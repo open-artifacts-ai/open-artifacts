@@ -106,6 +106,8 @@ export interface DesktopFolderSummary {
   }>;
 }
 
+const SIGN_IN_CANCELLED = "Sign-in failed: cancelled";
+
 export interface DesktopRuntimeOptions {
   homeUrl: string;
   allowedInstanceOrigins: readonly string[];
@@ -741,6 +743,10 @@ export function createDesktopRuntime(
     opts.trayHost.updateMenu(items);
   };
 
+  // Bumped by every sign-in start, cancel and sign-out. An attempt commits
+  // its token, cookie and workspace only while it is still the latest.
+  let signInGeneration = 0;
+
   const notifyStateChanged = (): void => {
     refreshTrayMenu();
     opts.windowHost.sendToChrome("app:state-changed", {});
@@ -792,7 +798,13 @@ export function createDesktopRuntime(
     },
     auth: {
       startSignIn: async (origin) => {
+        const generation = ++signInGeneration;
         const result = await opts.signInRunner(origin);
+        // Cancel, a newer attempt or sign-out moved on while the browser
+        // hand-off was in flight: drop this result before it is stored.
+        if (generation !== signInGeneration) {
+          throw new Error(SIGN_IN_CANCELLED);
+        }
         if (!opts.safeStorage.isEncryptionAvailable()) {
           throw new Error("OS keychain encryption is unavailable");
         }
@@ -805,6 +817,10 @@ export function createDesktopRuntime(
             nextOrigin,
             result.webSessionCookie,
           );
+          if (generation !== signInGeneration) {
+            await opts.onClearSessionCookies?.(nextOrigin);
+            throw new Error(SIGN_IN_CANCELLED);
+          }
         }
         const previousOrigin = currentInstanceOrigin;
         stopLiveSync();
@@ -831,9 +847,11 @@ export function createDesktopRuntime(
       getSavedInstanceOrigin: () =>
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
       cancelSignIn: async () => {
+        signInGeneration += 1;
         await opts.cancelSignIn?.();
       },
       onSignOut: async () => {
+        signInGeneration += 1;
         clearFlagPollTimer();
         stopLiveSync();
         await opts.onClearSessionCookies?.(currentInstanceOrigin);

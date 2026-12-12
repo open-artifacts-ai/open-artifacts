@@ -1723,4 +1723,278 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       runtime.stop();
     }
   });
+  it("never commits a sign-in that was cancelled, superseded or signed out while it was in flight", async () => {
+    type RunnerResult = {
+      sessionToken: string;
+      instanceOrigin: string;
+      webSessionCookie?: {
+        name: "oa_session";
+        value: string;
+        path: "/";
+        httpOnly: true;
+        secure: boolean;
+        sameSite: "lax";
+      };
+    };
+    const raceCookie = {
+      name: "oa_session",
+      value: "c",
+      path: "/",
+      httpOnly: true,
+      secure: true,
+      sameSite: "lax",
+    } as const;
+    const makeHarness = () => {
+      const dataDir = makeTempDir("oa-desktop-signin-race-");
+      const ipcHandlers = new Map<
+        string,
+        (event: IpcInvokeEvent, payload: unknown) => Promise<unknown>
+      >();
+      const encryptedStore = new Map<string, Buffer>();
+      const loadedUrls: string[] = [];
+      let persistedOrigin: string | null = null;
+      const pendingRunners: Array<{
+        origin: string;
+        resolve: (value: RunnerResult) => void;
+      }> = [];
+      const sendToChrome = vi.fn();
+      const installedCookies: string[] = [];
+      const clearedCookies: string[] = [];
+      let releaseCookieInstall: (() => void) | null = null;
+      let holdCookieInstall = false;
+      let cookieInstallStarted: (() => void) | null = null;
+      const cancelSignIn = vi.fn();
+
+      const runtime = createDesktopRuntime({
+        homeUrl: "https://open-artifacts.app/",
+        allowedInstanceOrigins: ["https://open-artifacts.app"],
+        syncDbPath: join(dataDir, "sync.sqlite"),
+        localSyncEnabled: false,
+        ipcMain: {
+          handle(channel, handler) {
+            ipcHandlers.set(channel, handler);
+          },
+        },
+        windowHost: {
+          minimize: vi.fn(),
+          maximize: vi.fn(),
+          close: vi.fn(),
+          focus: vi.fn(),
+          getContentBounds: () => ({ width: 1200, height: 800 }),
+          sendToChrome,
+        },
+        createView: (): HostWebContentsViewAdapter => ({
+          loadURL: (url) => {
+            loadedUrls.push(url);
+          },
+          onWillNavigate: () => {},
+          onWillRedirect: () => {},
+          onWillFrameNavigate: () => {},
+          setWindowOpenHandler: () => {},
+          setBounds: () => {},
+          setVisible: () => {},
+          destroy: () => {},
+        }),
+        dialog: {
+          showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
+        },
+        safeStorage: {
+          isEncryptionAvailable: () => true,
+          encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
+          decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+        },
+        tokenStore: {
+          get: (k) => encryptedStore.get(k) ?? null,
+          set: (k, v) => encryptedStore.set(k, v),
+          delete: (k) => encryptedStore.delete(k),
+        },
+        instanceConfigStore: {
+          getInstanceOrigin: () => persistedOrigin,
+          setInstanceOrigin: (origin) => {
+            persistedOrigin = origin;
+          },
+        },
+        shell: {
+          openExternal: vi.fn(),
+          showItemInFolder: vi.fn(),
+        },
+        appHost: {
+          quitNow: vi.fn(),
+          restartToUpdate: vi.fn().mockResolvedValue({ ok: true }),
+        },
+        signInRunner: (origin) =>
+          new Promise<RunnerResult>((resolve) => {
+            pendingRunners.push({ origin, resolve });
+          }),
+        cancelSignIn,
+        onInstallSessionCookie: async (origin) => {
+          installedCookies.push(origin);
+          if (holdCookieInstall) {
+            const started = cookieInstallStarted;
+            await new Promise<void>((resolve) => {
+              releaseCookieInstall = resolve;
+              started?.();
+            });
+          }
+        },
+        onClearSessionCookies: async (origin) => {
+          clearedCookies.push(origin);
+        },
+        detectConnectorsFn: async () => [],
+        connectConnectorFn: async (id) => ({
+          ok: true,
+          id,
+          status: "connected",
+          configPath: null,
+          changed: true,
+        }),
+      });
+
+      const invoke = (channel: string, payload: unknown) => {
+        const handler = ipcHandlers.get(channel);
+        if (!handler) throw new Error(`no handler for ${channel}`);
+        return handler(VALID_EVENT, payload);
+      };
+
+      return {
+        runtime,
+        invoke,
+        encryptedStore,
+        loadedUrls,
+        pendingRunners,
+        sendToChrome,
+        installedCookies,
+        clearedCookies,
+        cancelSignIn,
+        getPersistedOrigin: () => persistedOrigin,
+        holdNextCookieInstall: () => {
+          holdCookieInstall = true;
+          return new Promise<void>((resolve) => {
+            cookieInstallStarted = resolve;
+          });
+        },
+        releaseCookieInstall: () => releaseCookieInstall?.(),
+      };
+    };
+
+    const expectNothingCommitted = (h: ReturnType<typeof makeHarness>) => {
+      expect(h.encryptedStore.size).toBe(0);
+      expect(h.getPersistedOrigin()).toBeNull();
+      expect(h.loadedUrls).toEqual(["https://open-artifacts.app/"]);
+      expect(h.sendToChrome).not.toHaveBeenCalledWith("app:state-changed", {});
+    };
+
+    // Cancelled while the browser hand-off is still in flight.
+    const cancelled = makeHarness();
+    try {
+      const attempt = cancelled.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      const rejected = expect(attempt).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      await expect(
+        cancelled.invoke("auth:cancel-sign-in", {}),
+      ).resolves.toEqual({ ok: true });
+      expect(cancelled.cancelSignIn).toHaveBeenCalledTimes(1);
+      cancelled.pendingRunners[0]?.resolve({
+        sessionToken: "tok_cancelled",
+        instanceOrigin: "https://hq.open-artifacts.app",
+        webSessionCookie: raceCookie,
+      });
+      await rejected;
+      expect(cancelled.installedCookies).toEqual([]);
+      expectNothingCommitted(cancelled);
+    } finally {
+      cancelled.runtime.stop();
+    }
+
+    // Superseded by a newer attempt: the older result arrives late and is dropped.
+    const superseded = makeHarness();
+    try {
+      const first = superseded.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      const firstRejected = expect(first).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      const second = superseded.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://artifacts.leourbina.com",
+      });
+      superseded.pendingRunners[0]?.resolve({
+        sessionToken: "tok_first",
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      await firstRejected;
+      expectNothingCommitted(superseded);
+
+      superseded.pendingRunners[1]?.resolve({
+        sessionToken: "tok_second",
+        instanceOrigin: "https://artifacts.leourbina.com",
+      });
+      await expect(second).resolves.toEqual({
+        ok: true,
+        instanceOrigin: "https://artifacts.leourbina.com",
+      });
+      expect(superseded.getPersistedOrigin()).toBe(
+        "https://artifacts.leourbina.com",
+      );
+      expect(
+        [...superseded.encryptedStore.values()].map((b) => b.toString("utf8")),
+      ).toEqual(["enc:tok_second"]);
+    } finally {
+      superseded.runtime.stop();
+    }
+
+    // Cancelled while the web session cookie is being installed: the cookie is removed again.
+    const midCookie = makeHarness();
+    try {
+      const installStarted = midCookie.holdNextCookieInstall();
+      const attempt = midCookie.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      const rejected = expect(attempt).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      midCookie.pendingRunners[0]?.resolve({
+        sessionToken: "tok_mid_cookie",
+        instanceOrigin: "https://hq.open-artifacts.app",
+        webSessionCookie: raceCookie,
+      });
+      await installStarted;
+      await midCookie.invoke("auth:cancel-sign-in", {});
+      midCookie.releaseCookieInstall();
+      await rejected;
+      expect(midCookie.installedCookies).toEqual([
+        "https://hq.open-artifacts.app",
+      ]);
+      expect(midCookie.clearedCookies).toEqual([
+        "https://hq.open-artifacts.app",
+      ]);
+      expectNothingCommitted(midCookie);
+    } finally {
+      midCookie.runtime.stop();
+    }
+
+    // Signed out while a sign-in is in flight.
+    const signedOut = makeHarness();
+    try {
+      const attempt = signedOut.invoke("auth:start-sign-in", {
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      const rejected = expect(attempt).rejects.toThrow(
+        /Sign-in failed: cancelled/,
+      );
+      await signedOut.invoke("auth:sign-out", {});
+      signedOut.pendingRunners[0]?.resolve({
+        sessionToken: "tok_after_sign_out",
+        instanceOrigin: "https://hq.open-artifacts.app",
+      });
+      await rejected;
+      expect(signedOut.encryptedStore.size).toBe(0);
+      expect(signedOut.getPersistedOrigin()).toBeNull();
+    } finally {
+      signedOut.runtime.stop();
+    }
+  });
 });

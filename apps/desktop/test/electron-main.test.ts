@@ -8,6 +8,7 @@ import {
   type ElectronModuleLike,
   registerDesktopSchemes,
 } from "../src/main/electron-main.ts";
+import { startLoopbackOAuthSession } from "../src/main/oauth-loopback.ts";
 
 describe("Electron main-process bootstrap security, single-instance lock & deep links", () => {
   const tempDirs: string[] = [];
@@ -872,6 +873,123 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       mock.ipcHandlers.get("auth:cancel-sign-in")?.(ipcEvent, {}),
     ).resolves.toEqual({ ok: true });
     await expect(thirdPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
+  it("never opens the browser for a sign-in cancelled while its loopback server is binding, and never returns a token for one cancelled during the token exchange", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedAuthUrls: string[] = [];
+    const gates: {
+      releaseBind?: () => void;
+      bindStarted?: () => void;
+      releaseExchange?: () => void;
+      exchangeStarted?: () => void;
+      authUrlOpened?: () => void;
+    } = {};
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      if (url.includes("/auth/desktop/authorize")) {
+        openedAuthUrls.push(url);
+        gates.authUrlOpened?.();
+      }
+    });
+
+    // Hold the loopback bind until the test releases it.
+    let holdBind = true;
+    const cancelledSessions: Array<() => Promise<void>> = [];
+    const slowLoopback: typeof startLoopbackOAuthSession = async (o) => {
+      if (holdBind) {
+        await new Promise<void>((resolve) => {
+          gates.releaseBind = resolve;
+          gates.bindStarted?.();
+        });
+      }
+      const session = await startLoopbackOAuthSession(o);
+      const cancel = vi.fn(() => session.cancel());
+      cancelledSessions.push(cancel);
+      return { ...session, cancel };
+    };
+
+    // Hold the token exchange until the test releases it.
+    const exchangeAuthCode = vi.fn(
+      async ({ instanceOrigin }: { instanceOrigin: string }) => {
+        await new Promise<void>((resolve) => {
+          gates.releaseExchange = resolve;
+          gates.exchangeStarted?.();
+        });
+        return { sessionToken: "tok_cancelled_late", instanceOrigin };
+      },
+    );
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+      startLoopbackOAuthSession: slowLoopback,
+    });
+    expect(booted).not.toBeNull();
+
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const invoke = (channel: string, payload: unknown) => {
+      const handler = mock.ipcHandlers.get(channel);
+      if (!handler) throw new Error(`no handler for ${channel}`);
+      return handler(ipcEvent, payload);
+    };
+
+    // 1. Cancel arrives while the loopback server is still binding.
+    const binding = new Promise<void>((resolve) => {
+      gates.bindStarted = resolve;
+    });
+    const early = invoke("auth:start-sign-in", {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    const earlyRejected = expect(early).rejects.toThrow(
+      /Sign-in failed: cancelled/,
+    );
+    await binding;
+    await expect(invoke("auth:cancel-sign-in", {})).resolves.toEqual({
+      ok: true,
+    });
+    gates.releaseBind?.();
+    await earlyRejected;
+    expect(openedAuthUrls).toEqual([]);
+    expect(cancelledSessions).toHaveLength(1);
+    expect(cancelledSessions[0]).toHaveBeenCalled();
+
+    // 2. Cancel arrives after the browser callback, while the token exchange is in flight.
+    holdBind = false;
+    const opened = new Promise<void>((resolve) => {
+      gates.authUrlOpened = resolve;
+    });
+    const exchanging = new Promise<void>((resolve) => {
+      gates.exchangeStarted = resolve;
+    });
+    const late = invoke("auth:start-sign-in", {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    const lateRejected = expect(late).rejects.toThrow(
+      /Sign-in failed: cancelled/,
+    );
+    await opened;
+    const authUrl = new URL(openedAuthUrls[0] ?? "");
+    const redirectUri = new URL(authUrl.searchParams.get("redirect_uri") ?? "");
+    redirectUri.searchParams.set("code", "code_late_cancel");
+    redirectUri.searchParams.set(
+      "state",
+      authUrl.searchParams.get("state") ?? "",
+    );
+    expect((await fetch(redirectUri.href)).status).toBe(200);
+    await exchanging;
+    await invoke("auth:cancel-sign-in", {});
+    gates.releaseExchange?.();
+    await lateRejected;
+    expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
+    expect(await invoke("auth:status", {})).toEqual({
+      signedIn: false,
+      instanceOrigin: null,
+    });
 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();

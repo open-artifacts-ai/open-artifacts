@@ -210,6 +210,7 @@ export interface BootElectronDesktopOptions {
   readonly exchangeAuthCode?: (
     opts: ExchangeDesktopAuthCodeOptions,
   ) => Promise<ExchangeDesktopAuthCodeResult>;
+  readonly startLoopbackOAuthSession?: typeof startLoopbackOAuthSession;
   readonly fetchFn?: typeof fetch;
   readonly rendererDistDir?: string;
   readonly preloadEntryPath?: string;
@@ -596,6 +597,8 @@ export async function bootElectronDesktop(
   }
 
   const exchangeAuthCode = opts.exchangeAuthCode ?? exchangeDesktopAuthCode;
+  const startLoopbackSession =
+    opts.startLoopbackOAuthSession ?? startLoopbackOAuthSession;
   const fetchImpl = opts.fetchFn ?? fetch;
   const instanceConfigStore = createFileInstanceConfigStore(
     join(userDataDir, "instance-origin.json"),
@@ -603,6 +606,10 @@ export async function bootElectronDesktop(
   );
   let quitting = false;
   let activeSignInSession: LoopbackOAuthSession | null = null;
+  // Bumped by every sign-in start, cancel and quit, so an attempt that was
+  // cancelled before its loopback server finished binding never opens the
+  // browser, and one cancelled during the token exchange never returns a token.
+  let signInRunSeq = 0;
 
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
@@ -705,15 +712,20 @@ export async function bootElectronDesktop(
     trayHost,
     busSupervisor,
     signInRunner: async (origin) => {
+      const runSeq = ++signInRunSeq;
       if (activeSignInSession) {
         const previous = activeSignInSession;
         activeSignInSession = null;
         await previous.cancel().catch(() => {});
       }
-      const session = await startLoopbackOAuthSession({
+      const session = await startLoopbackSession({
         instanceOrigin: origin,
         allowDevHttp,
       });
+      if (runSeq !== signInRunSeq) {
+        await session.cancel().catch(() => {});
+        throw new Error("Sign-in failed: cancelled");
+      }
       activeSignInSession = session;
       let resolveDeepLink:
         | ((value: ReturnType<typeof handleDeepLinkCallback>) => void)
@@ -739,13 +751,17 @@ export async function bootElectronDesktop(
         if (!outcome.ok) {
           throw new Error(`Sign-in failed: ${outcome.reason}`);
         }
-        return await exchangeAuthCode({
+        const exchanged = await exchangeAuthCode({
           instanceOrigin: origin,
           allowDevHttp,
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
         });
+        if (runSeq !== signInRunSeq) {
+          throw new Error("Sign-in failed: cancelled");
+        }
+        return exchanged;
       } finally {
         if (activeSignInSession === session) {
           activeSignInSession = null;
@@ -755,6 +771,7 @@ export async function bootElectronDesktop(
       }
     },
     cancelSignIn: async () => {
+      signInRunSeq += 1;
       if (activeSignInSession) {
         const pending = activeSignInSession;
         activeSignInSession = null;
@@ -851,6 +868,7 @@ export async function bootElectronDesktop(
     void runtime.handleCloseAttempt();
   });
   app.on("will-quit", () => {
+    signInRunSeq += 1;
     if (activeSignInSession) {
       const pending = activeSignInSession;
       activeSignInSession = null;
