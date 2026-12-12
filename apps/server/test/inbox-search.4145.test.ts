@@ -2603,6 +2603,13 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
         );
       },
     );
+    // #4549: raw DO SQL never re-projects; mark the row as from before the
+    // materialized ask state so this still covers the bounded DO fallback.
+    await E.DB.prepare(
+      "update user_words set ask_state = null, ask_was = null, ask_final = null where comment_id = ?1",
+    )
+      .bind(staleCommentId)
+      .run();
 
     let commentsGetCalls = 0;
     let busSnapshotCalls = 0;
@@ -2727,7 +2734,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(matchedClaraBody.facets).toHaveLength(1);
     expect(matchedClaraBody.facets[0]?.label).toBe("Clara CoSigner");
     expect(matchedClaraBody.facets[0]?.count).toBe(1);
-    expect(commentsGetCalls).toBe(1);
+    // #4549: a member's decisions are complete from D1: no DO read.
+    expect(commentsGetCalls).toBe(0);
     expect(busSnapshotCalls).toBe(0);
     expect(busBusyOfCalls).toBe(0);
 
@@ -3045,7 +3053,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     const body = InboxFacetsResponseSchema.parse(await res.json());
     expect(body.facets).toHaveLength(1);
     expect(body.facets[0]?.label).toBe("Milo Patel");
-    expect(commentsGetCalls).toBe(1);
+    // #4549: a member's decisions are complete from D1: no DO read.
+    expect(commentsGetCalls).toBe(0);
     expect(busBusyOfCalls).toBe(0);
     expect(busHubAnyCalls).toBe(0);
   });
@@ -3222,6 +3231,14 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
         );
       },
     );
+
+    // #4549: D1 rows now carry the ask state and are trusted; a row from
+    // before that projection (ask_state NULL) is still checked against the DO.
+    await E.DB.prepare(
+      "update user_words set ask_state = null, ask_was = null, ask_final = null where comment_id = ?1",
+    )
+      .bind(signoffCommentId)
+      .run();
 
     const searchRes = await searchApi(owen.cookie, { scope: "decisions" });
     expect(searchRes.status).toBe(200);
@@ -3627,7 +3644,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     expect(allFacetsBody.facets.some((f) => f.label === "Rhea Singh")).toBe(
       true,
     );
-    expect(commentsGetCalls).toBe(1);
+    // #4549: a member's decisions are complete from D1: no DO read.
+    expect(commentsGetCalls).toBe(0);
     expect(waitingOfCalls).toBe(0);
     expect(busyOfCalls).toBe(0);
 
@@ -4572,7 +4590,8 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     // Invariant (b): Group B's thread was fetched EXACTLY ONCE total (Phase 1
     // retained replyBId; Phase 2 hit cache with 0 extra commentsGet calls).
     expect(commentsGetByPage.get(pageB)).toBe(1);
-    expect(commentsGetByPage.get(pageA)).toBe(1);
+    // #4549: Group A's withdrawn sign-off is dropped from its D1 row, unread.
+    expect(commentsGetByPage.get(pageA)).toBeUndefined();
     expect(commentsGetByPage.get(pageC)).toBe(1);
 
     // Invariant (a): Group C's unreachable page-2 reply was NOT cached in
