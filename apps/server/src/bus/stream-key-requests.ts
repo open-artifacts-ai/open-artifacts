@@ -90,12 +90,14 @@ function newPollSecret(): string {
 // ----------------------------------------------------------------- sealing
 
 async function sealKey(env: Env, requestId: string): Promise<CryptoKey> {
-  // HMAC output (hex) as 32 bytes: an AES-256 key only the instance secret derives.
-  const hex = await hmacSign(
+  // hmacSign returns base64url of the 32-byte HMAC: decoded, an AES-256 key
+  // only the instance secret derives.
+  const mac = await hmacSign(
     env.SESSION_SECRET,
     `stream-key-seal:v1:${requestId}`,
   );
-  const raw = b64urlDecode(hex) ?? enc.encode(hex).slice(0, 32);
+  const raw = b64urlDecode(mac);
+  if (!raw || raw.length !== 32) throw new Error("seal key derivation");
   return crypto.subtle.importKey("raw", raw.slice(0, 32), "AES-GCM", false, [
     "encrypt",
     "decrypt",
@@ -223,6 +225,31 @@ export async function sweepRequests(env: Env, now: number): Promise<void> {
          select id from stream_key_requests where expires_at <= ?1 limit ?2)`,
     ).bind(now - KEEP_AFTER_MS, SWEEP_BATCH),
   ]);
+}
+
+/** The request body as text, or null when it is over `max` bytes (counted as it arrives). */
+async function readCapped(req: Request, max: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(n);
+  let o = 0;
+  for (const c of chunks) {
+    all.set(c, o);
+    o += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
 }
 
 // ------------------------------------------------------ machine-side routes
@@ -398,12 +425,21 @@ export function mountStreamKeyRequests(app: AppType): void {
     const claim = await stmt(
       env.DB,
       `update stream_key_requests set claimed_at = ?2, sealed_key = null
-       where id = ?1 and claimed_at is null and sealed_key is not null and outcome = 'approved'`,
+       where id = ?1 and claimed_at is null and sealed_key is not null and outcome = 'approved' and expires_at > ?2`,
     )
       .bind(row.id, now)
       .run();
-    // A concurrent poll that lost the race gets nothing.
-    if (!claim.meta.changes) return done({ status: "claimed" });
+    // A concurrent poll that lost the race, or a window that closed since the
+    // read, gets nothing.
+    if (!claim.meta.changes) {
+      const now2 = await stmt(
+        env.DB,
+        "select claimed_at as c from stream_key_requests where id = ?1",
+      )
+        .bind(row.id)
+        .first<{ c: number | null }>();
+      return done({ status: now2?.c ? "claimed" : "expired" });
+    }
     const key = await openToken(env, row.id, row.keyId, sealed.s);
     if (!key) throw new ApiError("internal", "Could not read the key");
     logInfo("stream_key_claimed");
@@ -528,15 +564,24 @@ export function mountStreamKeyRequests(app: AppType): void {
     const who = await pageCaller(c, id);
     if ("response" in who) return who.response;
     const { user, row } = who;
-    const len = Number(c.req.header("content-length") ?? Number.NaN);
-    if (!(len <= MAX_FORM_BYTES))
+    // A content-length, when sent, must be plain digits within the cap; a
+    // missing one (chunked, HTTP/2) is fine. Either way the body is read with
+    // the cap enforced on the bytes actually received.
+    const cl = c.req.header("content-length");
+    if (
+      cl !== undefined &&
+      (!/^\d{1,9}$/.test(cl) || Number(cl) > MAX_FORM_BYTES)
+    )
       return messagePage("Not saved", "Invalid form.", 400);
-    let form: FormData;
-    try {
-      form = await c.req.raw.formData();
-    } catch {
+    if (
+      !(c.req.header("content-type") ?? "")
+        .toLowerCase()
+        .startsWith("application/x-www-form-urlencoded")
+    )
       return messagePage("Not saved", "Invalid form.", 400);
-    }
+    const text = await readCapped(c.req.raw, MAX_FORM_BYTES);
+    if (text === null) return messagePage("Not saved", "Invalid form.", 400);
+    const form = new URLSearchParams(text);
     const one = (k: string): string | null => {
       const v = form.getAll(k);
       return v.length === 1 ? String(v[0]) : null;

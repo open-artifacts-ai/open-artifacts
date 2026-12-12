@@ -28,6 +28,8 @@ const call = (
     cookie?: string;
     body?: unknown;
     form?: Record<string, string>;
+    /** Leave content-length off (chunked or HTTP/2), or send this value. */
+    length?: "none" | string;
     headers?: Record<string, string>;
   },
   e: unknown = ON,
@@ -46,11 +48,11 @@ const call = (
           ? { "content-type": "application/x-www-form-urlencoded" }
           : {}),
         "x-oa-request": "1",
-        ...(init.form
+        ...(init.form && init.length !== "none"
           ? {
-              "content-length": String(
-                new URLSearchParams(init.form).toString().length,
-              ),
+              "content-length":
+                init.length ??
+                String(new URLSearchParams(init.form).toString().length),
             }
           : {}),
         ...init.headers,
@@ -274,6 +276,48 @@ describe("stream key requests (#3998 Slice 3b)", () => {
     expect(await keyCount(s.m.userId)).toBe(0);
   });
 
+  it("the approve POST accepts a missing content-length, refuses a bad or oversize one", async () => {
+    const s = await setup();
+    const c = await open(s);
+    const page = await call(pathOf(c.approveUrl), {
+      method: "GET",
+      cookie: s.m.cookie,
+    });
+    const csrf = csrfOf(await page.text()) ?? "";
+    const form = { csrf, decision: "approve" };
+    for (const length of ["", "abc", "-1", "9999999999", "99999"]) {
+      const r = await call(pathOf(c.approveUrl), {
+        cookie: s.m.cookie,
+        form,
+        length,
+      });
+      expect(r.status, `content-length ${JSON.stringify(length)}`).toBe(400);
+    }
+    // A body over the cap with no (or a lying) content-length is cut by bytes.
+    const big = await call(pathOf(c.approveUrl), {
+      cookie: s.m.cookie,
+      form: { ...form, label: "x".repeat(20_000) },
+      length: "none",
+    });
+    expect(big.status).toBe(400);
+    const lie = await call(pathOf(c.approveUrl), {
+      cookie: s.m.cookie,
+      form: { ...form, label: "x".repeat(20_000) },
+      length: "10",
+    });
+    expect(lie.status).toBe(400);
+    expect(await keyCount(s.m.userId)).toBe(0);
+    // No content-length (chunked, HTTP/2): decided normally.
+    const ok = await call(pathOf(c.approveUrl), {
+      cookie: s.m.cookie,
+      form,
+      length: "none",
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.text()).toContain("Stream key issued");
+    expect(await keyCount(s.m.userId)).toBe(1);
+  });
+
   it("no session redirects to sign-in; a PAT and a stream key cannot create or approve", async () => {
     const s = await setup();
     const c = await open(s);
@@ -354,6 +398,23 @@ describe("stream key requests (#3998 Slice 3b)", () => {
       });
       expect(await page.text()).toContain("This stream key request expired");
       expect(await keyCount(s.m.userId)).toBe(0);
+    });
+
+    it("an approved request past its window cannot be claimed, even with the row still holding the key", async () => {
+      const s = await setup();
+      const c = await open(s);
+      await decide(s.m.cookie, c.approveUrl, "approve");
+      // The row's window closes (the clock is not touched): the claim must not hand the key out.
+      await env.DB.prepare(
+        "update stream_key_requests set expires_at = ? where user_id = ?",
+      )
+        .bind(Date.now() - 1, s.m.userId)
+        .run();
+      const r = (await (
+        await poll(s.mach.token, c.pollSecret)
+      ).json()) as StreamKeyPollResult;
+      expect(r).toEqual({ status: "expired" });
+      expect(JSON.stringify(r)).not.toContain("oa_pat_");
     });
 
     it("an approved key nobody claimed in time is revoked and unclaimable", async () => {
