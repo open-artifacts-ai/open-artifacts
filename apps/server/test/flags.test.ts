@@ -145,6 +145,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "docs.images": false,
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
+      "viewer.top_nav_v2": false,
     });
   });
 });
@@ -753,6 +754,7 @@ describe("GET /api/v1/me flags payload", () => {
       "docs.images": false,
       "onboarding.inspiration_v1": false,
       "artifacts.react_runtime": false,
+      "viewer.top_nav_v2": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
     expect(Object.keys(me.flags).sort()).toEqual([...RUNTIME_FLAGS].sort());

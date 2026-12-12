@@ -242,7 +242,7 @@ function TitleTooltip({
   );
 }
 
-function EditableTitle({
+export function EditableTitle({
   artifact,
   editing,
   onEditingChange,
