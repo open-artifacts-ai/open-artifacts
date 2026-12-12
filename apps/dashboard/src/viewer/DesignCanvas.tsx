@@ -41,6 +41,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   File,
   Layers,
@@ -471,14 +473,18 @@ export function DesignCanvas({
   const suppressClick = useRef(false);
   const artboards = page?.boards ?? [];
   const rects = artboardRects(artboards);
-  const viewport =
-    camera ??
-    (canvas.current
-      ? fitArtboards(canvas.current, rects)
-      : { x: 32, y: 48, scale: 1 });
   const designOn = useFlag("design.enabled");
   const htmlFlagOn = useFlag(DESIGN_HTML_ARTBOARDS_FLAG);
   const htmlEnabled = designOn && htmlFlagOn;
+  // Phone layout (#4246): the default camera fits one board at a time.
+  const phoneFit = htmlEnabled && compact;
+  const [focusIndex, setFocusIndex] = useState(0);
+  const focusAt = Math.min(focusIndex, Math.max(rects.length - 1, 0));
+  const fitDefault = (node: HTMLElement) =>
+    fitArtboards(node, phoneFit && rects[focusAt] ? [rects[focusAt]] : rects);
+  const viewport =
+    camera ??
+    (canvas.current ? fitDefault(canvas.current) : { x: 32, y: 48, scale: 1 });
   const queryClient = useQueryClient();
   const [activeHtml, setActiveHtml] = useState<string>();
   const [presenting, setPresenting] = useState(false);
@@ -488,6 +494,7 @@ export function DesignCanvas({
   useEffect(() => {
     setActiveHtml(undefined);
     setPresenting(false);
+    setFocusIndex(0);
   }, [page?.id]);
   // Without an image base no iframe can mount, so no board counts as live.
   // Present mounts its own single frame, so the canvas frees all of its own.
@@ -518,7 +525,6 @@ export function DesignCanvas({
     artboards.find(({ id }) => id === selectedArtboard) ?? artboards[0];
   const askAllowed =
     htmlEnabled &&
-    !compact &&
     editable &&
     comments.enabled &&
     comments.canComment &&
@@ -535,6 +541,21 @@ export function DesignCanvas({
             elementLabel: label ?? null,
           },
     );
+  };
+  const startPresent = () => {
+    const at = artboards.findIndex(({ id }) => id === selectedArtboard);
+    setActiveHtml(undefined);
+    setPresentIndex(Math.max(at, 0));
+    setPresenting(true);
+  };
+  const stepBoard = (delta: number) => {
+    const next = focusAt + delta;
+    const target = artboards[next];
+    if (!target) return;
+    setFocusIndex(next);
+    setCamera(undefined);
+    setActiveHtml(undefined);
+    onSelect({ page: page?.id, artboard: target.id });
   };
   const toggleAskRef = useRef(toggleAsk);
   toggleAskRef.current = toggleAsk;
@@ -2067,7 +2088,7 @@ export function DesignCanvas({
     const node = canvas.current;
     if (!node) return;
     setCamera((previous) => {
-      const view = previous ?? fitArtboards(node, rects);
+      const view = previous ?? fitDefault(node);
       const scale = Math.min(
         DESIGN_ZOOM_MAX,
         Math.max(Math.min(DESIGN_ZOOM_MIN, view.scale), view.scale * factor),
@@ -2101,7 +2122,7 @@ export function DesignCanvas({
         });
       } else {
         setCamera((previous) => {
-          const view = previous ?? fitArtboards(node, rects);
+          const view = previous ?? fitDefault(node);
           const unit =
             event.deltaMode === 1
               ? 16
@@ -3648,6 +3669,22 @@ export function DesignCanvas({
         </aside>
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-muted/40">
+        {phoneFit && activeHtml && (
+          <div className="oa-design-done-bar" data-design-done-bar="">
+            <span className="truncate">
+              Interactive ·{" "}
+              {artboards.find((board) => board.id === activeHtml)?.name}
+            </span>
+            <button
+              type="button"
+              className="oa-design-done-btn"
+              data-design-done=""
+              onClick={() => setActiveHtml(undefined)}
+            >
+              Done
+            </button>
+          </div>
+        )}
         {htmlEnabled && activeHtml && !compact && (
           <div
             role="status"
@@ -3791,15 +3828,72 @@ export function DesignCanvas({
             onClose={() => setAskAnchor(null)}
           />
         )}
+        {phoneFit && !activeHtml && artboards.length > 1 && (
+          <div className="oa-design-stepper" data-design-stepper-bar="">
+            <button
+              type="button"
+              className="oa-design-step-btn"
+              data-design-step-prev=""
+              aria-label="Previous board"
+              disabled={focusAt <= 0}
+              onClick={() => stepBoard(-1)}
+            >
+              <ChevronLeft {...designIcon} />
+            </button>
+            <span data-design-stepper="" role="status">
+              {focusAt + 1} / {artboards.length}
+            </span>
+            <button
+              type="button"
+              className="oa-design-step-btn"
+              data-design-step-next=""
+              aria-label="Next board"
+              disabled={focusAt >= artboards.length - 1}
+              onClick={() => stepBoard(1)}
+            >
+              <ChevronRight {...designIcon} />
+            </button>
+          </div>
+        )}
         <div
           className={
-            htmlEnabled && !compact
+            htmlEnabled
               ? "oa-float-pill absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit"
               : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
           }
-          data-design-float-pill={htmlEnabled && !compact ? "" : undefined}
+          data-design-float-pill={htmlEnabled ? "" : undefined}
+          style={phoneFit && activeHtml ? { display: "none" } : undefined}
         >
-          {compact ? (
+          {phoneFit ? (
+            <>
+              <button
+                type="button"
+                className="oa-fb-btn"
+                data-design-tool="canvas"
+                aria-pressed="true"
+                onClick={() => {
+                  setDrawer(undefined);
+                  setAskAnchor(null);
+                  setPresenting(false);
+                }}
+              >
+                Canvas
+              </button>
+              {artboards.length > 0 && (
+                <button
+                  type="button"
+                  className="oa-fb-btn"
+                  data-design-tool="present"
+                  onClick={startPresent}
+                >
+                  Present
+                </button>
+              )}
+              {askAllowed && (
+                <DesignAskTrigger open={!!askAnchor} onToggle={toggleAsk} />
+              )}
+            </>
+          ) : compact ? (
             <>
               <DesignReviewButton
                 label="Pages and layers"
@@ -3904,16 +3998,7 @@ export function DesignCanvas({
                           fit={() => setCamera(undefined)}
                         />
                       ),
-                      onPresent: artboards.length
-                        ? () => {
-                            const at = artboards.findIndex(
-                              ({ id }) => id === selectedArtboard,
-                            );
-                            setActiveHtml(undefined);
-                            setPresentIndex(Math.max(at, 0));
-                            setPresenting(true);
-                          }
-                        : undefined,
+                      onPresent: artboards.length ? startPresent : undefined,
                       ask: askAllowed ? (
                         <DesignAskTrigger
                           open={!!askAnchor}
@@ -4187,6 +4272,7 @@ export function DesignCanvas({
                       live={htmlEnabled && liveHtml.has(artboard.id)}
                       active={activeHtml === artboard.id}
                       chrome={htmlEnabled}
+                      compact={compact}
                       scale={viewport.scale}
                       selected={selectedArtboard === artboard.id}
                       outline={

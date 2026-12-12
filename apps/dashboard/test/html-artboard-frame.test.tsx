@@ -1,4 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { useState } from "react";
 import { expect, it, vi } from "vitest";
 import { HtmlArtboardFrame } from "../src/viewer/HtmlArtboardFrame";
@@ -13,6 +19,7 @@ function Harness({
   start = false,
   scale,
   width,
+  compact = false,
 }: {
   chrome?: boolean;
   selected?: boolean;
@@ -21,6 +28,7 @@ function Harness({
   start?: boolean;
   scale?: number;
   width?: number;
+  compact?: boolean;
 }) {
   const [active, setActive] = useState(start);
   return (
@@ -39,6 +47,7 @@ function Harness({
         live={live}
         chrome={chrome}
         selected={selected}
+        compact={compact}
         active={active}
         onSelect={onSelect}
         onActivate={() => setActive(true)}
@@ -226,4 +235,32 @@ it("present: no shield, an outside pointerdown does not leave, Escape does", () 
   expect(onDeactivate).not.toHaveBeenCalled();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(onDeactivate).toHaveBeenCalledTimes(1);
+});
+
+const tap = (el: Element, timeStamp: number, pointerType = "touch") => {
+  const event = createEvent.pointerUp(el, {
+    pointerType,
+    isPrimary: true,
+    clientX: 10,
+    clientY: 10,
+  });
+  Object.defineProperty(event, "timeStamp", { value: timeStamp });
+  fireEvent(el, event);
+};
+
+it("compact: two touch taps within 300ms activate; a slow pair, or a mouse, does not", () => {
+  render(<Harness chrome compact />);
+  expect(shield()?.textContent).toBe("Tap twice to interact");
+  tap(shield() as Element, 100);
+  tap(shield() as Element, 500);
+  expect(shield()).not.toBeNull();
+  tap(shield() as Element, 600);
+  expect(shield()).toBeNull();
+});
+
+it("compact: mouse pointer releases never activate", () => {
+  render(<Harness chrome compact />);
+  tap(shield() as Element, 100, "mouse");
+  tap(shield() as Element, 200, "mouse");
+  expect(shield()).not.toBeNull();
 });

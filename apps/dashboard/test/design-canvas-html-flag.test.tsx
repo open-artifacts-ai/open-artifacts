@@ -6,7 +6,7 @@ import {
   type Me,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
 import { DesignCanvas } from "../src/viewer/DesignCanvas";
@@ -551,4 +551,97 @@ it("present: a pointerdown on the bar does not exit, and the frame's Escape does
 it("present: no Present button with the html flag off", () => {
   mount({ "design.enabled": true });
   expect(screen.queryByRole("button", { name: /Present/ })).toBeNull();
+});
+
+const touchTap = (el: Element, timeStamp: number) => {
+  const event = createEvent.pointerUp(el, {
+    pointerType: "touch",
+    isPrimary: true,
+    clientX: 5,
+    clientY: 5,
+  });
+  Object.defineProperty(event, "timeStamp", { value: timeStamp });
+  fireEvent(el, event);
+};
+
+it("phone: one board fits, the stepper moves, tap twice shows the Done bar and Done restores the shield", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  const stepper = () =>
+    container.querySelector("[data-design-stepper]")?.textContent;
+  expect(stepper()).toBe("1 / 2");
+  expect(
+    container.querySelector("[data-design-float-pill]")?.textContent,
+  ).toContain("Present");
+  expect(screen.queryByRole("button", { name: "Pages and layers" })).toBeNull();
+  fireEvent.click(
+    container.querySelector("[data-design-step-next]") as HTMLElement,
+  );
+  expect(stepper()).toBe("2 / 2");
+  expect(selectSpy).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      artboard: "33333333-3333-4333-8333-333333333333",
+    }),
+  );
+  fireEvent.click(
+    container.querySelector("[data-design-step-prev]") as HTMLElement,
+  );
+  const shield = container.querySelector("[data-html-shield]") as Element;
+  expect(shield.textContent).toContain("Tap twice to interact");
+  touchTap(shield, 100);
+  touchTap(shield, 300);
+  expect(container.querySelector("[data-html-shield]")).toBeNull();
+  expect(
+    container.querySelector("[data-design-done-bar]")?.textContent,
+  ).toContain("Interactive · Hero");
+  expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  fireEvent.click(container.querySelector("[data-design-done]") as HTMLElement);
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+  expect(container.querySelector("[data-design-done-bar]")).toBeNull();
+});
+
+it("phone: a conflict still renders the save error bar", () => {
+  const { container } = mount(
+    both,
+    "current",
+    board.id,
+    native,
+    false,
+    {
+      status: "conflict",
+      error: "Save conflict",
+      intent: {
+        source: "canvas",
+        target: { operation: "geometry", page: "p", artboard: "b" },
+        command: {},
+      },
+      clearError: vi.fn(),
+    },
+    true,
+  );
+  expect(container.querySelector("[data-design-save-error]")).not.toBeNull();
+});
+
+it("phone with the html flag off: the old pill stays and there is no stepper", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  expect(
+    screen.getByRole("button", { name: "Pages and layers" }),
+  ).not.toBeNull();
+  expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(container.querySelector("[data-design-float-pill]")).toBeNull();
 });

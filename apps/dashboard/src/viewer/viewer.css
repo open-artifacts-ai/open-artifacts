@@ -4961,3 +4961,66 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   background: rgba(255, 255, 255, 0.12);
   font-weight: 600;
 }
+
+/* Design phone layout at 390px (#4246 Section 4): stepper and Done bar. */
+.oa-design-stepper {
+  position: absolute;
+  left: 50%;
+  bottom: calc(max(0.75rem, env(safe-area-inset-bottom)) + 3.5rem);
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--oa-border);
+  background: var(--oa-surface);
+  color: var(--oa-text-2);
+  font-family: var(--oa-font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+}
+.oa-design-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.oa-design-step-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.oa-design-done-bar {
+  position: absolute;
+  inset: 0 0 auto 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 48px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--oa-divider);
+  background: var(--oa-surface);
+  color: var(--oa-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.oa-design-done-btn {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--oa-accent);
+  color: var(--oa-accent-fg, #fff);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}

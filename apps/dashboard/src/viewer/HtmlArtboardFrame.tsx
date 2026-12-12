@@ -11,6 +11,9 @@ const newNonce = () => {
     .replace(/=+$/, "");
 };
 
+const DOUBLE_TAP_MS = 300;
+const DOUBLE_TAP_PX = 10;
+
 /**
  * An HTML Artboard: a sandboxed frame on the content origin. At rest a
  * transparent shield sits over it so the canvas keeps pan, zoom and selection.
@@ -31,6 +34,7 @@ export function HtmlArtboardFrame({
   chrome = false,
   scale = 1,
   selected = false,
+  compact = false,
   onSelect,
   onActivate,
   onDeactivate,
@@ -55,6 +59,8 @@ export function HtmlArtboardFrame({
   scale?: number;
   /** This board is the selected one (the chip then names the gesture). */
   selected?: boolean;
+  /** Phone layout: a double tap drops the shield and the chip says so. */
+  compact?: boolean;
   onSelect: () => void;
   onActivate: (id: string) => void;
   onDeactivate: () => void;
@@ -66,6 +72,8 @@ export function HtmlArtboardFrame({
   const wrapper = useRef<HTMLDivElement>(null);
   const showing = live && !!imageBase;
   const armed = active || present;
+  // The last touch release, to pair two taps by their event timeStamps.
+  const lastTap = useRef<{ t: number; x: number; y: number }>(undefined);
   const restore = useRef(onDeactivate);
   restore.current = onDeactivate;
   useEffect(() => {
@@ -183,6 +191,31 @@ export function HtmlArtboardFrame({
           className={`absolute inset-0${chrome ? " cursor-grab" : ""}`}
           onClick={onSelect}
           onDoubleClick={() => onActivate(id)}
+          onPointerUp={
+            chrome && compact
+              ? (event) => {
+                  if (event.pointerType !== "touch") return;
+                  const previous = lastTap.current;
+                  const near =
+                    previous &&
+                    event.timeStamp - previous.t <= DOUBLE_TAP_MS &&
+                    Math.hypot(
+                      event.clientX - previous.x,
+                      event.clientY - previous.y,
+                    ) <= DOUBLE_TAP_PX;
+                  if (near) {
+                    lastTap.current = undefined;
+                    onActivate(id);
+                  } else {
+                    lastTap.current = {
+                      t: event.timeStamp,
+                      x: event.clientX,
+                      y: event.clientY,
+                    };
+                  }
+                }
+              : undefined
+          }
         >
           {chrome && showChip && (
             <span
@@ -190,7 +223,11 @@ export function HtmlArtboardFrame({
               className="oa-design-shield-chip"
               style={{ fontSize: Math.max(10.5, 10.5 / scale) }}
             >
-              {selected ? "Shield on · Double-click to interact" : "Shield on"}
+              {compact
+                ? "Tap twice to interact"
+                : selected
+                  ? "Shield on · Double-click to interact"
+                  : "Shield on"}
             </span>
           )}
         </div>
