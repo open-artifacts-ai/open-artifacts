@@ -31,6 +31,8 @@ export interface MemoryAlwaysOnAskProps {
   liveAlwaysOnChars?: number;
   /** #4335: the live cap (the folder meta's `alwaysOnLimit`). */
   liveMaxAlwaysOnChars?: number;
+  /** #4446: where the rule loads, from the page's CURRENT folder (a move can change it). */
+  scope?: "global" | "project";
   initialPick?: AlwaysOnProposalChoice | null;
   disabled?: boolean;
   sending?: boolean;
@@ -60,6 +62,7 @@ export function MemoryAlwaysOnAskCard({
   maxAlwaysOnChars: snapshotMax = MEMORY_LIMITS.alwaysOnChars,
   liveAlwaysOnChars,
   liveMaxAlwaysOnChars,
+  scope = "global",
   initialPick = null,
   disabled = false,
   sending = false,
@@ -127,7 +130,7 @@ export function MemoryAlwaysOnAskCard({
       disabled: overCap,
       detail: overCap
         ? `Exceeds the ${maxAlwaysOnChars.toLocaleString("en-US")}-char limit by ${overBy.toLocaleString("en-US")} chars. Trim an existing rule or save as regular memory.`
-        : `Loads at the start of every session (+${ruleChars.toLocaleString("en-US")} chars -> ${nextChars.toLocaleString("en-US")} / ${maxAlwaysOnChars.toLocaleString("en-US")} chars).`,
+        : `Loads ${scope === "project" ? "in this project's sessions" : "at the start of every session"} (+${ruleChars.toLocaleString("en-US")} chars -> ${nextChars.toLocaleString("en-US")} / ${maxAlwaysOnChars.toLocaleString("en-US")} chars).`,
     },
     {
       id: "regular",

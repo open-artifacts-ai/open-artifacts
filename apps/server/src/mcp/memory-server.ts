@@ -39,6 +39,7 @@ import {
 import {
   type AlwaysOnItem,
   memoryInstructions,
+  renderAlwaysOn,
   selectHotAlwaysOn,
 } from "./memory-instructions.js";
 import { isMemoryEnabled } from "./oauth-api.js";
@@ -62,7 +63,7 @@ export type MemoryMcpContext = {
   /** Pre-evaluated Quonfig runtime flags for this user/request (falls back to offlineFlags when omitted). */
   flags?: RuntimeFlags;
   /** Per-request always-on rules loaded strictly for this user; never cached across users. */
-  alwaysOn?: readonly AlwaysOnItem[];
+  alwaysOn?: readonly (AlwaysOnItem & { project?: string })[];
   /** Shared per-request tracking state so pre-dispatch rejection hooks never double-emit. */
   analyticsState?: McpTrackingState;
 };
@@ -102,7 +103,9 @@ export async function loadPerUserAlwaysOn(
   user: Pick<Member, "id" | "role" | "email">,
   ctx?: Pick<ExecutionContext, "waitUntil">,
   credential?: MemoryCredential,
-): Promise<AlwaysOnItem[]> {
+  /** #4446: the caller's verified bus namespace; its project's Always-on rules load too. */
+  busNamespace?: string,
+): Promise<(AlwaysOnItem & { project?: string })[]> {
   if (!(await wantsMemoryInstructions(req))) return [];
   if (!(await isMemoryEnabled(env, ctx, user))) return [];
   // #4336: budget at the install ceiling, never a workspace override lowered
@@ -111,6 +114,7 @@ export async function loadPerUserAlwaysOn(
   return await loadAlwaysOnForInstructions(env, user.id, ctx, {
     credential,
     maxChars,
+    busNamespace,
   });
 }
 
@@ -191,8 +195,33 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
   // #4336: `ctx.alwaysOn` was budgeted at the install ceiling when loaded
   // (loadPerUserAlwaysOn); the hard max here only keeps a bad value bounded.
   const maxChars = MEMORY_ALWAYS_ON_LIMIT_BOUNDS.hardMax;
-  const hotAlwaysOn = selectHotAlwaysOn(ctx.alwaysOn ?? [], maxChars);
-  const instructions = memoryInstructions({ alwaysOn: hotAlwaysOn, maxChars });
+  const loaded = ctx.alwaysOn ?? [];
+  const projectKey = loaded.find((i) => i.project !== undefined)?.project;
+  const hotAlwaysOn = selectHotAlwaysOn(
+    loaded.filter((i) => i.project === undefined),
+    maxChars,
+  );
+  const hotProject =
+    projectKey === undefined
+      ? undefined
+      : {
+          key: projectKey,
+          // One budget per session: the project fits in what Global left.
+          alwaysOn: selectHotAlwaysOn(
+            loaded.filter((i) => i.project === projectKey),
+            Math.max(
+              0,
+              maxChars -
+                renderAlwaysOn(hotAlwaysOn, maxChars).length -
+                (hotAlwaysOn.length > 0 ? 1 : 0),
+            ),
+          ),
+        };
+  const instructions = memoryInstructions({
+    alwaysOn: hotAlwaysOn,
+    ...(hotProject ? { project: hotProject } : {}),
+    maxChars,
+  });
   const server = new McpServer(
     { name: "open-artifacts-memory", version: VERSION },
     {
@@ -240,7 +269,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     {
       title: "Load Memory",
       description:
-        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
+        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory (including the project's own always-on rules, which also load into session instructions when your verified bus namespace exactly matches the project key). When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
       inputSchema: LoadMemoryInputSchema,
       annotations: {
         title: "Load Memory",
@@ -270,7 +299,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     {
       title: "Save Memory",
       description:
-        "Save or update a private markdown memory item in global or project scope. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace; pass `project` explicitly to override. A short name like `open-artifacts` resolves to the full key when unambiguous. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (global only, disables project auto-default) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
+        "Save or update a private markdown memory item in global or project scope. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace; pass `project` explicitly to override. A short name like `open-artifacts` resolves to the full key when unambiguous. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (disables project auto-default: pass `project` to put the rule in a project, where it loads only in that project's sessions) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
       inputSchema: SaveMemoryInputSchema,
       annotations: {
         title: "Save Memory",

@@ -353,10 +353,19 @@ describe("SaveMemoryInputSchema", () => {
       true,
     );
   });
-  it("refuses alwaysOn with a project, invalid sources/ttl, id without version, version without id, and multi-line summary", () => {
+  it("#4446: accepts alwaysOn with a project", () => {
+    for (const alwaysOn of [true, false])
+      expect(
+        SaveMemoryInputSchema.safeParse({
+          ...ok,
+          project: "github.com/o/r",
+          alwaysOn,
+        }).success,
+      ).toBe(true);
+  });
+
+  it("refuses invalid sources/ttl, id without version, version without id, and multi-line summary", () => {
     for (const bad of [
-      { ...ok, project: "github.com/o/r", alwaysOn: true },
-      { ...ok, project: "github.com/o/r", alwaysOn: false },
       { ...ok, ttl: 0 },
       { ...ok, ttl: -5 },
       { ...ok, sources: [{ kind: "url", url: "javascript:alert(1)" }] },

@@ -257,8 +257,15 @@ for (const scheme of ["light", "dark"] as const) {
         });
         await page.locator(".oa-doc-img-box img").click();
         await expect(toolbar(page)).toBeVisible();
+        // Delete is only ever a tracked suggestion here (#4400 S3).
         await expect(
-          toolbar(page).getByRole("button", { name: "Delete" }),
+          toolbar(page).getByRole("button", { name: "Delete", exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          toolbar(page).getByRole("button", { name: "Suggest delete" }),
+        ).toBeVisible();
+        await expect(
+          toolbar(page).getByRole("button", { name: "Wide" }),
         ).toHaveCount(0);
       });
     });

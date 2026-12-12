@@ -3,6 +3,7 @@
 // come here.
 import type { SuggestionItem } from "@oa/doc-schema";
 import {
+  DOCS_IMAGES_FLAG,
   DOCS_SUGGESTING_FLAG,
   type DocSaveVersionBody,
   type DocVersionResult,
@@ -33,6 +34,7 @@ import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
 import { ApiError } from "../http/errors.js";
 import { logError } from "../log.js";
+import { docImageExists } from "../page-reads/index.js";
 import { type AgentAttr, viaKey } from "./agent-usage.js";
 import {
   addThread,
@@ -67,8 +69,15 @@ function clipSnippet(text: string, max = 160): string {
 }
 
 function suggestionSummaryBody(
-  s: Pick<SuggestionItem, "kind" | "deletedText" | "insertedText">,
+  s: Pick<SuggestionItem, "kind" | "deletedText" | "insertedText" | "image">,
 ): string {
+  if (s.image) {
+    if (s.image.op === "insert")
+      return `Suggested inserting image "${clipSnippet(s.image.label)}"`;
+    if (s.image.op === "delete")
+      return `Suggested deleting image "${clipSnippet(s.image.label)}"`;
+    return `Suggested changing the caption of image "${clipSnippet(s.image.label)}" from "${clipSnippet(s.image.oldCaption)}" to "${clipSnippet(s.image.newCaption)}"`;
+  }
   if (s.kind === "replace") {
     return `Suggested replacing "${clipSnippet(s.deletedText)}" with "${clipSnippet(s.insertedText)}"`;
   }
@@ -107,6 +116,58 @@ async function refusePlanLocked(
           (e.code === "plan_read_only" || e.code === "plan_required"),
       );
     if (uncapped) throw planError(lock);
+  }
+}
+
+const IMAGE_REF_RE = /oa-doc-image:\/\/([\w-]*)/g;
+
+/** Every `oa-doc-image://<id>` an op's Markdown names (an empty id included). */
+function imageRefs(ops: unknown): string[] {
+  const out = new Set<string>();
+  if (!Array.isArray(ops)) return [];
+  for (const op of ops) {
+    if (!op || typeof op !== "object") continue;
+    for (const key of ["markdown", "with"] as const) {
+      const v = (op as Record<string, unknown>)[key];
+      if (typeof v !== "string") continue;
+      for (const m of v.matchAll(IMAGE_REF_RE)) out.add(m[1] ?? "");
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Image blocks in edit_doc (#4400 S3): Markdown `![alt](oa-doc-image://<id>)`
+ * (then an optional `*caption*` line). Refused, nothing applied, when
+ * `docs.images` is off or an id was not uploaded to this artifact.
+ */
+async function checkImageOps(
+  env: Env,
+  who: Caller,
+  id: string,
+  ops: unknown,
+  exec?: Pick<ExecutionContext, "waitUntil">,
+): Promise<void> {
+  const refs = imageRefs(ops);
+  if (refs.length === 0) return;
+  const flags = await runtimeFlags(env, flagUserOf(who), exec, {
+    allowStale: false,
+  });
+  if (!flags[DOCS_IMAGES_FLAG]) {
+    throw new ApiError(
+      "bad_request",
+      "Images in docs are not enabled on this instance, so image blocks (oa-doc-image://) cannot be edited in.",
+      { path: "ops", reason: "images_disabled" },
+    );
+  }
+  for (const imageId of refs) {
+    if (!imageId || !(await docImageExists(env, id, imageId))) {
+      throw new ApiError(
+        "bad_request",
+        `Image ${imageId || "(no id)"} was not uploaded to this doc. Upload it to this doc first, then reference it as ![alt](oa-doc-image://<imageId>).`,
+        { path: "ops", reason: "image_not_found", imageId },
+      );
+    }
   }
 }
 
@@ -218,6 +279,7 @@ export async function editDoc(
       `Version ${artifact.currentVersion} is current. Read it with get_artifact and apply your change to it.`,
       { currentVersion: artifact.currentVersion },
     );
+  await checkImageOps(env, who, id, body.ops, exec);
   const room = await docRoom(env, user, id, access);
   const by = contributorFor(user, agent);
   const authorName = agent?.name || user.name || user.email || undefined;

@@ -639,7 +639,8 @@
 
 /* #4383 Pending row left accent bar */
 .oa-mem-row-pending {
-  box-shadow: inset 3px 0 0 var(--oa-warning);
+  /* The amber token, not the amber text colour (--oa-warning is brown in light). */
+  box-shadow: inset 3px 0 0 var(--oa-amber);
   padding-left: 11px;
 }
 

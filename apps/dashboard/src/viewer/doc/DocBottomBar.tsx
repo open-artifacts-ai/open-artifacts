@@ -1849,6 +1849,26 @@ export function DocBottomBar({
 
               {!directEditing && editable && (
                 <span className="oa-fb-group">
+                  {imagesEnabled && docMode === "suggesting" && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <button
+                          type="button"
+                          className="oa-fb-btn"
+                          aria-label="Suggest image"
+                          data-tool="image"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={handleImagePick}
+                        >
+                          <ImageIcon className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top" sideOffset={8}>
+                        Suggest an image
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button

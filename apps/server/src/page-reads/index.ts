@@ -312,6 +312,7 @@ export {
   MEMORY_FILE,
   MEMORY_ROOT_NAME,
   type MemoryConsentSummary,
+  alwaysOnSessionCharsFor,
   memoryConsentSummary,
   memoryFolderMeta,
   parseStoredSources,
@@ -390,4 +391,4 @@ export {
   resolveSlugTarget,
   setArtifactSlug,
 } from "./slugs.js";
-export { getDocImage, uploadDocImage } from "./doc-images.js";
+export { docImageExists, getDocImage, uploadDocImage } from "./doc-images.js";

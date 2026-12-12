@@ -2671,6 +2671,15 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         });
       }, "write"),
     ),
+    // #4400 S3: an image upload (Suggesting mode uploads first, then inserts a
+    // tracked image); the mock hands back a fixed id the GET below serves.
+    http.post(`${A}/doc/images`, () =>
+      HttpResponse.json({
+        imageId: "img_e2e_suggested",
+        mime: "image/png",
+        size: 68,
+      }),
+    ),
     // #4400: a doc's inline image bytes (the real route 404s with docs.images
     // off; the mock always serves, the dashboard hides the UI by the flag).
     http.get(`${A}/doc/images/:imageId`, () =>

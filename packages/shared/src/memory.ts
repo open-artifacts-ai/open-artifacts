@@ -324,7 +324,7 @@ export const SaveMemoryInputSchema = z
       .refine((s) => !/[\r\n]/.test(s), "one line"),
     /** Bytes are checked by checkMemoryCaps (too_large), not by zod. */
     body: z.string(),
-    /** Global only: true proposes an always-on confirm Ask card; false demotes to L1. */
+    /** True proposes an always-on confirm Ask card (Global: every session; a project: that project's sessions only); false demotes to L1. */
     alwaysOn: z.boolean().optional(),
     /** Optional provenance pointers to original artifacts, threads, decisions, or URLs. */
     sources: MemorySourcesSchema.optional(),
@@ -344,11 +344,8 @@ export const SaveMemoryInputSchema = z
   .refine((v) => (v.id === undefined) === (v.expectedVersion === undefined), {
     message: "expectedVersion goes with id",
     path: ["expectedVersion"],
-  })
-  .refine((v) => !(v.alwaysOn !== undefined && v.project !== undefined), {
-    message: "alwaysOn is only valid for global memory",
-    path: ["alwaysOn"],
   });
+// #4446: alwaysOn is valid with a project too; the rule then loads only in that project's sessions.
 export type SaveMemoryInput = z.infer<typeof SaveMemoryInputSchema>;
 
 export const MemorySearchInputSchema = z

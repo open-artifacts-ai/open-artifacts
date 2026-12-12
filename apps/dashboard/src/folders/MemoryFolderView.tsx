@@ -37,6 +37,8 @@ import { MEMORY_DRAG_TYPE, setMemoryGlobalDrag } from "./memoryDragStore";
 
 export const ALWAYS_ON_TIP =
   "Loaded automatically into every agent session's instructions (counts toward your Always-on character budget).";
+export const PROJECT_ALWAYS_ON_TIP =
+  "Loaded automatically into the instructions of agent sessions for this project only (counts toward your Always-on character budget).";
 export const ON_DEMAND_TIP =
   "Stored privately and fetched only when an agent searches or reads your Memory (does not use your Always-on budget).";
 
@@ -72,6 +74,8 @@ type MemoryItemProps = {
     destName: string,
   ) => void;
   onDeleted: (item: ArtifactSummary) => void;
+  /** The project folder's name, shown as `Project: <name>` on rows inside a project. */
+  projectName?: string;
   /** #4441: id of the memory being dragged, to dim its source row. */
   draggingId?: string | null;
   onItemDragStart?: (
@@ -87,6 +91,7 @@ function MemoryItemRow({
   itemMeta,
   isOwner,
   parentFolderId,
+  projectName,
   subfolders,
   onMoved,
   onDeleted,
@@ -119,8 +124,8 @@ function MemoryItemRow({
       document.removeEventListener("keydown", onKeyDown);
     };
   }, [menuOpen]);
-  const isAlwaysOn =
-    scope === "global" && Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
+  // #4446: Always-on is a property of the memory in either scope.
+  const isAlwaysOn = Boolean(p.alwaysOn ?? itemMeta?.alwaysOn);
   const isPending = Boolean(p.alwaysOnPending ?? itemMeta?.alwaysOnPending);
   const chars = p.chars ?? itemMeta?.chars;
   const askArtifactId = itemMeta?.pendingAskArtifactId;
@@ -218,7 +223,9 @@ function MemoryItemRow({
             </span>
           )}
           {!isPending && isAlwaysOn && (
-            <Tip text={ALWAYS_ON_TIP}>
+            <Tip
+              text={scope === "project" ? PROJECT_ALWAYS_ON_TIP : ALWAYS_ON_TIP}
+            >
               <span
                 className="oa-mem-badge oa-mem-badge-memory"
                 data-memory-always-on-badge=""
@@ -243,6 +250,9 @@ function MemoryItemRow({
           )}
         </AppLink>
         <span className="oa-mem-item-sub" style={{ marginTop: 3 }}>
+          {scope === "project" && projectName
+            ? `Project: ${projectName} · `
+            : ""}
           {isAlwaysOn && typeof chars === "number"
             ? `${chars.toLocaleString("en-US")} chars · `
             : ""}
@@ -416,6 +426,7 @@ export function MemoryFolderView({
     meta?.scope ?? (folder.parentId === null ? "global" : "project");
   const alwaysOnCount = meta?.alwaysOnCount ?? 0;
   const alwaysOnChars = meta?.alwaysOnChars ?? 0;
+  const alwaysOnOtherChars = meta?.alwaysOnOtherChars ?? 0;
   const alwaysOnLimit = meta?.alwaysOnLimit ?? MEMORY_LIMITS.alwaysOnChars;
   const itemCount = meta?.itemCount ?? pages.length;
   const itemLimit = meta?.itemLimit ?? MEMORY_LIMITS.scopeItems;
@@ -658,7 +669,9 @@ export function MemoryFolderView({
               data-memory-sealed-badge=""
             >
               <Lock aria-hidden="true" />
-              Private to you, never shared
+              {scope === "project"
+                ? "Project memory · Private"
+                : "Private to you, never shared"}
             </span>
           </div>
         </div>
@@ -692,7 +705,7 @@ export function MemoryFolderView({
               <span>
                 {alwaysOnChars >= alwaysOnLimit
                   ? `Always-on limit reached (${alwaysOnLimit.toLocaleString("en-US")} chars). Save as regular memory or trim an existing rule first.`
-                  : `${alwaysOnCount} ${alwaysOnCount === 1 ? "rule" : "rules"} loaded at every session start`}
+                  : `${alwaysOnCount} ${alwaysOnCount === 1 ? "rule" : "rules"} loaded at every session start${alwaysOnOtherChars > 0 ? `, plus your largest project's (${alwaysOnOtherChars.toLocaleString("en-US")} chars)` : ""}`}
               </span>
               <span className="font-mono" data-memory-scope-count="">
                 {itemCount} / {itemLimit} items · {formatKb(bytes)} /{" "}
@@ -726,7 +739,11 @@ export function MemoryFolderView({
             </div>
             <div className="oa-mem-meter-foot">
               <span className="font-mono">{projectKey ?? folder.name}</span>
-              <span>Project rules win on conflict with global rules</span>
+              <span data-memory-project-always-on="">
+                {alwaysOnCount > 0
+                  ? `${alwaysOnCount} Always-on ${alwaysOnCount === 1 ? "rule" : "rules"} loaded only in this project's sessions (${alwaysOnChars.toLocaleString("en-US")} / ${alwaysOnLimit.toLocaleString("en-US")} chars with Global's)`
+                  : "Project rules win on conflict with global rules"}
+              </span>
             </div>
           </div>
         )}
@@ -887,8 +904,7 @@ export function MemoryFolderView({
         {scope === "project" && projectKey && (
           <p className="oa-mem-sec-sub" data-memory-project-subtitle="">
             Loaded only when an agent works in <code>{projectKey}</code>. Use{" "}
-            <code>•••</code> to move a memory back to Global or toggle
-            Always-on.
+            <code>•••</code> to move a memory back to Global.
           </p>
         )}
 
@@ -925,6 +941,7 @@ export function MemoryFolderView({
                     itemMeta={itemMeta}
                     isOwner={isOwner}
                     parentFolderId={folder.parentId}
+                    projectName={scope === "project" ? folder.name : undefined}
                     subfolders={subfolders}
                     onMoved={handleMoved}
                     onDeleted={handleDeleted}
