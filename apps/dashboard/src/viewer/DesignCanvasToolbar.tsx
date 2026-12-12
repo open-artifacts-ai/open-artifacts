@@ -16,6 +16,7 @@ import {
 } from "@oa/ui/shadcn";
 import {
   Circle,
+  Code2,
   Copy,
   Frame,
   Hand,
@@ -64,7 +65,18 @@ export function DesignCanvasToolbar({
   hand: boolean;
   setHand: (value: boolean) => void;
   /** HTML artboard chrome: labelled pill buttons plus the zoom, Present and Ask slots. */
-  chrome?: { zoom: ReactNode; onPresent?: () => void; ask?: ReactNode };
+  chrome?: {
+    zoom: ReactNode;
+    onPresent?: () => void;
+    /** Edit source for the selected HTML Artboard (#4539). */
+    editSource?: {
+      onToggle: () => void;
+      active: boolean;
+      disabled: boolean;
+      title?: string;
+    };
+    ask?: ReactNode;
+  };
 }) {
   const insertTrigger = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -290,6 +302,20 @@ export function DesignCanvasToolbar({
             >
               <Play {...designIcon} aria-hidden="true" />
               Present
+            </button>
+          )}
+          {chrome.editSource && (
+            <button
+              type="button"
+              className="oa-fb-btn"
+              data-design-tool="edit-source"
+              aria-pressed={chrome.editSource.active}
+              disabled={chrome.editSource.disabled}
+              title={chrome.editSource.title}
+              onClick={chrome.editSource.onToggle}
+            >
+              <Code2 {...designIcon} aria-hidden="true" />
+              Edit source
             </button>
           )}
           {chrome.ask && (

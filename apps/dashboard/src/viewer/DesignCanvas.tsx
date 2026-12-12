@@ -1,4 +1,5 @@
 import {
+  DESIGN_HTML_ARTBOARD_MAX_BYTES,
   DESIGN_HTML_ARTBOARDS_FLAG,
   DESIGN_HTML_LIVE_FRAMES,
   DESIGN_HYBRID_CSS,
@@ -30,6 +31,7 @@ import {
   type InlineEditPatch,
   isDesignHtmlArtboard,
   projectDesignComponents,
+  R,
   resolveDesignAppearance,
 } from "@oa/shared";
 import {
@@ -62,9 +64,11 @@ import {
   type CSSProperties,
   type Dispatch,
   type KeyboardEvent,
+  lazy,
   type PointerEvent,
   type ReactNode,
   type SetStateAction,
+  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -73,7 +77,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ApiClientError, api } from "../api/client";
+import { ApiClientError, api, requestInit } from "../api/client";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
@@ -164,6 +168,9 @@ import {
   designIntent,
 } from "./useDesignCommit";
 import { useDesignFlowReorder } from "./useDesignFlowReorder";
+
+/** The Edit source pane pulls in CodeMirror, so it loads only when opened (#4539). */
+const LazyDesignHtmlSourcePane = lazy(() => import("./DesignHtmlSourcePane"));
 
 export function useDesignSnapshot(
   id: string,
@@ -503,6 +510,8 @@ export function DesignCanvas({
     { board: string; src: DesignHtmlPath; patches: InlineEditPatch[] }[]
   >([]);
   const [queued, setQueued] = useState(0);
+  // Edit source (#4539): the board whose file the source pane is editing.
+  const [sourceBoard, setSourceBoard] = useState<string>();
   const [presenting, setPresenting] = useState(false);
   const [askAnchor, setAskAnchor] = useState<DesignAskAnchor | null>(null);
   const [presentIndex, setPresentIndex] = useState(0);
@@ -943,6 +952,63 @@ export function DesignCanvas({
       return true;
     } catch (failure) {
       return failure instanceof ApiClientError;
+    }
+  };
+  const sourceTarget = artboards.find(
+    (board) => board.id === sourceBoard && isDesignHtmlArtboard(board),
+  );
+  const sourceRect = rects[artboards.findIndex(({ id }) => id === sourceBoard)];
+  const sourceSize = {
+    width: sourceRect?.width ?? 1440,
+    height: sourceRect?.height ?? 900,
+  };
+  const sourceAllowed = htmlEnabled && editable && !compact && !presenting;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the pane closes when its gate, page or board goes away.
+  useEffect(() => {
+    if (sourceBoard && (!sourceAllowed || !sourceTarget))
+      setSourceBoard(undefined);
+  }, [sourceAllowed, sourceTarget, sourceBoard, page?.id]);
+  const sourceFile = sourceTarget?.src
+    ? designHtmlServedPath(native, sourceTarget.src)
+    : undefined;
+  // Raw bytes come from the version file route, never from the content origin.
+  const loadSource = async (signal: AbortSignal) => {
+    const src = sourceTarget?.src;
+    if (!src) throw new Error("Select an HTML Artboard.");
+    const stored = native.html?.value?.[src];
+    if (typeof stored === "string") return stored;
+    if (!sourceFile) throw new Error(`Couldn't find ${src}.`);
+    const res = await fetch(
+      R.versionFile(artifactId, version, sourceFile),
+      requestInit({ method: "GET", signal, cache: "no-store" }),
+    );
+    if (!res.ok) throw new Error(`Couldn't load ${src} (HTTP ${res.status})`);
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      await res.arrayBuffer(),
+    );
+  };
+  const applySource = async (text: string) => {
+    if (!sourceTarget?.src) return false;
+    try {
+      await commit.submit(
+        designIntent(
+          {
+            baseVersion: version,
+            changes: [
+              {
+                field: designHtmlField(sourceTarget.src),
+                revision: native.html?.revision ?? null,
+                value: text,
+              },
+            ],
+          },
+          "canvas",
+          { artboard: sourceTarget.id, operation: "html-source" },
+        ),
+      );
+      return true;
+    } catch {
+      return false;
     }
   };
   // Saves are silent: one submit at a time, the next after the refresh lands.
@@ -3560,7 +3626,9 @@ export function DesignCanvas({
       }}
     />
   );
-  const inlineFailed = canvasIntent?.target.operation === "html-inline-text";
+  const sourceFailed = canvasIntent?.target.operation === "html-source";
+  const inlineFailed =
+    sourceFailed || canvasIntent?.target.operation === "html-inline-text";
   const saveErrorBar =
     htmlEnabled && editable && (error || failedCanvas) ? (
       <DesignSaveErrorBar
@@ -3591,9 +3659,11 @@ export function DesignCanvas({
             ? "Retry position or size"
             : canvasIntent?.target.operation === "rename-page"
               ? "Retry page rename"
-              : inlineFailed
-                ? "Retry text edit"
-                : "Retry Canvas change"
+              : sourceFailed
+                ? "Retry source save"
+                : inlineFailed
+                  ? "Retry text edit"
+                  : "Retry Canvas change"
         }
         onRetry={
           failedCanvas &&
@@ -3820,7 +3890,7 @@ export function DesignCanvas({
             </button>
           </div>
         )}
-        {htmlEnabled && activeHtml && !compact && (
+        {htmlEnabled && activeHtml && !compact && !sourceTarget && (
           <div
             role="status"
             data-design-canvas-hint={inlineActive ? "inline" : "interactive"}
@@ -3865,6 +3935,38 @@ export function DesignCanvas({
               <span className="text-muted-foreground">to pan canvas</span>
             )}
           </div>
+        )}
+        {sourceTarget && isDesignHtmlArtboard(sourceTarget) && (
+          <Suspense fallback={null}>
+            <LazyDesignHtmlSourcePane
+              src={sourceTarget.src}
+              version={version}
+              maxBytes={DESIGN_HTML_ARTBOARD_MAX_BYTES}
+              loadKey={`${version}:${sourceFile ?? ""}`}
+              load={loadSource}
+              previewSize={sourceSize}
+              previewLabel={`Saved ${sourceTarget.name}`}
+              canApply={editable && commit.canSubmit}
+              saving={saving}
+              onApply={applySource}
+              onClose={() => setSourceBoard(undefined)}
+              preview={
+                <HtmlArtboardFrame
+                  id={`${sourceTarget.id}-source-preview`}
+                  name={sourceTarget.name}
+                  file={sourceFile ?? designHtmlFilePath(sourceTarget.src)}
+                  height={sourceSize.height}
+                  width={sourceSize.width}
+                  imageBase={imageBase}
+                  live={!!imageBase}
+                  active={false}
+                  onSelect={() => undefined}
+                  onActivate={() => undefined}
+                  onDeactivate={() => undefined}
+                />
+              }
+            />
+          </Suspense>
         )}
         {htmlEnabled && !activeHtml && htmlCount > DESIGN_HTML_LIVE_FRAMES && (
           <div
@@ -4165,6 +4267,26 @@ export function DesignCanvas({
                         />
                       ),
                       onPresent: artboards.length ? startPresent : undefined,
+                      editSource: editable
+                        ? {
+                            active: !!sourceTarget,
+                            disabled:
+                              !sourceTarget &&
+                              !(
+                                selectionBoard &&
+                                isDesignHtmlArtboard(selectionBoard)
+                              ),
+                            title:
+                              selectionBoard &&
+                              isDesignHtmlArtboard(selectionBoard)
+                                ? "Edit source"
+                                : "Select an HTML Artboard",
+                            onToggle: () =>
+                              setSourceBoard(
+                                sourceTarget ? undefined : selectionBoard?.id,
+                              ),
+                          }
+                        : undefined,
                       ask: askAllowed ? (
                         <DesignAskTrigger
                           open={!!askAnchor}

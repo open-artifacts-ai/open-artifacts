@@ -20,6 +20,34 @@ import { installHarness, lastClient, wrapper } from "./harness";
 
 installHarness();
 
+// CodeMirror needs a real layout engine; a textarea stands in for the buffer.
+vi.mock("../src/viewer/source/CodeMirrorEditor", () => ({
+  CodeMirrorEditor: ({
+    value,
+    ariaLabel,
+    onChange,
+    onSaveShortcut,
+  }: {
+    value: string;
+    ariaLabel: string;
+    onChange: (next: string) => void;
+    onSaveShortcut?: () => void;
+  }) => (
+    <textarea
+      aria-label={ariaLabel}
+      data-test-source=""
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key === "s") {
+          event.preventDefault();
+          onSaveShortcut?.();
+        }
+      }}
+    />
+  ),
+}));
+
 // jsdom has no FontFaceSet; the plain artboard calls addEventListener on it.
 Object.defineProperty(document, "fonts", {
   configurable: true,
@@ -974,4 +1002,193 @@ it("inline edit: a failed save names artboards/<slug>.html and offers Retry text
   ).toContain(
     "Another collaborator published v5 while you edited artboards/hero.html.",
   );
+});
+
+const SOURCE_BTN = '[data-design-tool="edit-source"]';
+const PANE = "[data-design-source-pane]";
+const APPLY = "[data-design-source-apply]";
+const textarea = () =>
+  document.querySelector("[data-test-source]") as HTMLTextAreaElement;
+const openSource = async (container: HTMLElement) => {
+  fireEvent.click(container.querySelector(SOURCE_BTN) as Element);
+  await screen.findByLabelText("Source of artboards/hero.html");
+};
+const type = (text: string) =>
+  fireEvent.change(textarea(), { target: { value: text } });
+
+it("edit source: flag off has no button and no pane", () => {
+  const { container } = mount({ "design.enabled": true }, "current");
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: the HTML flag alone does not show it either", () => {
+  const { container } = mount(
+    { [DESIGN_HTML_ARTBOARDS_FLAG]: true },
+    "current",
+  );
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+});
+
+it("edit source: read-only shows no button", () => {
+  const { container } = mount(both, "read-only");
+  expect(container.querySelector(SOURCE_BTN)).toBeNull();
+});
+
+it("edit source: disabled with a plain board selected, enabled with an HTML board", () => {
+  const plain = mount(both, "current", secondId);
+  const off = plain.container.querySelector(SOURCE_BTN) as HTMLButtonElement;
+  expect(off.disabled).toBe(true);
+  expect(off.title).toBe("Select an HTML Artboard");
+  plain.unmount();
+  const html = mount(both, "current");
+  expect(
+    (html.container.querySelector(SOURCE_BTN) as HTMLButtonElement).disabled,
+  ).toBe(false);
+});
+
+it("edit source: opens the pane with the file name and Saves as v2, and Close leaves", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  expect(
+    container.querySelector("[data-design-source-file]")?.textContent,
+  ).toBe("artboards/hero.html");
+  expect(container.querySelector(PANE)?.textContent).toContain("Saves as v2");
+  expect(
+    container.querySelector(SOURCE_BTN)?.getAttribute("aria-pressed"),
+  ).toBe("true");
+  await screen.findByDisplayValue("<p>x</p>");
+  fireEvent.click(
+    container.querySelector("[data-design-source-close]") as Element,
+  );
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: Apply is disabled until dirty, then submits html.<slug> with the revision and text", async () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  const apply = container.querySelector(APPLY) as HTMLButtonElement;
+  expect(apply.disabled).toBe(true);
+  type("<p>y</p>");
+  expect(apply.disabled).toBe(false);
+  fireEvent.click(apply);
+  expect(submit).toHaveBeenCalledTimes(1);
+  const intent = submit.mock.calls[0]?.[0];
+  expect(intent.command).toEqual({
+    baseVersion: 1,
+    changes: [{ field: "html.hero", revision: "r1", value: "<p>y</p>" }],
+  });
+  expect(intent.target).toEqual({
+    artboard: board.id,
+    operation: "html-source",
+  });
+  await vi.waitFor(() => expect(apply.disabled).toBe(true));
+});
+
+it("edit source: Ctrl+S applies", async () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>z</p>");
+  fireEvent.keyDown(textarea(), { key: "s", ctrlKey: true });
+  expect(submit).toHaveBeenCalledTimes(1);
+});
+
+it("edit source: a file over the cap disables Apply and says why", async () => {
+  const submit = vi.fn();
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("a".repeat(128 * 1024 + 1));
+  expect((container.querySelector(APPLY) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  expect(
+    container.querySelector("[data-design-source-limit]")?.textContent,
+  ).toContain("at most 131,072 bytes");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("edit source: Escape closes a clean pane, and asks first when dirty", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>edited</p>");
+  fireEvent.keyDown(textarea(), { key: "Escape" });
+  expect(container.querySelector(PANE)).not.toBeNull();
+  expect(
+    container.querySelector("[data-design-source-confirm]")?.textContent,
+  ).toContain("Discard your unsaved changes to artboards/hero.html?");
+  fireEvent.click(
+    container.querySelector("[data-design-source-keep]") as Element,
+  );
+  expect(container.querySelector("[data-design-source-confirm]")).toBeNull();
+  fireEvent.keyDown(textarea(), { key: "Escape" });
+  fireEvent.click(
+    container.querySelector("[data-design-source-discard]") as Element,
+  );
+  expect(container.querySelector(PANE)).toBeNull();
+
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  fireEvent.keyDown(textarea(), { key: "Escape" });
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: a 409 names artboards/<slug>.html and offers Retry source save", () => {
+  const { container } = mount(both, "current", board.id, native, false, {
+    status: "conflict",
+    error: "Version conflict",
+    errorDetails: { currentVersion: 5 },
+    intent: {
+      source: "canvas",
+      requestId: "r",
+      command: { baseVersion: 1, changes: [] },
+      target: { artboard: board.id, operation: "html-source" },
+    },
+    retryable: true,
+  });
+  const bar = container.querySelector("[data-design-save-error]");
+  expect(bar?.textContent).toContain(
+    "Another collaborator published v5 while you edited artboards/hero.html.",
+  );
+  expect(bar?.textContent).toContain("Retry source save");
+});
+
+it("edit source: a stored file is read as raw bytes from the version file route, never the content origin", async () => {
+  const sha = "c".repeat(64);
+  const stored = {
+    ...native,
+    html: field({
+      "artboards/hero.html": { file: `design/artboards/${sha}.html`, bytes: 9 },
+    }),
+  } as unknown as NonNullable<DesignSource["native"]>;
+  const fetchSpy = vi.fn(
+    async (_url: string, _init?: RequestInit) =>
+      new Response(new TextEncoder().encode("<h1>é</h1>")),
+  );
+  vi.stubGlobal("fetch", fetchSpy);
+  try {
+    const { container } = mount(both, "current", board.id, stored);
+    await openSource(container);
+    await screen.findByDisplayValue("<h1>é</h1>");
+    const urls = fetchSpy.mock.calls.map(([url]) => String(url));
+    expect(urls).toContain(
+      `/api/v1/artifacts/a1/versions/1/files/design/artboards/${sha}.html`,
+    );
+    expect(urls.some((url) => url.includes("content.example.test"))).toBe(
+      false,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
