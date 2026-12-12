@@ -421,7 +421,9 @@ export function UploadProgress({
   const { done, total } = progress;
   const single = total <= 1;
   const file = name ? (name.split("/").pop() ?? name) : undefined;
-  const indeterminate = single || done === 0;
+  // Every PUT finished: the create call is running, which can take a while.
+  const finishing = done >= total;
+  const indeterminate = single || done === 0 || finishing;
   const pct = Math.min(100, Math.round((done / Math.max(1, total)) * 100));
   return (
     <div className="up-progress" role="status" data-up-progress="">
@@ -429,11 +431,13 @@ export function UploadProgress({
         <span className="up-spinner" aria-hidden="true" />
         <div className="up-progress-text">
           <span className="up-progress-title">
-            {single
-              ? `Uploading ${file ?? "file"}…`
-              : `Uploading ${Math.min(done + 1, total)} of ${total}…`}
+            {finishing
+              ? "Creating page…"
+              : single
+                ? `Uploading ${file ?? "file"}…`
+                : `Uploading ${Math.min(done + 1, total)} of ${total}…`}
           </span>
-          {!single && file && (
+          {!single && !finishing && file && (
             <span className="up-progress-file" data-up-progress-file="">
               {file}
             </span>

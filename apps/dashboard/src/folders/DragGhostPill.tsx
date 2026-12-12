@@ -1,5 +1,5 @@
 import { FormatIcon } from "@oa/ui";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 /**
@@ -12,12 +12,15 @@ export function DragGhostPill({
   title,
   format,
   count,
+  icon,
 }: {
   pos: { x: number; y: number };
   title: string;
   format: ComponentProps<typeof FormatIcon>["format"];
   /** More than one item: shown as a count chip. */
   count?: number;
+  /** Replaces the format icon (Memory rows use the document icon). */
+  icon?: ReactNode;
 }) {
   if (typeof document === "undefined") return null;
   return createPortal(
@@ -30,7 +33,7 @@ export function DragGhostPill({
         top: Math.min(pos.y + 14, Math.max(8, window.innerHeight - 48)),
       }}
     >
-      <FormatIcon format={format} size={14} decorative />
+      {icon ?? <FormatIcon format={format} size={14} decorative />}
       <span className="oa-dnd-ghost-txt">{title}</span>
       {count !== undefined && count > 1 && (
         <span className="oa-dnd-ghost-cnt" data-drag-ghost-count="">

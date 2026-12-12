@@ -649,6 +649,10 @@ function Link({
   const memDrag = useMemoryGlobalDrag();
   const memTarget = Boolean(memoryGlobalDrop && memDrag);
   const [memOver, setMemOver] = useState(false);
+  // A drag that ends without dragleave/drop must not leave the ring on.
+  useEffect(() => {
+    if (!memTarget) setMemOver(false);
+  }, [memTarget]);
   const memHandlers = memTarget
     ? {
         onDragOver: (e: DragEvent<HTMLLIElement>) => {

@@ -347,6 +347,52 @@ describe("Memory UI: Pending Approval, Scope Clarity & Owner Move Controls (#438
     expect(sub?.textContent).toContain("move a memory back to Global");
   });
 
+  it("#4446: a pending-approval memory inside a project folder keeps its Pending approval badge and Review link", async () => {
+    setFlags({ "folders.enabled": true, "memory.enabled": true });
+    const proj = makeSealedProject({
+      memory: {
+        // biome-ignore lint/style/noNonNullAssertion: makeSealedProject always sets memory
+        ...makeSealedProject().memory!,
+        items: {
+          [pendingPage.id]: {
+            alwaysOnPending: true,
+            pendingAskArtifactId: "AskArt000001",
+            pendingAskThreadId: "AskThread001",
+          },
+        },
+      },
+    });
+    server.use(
+      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}`, () =>
+        HttpResponse.json(proj),
+      ),
+      http.get(`*/api/v1/folders/${MEMORY_PROJ_ID}/children`, () =>
+        HttpResponse.json({
+          folders: [],
+          items: [pendingPage],
+          nextCursor: null,
+        }),
+      ),
+    );
+    mount(`/f/${MEMORY_PROJ_ID}`);
+
+    const row = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-memory-item="${pendingPage.id}"]`,
+      );
+      expect(el).not.toBeNull();
+      return el as HTMLElement;
+    });
+    expect(row).toHaveAttribute("data-memory-pending", "true");
+    expect(within(row).getByText("Pending approval")).toHaveClass(
+      "oa-mem-badge-pending",
+    );
+    expect(within(row).getByText("Review →").closest("a")).toHaveAttribute(
+      "href",
+      "/a/AskArt000001?thread=AskThread001",
+    );
+  });
+
   it("owner sees drag grip handles and ••• menu button; non-owner sees neither", async () => {
     setFlags({ "folders.enabled": true, "memory.enabled": true });
     const root = makeSealedRoot();

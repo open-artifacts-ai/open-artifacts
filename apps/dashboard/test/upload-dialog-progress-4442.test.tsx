@@ -98,7 +98,7 @@ describe("UploadDialog progress wiring (#4442)", () => {
     expect(bar()).toHaveAttribute("data-up-bar", "determinate");
   });
 
-  it("during the create call after the last PUT, progress stays at N of N", async () => {
+  it("during the create call after the last PUT, says Creating page… with an indeterminate bar", async () => {
     m.uploadFiles.mockResolvedValue({
       reserved: "a1",
       files: { "a.html": { uploadId: "u1" } },
@@ -106,6 +106,21 @@ describe("UploadDialog progress wiring (#4442)", () => {
     m.createArtifact.mockReturnValue(new Promise(() => {}));
     open([file("a.html")]);
     await create();
-    expect(screen.getByRole("status")).toHaveTextContent("Uploading a.html…");
+    expect(screen.getByRole("status")).toHaveTextContent("Creating page…");
+    expect(bar()).toHaveAttribute("data-up-bar", "indeterminate");
+  });
+
+  it("three files: after the last PUT the copy is Creating page…, not 3 of 3", async () => {
+    m.uploadFiles.mockResolvedValue({
+      reserved: "a1",
+      files: {},
+    });
+    m.createArtifact.mockReturnValue(new Promise(() => {}));
+    open([file("index.html"), file("b.html"), file("c.html")]);
+    await create();
+    expect(screen.getByRole("status")).toHaveTextContent("Creating page…");
+    expect(screen.queryByText(/3 of 3/)).toBeNull();
+    expect(document.querySelector("[data-up-progress-file]")).toBeNull();
+    expect(bar()).toHaveAttribute("data-up-bar", "indeterminate");
   });
 });

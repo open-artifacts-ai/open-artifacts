@@ -28,7 +28,7 @@ describe("UploadDialog active progress (#4442)", () => {
     expect(bar()).toHaveAttribute("data-up-bar", "indeterminate");
   });
 
-  it("multi file mid-way: determinate fill and the next index, capped at total", () => {
+  it("multi file mid-way: determinate fill and the next index", () => {
     const { rerender } = render(
       <UploadProgress progress={{ done: 1, total: 4 }} name="b.js" />,
     );
@@ -38,9 +38,7 @@ describe("UploadDialog active progress (#4442)", () => {
       "25%",
     );
     rerender(<UploadProgress progress={{ done: 4, total: 4 }} name="d.js" />);
-    expect(screen.getByText("Uploading 4 of 4…")).toBeInTheDocument();
-    expect(bar().querySelector<HTMLElement>(".up-bar-fill")?.style.width).toBe(
-      "100%",
-    );
+    expect(screen.getByText("Creating page…")).toBeInTheDocument();
+    expect(bar()).toHaveAttribute("data-up-bar", "indeterminate");
   });
 });

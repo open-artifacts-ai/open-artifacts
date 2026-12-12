@@ -736,7 +736,7 @@ export function MemoryFolderView({
         )}
 
         {/* #4441 State 2: drag banner (DoR gpKtJnQuMzsioG8k). */}
-        {isOwner && memDrag && dragUiReady && (
+        {scope === "global" && isOwner && memDrag && dragUiReady && (
           <div
             className="oa-mem-drag-banner"
             role="status"
@@ -878,6 +878,20 @@ export function MemoryFolderView({
           </p>
         )}
 
+        {/* #4441 project-view drag banner, after the subtitle so State 4 order holds. */}
+        {scope === "project" && isOwner && memDrag && dragUiReady && (
+          <div
+            className="oa-mem-drag-banner"
+            role="status"
+            data-memory-drag-banner=""
+          >
+            <b>Dragging: {memDrag.title}</b>{" "}
+            <span>
+              → drop on Memory in the left rail to widen its scope to Global
+            </span>
+          </div>
+        )}
+
         {/* Memory items list */}
         {sortedPages.length > 0 && (
           <>
@@ -928,6 +942,7 @@ export function MemoryFolderView({
           <DragGhostPill
             pos={ghostPos}
             format={memDrag.format}
+            icon={<FileText size={14} aria-hidden="true" />}
             title={memDrag.title}
           />
         )}
