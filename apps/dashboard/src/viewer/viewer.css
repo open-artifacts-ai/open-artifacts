@@ -5024,3 +5024,73 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   font-weight: 600;
   cursor: pointer;
 }
+
+/* #4540: artboard-relative comment pins (DoR 3nv1EXEswZHjRzgZ, Section 1). */
+.oa-design-pin-target {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  z-index: 7;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: crosshair;
+}
+.oa-design-pin-target:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+.oa-design-pins {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  z-index: 8;
+  pointer-events: none;
+}
+.oa-design-pin-dot {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--oa-accent);
+  color: var(--oa-accent-text);
+  font: 700 11px / 18px var(--oa-font-sans);
+  text-align: center;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  border: 2px solid var(--oa-surface);
+  transform-origin: center;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.oa-design-pin-dot:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 2px;
+}
+/* A pin being composed: dimmed and unnumbered, like image pins (#1490). */
+.oa-design-pin-draft {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.oa-design-pin-target ~ .oa-design-pins .oa-design-pin-dot {
+  pointer-events: none;
+}
+/* #4540 Design review: a pill that would outgrow its pane shows icons only. */
+.oa-float-pill[data-tight] {
+  max-width: calc(100% - 16px);
+}
+.oa-float-pill[data-tight] .oa-fb-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* #4540: as the narrow slides dock does, a tight pill drops the shortcut hint
+   (Ctrl+J on Linux and Windows is wider than ⌘J), so Ask Agent stays whole. */
+.oa-float-pill[data-tight] .oa-ask-kbd {
+  display: none;
+}

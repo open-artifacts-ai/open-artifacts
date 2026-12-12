@@ -165,6 +165,7 @@ export {
   wantsAsksForMe,
 } from "./list-sort.js";
 export { listensFor } from "./listens.js";
+export { designBoardInVersion } from "./design-boards.js";
 export { type PinResult, pinPage } from "./pins.js";
 export {
   type LinkedAgentOverrideRow,

@@ -73,6 +73,7 @@ import { ApiClientError, api } from "../api/client";
 import { qk } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { ArtboardContent } from "./ArtboardContent";
+import { type FramePosition, pinNumberOf } from "./comments/model";
 import type { CommentsApi } from "./comments/useComments";
 import {
   type DesignAskAnchor,
@@ -417,6 +418,15 @@ export function DesignCanvas({
       setDrawer(undefined);
   }, [canExpandLayers, commentsOpen, compact]);
   const [hand, setHand] = useState(false);
+  // #4540 Design review: the HTML chrome pill never outgrows the canvas pane;
+  // when it would, its labels go visually hidden (names stay) instead of the
+  // pill scrolling Ask Agent out of view. Its natural width is remembered
+  // while labelled, so hiding them cannot flip the decision back.
+  const pillRef = useRef<HTMLDivElement>(null);
+  const pillNatural = useRef(0);
+  const [pillTight, setPillTight] = useState(false);
+  // #4540: the Pin tool places artboard-relative comment pins.
+  const [pinTool, setPinTool] = useState(false);
   const [actionAnchor, setActionAnchor] = useState<Point & { fitted?: true }>();
   const selectionActions = useRef<HTMLDivElement>(null);
   const [shapeSize, setShapeSize] = useState<{
@@ -506,6 +516,45 @@ export function DesignCanvas({
     comments.enabled &&
     comments.canComment &&
     !!askBoard;
+  // #4540: artboard pins, behind design.html_artboards, for a viewer who may comment.
+  const pinAllowed = htmlEnabled && comments.enabled && comments.canComment;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: phoneFit and pinAllowed change the pill's buttons, so its natural width is measured again
+  useLayoutEffect(() => {
+    const pill = pillRef.current;
+    const host = pill?.parentElement;
+    if (!htmlEnabled || !pill || !host) return;
+    const check = () => {
+      if (!pill.hasAttribute("data-tight"))
+        pillNatural.current = pill.scrollWidth;
+      setPillTight(pillNatural.current + 16 > host.clientWidth);
+    };
+    const observer = new ResizeObserver(check);
+    observer.observe(host);
+    observer.observe(pill);
+    check();
+    return () => observer.disconnect();
+  }, [htmlEnabled, phoneFit, pinAllowed]);
+  const pinning = pinAllowed && pinTool && !hand;
+  const boardPins = (boardId: string) =>
+    htmlEnabled && comments.enabled
+      ? comments.threads.flatMap((thread) =>
+          thread.anchor.kind === "pin" &&
+          thread.anchor.artboardId === boardId &&
+          thread.status !== "resolved"
+            ? [
+                {
+                  id: thread.id,
+                  x: thread.anchor.x,
+                  y: thread.anchor.y,
+                  n: pinNumberOf(comments.threads, thread.id),
+                },
+              ]
+            : [],
+        )
+      : [];
+  const pct = (unit: number) => `${Math.round(unit * 1e4) / 100}%`;
+  const draftPin =
+    comments.draft && "pin" in comments.draft ? comments.draft.pin : undefined;
   const toggleAsk = () => {
     if (!askAllowed || !askBoard) return;
     setAskAnchor((open) =>
@@ -2002,11 +2051,12 @@ export function DesignCanvas({
     cancel: {
       run: () => {
         if (drag.current) cancelDrag();
+        else if (pinning) setPinTool(false);
         else if (hand) setHand(false);
         else onSelect({ page: page?.id });
       },
       disabledReason:
-        drag.current || hand || element || selectedBoardName
+        drag.current || pinning || hand || element || selectedBoardName
           ? undefined
           : "No selection or gesture",
     },
@@ -2037,6 +2087,7 @@ export function DesignCanvas({
     if (key === "selectTool" || key === "panTool") {
       if (compact) return;
       event.preventDefault();
+      setPinTool(false);
       setHand(key === "panTool");
       return;
     }
@@ -2581,25 +2632,38 @@ export function DesignCanvas({
   useEffect(() => {
     if (!projection) return;
     onPositions(
-      comments.threads.flatMap(({ id, anchor }) =>
-        anchor.kind === "text" && anchor.elementId
-          ? [
-              {
-                id,
-                top: null,
-                state:
-                  projection?.layer(anchor.elementId) === undefined
-                    ? ("orphan" as const)
-                    : projection?.layer(anchor.elementId)?.label ===
-                        anchor.exact
-                      ? ("exact" as const)
-                      : ("partial" as const),
-              },
-            ]
-          : [],
+      comments.threads.flatMap(
+        ({ id, anchor }): (FramePosition & { id: string })[] =>
+          anchor.kind === "pin" && anchor.artboardId
+            ? [
+                {
+                  id,
+                  top: null,
+                  state: pages.some(({ boards }) =>
+                    boards.some(({ id: board }) => board === anchor.artboardId),
+                  )
+                    ? ("pin" as const)
+                    : ("orphan" as const),
+                },
+              ]
+            : anchor.kind === "text" && anchor.elementId
+              ? [
+                  {
+                    id,
+                    top: null,
+                    state:
+                      projection?.layer(anchor.elementId) === undefined
+                        ? ("orphan" as const)
+                        : projection?.layer(anchor.elementId)?.label ===
+                            anchor.exact
+                          ? ("exact" as const)
+                          : ("partial" as const),
+                  },
+                ]
+              : [],
       ),
     );
-  }, [comments.threads, onPositions, projection]);
+  }, [comments.threads, onPositions, projection, pages]);
   const style = {
     "--design-canvas-top": `${DESIGN_CANVAS_TOP}px`,
     "--oa-board-gap": `${source.fields["token.spacing"].value}px`,
@@ -3838,7 +3902,9 @@ export function DesignCanvas({
               ? "oa-float-pill absolute inset-x-0 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto w-fit"
               : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
           }
+          ref={pillRef}
           data-design-float-pill={htmlEnabled ? "" : undefined}
+          data-tight={htmlEnabled && pillTight ? "" : undefined}
           style={phoneFit && activeHtml ? { display: "none" } : undefined}
         >
           {phoneFit ? (
@@ -3963,7 +4029,10 @@ export function DesignCanvas({
               }
               addElementDisabled={!!commands.addLayer.disabledReason}
               hand={hand}
-              setHand={setHand}
+              setHand={(value) => {
+                if (value) setPinTool(false);
+                setHand(value);
+              }}
               chrome={
                 htmlEnabled
                   ? {
@@ -3976,6 +4045,9 @@ export function DesignCanvas({
                         />
                       ),
                       onPresent: artboards.length ? startPresent : undefined,
+                      pin: pinAllowed
+                        ? { on: pinning, set: setPinTool }
+                        : undefined,
                       ask: askAllowed ? (
                         <DesignAskTrigger
                           open={!!askAnchor}
@@ -4373,6 +4445,77 @@ export function DesignCanvas({
                             }
                       }
                     />
+                  )}
+                  {pinning && (
+                    <button
+                      type="button"
+                      data-design-pin-target={artboard.id}
+                      aria-label={`Place pin on ${artboard.name}`}
+                      className="oa-design-pin-target"
+                      style={{ height: size.height }}
+                      onClick={(event) => {
+                        const box = event.currentTarget.getBoundingClientRect();
+                        const unit = (value: number) =>
+                          Math.round(Math.min(1, Math.max(0, value)) * 1e4) /
+                          1e4;
+                        // A keyboard press has no point: the board's centre.
+                        comments.onBoardPin({
+                          artboardId: artboard.id,
+                          x:
+                            event.detail === 0 || !box.width
+                              ? 0.5
+                              : unit((event.clientX - box.left) / box.width),
+                          y:
+                            event.detail === 0 || !box.height
+                              ? 0.5
+                              : unit((event.clientY - box.top) / box.height),
+                        });
+                      }}
+                    />
+                  )}
+                  {(boardPins(artboard.id).length > 0 ||
+                    draftPin?.artboardId === artboard.id) && (
+                    <div
+                      data-design-pins=""
+                      className="oa-design-pins"
+                      style={{ height: size.height }}
+                    >
+                      {boardPins(artboard.id).map((pin) => (
+                        <button
+                          key={pin.id}
+                          type="button"
+                          className="oa-design-pin-dot"
+                          data-design-pin={pin.n}
+                          aria-label={`Pin #${pin.n ?? ""}`}
+                          aria-pressed={comments.active === pin.id}
+                          title={`Pin #${pin.n ?? ""}`}
+                          style={{
+                            left: pct(pin.x),
+                            top: pct(pin.y),
+                            transform: `translate(-50%, -50%) scale(${1 / viewport.scale})`,
+                          }}
+                          onClick={() => {
+                            comments.select(pin.id);
+                            comments.reveal(pin.id);
+                            openComments?.();
+                          }}
+                        >
+                          {pin.n}
+                        </button>
+                      ))}
+                      {draftPin?.artboardId === artboard.id && (
+                        <span
+                          aria-hidden="true"
+                          data-design-pin-draft=""
+                          className="oa-design-pin-dot oa-design-pin-draft"
+                          style={{
+                            left: pct(draftPin.x),
+                            top: pct(draftPin.y),
+                            transform: `translate(-50%, -50%) scale(${1 / viewport.scale})`,
+                          }}
+                        />
+                      )}
+                    </div>
                   )}
                   {editable &&
                     !workbenchRoot &&

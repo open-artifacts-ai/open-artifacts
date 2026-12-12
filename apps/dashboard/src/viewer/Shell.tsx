@@ -541,6 +541,14 @@ function Viewer({
     );
     if (page) setSelection({ page: page.id, element, focus: true });
   };
+  // #4540: an artboard pin's card brings its board into view.
+  const locateArtboard = (artboard: string) => {
+    if (!native) return;
+    const page = native.layout.value.find(({ boards }) =>
+      boards.some(({ id }) => id === artboard),
+    );
+    if (page) setSelection({ page: page.id, artboard, focus: true });
+  };
   const can = useCan(artifact);
   const [readingSlides, setReadingSlides] = useState(false);
   const [presentingSlides, setPresentingSlides] = useState(false);
@@ -975,6 +983,7 @@ function Viewer({
     contentHash: versionInfo?.contentHash ?? null,
     getBridge,
     locateElement,
+    locateArtboard,
     openSurface: (returnFocusTo) => openSurface.current(returnFocusTo),
     // #2019: a new pin's box opens beside its flag, except on a phone or full screen.
     besideOk: surface !== "dialog",

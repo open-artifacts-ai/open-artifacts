@@ -119,6 +119,12 @@ const pinAnchorShape = {
   kind: z.literal("pin"),
   version,
   page: z.number().int().min(1).optional(),
+  /**
+   * #4540: a Design artboard pin. `x` and `y` are then fractions of that
+   * board, so moving or resizing the board carries the pin with it. Only on
+   * Design pages with `design.html_artboards` on; the server checks the board.
+   */
+  artboardId: z.uuid().optional(),
   x: unit,
   y: unit,
   /** sha256 of the entry the server stamped; null when unknown (a free instance without a digest). */
