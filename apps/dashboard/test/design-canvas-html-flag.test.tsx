@@ -985,7 +985,7 @@ it("inline edit: a design.escape from the frame leaves edit mode first", () => {
   );
 });
 
-it("inline edit: a failed save names artboards/<slug>.html and offers Retry text edit", () => {
+it("inline edit: a 409 names artboards/<slug>.html", () => {
   const { container } = mount(both, "current", board.id, native, false, {
     status: "conflict",
     error: "Version conflict",
@@ -1144,7 +1144,7 @@ it("edit source: Escape closes a clean pane, and asks first when dirty", async (
   expect(container.querySelector(PANE)).toBeNull();
 });
 
-it("edit source: a 409 names artboards/<slug>.html and offers Retry source save", () => {
+it("edit source: a 409 names artboards/<slug>.html and offers no Retry (a stale save is never resent)", () => {
   const { container } = mount(both, "current", board.id, native, false, {
     status: "conflict",
     error: "Version conflict",
@@ -1155,13 +1155,12 @@ it("edit source: a 409 names artboards/<slug>.html and offers Retry source save"
       command: { baseVersion: 1, changes: [] },
       target: { artboard: board.id, operation: "html-source" },
     },
-    retryable: true,
   });
   const bar = container.querySelector("[data-design-save-error]");
   expect(bar?.textContent).toContain(
     "Another collaborator published v5 while you edited artboards/hero.html.",
   );
-  expect(bar?.textContent).toContain("Retry source save");
+  expect(bar?.textContent).not.toContain("Retry");
 });
 
 it("edit source: a stored file is read as raw bytes from the version file route, never the content origin", async () => {
@@ -1191,4 +1190,54 @@ it("edit source: a stored file is read as raw bytes from the version file route,
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("edit source: the toolbar button asks before it closes a dirty pane", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>edited</p>");
+  fireEvent.click(container.querySelector(SOURCE_BTN) as Element);
+  expect(container.querySelector(PANE)).not.toBeNull();
+  expect(
+    container.querySelector("[data-design-source-confirm]"),
+  ).not.toBeNull();
+  expect(textarea().value).toBe("<p>edited</p>");
+  fireEvent.click(
+    container.querySelector("[data-design-source-discard]") as Element,
+  );
+  expect(container.querySelector(PANE)).toBeNull();
+});
+
+it("edit source: Present asks before it drops a dirty pane", async () => {
+  const { container } = mount(both, "current");
+  await openSource(container);
+  await screen.findByDisplayValue("<p>x</p>");
+  type("<p>edited</p>");
+  present();
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(
+    container.querySelector("[data-design-source-confirm]"),
+  ).not.toBeNull();
+});
+
+it("inline edit: Present flushes the frame first and only then presents", () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  present();
+  expect(document.querySelector(STAGE)).toBeNull();
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  expect(flush?.requestId).toBeTruthy();
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  expect(document.querySelector(STAGE)).not.toBeNull();
+  // The last keystrokes were not lost: they reached the save queue.
+  expect(submit).toHaveBeenCalledTimes(1);
 });

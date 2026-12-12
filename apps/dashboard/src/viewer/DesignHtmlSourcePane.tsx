@@ -32,6 +32,8 @@ export default function DesignHtmlSourcePane({
   saving,
   onApply,
   onClose,
+  onDirtyChange,
+  closeRequest,
 }: {
   /** The board's path inside the Design, such as artboards/checkout.html. */
   src: string;
@@ -50,6 +52,10 @@ export default function DesignHtmlSourcePane({
   /** Resolves true when the save landed. */
   onApply: (text: string) => Promise<boolean>;
   onClose: () => void;
+  /** Tells the host whether closing would lose typing, so it can ask first. */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** A new value asks to close: the pane confirms first when it holds unsaved typing. */
+  closeRequest?: number;
 }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
@@ -58,6 +64,8 @@ export default function DesignHtmlSourcePane({
   const [baseline, setBaseline] = useState("");
   const [draft, setDraft] = useState("");
   const [confirming, setConfirming] = useState(false);
+  // Newer saved text that arrived while the draft held unsaved typing.
+  const [incoming, setIncoming] = useState<string>();
   const [scale, setScale] = useState(1);
   const room = useRef<HTMLDivElement>(null);
   const baselineRef = useRef("");
@@ -66,7 +74,15 @@ export default function DesignHtmlSourcePane({
   const bytes = useMemo(() => utf8Bytes(draft), [draft]);
   const tooLarge = bytes > maxBytes;
   const empty = draft.length === 0;
-  const canSave = dirty && !tooLarge && !empty && canApply && !saving;
+  // A collaborator's text must never be overwritten silently: Apply waits until
+  // the user reloads the latest file (which replaces the draft).
+  const stale = incoming !== undefined;
+  const canSave = dirty && !tooLarge && !empty && canApply && !saving && !stale;
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
+  const lastClose = useRef(closeRequest);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `load` is rebuilt each render; the file key drives the read.
   useEffect(() => {
@@ -74,13 +90,20 @@ export default function DesignHtmlSourcePane({
     void load(ctrl.signal)
       .then((text) => {
         if (ctrl.signal.aborted) return;
-        // Unsaved typing survives a newer file arriving; a clean buffer follows it.
+        // A clean buffer follows the new file. Unsaved typing keeps its own
+        // baseline: a different file means someone else saved, and the user
+        // decides (Reload latest) before anything can be applied over it.
         const untouched = draftRef.current === baselineRef.current;
-        baselineRef.current = text;
-        setBaseline(text);
         if (untouched) {
+          baselineRef.current = text;
           draftRef.current = text;
+          setBaseline(text);
           setDraft(text);
+          setIncoming(undefined);
+        } else if (text !== baselineRef.current) {
+          setIncoming(text);
+        } else {
+          setIncoming(undefined);
         }
         setStatus("ready");
       })
@@ -119,6 +142,21 @@ export default function DesignHtmlSourcePane({
   const close = () => {
     if (dirty) setConfirming(true);
     else onClose();
+  };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (closeRequest === lastClose.current) return;
+    lastClose.current = closeRequest;
+    closeRef.current();
+  }, [closeRequest]);
+  const reloadLatest = () => {
+    if (incoming === undefined) return;
+    baselineRef.current = incoming;
+    draftRef.current = incoming;
+    setBaseline(incoming);
+    setDraft(incoming);
+    setIncoming(undefined);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     // The Canvas owns single-key shortcuts; nothing typed here may reach them.
@@ -174,7 +212,7 @@ export default function DesignHtmlSourcePane({
         <div className="oa-design-source-body">
           {status === "ready" ? (
             <CodeMirrorEditor
-              fileKey={`${src}:${loadKey}`}
+              fileKey={src}
               value={draft}
               language="html"
               ariaLabel={`Source of ${src}`}
@@ -204,6 +242,28 @@ export default function DesignHtmlSourcePane({
               ? `This file is ${bytes.toLocaleString()} bytes. An HTML Artboard can hold at most ${maxBytes.toLocaleString()} bytes.`
               : "An HTML Artboard file cannot be empty."}
           </p>
+        )}
+        {stale && (
+          <div
+            className="oa-design-source-confirm"
+            role="alert"
+            data-design-source-stale=""
+          >
+            <span>
+              {src} changed since you started editing. Reloading replaces your
+              unsaved changes.
+            </span>
+            <div className="oa-design-source-acts">
+              <button
+                type="button"
+                className="oa-design-source-btn"
+                data-design-source-reload=""
+                onClick={reloadLatest}
+              >
+                Reload latest
+              </button>
+            </div>
+          </div>
         )}
         {confirming && (
           <div

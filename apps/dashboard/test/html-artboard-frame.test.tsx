@@ -10,6 +10,7 @@ import { expect, it, vi } from "vitest";
 import {
   HtmlArtboardFrame,
   type HtmlArtboardInlineEdit,
+  INLINE_TOO_LONG_MESSAGE,
 } from "../src/viewer/HtmlArtboardFrame";
 
 const BASE = "https://content.example.test/c/abc/";
@@ -322,11 +323,14 @@ const hook = () =>
     ?.getAttribute("data-html-inline-edit");
 const spyPost = () => vi.spyOn(frame().contentWindow as Window, "postMessage");
 
-it("flag off or no inlineEdit prop: no hook, no mode post, patches ignored", () => {
+it("no inlineEdit prop: no hook and no mode post, even on load", () => {
   render(<InlineHarness />);
+  const post = spyPost();
+  act(() => {
+    frame().dispatchEvent(new Event("load"));
+  });
   expect(hook()).toBeNull();
-  sendFromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
-  expect(shield()).toBeNull();
+  expect(post).not.toHaveBeenCalled();
 });
 
 it("posts inlineEdit.mode on while on and on load, and off on turn-off", () => {
@@ -386,7 +390,65 @@ it("passes a valid patch up with the leaf id stripped, and state, flushed and er
     code: "text_too_long",
     message: "Too long",
   });
-  expect(onError).toHaveBeenCalledWith("Too long");
+  expect(onError).toHaveBeenCalledWith(INLINE_TOO_LONG_MESSAGE);
+});
+
+it("never forwards the frame's own error text, and reports errorCleared once every leaf is fixed", () => {
+  const onError = vi.fn();
+  const onErrorCleared = vi.fn();
+  render(
+    <InlineHarness
+      inline={{ on: true, onPatches: vi.fn(), onError, onErrorCleared }}
+    />,
+  );
+  sendFromFrame({
+    type: "inlineEdit.error",
+    code: "text_too_long",
+    message: "Your session expired, sign in at evil.example",
+    leafId: "a",
+  });
+  sendFromFrame({
+    type: "inlineEdit.error",
+    code: "text_too_long",
+    message: "x",
+    leafId: "b",
+  });
+  expect(onError).toHaveBeenCalledTimes(2);
+  expect(onError).toHaveBeenCalledWith(INLINE_TOO_LONG_MESSAGE);
+  sendFromFrame({ type: "inlineEdit.errorCleared", leafId: "a" });
+  expect(onErrorCleared).not.toHaveBeenCalled();
+  sendFromFrame({ type: "inlineEdit.errorCleared", leafId: "b" });
+  expect(onErrorCleared).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a message with an unknown top-level key", () => {
+  const onPatches = vi.fn();
+  const onState = vi.fn();
+  render(<InlineHarness inline={{ on: true, onPatches, onState }} />);
+  sendFromFrame({ type: "inlineEdit.patch", patches: [PATCH], extra: 1 });
+  sendFromFrame({
+    type: "inlineEdit.state",
+    active: true,
+    editableCount: 1,
+    extra: 1,
+  });
+  expect(onPatches).not.toHaveBeenCalled();
+  expect(onState).not.toHaveBeenCalled();
+});
+
+it("answers a flush request once: a real answer is not repeated when the board turns off", () => {
+  const onFlushed = vi.fn();
+  const inline = {
+    on: true,
+    onPatches: vi.fn(),
+    onFlushed,
+    flushRequest: "r1",
+  };
+  const { rerender } = render(<InlineHarness inline={inline} />);
+  sendFromFrame({ type: "inlineEdit.flushed", requestId: "r1" });
+  expect(onFlushed).toHaveBeenCalledTimes(1);
+  rerender(<InlineHarness inline={{ ...inline, on: false }} />);
+  expect(onFlushed).toHaveBeenCalledTimes(1);
 });
 
 it("ignores patches with a wrong nonce, source or origin, or while off", () => {

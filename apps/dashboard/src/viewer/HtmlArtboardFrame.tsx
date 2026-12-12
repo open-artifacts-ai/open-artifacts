@@ -1,6 +1,6 @@
 import {
+  ArtifactToShellSchema,
   type InlineEditPatch,
-  parseArtifactMessage,
   withShellNonce,
 } from "@oa/shared";
 import { useEffect, useRef, useState } from "react";
@@ -26,13 +26,20 @@ export type HtmlArtboardInlineEdit = {
   onState?: (state: { active: boolean; editableCount: number }) => void;
   onFlushed?: (flushed: { requestId: string; hasError: boolean }) => void;
   onError?: (message: string) => void;
+  /** Every frame-side validation error has been fixed. */
+  onErrorCleared?: () => void;
   /** Esc while editing: leave inline edit for Interactive instead of the whole board. */
   onEscape?: () => void;
   /** A new id asks the frame to flush pending edits; `onFlushed` answers with it. */
   flushRequest?: string;
 };
 
+/** The only error copy the app shows for a frame's text-too-long report. */
+export const INLINE_TOO_LONG_MESSAGE =
+  "Edited text is too long to save. Shorten it.";
+
 const INLINE_TYPES = new Set([
+  "inlineEdit.errorCleared",
   "inlineEdit.patch",
   "inlineEdit.state",
   "inlineEdit.flushed",
@@ -111,18 +118,23 @@ export function HtmlArtboardFrame({
   const inlineRef = useRef(inlineEdit);
   inlineRef.current = inlineEdit;
   const inlineOn = armed && showing && !!inlineEdit?.on;
+  const erroredLeaves = useRef(new Set<string>());
   // A silent save changes `file`; the frame keeps the file it loaded with while
   // editing so the caret and the DOM survive, and reloads once edit mode ends.
   const frozenFile = useRef<string>(undefined);
-  if (!inlineOn) frozenFile.current = undefined;
-  else frozenFile.current ??= file;
+  if (!inlineOn) {
+    frozenFile.current = undefined;
+    erroredLeaves.current.clear();
+  } else frozenFile.current ??= file;
   const servedFile = frozenFile.current ?? file;
   const flushRequest = inlineEdit?.flushRequest;
+  const answeredFlush = useRef<string>(undefined);
   useEffect(() => {
-    if (!flushRequest) return;
+    if (!flushRequest || answeredFlush.current === flushRequest) return;
     const win = frame.current?.contentWindow;
     if (!inlineOn || !win) {
-      // Nothing to flush: answer at once so the host never waits on a dead frame.
+      // Nothing to flush: answer once, so the host never waits on a dead frame.
+      answeredFlush.current = flushRequest;
       inlineRef.current?.onFlushed?.({
         requestId: flushRequest,
         hasError: false,
@@ -200,8 +212,10 @@ export function HtmlArtboardFrame({
         event.origin !== "null"
       )
         return;
-      const message = parseArtifactMessage(data);
-      if (!message) return;
+      // Strict on purpose: an unknown top-level key refuses the whole message.
+      const parsed = ArtifactToShellSchema.safeParse(data);
+      if (!parsed.success) return;
+      const message = parsed.data;
       // Only the typed fields pass up; the leaf id and any extra stay here.
       if (message.type === "inlineEdit.patch")
         inline.onPatches(
@@ -216,13 +230,21 @@ export function HtmlArtboardFrame({
           active: message.active,
           editableCount: message.editableCount,
         });
-      else if (message.type === "inlineEdit.flushed")
+      else if (message.type === "inlineEdit.flushed") {
+        answeredFlush.current = message.requestId;
         inline.onFlushed?.({
           requestId: message.requestId,
           hasError: message.hasError === true,
         });
-      else if (message.type === "inlineEdit.error")
-        inline.onError?.(message.message);
+      } else if (message.type === "inlineEdit.error") {
+        // The frame's own words never reach the app's error bar.
+        if (erroredLeaves.current.size < 1000)
+          erroredLeaves.current.add(message.leafId ?? "");
+        inline.onError?.(INLINE_TOO_LONG_MESSAGE);
+      } else if (message.type === "inlineEdit.errorCleared") {
+        erroredLeaves.current.delete(message.leafId);
+        if (erroredLeaves.current.size === 0) inline.onErrorCleared?.();
+      }
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onPointer, true);

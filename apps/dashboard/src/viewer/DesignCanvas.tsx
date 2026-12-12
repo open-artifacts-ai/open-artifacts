@@ -153,7 +153,10 @@ import {
   snapDelta,
 } from "./designSnap";
 import { SANDBOX } from "./frame";
-import { HtmlArtboardFrame } from "./HtmlArtboardFrame";
+import {
+  HtmlArtboardFrame,
+  INLINE_TOO_LONG_MESSAGE,
+} from "./HtmlArtboardFrame";
 import {
   buildPropertyCommand,
   type DesignEditorState,
@@ -512,6 +515,9 @@ export function DesignCanvas({
   const [queued, setQueued] = useState(0);
   // Edit source (#4539): the board whose file the source pane is editing.
   const [sourceBoard, setSourceBoard] = useState<string>();
+  const sourceDirty = useRef(false);
+  const [sourceCloseRequest, setSourceCloseRequest] = useState(0);
+  const presentAfterFlush = useRef(false);
   const [presenting, setPresenting] = useState(false);
   const [askAnchor, setAskAnchor] = useState<DesignAskAnchor | null>(null);
   const [presentIndex, setPresentIndex] = useState(0);
@@ -567,11 +573,25 @@ export function DesignCanvas({
           },
     );
   };
-  const startPresent = () => {
+  const beginPresent = () => {
     const at = artboards.findIndex(({ id }) => id === selectedArtboard);
     setActiveHtml(undefined);
     setPresentIndex(Math.max(at, 0));
     setPresenting(true);
+  };
+  // Present waits for the unsaved source prompt and for the frame's last
+  // keystrokes, so neither is lost to the board going away.
+  const startPresent = () => {
+    if (sourceDirty.current) {
+      setSourceCloseRequest((n) => n + 1);
+      return;
+    }
+    if (inlineActive) {
+      presentAfterFlush.current = true;
+      exitInline(true);
+      return;
+    }
+    beginPresent();
   };
   const stepBoard = (delta: number) => {
     const next = focusAt + delta;
@@ -897,6 +917,8 @@ export function DesignCanvas({
   // Edit text lives in the Interactive hint: Editing mode with write access, on
   // an HTML Artboard, never on the phone (#4539).
   const inlineAllowed = htmlEnabled && editable && !compact && !presenting;
+  // Present only pauses saving; the queue is dropped when edit mode can never resume.
+  const inlineGate = htmlEnabled && editable && !compact;
   const inlineActive =
     inlineAllowed && !!activeHtml && inlineBoard === activeHtml;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the leave state only follows the active board.
@@ -906,12 +928,18 @@ export function DesignCanvas({
     setInlineExit(undefined);
   }, [activeHtml]);
   useEffect(() => {
-    if (inlineAllowed) return;
+    if (inlineGate) {
+      if (!inlineAllowed) {
+        setInlineBoard(undefined);
+        setInlineExit(undefined);
+      }
+      return;
+    }
     inlineQueue.current = [];
     setQueued(0);
     setInlineBoard(undefined);
     setInlineExit(undefined);
-  }, [inlineAllowed]);
+  }, [inlineGate, inlineAllowed]);
   const queueInlinePatches = (
     board: string,
     src: DesignHtmlPath,
@@ -927,11 +955,19 @@ export function DesignCanvas({
     setInlineBoard(undefined);
     setInlineExit(undefined);
     if (deactivate) setActiveHtml(undefined);
+    if (presentAfterFlush.current) {
+      presentAfterFlush.current = false;
+      beginPresent();
+    }
   };
   // Leaving flushes the frame first, so the last keystrokes reach the queue.
   const exitInline = (deactivate: boolean) => {
     if (!inlineActive) {
       if (deactivate) setActiveHtml(undefined);
+      if (presentAfterFlush.current) {
+        presentAfterFlush.current = false;
+        beginPresent();
+      }
       return;
     }
     if (inlineExit) {
@@ -3696,13 +3732,13 @@ export function DesignCanvas({
         }
         onDiscard={() => {
           commit.clearError("canvas");
-          dropInlineQueue();
+          if (inlineFailed) dropInlineQueue();
           setPreview(undefined);
           setError("");
         }}
         onReloadLatest={() => {
           commit.clearError("canvas");
-          dropInlineQueue();
+          if (inlineFailed) dropInlineQueue();
           setPreview(undefined);
           setError("");
           void queryClient.invalidateQueries({
@@ -3950,6 +3986,10 @@ export function DesignCanvas({
               saving={saving}
               onApply={applySource}
               onClose={() => setSourceBoard(undefined)}
+              onDirtyChange={(dirty) => {
+                sourceDirty.current = dirty;
+              }}
+              closeRequest={sourceCloseRequest}
               preview={
                 <HtmlArtboardFrame
                   id={`${sourceTarget.id}-source-preview`}
@@ -4281,10 +4321,13 @@ export function DesignCanvas({
                               isDesignHtmlArtboard(selectionBoard)
                                 ? "Edit source"
                                 : "Select an HTML Artboard",
-                            onToggle: () =>
-                              setSourceBoard(
-                                sourceTarget ? undefined : selectionBoard?.id,
-                              ),
+                            onToggle: () => {
+                              if (!sourceTarget)
+                                setSourceBoard(selectionBoard?.id);
+                              else if (sourceDirty.current)
+                                setSourceCloseRequest((n) => n + 1);
+                              else setSourceBoard(undefined);
+                            },
                           }
                         : undefined,
                       ask: askAllowed ? (
@@ -4607,6 +4650,10 @@ export function DesignCanvas({
                               onFlushed: ({ requestId }) =>
                                 finishInlineExit(requestId),
                               onError: setError,
+                              onErrorCleared: () =>
+                                setError((now) =>
+                                  now === INLINE_TOO_LONG_MESSAGE ? "" : now,
+                                ),
                             }
                           : undefined
                       }
