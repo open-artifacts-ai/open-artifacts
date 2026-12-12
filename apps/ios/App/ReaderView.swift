@@ -10,14 +10,16 @@ struct ReaderView: View {
   @State var model: ReaderModel
   let backTitle: String
   @State private var sheetOpen: Bool
+  @State private var voiceOpen: Bool
   @FocusState private var composerFocused: Bool
   @Environment(StudioEnvironment.self) private var env
   @Environment(\.dismiss) private var dismiss
 
-  init(model: ReaderModel, backTitle: String, openSheet: Bool) {
+  init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool = false) {
     _model = State(initialValue: model)
     self.backTitle = backTitle
     _sheetOpen = State(initialValue: openSheet)
+    _voiceOpen = State(initialValue: openVoice && !openSheet)
   }
 
   var body: some View {
@@ -41,16 +43,13 @@ struct ReaderView: View {
       ZStack(alignment: .bottom) {
         OA.surface.ignoresSafeArea(edges: .bottom)
         page(for: model.source)
-        if !sheetOpen {
+        if !sheetOpen && !voiceOpen {
           ReaderDock(
             commentsLabel: Presentation.commentsLabel(model.commentCount),
             askLabel: model.askPillLabel,
             onComments: { open(tab: .comments) },
             onAsks: { open(tab: .comments) },
-            onMic: {
-              open(tab: .comments)
-              composerFocused = true
-            }
+            onMic: { voiceOpen = true }
           )
           .padding(.horizontal, 12)
           .padding(.bottom, 12)
@@ -67,6 +66,10 @@ struct ReaderView: View {
         .presentationCornerRadius(22)
         .presentationDragIndicator(.visible)
         .presentationBackground(OA.surface)
+    }
+    .sheet(isPresented: $voiceOpen) {
+      VoiceComposerSheet(model: model, onClose: { voiceOpen = false })
+        .voiceSheetPresentation()
     }
     .animation(.snappy(duration: 0.22), value: sheetOpen)
     .task { await model.load() }
@@ -166,12 +169,24 @@ struct ReaderDock: View {
   }
 }
 
+extension View {
+  /// The Voice Comment sheet: medium and large, surface background.
+  func voiceSheetPresentation() -> some View {
+    presentationDetents([.medium, .large])
+      .presentationCornerRadius(22)
+      .presentationDragIndicator(.visible)
+      .presentationBackground(OA.surface)
+      .interactiveDismissDisabled()
+  }
+}
+
 // MARK: - Comments / Asks sheet
 
 struct CommentsSheet: View {
   @Bindable var model: ReaderModel
   var composerFocused: FocusState<Bool>.Binding
   let onDone: () -> Void
+  @State private var voiceOpen = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
@@ -200,10 +215,14 @@ struct CommentsSheet: View {
       }
       .scrollBounceBehavior(.basedOnSize)
 
-      Composer(model: model, focused: composerFocused)
+      Composer(model: model, focused: composerFocused, onVoice: { voiceOpen = true })
     }
     .padding(.horizontal, 16)
     .padding(.bottom, 16)
+    .sheet(isPresented: $voiceOpen) {
+      VoiceComposerSheet(model: model, onClose: { voiceOpen = false })
+        .voiceSheetPresentation()
+    }
   }
 
   @ViewBuilder private var commentsTab: some View {
@@ -342,11 +361,12 @@ struct SheetDecisionCard: View {
   }
 }
 
-/// The sheet composer: a field and the round accent button (mic when empty,
-/// send when there is text; live dictation lands with Slice 4).
+/// The sheet composer: a field and the round accent button (mic opens
+/// Voice-to-Comment when empty; send when there is text).
 struct Composer: View {
   @Bindable var model: ReaderModel
   var focused: FocusState<Bool>.Binding
+  let onVoice: () -> Void
 
   var body: some View {
     let hasText = !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -374,7 +394,8 @@ struct Composer: View {
         if hasText {
           Task { await model.sendDraft() }
         } else {
-          focused.wrappedValue = true
+          focused.wrappedValue = false
+          onVoice()
         }
       }
       .disabled(model.sending)

@@ -6,7 +6,8 @@ import UIKit
 
 /// Launch arguments for the simulator walkthrough and screenshots:
 /// `-OADemoMode YES` runs on the DoR's demo workspace (no sign-in), and
-/// `-OADemoScreen inbox|library|folder|reader|sheet` opens a screen.
+/// `-OADemoScreen inbox|library|folder|reader|sheet|voice|settings|share|share-attach|share-saved`
+/// opens a screen.
 enum LaunchOptions {
   /// Debug builds only: a Release build can never boot into demo data.
   static var demoMode: Bool {
@@ -21,6 +22,7 @@ enum LaunchOptions {
 
 @main
 struct OpenArtifactsApp: App {
+  @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @State private var workspaceStore: WorkspaceStore
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
@@ -33,16 +35,21 @@ struct OpenArtifactsApp: App {
       _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds, persistence: InMemoryWorkspaceListPersistence()))
       _studio = State(initialValue: Self.demoEnvironment())
     } else {
-      let creds = KeychainCredentialStore()
+      // Shared with the Share Extension through the App Group and Keychain group.
+      let creds = AppGroup.credentialStore()
       credentialStore = creds
-      _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds))
+      _workspaceStore = State(initialValue: WorkspaceStore(
+        credentialStore: creds, persistence: UserDefaultsWorkspaceListPersistence()
+      ))
     }
   }
 
   var body: some Scene {
     WindowGroup {
       Group {
-        if let studio {
+        if let share = Self.demoShare {
+          share
+        } else if let studio {
           TabShell(
             workspaceStore: workspaceStore,
             initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox",
@@ -64,6 +71,16 @@ struct OpenArtifactsApp: App {
         await restoreSession()
       }
     }
+  }
+
+  /// Debug demo only: the share sheet screens (`-OADemoScreen share...`).
+  private static var demoShare: AnyView? {
+    #if DEBUG
+    guard LaunchOptions.demoMode, LaunchOptions.demoScreen.hasPrefix("share") else { return nil }
+    return AnyView(ShareDemoScreen(model: .demo(LaunchOptions.demoScreen)))
+    #else
+    return nil
+    #endif
   }
 
   /// After a switch or sign-out: rebuild everything for the new active
@@ -118,6 +135,7 @@ struct TabShell: View {
   @State private var tab: Tab
   @State private var inbox: InboxModel?
   @State private var library: LibraryModel?
+  @State private var settings: SettingsModel?
   private let libraryPath: [StudioRoute]
 
   enum Tab: Hashable { case inbox, library, agents, settings }
@@ -125,14 +143,14 @@ struct TabShell: View {
   init(workspaceStore: WorkspaceStore, initialScreen: String, onWorkspaceChange: @escaping () -> Void) {
     self.workspaceStore = workspaceStore
     self.onWorkspaceChange = onWorkspaceChange
-    _tab = State(initialValue: initialScreen == "inbox" ? .inbox : .library)
+    _tab = State(initialValue: initialScreen == "inbox" ? .inbox : initialScreen == "settings" ? .settings : .library)
     switch initialScreen {
     case "folder":
       libraryPath = [.folder(Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18))]
-    case "reader", "sheet":
+    case "reader", "sheet", "voice", "voice-review", "voice-denied":
       libraryPath = [.reader(ReaderTarget(
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library",
-        openSheet: initialScreen == "sheet"
+        openSheet: initialScreen == "sheet", openVoice: initialScreen.hasPrefix("voice")
       ))]
     default:
       libraryPath = []
@@ -170,9 +188,11 @@ struct TabShell: View {
         .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right").environment(\.symbolVariants, .none) }
         .tag(Tab.agents)
 
-      PlaceholderTab(title: "Settings", message: "Notifications and workspace settings land with Slice 2.")
-        .tabItem { Label("Settings", systemImage: "gearshape").environment(\.symbolVariants, .none) }
-        .tag(Tab.settings)
+      Group {
+        if let settings { SettingsView(model: settings) } else { Color.clear }
+      }
+      .tabItem { Label("Settings", systemImage: "gearshape").environment(\.symbolVariants, .none) }
+      .tag(Tab.settings)
     }
     .tint(OA.accent)
     .sheet(isPresented: $env.workspacesShown) {
@@ -181,6 +201,7 @@ struct TabShell: View {
     .onAppear {
       if inbox == nil { inbox = InboxModel(source: env.source) }
       if library == nil { library = LibraryModel(source: env.source) }
+      if settings == nil { settings = SettingsModel(source: env.settingsSource) }
     }
     .task {
       guard let inbox else { return }
