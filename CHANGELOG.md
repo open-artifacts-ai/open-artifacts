@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.451.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.450.1...v0.451.0) (2026-12-12)
+
+
+### Features
+
+* **docs:** tracked image suggestions and edit_doc image blocks for Images in Docs ([#4400](https://github.com/open-artifacts-ai/open-artifacts/issues/4400) Slice 3) ([#4469](https://github.com/open-artifacts-ai/open-artifacts/issues/4469)) ([af58762](https://github.com/open-artifacts-ai/open-artifacts/commit/af58762e39601346434514197c46f4f9c9d6698a))
+
+## [0.450.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.450.0...v0.450.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **memory:** keep Always-on and pending approval when a memory moves into a project ([#4446](https://github.com/open-artifacts-ai/open-artifacts/issues/4446)) ([#4473](https://github.com/open-artifacts-ai/open-artifacts/issues/4473)) ([913852e](https://github.com/open-artifacts-ai/open-artifacts/commit/913852e25152953b41c5a1b9db09951ebd2f2d80))
+
 ## [0.450.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.449.0...v0.450.0) (2026-12-12)
 
 

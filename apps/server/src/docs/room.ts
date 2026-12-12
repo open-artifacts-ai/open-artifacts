@@ -20,6 +20,7 @@ import {
   rejectSuggestionOnYDoc,
 } from "@oa/doc-ops";
 import {
+  DOC_IMAGE_NODE,
   docFragment,
   docFromJSON,
   docSchema,
@@ -37,6 +38,7 @@ import {
 } from "@oa/doc-schema";
 import {
   accessChangedCloseReason,
+  DOCS_IMAGES_FLAG,
   DOCS_SUGGESTING_FLAG,
   type DocFrameActor,
   type DocRoomTextFrame,
@@ -50,6 +52,7 @@ import * as Y from "yjs";
 import type { Env } from "../env.js";
 import { type FlagUser, runtimeFlags } from "../flags/index.js";
 import { logError } from "../log.js";
+import { docImageExists } from "../page-reads/index.js";
 import {
   ACTOR_HEADER,
   AUTHZ_AT_HEADER,
@@ -297,6 +300,20 @@ function contributorOf(att: Attachment): Contributor {
   return { kind: "person", key: "anon" };
 }
 
+/** The imageIds the doc's docImage nodes name. */
+function docImageIds(doc: ReturnType<typeof yXmlFragmentToDoc>): Set<string> {
+  const ids = new Set<string>();
+  doc.descendants((node) => {
+    if (node.type.name === DOC_IMAGE_NODE) {
+      const id = node.attrs.imageId;
+      if (typeof id === "string" && id) ids.add(id);
+      return false;
+    }
+    return true;
+  });
+  return ids;
+}
+
 /** Reads a single scalar value stored in a Yjs map/attribute item. */
 function readSingleMapValue(content: Y.Item["content"]): unknown {
   if (
@@ -432,7 +449,8 @@ function extractDocSuggestionAuthors(doc: Y.Doc): [string, string][] {
       if (
         st.content instanceof Y.ContentType &&
         st.content.type instanceof Y.XmlElement &&
-        st.content.type.nodeName === SMART_CHIP_NODE
+        (st.content.type.nodeName === SMART_CHIP_NODE ||
+          st.content.type.nodeName === DOC_IMAGE_NODE)
       ) {
         const el = st.content.type;
         const curSid = el.getAttribute("suggestionId");
@@ -895,6 +913,16 @@ export class DocRoom extends DurableObject<Env> {
         try {
           ws.send(FORBIDDEN_EDIT_FRAME);
           ws.close(4403, "flag_disabled");
+        } catch {
+          // closing
+        }
+        return;
+      }
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!(await this.suggestImagesOk(update, flagUser))) {
+        try {
+          ws.send(FORBIDDEN_EDIT_FRAME);
+          ws.close(1007, "forbidden_edit");
         } catch {
           // closing
         }
@@ -1858,8 +1886,12 @@ export class DocRoom extends DurableObject<Env> {
     // format attributes.
     const xmlTextStructs: Y.Item[] = [];
     const smartChipStructs: Y.Item[] = [];
+    const docImageStructs: Y.Item[] = [];
     const smartChipAttrKeys = new Set(
       Object.keys(docSchema.nodes[SMART_CHIP_NODE]?.spec.attrs ?? {}),
+    );
+    const docImageAttrKeys = new Set(
+      Object.keys(docSchema.nodes[DOC_IMAGE_NODE]?.spec.attrs ?? {}),
     );
     const candidateSuggestionIds: string[] = [];
     for (const st of decoded.structs) {
@@ -1868,10 +1900,13 @@ export class DocRoom extends DurableObject<Env> {
         return { ok: false, reason: "disallowed_struct_kind" };
       }
       if (st.parentSub !== null) {
-        // Map entries are only permitted as known attributes on a smartChip element
-        // (verified against the integrated parent below).
+        // Map entries are only permitted as known attributes on a smartChip or
+        // docImage element (verified against the integrated parent below).
         if (
-          !smartChipAttrKeys.has(st.parentSub) ||
+          !(
+            smartChipAttrKeys.has(st.parentSub) ||
+            docImageAttrKeys.has(st.parentSub)
+          ) ||
           !(
             st.content instanceof Y.ContentAny ||
             st.content instanceof Y.ContentJSON ||
@@ -1899,6 +1934,12 @@ export class DocRoom extends DurableObject<Env> {
         st.content.type.nodeName === SMART_CHIP_NODE
       ) {
         smartChipStructs.push(st);
+      } else if (
+        st.content instanceof Y.ContentType &&
+        st.content.type instanceof Y.XmlElement &&
+        st.content.type.nodeName === DOC_IMAGE_NODE
+      ) {
+        docImageStructs.push(st);
       } else if (
         st.origin !== null &&
         (st.content instanceof Y.ContentAny ||
@@ -2045,7 +2086,13 @@ export class DocRoom extends DurableObject<Env> {
               s.parent.nodeName === SMART_CHIP_NODE &&
               !s.parent._item?.deleted &&
               smartChipAttrKeys.has(s.parentSub);
-            if (!isChipAttr) {
+            const isImageAttr =
+              s.parentSub !== null &&
+              s.parent instanceof Y.XmlElement &&
+              s.parent.nodeName === DOC_IMAGE_NODE &&
+              !s.parent._item?.deleted &&
+              docImageAttrKeys.has(s.parentSub);
+            if (!isChipAttr && !isImageAttr) {
               return { ok: false, reason: "disallowed_parent_sub" };
             }
           }
@@ -2085,6 +2132,48 @@ export class DocRoom extends DurableObject<Env> {
           !parentType.contentMatch.matchType(chipType)
         ) {
           return { ok: false, reason: "disallowed_smart_chip_parent" };
+        }
+      }
+      // Every newly created `docImage` Y.XmlElement must be a direct, non-map
+      // child of the doc or of a block that permits it (never inside a
+      // textblock); its attributes are checked above and its shape by
+      // validateCommenterDocChange (only a tracked suggestion passes).
+      const imageType = docSchema.nodes[DOC_IMAGE_NODE];
+      for (const st of docImageStructs) {
+        const structs = doc.store.clients.get(st.id.client);
+        const idx = structs ? findStructIndexByClock(structs, st.id.clock) : -1;
+        const candidate =
+          structs && idx >= 0 && idx < structs.length
+            ? structs[idx]
+            : undefined;
+        const found =
+          candidate instanceof Y.Item &&
+          candidate.id.clock <= st.id.clock &&
+          st.id.clock < candidate.id.clock + candidate.length
+            ? candidate
+            : undefined;
+        const parent = found?.parent;
+        const parentOk =
+          parent === fragment ||
+          (parent instanceof Y.XmlElement &&
+            !parent._item?.deleted &&
+            Boolean(
+              imageType &&
+                docSchema.nodes[parent.nodeName]?.contentMatch.matchType(
+                  imageType,
+                ),
+            ) &&
+            !docSchema.nodes[parent.nodeName]?.isTextblock);
+        if (
+          !found ||
+          found.parentSub !== null ||
+          !(found.content instanceof Y.ContentType) ||
+          !(found.content.type instanceof Y.XmlElement) ||
+          found.content.type.nodeName !== DOC_IMAGE_NODE ||
+          found.content.type.length > 0 ||
+          !parentOk
+        ) {
+          return { ok: false, reason: "disallowed_doc_image_parent" };
         }
       }
       // Every newly created Y.XmlText must be a direct, non-map child of an
@@ -2139,6 +2228,62 @@ export class DocRoom extends DurableObject<Env> {
     } finally {
       doc.destroy();
     }
+  }
+
+  /**
+   * A Commenter's update that names an image the doc did not already hold
+   * (#4400 S3): `docs.images` must be on and the imageId must be an image
+   * uploaded to THIS doc. Replays the update only when it touches an image.
+   */
+  private async suggestImagesOk(
+    update: Uint8Array,
+    flagUser: FlagUser,
+  ): Promise<boolean> {
+    let decoded: ReturnType<typeof Y.decodeUpdate>;
+    try {
+      decoded = Y.decodeUpdate(update);
+    } catch {
+      return true; // acceptUpdate refuses it as a bad frame
+    }
+    const touches = decoded.structs.some(
+      (st) =>
+        st instanceof Y.Item &&
+        ((st.content instanceof Y.ContentType &&
+          st.content.type instanceof Y.XmlElement &&
+          st.content.type.nodeName === DOC_IMAGE_NODE) ||
+          st.parentSub === "imageId" ||
+          (st.parentSub === null &&
+            st.origin !== null &&
+            (st.content instanceof Y.ContentAny ||
+              st.content instanceof Y.ContentJSON))),
+    );
+    if (!touches) return true;
+    let fresh: string[];
+    try {
+      const doc = this.loadDoc();
+      try {
+        const before = docImageIds(yXmlFragmentToDoc(docFragment(doc)));
+        Y.applyUpdate(doc, update);
+        fresh = [...docImageIds(yXmlFragmentToDoc(docFragment(doc)))].filter(
+          (id) => !before.has(id),
+        );
+      } finally {
+        doc.destroy();
+      }
+    } catch {
+      return false;
+    }
+    if (fresh.length === 0) return true;
+    const flags = await runtimeFlags(this.env, flagUser, this.ctx, {
+      allowStale: false,
+    });
+    if (!flags[DOCS_IMAGES_FLAG]) return false;
+    for (const imageId of fresh) {
+      if (!(await docImageExists(this.env, this.artifactId(), imageId))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** The last editor socket closed with unsaved edits: save now. */
