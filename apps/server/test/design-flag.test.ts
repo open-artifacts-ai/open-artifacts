@@ -672,3 +672,112 @@ it("HTML Artboards: flag-off restore cannot add HTML boards back", async () => {
       .first("current_version"),
   ).toBe(before);
 });
+
+it("HTML Artboards: a stale html.<slug> revision with the flag off gets the disabled error, not a conflict", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const stale = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 1,
+      changes: [{ field: "html.hero", revision: null, value: "<p>x</p>" }],
+    },
+    on,
+  );
+  expect(stale.status).toBe(400);
+  expect(await stale.json()).toMatchObject({
+    error: { details: { reason: "design_html_artboards_disabled" } },
+  });
+});
+
+it("HTML Artboards: one request cannot remove a board and write its file", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const v1 = DesignSnapshotSchema.parse(
+    await (await api(app, designPath(id), owner.cookie, {}, both)).json(),
+  );
+  const removed = structuredClone(v1.native?.layout.value ?? []);
+  if (removed[0]) removed[0].boards = [];
+  const res = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "layout",
+          revision: v1.native?.layout.revision ?? null,
+          value: removed,
+        },
+        {
+          field: "html.hero",
+          revision: v1.native?.html?.revision ?? null,
+          value: "<p>orphan</p>",
+        },
+      ],
+    },
+    both,
+  );
+  expect(res.status).toBe(400);
+  expect(await res.json()).toMatchObject({
+    error: { details: { reason: "design_html_src_missing" } },
+  });
+});
+
+it("HTML Artboards: with the flag off, undo cannot rewrite the file of a deleted board", async () => {
+  const { owner, post } = await owned();
+  const created = await post(DESIGN_CREATE_PATH, bundle(), both);
+  const { id } = DesignCommitSchema.parse(await created.json());
+  const read = async () =>
+    DesignSnapshotSchema.parse(
+      await (await api(app, designPath(id), owner.cookie, {}, both)).json(),
+    );
+  const v1 = await read();
+  const edit = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 1,
+      changes: [
+        {
+          field: "html.hero",
+          revision: v1.native?.html?.revision ?? null,
+          value: "<p>n</p>",
+        },
+      ],
+    },
+    both,
+  );
+  expect(edit.status, await edit.clone().text()).toBe(200);
+  const v2 = await read();
+  const removed = structuredClone(v2.native?.layout.value ?? []);
+  if (removed[0]) removed[0].boards = [];
+  const del = await post(
+    designPath(id),
+    {
+      requestId: req(),
+      baseVersion: 2,
+      changes: [
+        {
+          field: "layout",
+          revision: v2.native?.layout.revision ?? null,
+          value: removed,
+        },
+      ],
+    },
+    both,
+  );
+  expect(del.status, await del.clone().text()).toBe(200);
+  const undone = await post(
+    `${designPath(id)}/undo`,
+    { requestId: req(), version: 2 },
+    on,
+  );
+  expect(undone.status).toBe(400);
+  expect(await undone.json()).toMatchObject({
+    error: { details: { reason: "design_html_artboards_disabled" } },
+  });
+});

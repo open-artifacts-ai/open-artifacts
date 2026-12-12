@@ -683,8 +683,16 @@ async function resolveHtmlChanges(
 ): Promise<Change[]> {
   if (!current.native)
     throw new ApiError("bad_request", "This Design uses the sample layout.");
+  // Check against the layout this request leaves behind, so a board it removes takes no write.
+  const layoutChange = changes.filter(({ field }) => field === "layout").at(-1);
+  const nextLayout = layoutChange
+    ? DesignLayoutSchema.safeParse(layoutChange.value)
+    : undefined;
   const boards = new Set(
-    current.native.layout.value.flatMap(({ boards }) =>
+    (nextLayout?.success
+      ? nextLayout.data
+      : current.native.layout.value
+    ).flatMap(({ boards }) =>
       boards.flatMap(({ kind, src }) =>
         kind === "html" && src !== undefined ? [src] : [],
       ),
@@ -832,6 +840,8 @@ export async function commitDesign(
         dependencies = expected;
       } else {
         changes = normalized ?? [];
+        if (!htmlEnabled && changes.some(({ field }) => isHtmlField(field)))
+          throw htmlDisabled();
         const invalid = changes.filter(
           ({ field, revision }) => readField(base, field).revision !== revision,
         );
@@ -853,6 +863,8 @@ export async function commitDesign(
         throw new ApiError("bad_request", "Unsupported Design undo receipt.");
       changes = Array.isArray(receipt) ? receipt : receipt.changes;
       dependencies = Array.isArray(receipt) ? [] : receipt.guards;
+      if (!htmlEnabled && changes.some(({ field }) => isHtmlField(field)))
+        throw htmlDisabled();
     } else {
       throw new ApiError("bad_request", "Missing Design changes.");
     }
