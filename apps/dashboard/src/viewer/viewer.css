@@ -1209,9 +1209,86 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   outline-offset: 6px;
   border-radius: 8px;
 }
+.oa-doc-img-handle {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 44px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 2px solid var(--oa-surface);
+  border-radius: 999px;
+  background: var(--oa-accent);
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.oa-doc-img-handle[data-side="left"] {
+  left: 6px;
+}
+.oa-doc-img-handle[data-side="right"] {
+  right: 6px;
+}
+.oa-doc-img-handle:focus-visible {
+  outline: 2px solid var(--oa-text);
+  outline-offset: 2px;
+}
 @media (max-width: 520px) {
   .oa-doc-img-fit {
     width: 100%;
+  }
+  /* Compact image action sheet (#4400 DoR): above the floating bar and the
+     keyboard, 36-44px touch targets, never clipped at 390px. */
+  .oa-doc-img-tb-wrap {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(100svh - var(--oa-vv-bottom, 100svh) + 72px);
+    width: auto;
+    margin: 0;
+    z-index: 30;
+  }
+  .oa-doc-img-toolbar {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 4px;
+    gap: 2px;
+  }
+  .oa-doc-img-tb-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-height: 40px;
+    min-width: 40px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+  .oa-doc-img-btn,
+  .oa-doc-img-alt-input {
+    min-height: 40px;
+  }
+  .oa-doc-img-handle {
+    width: 14px;
+    height: 44px;
+  }
+}
+@media print {
+  .oa-doc-img-tb-wrap,
+  .oa-doc-img-handle,
+  .oa-doc-img-alt-pop {
+    display: none !important;
+  }
+  .oa-doc-img,
+  .oa-doc-img-fit,
+  .oa-doc-img-full {
+    width: 100%;
+    margin-left: 0;
+    margin-right: 0;
+    break-inside: avoid;
+  }
+  .oa-doc-img-box {
+    border: 0;
   }
 }
 
