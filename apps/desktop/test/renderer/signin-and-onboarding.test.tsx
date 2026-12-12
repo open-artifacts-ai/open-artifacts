@@ -489,6 +489,45 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
     expect(onConnect).toHaveBeenCalledWith("vscode");
   });
 
+  it("keeps the picked folder's name in view: home reads as ~, the middle gives way, the full path is the tooltip", () => {
+    const full = "/Users/leo/Library/CloudStorage/Dropbox/Clients/Q4 Board";
+    const long = renderOnboarding(sampleConnectors, {
+      selectedFolderPath: full,
+    });
+    const path = long.container.querySelector(".oa-onboard-path");
+    expect(path).toHaveAttribute("title", full);
+    expect(path).toHaveTextContent(
+      "~/Library/CloudStorage/Dropbox/Clients/Q4 Board",
+    );
+    expect(path?.querySelector(".oa-onboard-path-head")).toHaveTextContent(
+      "~/Library/CloudStorage/Dropbox/Clients",
+    );
+    expect(path?.querySelector(".oa-onboard-path-head")).toHaveClass("long");
+    expect(path?.querySelector(".oa-onboard-path-tail")).toHaveTextContent(
+      "/Q4 Board",
+    );
+    long.unmount();
+
+    const win = renderOnboarding(sampleConnectors, {
+      selectedFolderPath: "C:\\Users\\Leo\\Documents\\Q4 Board",
+    });
+    const winPath = win.container.querySelector(".oa-onboard-path");
+    expect(winPath).toHaveTextContent("~\\Documents\\Q4 Board");
+    expect(winPath?.querySelector(".oa-onboard-path-tail")).toHaveTextContent(
+      "\\Q4 Board",
+    );
+    win.unmount();
+
+    // A folder at the top level has no middle to give way.
+    const top = renderOnboarding(sampleConnectors, {
+      selectedFolderPath: "/Volumes",
+    });
+    expect(top.container.querySelector(".oa-onboard-path-head")).toBeNull();
+    expect(top.container.querySelector(".oa-onboard-path")).toHaveTextContent(
+      "/Volumes",
+    );
+  });
+
   it("says so when the app could not be restarted for the person", () => {
     const { container } = renderOnboarding([
       app("claude-desktop", "Claude Desktop & Code", "restart_needed", {

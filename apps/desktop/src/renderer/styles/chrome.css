@@ -912,7 +912,7 @@ summary:focus-visible {
 
 /* More apps than fit scroll inside the box; header, folder column and footer stay put. */
 .oa-ob-rows {
-  max-height: 360px;
+  max-height: min(440px, 50vh);
   overflow-y: auto;
 }
 
@@ -963,11 +963,40 @@ summary:focus-visible {
   gap: 6px;
 }
 
-/* The path ends in an ellipsis when it is longer than its row. */
+/* A path longer than its row gives way in the middle, so the folder's own
+   name stays in view; only then does the name itself shorten. */
 .oa-onboard-path {
+  display: flex;
   min-width: 0;
   overflow: hidden;
+}
+
+.oa-onboard-path-head,
+.oa-onboard-path-tail {
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oa-onboard-path-head {
+  flex: 0 1000 auto;
+  min-width: 0;
+}
+
+/* Keep room for the ellipsis itself. */
+.oa-onboard-path-head.long {
+  min-width: 1.4em;
+}
+
+/* The name never gives way while the middle still can; it only shortens
+   when it alone is wider than the row. */
+.oa-onboard-path-tail {
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.oa-onboard-path-head.long + .oa-onboard-path-tail {
+  max-width: calc(100% - 1.4em);
 }
 
 .oa-ob-note > span {

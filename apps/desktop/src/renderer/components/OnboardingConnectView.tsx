@@ -1,4 +1,5 @@
 import type { ConnectorId } from "@oa/desktop-core";
+import { displayConfigPath } from "../connector-outcomes.ts";
 import type { ConnectorItemState, DesktopOs, DesktopTheme } from "../types.ts";
 import { ConnectorMark } from "./ConnectorMark.tsx";
 import { OaMark, UiIcon } from "./Icons.tsx";
@@ -26,6 +27,30 @@ export interface OnboardingConnectViewProps {
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
+}
+
+/**
+ * The picked folder on one line. The home folder reads as `~`, and when the
+ * path is longer than its row the middle gives way first, so the folder's own
+ * name stays in view. The full path is in the tooltip.
+ */
+function FolderPath({ path }: { path: string }) {
+  const shown = displayConfigPath(path);
+  const cut = Math.max(shown.lastIndexOf("/"), shown.lastIndexOf("\\"));
+  const head = cut > 0 ? shown.slice(0, cut) : "";
+  const tail = cut > 0 ? shown.slice(cut) : shown;
+  return (
+    <span className="oa-onboard-path" title={path}>
+      {head && (
+        <span
+          className={`oa-onboard-path-head${head.length > 3 ? " long" : ""}`}
+        >
+          {head}
+        </span>
+      )}
+      <span className="oa-onboard-path-tail">{tail}</span>
+    </span>
+  );
 }
 
 /** The count pill in the card header, for every mix of row states. */
@@ -381,9 +406,15 @@ export function OnboardingConnectView({
                   }}
                 >
                   <UiIcon name="folder" size={14} />
-                  <span className="oa-onboard-path">
-                    {selectedFolderPath ?? "No folder selected yet"}
-                  </span>
+                  {selectedFolderPath ? (
+                    <FolderPath path={selectedFolderPath} />
+                  ) : (
+                    <span className="oa-onboard-path">
+                      <span className="oa-onboard-path-tail">
+                        No folder selected yet
+                      </span>
+                    </span>
+                  )}
                 </span>
                 <button
                   type="button"
