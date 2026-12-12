@@ -10,13 +10,18 @@ import UIKit
 @Observable
 final class StudioEnvironment {
   let source: any StudioDataSource
+  let settingsSource: any SettingsDataSource
   let workspaceLabel: String
   let workspaceOrigin: String
   let thumbnailLoader: ThumbnailLoader
   var workspacesShown = false
 
-  init(source: any StudioDataSource, workspaceLabel: String, workspaceOrigin: String, thumbnailLoader: ThumbnailLoader) {
+  init(
+    source: any StudioDataSource & SettingsDataSource, workspaceLabel: String, workspaceOrigin: String,
+    thumbnailLoader: ThumbnailLoader
+  ) {
     self.source = source
+    self.settingsSource = source
     self.workspaceLabel = workspaceLabel
     self.workspaceOrigin = workspaceOrigin
     self.thumbnailLoader = thumbnailLoader
@@ -37,6 +42,7 @@ struct ReaderTarget: Hashable {
   let version: Int
   let backTitle: String
   let openSheet: Bool
+  var openVoice = false
 }
 
 enum StudioRoute: Hashable {
@@ -52,7 +58,8 @@ enum StudioRoute: Hashable {
       ReaderView(
         model: ReaderModel(artifactId: t.artifactId, title: t.title, version: t.version, source: env.source),
         backTitle: t.backTitle,
-        openSheet: t.openSheet
+        openSheet: t.openSheet,
+        openVoice: t.openVoice
       )
     }
   }

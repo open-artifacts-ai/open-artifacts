@@ -6,7 +6,6 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    INFOPLIST_FILE: App/Info.plist
 targets:
   OpenArtifacts:
     type: application
@@ -17,8 +16,18 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios
         INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/OpenArtifacts.entitlements
     dependencies:
       - package: OpenArtifactsCore
+      - target: OpenArtifactsShare
+    entitlements:
+      path: App/OpenArtifacts.entitlements
+      properties:
+        aps-environment: development
+        com.apple.security.application-groups:
+          - group.app.openartifacts.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)app.openartifacts.shared
     info:
       path: App/Info.plist
       properties:
@@ -30,12 +39,53 @@ targets:
         CFBundleVersion: "1"
         CFBundleDevelopmentRegion: en
         LSRequiresIPhoneOS: true
+        AppIdentifierPrefix: $(AppIdentifierPrefix)
+        NSMicrophoneUsageDescription: Open Artifacts uses the microphone when you dictate a comment.
+        NSSpeechRecognitionUsageDescription: Open Artifacts turns your dictated comments into text, on your iPhone when it can.
         UILaunchScreen:
           UIColorName: ""
         UIRequiredDeviceCapabilities:
           - arm64
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+  OpenArtifactsShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+      - path: App/Theme.swift
+      - path: App/Components.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios.share
+        INFOPLIST_FILE: ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: ShareExtension/OpenArtifactsShare.entitlements
+    dependencies:
+      - package: OpenArtifactsCore
+    entitlements:
+      path: ShareExtension/OpenArtifactsShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.app.openartifacts.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)app.openartifacts.shared
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Open Artifacts
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        CFBundleDevelopmentRegion: en
+        AppIdentifierPrefix: $(AppIdentifierPrefix)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsWebURLWithMaxCount: 1
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 1
 packages:
   OpenArtifactsCore:
     path: Packages/OpenArtifactsCore

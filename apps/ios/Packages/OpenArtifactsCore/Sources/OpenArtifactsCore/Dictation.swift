@@ -1,0 +1,133 @@
+import Foundation
+
+/// The Voice-to-Comment state (DoR screen 5), kept free of Speech and
+/// AVFoundation so it is testable. The recognizer feeds it events; the sheet
+/// reads it. Nothing here posts: only an explicit Send/Post tap does.
+public struct DictationState: Sendable, Equatable {
+  public enum Phase: Sendable, Equatable {
+    case idle
+    case requestingPermission
+    case listening
+    /// Stopped; the text is editable before posting.
+    case review
+    /// Microphone or speech recognition is off for this app.
+    case denied
+    case failed(String)
+  }
+
+  public static let barCount = 7
+
+  public private(set) var phase: Phase = .idle
+  /// What was in the composer before this dictation began.
+  public private(set) var base = ""
+  /// The recognizer's best transcription for the current run.
+  public private(set) var transcript = ""
+  /// The editable text (base + transcript), what Post sends.
+  public var text = ""
+  public private(set) var elapsed: TimeInterval = 0
+  /// The last levels, 0...1, oldest first, for the waveform.
+  public private(set) var levels: [Double] = Array(repeating: 0, count: barCount)
+
+  public init() {}
+
+  public var isListening: Bool { phase == .listening }
+
+  /// "Listening... 0:06".
+  public var elapsedLabel: String {
+    let s = Int(elapsed.rounded(.down))
+    return String(format: "%d:%02d", s / 60, s % 60)
+  }
+
+  /// Bar heights in points for the waveform (9...28).
+  public var barHeights: [Double] { levels.map { 9 + 19 * $0 } }
+
+  public var canPost: Bool {
+    phase != .listening && phase != .requestingPermission && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
+  public mutating func begin(base: String) {
+    self.base = base
+    transcript = ""
+    text = base
+    elapsed = 0
+    levels = Array(repeating: 0, count: Self.barCount)
+    phase = .requestingPermission
+  }
+
+  /// "Dictate more" from review: keep the edited text as the new base.
+  public mutating func resume() {
+    begin(base: text)
+  }
+
+  public mutating func permission(granted: Bool) {
+    guard phase == .requestingPermission else { return }
+    phase = granted ? .listening : .denied
+  }
+
+  public mutating func partial(_ words: String) {
+    guard phase == .listening else { return }
+    transcript = words
+    text = Self.compose(base: base, transcript: words)
+  }
+
+  public mutating func level(_ value: Double) {
+    guard phase == .listening else { return }
+    levels.removeFirst()
+    levels.append(min(1, max(0, value)))
+  }
+
+  public mutating func tick(_ seconds: TimeInterval) {
+    guard phase == .listening else { return }
+    elapsed = seconds
+  }
+
+  /// Stop & edit (also when the recognizer finishes on its own).
+  public mutating func stop() {
+    guard phase == .listening || phase == .requestingPermission else { return }
+    phase = .review
+    levels = Array(repeating: 0, count: Self.barCount)
+  }
+
+  public mutating func fail(_ message: String) {
+    phase = .failed(message)
+  }
+
+  /// "Type instead": keep whatever text there is, editable, with no mic.
+  public mutating func typeInstead() {
+    phase = .review
+  }
+
+  /// Cancel: what the composer should go back to (the text before dictation).
+  public mutating func cancel() -> String {
+    let restored = base
+    self = DictationState()
+    return restored
+  }
+
+  /// Add a mention chip ("@Product ") at the start unless it is already there.
+  public mutating func mention(_ name: String) {
+    let tag = "@\(name)"
+    guard !text.contains(tag) else { return }
+    if phase == .listening {
+      base = base.isEmpty ? tag : "\(tag) \(base)"
+      text = Self.compose(base: base, transcript: transcript)
+    } else {
+      text = text.isEmpty ? "\(tag) " : "\(tag) \(text)"
+    }
+  }
+
+  public static func compose(base: String, transcript: String) -> String {
+    let b = base.trimmingCharacters(in: .whitespacesAndNewlines)
+    let t = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    if b.isEmpty { return t }
+    if t.isEmpty { return b }
+    return "\(b) \(t)"
+  }
+
+  /// Map an RMS power in decibels (about -60...0) to 0...1.
+  public static func normalizedLevel(decibels: Double) -> Double {
+    guard decibels.isFinite else { return 0 }
+    let clamped = min(0, max(-60, decibels))
+    return (clamped + 60) / 60
+  }
+}

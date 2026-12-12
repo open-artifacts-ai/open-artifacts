@@ -6,7 +6,7 @@ import UIKit
 
 /// Launch arguments for the simulator walkthrough and screenshots:
 /// `-OADemoMode YES` runs on the DoR's demo workspace (no sign-in), and
-/// `-OADemoScreen inbox|library|folder|reader|sheet` opens a screen.
+/// `-OADemoScreen inbox|library|folder|reader|sheet|voice|settings` opens a screen.
 enum LaunchOptions {
   static var demoMode: Bool { UserDefaults.standard.bool(forKey: "OADemoMode") }
   static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
@@ -14,6 +14,7 @@ enum LaunchOptions {
 
 @main
 struct OpenArtifactsApp: App {
+  @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @State private var workspaceStore: WorkspaceStore
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
@@ -26,9 +27,12 @@ struct OpenArtifactsApp: App {
       _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds, persistence: InMemoryWorkspaceListPersistence()))
       _studio = State(initialValue: Self.demoEnvironment())
     } else {
-      let creds = KeychainCredentialStore()
+      // Shared with the Share Extension through the App Group and Keychain group.
+      let creds = AppGroup.credentialStore()
       credentialStore = creds
-      _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds))
+      _workspaceStore = State(initialValue: WorkspaceStore(
+        credentialStore: creds, persistence: UserDefaultsWorkspaceListPersistence()
+      ))
     }
   }
 
@@ -93,20 +97,21 @@ struct TabShell: View {
   @State private var tab: Tab
   @State private var inbox: InboxModel?
   @State private var library: LibraryModel?
+  @State private var settings: SettingsModel?
   private let libraryPath: [StudioRoute]
 
   enum Tab: Hashable { case inbox, library, agents, settings }
 
   init(workspaceStore: WorkspaceStore, initialScreen: String) {
     self.workspaceStore = workspaceStore
-    _tab = State(initialValue: initialScreen == "inbox" ? .inbox : .library)
+    _tab = State(initialValue: initialScreen == "inbox" ? .inbox : initialScreen == "settings" ? .settings : .library)
     switch initialScreen {
     case "folder":
       libraryPath = [.folder(Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18))]
-    case "reader", "sheet":
+    case "reader", "sheet", "voice":
       libraryPath = [.reader(ReaderTarget(
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library",
-        openSheet: initialScreen == "sheet"
+        openSheet: initialScreen == "sheet", openVoice: initialScreen == "voice"
       ))]
     default:
       libraryPath = []
@@ -144,9 +149,11 @@ struct TabShell: View {
         .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right") }
         .tag(Tab.agents)
 
-      PlaceholderTab(title: "Settings", message: "Notifications and workspace settings land with Slice 2.")
-        .tabItem { Label("Settings", systemImage: "gearshape") }
-        .tag(Tab.settings)
+      Group {
+        if let settings { SettingsView(model: settings) } else { Color.clear }
+      }
+      .tabItem { Label("Settings", systemImage: "gearshape") }
+      .tag(Tab.settings)
     }
     .tint(OA.accent)
     .sheet(isPresented: $env.workspacesShown) {
@@ -155,6 +162,7 @@ struct TabShell: View {
     .onAppear {
       if inbox == nil { inbox = InboxModel(source: env.source) }
       if library == nil { library = LibraryModel(source: env.source) }
+      if settings == nil { settings = SettingsModel(source: env.settingsSource) }
     }
   }
 }

@@ -110,15 +110,16 @@ struct InboxView: View {
       UpdateInboxCard(
         item: item,
         onRead: { open(item, sheet: false) },
-        onReply: { open(item, sheet: true) }
+        onReply: { open(item, sheet: false, voice: true) }
       )
     }
   }
 
-  private func open(_ item: InboxItem, sheet: Bool) {
+  private func open(_ item: InboxItem, sheet: Bool, voice: Bool = false) {
     guard let artifact = item.artifact else { return }
     path.append(.reader(ReaderTarget(
-      artifactId: artifact.id, title: artifact.title, version: 0, backTitle: "Inbox", openSheet: sheet
+      artifactId: artifact.id, title: artifact.title, version: 0, backTitle: "Inbox", openSheet: sheet,
+      openVoice: voice
     )))
   }
 
