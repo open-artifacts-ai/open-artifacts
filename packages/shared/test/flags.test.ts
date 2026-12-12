@@ -53,6 +53,7 @@ describe("runtime flag registry (#3947)", () => {
       "viewer.top_nav_v2",
       "app.command_palette",
       "billing.referral_invites",
+      "inbox.swipe_snooze",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),
