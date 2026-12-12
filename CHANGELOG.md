@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.445.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.444.0...v0.445.0) (2026-12-12)
+
+
+### Features
+
+* **import:** /skill/import.md v2, flag-aware React runtime recipe, Claude move docs (Refs [#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263)) ([#4423](https://github.com/open-artifacts-ai/open-artifacts/issues/4423)) ([89520ef](https://github.com/open-artifacts-ai/open-artifacts/commit/89520ef6f7299cc1c6010f652a098fdc831e53d0))
+* **library:** zero-row filter UX with popover-internal pills and divider spacing ([#4391](https://github.com/open-artifacts-ai/open-artifacts/issues/4391), [#4449](https://github.com/open-artifacts-ai/open-artifacts/issues/4449)) ([#4457](https://github.com/open-artifacts-ai/open-artifacts/issues/4457)) ([9c27f42](https://github.com/open-artifacts-ai/open-artifacts/commit/9c27f42e027333f5c61c333c78af20bfcf4cacae))
+* **memory:** explain Always on and On demand with tooltips ([#4448](https://github.com/open-artifacts-ai/open-artifacts/issues/4448)) ([#4459](https://github.com/open-artifacts-ai/open-artifacts/issues/4459)) ([4294663](https://github.com/open-artifacts-ai/open-artifacts/commit/42946634661fa990507f79443fcb27e8aaef052c))
+
 ## [0.444.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.443.1...v0.444.0) (2026-12-12)
 
 

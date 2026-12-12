@@ -46,6 +46,7 @@ const SECTION_BY_SLUG: Record<string, string> = {
   setup: "Getting started",
   uninstall: "Getting started",
   upgrade: "Getting started",
+  "move-from-claude": "Getting started",
   "mcp-tools": "Reference",
   "runtime-api": "Reference",
   security: "Security",
