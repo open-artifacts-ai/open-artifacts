@@ -518,6 +518,7 @@ export function DesignCanvas({
   const sourceDirty = useRef(false);
   const [sourceCloseRequest, setSourceCloseRequest] = useState(0);
   const presentAfterFlush = useRef(false);
+  const sourceAfterFlush = useRef<string | undefined>(undefined);
   const [presenting, setPresenting] = useState(false);
   const [askAnchor, setAskAnchor] = useState<DesignAskAnchor | null>(null);
   const [presentIndex, setPresentIndex] = useState(0);
@@ -572,6 +573,14 @@ export function DesignCanvas({
             elementLabel: label ?? null,
           },
     );
+  };
+  // Edit source waits for the frame's flush too, so no inline leaf edit or
+  // frozen file stays active under the pane.
+  const openSourceAfterFlush = () => {
+    const board = sourceAfterFlush.current;
+    if (board === undefined) return;
+    sourceAfterFlush.current = undefined;
+    setSourceBoard(board);
   };
   const beginPresent = () => {
     const at = artboards.findIndex(({ id }) => id === selectedArtboard);
@@ -959,6 +968,7 @@ export function DesignCanvas({
       presentAfterFlush.current = false;
       beginPresent();
     }
+    openSourceAfterFlush();
   };
   // Leaving flushes the frame first, so the last keystrokes reach the queue.
   const exitInline = (deactivate: boolean) => {
@@ -968,6 +978,7 @@ export function DesignCanvas({
         presentAfterFlush.current = false;
         beginPresent();
       }
+      openSourceAfterFlush();
       return;
     }
     if (inlineExit) {
@@ -4322,9 +4333,12 @@ export function DesignCanvas({
                                 ? "Edit source"
                                 : "Select an HTML Artboard",
                             onToggle: () => {
-                              if (!sourceTarget)
-                                setSourceBoard(selectionBoard?.id);
-                              else if (sourceDirty.current)
+                              if (!sourceTarget) {
+                                if (inlineActive && selectionBoard) {
+                                  sourceAfterFlush.current = selectionBoard.id;
+                                  exitInline(true);
+                                } else setSourceBoard(selectionBoard?.id);
+                              } else if (sourceDirty.current)
                                 setSourceCloseRequest((n) => n + 1);
                               else setSourceBoard(undefined);
                             },

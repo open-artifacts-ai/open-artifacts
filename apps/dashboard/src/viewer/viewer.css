@@ -5178,7 +5178,10 @@ html:has(.oa-bare > .oa-viewer, .oa-bare > .oa-vstack) body {
   color: var(--oa-accent);
 }
 .oa-design-source-btn:disabled {
-  opacity: 0.5;
+  background: var(--oa-surface-2);
+  border-color: var(--oa-border-strong, var(--oa-border));
+  color: var(--oa-text-muted);
+  opacity: 0.75;
   cursor: not-allowed;
 }
 .oa-design-source-primary {

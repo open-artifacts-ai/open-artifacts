@@ -1,9 +1,11 @@
-import { expect, it } from "vitest";
-import { applyHtmlInlinePatches } from "../../../apps/server/src/services/inline-edit-patch.js";
+// @vitest-environment happy-dom
+
 import {
   buildInlineEditLocator,
   collectEditableLeaves,
-} from "../src/inline-edit.js";
+} from "@oa/runtime/inline-edit";
+import { expect, it } from "vitest";
+import { applyHtmlInlinePatches } from "../../src/services/inline-edit-patch.js";
 
 /** #4539: the path the runtime walker sends is the path the server resolves on
  * the stored artboard body. A board is a `<section data-artboard>`; the runtime

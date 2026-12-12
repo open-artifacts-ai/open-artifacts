@@ -1241,3 +1241,29 @@ it("inline edit: Present flushes the frame first and only then presents", () => 
   // The last keystrokes were not lost: they reached the save queue.
   expect(submit).toHaveBeenCalledTimes(1);
 });
+
+it("edit source: while inline edit is active it flushes and exits first, then opens the pane", async () => {
+  const submit = vi.fn().mockResolvedValue({ version: 2 });
+  const { container } = mount(both, "current", board.id, native, false, {
+    submit,
+  });
+  activate(container);
+  fireEvent.click(container.querySelector(TOGGLE) as Element);
+  const post = vi.spyOn(frameEl().contentWindow as Window, "postMessage");
+  fireEvent.click(container.querySelector(SOURCE_BTN) as Element);
+  expect(container.querySelector(PANE)).toBeNull();
+  const flush = post.mock.calls
+    .map(([message]) => message as { type?: string; requestId?: string })
+    .find((message) => message.type === "inlineEdit.flush");
+  expect(flush?.requestId).toBeTruthy();
+  fromFrame({ type: "inlineEdit.patch", patches: [PATCH] });
+  fromFrame({ type: "inlineEdit.flushed", requestId: flush?.requestId });
+  await screen.findByLabelText("Source of artboards/hero.html");
+  expect(container.querySelector(PANE)).not.toBeNull();
+  expect(
+    container
+      .querySelector("[data-artboard-content]")
+      ?.getAttribute("data-html-inline-edit"),
+  ).not.toBe("on");
+  expect(submit).toHaveBeenCalledTimes(1);
+});
