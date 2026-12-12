@@ -214,6 +214,9 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
   "POST /api/v1/artifacts/:id/move": { targets: ID },
   "POST /api/v1/artifacts/:id/folder": { targets: ID },
   "POST /api/v1/artifacts/:id/transfer": { targets: ID },
+  // #4478: the owner's Always-on toggle on a memory row; the handler already
+  // refuses every token, so a token naming a memory item is refused here too.
+  "POST /api/v1/artifacts/:id/memory-always-on": { targets: ID },
   // The source is the named artifact; a copy out of memory is a write of it.
   "POST /api/v1/artifacts/:id/copy": { targets: ID },
   "POST /api/v1/artifacts/:id/versions": { targets: ID },
