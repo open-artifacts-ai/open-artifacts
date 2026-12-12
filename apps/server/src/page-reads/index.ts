@@ -304,6 +304,7 @@ export {
   alwaysOnSessionCharsFor,
   memoryConsentSummary,
   memoryFolderMeta,
+  memoryItemForAlwaysOnToggle,
   parseStoredSources,
   projectFolder,
   projectFolderNames,

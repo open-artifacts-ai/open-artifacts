@@ -36,7 +36,7 @@ import {
   useRouterState,
   useSearch,
 } from "@tanstack/react-router";
-import { RadioIcon, Settings, Sparkles } from "lucide-react";
+import { FolderOpen, RadioIcon, Settings, Sparkles } from "lucide-react";
 import {
   type ChangeEvent,
   type DragEvent,
@@ -816,7 +816,15 @@ function Sidebar({
   const foldersEnabled = useFlag("folders.enabled");
   const memoryEnabled = useFlag("memory.enabled");
   const memoryPending = useMemoryPendingCount(memoryEnabled);
-  const { activeFolderId, ancestorIds } = useActiveFolderPath(path);
+  const { activeFolderId, activeFolder, ancestorIds } =
+    useActiveFolderPath(path);
+  // #4478: inside a project memory folder the project nests under Memory (DoR gpKtJnQuMzsioG8k, State 4).
+  const memoryProject =
+    memoryEnabled &&
+    activeFolder?.kind === "sealed" &&
+    activeFolder.parentId !== null
+      ? activeFolder
+      : undefined;
   return (
     <ShSidebar variant="inset">
       <SidebarHeader
@@ -914,6 +922,27 @@ function Sidebar({
                         count={memoryPending}
                         countLabel="pending approval"
                       />
+                    )}
+                    {memoryProject && (
+                      <SidebarMenuItem data-memory-rail-project="">
+                        <SidebarMenuButton asChild isActive className="pl-6">
+                          <a
+                            href={`/f/${memoryProject.id}`}
+                            aria-current="page"
+                            onClick={(e) => go(e, `/f/${memoryProject.id}`)}
+                          >
+                            <FolderOpen
+                              size={15}
+                              strokeWidth={1.5}
+                              absoluteStrokeWidth
+                              aria-hidden="true"
+                            />
+                            <span title={memoryProject.name}>
+                              {memoryProject.name}
+                            </span>
+                          </a>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
                     )}
                   </>
                 )}

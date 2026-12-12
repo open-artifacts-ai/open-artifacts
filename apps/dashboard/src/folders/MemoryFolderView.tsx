@@ -3,10 +3,12 @@ import {
   type Folder,
   type FolderDetail,
   MEMORY_LIMITS,
+  MemoryAlwaysOnToggleOutputSchema,
   R,
 } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import {
   ChevronRight,
   FileText,
@@ -145,6 +147,27 @@ function MemoryItemRow({
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: fk.all });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
+    },
+  });
+
+  // #4478: Make Always-on opens the same Ask card agents' proposals use (the
+  // owner approves there); Remove from Always-on demotes at once.
+  const navigate = useNavigate();
+  const alwaysOnMut = useMutation({
+    mutationFn: (alwaysOn: boolean) =>
+      api.send(
+        "POST",
+        R.memoryAlwaysOn(p.id),
+        { alwaysOn },
+        MemoryAlwaysOnToggleOutputSchema,
+      ),
+    onSuccess: (res) => {
+      void qc.invalidateQueries({ queryKey: fk.all });
+      void qc.invalidateQueries({ queryKey: ["artifacts"] });
+      if (res.proposal)
+        void navigate({
+          to: `/a/${encodeURIComponent(res.proposal.artifactId)}?thread=${encodeURIComponent(res.proposal.threadId)}`,
+        } as never);
     },
   });
 
@@ -365,6 +388,22 @@ function MemoryItemRow({
             >
               <span>Move to Global memories</span>
               <span className="oa-mem-rm-sub">Global</span>
+            </button>
+          )}
+          {!isPending && (
+            <button
+              type="button"
+              className="oa-mem-rm-item"
+              role="menuitem"
+              data-memory-menu-always-on={isAlwaysOn ? "off" : "on"}
+              onClick={() => {
+                setMenuOpen(false);
+                alwaysOnMut.mutate(!isAlwaysOn);
+              }}
+            >
+              <span>
+                {isAlwaysOn ? "Remove from Always-on" : "Make Always-on"}
+              </span>
             </button>
           )}
           <div className="oa-mem-rm-sep" />

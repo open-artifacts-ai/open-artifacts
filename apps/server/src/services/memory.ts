@@ -2,17 +2,21 @@ import type {
   ForgetMemoryInput,
   ForgetMemoryOutput,
   Member,
+  MemoryAlwaysOnToggleOutput,
   SaveMemoryInput,
   SaveMemoryOutput,
 } from "@oa/shared";
 import type { Env } from "../env.js";
+import { ApiError } from "../http/errors.js";
 import type { MemoryCredential, MemoryWriteGuard } from "../mcp/memory-auth.js";
 import {
   forgetMemory as forgetMemoryCore,
+  memoryItemForAlwaysOnToggle,
   type RequestCaller,
   saveMemoryCore,
 } from "../page-reads/index.js";
 import type { AgentAttr } from "./agent-usage.js";
+import { audit, userActor } from "./audit.js";
 import {
   attachAlwaysOnConfirmCard,
   withdrawRejectedMemoryAlwaysOnCards,
@@ -139,4 +143,53 @@ export async function forgetMemory(
   if (batchAt !== undefined)
     await withdrawRejectedMemoryAlwaysOnCards(env, out.id, batchAt);
   return out;
+}
+
+/**
+ * #4478: the owner's row-menu Always-on toggle. `alwaysOn: true` goes through
+ * the same save path agents use, so it opens the Ask card and the budget checks
+ * run exactly as for an agent proposal (the rule stays off until the owner
+ * confirms there). `false` demotes at once and leaves every other memory alone.
+ * Only the owner's own memory resolves; anyone else gets the same not-found.
+ */
+export async function setMemoryAlwaysOn(
+  env: Env,
+  user: Member,
+  id: string,
+  alwaysOn: boolean,
+  ctx?: Ctx,
+): Promise<MemoryAlwaysOnToggleOutput> {
+  const item = await memoryItemForAlwaysOnToggle(env, user.id, id);
+  if (!item) throw new ApiError("not_found", "Not found");
+  // Already in the asked state (or a card is already open): nothing to change.
+  if (alwaysOn && item.alwaysOn) return { id, alwaysOn: true };
+  if (!alwaysOn && !item.alwaysOn && !item.pending)
+    return { id, alwaysOn: false };
+  const res = await saveMemory(
+    env,
+    user,
+    {
+      id,
+      title: item.title,
+      summary: item.summary,
+      body: item.body,
+      expectedVersion: item.version,
+      alwaysOn,
+      ...(item.project ? { project: item.project } : {}),
+    } as never,
+    null,
+    ctx,
+  );
+  await audit(
+    env,
+    "memory.always_on_change",
+    { type: "artifact", id },
+    userActor(user.id),
+    { spaceId: user.id, detail: { to: alwaysOn ? "proposed" : "off" } },
+  ).run();
+  return {
+    id,
+    alwaysOn: false,
+    ...(res.alwaysOnProposal ? { proposal: res.alwaysOnProposal } : {}),
+  };
 }

@@ -552,6 +552,8 @@ export const R = {
   moveArtifact: (id: string) => `${A}/${seg(id)}/move`,
   /** POST MoveArtifactFolderInput -> AccessChangePreview (without confirmToken) or ArtifactSummary (with confirmToken, browser session only). Same-space page filing into/out of a folder (#1499). */
   moveArtifactFolder: (id: string) => `${A}/${seg(id)}/folder`,
+  /** POST MemoryAlwaysOnToggleInput -> MemoryAlwaysOnToggleOutput. Owner row menu (#4478), browser session only: `alwaysOn: true` opens the Always-on Ask card (rule stays off until the owner confirms there), `false` demotes at once. 404 for anyone but the owner. */
+  memoryAlwaysOn: (id: string) => `${A}/${seg(id)}/memory-always-on`,
   /** POST TransferArtifactInput -> ArtifactSummary (personal owner only; 400 invalid_successor). */
   transferArtifact: (id: string) => `${A}/${seg(id)}/transfer`,
   /** GET SpacesQuery -> Page<Space>; POST SpaceCreate -> 201 Space (org owner, admin). */

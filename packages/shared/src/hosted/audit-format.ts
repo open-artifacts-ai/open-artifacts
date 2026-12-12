@@ -59,6 +59,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   "folder.make": "pages",
   "folder.rename": "pages",
   "folder.move": "pages",
+  "memory.always_on_change": "pages",
   "folder.merge": "pages",
   "folder.merge_undo": "pages",
   "folder.share": "sharing",
@@ -548,6 +549,10 @@ export const AUDIT_SENTENCE_FORMATTERS: Record<
   "folder.make": () => "Made a folder",
   "folder.rename": () => "Renamed a folder",
   "folder.move": () => "Moved a folder",
+  "memory.always_on_change": (e) =>
+    e.detail?.to === "off"
+      ? "Removed a memory from Always-on"
+      : "Proposed a memory for Always-on",
   "folder.merge": () => "Merged a folder",
   "folder.merge_undo": () => "Undid a folder merge",
   "folder.share": (e) => {

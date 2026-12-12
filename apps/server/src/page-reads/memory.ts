@@ -1658,6 +1658,49 @@ export async function saveMemory(
   return (await saveMemoryCore(env, user, rawInput, agent, ctx, opts)).output;
 }
 
+/**
+ * #4478: the owner's own memory row as the row menu's Always-on toggle needs
+ * it: the live text to re-save and the project key it lives under (undefined
+ * for Global). Null for a page that is not the caller's own live memory, so a
+ * non-owner reads the same not-found as a missing id.
+ */
+export async function memoryItemForAlwaysOnToggle(
+  env: Env,
+  userId: string,
+  id: string,
+): Promise<{
+  id: string;
+  version: number;
+  title: string;
+  summary: string;
+  body: string;
+  alwaysOn: boolean;
+  pending: boolean;
+  project?: string;
+} | null> {
+  const it = await memoryItem(env, userId, id);
+  if (!it) return null;
+  const items = await scopeItems(env, userId, it.folderId);
+  const row = items.find((i) => i.id === id);
+  if (!row) return null;
+  // page-read-ok: not-page-data the caller's own project-to-folder map (key only)
+  const proj = await env.DB.prepare(
+    "select key from memory_projects where user_id = ?1 and folder_id = ?2",
+  )
+    .bind(userId, it.folderId)
+    .first<{ key: string }>();
+  return {
+    id,
+    version: row.version,
+    title: row.title,
+    summary: row.summary,
+    body: await readBody(env, row.manifest),
+    alwaysOn: row.alwaysOn === 1,
+    pending: row.alwaysOnPending === 1,
+    ...(proj ? { project: proj.key } : {}),
+  };
+}
+
 export type MemoryConsentSummary = {
   globalItems: number;
   alwaysOnCount: number;
