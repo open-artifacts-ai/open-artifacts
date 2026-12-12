@@ -1625,36 +1625,6 @@ export async function memoryFolderMeta(
   const bytesLimit =
     scope === "global" ? MEMORY_LIMITS.globalBytes : MEMORY_LIMITS.projectBytes;
 
-  if (scope === "project") {
-    // page-read-ok: own-rows byte and item counts for the caller's own sealed project memory folder; reads no page words
-    const stats = await env.DB.prepare(
-      `select count(*) as itemCount,
-              coalesce(sum(${ITEM_BYTES_SQL}), 0) as bytes
-         from artifacts a
-         join versions v on v.artifact_id = a.id and v.version = a.current_version
-        where a.folder_id = ?1 and a.space_id = ?2 and a.deleted_at is null`,
-    )
-      .bind(folder.id, userId)
-      .first<{ itemCount: number; bytes: number }>();
-    // page-read-ok: not-page-data the caller's own project key for this sealed subfolder; reads no page words
-    const proj = await env.DB.prepare(
-      `select key from memory_projects where user_id = ?1 and folder_id = ?2`,
-    )
-      .bind(userId, folder.id)
-      .first<{ key: string }>();
-    return {
-      scope,
-      alwaysOnCount: 0,
-      alwaysOnChars: 0,
-      alwaysOnLimit,
-      itemCount: stats?.itemCount ?? 0,
-      itemLimit: MEMORY_LIMITS.scopeItems,
-      bytes: stats?.bytes ?? 0,
-      bytesLimit,
-      ...(proj?.key ? { projectKey: proj.key } : {}),
-    };
-  }
-
   const now = Date.now();
   // page-read-ok: own-rows byte, always-on, and char metadata for the caller's own sealed Memory root; reads no page words
   const { results: itemRows } = await env.DB.prepare(
@@ -1711,6 +1681,30 @@ export async function memoryFolderMeta(
         : {}),
     };
   }
+  if (scope === "project") {
+    // page-read-ok: not-page-data the caller's own project key for this sealed subfolder; reads no page words
+    const proj = await env.DB.prepare(
+      `select key from memory_projects where user_id = ?1 and folder_id = ?2`,
+    )
+      .bind(userId, folder.id)
+      .first<{ key: string }>();
+    // #4446: project folders carry the per-item map too, so a memory moved
+    // here keeps its Pending approval / Always-on state. Always-on loading is
+    // counted at the Global root only, so the scope meter stays 0.
+    return {
+      scope,
+      alwaysOnCount: 0,
+      alwaysOnChars: 0,
+      alwaysOnLimit,
+      itemCount,
+      itemLimit: MEMORY_LIMITS.scopeItems,
+      bytes,
+      bytesLimit,
+      ...(proj?.key ? { projectKey: proj.key } : {}),
+      items,
+    };
+  }
+
   const alwaysOnChars =
     alwaysOnCount > 0 ? alwaysOnCharsRaw + (alwaysOnCount - 1) : 0;
 
