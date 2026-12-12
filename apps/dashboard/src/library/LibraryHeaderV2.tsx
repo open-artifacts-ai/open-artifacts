@@ -770,8 +770,8 @@ export function LibraryEmptyMatchV2({
     <div className="libv2-state-card" data-library-empty-v2="">
       <h2>{title}</h2>
       <p>
-        Try removing an active filter chip or reset all filters to return to the
-        full Library.
+        Try adjusting your filters or clear all filters to return to the full
+        Library.
       </p>
       <button
         type="button"

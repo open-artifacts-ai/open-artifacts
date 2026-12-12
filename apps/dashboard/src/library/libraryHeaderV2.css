@@ -340,6 +340,29 @@
   position: relative;
 }
 
+/* When scope tabs occupy the left side, align the active tab underline flush
+   with the bottom divider while keeping 12px breathing room below the right
+   controls (#4391, #4449). */
+.libv2-toolbar-row:has(.libv2-scope-tabs) {
+  padding-bottom: 0;
+  align-items: stretch;
+}
+
+.libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tabs {
+  align-items: stretch;
+}
+
+.libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-toolbar-right {
+  padding-bottom: 12px;
+  align-self: center;
+}
+
+.libv2-toolbar-row:has(.libv2-scope-tabs) .libv2-scope-tab {
+  display: inline-flex;
+  align-items: flex-start;
+  padding: 5px 0 14px;
+}
+
 .libv2-cnt-badge {
   display: inline-flex;
   align-items: center;
