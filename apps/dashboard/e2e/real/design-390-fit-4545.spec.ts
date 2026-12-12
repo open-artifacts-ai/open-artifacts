@@ -66,6 +66,10 @@ for (const scheme of ["light", "dark"] as const) {
       await expect(first).toBeVisible();
       const zoom = page.getByRole("button", { name: /^Canvas zoom/ });
       await expect(zoom).toBeVisible();
+      // The frame's own content has rendered, so the shot is not a blank board.
+      await expect(
+        first.frameLocator("iframe").getByText("Checkout"),
+      ).toBeVisible();
       // Shot before the assertions so a failing run still leaves the picture.
       if (shots)
         await page.screenshot({ path: `${shots}/${prefix}-390-${scheme}.png` });
