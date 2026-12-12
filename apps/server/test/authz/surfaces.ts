@@ -4002,6 +4002,8 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["PATCH /api/v1/passkeys/settings", U],
   ["POST /api/v1/passkeys/settings/challenge", U],
   ["GET /api/v1/tokens", U, [200]],
+  // #3998: flag-gated (404 while artifacts.streams is off), browser session only.
+  ["GET /api/v1/streams", U, [200, 404]],
   ["POST /api/v1/tokens", org("tokens.create")],
   ["PATCH /api/v1/tokens/:id", U],
   ["DELETE /api/v1/tokens/:id", U],

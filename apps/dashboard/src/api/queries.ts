@@ -55,6 +55,7 @@ import {
   type ShareInput,
   ShareResultSchema,
   ShareSchema,
+  StreamListSchema,
   type Token,
   TokenSchema,
   UsageSchema,
@@ -124,6 +125,8 @@ export const qk = {
   memberList: (status?: string) => ["members", status ?? "active"] as const,
   memberTransfer: (id: string) => ["members", id, "transfer"] as const,
   tokens: ["tokens"] as const,
+  /** #3998: the caller's live telemetry streams with their health. */
+  streams: ["streams"] as const,
   oauthClients: ["oauth-clients"] as const,
   /** #1293: every bus query starts with ["bus"]. */
   busMachines: ["bus", "machines"] as const,
@@ -256,6 +259,14 @@ export const useTokens = (enabled = true) =>
     enabled,
     queryKey: qk.tokens,
     queryFn: ({ signal }) => api.get(R.tokens, z.array(TokenSchema), signal),
+  });
+/** The caller's streams (live keys) with producer health; off unless `enabled` (the streams flag). */
+export const useStreams = (enabled: boolean) =>
+  useQuery({
+    enabled,
+    queryKey: qk.streams,
+    queryFn: ({ signal }) => api.get(R.streams, StreamListSchema, signal),
+    refetchInterval: 15_000,
   });
 /** The first-run checklist's server state (GET R.onboarding), the caller's own (#2632: every member; a guest gets 403). */
 export const useOnboarding = (enabled = true) =>

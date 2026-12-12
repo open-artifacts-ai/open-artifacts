@@ -774,6 +774,8 @@ export const R = {
   artifactStreamAction: (id: string, name: string) =>
     `${A}/${seg(id)}/streams/${seg(name)}/action`,
   /** GET (WebSocket) -> producer ingest socket for the caller's own named stream (#3998). */
+  /** GET -> StreamListItem[]: the caller's streams (live keys) with health (#3998). Session only. */
+  streams: "/api/v1/streams",
   streamProducer: (name: string) => `/api/v1/streams/${seg(name)}/producer`,
   /** GET -> StreamHealth for the caller's own named stream (#3998). */
   streamHealth: (name: string) => `/api/v1/streams/${seg(name)}/health`,

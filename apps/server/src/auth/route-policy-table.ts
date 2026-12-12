@@ -570,6 +570,8 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     public:
       "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
   },
+  // Settings list of the caller's own streams: flag 404, then session-only.
+  "GET /api/v1/streams": { user: "the caller's own streams (#3998)" },
   "GET /api/v1/streams/:name/health": {
     public:
       "flag-gated (#3998); handler checks streams flag (404) then requireUser (401)",
