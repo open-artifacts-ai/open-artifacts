@@ -156,22 +156,22 @@ struct TabShell: View {
       Group {
         if let inbox { InboxView(model: inbox) } else { Color.clear }
       }
-      .tabItem { Label("Inbox", systemImage: "tray") }
+      .tabItem { Label("Inbox", systemImage: "tray").environment(\.symbolVariants, .none) }
       .badge(inbox?.badgeCount ?? 0)
       .tag(Tab.inbox)
 
       Group {
         if let library { LibraryView(model: library, initialPath: libraryPath) } else { Color.clear }
       }
-      .tabItem { Label("Library", systemImage: "square.grid.2x2") }
+      .tabItem { Label("Library", systemImage: "square.grid.2x2").environment(\.symbolVariants, .none) }
       .tag(Tab.library)
 
       PlaceholderTab(title: "Agents", message: "Your agents and their status land in a later slice.")
-        .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right") }
+        .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right").environment(\.symbolVariants, .none) }
         .tag(Tab.agents)
 
       PlaceholderTab(title: "Settings", message: "Notifications and workspace settings land with Slice 2.")
-        .tabItem { Label("Settings", systemImage: "gearshape") }
+        .tabItem { Label("Settings", systemImage: "gearshape").environment(\.symbolVariants, .none) }
         .tag(Tab.settings)
     }
     .tint(OA.accent)
@@ -181,6 +181,18 @@ struct TabShell: View {
     .onAppear {
       if inbox == nil { inbox = InboxModel(source: env.source) }
       if library == nil { library = LibraryModel(source: env.source) }
+    }
+    .task {
+      guard let inbox else { return }
+      // The Inbox badge shows on every tab, so load it even when another tab opens first.
+      if tab != .inbox, inbox.state == .idle { await inbox.load() }
+      #if DEBUG
+      // Demo screenshots show the DoR's inbox state: the first ask's option picked.
+      if LaunchOptions.demoMode, tab == .inbox {
+        if inbox.state != .loaded { await inbox.load() }
+        inbox.pick(itemId: "i-dor-ask", optionId: "ready")
+      }
+      #endif
     }
   }
 }

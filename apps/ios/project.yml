@@ -30,6 +30,7 @@ targets:
         CFBundleVersion: "1"
         CFBundleDevelopmentRegion: en
         LSRequiresIPhoneOS: true
+        UIDesignRequiresCompatibility: true
         UILaunchScreen:
           UIColorName: ""
         UIRequiredDeviceCapabilities:

@@ -64,7 +64,6 @@ struct ReaderView: View {
     .sheet(isPresented: $sheetOpen) {
       CommentsSheet(model: model, composerFocused: $composerFocused, onDone: { sheetOpen = false })
         .presentationDetents([.medium, .large])
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         .presentationCornerRadius(22)
         .presentationDragIndicator(.visible)
         .presentationBackground(OA.surface)
