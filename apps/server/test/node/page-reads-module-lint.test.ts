@@ -185,6 +185,7 @@ const API = [
   "listFilterSql",
   "listFolderInheritedShares",
   "listUserDecisions",
+  "listDecisionRows",
   "listFolderShares",
   "listInheritedShares",
   "listRejectedMemoryAlwaysOnCards",

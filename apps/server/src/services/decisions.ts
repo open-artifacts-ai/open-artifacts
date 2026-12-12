@@ -11,12 +11,12 @@ import { can, capsReads, isGuestRole } from "../auth/policy.js";
 import type { Env } from "../env.js";
 import {
   authorizePage,
+  listDecisionRows,
   type RequestCaller,
   readableTitles,
 } from "../page-reads/index.js";
-import { type CommentViewer, listThread } from "./comments.js";
+import { type CommentViewer, listThread, usersById } from "./comments.js";
 import { inboxOf } from "./inbox.js";
-import { listUserDecisions } from "./user-words.js";
 import { getProfile, personName } from "./users.js";
 
 type MeCaller = Extract<RequestCaller, { kind: "user" }>;
@@ -93,6 +93,21 @@ function answerTextOf(
 export async function listMyDecisions(
   env: Env,
   caller: MeCaller,
+  opts?: Parameters<typeof listMyDecisionsWithLegacy>[2],
+): Promise<DecisionsList> {
+  const { items } = await listMyDecisionsWithLegacy(env, caller, opts);
+  return { items };
+}
+
+/**
+ * #4549: `listMyDecisions` plus the ids of decided items whose `user_words`
+ * row predates the materialized ask state (`ask_state` NULL) and that this
+ * call did not read from their Durable Object. Only those still need a DO
+ * read; every other decision is complete from D1.
+ */
+export async function listMyDecisionsWithLegacy(
+  env: Env,
+  caller: MeCaller,
   opts?: {
     excludeMemory?: boolean;
     inbox?: Inbox | Promise<Inbox>;
@@ -104,18 +119,9 @@ export async function listMyDecisions(
      */
     enrich?: boolean;
   },
-): Promise<DecisionsList> {
-  const [words, inbox, profile] = await Promise.all([
-    listUserDecisions(
-      env,
-      caller,
-      null,
-      {
-        limit: 100,
-        kinds: DECISION_KINDS,
-      },
-      opts,
-    ),
+): Promise<DecisionsList & { legacy: Set<string> }> {
+  const [rows, inbox, profile] = await Promise.all([
+    listDecisionRows(env, caller, { limit: 100, kinds: DECISION_KINDS }, opts),
     opts?.inbox !== undefined
       ? Promise.resolve(opts.inbox)
       : inboxOf(env, caller, undefined, opts),
@@ -134,22 +140,32 @@ export async function listMyDecisions(
     me: true,
   };
 
-  const decidedWords = words.entries.filter(
-    (
-      e,
-    ): e is typeof e & {
-      kind: "decision" | "own_words_answer" | "signoff_vote";
-    } =>
-      e.kind === "decision" ||
-      e.kind === "own_words_answer" ||
-      e.kind === "signoff_vote",
+  // #4549: a row with its ask state materialized is complete; a withdrawn or
+  // replaced ask, or one an agent answered, is not a decision to show.
+  const decidedWords = rows.filter(
+    (row) => row.askState === null || row.askState === "live",
   );
+  // Only rows from before the projection may need their Durable Object.
+  const legacyWords = decidedWords.filter((row) => row.askState === null);
+  // Who made a sign-off's final call when it was not the caller.
+  const otherIds = [
+    ...new Set(
+      decidedWords.flatMap((row) =>
+        row.final && row.final.by !== caller.user.id ? [row.final.by] : [],
+      ),
+    ),
+  ];
 
   // Collect titles for all readable decided artifacts via page-reads (enforces
   // readableSql — excluding revoked shares, trashed pages, and sealed folders —
   // and chunks by 50).
   const titleIds = [...new Set(decidedWords.map((e) => e.artifactId))];
-  const titles = await readableTitles(env, caller, titleIds);
+  const [titles, others] = await Promise.all([
+    readableTitles(env, caller, titleIds),
+    otherIds.length
+      ? usersById(env, otherIds)
+      : Promise.resolve(new Map<string, never>()),
+  ]);
 
   const deniedArtifacts = new Set<string>();
   const loadedThreads = new Map<string, CommentThread>();
@@ -158,7 +174,7 @@ export async function listMyDecisions(
     // Group needed threads per readable artifact (deduplicated) for lightweight
     // DO enrichment of `was` pick history and live withdrawn/replaced checks.
     const threadsWantedByArtifact = new Map<string, Map<string, Set<string>>>();
-    for (const entry of decidedWords) {
+    for (const entry of legacyWords) {
       if (!titles.has(entry.artifactId)) continue;
       let byThread = threadsWantedByArtifact.get(entry.artifactId);
       if (!byThread) {
@@ -237,6 +253,7 @@ export async function listMyDecisions(
 
   const items: DecisionEntry[] = [];
   const seen = new Set<string>();
+  const legacy = new Set<string>();
 
   for (const entry of decidedWords) {
     const key = `${entry.artifactId}:${entry.commentId}`;
@@ -248,7 +265,7 @@ export async function listMyDecisions(
 
     let was: DecisionEntry["was"];
     let answer = answerTextOf(
-      entry.kind,
+      entry.kind as (typeof DECISION_KINDS)[number],
       entry.optionLabel,
       entry.optionId,
       entry.text,
@@ -257,6 +274,29 @@ export async function listMyDecisions(
     let actor: CommentAuthor = meActor;
     let decidedByMe = true;
     let ownWords = entry.kind === "own_words_answer";
+
+    if (entry.askState !== null) {
+      // #4549: the same projection the DO read below makes, from D1.
+      if (entry.was) was = entry.was;
+      if (entry.final) {
+        if (entry.final.label) {
+          answer = entry.final.label;
+          ownWords = entry.final.ownWords;
+        }
+        if (entry.final.by !== caller.user.id) {
+          const other = others.get(entry.final.by);
+          actor = {
+            kind: "user",
+            id: entry.final.by,
+            name: other?.name ?? "Someone",
+            me: false,
+          };
+          decidedByMe = false;
+        }
+      }
+    } else if (!loadedThreads.has(`${entry.artifactId}:${entry.threadId}`)) {
+      legacy.add(`dec:${entry.artifactId}:${entry.commentId}`);
+    }
 
     const thread = loadedThreads.get(`${entry.artifactId}:${entry.threadId}`);
     if (thread) {
@@ -339,5 +379,5 @@ export async function listMyDecisions(
     b.at > a.at ? 1 : b.at < a.at ? -1 : a.id.localeCompare(b.id),
   );
 
-  return { items };
+  return { items, legacy };
 }
