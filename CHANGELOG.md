@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.466.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.465.1...v0.466.0) (2026-12-12)
+
+
+### Features
+
+* **design:** Edit text and Edit source for HTML artboards ([#4539](https://github.com/open-artifacts-ai/open-artifacts/issues/4539) PR B) ([#4561](https://github.com/open-artifacts-ai/open-artifacts/issues/4561)) ([12c548b](https://github.com/open-artifacts-ai/open-artifacts/commit/12c548bef8cf77cc6865d3ab9a3715e639cae70d))
+
 ## [0.465.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.465.0...v0.465.1) (2026-12-12)
 
 
