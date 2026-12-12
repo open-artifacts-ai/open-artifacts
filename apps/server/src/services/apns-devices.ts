@@ -96,7 +96,8 @@ export async function addApnsDevice(
        on conflict (device_token) do update set
          environment = excluded.environment, bundle_id = excluded.bundle_id,
          installation_id = coalesce(excluded.installation_id, installation_id),
-         label = coalesce(excluded.label, label)`,
+         label = coalesce(excluded.label, label),
+         last_provider_status = null, last_provider_reason = null`,
     ).bind(
       id,
       userId,

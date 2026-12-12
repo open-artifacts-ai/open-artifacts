@@ -363,6 +363,23 @@ describe("routes: flag, secrets and callers", () => {
     ).toEqual([]);
   });
 
+  it("registering again clears an old refusal from the row", async () => {
+    const u = await mk("refused");
+    const b = body();
+    await register(u.cookie, b);
+    await env.DB.prepare(
+      "update apns_devices set last_provider_status = 429, last_provider_reason = 'TooManyRequests' where user_id = ?",
+    )
+      .bind(u.userId)
+      .run();
+    expect((await register(u.cookie, b)).status).toBe(201);
+    const [row] = await rows(u.userId);
+    expect(row).toMatchObject({
+      last_provider_status: null,
+      last_provider_reason: null,
+    });
+  });
+
   it("a reinstall (same installationId, new token) replaces the old row", async () => {
     const u = await mk("reinstall");
     const installationId = crypto.randomUUID();
@@ -453,6 +470,24 @@ describe("the provider token", () => {
       ),
     ).toBe(true);
     expect(b64u(new Uint8Array(sig))).toBe(s);
+  });
+
+  it("signs with a one-line secret whose newlines are written as backslash-n", async () => {
+    const cfg = apnsConfig(ON());
+    if (!cfg) throw new Error("no config");
+    const oneLine = { ...cfg, keyP8: cfg.keyP8.trim().replace(/\n/g, "\\n") };
+    expect(oneLine.keyP8).not.toContain("\n");
+    expect(oneLine.keyP8).toContain("\\n");
+    const jwt = await apnsJwt(oneLine, T0);
+    const [h, c, s] = jwt.split(".") as [string, string, string];
+    expect(
+      await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        publicKey,
+        unb64u(s),
+        new TextEncoder().encode(`${h}.${c}`),
+      ),
+    ).toBe(true);
   });
 
   it("is cached for 50 minutes and rebuilt after", async () => {

@@ -125,4 +125,26 @@ describe("Settings > Notifications: iPhones (#4453)", () => {
       within(region).getByText("Your browser is blocking notifications."),
     ).toBeInTheDocument();
   });
+
+  it("flag on before the secrets are set: GET is 404, the page shows no iPhones and asks once", async () => {
+    const s = serve(true, []);
+    let gets = 0;
+    server.use(
+      http.get(`*${R.meApnsDevices}`, () => {
+        gets++;
+        return HttpResponse.json(
+          { error: { code: "not_found", message: "Not found" } },
+          { status: 404 },
+        );
+      }),
+    );
+    mount("/settings/notifications");
+    const region = await devices();
+    await waitFor(() => expect(gets).toBe(1));
+    expect(region.querySelector("[data-device='iphone']")).toBeNull();
+    expect(s.asked).toEqual([]);
+    expect(screen.queryByText(/Something went wrong/)).toBeNull();
+    // retry: false, so no second request
+    await waitFor(() => expect(gets).toBe(1));
+  });
 });

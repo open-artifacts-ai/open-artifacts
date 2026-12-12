@@ -421,8 +421,17 @@ export const useApnsDevices = (enabled: boolean) =>
   useQuery({
     enabled,
     queryKey: apnsKey,
-    queryFn: ({ signal }) =>
-      api.get(R.meApnsDevices, ApnsDevicesSchema, signal),
+    retry: false,
+    queryFn: async ({ signal }) => {
+      try {
+        return await api.get(R.meApnsDevices, ApnsDevicesSchema, signal);
+      } catch (e) {
+        // The flag can be on before the APNS secrets are set: GET is 404.
+        if (e instanceof ApiClientError && e.status === 404)
+          return { items: [] } satisfies ApnsDevices;
+        throw e;
+      }
+    },
   });
 
 /** Removes one iPhone; its row goes from the list on success. */

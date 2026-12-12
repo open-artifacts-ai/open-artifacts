@@ -61,7 +61,9 @@ export const dropApnsJwt = (): void => {
 
 /** The PKCS#8 DER bytes inside a .p8 PEM. */
 function pemBytes(pem: string): Uint8Array<ArrayBuffer> {
+  // A secret kept on one line may spell its newlines as a backslash and an n.
   const body = pem
+    .replace(/\\n/g, "\n")
     .replace(/-----BEGIN [A-Z ]+-----/g, "")
     .replace(/-----END [A-Z ]+-----/g, "")
     .replace(/\s+/g, "");
