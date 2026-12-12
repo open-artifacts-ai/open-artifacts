@@ -232,12 +232,15 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     }
   };
 
+  // #4447: the caller's verified bus session namespace (auto-default for project key).
+  const busNamespace = ctx.agent?.identity?.namespace;
+
   server.registerTool(
     "load_memory",
     {
       title: "Load Memory",
       description:
-        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory when `project` is passed.",
+        "Load your owner's shared memory: L0 always-on global rules, L1 global index (titles, summaries, provenance sources), and full project memory. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace (e.g. `github.com/org/repo`). Pass `project` explicitly to override or to query a different project. A short name like `open-artifacts` resolves to the full key when unambiguous.",
       inputSchema: LoadMemoryInputSchema,
       annotations: {
         title: "Load Memory",
@@ -252,6 +255,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
       runTool("load_memory", async () => {
         const res = await loadMemory(ctx.env, ctx.user, input, ctx.exec, {
           credential: ctx.credential,
+          busNamespace,
         });
         const projCount = res.project?.items.length ?? 0;
         const summary = res.project
@@ -266,7 +270,7 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
     {
       title: "Save Memory",
       description:
-        "Save or update a private markdown memory item in global or project scope. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (global only) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
+        "Save or update a private markdown memory item in global or project scope. When `project` is omitted and the caller has a verified bus session, `project` defaults to the session's namespace; pass `project` explicitly to override. A short name like `open-artifacts` resolves to the full key when unambiguous. Supports optional `sources` provenance pointers and optional `ttl` (seconds). Setting `alwaysOn: true` (global only, disables project auto-default) creates a pending tap-confirm Ask card for the owner rather than silently activating the rule. Enforces `expectedVersion` (`version_conflict`), close-match detection (`similar_exists`), and hard size caps (`too_large`, `memory_full`).",
       inputSchema: SaveMemoryInputSchema,
       annotations: {
         title: "Save Memory",
@@ -302,7 +306,12 @@ export function createMemoryServer(ctx: MemoryMcpContext): McpServer {
           input,
           agent,
           ctx.exec,
-          { caller: ctx.caller, credential: ctx.credential, writeGuard },
+          {
+            caller: ctx.caller,
+            credential: ctx.credential,
+            writeGuard,
+            busNamespace,
+          },
         );
         const summary = res.alwaysOnProposal
           ? `Saved memory ${res.id} v${res.version} (${res.scope}). Always-on stays off until confirmed on the Ask card: ${res.alwaysOnProposal.url}`

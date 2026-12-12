@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.444.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.443.1...v0.444.0) (2026-12-12)
+
+
+### Features
+
+* **memory:** auto-default project key from bus namespace + short-name fallback ([#4447](https://github.com/open-artifacts-ai/open-artifacts/issues/4447)) ([#4456](https://github.com/open-artifacts-ai/open-artifacts/issues/4456)) ([735d371](https://github.com/open-artifacts-ai/open-artifacts/commit/735d3717b6477ff542c2fdbca2d8757e9c779ead))
+
 ## [0.443.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.443.0...v0.443.1) (2026-12-12)
 
 
