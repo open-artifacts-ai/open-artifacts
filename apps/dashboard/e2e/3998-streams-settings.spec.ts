@@ -140,11 +140,7 @@ for (const width of [1280, 390]) {
 // "Create stream key") share one viewport.
 async function scrolledShot(page: Page, name: string, bothCards: boolean) {
   const tokens = page.getByRole("region", { name: "Personal access tokens" });
-  await tokens.scrollIntoViewIfNeeded();
-  await tokens.evaluate((el) => {
-    const top = el.getBoundingClientRect().top + window.scrollY;
-    window.scrollTo(0, Math.max(0, top - 24));
-  });
+  await tokens.evaluate((el) => el.scrollIntoView({ block: "start" }));
   if (bothCards) {
     const button = page.getByRole("button", { name: "Create stream key" });
     await expect(button).toBeInViewport();
