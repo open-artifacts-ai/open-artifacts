@@ -1602,7 +1602,7 @@ describe("the inbox", () => {
     expect(item?.text).toContain("wants to ask your agent");
     // The words are never in the item.
     expect(JSON.stringify(item)).not.toContain("one");
-    expect((await needsYouCount(E, me)) >= 1).toBe(true);
+    expect((await needsYouCount(E, me)).needsYou >= 1).toBe(true);
     const [r] = await held(s.id);
     await notNow(E, owner.userId, r?.id as string);
     expect(await mine()).toHaveLength(0);

@@ -215,6 +215,24 @@ export function isReadOnlySql(sql: string): boolean {
   return READ_START.test(s) && !WRITE_WORD.test(sql);
 }
 
+/**
+ * isReadOnlySql per SQL text. Query builders send the same few hundred texts
+ * (values are bound, not inlined), and the regex scan over a long statement
+ * was a tenth of GET /api/v1/me's code CPU (#4553). Bounded: cleared when
+ * full, so ad hoc texts can't grow it without limit.
+ */
+const readOnlyMemo = new Map<string, boolean>();
+const READ_ONLY_MEMO_MAX = 2000;
+function readOnlyCached(sql: string): boolean {
+  let v = readOnlyMemo.get(sql);
+  if (v === undefined) {
+    v = isReadOnlySql(sql);
+    if (readOnlyMemo.size >= READ_ONLY_MEMO_MAX) readOnlyMemo.clear();
+    readOnlyMemo.set(sql, v);
+  }
+  return v;
+}
+
 type ReadMethod = "first" | "all" | "raw";
 const READS: readonly ReadMethod[] = ["first", "all", "raw"];
 
@@ -260,7 +278,7 @@ export function retryingD1<T extends D1Database | undefined>(db: T): T {
   const target = db as D1Database;
   const prepare = (sql: string) => {
     const s = target.prepare(sql);
-    return isReadOnlySql(sql) ? patchStatement(s) : s;
+    return readOnlyCached(sql) ? patchStatement(s) : s;
   };
   // Never retried: a batch may hold writes.
   const batch = (stmts: D1PreparedStatement[]) =>

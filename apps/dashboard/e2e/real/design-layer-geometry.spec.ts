@@ -123,7 +123,7 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
                         id: badge,
                         kind: "text",
                         parentId: card,
-                        label: "Available",
+                        label: "Open",
                         placement: { mode: "free", x: 216, y: 8 },
                         appearance: {
                           widthMode: "fixed",
@@ -315,7 +315,7 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
     for (const percent of [50, 200]) {
       await zoom(percent);
       const handle = canvas.getByRole("button", {
-        name: "Move Available",
+        name: "Move Open",
         exact: true,
       });
       // Locate the same board again when the zoomed viewport needs panning.
@@ -346,7 +346,7 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
     }
     await zoom(100);
     const resize = canvas.getByRole("button", {
-      name: "Resize Available",
+      name: "Resize Open",
       exact: true,
     });
     await expect(resize).toBeEnabled();
@@ -375,7 +375,7 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
     });
 
     const handle = canvas.getByRole("button", {
-      name: "Move Available",
+      name: "Move Open",
       exact: true,
     });
     await expect(handle).toBeEnabled();
@@ -439,7 +439,7 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
       await expect(retry).toBeVisible();
       await row(label).click();
       await expect(
-        canvas.getByRole("button", { name: "Move Available", exact: true }),
+        canvas.getByRole("button", { name: "Move Open", exact: true }),
       ).toHaveCount(0);
       const retryRequest = page.waitForRequest(matches);
       await retry.click();
@@ -542,11 +542,11 @@ test("MCP and Canvas share Free layer coordinates, guarded edits, and versioned 
     await layers.click();
     await page
       .getByRole("dialog", { name: "Pages and layers" })
-      .getByRole("button", { name: "Available Free", exact: true })
+      .getByRole("button", { name: "Open Free", exact: true })
       .click();
     await page.keyboard.press("Escape");
     await expect(
-      canvas.getByRole("button", { name: "Move Available", exact: true }),
+      canvas.getByRole("button", { name: "Move Open", exact: true }),
     ).toHaveCount(0);
     if (screenshots)
       await page.screenshot({

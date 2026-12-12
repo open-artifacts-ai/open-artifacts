@@ -52,7 +52,6 @@ import {
   deferItem,
   inboxOf,
   needsYouCount,
-  openDecisionsCount,
   unreadUpdateCount,
 } from "../services/inbox.js";
 import { markAllRead, markRead } from "../services/inbox-items.js";
@@ -138,11 +137,12 @@ async function toMe(
       // #4378: read prefs once for both counts so promotion is consistent.
       const prefs = await getPrefs(c.env, whoReq.user.id);
       const enriched = { ...memoryOpts, interrupt: prefs.interrupt } as const;
-      const [needsYou, unreadUpdates, openDecisions] = await Promise.all([
-        needsYouCount(c.env, whoReq, enriched),
-        unreadUpdateCount(c.env, whoReq, enriched),
-        openDecisionsCount(c.env, whoReq, enriched),
-      ]);
+      // #4553: the open-decisions count is the Needs you query's ask count.
+      const [{ needsYou, asks: openDecisions }, unreadUpdates] =
+        await Promise.all([
+          needsYouCount(c.env, whoReq, enriched),
+          unreadUpdateCount(c.env, whoReq, enriched),
+        ]);
       me.inbox = { needsYou, unreadUpdates, openDecisions };
     } catch (e) {
       logWarn("me_inbox_count_failed", e);

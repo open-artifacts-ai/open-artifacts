@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.465.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.465.0...v0.465.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **me:** cut /api/v1/me code CPU ~24% so the calibration row stops flaking ([#4553](https://github.com/open-artifacts-ai/open-artifacts/issues/4553)) ([#4564](https://github.com/open-artifacts-ai/open-artifacts/issues/4564)) ([b30c34e](https://github.com/open-artifacts-ai/open-artifacts/commit/b30c34e718f642d7b85c08974e298ed97184d321))
+
 ## [0.465.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.464.2...v0.465.0) (2026-12-12)
 
 

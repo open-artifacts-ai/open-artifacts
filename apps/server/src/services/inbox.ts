@@ -110,12 +110,18 @@ async function machineItems(env: Env, caller: Me): Promise<InboxItem[]> {
   });
 }
 
-/** How many open asks wait for the caller (the /me badge): one indexed query. */
+/**
+ * How many items wait for the caller (the /me Needs you badge) and, from the
+ * same query, the open asks addressed to them: countOpenDecisionsForUser's
+ * rows exactly (forMe, filled, not put off), so /me's Decisions badge reuses
+ * it instead of building that statement again (#4553: statement building is
+ * most of /me's code CPU).
+ */
 export async function needsYouCount(
   env: Env,
   caller: Me,
   opts?: InboxOpts,
-): Promise<number> {
+): Promise<{ needsYou: number; asks: number }> {
   const now = Date.now();
   // #4378: read the user's interrupt pref for dynamic promotion.
   const enriched = opts?.interrupt
@@ -172,15 +178,19 @@ export async function needsYouCount(
   ).filter((row) => (away.get(machineItemId(row)) ?? 0) <= now);
   // #3132: handover cards (a hub that can't be read adds none).
   const roles = await roleItems(env, caller).catch(() => [] as InboxItem[]);
-  return Math.min(
-    (r[0]?.n ?? 0) +
-      shown.length +
-      (m[0]?.n ?? 0) +
-      promoted +
-      roles.length +
-      machines.length,
-    NEEDS_YOU_MAX,
-  );
+  const asks = r[0]?.n ?? 0;
+  return {
+    needsYou: Math.min(
+      asks +
+        shown.length +
+        (m[0]?.n ?? 0) +
+        promoted +
+        roles.length +
+        machines.length,
+      NEEDS_YOU_MAX,
+    ),
+    asks: Math.min(asks, NEEDS_YOU_MAX),
+  };
 }
 
 /**
