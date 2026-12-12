@@ -479,9 +479,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     ...signedIn,
     runtimeFlag: RELINK_AGENT_FLAG,
   }),
-  // #4400: doc images (gated by docs.images). Upload: editor/owner (publish);
-  // read: any reader of the page (view).
-  [`POST ${ARTS}/doc/images`]: art("publish", {
+  // #4400: doc images (gated by docs.images). Upload: editor/owner (publish),
+  // or an explicit Commenter proposing an image with Suggesting on; the floor
+  // is view+signedIn and the handler runs authorizeDocEdit like doc/ops.
+  // Read: any reader of the page (view).
+  [`POST ${ARTS}/doc/images`]: art("view", {
     ...signedIn,
     runtimeFlag: DOCS_IMAGES_FLAG,
   }),

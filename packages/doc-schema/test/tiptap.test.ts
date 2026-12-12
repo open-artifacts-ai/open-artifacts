@@ -24,6 +24,15 @@ const suggestionAttrs = {
   createdAt: { default: "" },
 };
 
+const smartChipSuggestionAttrs = {
+  suggestionType: { default: null },
+  suggestionId: { default: null },
+  authorId: { default: null },
+  authorName: { default: "" },
+  authorKind: { default: "user" },
+  createdAt: { default: "" },
+};
+
 const smartChipAttrs = {
   kind: { default: "agent" },
   label: { default: "" },
@@ -35,12 +44,7 @@ const smartChipAttrs = {
   artifactId: { default: null },
   artifactFormat: { default: null },
   date: { default: null },
-  suggestionType: { default: null },
-  suggestionId: { default: null },
-  authorId: { default: null },
-  authorName: { default: "" },
-  authorKind: { default: "user" },
-  createdAt: { default: "" },
+  ...smartChipSuggestionAttrs,
 };
 
 // The Tiptap setup the editor must use to read and write the same docs. Kept
@@ -86,6 +90,8 @@ const tiptapSchema = getSchema([
       caption: { default: null },
       width: { default: "fit" },
       imageId: { default: null },
+      ...smartChipSuggestionAttrs,
+      pendingCaption: { default: null },
     }),
   }),
   Node.create({
