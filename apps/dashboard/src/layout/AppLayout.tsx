@@ -927,12 +927,7 @@ function Sidebar({
                             aria-current="page"
                             onClick={(e) => go(e, `/f/${memoryProject.id}`)}
                           >
-                            <FolderOpen
-                              size={15}
-                              strokeWidth={1.5}
-                              absoluteStrokeWidth
-                              aria-hidden="true"
-                            />
+                            <FolderOpen {...RAIL_ICON} />
                             <span title={memoryProject.name}>
                               {memoryProject.name}
                             </span>
