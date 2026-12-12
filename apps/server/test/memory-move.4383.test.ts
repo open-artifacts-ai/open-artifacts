@@ -177,7 +177,10 @@ describe("Memory move: owner sealed-to-sealed (#4383)", () => {
     expect(err.code).toBe("sealed_folder");
   });
 
-  it("project folder detail carries per-item pending approval metadata (#4446)", async () => {
+  // #4446 acceptance line 1 only: the folder detail returns the items map for a
+  // project subfolder. This moves the artifact with the plain folder-move route;
+  // it does not cover the real memory move or demote flow (line 2 waits on Leo's decision).
+  it("project folder detail returns the items map with pending approval metadata (#4446 line 1)", async () => {
     const { user, cookie } = await person("mv4446");
     const { proj, globalItem } = await setupMemory(user);
     const app = createApp();

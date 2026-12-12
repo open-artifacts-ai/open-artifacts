@@ -878,20 +878,6 @@ export function MemoryFolderView({
           </p>
         )}
 
-        {/* #4441 project-view drag banner, after the subtitle so State 4 order holds. */}
-        {scope === "project" && isOwner && memDrag && dragUiReady && (
-          <div
-            className="oa-mem-drag-banner"
-            role="status"
-            data-memory-drag-banner=""
-          >
-            <b>Dragging: {memDrag.title}</b>{" "}
-            <span>
-              → drop on Memory in the left rail to widen its scope to Global
-            </span>
-          </div>
-        )}
-
         {/* Memory items list */}
         {sortedPages.length > 0 && (
           <>
