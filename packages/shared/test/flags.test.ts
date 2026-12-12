@@ -47,6 +47,7 @@ describe("runtime flag registry (#3947)", () => {
       "artifacts.relink_agent",
       "docs.images",
       "onboarding.inspiration_v1",
+      "artifacts.react_runtime",
       "viewer.top_nav_v2",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
