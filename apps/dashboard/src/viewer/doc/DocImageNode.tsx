@@ -1,5 +1,6 @@
 import { type Editor, Extension, mergeAttributes, Node } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import {
   type NodeViewProps,
   NodeViewWrapper,
@@ -49,33 +50,34 @@ function isImageLikeFile(file: File): boolean {
   return file.type.startsWith("image/") || isSvgFile(file);
 }
 
-function updateNodeByUploadId(
-  editor: Editor,
-  uploadId: string,
-  patch: Record<string, unknown>,
-): boolean {
-  let foundPos: number | null = null;
-  let foundAttrs: Record<string, unknown> | null = null;
-  editor.state.doc.descendants((node, pos) => {
-    if (
-      foundPos === null &&
-      node.type.name === "docImage" &&
-      node.attrs.uploadId === uploadId
-    ) {
-      foundPos = pos;
-      foundAttrs = node.attrs;
-      return false;
-    }
-    return undefined;
-  });
-  if (foundPos === null || !foundAttrs) return false;
-  editor.view.dispatch(
-    editor.state.tr.setNodeMarkup(foundPos, undefined, {
-      ...(foundAttrs as Record<string, unknown>),
-      ...patch,
-    }),
-  );
-  return true;
+// Upload state is editor-local. It lives in a plugin and shows as a widget,
+// never as attrs on the docImage node: y-prosemirror copies every node attr
+// into the shared Y doc, and the server reads that doc against the shared
+// schema, which has no upload attrs. The node is inserted, with its imageId
+// only, once the upload has finished.
+interface Placeholder {
+  id: string;
+  pos: number;
+  filename: string;
+  status: "uploading" | "error";
+  error: string | null;
+  errorKind: "svg" | "unsupported" | "upload" | null;
+}
+
+type PlaceholderMeta =
+  | { add: Placeholder }
+  | { patch: { id: string } & Partial<Placeholder> }
+  | { remove: string };
+
+const placeholderKey = new PluginKey<Placeholder[]>("docImagePlaceholders");
+
+function placeholderOf(editor: Editor, id: string): Placeholder | undefined {
+  return placeholderKey.getState(editor.state)?.find((p) => p.id === id);
+}
+
+function dispatchPlaceholder(editor: Editor, meta: PlaceholderMeta): void {
+  if (editor.isDestroyed) return;
+  editor.view.dispatch(editor.state.tr.setMeta(placeholderKey, meta));
 }
 
 function cleanupUpload(uploadId: string, revokePreview = true): void {
@@ -83,6 +85,20 @@ function cleanupUpload(uploadId: string, revokePreview = true): void {
   if (!entry) return;
   if (revokePreview) URL.revokeObjectURL(entry.previewUrl);
   pendingUploads.delete(uploadId);
+}
+
+function finishUpload(editor: Editor, uploadId: string, imageId: string): void {
+  const ph = placeholderOf(editor, uploadId);
+  if (ph && !editor.isDestroyed) {
+    const type = editor.schema.nodes.docImage;
+    if (type) {
+      const tr = editor.state.tr
+        .setMeta(placeholderKey, { remove: uploadId })
+        .insert(ph.pos, type.create({ imageId }));
+      editor.view.dispatch(tr);
+    }
+  }
+  cleanupUpload(uploadId, true);
 }
 
 function runUpload(editor: Editor, uploadId: string): void {
@@ -116,19 +132,7 @@ function runUpload(editor: Editor, uploadId: string): void {
         size: number;
       }>;
     })
-    .then(({ imageId }) => {
-      const src = `/api/v1/artifacts/${entry.artifactId}/doc/images/${imageId}`;
-      updateNodeByUploadId(editor, uploadId, {
-        src,
-        imageId,
-        uploading: false,
-        error: null,
-        errorKind: null,
-        uploadId: null,
-        filename: null,
-      });
-      cleanupUpload(uploadId, true);
-    })
+    .then(({ imageId }) => finishUpload(editor, uploadId, imageId))
     .catch((err: unknown) => {
       if (err instanceof DOMException && err.name === "AbortError") {
         cleanupUpload(uploadId, true);
@@ -136,12 +140,187 @@ function runUpload(editor: Editor, uploadId: string): void {
       }
       const message =
         err instanceof Error && err.message ? err.message : "Upload failed";
-      updateNodeByUploadId(editor, uploadId, {
-        uploading: false,
-        error: message,
-        errorKind: "upload",
+      dispatchPlaceholder(editor, {
+        patch: {
+          id: uploadId,
+          status: "error",
+          error: message,
+          errorKind: "upload",
+        },
       });
     });
+}
+
+/** Where a new image goes: after the block holding the selection. */
+function insertionPos(editor: Editor): number {
+  const { $to } = editor.state.selection;
+  return $to.depth >= 1 ? $to.after(1) : $to.pos;
+}
+
+function addPlaceholder(
+  editor: Editor,
+  p: Omit<Placeholder, "pos" | "error" | "errorKind"> &
+    Partial<Pick<Placeholder, "error" | "errorKind">>,
+): void {
+  dispatchPlaceholder(editor, {
+    add: {
+      error: null,
+      errorKind: null,
+      ...p,
+      pos: insertionPos(editor),
+    },
+  });
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function button(
+  label: string,
+  className: string,
+  onClick: () => void,
+): HTMLButtonElement {
+  const b = el("button", className, label);
+  b.type = "button";
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+function placeholderDom(editor: Editor, ph: Placeholder): HTMLElement {
+  const pending = pendingUploads.get(ph.id);
+  const remove = () => {
+    if (ph.status === "uploading") pending?.controller.abort();
+    cleanupUpload(ph.id, true);
+    dispatchPlaceholder(editor, { remove: ph.id });
+  };
+
+  if (ph.status === "uploading") {
+    const root = el("div", "oa-doc-img oa-doc-img-fit");
+    root.setAttribute("data-doc-image", "");
+    root.setAttribute("data-state", "uploading");
+    root.contentEditable = "false";
+    const box = el("div", "oa-doc-img-box");
+    if (pending?.previewUrl) {
+      const img = el("img", "oa-doc-img-preview");
+      img.src = pending.previewUrl;
+      img.alt = ph.filename;
+      img.draggable = false;
+      box.append(img);
+    }
+    const overlay = el("div", "oa-doc-img-upload-overlay");
+    overlay.setAttribute("role", "status");
+    const prog = el("div", "oa-doc-img-prog");
+    prog.setAttribute("aria-hidden", "true");
+    prog.append(el("div", "oa-doc-img-prog-fill"));
+    overlay.append(
+      el("div", "oa-doc-img-upload-label", `Uploading ${ph.filename}…`),
+      prog,
+      button("Cancel", "oa-doc-img-btn", remove),
+    );
+    box.append(overlay);
+    root.append(
+      box,
+      el(
+        "div",
+        "oa-doc-img-caption",
+        "Optimistic preview · you can keep typing while upload finishes",
+      ),
+    );
+    return root;
+  }
+
+  const isBlocked = ph.errorKind === "svg" || ph.errorKind === "unsupported";
+  const root = el("div", "oa-doc-img oa-doc-img-wide");
+  root.setAttribute("data-doc-image", "");
+  root.setAttribute("data-state", "error");
+  root.contentEditable = "false";
+  const box = el("div", "oa-doc-img-error");
+  box.setAttribute("data-kind", isBlocked ? "blocked" : "upload");
+  box.setAttribute("role", "alert");
+  const copy = el("div", "oa-doc-img-err-copy");
+  copy.append(
+    el(
+      "div",
+      "oa-doc-img-err-title",
+      isBlocked
+        ? `Unsupported file type: ${ph.filename}`
+        : `Could not upload ${ph.filename}`,
+    ),
+    el("div", "oa-doc-img-err-detail", ph.error ?? ""),
+  );
+  const actions = el("div", "oa-doc-img-err-actions");
+  if (!isBlocked && pending) {
+    actions.append(
+      button("Retry", "oa-doc-img-btn oa-doc-img-btn-primary", () => {
+        dispatchPlaceholder(editor, {
+          patch: {
+            id: ph.id,
+            status: "uploading",
+            error: null,
+            errorKind: null,
+          },
+        });
+        runUpload(editor, ph.id);
+      }),
+    );
+  }
+  actions.append(
+    button(
+      isBlocked ? "Dismiss" : "Remove",
+      `oa-doc-img-btn ${isBlocked ? "" : "oa-doc-img-btn-danger"}`.trim(),
+      remove,
+    ),
+  );
+  box.append(copy, actions);
+  root.append(box);
+  return root;
+}
+
+function placeholderPlugin(editor: Editor): Plugin {
+  return new Plugin<Placeholder[]>({
+    key: placeholderKey,
+    state: {
+      init: () => [],
+      apply(tr, value) {
+        let next = value;
+        if (tr.docChanged && next.length > 0) {
+          next = next.map((p) => ({ ...p, pos: tr.mapping.map(p.pos) }));
+        }
+        const meta = tr.getMeta(placeholderKey) as PlaceholderMeta | undefined;
+        if (!meta) return next;
+        if ("add" in meta) return [...next, meta.add];
+        if ("remove" in meta) return next.filter((p) => p.id !== meta.remove);
+        return next.map((p) =>
+          p.id === meta.patch.id ? { ...p, ...meta.patch } : p,
+        );
+      },
+    },
+    props: {
+      decorations(state) {
+        const list = placeholderKey.getState(state) ?? [];
+        if (list.length === 0) return DecorationSet.empty;
+        return DecorationSet.create(
+          state.doc,
+          list.map((ph) =>
+            Decoration.widget(ph.pos, () => placeholderDom(editor, ph), {
+              key: `${ph.id}:${ph.status}:${ph.error ?? ""}`,
+              side: -1,
+              stopEvent: () => true,
+              ignoreSelection: true,
+            }),
+          ),
+        );
+      },
+    },
+  });
 }
 
 export function insertDocImage(
@@ -151,50 +330,35 @@ export function insertDocImage(
 ): void {
   const filename = file.name || "image";
   if (isSvgFile(file)) {
-    editor
-      .chain()
-      .focus()
-      .insertContent({
-        type: "docImage",
-        attrs: {
-          filename,
-          errorKind: "svg",
-          error:
-            "SVG files are blocked for security. Upload PNG, JPEG, WebP, or GIF (max 10 MB).",
-        },
-      })
-      .run();
+    addPlaceholder(editor, {
+      id: nextUploadId(),
+      filename,
+      status: "error",
+      errorKind: "svg",
+      error:
+        "SVG files are blocked for security. Upload PNG, JPEG, WebP, or GIF (max 10 MB).",
+    });
     return;
   }
   if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-    editor
-      .chain()
-      .focus()
-      .insertContent({
-        type: "docImage",
-        attrs: {
-          filename,
-          errorKind: "unsupported",
-          error:
-            "Unsupported image format. Upload PNG, JPEG, WebP, or GIF (max 10 MB).",
-        },
-      })
-      .run();
+    addPlaceholder(editor, {
+      id: nextUploadId(),
+      filename,
+      status: "error",
+      errorKind: "unsupported",
+      error:
+        "Unsupported image format. Upload PNG, JPEG, WebP, or GIF (max 10 MB).",
+    });
     return;
   }
   if (file.size > MAX_BYTES) {
-    editor
-      .chain()
-      .focus()
-      .insertContent({
-        type: "docImage",
-        attrs: {
-          filename,
-          errorKind: "unsupported",
-          error: "Image must be under 10 MB.",
-        },
-      })
-      .run();
+    addPlaceholder(editor, {
+      id: nextUploadId(),
+      filename,
+      status: "error",
+      errorKind: "unsupported",
+      error: "Image must be under 10 MB.",
+    });
     return;
   }
 
@@ -207,18 +371,7 @@ export function insertDocImage(
     controller: new AbortController(),
   });
 
-  editor
-    .chain()
-    .focus()
-    .insertContent({
-      type: "docImage",
-      attrs: {
-        uploadId,
-        filename,
-        uploading: true,
-      },
-    })
-    .run();
+  addPlaceholder(editor, { id: uploadId, filename, status: "uploading" });
 
   runUpload(editor, uploadId);
 }
@@ -236,11 +389,6 @@ export const DocImage = Node.create({
       caption: { default: null },
       width: { default: "fit" as DocImageWidth },
       imageId: { default: null },
-      uploadId: { default: null, rendered: false },
-      filename: { default: null, rendered: false },
-      uploading: { default: false, rendered: false },
-      error: { default: null, rendered: false },
-      errorKind: { default: null, rendered: false },
     };
   },
 
@@ -252,12 +400,16 @@ export const DocImage = Node.create({
     return [
       "figure",
       mergeAttributes(HTMLAttributes, { "data-doc-image": "" }),
-      ["img", { src: HTMLAttributes.src, alt: HTMLAttributes.alt }],
+      ["img", { alt: HTMLAttributes.alt }],
     ];
   },
 
   addNodeView() {
     return ReactNodeViewRenderer(DocImageView);
+  },
+
+  addProseMirrorPlugins() {
+    return [placeholderPlugin(this.editor)];
   },
 });
 
@@ -385,6 +537,23 @@ function pasteDropOptions(editor: Editor): DocImagePasteDropOptions | null {
   return (ext?.options as DocImagePasteDropOptions | undefined) ?? null;
 }
 
+/** An image id the server issued: the only thing a node may name an image by. */
+const IMAGE_ID_RE = /^[\w-]{1,64}$/;
+
+/**
+ * The one URL a doc image renders from: this artifact's own private image
+ * route, built from the imageId. The node's `src` attr is never used: a doc
+ * (or a pasted figure) could set it to any URL, scheme or other artifact's
+ * route.
+ */
+export function docImageRoute(
+  artifactId: string | undefined,
+  imageId: string | null | undefined,
+): string | null {
+  if (!artifactId || !imageId || !IMAGE_ID_RE.test(imageId)) return null;
+  return `/api/v1/artifacts/${encodeURIComponent(artifactId)}/doc/images/${imageId}`;
+}
+
 function DocImageView({
   node,
   selected,
@@ -392,39 +561,17 @@ function DocImageView({
   updateAttributes,
   deleteNode,
 }: NodeViewProps) {
-  const {
-    src: rawSrc,
-    alt,
-    caption,
-    width,
-    imageId,
-    uploadId,
-    filename,
-    uploading,
-    error,
-    errorKind,
-  } = node.attrs as {
-    src: string | null;
+  const { alt, caption, width, imageId } = node.attrs as {
     alt: string | null;
     caption: string | null;
     width: DocImageWidth;
     imageId: string | null;
-    uploadId: string | null;
-    filename: string | null;
-    uploading: boolean;
-    error: string | null;
-    errorKind: "svg" | "unsupported" | "upload" | null;
   };
 
   const opts = pasteDropOptions(editor);
   const controlsOn = opts?.enabledRef.current === true;
   const canComment = controlsOn && opts?.canCommentRef?.current === true;
-  // A doc.md or agent-written image carries only its imageId.
-  const src =
-    rawSrc ??
-    (imageId && opts?.artifactId
-      ? `/api/v1/artifacts/${opts.artifactId}/doc/images/${imageId}`
-      : null);
+  const src = docImageRoute(opts?.artifactId, imageId);
 
   const [altOpen, setAltOpen] = useState(false);
   const [altDraft, setAltDraft] = useState(alt ?? "");
@@ -444,26 +591,10 @@ function DocImageView({
         ? "oa-doc-img-full"
         : "oa-doc-img-fit";
 
-  const pending = uploadId ? pendingUploads.get(uploadId) : undefined;
   const directEditing = opts?.directEditingRef?.current !== false;
   const editable = editor.isEditable && directEditing;
 
-  const handleCancel = () => {
-    if (uploadId) {
-      pending?.controller.abort();
-      cleanupUpload(uploadId, true);
-    }
-    deleteNode();
-  };
-
-  const handleRetry = () => {
-    if (!uploadId || !pending) return;
-    updateAttributes({ uploading: true, error: null, errorKind: null });
-    runUpload(editor, uploadId);
-  };
-
   const handleRemove = () => {
-    if (uploadId) cleanupUpload(uploadId, true);
     deleteNode();
   };
 
@@ -530,88 +661,6 @@ function DocImageView({
     const to = PRESETS[Math.min(2, Math.max(0, at + (grow ? 1 : -1)))];
     if (to) setWidth(to);
   };
-
-  if (uploading) {
-    return (
-      <NodeViewWrapper
-        className={`oa-doc-img ${widthClass}`}
-        data-doc-image=""
-        data-state="uploading"
-      >
-        <div className="oa-doc-img-box">
-          {pending?.previewUrl && (
-            <img
-              src={pending.previewUrl}
-              alt={filename ?? "Uploading image"}
-              draggable={false}
-              className="oa-doc-img-preview"
-            />
-          )}
-          <div className="oa-doc-img-upload-overlay" role="status">
-            <div className="oa-doc-img-upload-label">
-              Uploading {filename ?? "image"}…
-            </div>
-            <div className="oa-doc-img-prog" aria-hidden="true">
-              <div className="oa-doc-img-prog-fill" />
-            </div>
-            <button
-              type="button"
-              className="oa-doc-img-btn"
-              onClick={handleCancel}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-        <figcaption className="oa-doc-img-caption">
-          Optimistic preview · you can keep typing while upload finishes
-        </figcaption>
-      </NodeViewWrapper>
-    );
-  }
-
-  if (error) {
-    const isBlocked = errorKind === "svg" || errorKind === "unsupported";
-    const heading = isBlocked
-      ? `Unsupported file type: ${filename ?? "file"}`
-      : `Could not upload ${filename ?? "image"}`;
-    return (
-      <NodeViewWrapper
-        className="oa-doc-img oa-doc-img-wide"
-        data-doc-image=""
-        data-state="error"
-      >
-        <div
-          className="oa-doc-img-error"
-          data-kind={isBlocked ? "blocked" : "upload"}
-          role="alert"
-        >
-          <div className="oa-doc-img-err-copy">
-            <div className="oa-doc-img-err-title">{heading}</div>
-            <div className="oa-doc-img-err-detail">{error}</div>
-          </div>
-          <div className="oa-doc-img-err-actions">
-            {!isBlocked && pending && (
-              <button
-                type="button"
-                className="oa-doc-img-btn oa-doc-img-btn-primary"
-                onClick={handleRetry}
-              >
-                Retry
-              </button>
-            )}
-            <button
-              type="button"
-              className={`oa-doc-img-btn ${isBlocked ? "" : "oa-doc-img-btn-danger"}`}
-              onClick={handleRemove}
-            >
-              {isBlocked ? "Dismiss" : "Remove"}
-            </button>
-          </div>
-        </div>
-      </NodeViewWrapper>
-    );
-  }
 
   const canEditImage = controlsOn && editable;
   const showToolbar = selected && Boolean(src) && (canEditImage || canComment);
