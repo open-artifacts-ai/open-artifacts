@@ -25,7 +25,7 @@ import {
 } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
 import { agentRoster } from "../src/services/comment-agents.js";
-import { addThread, type CommentWho } from "../src/services/comments.js";
+import type { CommentWho } from "../src/services/comments.js";
 import { markRead, writeInboxItems } from "../src/services/inbox-items.js";
 import {
   RequestThreadLoader,
@@ -35,6 +35,7 @@ import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
 import { hubOf } from "./bus/helpers.js";
 import { api, login } from "./helpers.js";
+import { addThread } from "./legacy-signoff.js";
 
 const app = createApp();
 const E = env as unknown as Env;

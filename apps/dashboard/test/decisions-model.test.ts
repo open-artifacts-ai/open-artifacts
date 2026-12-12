@@ -52,7 +52,7 @@ const makeThread = (
 });
 
 describe("decisionsModel (#3799, #3802)", () => {
-  it("sorts waiting-on-me first, then other open asks and open splits, then decided rows newest first", () => {
+  it("sorts waiting-on-me first, then other open asks, then decided rows newest first", () => {
     const decidedOld = makeThread("decided-old", {
       decider: maya,
       closed: true,
@@ -112,9 +112,9 @@ describe("decisionsModel (#3799, #3802)", () => {
       splitSignoff,
       waitingMe,
     ]);
+    // #4510: the stored sign-off is not listed.
     expect(out.map((d) => [d.id, d.kind])).toEqual([
       ["c-waiting-me", "waiting"],
-      ["c-split", "signoff"],
       ["c-open-other", "waiting"],
       ["c-decided-new", "decision"],
       ["c-decided-old", "decision"],
@@ -151,7 +151,7 @@ describe("decisionsModel (#3799, #3802)", () => {
     ]);
   });
 
-  it("excludes withdrawn, withdrawn split sign-offs, replaced-unanswered, and resolved-unanswered asks while keeping resolved decisions", () => {
+  it("excludes withdrawn, stored sign-offs (#4510), replaced-unanswered, and resolved-unanswered asks while keeping resolved decisions", () => {
     const withdrawn = makeThread("withdrawn", {
       withdrawn: { at: "2026-11-05T11:00:00Z" },
     });

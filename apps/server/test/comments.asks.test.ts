@@ -11,6 +11,7 @@ import {
   type Member,
   newId,
   R,
+  SIGNOFF_RETIRED_MESSAGE,
   type CommentThread as Thread,
 } from "@oa/shared";
 import {
@@ -2671,124 +2672,99 @@ describe("people ask (#2381 S7)", () => {
   });
 });
 
-describe("everyone signs off (#2381 S6)", () => {
+describe("retired sign-off asks (#4510)", () => {
   const options = [
     { id: "ready", label: "Ready" },
     { id: "not_yet", label: "Not yet" },
   ];
-
-  it.each(ASK_ACTIONS)(
-    "rejects an action (%s) even when its label is Ready",
-    (action) => {
-      expect(
-        AskInputSchema.safeParse({
-          shape: "signoff",
-          question: "Open?",
-          to: [{ key: "me" }],
-          options: [{ ...options[0], action }, options[1]],
-        }).success,
-      ).toBe(false);
-    },
-  );
-
-  it("keeps the asking agent's own person's final Ready a record only, including retries", async () => {
-    const s = await setup();
-    const t = await ask(s.id, [owner.userId], {
-      shape: "signoff",
-      options,
-      recommended: undefined,
-    });
-    const cid = (t.comments[0] as Comment).id;
-    const ready = async () =>
-      (await (await answer(s.id, t.id, cid, owner, "ready")).json()) as Comment;
-    const first = await ready();
-    expect(first.ask?.answer).toMatchObject({ yes: false, typed: true });
-    expect(first.ask?.answer?.workChoice).toBeUndefined();
-    expect((await ready()).ask?.answer).toEqual(first.ask?.answer);
+  const signoff = (extra: Record<string, unknown> = {}) => ({
+    shape: "signoff",
+    question: "Open?",
+    to: [{ key: "me" }],
+    options,
+    ...extra,
   });
-
-  it("only the asker can replace a split, and preserves both records", async () => {
-    const s = await setup();
-    const t = await addThread(
-      E,
-      { id: s.id, format: "html", currentVersion: 1 } as never,
-      agentOf(owner, "Claude", "ns-owner"),
-      view(owner),
-      {
-        anchor: NOTE,
-        body: "Proposal",
-        ask: {
-          shape: "signoff",
-          question: "Open?",
-          to: [{ key: owner.userId }, { key: editor.userId }],
-          options,
-        },
+  const shown = async (id: string, u: U) => {
+    const v = view(u);
+    return (
+      await listComments(
+        E,
+        await viewerProof(E, v, id, "comments.read"),
+        "all",
+        v,
+      )
+    ).threads.flatMap((t) => t.comments);
+  };
+  /** A sign-off as an older release stored it: a plain ask, then its shape set in the DO. */
+  const storedSignoff = async (
+    id: string,
+    to: string[],
+    action?: string,
+  ): Promise<Thread> => {
+    const t = await ask(id, to, { options, recommended: undefined });
+    await runInDurableObject(
+      runtimeStub(E, id) as unknown as DurableObjectStub<ArtifactRuntime>,
+      (_i, state) => {
+        state.storage.sql.exec(
+          "update comment_asks set shape = 'signoff', signoff_action = ? where comment_id = ?",
+          action ?? null,
+          (t.comments[0] as Comment).id,
+        );
       },
-      { moderator: true },
     );
-    const cid = (t.comments[0] as Comment).id;
-    const vote = (auth: string, optionId: string, reason?: string) =>
-      api(app, R.commentAnswer(s.id, t.id, cid), auth, {
-        method: "POST",
-        body: { optionId, reason },
-      });
-    const reask = (auth: string) =>
-      api(app, R.commentAskDecider(s.id, t.id, cid), auth, {
-        method: "POST",
-        body: { reaskTo: editor.userId },
-      });
-    const pat = await createPat(E, owner.userId, "signoff");
-    expect((await vote(pat.token, "ready")).status).toBe(403);
-    expect((await vote(viewer.cookie, "ready")).status).toBe(403);
-    expect((await reask(owner.cookie)).status).toBe(409);
-    expect((await vote(editor.cookie, "not_yet", "Review needed")).status).toBe(
-      200,
-    );
-    expect((await vote(owner.cookie, "ready")).status).toBe(200);
-    expect((await reask(editor.cookie)).status).toBe(403);
-    expect((await reask(pat.token)).status).toBe(403);
-    const res = await reask(owner.cookie);
-    expect(res.status).toBe(200);
-    const next = (await res.json()) as Comment;
-    expect(next.ask).toMatchObject({
-      replaces: cid,
-      decider: { id: editor.userId },
-    });
-    expect(next.ask?.shape).toBeUndefined();
-    const listed = await listComments(
-      E,
-      await viewerProof(E, view(owner), s.id, "comments.read"),
-      "all",
-      view(owner),
-    );
+    return t;
+  };
+
+  it("the create schema refuses shape and signoffAction with the retirement message", () => {
+    for (const extra of [{}, { signoffAction: "open the waitlist" }]) {
+      const r = AskInputSchema.safeParse(signoff(extra));
+      expect(r.success).toBe(false);
+      expect(r.error?.issues.map((i) => i.message)).toContain(
+        SIGNOFF_RETIRED_MESSAGE,
+      );
+    }
+    expect(SIGNOFF_RETIRED_MESSAGE).toMatch(/request_signatures/);
+    // A plain ask still parses.
     expect(
-      listed.threads.flatMap((t) => t.comments).find((c) => c.id === cid)?.ask,
-    ).toMatchObject({
-      replacedBy: next.id,
-      signoffState: "split",
-    });
-    expect((await reask(owner.cookie)).status).toBe(409);
-    expect((await vote(editor.cookie, "ready")).status).toBe(409);
+      AskInputSchema.safeParse({
+        question: "Open?",
+        to: [{ key: "me" }],
+        options: OPTS,
+      }).success,
+    ).toBe(true);
   });
 
-  it("waits for all named people and records unanimity without approval", async () => {
+  it("a create carrying shape signoff is a 400 bad_request and writes nothing", async () => {
     const s = await setup();
-    const t = await ask(s.id, [owner.userId, editor.userId], {
-      shape: "signoff",
-      recommended: undefined,
-      options: [
-        { id: "ready", label: "Ready" },
-        { id: "not_yet", label: "Not yet" },
-      ],
-    });
+    await expect(
+      ask(s.id, [owner.userId], signoff({ recommended: undefined })),
+    ).rejects.toMatchObject({ code: "bad_request", message: "Invalid ask" });
+    expect((await shown(s.id, owner)).length).toBe(0);
+  });
+
+  it("a stored sign-off still reads, and a vote on it keeps being recorded", async () => {
+    const s = await setup();
+    const t = await storedSignoff(
+      s.id,
+      [owner.userId, editor.userId],
+      "open the waitlist",
+    );
     const cid = (t.comments[0] as Comment).id;
-    const vote = async (u: U, optionId: string, reason?: string) =>
+    for (const u of [owner, editor, viewer]) {
+      expect(
+        (await shown(s.id, u)).find((c) => c.id === cid)?.ask,
+      ).toMatchObject({
+        shape: "signoff",
+        signoffState: "waiting",
+        signoffAction: "open the waitlist",
+      });
+    }
+    const vote = (u: U, optionId: string, reason?: string) =>
       api(app, R.commentAnswer(s.id, t.id, cid), u.cookie, {
         method: "POST",
         body: { optionId, reason },
       });
-    const first = (await (await vote(owner, "ready")).json()) as Comment;
-    expect(first.ask?.answer).toBeUndefined();
+    expect((await vote(owner, "ready")).status).toBe(200);
     expect((await vote(editor, "not_yet")).status).toBe(400);
     const split = (await (
       await vote(editor, "not_yet", "Awaiting review")
@@ -2811,130 +2787,10 @@ describe("everyone signs off (#2381 S6)", () => {
       signoffState: "ready",
       answer: { yes: false },
     });
-    expect((await vote(owner, "not_yet", "Late")).status).toBe(409);
-  });
-});
-
-describe("sign-off action line (#3798)", () => {
-  const options = [
-    { id: "ready", label: "Ready" },
-    { id: "not_yet", label: "Not yet" },
-  ];
-  const signoff = (extra: Record<string, unknown> = {}) => ({
-    shape: "signoff" as const,
-    question: "Open?",
-    to: [{ key: "me" }],
-    options,
-    ...extra,
-  });
-  const shown = async (id: string, u: U) => {
-    const v = view(u);
-    return (
-      await listComments(
-        E,
-        await viewerProof(E, v, id, "comments.read"),
-        "all",
-        v,
-      )
-    ).threads.flatMap((t) => t.comments);
-  };
-
-  it("takes 1 to 80 trimmed characters on one line, on a sign-off only", () => {
-    const parse = (a: Record<string, unknown>) => AskInputSchema.safeParse(a);
-    const ok = parse(signoff({ signoffAction: "  open the waitlist  " }));
-    expect(ok.success && ok.data.signoffAction).toBe("open the waitlist");
-    expect(parse(signoff()).success).toBe(true);
-    for (const bad of [
-      "",
-      "   ",
-      "a".repeat(81),
-      "two\nlines",
-      "x\ry",
-      "a\tb",
-      "a\u202Eb",
-      "a\u200Eb",
-      "a\u200Bb",
-      5,
-    ])
-      expect(parse(signoff({ signoffAction: bad })).success).toBe(false);
-    expect(parse(signoff({ signoffAction: "a".repeat(80) })).success).toBe(
-      true,
-    );
-    const regular = parse({
-      question: "q",
-      to: [{ key: "me" }],
-      options: OPTS,
-      signoffAction: "open the waitlist",
-    });
-    expect(regular.success).toBe(false);
-    expect(regular.error?.issues[0]?.path).toEqual(["signoffAction"]);
-  });
-
-  it("the asker sets it and everyone who sees the ask reads it; an old ask reads without it", async () => {
-    const s = await setup();
-    const t = await ask(s.id, [owner.userId], {
-      ...signoff({ signoffAction: "open the waitlist" }),
-      recommended: undefined,
-    });
-    const plain = await ask(s.id, [owner.userId], {
-      ...signoff(),
-      recommended: undefined,
-    });
-    const cid = (t.comments[0] as Comment).id;
-    expect((t.comments[0] as Comment).ask?.signoffAction).toBe(
-      "open the waitlist",
-    );
-    for (const u of [owner, editor, viewer]) {
-      const all = await shown(s.id, u);
-      expect(all.find((c) => c.id === cid)?.ask?.signoffAction).toBe(
-        "open the waitlist",
-      );
-      expect(
-        all.find((c) => c.id === (plain.comments[0] as Comment).id)?.ask,
-      ).not.toHaveProperty("signoffAction");
-    }
-    const over = await api(app, R.comments(s.id), viewer.cookie);
-    expect(JSON.stringify(await over.json())).toContain("open the waitlist");
-  });
-
-  it("is refused with 400 on an ask that is not a sign-off", async () => {
-    const s = await setup();
-    await expect(
-      ask(s.id, [viewer.userId], { signoffAction: "open the waitlist" }),
-    ).rejects.toMatchObject({ code: "bad_request" });
-    expect((await shown(s.id, owner)).length).toBe(0);
-  });
-
-  it("a viewer cannot post it, and a pick cannot change it", async () => {
-    const s = await setup();
-    await expect(
-      addThread(
-        E,
-        { id: s.id, format: "html", currentVersion: 1 } as never,
-        who(viewer),
-        { userId: viewer.userId, short: null, moderator: false },
-        {
-          anchor: NOTE,
-          body: "q",
-          ask: signoff({ signoffAction: "open the waitlist" }),
-        },
-        { moderator: false },
-      ),
-    ).rejects.toMatchObject({ code: "forbidden" });
-    expect((await shown(s.id, owner)).length).toBe(0);
-    const t = await ask(s.id, [owner.userId], {
-      ...signoff({ signoffAction: "open the waitlist" }),
-      recommended: undefined,
-    });
-    const cid = (t.comments[0] as Comment).id;
-    const res = await api(app, R.commentAnswer(s.id, t.id, cid), owner.cookie, {
-      method: "POST",
-      body: { optionId: "ready", signoffAction: "ship it" },
-    });
-    expect(res.status).toBe(200);
-    const after = (await shown(s.id, owner)).find((c) => c.id === cid);
-    expect(after?.ask?.signoffAction).toBe("open the waitlist");
-    expect(after?.ask?.signoffState).toBe("ready");
+    // The list read keeps every recorded vote.
+    expect(
+      (await shown(s.id, viewer)).find((c) => c.id === cid)?.ask?.picks,
+    ).toHaveLength(2);
   });
 });
 
