@@ -131,6 +131,7 @@ export interface DesktopRuntimeOptions {
     instanceOrigin: string;
     webSessionCookie?: DesktopWebSessionCookie;
   }>;
+  cancelSignIn?: () => Promise<void> | void;
   onInstallSessionCookie?: (
     instanceOrigin: string,
     cookie: DesktopWebSessionCookie,
@@ -829,6 +830,9 @@ export function createDesktopRuntime(
       getInstanceOrigin: () => currentInstanceOrigin,
       getSavedInstanceOrigin: () =>
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
+      cancelSignIn: async () => {
+        await opts.cancelSignIn?.();
+      },
       onSignOut: async () => {
         clearFlagPollTimer();
         stopLiveSync();

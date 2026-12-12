@@ -748,4 +748,133 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       fn();
     }
   });
+
+  it("allows only exact https://signup.open-artifacts.app to open externally from chrome window while denying popups, and supersedes prior in-flight loopback OAuth sessions", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    const openedUrls: string[] = [];
+    let firstAuthUrlResolve!: () => void;
+    let secondAuthUrlResolve!: () => void;
+    const firstAuthUrlOpened = new Promise<void>((resolve) => {
+      firstAuthUrlResolve = resolve;
+    });
+    const secondAuthUrlOpened = new Promise<void>((resolve) => {
+      secondAuthUrlResolve = resolve;
+    });
+    let authOpenCount = 0;
+
+    mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+      openedUrls.push(url);
+      if (url.includes("/auth/desktop/authorize")) {
+        authOpenCount += 1;
+        if (authOpenCount === 1) firstAuthUrlResolve();
+        if (authOpenCount === 2) secondAuthUrlResolve();
+      }
+    });
+
+    const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+      sessionToken: "tok_second_attempt",
+      instanceOrigin,
+    }));
+
+    const booted = await bootElectronDesktop(mock.electron, {
+      exchangeAuthCode,
+    });
+    expect(booted).not.toBeNull();
+
+    const winOpen = mock.getChromeWindowOpenHandler();
+    expect(winOpen).not.toBeNull();
+
+    // Exact signup URL opens externally and still returns { action: "deny" }.
+    expect(winOpen?.({ url: "https://signup.open-artifacts.app" })).toEqual({
+      action: "deny",
+    });
+    expect(winOpen?.({ url: "https://signup.open-artifacts.app/" })).toEqual({
+      action: "deny",
+    });
+    expect(openedUrls).toEqual([
+      "https://signup.open-artifacts.app",
+      "https://signup.open-artifacts.app",
+    ]);
+
+    // Non-matching schemes, paths, queries, fragments, ports, credentials, or hosts are denied silently.
+    openedUrls.length = 0;
+    for (const blockedUrl of [
+      "http://signup.open-artifacts.app",
+      "https://signup.open-artifacts.app/phish",
+      "https://signup.open-artifacts.app/?next=https://evil.example",
+      "https://signup.open-artifacts.app/#frag",
+      "https://signup.open-artifacts.app:8443/",
+      "https://user@signup.open-artifacts.app/",
+      "https://evil.open-artifacts.app",
+      "javascript:alert(1)",
+    ]) {
+      expect(winOpen?.({ url: blockedUrl })).toEqual({ action: "deny" });
+    }
+    expect(openedUrls).toEqual([]);
+
+    // Start first sign-in attempt, then immediately start a second attempt (e.g. Cancel + retry or Reopen browser).
+    const ipcEvent = {
+      sender: mock.webContentsObj,
+      senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
+    };
+    const startSignIn = mock.ipcHandlers.get("auth:start-sign-in");
+    expect(startSignIn).toBeDefined();
+
+    const firstPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    await firstAuthUrlOpened;
+
+    const secondPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://artifacts.leourbina.com",
+    });
+    await secondAuthUrlOpened;
+
+    // First attempt was cancelled cleanly when superseded by the second attempt.
+    await expect(firstPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+
+    // Complete the second attempt's loopback callback and verify it succeeds cleanly.
+    const secondAuthUrl = new URL(openedUrls[openedUrls.length - 1] ?? "");
+    const redirectUri = new URL(
+      secondAuthUrl.searchParams.get("redirect_uri") ?? "",
+    );
+    const state = secondAuthUrl.searchParams.get("state") ?? "";
+    redirectUri.searchParams.set("code", "code_second_ok");
+    redirectUri.searchParams.set("state", state);
+    const cbRes = await fetch(redirectUri.href);
+    expect(cbRes.status).toBe(200);
+
+    await expect(secondPromise).resolves.toEqual({
+      ok: true,
+      instanceOrigin: "https://artifacts.leourbina.com",
+    });
+    expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
+    expect(exchangeAuthCode).toHaveBeenCalledWith(
+      expect.objectContaining({
+        instanceOrigin: "https://artifacts.leourbina.com",
+        code: "code_second_ok",
+      }),
+    );
+
+    // auth:cancel-sign-in immediately tears down an active loopback OAuth session.
+    const thirdAuthOpened = new Promise<void>((resolve) => {
+      const prevOpen = mock.electron.shell.openExternal;
+      mock.electron.shell.openExternal = vi.fn(async (url: string) => {
+        await prevOpen(url);
+        if (url.includes("/auth/desktop/authorize")) resolve();
+      });
+    });
+    const thirdPromise = startSignIn?.(ipcEvent, {
+      instanceOrigin: "https://hq.open-artifacts.app",
+    });
+    await thirdAuthOpened;
+    await expect(
+      mock.ipcHandlers.get("auth:cancel-sign-in")?.(ipcEvent, {}),
+    ).resolves.toEqual({ ok: true });
+    await expect(thirdPromise).rejects.toThrow(/Sign-in failed: cancelled/);
+
+    for (const fn of mock.appListeners.get("will-quit") ?? []) {
+      fn();
+    }
+  });
 });

@@ -34,6 +34,7 @@ import {
   type ExchangeDesktopAuthCodeResult,
   exchangeDesktopAuthCode,
   handleDeepLinkCallback,
+  type LoopbackOAuthSession,
   startLoopbackOAuthSession,
 } from "./oauth-loopback.ts";
 
@@ -328,12 +329,36 @@ export function createFileInstanceConfigStore(
   };
 }
 
+const ALLOWED_CHROME_EXTERNAL_SIGNUP_URL = "https://signup.open-artifacts.app";
+
+function isAllowedChromeExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "signup.open-artifacts.app" &&
+      parsed.port === "" &&
+      (parsed.pathname === "" || parsed.pathname === "/") &&
+      parsed.search === "" &&
+      parsed.hash === "" &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Attaches fail-closed navigation, redirect, popup, and OS permission guards onto
  * the privileged `app://desktop` chrome BrowserWindow.
+ *
+ * Always denies in-app popups; only the exact `https://signup.open-artifacts.app`
+ * link is handed off to the OS browser via `openExternal`.
  */
 export function setupChromeWindowGuards(
   webContents: InstanceType<ElectronModuleLike["BrowserWindow"]>["webContents"],
+  opts: { openExternal?: (url: string) => void } = {},
 ): void {
   const guardNav = (e: unknown, rawUrl: unknown) => {
     const decision = decideNavigation({
@@ -349,7 +374,12 @@ export function setupChromeWindowGuards(
 
   webContents.on?.("will-navigate", guardNav);
   webContents.on?.("will-redirect", guardNav);
-  webContents.setWindowOpenHandler?.(() => ({ action: "deny" }));
+  webContents.setWindowOpenHandler?.((details) => {
+    if (isAllowedChromeExternalUrl(details.url)) {
+      opts.openExternal?.(ALLOWED_CHROME_EXTERNAL_SIGNUP_URL);
+    }
+    return { action: "deny" };
+  });
   webContents.session?.setPermissionRequestHandler?.(
     (_wc, _permission, callback) => {
       callback(false);
@@ -452,7 +482,11 @@ export async function bootElectronDesktop(
     }),
   });
 
-  setupChromeWindowGuards(mainWindow.webContents);
+  setupChromeWindowGuards(mainWindow.webContents, {
+    openExternal: (url) => {
+      void shell.openExternal(url);
+    },
+  });
 
   app.on("second-instance", (_event, argv) => {
     mainWindow.show();
@@ -568,6 +602,7 @@ export async function bootElectronDesktop(
     { allowDevHttp },
   );
   let quitting = false;
+  let activeSignInSession: LoopbackOAuthSession | null = null;
 
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
@@ -670,10 +705,16 @@ export async function bootElectronDesktop(
     trayHost,
     busSupervisor,
     signInRunner: async (origin) => {
+      if (activeSignInSession) {
+        const previous = activeSignInSession;
+        activeSignInSession = null;
+        await previous.cancel().catch(() => {});
+      }
       const session = await startLoopbackOAuthSession({
         instanceOrigin: origin,
         allowDevHttp,
       });
+      activeSignInSession = session;
       let resolveDeepLink:
         | ((value: ReturnType<typeof handleDeepLinkCallback>) => void)
         | null = null;
@@ -706,8 +747,19 @@ export async function bootElectronDesktop(
           redirectUri: session.redirectUri,
         });
       } finally {
-        activeDeepLinkHandler = null;
+        if (activeSignInSession === session) {
+          activeSignInSession = null;
+          activeDeepLinkHandler = null;
+        }
         await session.cancel();
+      }
+    },
+    cancelSignIn: async () => {
+      if (activeSignInSession) {
+        const pending = activeSignInSession;
+        activeSignInSession = null;
+        activeDeepLinkHandler = null;
+        await pending.cancel().catch(() => {});
       }
     },
     onInstallSessionCookie: async (origin, cookie) => {
@@ -799,6 +851,11 @@ export async function bootElectronDesktop(
     void runtime.handleCloseAttempt();
   });
   app.on("will-quit", () => {
+    if (activeSignInSession) {
+      const pending = activeSignInSession;
+      activeSignInSession = null;
+      void pending.cancel().catch(() => {});
+    }
     if (tray && !trayDestroyed) {
       trayDestroyed = true;
       tray.destroy();

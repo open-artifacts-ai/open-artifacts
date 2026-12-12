@@ -43,6 +43,7 @@ export interface ChromeDesktopApi {
   };
   readonly auth: {
     readonly startSignIn: (instanceOrigin: string) => Promise<unknown>;
+    readonly cancelSignIn?: () => Promise<unknown>;
     readonly signOut: () => Promise<unknown>;
     readonly status: () => Promise<unknown>;
   };
@@ -103,6 +104,7 @@ export function createChromeBridge(
   invoke: ChromeInvokeFn,
   subscribe: ChromeSubscribeFn = NOOP_SUBSCRIBE,
 ): Required<ChromeDesktopApi> & {
+  readonly auth: Required<ChromeDesktopApi["auth"]>;
   readonly connectors: Required<ChromeDesktopApi["connectors"]>;
   readonly folders: Required<ChromeDesktopApi["folders"]>;
   readonly app: Required<ChromeDesktopApi["app"]>;
@@ -122,6 +124,7 @@ export function createChromeBridge(
         invoke("auth:start-sign-in", {
           instanceOrigin: clampString(instanceOrigin, MAX_ORIGIN_LEN),
         }),
+      cancelSignIn: () => invoke("auth:cancel-sign-in", {}),
       signOut: () => invoke("auth:sign-out", {}),
       status: () => invoke("auth:status", {}),
     }),
