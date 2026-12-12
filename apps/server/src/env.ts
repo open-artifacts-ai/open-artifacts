@@ -63,6 +63,12 @@ export interface Env {
    * opt-out table keeps the plain SHA-256, as before. Never logged or sent.
    */
   INSTALL_OPTOUT_KEY?: string;
+  /**
+   * Secret, held by hosted installs only: the key of h1 = HMAC(key, "oa-member-v1:" + address),
+   * what the install sends the platform's membership index instead of an
+   * address (cloud #849 Slice 3). Unset: the install is not indexed.
+   */
+  MEMBER_HASH_KEY?: string;
   /** The platform's public unsubscribe page (on the sign-up host), the base of every outside share email's opt-out link (#2652). Unset with the switch on: no email goes out. */
   OPTOUT_UNSUBSCRIBE_URL?: string;
   /**

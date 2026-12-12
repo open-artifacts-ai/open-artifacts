@@ -1,7 +1,8 @@
 import type { SlidesEditError } from "./useSlidesEditor";
 
 export interface SlidesErrorBannerProps {
-  error: SlidesEditError | null;
+  /** `suggestion`: a Suggesting-mode post failed (#4232 Slice 3); message only. */
+  error: SlidesEditError | { kind: "suggestion"; message: string } | null;
   flushing?: boolean;
   onRetry: () => void;
   onKeepMine: () => void;
@@ -54,7 +55,8 @@ export function SlidesErrorBanner({
               Reload latest
             </button>
           </>
-        ) : error.kind === "unsupported_layout" ? (
+        ) : error.kind === "suggestion" ? null : error.kind ===
+          "unsupported_layout" ? (
           <>
             {onOpenSource && (
               <button
