@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.466.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.466.0...v0.466.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **test:** authz matrix drain no longer times out on putOrgMapping background work ([#4536](https://github.com/open-artifacts-ai/open-artifacts/issues/4536)) ([#4568](https://github.com/open-artifacts-ai/open-artifacts/issues/4568)) ([e666f5d](https://github.com/open-artifacts-ai/open-artifacts/commit/e666f5d3d6a17a53d237045b0504d186d7a2dead))
+
 ## [0.466.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.465.1...v0.466.0) (2026-12-12)
 
 
