@@ -903,8 +903,7 @@ export function MemoryFolderView({
         {scope === "project" && projectKey && (
           <p className="oa-mem-sec-sub" data-memory-project-subtitle="">
             Loaded only when an agent works in <code>{projectKey}</code>. Use{" "}
-            <code>•••</code> to move a memory back to Global or toggle
-            Always-on.
+            <code>•••</code> to move a memory back to Global.
           </p>
         )}
 
