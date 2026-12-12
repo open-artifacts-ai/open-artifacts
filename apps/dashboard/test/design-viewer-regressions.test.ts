@@ -5,6 +5,7 @@ import {
   layerDelta,
   liveHtmlArtboards,
 } from "../src/viewer/designGeometry";
+import { designModeFor, designModePill } from "../src/viewer/designMode";
 import {
   applyArtboardDraft,
   artboardField,
@@ -105,4 +106,27 @@ it("fitting the camera to a far virtualized board brings it into the live set", 
   });
   expect(live.has("b19")).toBe(true);
   expect([...live][0]).toBe("b19");
+});
+
+it("designModeFor: picked viewing is read-only, compact is read-only, pinned stays pinned", () => {
+  const base = {
+    explicitVersion: false,
+    canEditBase: true,
+    compact: false,
+    picked: "editing" as const,
+  };
+  expect(designModeFor(base)).toBe("current");
+  expect(designModeFor({ ...base, picked: "viewing" })).toBe("read-only");
+  expect(designModeFor({ ...base, compact: true })).toBe("read-only");
+  expect(designModeFor({ ...base, canEditBase: false })).toBe("read-only");
+  expect(designModeFor({ ...base, explicitVersion: true })).toBe("pinned");
+  expect(
+    designModeFor({ ...base, explicitVersion: true, picked: "viewing" }),
+  ).toBe("pinned");
+});
+
+it("designModePill shows only with the HTML artboards gate on", () => {
+  expect(designModePill(false, true)).toBe(false);
+  expect(designModePill(true, false)).toBe(false);
+  expect(designModePill(true, true)).toBe(true);
 });
