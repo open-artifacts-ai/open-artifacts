@@ -120,8 +120,9 @@ export function HtmlArtboardFrame({
     };
   }, [armed, present, nonce]);
   // The chip never clips or collides on a board drawn under 140px or zoomed far out.
+  // On the phone the one board is fit to the screen, so its chip always shows.
   const showChip =
-    scale >= 0.35 && (width === undefined || width * scale >= 140);
+    compact || (scale >= 0.35 && (width === undefined || width * scale >= 140));
   const style = {
     height,
     outline: outline ? `${outline}px solid var(--oa-accent)` : undefined,
