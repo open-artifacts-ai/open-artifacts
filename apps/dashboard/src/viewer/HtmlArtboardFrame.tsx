@@ -1,4 +1,8 @@
-import { withShellNonce } from "@oa/shared";
+import {
+  type InlineEditPatch,
+  parseArtifactMessage,
+  withShellNonce,
+} from "@oa/shared";
 import { useEffect, useRef, useState } from "react";
 
 const newNonce = () => {
@@ -10,6 +14,26 @@ const newNonce = () => {
     .replace(/\//g, "_")
     .replace(/=+$/, "");
 };
+
+/**
+ * Inline text editing for this board (#4539). The board owns no src or write
+ * path: the host binds the src, so frame A can never write board B. Patches
+ * arrive only while `on` is true for this board.
+ */
+export type HtmlArtboardInlineEdit = {
+  on: boolean;
+  onPatches: (patches: InlineEditPatch[]) => void;
+  onState?: (state: { active: boolean; editableCount: number }) => void;
+  onFlushed?: (flushed: { requestId: string; hasError: boolean }) => void;
+  onError?: (message: string) => void;
+};
+
+const INLINE_TYPES = new Set([
+  "inlineEdit.patch",
+  "inlineEdit.state",
+  "inlineEdit.flushed",
+  "inlineEdit.error",
+]);
 
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 10;
@@ -39,6 +63,7 @@ export function HtmlArtboardFrame({
   onActivate,
   onDeactivate,
   onHydrate,
+  inlineEdit,
 }: {
   id: string;
   name: string;
@@ -66,6 +91,8 @@ export function HtmlArtboardFrame({
   onDeactivate: () => void;
   /** Click on a virtualized card: bring this board into the live set. */
   onHydrate?: () => void;
+  /** Turns on in-place text editing inside the active board. */
+  inlineEdit?: HtmlArtboardInlineEdit;
 }) {
   const [nonce] = useState(newNonce);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -77,6 +104,27 @@ export function HtmlArtboardFrame({
   const downAt = useRef<{ x: number; y: number }>(undefined);
   const restore = useRef(onDeactivate);
   restore.current = onDeactivate;
+  const inlineRef = useRef(inlineEdit);
+  inlineRef.current = inlineEdit;
+  const inlineOn = armed && showing && !!inlineEdit?.on;
+  // The frame's origin is opaque, so the mode message targets "*"; it carries no secret.
+  // A save that changes `file` reloads the frame, so the mode is posted again on load.
+  useEffect(() => {
+    const el = frame.current;
+    if (!inlineOn || !el) return;
+    const post = (active: boolean) =>
+      el.contentWindow?.postMessage(
+        { oa: 1, type: "inlineEdit.mode", active },
+        "*",
+      );
+    const onLoad = () => post(true);
+    post(true);
+    el.addEventListener("load", onLoad);
+    return () => {
+      el.removeEventListener("load", onLoad);
+      post(false);
+    };
+  }, [inlineOn]);
   useEffect(() => {
     if (armed && !showing) restore.current();
   }, [armed, showing]);
@@ -104,11 +152,44 @@ export function HtmlArtboardFrame({
         event.source !== frame.current.contentWindow ||
         !data ||
         data.oa !== 1 ||
-        data.type !== "design.escape" ||
         data.nonce !== nonce
       )
         return;
-      restore.current();
+      if (data.type === "design.escape") {
+        restore.current();
+        return;
+      }
+      const inline = inlineRef.current;
+      if (
+        !inline?.on ||
+        typeof data.type !== "string" ||
+        !INLINE_TYPES.has(data.type) ||
+        event.origin !== "null"
+      )
+        return;
+      const message = parseArtifactMessage(data);
+      if (!message) return;
+      // Only the typed fields pass up; the leaf id and any extra stay here.
+      if (message.type === "inlineEdit.patch")
+        inline.onPatches(
+          message.patches.map(({ locator, beforeText, afterText }) => ({
+            locator,
+            beforeText,
+            afterText,
+          })),
+        );
+      else if (message.type === "inlineEdit.state")
+        inline.onState?.({
+          active: message.active,
+          editableCount: message.editableCount,
+        });
+      else if (message.type === "inlineEdit.flushed")
+        inline.onFlushed?.({
+          requestId: message.requestId,
+          hasError: message.hasError === true,
+        });
+      else if (message.type === "inlineEdit.error")
+        inline.onError?.(message.message);
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onPointer, true);
@@ -165,6 +246,7 @@ export function HtmlArtboardFrame({
       ref={wrapper}
       data-artboard-content
       data-html-active={chrome && active ? "" : undefined}
+      data-html-inline-edit={inlineEdit ? (inlineOn ? "on" : "off") : undefined}
       className="relative overflow-clip rounded-md border border-border bg-white"
       style={
         chrome && active

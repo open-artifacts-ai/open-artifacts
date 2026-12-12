@@ -79,3 +79,72 @@ it("leaves Escape to the slide player on a slide deck and stops after abort", ()
     stop();
   }
 });
+
+it("lets an Escape in an active inline-edit leaf blur it and only a second Escape leave the board (#4539)", async () => {
+  const { createRuntime } = await import("../src/index.js");
+  const schemas = await import("../src/schemas.js");
+  const originalParent = window.parent;
+  const parent = { postMessage: vi.fn() };
+  const abort = new AbortController();
+  const tick = async () => {
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  };
+  const origin = "https://app.example.com";
+  const fromShell = async (data: object) => {
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: { oa: 1, ...data },
+        source: parent as unknown as Window,
+        origin,
+      }),
+    );
+    await tick();
+  };
+  Object.defineProperty(window, "parent", {
+    configurable: true,
+    value: parent,
+  });
+  delete (window as unknown as { __oaShellNonce?: unknown }).__oaShellNonce;
+  window.location.hash = "#oa=nonce01234567890123456";
+  document.head.innerHTML = "";
+  document.body.innerHTML = "<main><h1>Title</h1><p>Body</p></main>";
+  try {
+    createRuntime({
+      loadSchemas: () => Promise.resolve(schemas),
+      signal: abort.signal,
+      appOrigin: origin,
+    });
+    await tick();
+    await fromShell({
+      type: "welcome",
+      capabilities: { db: false, viewer: false, storage: false },
+      viewer: null,
+      theme: "light",
+    });
+    await fromShell({ type: "inlineEdit.mode", active: true });
+    const leaf = document.querySelector("h1") as HTMLElement;
+    expect(leaf.hasAttribute("data-oa-inline-leaf")).toBe(true);
+    const escapes = () =>
+      parent.postMessage.mock.calls.filter(
+        (c) => (c[0] as { type?: string }).type === "design.escape",
+      );
+    leaf.focus();
+    expect(document.activeElement).toBe(leaf);
+    esc({}, leaf);
+    expect(escapes()).toHaveLength(0);
+    expect(document.activeElement).not.toBe(leaf);
+    esc({}, document.body);
+    expect(escapes()).toHaveLength(1);
+    expect(escapes()[0]?.[0]).toMatchObject({
+      nonce: "nonce01234567890123456",
+    });
+  } finally {
+    abort.abort();
+    Object.defineProperty(window, "parent", {
+      configurable: true,
+      value: originalParent,
+    });
+    document.body.innerHTML = "";
+    document.head.innerHTML = "";
+  }
+});
