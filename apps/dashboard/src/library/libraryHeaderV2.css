@@ -270,7 +270,7 @@
   justify-content: space-between;
   gap: 8px 12px;
   border-bottom: 1px solid var(--oa-divider);
-  padding-bottom: 0;
+  padding-bottom: 12px;
   min-width: 0;
   position: relative;
 }
@@ -472,6 +472,96 @@
 .libv2-upload-pop {
   width: min(340px, calc(100vw - 28px));
   padding: 14px;
+}
+
+/* #4391: Popover header with filter count + Clear all. */
+.libv2-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--oa-divider);
+  margin-bottom: 2px;
+}
+
+.libv2-pop-head-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--oa-text);
+}
+
+.libv2-pop-clear {
+  border: 0;
+  background: transparent;
+  color: var(--oa-accent-fg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.libv2-pop-clear:hover:not(:disabled) {
+  background: var(--oa-accent-soft);
+}
+
+.libv2-pop-clear:disabled {
+  color: var(--oa-text-muted);
+  opacity: 0.45;
+  cursor: default;
+  background: transparent;
+}
+
+.libv2-pop-clear:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 1px;
+}
+
+/* #4391: Active filter pills inside the popover. */
+.libv2-pop-active-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.libv2-pop-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--oa-accent-soft);
+  color: var(--oa-accent-fg);
+  font-size: 11.5px;
+  font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--oa-accent) 36%, transparent);
+}
+
+.libv2-pop-active-pill-lbl {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.libv2-pop-active-pill-rm {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 1px;
+  font-weight: 700;
+  line-height: 1;
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.libv2-pop-active-pill-rm:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: 1px;
 }
 
 .libv2-pop-sec {

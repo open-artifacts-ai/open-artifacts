@@ -374,27 +374,72 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   const showTeamTab = p.multiMember && !p.inSpace;
   const tabs = SCOPE_TABS.filter((t) => t.id !== "team" || showTeamTab);
 
+  const activeSummary = activeChips.map((c) => c.label).join(", ");
+
   const filterPanelBody = (mobile: boolean) => (
     <>
       {mobile && (
         <>
           <div className="libv2-sheet-handle" aria-hidden="true" />
-          <div className="flex items-center justify-between gap-2">
+          <div className="libv2-pop-head" data-filter-popover-head="">
             <SheetTitle className="m-0 text-[13.5px] font-semibold">
-              Filter Library
+              Filters{activeCount > 0 ? ` (${activeCount})` : ""}
             </SheetTitle>
             <button
               type="button"
-              className="libv2-btn libv2-btn-ghost libv2-btn-xs"
+              className="libv2-pop-clear"
+              disabled={activeCount === 0}
               onClick={() => {
                 setAgentQuery("");
                 p.onClearAll();
               }}
             >
-              Reset
+              Clear all
             </button>
           </div>
         </>
+      )}
+
+      {!mobile && (
+        <div className="libv2-pop-head" data-filter-popover-head="">
+          <span className="libv2-pop-head-title">
+            Filters{activeCount > 0 ? ` (${activeCount})` : ""}
+          </span>
+          <button
+            type="button"
+            className="libv2-pop-clear"
+            disabled={activeCount === 0}
+            data-clear-all=""
+            onClick={() => {
+              setAgentQuery("");
+              p.onClearAll();
+            }}
+          >
+            Clear all
+          </button>
+        </div>
+      )}
+
+      {activeCount > 0 && (
+        <fieldset
+          className="libv2-pop-active-pills m-0 border-0 p-0"
+          data-popover-active-filters=""
+          aria-label="Active filters"
+        >
+          {activeChips.map((chip) => (
+            <span key={chip.key} className="libv2-pop-active-pill">
+              <span className="libv2-pop-active-pill-lbl">{chip.label}</span>
+              <button
+                type="button"
+                className="libv2-pop-active-pill-rm"
+                aria-label={`Remove ${chip.label}`}
+                onClick={chip.remove}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </fieldset>
       )}
 
       {p.authedMember && (
@@ -408,19 +453,6 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       <div className="libv2-pop-sec">
         <div className="libv2-pop-lbl">
           <span>Format</span>
-          {!mobile && (
-            <button
-              type="button"
-              className="libv2-btn libv2-btn-ghost libv2-btn-xs"
-              style={{ height: 20, padding: "0 5px", fontSize: 11 }}
-              onClick={() => {
-                setAgentQuery("");
-                p.onClearAll();
-              }}
-            >
-              Reset
-            </button>
-          )}
         </div>
         <fieldset
           className="libv2-opt-chips m-0 border-0 p-0"
@@ -578,6 +610,11 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
       type="button"
       data-library-filter-trigger=""
       aria-expanded={filterOpen}
+      title={
+        activeCount > 0
+          ? `Active filters: ${activeSummary}`
+          : "Filter artifacts"
+      }
       className={`libv2-btn libv2-btn-xs${p.asks ? " libv2-btn-warn-soft" : activeCount > 0 ? " libv2-btn-accent-soft" : ""}`}
     >
       <FilterFunnelIcon />
@@ -594,139 +631,105 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
   );
 
   return (
-    <>
-      <div className="libv2-toolbar-row" data-library-toolbar-v2="">
-        {p.leftElement !== undefined ? (
-          p.leftElement
-        ) : p.authedMember ? (
-          <TabsList
-            variant="line"
-            aria-label="Library scope"
-            className="libv2-scope-tabs h-auto justify-start overflow-y-visible rounded-none bg-transparent p-0"
-          >
-            {tabs.map((t) => (
-              <TabsTrigger
-                key={t.id}
-                value={t.id}
-                className="libv2-scope-tab h-auto rounded-none border-0 bg-transparent shadow-none"
-              >
-                {t.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        ) : (
-          <span className="flex-1" />
-        )}
-
-        <div className="libv2-toolbar-right">
-          {p.canSelect && p.onSelectingChange && (
-            <button
-              type="button"
-              data-library-select-trigger=""
-              aria-pressed={Boolean(p.selecting)}
-              className={`libv2-btn libv2-btn-xs${p.selecting ? " libv2-btn-accent-soft libv2-select-done" : ""}`}
-              onClick={() => p.onSelectingChange?.(!p.selecting)}
-            >
-              {p.selecting ? "Done" : "Select"}
-            </button>
-          )}
-          {isPhone ? (
-            <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
-              <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
-              <SheetContent
-                side="bottom"
-                showCloseButton={false}
-                className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
-                data-library-filter-popover=""
-              >
-                <div className="libv2-sheet">{filterPanelBody(true)}</div>
-              </SheetContent>
-            </Sheet>
-          ) : (
-            <Popover open={filterOpen} onOpenChange={setFilterOpen}>
-              <PopoverTrigger asChild>{filterTrigger}</PopoverTrigger>
-              <PopoverContent
-                align="end"
-                sideOffset={6}
-                collisionPadding={12}
-                className="libv2-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
-                aria-label={p.filterPopoverLabel ?? "Filter Library"}
-                data-library-filter-popover=""
-              >
-                <div className="libv2-popover">{filterPanelBody(false)}</div>
-              </PopoverContent>
-            </Popover>
-          )}
-
-          {!isPhone && (
-            <>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="libv2-btn libv2-btn-xs"
-                    data-library-sort-trigger=""
-                  >
-                    <span>Sort: {sortLabel}</span>
-                    <span aria-hidden="true" className="text-[10px] opacity-75">
-                      ▾
-                    </span>
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {SORT_OPTIONS.map((o) => (
-                    <DropdownMenuItem
-                      key={o.value}
-                      data-sort-option={o.value}
-                      onSelect={() => p.onSort(o.value)}
-                    >
-                      <span className="flex w-full items-center justify-between gap-4">
-                        <span>{o.label}</span>
-                        {p.sort === o.value && (
-                          <span aria-hidden="true">✓</span>
-                        )}
-                      </span>
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              <ViewToggle view={p.view} onView={p.onView} />
-            </>
-          )}
-        </div>
-      </div>
-
-      {activeCount > 0 && (
-        <section
-          className="libv2-chip-strip"
-          aria-label="Active filters"
-          data-active-filter-chips=""
+    <div className="libv2-toolbar-row" data-library-toolbar-v2="">
+      {p.leftElement !== undefined ? (
+        p.leftElement
+      ) : p.authedMember ? (
+        <TabsList
+          variant="line"
+          aria-label="Library scope"
+          className="libv2-scope-tabs h-auto justify-start overflow-y-visible rounded-none bg-transparent p-0"
         >
-          {activeChips.map((chip) => (
-            <span key={chip.key} className="libv2-active-chip">
-              <span className="libv2-active-chip-lbl">{chip.label}</span>
-              <button
-                type="button"
-                className="libv2-active-chip-rm"
-                aria-label={`Remove ${chip.label}`}
-                onClick={chip.remove}
-              >
-                ×
-              </button>
-            </span>
+          {tabs.map((t) => (
+            <TabsTrigger
+              key={t.id}
+              value={t.id}
+              className="libv2-scope-tab h-auto rounded-none border-0 bg-transparent shadow-none"
+            >
+              {t.label}
+            </TabsTrigger>
           ))}
+        </TabsList>
+      ) : (
+        <span className="flex-1" />
+      )}
+
+      <div className="libv2-toolbar-right">
+        {p.canSelect && p.onSelectingChange && (
           <button
             type="button"
-            className="libv2-btn libv2-btn-ghost libv2-btn-xs"
-            style={{ height: 24 }}
-            onClick={p.onClearAll}
+            data-library-select-trigger=""
+            aria-pressed={Boolean(p.selecting)}
+            className={`libv2-btn libv2-btn-xs${p.selecting ? " libv2-btn-accent-soft libv2-select-done" : ""}`}
+            onClick={() => p.onSelectingChange?.(!p.selecting)}
           >
-            Clear all
+            {p.selecting ? "Done" : "Select"}
           </button>
-        </section>
-      )}
-    </>
+        )}
+        {isPhone ? (
+          <Sheet open={filterOpen} onOpenChange={setFilterOpen}>
+            <SheetTrigger asChild>{filterTrigger}</SheetTrigger>
+            <SheetContent
+              side="bottom"
+              showCloseButton={false}
+              className="libv2-sheet-host border-0 bg-transparent p-0 shadow-none"
+              data-library-filter-popover=""
+            >
+              <div className="libv2-sheet">{filterPanelBody(true)}</div>
+            </SheetContent>
+          </Sheet>
+        ) : (
+          <Popover open={filterOpen} onOpenChange={setFilterOpen}>
+            <PopoverTrigger asChild>{filterTrigger}</PopoverTrigger>
+            <PopoverContent
+              align="end"
+              sideOffset={6}
+              collisionPadding={12}
+              className="libv2-popover-host w-auto border-0 bg-transparent p-0 shadow-none"
+              aria-label={p.filterPopoverLabel ?? "Filter Library"}
+              data-library-filter-popover=""
+            >
+              <div className="libv2-popover">{filterPanelBody(false)}</div>
+            </PopoverContent>
+          </Popover>
+        )}
+
+        {!isPhone && (
+          <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="libv2-btn libv2-btn-xs"
+                  data-library-sort-trigger=""
+                >
+                  <span>Sort: {sortLabel}</span>
+                  <span aria-hidden="true" className="text-[10px] opacity-75">
+                    ▾
+                  </span>
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {SORT_OPTIONS.map((o) => (
+                  <DropdownMenuItem
+                    key={o.value}
+                    data-sort-option={o.value}
+                    onSelect={() => p.onSort(o.value)}
+                  >
+                    <span className="flex w-full items-center justify-between gap-4">
+                      <span>{o.label}</span>
+                      {p.sort === o.value && <span aria-hidden="true">✓</span>}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <ViewToggle view={p.view} onView={p.onView} />
+          </>
+        )}
+      </div>
+    </div>
   );
 }
 
