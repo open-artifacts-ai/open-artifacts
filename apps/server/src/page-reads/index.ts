@@ -395,3 +395,5 @@ export {
   setArtifactSlug,
 } from "./slugs.js";
 export { docImageExists, getDocImage, uploadDocImage } from "./doc-images.js";
+
+export { ownsRealPage } from "./owner-pages.js";

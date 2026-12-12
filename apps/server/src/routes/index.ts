@@ -35,6 +35,7 @@ import { mountOnboarding } from "./onboarding.js";
 import { mountPasskeys } from "./passkeys.js";
 import { mountPins } from "./pins.js";
 import { mountPush } from "./push.js";
+import { mountReferrals } from "./referrals.js";
 import { mountSearch } from "./search.js";
 import { mountSettings } from "./settings.js";
 import { mountRemindOff } from "./setup-reminder-off.js";
@@ -89,6 +90,7 @@ export function mountRoutes(app: AppType): void {
   mountUsage(app);
   mountAudit(app);
   mountBilling(app);
+  mountReferrals(app);
   mountAdmin(app);
   mountOAuth(app);
   mountBus(app);

@@ -6,7 +6,13 @@ import {
   type Me,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { qk } from "../src/api/queries";
 import { DesignCanvas } from "../src/viewer/DesignCanvas";
@@ -54,11 +60,15 @@ const native = {
   html: field({ "artboards/hero.html": "<p>x</p>" }),
 } as unknown as NonNullable<DesignSource["native"]>;
 
+const selectSpy = vi.fn();
 const mount = (
   flags: Record<string, boolean>,
   mode = "read-only",
   artboard = board.id,
   value: NonNullable<DesignSource["native"]> = native,
+  pinned: boolean | number = false,
+  commitOverride: Record<string, unknown> = {},
+  compact = false,
 ) => {
   lastClient.setQueryData<Me>(qk.me, {
     ...fixtures.me,
@@ -71,6 +81,7 @@ const mount = (
     clearError: vi.fn(),
     undo: vi.fn(),
     submit: vi.fn(),
+    ...commitOverride,
   } as never;
   const comments = {
     enabled: false,
@@ -85,10 +96,23 @@ const mount = (
       native={value}
       imageBase="https://content.example.test/c/abc/"
       selection={{ page: value.layout.value[0]?.id, artboard }}
-      onSelect={vi.fn()}
-      cameras={[{}, vi.fn()] as never}
+      onSelect={selectSpy}
+      cameras={
+        [
+          pinned
+            ? {
+                [value.layout.value[0]?.id ?? ""]: {
+                  x: 32,
+                  y: 48,
+                  scale: pinned === true ? 1 : pinned,
+                },
+              }
+            : {},
+          vi.fn(),
+        ] as never
+      }
       shown
-      compact={false}
+      compact={compact}
       commentsOpen={false}
       comments={comments}
       version={1}
@@ -225,3 +249,548 @@ it.each([
     else expect(item).not.toHaveAttribute("aria-disabled");
   },
 );
+
+const HINT = "[data-design-canvas-hint='interactive']";
+const secondId = "33333333-3333-4333-8333-333333333333";
+
+it("flag on: the HTML board shows a kind badge and its src, the plain board does not", () => {
+  const { container } = mount(both, "read-only", board.id, native, true);
+  const badges = container.querySelectorAll("[data-design-board-kind='html']");
+  expect(badges).toHaveLength(1);
+  expect(badges[0]?.textContent).toBe("HTML · 320×200");
+  expect(container.querySelector("[data-design-board-src]")?.textContent).toBe(
+    "artboards/hero.html",
+  );
+  expect(container.querySelector("[data-html-shield-chip]")).not.toBeNull();
+});
+
+it("flag on: a narrow HTML board header drops the src path and device preset, keeps the name", () => {
+  // 320px board at 65% zoom renders a 208px header.
+  const { container } = mount(both, "read-only", board.id, native, 0.65);
+  const header = container.querySelector(
+    `#board-${board.id} [data-artboard-select]`,
+  );
+  expect(header?.textContent).toContain("Hero");
+  expect(header?.querySelector("[data-design-board-src]")).toBeNull();
+  expect(header?.querySelector("[data-design-board-device]")).toBeNull();
+  expect(header?.querySelector("[data-design-board-kind]")).not.toBeNull();
+  // The plain board's header is not an HTML header: its preset stays.
+  expect(
+    container.querySelector(`#board-${secondId} [data-design-board-device]`),
+  ).not.toBeNull();
+});
+
+it("flag on: activating a board shows the hint, dims siblings and Esc clears both", () => {
+  const { container } = mount(both);
+  expect(container.querySelector(HINT)).toBeNull();
+  fireEvent.doubleClick(
+    container.querySelector("[data-html-shield]") as Element,
+  );
+  expect(container.querySelector(HINT)?.textContent).toContain(
+    "Interactive: Hero (shield off)",
+  );
+  expect(container.querySelector("[data-html-active]")).not.toBeNull();
+  const dimmed = container.querySelectorAll("[data-html-dimmed]");
+  expect(dimmed).toHaveLength(1);
+  expect(dimmed[0]?.id).toBe(`board-${secondId}`);
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(container.querySelector(HINT)).toBeNull();
+  expect(container.querySelector("[data-html-dimmed]")).toBeNull();
+});
+
+it("flag off: none of the html chrome hooks exist", () => {
+  const { container } = mount({ "design.enabled": true });
+  for (const hook of [
+    "[data-design-board-kind]",
+    "[data-design-board-src]",
+    "[data-html-shield-chip]",
+    "[data-html-dimmed]",
+    "[data-html-active]",
+    HINT,
+  ])
+    expect(container.querySelector(hook)).toBeNull();
+});
+
+const VIRT = "[data-html-virtualized]";
+const HINT_VIRT = "[data-design-canvas-hint='virtualized']";
+
+it("flag on: 20 HTML boards show virtualized cards, badges and the count hint", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+  );
+  const live = container.querySelectorAll("iframe").length;
+  expect(live).toBeGreaterThan(0);
+  expect(container.querySelectorAll(VIRT)).toHaveLength(20 - live);
+  expect(container.querySelector(HINT_VIRT)?.textContent).toBe(
+    `Viewport Virtualization: ${live} / 20 live iframes mounted (cap = 12)`,
+  );
+  const badges = [...container.querySelectorAll("[data-design-board-live]")];
+  expect(badges.filter((b) => b.textContent === "Virtualized")).toHaveLength(
+    20 - live,
+  );
+  expect(
+    badges.filter((b) => /^Live #\d+$/.test(b.textContent ?? "")),
+  ).toHaveLength(live);
+  expect(container.querySelector(VIRT)?.textContent).toContain(
+    "0 iframe cost · Zoom in or click to hydrate",
+  );
+});
+
+it("flag on: the fit-all camera on 20 boards shows 12 live and 8 virtualized", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  expect(container.querySelectorAll(VIRT)).toHaveLength(8);
+  expect(container.querySelector(HINT_VIRT)?.textContent).toContain("12 / 20");
+});
+
+it("flag on: clicking a virtualized card selects that board", () => {
+  selectSpy.mockClear();
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  const card = container.querySelector(VIRT) as HTMLElement;
+  const section = card.closest("section") as HTMLElement;
+  fireEvent.click(card);
+  expect(selectSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ artboard: section.id.replace("board-", "") }),
+  );
+});
+
+it("flag on: no count hint while 12 or fewer HTML boards exist", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(12, 0),
+  );
+  expect(container.querySelector(HINT_VIRT)).toBeNull();
+  expect(container.querySelector(VIRT)).toBeNull();
+});
+
+it("flag off: the placeholder is not a button and there is no count hint", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+  );
+  expect(container.querySelector("[data-html-placeholder]")).not.toBeNull();
+  for (const hook of [VIRT, HINT_VIRT, "[data-design-board-live]"])
+    expect(container.querySelector(hook)).toBeNull();
+  expect(container.querySelector("button[data-html-placeholder]")).toBeNull();
+});
+
+const PILL = "[data-design-float-pill]";
+
+it("draws the floating pill with Select, Hand and zoom in order when both flags are on", () => {
+  const { container } = mount(
+    { "design.enabled": true, [DESIGN_HTML_ARTBOARDS_FLAG]: true },
+    "current",
+  );
+  const pill = container.querySelector(PILL) as HTMLElement;
+  expect(pill.classList.contains("oa-float-pill")).toBe(true);
+  const select = screen.getByRole("button", { name: "Select" });
+  const hand = screen.getByRole("button", { name: /Pan Canvas/ });
+  const zoom = screen.getByRole("button", { name: /^Canvas zoom/ });
+  for (const button of [select, hand, zoom]) {
+    expect(pill.contains(button)).toBe(true);
+  }
+  const order = (a: Node, b: Node) =>
+    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(order(select, hand)).toBeTruthy();
+  expect(order(hand, zoom)).toBeTruthy();
+  const presentButton = container.querySelector("[data-design-tool='present']");
+  expect(presentButton).not.toBeNull();
+  expect(order(zoom, presentButton as Node)).toBeTruthy();
+  expect(screen.getByRole("group", { name: "Canvas controls" })).toBeTruthy();
+});
+
+it("keeps the top-right zoom and the old pill when the html flag is off", () => {
+  const { container } = mount({ "design.enabled": true }, "current");
+  expect(container.querySelector(PILL)).toBeNull();
+  expect(container.querySelector(".oa-float-pill")).toBeNull();
+  expect(container.querySelector(".absolute.top-3.right-4")).not.toBeNull();
+  expect(container.querySelector("[data-design-tool]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Pan Canvas" })).toBeTruthy();
+});
+
+const saving = { status: "saving", canSubmit: false };
+const html = { "design.enabled": true, [DESIGN_HTML_ARTBOARDS_FLAG]: true };
+
+it("saves silently with the html flag on: no text, a data attribute", () => {
+  const { container } = mount(html, "current", board.id, native, false, saving);
+  expect(screen.queryByText("Saving Canvas…")).toBeNull();
+  expect(
+    container
+      .querySelector('section[aria-label="Canvas"]')
+      ?.hasAttribute("data-design-saving"),
+  ).toBe(true);
+});
+
+it("shows the Saving Canvas text with the html flag off, and the same data attribute", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "current",
+    board.id,
+    native,
+    false,
+    saving,
+  );
+  expect(screen.getByText("Saving Canvas…")).toBeTruthy();
+  expect(
+    container
+      .querySelector('section[aria-label="Canvas"]')
+      ?.hasAttribute("data-design-saving"),
+  ).toBe(true);
+});
+
+it("flag on: a conflict commit renders the error bar in flow above the workspace", () => {
+  const clearError = vi.fn();
+  const { container } = mount(
+    both,
+    "current",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(2, 0),
+    false,
+    {
+      status: "conflict",
+      error: "Save conflict",
+      intent: {
+        source: "canvas",
+        target: { operation: "geometry", page: "p", artboard: "b" },
+        command: {},
+      },
+      errorDetails: { currentVersion: 7 },
+      clearError,
+    },
+  );
+  const bar = container.querySelector("[data-design-save-error]");
+  expect(bar?.textContent).toContain("v7");
+  const workspace = container.querySelector("[data-design-workspace]");
+  expect(bar?.parentElement).toBe(workspace?.parentElement);
+  expect(bar?.nextElementSibling).toBe(workspace);
+  fireEvent.click(
+    container.querySelector("[data-design-reload-latest]") as HTMLElement,
+  );
+  expect(clearError).toHaveBeenCalledWith("canvas");
+});
+
+it("flag on: a virtualized card shows only the Virtualized badge", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+  );
+  const virtualized = container.querySelectorAll(
+    "[data-design-board-live='virtualized']",
+  ).length;
+  expect(virtualized).toBeGreaterThan(0);
+  expect(container.querySelectorAll("[data-design-board-kind]")).toHaveLength(
+    20 - virtualized,
+  );
+  expect(container.querySelectorAll("[data-design-board-src]")).toHaveLength(
+    20 - virtualized,
+  );
+});
+
+it("flag on: the compact virtualization hint is one short line", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    "00000000-0000-4000-8000-000000000000",
+    withBoards(20, 0),
+    true,
+    {},
+    true,
+  );
+  const live = container.querySelectorAll("iframe").length;
+  const hint = container.querySelector(HINT_VIRT);
+  expect(hint?.hasAttribute("data-compact")).toBe(true);
+  expect(hint?.textContent).toBe(`${live} / 20 live iframes (cap 12)`);
+});
+
+const STAGE = "[data-design-present-stage]";
+const POS = "[data-design-present-position]";
+const present = () =>
+  fireEvent.click(screen.getByRole("button", { name: /Present/ }));
+const stageFrames = () => document.querySelectorAll(`${STAGE} iframe`);
+
+it("present: the stage mounts one frame, the canvas frees its own, and the first board is the selected one", () => {
+  const { container } = mount(both);
+  expect(container.querySelectorAll("iframe")).toHaveLength(1);
+  present();
+  const stage = document.querySelector(STAGE);
+  expect(stage?.getAttribute("role")).toBe("dialog");
+  expect(stage?.getAttribute("aria-label")).toBe("Present");
+  expect(stageFrames()).toHaveLength(1);
+  expect(container.querySelectorAll("iframe")).toHaveLength(0);
+  expect(stage?.querySelector("[data-html-shield]")).toBeNull();
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  expect(
+    document.querySelector("[data-design-present-bar]")?.textContent,
+  ).toContain("Hero (320×200)");
+});
+
+it("present: the arrows, Home and End step and Esc leaves, restoring the canvas frames", () => {
+  const { container } = mount(both);
+  present();
+  fireEvent.click(
+    document.querySelector("[data-design-present-next]") as Element,
+  );
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  expect(stageFrames()).toHaveLength(0);
+  fireEvent.keyDown(document, { key: "ArrowLeft" });
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  fireEvent.keyDown(document, { key: "End" });
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  fireEvent.keyDown(document, { key: "Home" });
+  expect(document.querySelector(POS)?.textContent).toBe("1 / 2");
+  fireEvent.keyDown(document, { key: "ArrowRight" });
+  expect(document.querySelector(POS)?.textContent).toBe("2 / 2");
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(container.querySelectorAll("iframe")).toHaveLength(1);
+});
+
+it("present: a pointerdown on the bar does not exit, and the frame's Escape does", () => {
+  mount(both);
+  present();
+  fireEvent.pointerDown(
+    document.querySelector("[data-design-present-bar]") as Element,
+  );
+  expect(document.querySelector(STAGE)).not.toBeNull();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+});
+
+it("present: no Present button with the html flag off", () => {
+  mount({ "design.enabled": true });
+  expect(screen.queryByRole("button", { name: /Present/ })).toBeNull();
+});
+
+const touchTap = (el: Element, timeStamp: number, x = 5, downX = x) => {
+  fireEvent(
+    el,
+    createEvent.pointerDown(el, {
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: downX,
+      clientY: 5,
+    }),
+  );
+  const event = createEvent.pointerUp(el, {
+    pointerType: "touch",
+    isPrimary: true,
+    clientX: x,
+    clientY: 5,
+  });
+  Object.defineProperty(event, "timeStamp", { value: timeStamp });
+  fireEvent(el, event);
+};
+
+it("phone: one board fits, the stepper moves, tap twice shows the Done bar and Done restores the shield", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  const stepper = () =>
+    container.querySelector("[data-design-stepper]")?.textContent;
+  expect(stepper()).toBe("1 / 2");
+  expect(
+    container.querySelector("[data-design-float-pill]")?.textContent,
+  ).toContain("Present");
+  expect(screen.queryByRole("button", { name: "Pages and layers" })).toBeNull();
+  fireEvent.click(
+    container.querySelector("[data-design-step-next]") as HTMLElement,
+  );
+  expect(stepper()).toBe("2 / 2");
+  expect(selectSpy).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      artboard: "33333333-3333-4333-8333-333333333333",
+    }),
+  );
+  fireEvent.click(
+    container.querySelector("[data-design-step-prev]") as HTMLElement,
+  );
+  const shield = container.querySelector("[data-html-shield]") as Element;
+  expect(shield.textContent).toContain("Tap twice to interact");
+  touchTap(shield, 100);
+  touchTap(shield, 300);
+  expect(container.querySelector("[data-html-shield]")).toBeNull();
+  expect(
+    container.querySelector("[data-design-done-bar]")?.textContent,
+  ).toContain("Interactive · Hero");
+  expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Canvas zoom/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Locate selection" })).toBeNull();
+  fireEvent.click(container.querySelector("[data-design-done]") as HTMLElement);
+  expect(screen.queryByRole("button", { name: /^Canvas zoom/ })).not.toBeNull();
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+  expect(container.querySelector("[data-design-done-bar]")).toBeNull();
+});
+
+it("phone: a release after finger travel, or a second tap far away, is not a double tap", () => {
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  const shield = container.querySelector("[data-html-shield]") as Element;
+  touchTap(shield, 100, 80, 5);
+  touchTap(shield, 200, 80);
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+  touchTap(shield, 300, 5);
+  touchTap(shield, 400, 30);
+  expect(container.querySelector("[data-html-shield]")).not.toBeNull();
+});
+
+it("present: the workspace is inert, Tab stays in the stage, focus returns on exit, Cmd+J does nothing", () => {
+  const { container } = mount(both);
+  const opener = screen.getByRole("button", { name: /Present/ });
+  opener.focus();
+  fireEvent.click(opener);
+  expect(
+    (container.querySelector("[data-design-workspace]") as HTMLElement).closest(
+      "[inert]",
+    ),
+  ).not.toBeNull();
+  const next = document.querySelector(
+    "[data-design-present-next]",
+  ) as HTMLElement;
+  next.focus();
+  fireEvent.keyDown(document, { key: "Tab" });
+  expect(document.querySelector(STAGE)?.contains(document.activeElement)).toBe(
+    true,
+  );
+  fireEvent.keyDown(window, { key: "j", metaKey: true });
+  expect(document.querySelector("[data-design-ask-composer]")).toBeNull();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(document.querySelector(STAGE)).toBeNull();
+  expect(document.activeElement).toBe(opener);
+});
+
+it("present: leaving fullscreen exits", async () => {
+  let fullscreen: Element | null = null;
+  Object.defineProperty(document, "fullscreenElement", {
+    configurable: true,
+    get: () => fullscreen,
+  });
+  Object.defineProperty(HTMLElement.prototype, "requestFullscreen", {
+    configurable: true,
+    value(this: Element) {
+      fullscreen = this;
+      return Promise.resolve();
+    },
+  });
+  try {
+    mount(both);
+    present();
+    await act(async () => {});
+    expect(document.querySelector(STAGE)).not.toBeNull();
+    fullscreen = null;
+    fireEvent(document, new Event("fullscreenchange"));
+    expect(document.querySelector(STAGE)).toBeNull();
+  } finally {
+    Reflect.deleteProperty(document, "fullscreenElement");
+    Reflect.deleteProperty(HTMLElement.prototype, "requestFullscreen");
+  }
+});
+
+it("phone: a conflict still renders the save error bar", () => {
+  const { container } = mount(
+    both,
+    "current",
+    board.id,
+    native,
+    false,
+    {
+      status: "conflict",
+      error: "Save conflict",
+      intent: {
+        source: "canvas",
+        target: { operation: "geometry", page: "p", artboard: "b" },
+        command: {},
+      },
+      clearError: vi.fn(),
+    },
+    true,
+  );
+  expect(container.querySelector("[data-design-save-error]")).not.toBeNull();
+});
+
+it("phone with the html flag off: the old pill stays and there is no stepper", () => {
+  const { container } = mount(
+    { "design.enabled": true },
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  expect(
+    screen.getByRole("button", { name: "Pages and layers" }),
+  ).not.toBeNull();
+  expect(container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(container.querySelector("[data-design-float-pill]")).toBeNull();
+});
+
+it("phone with the html flag on: primitive-only pages keep the pill, a page with an HTML board gets the stepper", () => {
+  const plainOnly = {
+    ...native,
+    layout: field([
+      {
+        id: "22222222-2222-4222-8222-222222222222",
+        name: "Page 1",
+        boards: [
+          {
+            id: secondId,
+            name: "Plain",
+            device: "desktop" as const,
+            position: { x: 0, y: 0 },
+            elements: [],
+          },
+        ],
+      },
+    ]),
+  } as unknown as NonNullable<DesignSource["native"]>;
+  const first = mount(both, "read-only", secondId, plainOnly, false, {}, true);
+  expect(
+    screen.getByRole("button", { name: "Pages and layers" }),
+  ).not.toBeNull();
+  expect(first.container.querySelector("[data-design-stepper-bar]")).toBeNull();
+  expect(first.container.querySelector("[data-design-stepper]")).toBeNull();
+  first.unmount();
+  const { container } = mount(
+    both,
+    "read-only",
+    board.id,
+    native,
+    false,
+    {},
+    true,
+  );
+  expect(container.querySelector("[data-design-stepper]")).not.toBeNull();
+});

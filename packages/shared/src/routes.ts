@@ -438,6 +438,12 @@ export const R = {
   billingPortal: "/api/v1/billing/portal",
   /** POST {} -> BillingUsage: this month's creator count, sent to billing now. Same rules as billingCheckout. */
   billingUsage: "/api/v1/billing/usage",
+  /** cloud#862: GET -> ReferralsView. Hosted, the instance owner in an interactive cookie session, `billing.referral_invites` on; else 404. 503 referrals_unavailable when the platform can't answer. */
+  referrals: "/api/v1/referrals",
+  /** POST ReferralCreateInput -> ReferralsView (201): a new invite (emailed when `email` is set). 409 invites_used, 400 self_invite / bad_request, 409 already_invited. Same rules as referrals. */
+  referralInvites: "/api/v1/referrals/invites",
+  /** POST ReferralRevokeInput -> ReferralsView: takes back an unused invite. 404, 409 invite_not_pending. Same rules as referrals. */
+  referralRevoke: "/api/v1/referrals/revoke",
   /** GET -> Page<DataDoc> */
   dataCollection: (id: string, col: string) =>
     `${A}/${seg(id)}/data/${seg(col)}`,
