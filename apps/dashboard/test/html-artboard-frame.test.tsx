@@ -557,8 +557,8 @@ it("shows the editing caption while a frame leaf has focus and hides it on blur 
   );
   expect(caption()).toBeNull();
   sendFromFrame({ type: "inlineEdit.focus", leafId: "leaf-1" });
-  expect(caption()?.textContent).toMatch(
-    /^Editing text node · artboards\/.+\.html · Enter commits$/,
+  expect(caption()?.textContent).toBe(
+    "Editing text node · artboards/hero.html · Enter commits",
   );
   sendFromFrame({ type: "inlineEdit.focus", leafId: null });
   expect(caption()).toBeNull();

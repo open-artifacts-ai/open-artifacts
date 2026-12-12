@@ -76,6 +76,7 @@ export function HtmlArtboardFrame({
   onDeactivate,
   onHydrate,
   inlineEdit,
+  source,
 }: {
   id: string;
   name: string;
@@ -105,6 +106,8 @@ export function HtmlArtboardFrame({
   onHydrate?: () => void;
   /** Turns on in-place text editing inside the active board. */
   inlineEdit?: HtmlArtboardInlineEdit;
+  /** The board's own file name, such as artboards/hero.html, for the editing caption. */
+  source?: string;
 }) {
   const [nonce] = useState(newNonce);
   const frame = useRef<HTMLIFrameElement>(null);
@@ -351,8 +354,11 @@ export function HtmlArtboardFrame({
       {inlineOn && editingLeaf && (
         <span
           data-design-inline-caption=""
-          className="pointer-events-none absolute z-10 inline-flex items-center rounded-md font-mono font-semibold leading-none"
+          className="pointer-events-none absolute z-10 inline-flex items-center rounded-md font-mono font-semibold leading-none whitespace-nowrap"
           style={{
+            maxWidth: `calc(100% - ${16 / scale}px)`,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
             left: `${8 / scale}px`,
             top: `${8 / scale}px`,
             padding: "0.4em 0.8em",
@@ -361,7 +367,7 @@ export function HtmlArtboardFrame({
             fontSize: 10.5 / scale,
           }}
         >
-          {`Editing text node · artboards/${file.split("/").pop()} · Enter commits`}
+          {`Editing text node · ${source ?? `artboards/${file.split("/").pop()}`} · Enter commits`}
         </span>
       )}
       {!armed && (

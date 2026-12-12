@@ -4613,6 +4613,7 @@ export function DesignCanvas({
                         designHtmlServedPath(native, artboard.src) ??
                         designHtmlFilePath(artboard.src)
                       }
+                      source={artboard.src}
                       height={size.height}
                       width={size.width}
                       imageBase={imageBase}
