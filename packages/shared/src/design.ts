@@ -339,6 +339,10 @@ export const DesignHtmlFilesSchema = z
     `Use up to ${DESIGN_HTML_MAX_BOARDS} HTML Artboard files.`,
   )
   .refine(
+    (files) => Object.values(files).every((html) => html.length > 0),
+    "design_html_empty: an HTML Artboard file cannot be empty.",
+  )
+  .refine(
     (files) =>
       Object.values(files).every(
         (html) => utf8Bytes(html) <= DESIGN_HTML_ARTBOARD_MAX_BYTES,

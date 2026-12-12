@@ -461,3 +461,34 @@ describe("content-addressed HTML Artboard files (#4422)", () => {
     expect(() => projectDesignComponents(source(13, 0))).toThrow();
   });
 });
+
+describe("auto layout wrapping and empty files (#4422)", () => {
+  const boardsOf = (n: number, w: number) =>
+    Array.from({ length: n }, (_, i) =>
+      section(`data-name="W${i}" data-width="${w}" data-height="200"`, ""),
+    ).join("");
+
+  it("keeps 12 boards in one row", () => {
+    const { boards } = parseDesignHtmlShorthand(boardsOf(12, 1440));
+    expect(boards.every((b) => b.position.y === 0)).toBe(true);
+    expect(boards[11]?.position.x).toBe(11 * (1440 + 80));
+  });
+
+  it("wraps 48 boards at 4096 px inside the canvas limit", () => {
+    const { boards } = parseDesignHtmlShorthand(boardsOf(48, 4096));
+    expect(boards).toHaveLength(48);
+    for (const b of boards) {
+      expect(Math.abs(b.position.x)).toBeLessThanOrEqual(100000);
+      expect(Math.abs(b.position.y)).toBeLessThanOrEqual(100000);
+    }
+    expect(boards[12]?.position).toEqual({ x: 0, y: 280 });
+    expect(boards[13]?.position).toEqual({ x: 4096 + 80, y: 280 });
+    expect(boards[18]?.position).toEqual({ x: 0, y: 560 });
+  });
+
+  it("refuses an empty HTML file with a clear message", () => {
+    const r = DesignHtmlFilesSchema.safeParse({ "artboards/a.html": "" });
+    expect(r.success).toBe(false);
+    expect(JSON.stringify(r.error?.issues)).toContain("design_html_empty");
+  });
+});

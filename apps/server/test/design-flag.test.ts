@@ -517,6 +517,14 @@ it("HTML Artboards: a src without a file, an orphan file and a changed body are 
   expect((await post(DESIGN_CREATE_PATH, changed, both)).status).toBe(409);
 });
 
+it("HTML Artboards: an empty HTML file is refused with 400, not 500", async () => {
+  const { post } = await owned();
+  const empty = bundle();
+  empty.files["artboards/hero.html"] = "";
+  const refused = await post(DESIGN_CREATE_PATH, empty, both);
+  expect(refused.status).toBe(400);
+});
+
 it("HTML Artboards: flag off passes unchanged boards through and refuses add or remove; restore and undo keep files", async () => {
   const { owner, post } = await owned();
   const created = await post(DESIGN_CREATE_PATH, bundle(), both);
