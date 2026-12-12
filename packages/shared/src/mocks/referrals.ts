@@ -45,7 +45,7 @@ export const REFERRALS_PARTIAL: ReferralsView = {
       sentTo: "sam@rivera.dev",
       joinedAs: "sam@rivera.dev",
       state: "earned",
-      event: "publish",
+      event: "published_artifact",
       createdAt: day(1),
       joinedAt: day(4),
       earnedAt: day(4),
@@ -53,7 +53,7 @@ export const REFERRALS_PARTIAL: ReferralsView = {
     invite("OA-ML19-4TTW", {
       joinedAs: "maya.lin@gmail.com",
       state: "earned",
-      event: "agent",
+      event: "connected_agent",
       createdAt: new Date(Date.UTC(2026, 10, 25)).toISOString(),
       joinedAt: new Date(Date.UTC(2026, 10, 28)).toISOString(),
       earnedAt: new Date(Date.UTC(2026, 10, 28)).toISOString(),
@@ -71,7 +71,7 @@ export const REFERRALS_PARTIAL: ReferralsView = {
       amountCents: 100,
       earnedAt: day(4),
       who: "sam@rivera.dev",
-      event: "publish",
+      event: "published_artifact",
     },
     {
       id: "1",
@@ -79,7 +79,7 @@ export const REFERRALS_PARTIAL: ReferralsView = {
       amountCents: 100,
       earnedAt: new Date(Date.UTC(2026, 10, 28)).toISOString(),
       who: "maya.lin@gmail.com",
-      event: "agent",
+      event: "connected_agent",
     },
   ],
 };
@@ -99,7 +99,11 @@ export const REFERRALS_MAXED: ReferralsView = {
       joinedAs: who as string,
       state: state as "joined" | "earned",
       event:
-        state === "earned" ? ((d as number) % 2 ? "publish" : "agent") : null,
+        state === "earned"
+          ? (d as number) % 2
+            ? "published_artifact"
+            : "connected_agent"
+          : null,
       createdAt: day(1),
       joinedAt: day(d as number),
       earnedAt: state === "earned" ? day(d as number) : null,
@@ -118,6 +122,6 @@ export const REFERRALS_MAXED: ReferralsView = {
         "sam@rivera.dev",
         "maya.lin@gmail.com",
       ][i] ?? null,
-    event: d % 2 ? "publish" : "agent",
+    event: d % 2 ? "published_artifact" : "connected_agent",
   })),
 };

@@ -37,7 +37,14 @@ function requireReferralOwner(c: Context<AppEnv>) {
  * holds an "@" is not used.
  */
 export const inviterName = (u: { name?: string | null }): string => {
-  const name = u.name?.trim() ?? "";
+  // The platform takes text only: no control characters, no angle brackets
+  // (cloud#882 NAME_TEXT), at most 80 characters.
+  const name = (u.name ?? "")
+    .replace(/[\p{Cc}<>]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80)
+    .trim();
   return name && !name.includes("@") ? name : "A friend";
 };
 

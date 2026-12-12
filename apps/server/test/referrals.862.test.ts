@@ -319,6 +319,9 @@ describe("flag on", () => {
     expect(inviterName({ name: "leo@x.io" })).toBe("A friend");
     expect(inviterName({ name: "" })).toBe("A friend");
     expect(inviterName({ name: null })).toBe("A friend");
+    expect(inviterName({ name: "Leo\n<b>Urbina</b>" })).toBe("Leo b Urbina /b");
+    expect(inviterName({ name: "\u0000\u0007<>" })).toBe("A friend");
+    expect(inviterName({ name: "x".repeat(100) })).toHaveLength(80);
   });
 
   it("creates a link invite with no email field", async () => {

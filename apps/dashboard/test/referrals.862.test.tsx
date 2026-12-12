@@ -81,6 +81,8 @@ describe("helpers", () => {
     );
   });
   it("words the first step", () => {
+    expect(stepText("published_artifact")).toBe("published first artifact");
+    expect(stepText("connected_agent")).toBe("connected an agent");
     expect(stepText("publish")).toBe("published first artifact");
     expect(stepText("agent")).toBe("connected an agent");
     expect(stepText(null)).toBe("took a first step");

@@ -33,9 +33,10 @@ const plural = (n: number, one: string, many = `${one}s`) =>
 
 /** The invitee's first step, as the Design of Record words it. */
 export const stepText = (event: string | null): string => {
-  if (event === "publish" || event === "published")
+  // The platform's QUALIFY_EVENTS (cloud#884), plus the short forms.
+  if (event === "published_artifact" || event === "publish")
     return "published first artifact";
-  if (event === "agent" || event === "connect" || event === "agent_connected")
+  if (event === "connected_agent" || event === "agent")
     return "connected an agent";
   return "took a first step";
 };
