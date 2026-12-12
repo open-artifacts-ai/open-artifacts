@@ -102,6 +102,13 @@ export type Command = (
       allowActions: string[];
       allowConfig?: string;
     }
+  | {
+      cmd: "keys";
+      scope: string;
+      name: string;
+      label?: string;
+      keyFile?: string;
+    }
   | { cmd: "version" }
   | { cmd: "help" }
 ) & {
@@ -144,6 +151,7 @@ const COMMANDS = new Set([
   "start",
   "menubar",
   "stream",
+  "keys",
   "version",
 ]);
 const HARNESSES = [
@@ -160,6 +168,7 @@ const LINK_USAGE = `usage: ${BUS_CMD} link <dir> <dir>, ${BUS_CMD} unlink <dir> 
 const LEADS_USAGE = `usage: ${BUS_CMD} leads check [name]`;
 const RULES_USAGE = `usage: ${BUS_CMD} rules codex-hook`;
 const AUTO_UPDATE_USAGE = `usage: ${BUS_CMD} auto-update <off|on|status>`;
+const KEYS_USAGE = `usage: ${BUS_CMD} keys create --scope stream --name <stream> [--label <text>] [--key-file <file>]`;
 const STREAM_USAGE = `usage: ${BUS_CMD} stream <name> --run "<command>" [--allow-action <id>=<command>]... [--allow-config <file>] [--key-file <file>] [--instance <url>]`;
 const MENUBAR_USAGE = `usage: ${BUS_CMD} menubar <on|off|status|run>`;
 const NAMESPACE_USAGE = `usage: ${BUS_CMD} namespace approve [dir], namespace revoke <dir>, or namespace list`;
@@ -201,6 +210,7 @@ const FLAGS: Record<string, string[]> = {
   start: ["name", "role", "app", "dir", "message"],
   menubar: [],
   stream: ["run", "allow-action", "allow-config", "key-file", "instance"],
+  keys: ["scope", "name", "label", "key-file"],
 };
 
 export { main } from "./main.ts";
@@ -230,6 +240,8 @@ export function parse(argv: string[]): Command {
       for: { type: "string" },
       run: { type: "string" },
       "key-file": { type: "string" },
+      scope: { type: "string" },
+      label: { type: "string" },
       "allow-config": { type: "string" },
       "allow-action": { type: "string", multiple: true },
       "no-open": { type: "boolean", default: false },
@@ -326,6 +338,12 @@ export function parse(argv: string[]): Command {
     if (rest[1] !== undefined)
       throw new Error(`unexpected argument: ${rest[1]}`);
   }
+  if (cmd === "keys") {
+    if (rest[0] !== "create" || values.scope === undefined || !values.name)
+      throw new Error(KEYS_USAGE);
+    if (rest[1] !== undefined)
+      throw new Error(`unexpected argument: ${rest[1]}`);
+  }
   if (cmd === "link" || cmd === "unlink") {
     const n = cmd === "link" && rest[0] === "list" ? 1 : 2;
     if (rest.length < n) throw new Error(LINK_USAGE);
@@ -341,6 +359,7 @@ export function parse(argv: string[]): Command {
     cmd === "upgrade" ||
     cmd === "auto-update" ||
     cmd === "stream" ||
+    cmd === "keys" ||
     cmd === "menubar"
       ? undefined
       : rest[takes];
@@ -429,6 +448,8 @@ type Values = {
   "token-file"?: string;
   run?: string;
   "key-file"?: string;
+  scope?: string;
+  label?: string;
   "allow-config"?: string;
   "allow-action"?: string[];
   "no-open": boolean;
@@ -564,6 +585,14 @@ function route(cmd: string, values: Values, positionals: string[]) {
         dirs: [a, b],
       };
     }
+    case "keys":
+      return {
+        cmd,
+        scope: values.scope as string,
+        name: values.name as string,
+        ...(values.label ? { label: values.label } : {}),
+        ...(values["key-file"] ? { keyFile: values["key-file"] } : {}),
+      };
     case "stream":
       return {
         cmd,
