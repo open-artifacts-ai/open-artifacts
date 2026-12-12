@@ -9,9 +9,24 @@ import {
   viewerPath,
 } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeQueryClient } from "../src/api/queryClient";
+import { TopNavV2 } from "../src/viewer/TopNavV2";
 import { installHarness, mount, server } from "./harness";
 import { FIRST_LOAD_MS } from "./timeouts";
 
@@ -195,5 +210,52 @@ describe("TopNavV2 at 390px (#4505)", () => {
     expect(
       within(panel).getByRole("tab", { name: /Attachments/ }),
     ).toBeTruthy();
+  });
+
+  // viewer.top_nav_v2 fails closed for signed-out viewers in the app (useFlag),
+  // so TopNavV2 is rendered directly with authed={false}.
+  it("signed out: ••• keeps Full screen, Print and Copy link; no auth-only items; Log in shows", async () => {
+    const root = createRootRoute({
+      component: () => (
+        <TopNavV2
+          artifact={LANDING}
+          version={LANDING.currentVersion}
+          explicitVersion={false}
+          authed={false}
+          onShare={() => {}}
+          onPrint={() => {}}
+          versionsOpen={false}
+          onVersions={() => {}}
+          comments={{ open: 2, expanded: false, onClick: () => {} }}
+        />
+      ),
+    });
+    const router = createRouter({
+      routeTree: root,
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+    });
+    render(
+      <QueryClientProvider client={makeQueryClient()}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const bar = await mobileBar();
+    expect(within(bar).getByRole("link", { name: "Log in" })).toBeTruthy();
+    expect(
+      within(bar).getByRole("button", { name: "Comments, 2 open" }),
+    ).toBeTruthy();
+    expect(within(bar).queryByRole("button", { name: "Share" })).toBeNull();
+    const menu = await openMenu(bar);
+    for (const name of [
+      "Full screen",
+      "Print / Save as PDF",
+      "Copy link",
+      "Copy full-screen link",
+    ]) {
+      expect(within(menu).getByRole("menuitem", { name })).toBeTruthy();
+    }
+    for (const name of ["Edit", "Attachments", "Make a copy", "Delete"]) {
+      expect(within(menu).queryByRole("menuitem", { name })).toBeNull();
+    }
   });
 });

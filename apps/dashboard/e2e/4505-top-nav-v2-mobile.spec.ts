@@ -153,3 +153,24 @@ test("390px bar pads the status-bar inset once, and 0px where there is none", as
   await expect.poll(async () => (await measure()).bar).toBe(55);
   expect(await measure()).toMatchObject({ bare: 0, top: 0 });
 });
+
+// #4505: signed-out viewers never get the v2 bar (useFlag fails closed on a 401,
+// #4323), so at 390px they see the flag-off bar: Full screen and Log in in the
+// bar, nothing clipped. TopNavV2's own signed-out ••• menu is covered in vitest.
+for (const theme of ["light", "dark"] as const) {
+  test(`390px signed out: Full screen and Log in reachable, no overflow, ${theme}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: theme });
+    await page.goto(
+      "/a/Fg8jKmNpQr9sTuVw?mock=signed-out&flags=viewer.top_nav_v2",
+    );
+    const bar = page.locator(".oa-vt");
+    await expect(bar.getByRole("link", { name: "Full screen" })).toBeVisible();
+    await expect(bar.getByRole("link", { name: "Log in" })).toBeVisible();
+    await expect(page.locator("[data-topnav-mobile]")).toHaveCount(0);
+    const doc = await page.evaluate(() => document.documentElement.scrollWidth);
+    expect(doc).toBeLessThanOrEqual(390);
+  });
+}

@@ -871,54 +871,64 @@ export function TopNavV2({
                 Share
               </ShButton>
             )}
-            {authed && (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <ShButton
-                    variant="outline"
-                    size="xs"
-                    className="h-[26px] px-2 text-[length:12px]"
-                    aria-label="More actions"
+            {/* #4505: signed-out viewers get the menu too (Full screen, Print, Copy link); the auth-only items are already absent from `items`. */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <ShButton
+                  variant="outline"
+                  size="xs"
+                  className="h-[26px] px-2 text-[length:12px]"
+                  aria-label="More actions"
+                >
+                  &bull;&bull;&bull;
+                </ShButton>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className={TXT}>
+                {inlineEdit && (
+                  <DropdownMenuItem
+                    disabled={gone || inlineEdit.disabled}
+                    onSelect={inlineEdit.onToggle}
                   >
-                    &bull;&bull;&bull;
-                  </ShButton>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className={TXT}>
-                  {inlineEdit && (
-                    <DropdownMenuItem
-                      disabled={gone || inlineEdit.disabled}
-                      onSelect={inlineEdit.onToggle}
-                    >
-                      {inlineEdit.active ? "Finish editing" : "Edit"}
-                    </DropdownMenuItem>
-                  )}
-                  {onAttachments && (
-                    <DropdownMenuItem disabled={gone} onSelect={onAttachments}>
-                      Attachments
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem disabled={gone} onSelect={openFull}>
-                    Full screen
+                    {inlineEdit.active ? "Finish editing" : "Edit"}
                   </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  {items.map((it) =>
-                    it === "separator" ? (
-                      <DropdownMenuSeparator key="separator" />
-                    ) : (
-                      <DropdownMenuItem
-                        key={it.label}
-                        variant={it.danger ? "destructive" : "default"}
-                        disabled={it.disabled}
-                        onSelect={it.onSelect}
-                      >
-                        {it.label}
-                      </DropdownMenuItem>
-                    ),
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            )}
+                )}
+                {onAttachments && (
+                  <DropdownMenuItem disabled={gone} onSelect={onAttachments}>
+                    Attachments
+                  </DropdownMenuItem>
+                )}
+                <DropdownMenuItem disabled={gone} onSelect={openFull}>
+                  Full screen
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {items.map((it) =>
+                  it === "separator" ? (
+                    <DropdownMenuSeparator key="separator" />
+                  ) : (
+                    <DropdownMenuItem
+                      key={it.label}
+                      variant={it.danger ? "destructive" : "default"}
+                      disabled={it.disabled}
+                      onSelect={it.onSelect}
+                    >
+                      {it.label}
+                    </DropdownMenuItem>
+                  ),
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
             {authed && <ForYouBell className="size-[26px]" />}
+            {!authed && (
+              <ShButton
+                asChild
+                size="xs"
+                className="h-[26px] px-2 text-[length:12px] text-primary-foreground hover:text-primary-foreground"
+              >
+                <a href={`${AUTH.login}?next=${encodeURIComponent(next)}`}>
+                  Log in
+                </a>
+              </ShButton>
+            )}
           </div>
         </div>
       </div>
