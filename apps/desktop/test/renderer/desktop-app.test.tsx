@@ -6,14 +6,15 @@ import { DesktopApp } from "../../src/renderer/DesktopApp.tsx";
 import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
 
 describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => {
-  it("starts cleanly on Sign-In with zero demo fixtures when no bridge is present", () => {
+  it("starts cleanly on Sign-In with an empty Workspace address input when no bridge is present", () => {
     render(<DesktopApp />);
     expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
-    expect(screen.getByText("open-artifacts.app")).toBeInTheDocument();
-    expect(screen.queryByText(/Q4 Board/)).not.toBeInTheDocument();
+    const input = screen.getByLabelText(/Workspace address/i);
+    expect(input).toHaveValue("");
     expect(
-      screen.queryByText(/artifacts\.leourbina\.com/),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: "Continue in browser" }),
+    ).toBeDisabled();
+    expect(screen.queryByText(/Q4 Board/)).not.toBeInTheDocument();
   });
 
   it("hydrates authenticated workspace state from ChromeDesktopApi and wires actions", async () => {
@@ -123,16 +124,25 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     ).not.toBeInTheDocument();
   });
 
-  it("does not persist failed custom server before sign-in succeeds, shows cloud errors on cloud view, and clears stale errors across modes", async () => {
+  it("shows unreachable error banner, clears it when typing, handles timeout/cancel, and ignores stale superseded sign-in promises", async () => {
+    let rejectPending!: (err: Error) => void;
+    const cancelSignIn = vi.fn().mockResolvedValue({ ok: true });
     const startSignIn = vi
       .fn()
       .mockRejectedValueOnce(new Error("ECONNREFUSED"))
-      .mockRejectedValueOnce(new Error("browser timeout"));
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectPending = reject;
+          }),
+      )
+      .mockRejectedValueOnce(new Error("Sign-in failed: timeout"));
 
     const bridge: ChromeDesktopApi = {
       tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
       auth: {
         startSignIn,
+        cancelSignIn,
         signOut: vi.fn(),
         status: vi.fn().mockResolvedValue({ signedIn: false }),
       },
@@ -148,35 +158,71 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Use a self-hosted server" }),
-    );
-    fireEvent.change(screen.getByLabelText("Server URL"), {
-      target: { value: "https://broken.internal.example" },
+    const input = screen.getByLabelText(/Workspace address/i);
+    fireEvent.change(input, {
+      target: { value: "https://artifacts.internal.local" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(/Could not reach an Open Artifacts server/),
-      ).toBeInTheDocument();
-    });
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Back to cloud sign-in" }),
-    );
-    expect(
-      screen.queryByText(/Could not reach an Open Artifacts server/),
-    ).not.toBeInTheDocument();
-
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
-    expect(startSignIn).toHaveBeenLastCalledWith("https://open-artifacts.app");
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://artifacts.internal.local",
+    );
+
     await waitFor(() => {
       expect(
-        screen.getByText(/Could not complete sign-in in your browser/),
+        screen.getByText(/Could not reach an Open Artifacts workspace at/),
       ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Try again in browser" }),
+    ).toBeEnabled();
+
+    // Typing a hosted slug clears the error banner immediately and resolves to https://hq.open-artifacts.app.
+    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+      target: { value: "hq" },
+    });
+    expect(
+      screen.queryByText(/Could not reach an Open Artifacts workspace at/),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("https://hq.open-artifacts.app"),
+    ).toBeInTheDocument();
+
+    // Click Continue -> enters waiting -> click Cancel -> enters cancelled and ignores stale rejection.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(
+      screen.getByText(/Waiting for sign-in in Safari/),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cancelSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Browser sign-in was cancelled or timed out/,
+    );
+
+    // Rejecting the cancelled first IPC promise must NOT overwrite the cancelled state with an error banner.
+    rejectPending(new Error("ECONNREFUSED"));
+    await Promise.resolve();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Browser sign-in was cancelled or timed out/,
+    );
+    expect(
+      screen.queryByText(/Could not reach an Open Artifacts workspace at/),
+    ).not.toBeInTheDocument();
+
+    // Timeout error from main process transitions cleanly to the cancelled status banner.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(startSignIn).toHaveBeenLastCalledWith(
+      "https://hq.open-artifacts.app",
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent(
+        /Browser sign-in was cancelled or timed out/,
+      );
     });
   });
 
@@ -448,8 +494,14 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
+    fireEvent.change(screen.getByLabelText(/Workspace address/i), {
+      target: { value: "hq" },
+    });
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
+    );
+    expect(bridge.auth.startSignIn).toHaveBeenCalledWith(
+      "https://hq.open-artifacts.app",
     );
     await waitFor(() => {
       expect(
@@ -621,12 +673,48 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByText("artifacts.leourbina.com")).toBeInTheDocument();
+      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue(
+        "artifacts.leourbina.com",
+      );
     });
+    expect(
+      screen.getByText("https://artifacts.leourbina.com"),
+    ).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
     expect(startSignIn).toHaveBeenCalledWith("https://artifacts.leourbina.com");
+  });
+
+  it("pre-fills hosted slug from saved *.open-artifacts.app origin when signed out", async () => {
+    const startSignIn = vi.fn().mockResolvedValue({ ok: true });
+    const bridge: ChromeDesktopApi = {
+      tabs: { list: vi.fn(), open: vi.fn(), close: vi.fn(), activate: vi.fn() },
+      auth: {
+        startSignIn,
+        signOut: vi.fn(),
+        status: vi.fn().mockResolvedValue({
+          signedIn: false,
+          instanceOrigin: "https://hq.open-artifacts.app",
+        }),
+      },
+      connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
+      folders: { pickAndAdd: vi.fn(), list: vi.fn(), remove: vi.fn() },
+      app: {
+        status: vi.fn(),
+        checkUpdates: vi.fn(),
+        restartToUpdate: vi.fn(),
+      },
+    };
+
+    render(<DesktopApp bridge={bridge} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue("hq");
+    });
+    expect(
+      screen.getByText("https://hq.open-artifacts.app"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Hosted workspace")).toBeInTheDocument();
   });
 });

@@ -36,7 +36,8 @@ export interface DesktopShellProps {
   screen: DesktopChromeScreen;
   signInMode?: SignInMode;
   signInServerError?: string | null;
-  signInCustomUrl?: string;
+  signInWorkspaceInput?: string;
+  signInWaitingOrigin?: string | null;
   workspaceHost?: string;
   mcpUrl?: string;
   selectedFolderPath?: string | null;
@@ -54,9 +55,11 @@ export interface DesktopShellProps {
   unlinkConfirmOpenDefault?: boolean;
   trayState?: TrayMenuState;
   trayDecisionPreview?: string;
-  onStartCloudSignIn?: () => void;
+  onStartSignIn?: (origin: string) => void;
+  onReopenBrowser?: (origin: string) => void;
   onCancelSignIn?: () => void;
-  onSubmitCustomOrigin?: (origin: string) => void;
+  onSignInWorkspaceInputChange?: (value: string) => void;
+  onSignInModeChange?: (mode: SignInMode) => void;
   onClearSignInError?: () => void;
   onConnectConnector?: (id: ConnectorId) => void;
   onRedetectConnectors?: () => void;
@@ -89,15 +92,16 @@ export interface DesktopShellProps {
  * Top-level privileged Chrome renderer shell (`oa-app://chrome`) orchestrating
  * Sign-In, 1-Click Connect Onboarding, Multi-Tab Titlebar + Overflow + Auto-Update,
  * Agents & Connections, Synced Folder Edge States, Spotlight Quick Open, Quit Guard,
- * and Tray Popover strictly per DoR v6 (`nfjrqptjXWYuWGpH`) + Companion DoR v2 (`8JEC9LSv77PPVd8a`).
+ * and Tray Popover strictly per DoR v6 (`nfjrqptjXWYuWGpH`) + Companion DoR v4 (`8JEC9LSv77PPVd8a`).
  */
 export function DesktopShell({
   os,
   theme,
   screen,
-  signInMode = "default",
+  signInMode = "input",
   signInServerError = null,
-  signInCustomUrl = "",
+  signInWorkspaceInput,
+  signInWaitingOrigin = null,
   workspaceHost = "open-artifacts.app",
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
@@ -115,9 +119,11 @@ export function DesktopShell({
   unlinkConfirmOpenDefault = false,
   trayState,
   trayDecisionPreview,
-  onStartCloudSignIn,
+  onStartSignIn,
+  onReopenBrowser,
   onCancelSignIn,
-  onSubmitCustomOrigin,
+  onSignInWorkspaceInputChange,
+  onSignInModeChange,
   onClearSignInError,
   onConnectConnector,
   onRedetectConnectors,
@@ -224,21 +230,30 @@ export function DesktopShell({
           os={os}
           theme={theme}
           mode={localSignInMode}
-          defaultHost={workspaceHost}
-          initialCustomUrl={signInCustomUrl}
+          workspaceInput={signInWorkspaceInput}
+          waitingOrigin={signInWaitingOrigin}
           serverError={signInServerError}
-          onModeChange={setLocalSignInMode}
-          onClearError={onClearSignInError}
-          onStartCloudSignIn={() => {
-            setLocalSignInMode("waiting");
-            onStartCloudSignIn?.();
+          onWorkspaceInputChange={onSignInWorkspaceInputChange}
+          onModeChange={(nextMode) => {
+            setLocalSignInMode(nextMode);
+            onSignInModeChange?.(nextMode);
           }}
-          onReopenBrowser={() => onStartCloudSignIn?.()}
+          onClearError={onClearSignInError}
+          onStartSignIn={(origin) => {
+            setLocalSignInMode("waiting");
+            onStartSignIn?.(origin);
+          }}
+          onReopenBrowser={(origin) => {
+            if (onReopenBrowser) {
+              onReopenBrowser(origin);
+            } else {
+              onStartSignIn?.(origin);
+            }
+          }}
           onCancelSignIn={() => {
-            setLocalSignInMode("default");
+            setLocalSignInMode("cancelled");
             onCancelSignIn?.();
           }}
-          onSubmitCustomOrigin={(origin) => onSubmitCustomOrigin?.(origin)}
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
