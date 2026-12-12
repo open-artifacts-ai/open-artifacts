@@ -67,6 +67,10 @@ import { z } from "zod";
  * TitleBar publisher chip without republishing (#4286). Off, the PUT
  * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
  * PublisherLine popover.
+ * `onboarding.inspiration_v1`: first-run Inspiration Shelf with interactive
+ * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
+ * on the empty Library (#4424). Off, the existing empty Library and
+ * GetStarted checklist render identically with zero changes.
  * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
  * on the content host, chunked MCP upload, and the import skill v2 runtime
  * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
@@ -110,6 +114,8 @@ export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 /** Runtime flag key for inline images in Docs (#4400). */
 export const DOCS_IMAGES_FLAG = "docs.images" as const;
+/** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
+export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
 /** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
 export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 
@@ -142,6 +148,7 @@ export const RUNTIME_FLAGS = [
   SHARE_PANEL_V2_FLAG,
   RELINK_AGENT_FLAG,
   DOCS_IMAGES_FLAG,
+  ONBOARDING_INSPIRATION_FLAG,
   REACT_RUNTIME_FLAG,
 ] as const;
 
@@ -201,6 +208,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [SHARE_PANEL_V2_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
   [DOCS_IMAGES_FLAG]: false,
+  [ONBOARDING_INSPIRATION_FLAG]: false,
   [REACT_RUNTIME_FLAG]: false,
 };
 
@@ -239,6 +247,7 @@ export const RuntimeFlagsSchema = z.object({
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
+  [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
   [REACT_RUNTIME_FLAG]: z.boolean().default(false),
 });
 
@@ -413,6 +422,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
+  [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
   [REACT_RUNTIME_FLAG]: { tier: "internal" },
 };
 

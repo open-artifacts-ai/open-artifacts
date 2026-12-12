@@ -39,6 +39,53 @@ export const slideIdSchema = z.string().regex(SLIDE_ID_RE);
 export const SLIDE_ELEMENT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 export const slideElementIdSchema = z.string().regex(SLIDE_ELEMENT_ID_RE);
 
+/** Most text a tracked slide edit carries on either side (matches the canvas text cap, #4232). */
+export const SLIDE_EDIT_TEXT_MAX = 4000;
+/** Canvas element label shown on a slide suggestion card (#4232). */
+export const SLIDE_EDIT_LABEL_MAX = 160;
+
+const slideEditPct = z.number().min(0).max(100);
+const slideEditBoxSchema = z.strictObject({
+  x: slideEditPct,
+  y: slideEditPct,
+  w: slideEditPct,
+  h: slideEditPct,
+});
+const slideEditColorSchema = z.string().regex(/^#[0-9a-f]{6}$/);
+const slideEditTextSchema = z.string().max(SLIDE_EDIT_TEXT_MAX);
+
+/**
+ * A tracked Slides canvas edit proposed in Suggesting mode (#4232 Slice 3).
+ * It rides on a note thread (`slideId` + `elementId` + `suggestionId`) so the
+ * shared Comments & Suggestions rail can show Accept / Reject.
+ */
+export const slideEditSchema = z.discriminatedUnion("op", [
+  z.strictObject({
+    op: z.literal("text"),
+    label: z.string().max(SLIDE_EDIT_LABEL_MAX),
+    before: slideEditTextSchema,
+    after: slideEditTextSchema,
+  }),
+  z.strictObject({
+    op: z.literal("box"),
+    label: z.string().max(SLIDE_EDIT_LABEL_MAX),
+    before: slideEditBoxSchema,
+    after: slideEditBoxSchema,
+  }),
+  z.strictObject({
+    op: z.literal("color"),
+    label: z.string().max(SLIDE_EDIT_LABEL_MAX),
+    before: slideEditColorSchema.nullable(),
+    after: slideEditColorSchema,
+  }),
+  z.strictObject({
+    op: z.literal("delete"),
+    label: z.string().max(SLIDE_EDIT_LABEL_MAX),
+    before: slideEditTextSchema,
+  }),
+]);
+export type SlideEdit = z.infer<typeof slideEditSchema>;
+
 const noteAnchorShape = {
   kind: z.literal("note"),
   /** Optional suggestion ID pairing this thread with an inline tracked suggestion (#4142). */
@@ -47,6 +94,8 @@ const noteAnchorShape = {
   slideId: slideIdSchema.optional(),
   /** Optional stable slide canvas element ID (`data-oa-el-id`) for element-anchored Ask Agent (#4232). */
   elementId: slideElementIdSchema.optional(),
+  /** Optional tracked slide canvas edit (Suggesting mode); needs `suggestionId`, `slideId` and `elementId` (#4232). */
+  slideEdit: slideEditSchema.optional(),
 };
 export const noteAnchorSchema = z.strictObject(noteAnchorShape);
 

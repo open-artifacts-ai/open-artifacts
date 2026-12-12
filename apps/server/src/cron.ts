@@ -42,6 +42,7 @@ import {
   githubReadsConfigured,
 } from "./services/github-app.js";
 import { sweepInboxLater } from "./services/inbox-later.js";
+import { memberIndexTick } from "./services/member-index.js";
 import { checkLatestRelease } from "./services/release.js";
 import { sendSetupReminders } from "./services/setup-reminder.js";
 import { directoryMode } from "./services/spaces.js";
@@ -198,6 +199,9 @@ async function run(
           .catch((e) => logError("cron_task_failed", e))
           .then(() => firstCommentTick(env)),
       );
+      // Hosted: the membership index (cloud #849 Slice 3): the outbox, then
+      // the daily full sync. Inert without the LOGIN gate and its keys; never throws.
+      ctx.waitUntil(memberIndexTick(env));
       const fed = await feedSync(env);
       if (fed === "fed" || fed === "mint_failed")
         logInfo("system_job", { job: "directory-sync", state: fed });

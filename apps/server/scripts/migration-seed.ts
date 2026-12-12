@@ -67,6 +67,8 @@ export const SHAPE = {
   memory_forgets: 500, // #1218: a member's reason for a forgotten item, about one per four projects
   memory_meta: 2_000, // #1218: L0/L1/L2 provenance, hit/TTL and always-on metadata per memory page
   memory_always_on_proposals: 500, // #1218: pending/decided always-on confirmation ask-card bindings
+  member_index_outbox: 200, // #849: addresses a users change queued; drained within minutes
+  gateway_grants: 500, // #849: MCP gateway grants an install has seen
   revoke_outbox: 100, // drained after each write; a few left by a lost drain
   confirm_effects: 50, // swept 10 minutes after a preview
   confirm_effect_members: 50,
@@ -1059,6 +1061,28 @@ export const RULES: Record<string, Rule> = {
     },
   },
   // #1499: a few undrained entries, as after a lost drain.
+  member_index_outbox: {
+    rows: (c) => c.count("member_index_outbox"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      return u ? { email: u.email } : null;
+    },
+  },
+  gateway_grants: {
+    rows: (c) => Math.min(c.count("gateway_grants"), c.users.length),
+    row(i, c) {
+      const u = c.users[i];
+      if (!u) return null;
+      const t = c.time();
+      return {
+        grant_id: `gwg-${i}`,
+        user_id: u.id,
+        first_seen_at: t,
+        last_seen_at: t,
+        revoked_at: i % 10 === 0 ? t : null,
+      };
+    },
+  },
   revoke_outbox: {
     rows: (c) => c.count("revoke_outbox"),
     row(i, c) {
