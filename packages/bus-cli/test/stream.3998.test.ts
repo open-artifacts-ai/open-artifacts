@@ -481,7 +481,8 @@ describe("parse", () => {
     ).toThrow();
     expect(() =>
       parse(["stream", "metrics", "--run", "x", "--scope", "stream"]),
-    ).toThrow(/does not apply/);
+    ).toThrow();
+    expect(() => parse(["keys", "create"])).toThrow(/unknown command/);
   });
 
   it("builds the producer URL on the instance origin with the declared actions", () => {

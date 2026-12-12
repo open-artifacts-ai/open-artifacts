@@ -19,49 +19,30 @@ type TokenRow = {
   revokedAt: number | null;
   lastUsedAt: number | null;
   scope: string;
-  streamName: string | null;
 };
 const TOKEN_BY_HASH =
-  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt, scope, stream_name as streamName from tokens where token_hash = ? limit 1";
+  "select id, user_id as userId, label, revoked_at as revokedAt, last_used_at as lastUsedAt, scope from tokens where token_hash = ? limit 1";
 
-const CREATE_PAT = `insert into tokens (id, user_id, label, token_hash, created_at, scope, stream_name)
-  select ?1, ?2, ?3, ?4, ?5, ?6, ?7
+const CREATE_PAT = `insert into tokens (id, user_id, label, token_hash, created_at, scope)
+  select ?1, ?2, ?3, ?4, ?5, ?6
   where exists (select 1 from users where id = ?2 and status = 'active')`;
 
-/**
- * Fail closed: a row with a stream name is a stream key (#3998), anything else
- * other than "full" is treated as "read".
- */
-export const tokenScopeOf = (
-  raw: string | null | undefined,
-  streamName?: string | null,
-): TokenScope => (streamName ? "stream" : raw === "full" ? "full" : "read");
-
-/** The scope string stored in tokens.scope (the 0076 CHECK allows only full/read). */
-export const storedScopeOf = (scope: TokenScope): "full" | "read" =>
-  scope === "full" ? "full" : "read";
+/** Fail closed: anything other than "full" is treated as "read". */
+export const tokenScopeOf = (raw: string | null | undefined): TokenScope =>
+  raw === "full" ? "full" : "read";
 
 export async function createPat(
   env: Env,
   userId: string,
   label: string,
   scope: TokenScope = "full",
-  streamName: string | null = null,
 ): Promise<{ id: string; token: string }> {
   const id = newId();
   const token = newPat();
   // Only for an active user, in the same statement: a PAT inserted after a
   // suspension revoked the others would come back on unsuspend (P3 T6).
   const res = await stmt(env.DB, CREATE_PAT)
-    .bind(
-      id,
-      userId,
-      label,
-      await sha256Hex(token),
-      Date.now(),
-      storedScopeOf(scope),
-      scope === "stream" ? streamName : null,
-    )
+    .bind(id, userId, label, await sha256Hex(token), Date.now(), scope)
     .run();
   if (res.meta.changes === 0)
     throw new ApiError("unauthorized", "Log in again");
@@ -84,7 +65,10 @@ export async function verifyPat(
   const row = await stmt(env.DB, TOKEN_BY_HASH)
     .bind(await sha256Hex(token))
     .first<TokenRow>();
-  if (!row || row.revokedAt != null) return null;
+  // #3998: a stream key lives in its own table; only code that knows it looks
+  // here, so an older build refuses the secret (it matches nothing in tokens).
+  if (!row) return verifyStreamKey(env, token, ctx);
+  if (row.revokedAt != null) return null;
   const now = Date.now();
   if (row.lastUsedAt == null || row.lastUsedAt <= now - MINUTE) {
     const upd = getDb(env)
@@ -107,7 +91,55 @@ export async function verifyPat(
     userId: row.userId,
     tokenId: row.id,
     label: row.label,
-    scope: tokenScopeOf(row.scope, row.streamName),
+    scope: tokenScopeOf(row.scope),
+    streamName: null,
+  };
+}
+
+const STREAM_KEY_BY_HASH = `select k.id, k.user_id as userId, k.label, k.stream_name as streamName,
+    k.last_used_at as lastUsedAt
+  from stream_keys k join users u on u.id = k.user_id
+  where k.token_hash = ? and k.revoked_at is null
+    and u.status = 'active' and k.epoch = u.session_epoch limit 1`;
+
+async function verifyStreamKey(
+  env: Env,
+  token: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<{
+  userId: string;
+  tokenId: string;
+  label: string;
+  scope: TokenScope;
+  streamName: string | null;
+} | null> {
+  const row = await stmt(env.DB, STREAM_KEY_BY_HASH)
+    .bind(await sha256Hex(token))
+    .first<{
+      id: string;
+      userId: string;
+      label: string;
+      streamName: string;
+      lastUsedAt: number | null;
+    }>();
+  if (!row) return null;
+  const now = Date.now();
+  if (row.lastUsedAt == null || row.lastUsedAt <= now - MINUTE) {
+    const upd = stmt(
+      env.DB,
+      "update stream_keys set last_used_at = ?2 where id = ?1 and (last_used_at is null or last_used_at <= ?3)",
+    )
+      .bind(row.id, now, now - MINUTE)
+      .run()
+      .then(() => undefined);
+    if (ctx) ctx.waitUntil(upd);
+    else await upd;
+  }
+  return {
+    userId: row.userId,
+    tokenId: row.id,
+    label: row.label,
+    scope: "stream",
     streamName: row.streamName,
   };
 }

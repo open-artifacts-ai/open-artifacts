@@ -1,6 +1,9 @@
 import {
+  newId,
+  newPat,
   R,
   type Token,
+  type TokenCreated,
   TokenCreateInputSchema,
   TokenPatchSchema,
   type TokenScope,
@@ -16,7 +19,8 @@ import {
 import { tokenScopeOf } from "../auth/pat.js";
 import { orgCan } from "../auth/policy.js";
 import { getDb } from "../db/client.js";
-import { tokens } from "../db/schema.js";
+import { streamKeys, tokens } from "../db/schema.js";
+import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
@@ -24,10 +28,22 @@ import { execCtx } from "../http/middleware.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, auditText, userActor } from "../services/audit.js";
 import { expireBusRoleProposalsOf } from "../services/bus.js";
-import { mintToken } from "../services/tokens.js";
+import {
+  LIVE_STREAM_KEYS_SQL,
+  mintStreamKey,
+} from "../services/stream-keys.js";
 import { streamsOn } from "../streams/flag.js";
+import { sha256Hex } from "../util/crypto.js";
 import type { AppType } from "./index.js";
 
+const MAX_ACTIVE = 50;
+
+const isActive = async (env: Env, id: string) =>
+  (await env.DB.prepare(
+    "select 1 as x from users where id = ? and status = 'active'",
+  )
+    .bind(id)
+    .first()) !== null;
 const iso = (ms: number) => new Date(ms).toISOString();
 
 const toToken = (r: {
@@ -38,7 +54,6 @@ const toToken = (r: {
   versionsPublished: number;
   githubReads: number;
   scope: string;
-  streamName: string | null;
 }): Token => ({
   id: r.id,
   label: r.label,
@@ -46,8 +61,7 @@ const toToken = (r: {
   lastUsedAt: r.lastUsedAt == null ? null : iso(r.lastUsedAt),
   versionsPublished: r.versionsPublished,
   githubReads: r.githubReads === 1,
-  scope: tokenScopeOf(r.scope, r.streamName),
-  ...(r.streamName ? { streamName: r.streamName } : {}),
+  scope: tokenScopeOf(r.scope),
 });
 
 export function mountTokens(app: AppType): void {
@@ -62,12 +76,30 @@ export function mountTokens(app: AppType): void {
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
         scope: tokens.scope,
-        streamName: tokens.streamName,
       })
       .from(tokens)
       .where(and(eq(tokens.userId, user.id), isNull(tokens.revokedAt)))
       .orderBy(desc(tokens.createdAt));
-    return c.json(rows.map(toToken));
+    // #3998: write-only stream keys live in their own table.
+    const keys = await getDb(c.env)
+      .select()
+      .from(streamKeys)
+      .where(and(eq(streamKeys.userId, user.id), isNull(streamKeys.revokedAt)));
+    const all: (Token & { at: number })[] = [
+      ...rows.map((r) => ({ ...toToken(r), at: r.createdAt })),
+      ...keys.map((k) => ({
+        id: k.id,
+        label: k.label,
+        createdAt: iso(k.createdAt),
+        lastUsedAt: k.lastUsedAt == null ? null : iso(k.lastUsedAt),
+        versionsPublished: 0,
+        githubReads: false,
+        scope: "stream" as const,
+        streamName: k.streamName,
+        at: k.createdAt,
+      })),
+    ].sort((a, b) => b.at - a.at);
+    return c.json(all.map(({ at: _at, ...t }) => t));
   });
 
   app.post(R.tokens, async (c) => {
@@ -85,17 +117,66 @@ export function mountTokens(app: AppType): void {
       if (!flags["auth.readonly_tokens"])
         throw new ApiError("not_found", "Not found");
     }
-    // #3998: a stream key needs the streams flag (404 while off) and a
-    // person who may hold tokens; it carries no other access.
-    if (scope === "stream" && !(await streamsOn(c.env, caller(c), execCtx(c))))
-      throw new ApiError("not_found", "Not found");
+    // #3998: a write-only stream key (own table, one stream). Needs the
+    // streams flag (404 while off), like a read key needs its flag.
+    if (scope === "stream") {
+      if (!(await streamsOn(c.env, caller(c), execCtx(c))))
+        throw new ApiError("not_found", "Not found");
+      const created = await mintStreamKey(c.env, {
+        userId: user.id,
+        label,
+        streamName: streamName as string,
+      });
+      return c.json(created, 201);
+    }
     // Session-only: a PAT cannot mint PATs.
-    const out = await mintToken(c.env, {
-      userId: user.id,
+    const id = newId();
+    const token = newPat();
+    const now = Date.now();
+    // Atomic cap: the count and the insert are one statement. Only while the
+    // user is still active: a suspension that committed after this request's
+    // user read already revoked their PATs, and this one must not outlive it
+    // into an unsuspend (P3 T6).
+    // token.create (ids and the label, never the secret) joins the batch and
+    // lands only when the insert did.
+    const [res] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        `insert into tokens (id, user_id, label, token_hash, created_at, scope)
+       select ?1, ?2, ?3, ?4, ?5, ?6
+       where (select count(*) from tokens where user_id = ?2 and revoked_at is null)
+         + ${LIVE_STREAM_KEYS_SQL} < ?7
+         and exists (select 1 from users where id = ?2 and status = 'active')`,
+      ).bind(
+        id,
+        user.id,
+        label,
+        await sha256Hex(token),
+        now,
+        scope,
+        MAX_ACTIVE,
+      ),
+      audit(c.env, "token.create", { type: "token", id }, userActor(user.id), {
+        detail: { label, scope },
+        when: { sql: "changes() > 0", args: [] },
+      }),
+    ]);
+    if (!res || (res.meta.changes === 0 && !(await isActive(c.env, user.id))))
+      throw new ApiError("unauthorized", "Log in again");
+    if (res.meta.changes === 0)
+      throw new ApiError(
+        "bad_request",
+        `At most ${MAX_ACTIVE} active tokens; revoke one first`,
+      );
+    const out: TokenCreated = {
+      id,
       label,
+      createdAt: iso(now),
+      lastUsedAt: null,
+      versionsPublished: 0,
+      githubReads: false,
       scope,
-      stream: scope === "stream" ? (streamName ?? null) : null,
-    });
+      token,
+    };
     return c.json(out, 201);
   });
 
@@ -126,7 +207,7 @@ export function mountTokens(app: AppType): void {
     const id = c.req.param("id");
     if (patch.githubReads) {
       const existing = await getDb(c.env)
-        .select({ scope: tokens.scope, streamName: tokens.streamName })
+        .select({ scope: tokens.scope })
         .from(tokens)
         .where(
           and(
@@ -137,10 +218,10 @@ export function mountTokens(app: AppType): void {
         )
         .get();
       if (!existing) throw new ApiError("not_found", "Not found");
-      if (tokenScopeOf(existing.scope, existing.streamName) !== "full") {
+      if (tokenScopeOf(existing.scope) === "read") {
         throw new ApiError(
           "bad_request",
-          "Only full API keys can be granted GitHub repo read access",
+          "Read-only API keys cannot be granted GitHub repo read access",
         );
       }
     }
@@ -166,7 +247,6 @@ export function mountTokens(app: AppType): void {
         versionsPublished: tokens.versionsPublished,
         githubReads: tokens.githubReads,
         scope: tokens.scope,
-        streamName: tokens.streamName,
       });
     if (!row) throw new ApiError("not_found", "Not found");
     if (patch.githubReads !== undefined) {
@@ -205,8 +285,32 @@ export function mountTokens(app: AppType): void {
         detail: { label: auditText(was?.label ?? "") },
       }),
     ]);
-    if (!res || res.meta.changes === 0)
-      throw new ApiError("not_found", "Not found");
+    let revoked = !!res && res.meta.changes > 0;
+    if (!revoked) {
+      // #3998: not a PAT: maybe a stream key.
+      const key = await c.env.DB.prepare(
+        "select label from stream_keys where id = ? and user_id = ?",
+      )
+        .bind(id, user.id)
+        .first<{ label: string }>();
+      const [kres] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          "update stream_keys set revoked_at = ?1 where id = ?2 and user_id = ?3 and revoked_at is null",
+        ).bind(Date.now(), id, user.id),
+        audit(
+          c.env,
+          "token.revoke",
+          { type: "token", id },
+          userActor(user.id),
+          {
+            when: { sql: "changes() > 0", args: [] },
+            detail: { label: auditText(key?.label ?? "") },
+          },
+        ),
+      ]);
+      revoked = !!kres && kres.meta.changes > 0;
+    }
+    if (!revoked) throw new ApiError("not_found", "Not found");
     // A PAT can open sockets as its user, so a revoke closes them (the
     // revocation lint's "user" guard); the person's session reconnects.
     await revokeUserLive(c.env, user.id, "token_revoked", c.executionCtx);

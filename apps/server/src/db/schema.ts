@@ -1152,9 +1152,24 @@ export const tokens = sqliteTable("tokens", {
   githubReads: integer("github_reads").notNull().default(0),
   // #3997 Slice 1: access scope ('full' or 'read'; inline CHECK in 0076).
   scope: text("scope").notNull().default("full"),
-  // #3998 Slice 2: set on a write-only stream key (stored with scope 'read');
-  // the key may only produce this one stream. NULL for every other token.
-  streamName: text("stream_name"),
+});
+
+// #3998 Slice 2: write-only stream keys, in their own table so code that does
+// not know them never authenticates one (see migration 0101). `epoch` is the
+// owner's session_epoch at mint: a bump (suspend, role change, identity reset)
+// ends the key for good.
+export const streamKeys = sqliteTable("stream_keys", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => users.id, { onDelete: "cascade" }),
+  label: text("label").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  streamName: text("stream_name").notNull(),
+  epoch: integer("epoch").notNull(),
+  createdAt: integer("created_at").notNull(),
+  lastUsedAt: integer("last_used_at"),
+  revokedAt: integer("revoked_at"),
 });
 
 // #1291 the bus: one row per machine a member approved through the device
