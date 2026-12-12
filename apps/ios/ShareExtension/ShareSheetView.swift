@@ -12,6 +12,8 @@ final class ShareModel {
     case saving
     case saved(ShareOutcome)
     case failed(String)
+    /// The item itself can't be saved (too large, unreadable).
+    case refused(String)
   }
 
   enum Mode: Hashable { case newArtifact, attach }
@@ -37,7 +39,12 @@ final class ShareModel {
   }
 
   func start(providers: [NSItemProvider], pageTitle: String?) async {
-    item = await SharedItemLoader.load(providers, pageTitle: pageTitle)
+    do {
+      item = try await SharedItemLoader.load(providers, pageTitle: pageTitle)
+    } catch {
+      phase = .refused((error as? ShareError)?.errorDescription ?? "This item can't be read.")
+      return
+    }
     await store.load()
     var signedIn: [Workspace] = []
     for ws in await store.all where (try? await credentials.load(for: ws.address.origin)) != nil {
@@ -62,8 +69,14 @@ final class ShareModel {
     pages = (try? await api.artifacts(cursor: nil, limit: 25).items) ?? []
   }
 
+  /// Save works from ready and again after a failure (retry).
   var canSave: Bool {
-    phase == .ready && workspace != nil && (mode == .newArtifact || target != nil)
+    let retryable: Bool
+    switch phase {
+    case .ready, .failed: retryable = true
+    default: retryable = false
+    }
+    return retryable && workspace != nil && (mode == .newArtifact || target != nil)
   }
 
   var saveTitle: String {
@@ -137,6 +150,13 @@ struct ShareSheetView: View {
       StateMessage(
         systemImage: "questionmark.square.dashed", title: "Nothing to save",
         message: "Share a link, text, a photo, a PDF, or a Markdown or HTML file.", tint: OA.muted, tintSoft: OA.fill
+      )
+      .padding(.top, -30)
+      .padding(.bottom, 12)
+    case .refused(let message):
+      StateMessage(
+        systemImage: "exclamationmark.triangle", title: "Can't save this", message: message,
+        tint: OA.danger, tintSoft: OA.dangerSoft
       )
       .padding(.top, -30)
       .padding(.bottom, 12)
@@ -215,14 +235,8 @@ struct ShareSheetView: View {
       }
     }
     .buttonStyle(OAButtonStyle(kind: .accent, small: false, fullWidth: true))
-    .disabled(!(model.canSave || isFailed))
-    .opacity(model.canSave || isFailed ? 1 : 0.45)
-    .onChange(of: model.mode) { if isFailed { model.phase = .ready } }
-  }
-
-  private var isFailed: Bool {
-    if case .failed = model.phase { return model.workspace != nil && (model.mode == .newArtifact || model.target != nil) }
-    return false
+    .disabled(!model.canSave)
+    .opacity(model.canSave ? 1 : 0.45)
   }
 
   private func saved(_ outcome: ShareOutcome) -> some View {
@@ -245,16 +259,26 @@ struct ShareSheetView: View {
     .padding(EdgeInsets(top: 26, leading: 8, bottom: 18, trailing: 8))
   }
 
+  /// Built from runs, so `*` or backticks in names are shown as typed.
   private func savedLine(_ outcome: ShareOutcome) -> AttributedString {
-    let host = model.workspace?.address.host ?? ""
-    let place: String
-    if model.mode == .attach, let target = model.target {
-      place = "is attached to **\(target.title)**"
-    } else {
-      place = "is now in **\(model.folder?.name ?? "Library")**"
+    func code(_ s: String) -> AttributedString {
+      var a = AttributedString(s)
+      a.font = .system(size: 12.5, design: .monospaced)
+      return a
     }
-    let md = "`\(model.item?.displayName ?? outcome.title)` \(place) on `\(host)`."
-    return (try? AttributedString(markdown: md)) ?? AttributedString(md)
+    func bold(_ s: String) -> AttributedString {
+      var a = AttributedString(s)
+      a.font = .oa(13, .semibold)
+      return a
+    }
+    var line = code(model.item?.displayName ?? outcome.title)
+    if model.mode == .attach, let target = model.target {
+      line += AttributedString(" is attached to ") + bold(target.title)
+    } else {
+      line += AttributedString(" is now in ") + bold(model.folder?.name ?? "Library")
+    }
+    line += AttributedString(" on ") + code(model.workspace?.address.host ?? "") + AttributedString(".")
+    return line
   }
 }
 

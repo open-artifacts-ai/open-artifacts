@@ -88,6 +88,18 @@ public struct DictationState: Sendable, Equatable {
     levels = Array(repeating: 0, count: Self.barCount)
   }
 
+  /// The recognizer finished or errored on its own. An error with nothing
+  /// heard is a failure (with Type instead); otherwise keep the words to edit.
+  public mutating func recognizerEnded(error: Bool) {
+    guard phase == .listening else { return }
+    if error && transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      phase = .failed("Didn't catch that. Try again, or type instead.")
+      levels = Array(repeating: 0, count: Self.barCount)
+    } else {
+      stop()
+    }
+  }
+
   public mutating func fail(_ message: String) {
     phase = .failed(message)
   }

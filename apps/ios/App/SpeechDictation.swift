@@ -18,6 +18,8 @@ final class SpeechDictation {
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
   private var clock: Task<Void, Never>?
+  /// Bumped per run so a late callback from an earlier run is ignored.
+  private var runId = 0
 
   /// Start (or resume) dictation on top of `base`.
   func start(base: String) async {
@@ -53,6 +55,7 @@ final class SpeechDictation {
     teardown()
     state.stop()
   }
+
 
   /// Cancel: end the audio and give back the text from before dictation.
   func cancel() -> String {
@@ -97,15 +100,20 @@ final class SpeechDictation {
     engine.prepare()
     try engine.start()
 
+    runId += 1
+    let run = runId
     task = recognizer.recognitionTask(with: request) { [weak self] result, error in
       let text = result?.bestTranscription.formattedString
       let isFinal = result?.isFinal ?? false
       let failed = error != nil
       Task { @MainActor in
-        guard let self else { return }
+        guard let self, self.runId == run else { return }
         if let text { self.state.partial(text) }
         if isFinal || failed {
-          if self.state.isListening { self.stop() }
+          guard self.state.isListening else { return }
+          self.request?.endAudio()
+          self.teardown()
+          self.state.recognizerEnded(error: failed && !isFinal)
         }
       }
     }
@@ -122,6 +130,8 @@ final class SpeechDictation {
   }
 
   private func teardown() {
+    runId += 1
+    task?.cancel()
     clock?.cancel()
     clock = nil
     if engine.isRunning { engine.stop() }

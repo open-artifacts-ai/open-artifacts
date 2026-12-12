@@ -511,3 +511,68 @@ struct MentionChipTests {
     #expect(m.mentionableAgents == ["Product", "Design"])
   }
 }
+
+@Suite("#4498 review fixes")
+struct Slice4ReviewFixTests {
+  @Test("file names never double their extension")
+  func filenames() {
+    #expect(ShareComposer.filename(suggested: "Contract.pdf", ext: "pdf", fallback: "Shared.pdf") == "Contract.pdf")
+    #expect(ShareComposer.filename(suggested: "IMG_1234.HEIC", ext: "jpg", fallback: "Photo.jpg") == "IMG_1234.jpg")
+    #expect(ShareComposer.filename(suggested: "Notes", ext: "md", fallback: "Shared.md") == "Notes.md")
+    #expect(ShareComposer.filename(suggested: "Notes", ext: nil, fallback: "Shared.md") == "Notes")
+    #expect(ShareComposer.filename(suggested: "  ", ext: "pdf", fallback: "Shared.pdf") == "Shared.pdf")
+    #expect(ShareComposer.filename(suggested: nil, ext: "png", fallback: "Photo.png") == "Photo.png")
+    #expect(ShareComposer.filename(suggested: "a.", ext: "png", fallback: "x") == "a.png")
+    #expect(ShareComposer.filename(suggested: ".", ext: "png", fallback: "Photo.png") == "Photo.png")
+  }
+
+  @Test("oversized files are refused before reading")
+  func sizeGuard() throws {
+    try ShareComposer.checkSize(nil)
+    try ShareComposer.checkSize(ShareComposer.maxUploadBytes)
+    #expect(throws: ShareError.tooLarge(limitMB: 25)) { try ShareComposer.checkSize(200 * 1024 * 1024) }
+  }
+
+  @Test("an attachment's note goes on the parent page")
+  func attachNoteOnParent() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: ["uploadId": "u1", "artifactId": "a7", "url": "https://test.open-artifacts.app/u", "expiresAt": "x"], statusCode: 201))
+    t.enqueue(.init(data: Data(), statusCode: 204))
+    t.enqueue(.init(json: ["id": "a7", "version": 1, "url": "https://test.open-artifacts.app/a/a7", "title": "T"], statusCode: 201))
+    t.enqueue(.init(json: ["id": "t1"], statusCode: 201))
+    let api = try await client(t)
+    _ = try await ShareService.save(
+      .text("Terms"), to: .init(mode: .attach(toArtifactId: "p1")), note: "@Product summarize terms", using: api
+    )
+    #expect(t.requests.last?.url.path == "/api/v1/artifacts/p1/comments")
+  }
+
+  @Test("a recognizer error with nothing heard fails; with words it goes to review")
+  func recognizerEnded() {
+    var empty = DictationState()
+    empty.begin(base: "draft")
+    empty.permission(granted: true)
+    empty.recognizerEnded(error: true)
+    #expect(empty.phase == .failed("Didn't catch that. Try again, or type instead."))
+    empty.typeInstead()
+    #expect(empty.text == "draft")
+
+    var heard = DictationState()
+    heard.begin(base: "")
+    heard.permission(granted: true)
+    heard.partial("hello")
+    heard.recognizerEnded(error: true)
+    #expect(heard.phase == .review)
+    #expect(heard.text == "hello")
+
+    var finished = DictationState()
+    finished.begin(base: "")
+    finished.permission(granted: true)
+    finished.recognizerEnded(error: false)
+    #expect(finished.phase == .review)
+
+    var idle = DictationState()
+    idle.recognizerEnded(error: true)
+    #expect(idle.phase == .idle)
+  }
+}

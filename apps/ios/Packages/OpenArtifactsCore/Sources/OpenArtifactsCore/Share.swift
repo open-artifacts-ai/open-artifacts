@@ -204,6 +204,25 @@ public enum ShareComposer {
 
   static func ext(_ name: String) -> String { (name as NSString).pathExtension.lowercased() }
 
+  /// A file name from a provider's suggested name and the type's extension,
+  /// without doubling it ("Contract.pdf" + "pdf" is "Contract.pdf";
+  /// "IMG_1234.HEIC" + "jpg" is "IMG_1234.jpg"). No extension keeps the name.
+  public static func filename(suggested: String?, ext newExt: String?, fallback: String) -> String {
+    let raw = suggested?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !raw.isEmpty else { return fallback }
+    guard let newExt, !newExt.isEmpty else { return raw }
+    var stem = (raw as NSString).deletingPathExtension
+    while stem.hasSuffix(".") { stem.removeLast() }
+    return (stem.isEmpty ? fallback : stem + "." + newExt)
+  }
+
+  /// Refuse a file before reading it into the extension's small memory budget.
+  public static func checkSize(_ bytes: Int?) throws {
+    if let bytes, bytes > maxUploadBytes {
+      throw ShareError.tooLarge(limitMB: maxUploadBytes / 1024 / 1024)
+    }
+  }
+
   /// A safe single path segment: no slashes, no leading dots, at most 120 characters.
   static func sanitizeFilename(_ raw: String) -> String {
     let base = (raw as NSString).lastPathComponent
@@ -272,7 +291,13 @@ public enum ShareService {
       result = try await api.publish(request)
     }
     if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
-      try? await api.addNote(artifactId: result.id, body: note)
+      // On an attachment the note goes on the page people read, not the child.
+      let noteTarget: String
+      switch destination.mode {
+      case .attach(let parent): noteTarget = parent
+      case .newArtifact: noteTarget = result.id
+      }
+      try? await api.addNote(artifactId: noteTarget, body: note)
     }
     return ShareOutcome(artifactId: result.id, title: result.title ?? item.displayName, url: result.url)
   }
