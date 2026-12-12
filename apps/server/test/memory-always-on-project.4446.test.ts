@@ -24,7 +24,8 @@ const ON = {
   ...(env as object),
   PLAN: "paid",
   FEATURES: "spaces",
-  FLAG_OVERRIDES: "labs.early_access=true,memory.enabled=true,folders.enabled=true",
+  FLAG_OVERRIDES:
+    "labs.early_access=true,memory.enabled=true,folders.enabled=true",
 } as unknown as Env;
 const AGENT = { name: "Scout", version: "1.0" } as never;
 const KEY_A = "github.com/acme/alpha";
@@ -82,7 +83,9 @@ const move = (cookie: string, id: string, folderId: string) =>
   });
 
 const detail = async (cookie: string, folderId: string) =>
-  (await (await api(app, R.folder(folderId), cookie, {}, ON)).json()) as FolderDetail;
+  (await (
+    await api(app, R.folder(folderId), cookie, {}, ON)
+  ).json()) as FolderDetail;
 
 const rootId = async (userId: string) =>
   (await ensureMemoryRoot(ON, userId)).id;
@@ -235,9 +238,9 @@ describe("#4446 the Always-on budget is per scope", () => {
       const s = await propose(user, `f${i}-${tag}`, { body });
       expect((await confirm(cookie, s)).status).toBe(200);
     }
-    await expect(
-      propose(user, `over-${tag}`, { body }),
-    ).rejects.toMatchObject({ code: "memory_full" });
+    await expect(propose(user, `over-${tag}`, { body })).rejects.toMatchObject({
+      code: "memory_full",
+    });
   });
 });
 
