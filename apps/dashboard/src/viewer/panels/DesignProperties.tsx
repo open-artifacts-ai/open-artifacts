@@ -107,9 +107,11 @@ const conflictDetails = z.object({
   ),
 });
 
-function conflictFieldSummary(field: string, value: unknown) {
+export function conflictFieldSummary(field: string, value: unknown) {
   if (field === "layout") return "Canvas layout changed";
   if (field.startsWith("appearance.")) return "Element appearance changed";
+  if (field.startsWith("html."))
+    return `artboards/${field.slice("html.".length)}.html changed`;
   if (field.startsWith(elementPrefix))
     return value === null ? "Layer removed" : `Element text is now “${value}”`;
   return `${field} = ${value}`;

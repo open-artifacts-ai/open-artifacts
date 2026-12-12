@@ -16,6 +16,7 @@ import {
 } from "@oa/ui/shadcn";
 import {
   Circle,
+  Code2,
   Copy,
   Frame,
   Hand,
@@ -68,6 +69,13 @@ export function DesignCanvasToolbar({
   chrome?: {
     zoom: ReactNode;
     onPresent?: () => void;
+    /** Edit source for the selected HTML Artboard (#4539). */
+    editSource?: {
+      onToggle: () => void;
+      active: boolean;
+      disabled: boolean;
+      title?: string;
+    };
     ask?: ReactNode;
     /** #4540: the Pin tool, for a viewer who may comment. */
     pin?: { on: boolean; set: (on: boolean) => void };
@@ -317,6 +325,21 @@ export function DesignCanvasToolbar({
             >
               <Play {...designIcon} aria-hidden="true" />
               <span className="oa-fb-label">Present</span>
+            </button>
+          )}
+          {chrome.editSource && (
+            <button
+              type="button"
+              className="oa-fb-btn"
+              data-design-tool="edit-source"
+              aria-pressed={chrome.editSource.active}
+              disabled={chrome.editSource.disabled}
+              aria-label="Edit source"
+              title={chrome.editSource.title ?? "Edit source"}
+              onClick={chrome.editSource.onToggle}
+            >
+              <Code2 {...designIcon} aria-hidden="true" />
+              <span className="oa-fb-label">Edit source</span>
             </button>
           )}
           {chrome.ask && (
