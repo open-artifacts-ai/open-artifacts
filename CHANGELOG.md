@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.455.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.454.0...v0.455.0) (2026-12-12)
+
+
+### Features
+
+* **memory:** Always-on toggle in the row menu and nested project in the rail ([#4478](https://github.com/open-artifacts-ai/open-artifacts/issues/4478)) ([#4494](https://github.com/open-artifacts-ai/open-artifacts/issues/4494)) ([4bfa330](https://github.com/open-artifacts-ai/open-artifacts/commit/4bfa33089329fa8bcf9b9b6c326988a3589e26c8))
+
 ## [0.454.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.453.1...v0.454.0) (2026-12-12)
 
 
