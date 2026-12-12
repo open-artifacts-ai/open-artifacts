@@ -1173,7 +1173,7 @@ export const streamKeys = sqliteTable("stream_keys", {
 });
 
 // #3998 Slice 3b: a pending request for a stream key, made by a bus machine
-// and approved by the person in a browser (migration 0102). sealed_key is the
+// and approved by the person in a browser (migration 0103). sealed_key is the
 // minted key, encrypted, until the CLI claims it.
 export const streamKeyRequests = sqliteTable("stream_key_requests", {
   id: text("id").primaryKey(),
