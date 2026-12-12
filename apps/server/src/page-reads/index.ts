@@ -121,6 +121,7 @@ export {
   type InboxMentionRef,
   type InboxProjectRef,
   clearInboxLaterKeys,
+  countOpenDecisionsForUser,
   countPromotedInboxItems,
   type InboxBulkTarget,
   type InboxSearchUpdateRow,

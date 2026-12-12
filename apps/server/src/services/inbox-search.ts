@@ -1331,7 +1331,7 @@ async function gatherInboxCandidates(
         })
       : Promise.resolve(EMPTY_BUSY),
     artifactIds.length > 0 && !outsider
-      ? readProjectsForPages(env, artifactIds)
+      ? readProjectsForPages(env, caller, artifactIds)
       : Promise.resolve(new Map<string, InboxProjectRef>()),
   ]);
 
@@ -2002,26 +2002,51 @@ export async function searchInbox(
   );
 
   try {
+    const sortMode: InboxSearchSort = query.sort ?? "newest";
+    const itemComparator = (sort: InboxSearchSort) => {
+      switch (sort) {
+        case "oldest":
+          return compareAsc;
+        case "priority":
+          return comparePriority;
+        case "unread":
+          return compareUnreadFirst;
+        default:
+          return compareDesc;
+      }
+    };
+    const cmp = itemComparator(sortMode);
+
     // 2. Hydrate surviving decision_decided candidates ONCE via batched bounded-
     //    parallel listThread to drop withdrawn/replaced/non-typed/denied asks and
     //    restore decision.changed, actor, decidedByMe, and guest-masked text.
     //
-    // #4418 optimization: for scope=decisions without text filters, pre-sort and
-    // limit hydration to a generous page window so we don't DO-read the entire
-    // decision history. The buffer accounts for items dropped during hydration.
+    // #4418 optimization: for scope=decisions without text/deferred filters,
+    // pre-sort using the requested sort comparator and hydrate ONLY the page
+    // window (plus a small buffer for drops, or 1 item for limit=1 count probes)
+    // so we never DO-read the entire historical decision corpus. Track
+    // unhydratedTail so `total` and `hasMore` stay accurate.
     let hydrateInput: readonly CandidateItem[];
+    let unhydratedTail = 0;
     const hasDeferredFilters =
       parsed.filters.is.includes("changed") ||
       parsed.filters.notIs.includes("changed") ||
       parsed.filters.from.length > 0 ||
       parsed.filters.notFrom.length > 0;
-    if (query.scope === "decisions" && !hasTextFilters && !hasDeferredFilters) {
-      const sorted = [...preFiltered].sort((a, b) =>
-        compareDesc(a.item, b.item),
-      );
+    if (
+      query.scope === "decisions" &&
+      !hasTextFilters &&
+      !hasDeferredFilters &&
+      query.group !== "page"
+    ) {
+      const sorted = [...preFiltered].sort((a, b) => cmp(a.item, b.item));
       const offset = (query.page - 1) * query.limit;
-      const hydrationBuffer = Math.max(query.limit, 20);
-      hydrateInput = sorted.slice(0, offset + query.limit + hydrationBuffer);
+      const isCountProbe = query.page === 1 && query.limit === 1;
+      const windowEnd = isCountProbe
+        ? 1
+        : offset + query.limit + Math.max(query.limit, 20);
+      hydrateInput = sorted.slice(0, windowEnd);
+      unhydratedTail = Math.max(0, sorted.length - hydrateInput.length);
     } else {
       hydrateInput = preFiltered;
     }
@@ -2078,21 +2103,6 @@ export async function searchInbox(
     }
 
     let splitMeta: InboxSearchResponse["splitLiveAway"];
-    const sortMode: InboxSearchSort = query.sort ?? "newest";
-
-    const itemComparator = (sort: InboxSearchSort) => {
-      switch (sort) {
-        case "oldest":
-          return compareAsc;
-        case "priority":
-          return comparePriority;
-        case "unread":
-          return compareUnreadFirst;
-        default:
-          return compareDesc;
-      }
-    };
-    const cmp = itemComparator(sortMode);
 
     if (query.scope === "needs_you") {
       const enabled = query.splitLiveAway ?? true;
@@ -2120,7 +2130,7 @@ export async function searchInbox(
       matchedCandidates.sort((a, b) => cmp(a.item, b.item));
     }
 
-    const total = matchedCandidates.length;
+    const total = matchedCandidates.length + unhydratedTail;
     const page = query.page;
     const pageSize = query.limit;
     const offset = (page - 1) * pageSize;

@@ -238,9 +238,12 @@ export type InboxProjectRef = { namespace: string; label: string };
  */
 export async function readProjectsForPages(
   env: Env,
+  who: UserCaller,
   artifactIds: readonly string[],
 ): Promise<Map<string, InboxProjectRef>> {
-  if (artifactIds.length === 0) return new Map();
+  requestCallerOf(who);
+  const unique = [...new Set(artifactIds)];
+  if (unique.length === 0) return new Map();
   const db = pageDb(env);
   const rows = await db
     .select({
@@ -248,10 +251,14 @@ export async function readProjectsForPages(
       linked: artifacts.linkedAgentIdentity,
     })
     .from(artifacts)
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
     .where(
       and(
-        inArray(artifacts.id, [...artifactIds]),
+        sql`${artifacts.id} in (select value from json_each(${JSON.stringify(unique)}))`,
         isNotNull(artifacts.linkedAgentIdentity),
+        readableSql(who),
+        isNull(artifacts.deletedAt),
       ),
     );
   const out = new Map<string, InboxProjectRef>();
@@ -269,6 +276,35 @@ export async function readProjectsForPages(
     }
   }
   return out;
+}
+
+/**
+ * #4420: count of open asks addressed to the user, excluding snoozed/later,
+ * matching needsYou semantics for the Decisions badge.
+ */
+export async function countOpenDecisionsForUser(
+  env: Env,
+  who: UserCaller,
+  opts?: ReadOpts,
+): Promise<number> {
+  requestCallerOf(who);
+  const now = Date.now();
+  const r = await pageDb(env)
+    .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .where(
+      and(
+        listFilterSql(who, "all", false, undefined, undefined, true),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+        eq(artifactAsks.addressee, who.user.id),
+        eq(artifactAsks.open, 1),
+        sql`${artifacts.deletedAt} is null and ${artifacts.comments} = 1`,
+        sql`${artifactAsks.question} is not null and ${artifactAsks.asker} is not null and ${artifactAsks.askedAt} is not null`,
+        sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
+      ),
+    );
+  return r[0]?.n ?? 0;
 }
 
 export type InboxDecisionActorHint = {

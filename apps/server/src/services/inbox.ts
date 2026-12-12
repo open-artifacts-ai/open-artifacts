@@ -12,6 +12,7 @@ import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
 import {
+  countOpenDecisionsForUser,
   countPromotedInboxItems,
   type RequestCaller,
   readInboxUnreadUpdatesPage,
@@ -191,19 +192,12 @@ export async function openDecisionsCount(
   caller: Me,
   opts?: InboxOpts,
 ): Promise<number> {
-  const now = Date.now();
-  const r = await getDb(env)
-    .select({ n: sql<number>`count(distinct ${artifactAsks.commentId})` })
-    .from(artifactAsks)
-    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
-    .where(
-      and(
-        forMe(caller, opts),
-        sql`${artifactAsks.question} is not null and ${artifactAsks.asker} is not null and ${artifactAsks.askedAt} is not null`,
-        sql`not exists (select 1 from inbox_later l where l.user_id = ${caller.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${now})`,
-      ),
-    );
-  return r[0]?.n ?? 0;
+  const n = await countOpenDecisionsForUser(
+    env,
+    caller as Extract<RequestCaller, { kind: "user" }>,
+    opts,
+  );
+  return Math.min(n, NEEDS_YOU_MAX);
 }
 
 export { unreadUpdateCount };
