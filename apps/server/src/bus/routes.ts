@@ -95,6 +95,7 @@ import {
 } from "../services/bus.js";
 import { droppedToday } from "../services/follows.js";
 import { getSettings } from "../services/members.js";
+import { noteReferralStep } from "../services/referral-qualify.js";
 import { isSuspended, pausedResponse } from "../services/suspend.js";
 import { getUser } from "../services/users.js";
 import { hmacSign, sha256Hex } from "../util/crypto.js";
@@ -882,6 +883,7 @@ async function connect(c: Context<AppEnv>): Promise<Response> {
     if (first.meta.changes !== 1) return unauthorized();
     // #2479: a machine's first connect (no-op unless analytics is on).
     await noteMemberFirst(env, m.userId, "agent_connected", c.executionCtx);
+    noteReferralStep(env, m.userId, "connected_agent", c.executionCtx);
   } else if (m.lastUsedAt <= now - LAST_USED_MS)
     c.executionCtx.waitUntil(
       stmt(env.DB, TOUCH_MACHINE)
