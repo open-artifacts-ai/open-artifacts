@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.453.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.452.0...v0.453.0) (2026-12-12)
+
+
+### Features
+
+* **push:** APNs device registration and delivery bridge behind mobile.apns_push ([#4453](https://github.com/open-artifacts-ai/open-artifacts/issues/4453) Slice 2) ([#4477](https://github.com/open-artifacts-ai/open-artifacts/issues/4477)) ([4ee48e8](https://github.com/open-artifacts-ai/open-artifacts/commit/4ee48e88eb693848f7eefd080abeb1f794f004a9))
+
 ## [0.452.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.451.0...v0.452.0) (2026-12-12)
 
 
