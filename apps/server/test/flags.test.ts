@@ -143,6 +143,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
       "docs.images": false,
+      "onboarding.inspiration_v1": false,
       "viewer.top_nav_v2": false,
     });
   });
@@ -750,6 +751,7 @@ describe("GET /api/v1/me flags payload", () => {
       "share.panel_v2": false,
       "artifacts.relink_agent": false,
       "docs.images": false,
+      "onboarding.inspiration_v1": false,
       "viewer.top_nav_v2": false,
     });
     // Exactly the runtime flags, nothing else, on the wire.
