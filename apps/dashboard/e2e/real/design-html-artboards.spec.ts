@@ -6,7 +6,9 @@ import {
 import {
   DesignCommitSchema,
   DesignSnapshotSchema,
+  designHtmlServedPath,
   designPath,
+  R,
   viewerPath,
 } from "@oa/shared";
 import { APP, expect, test } from "./fixtures";
@@ -422,4 +424,260 @@ test.describe("Phone 390", () => {
       await client.close();
     }
   });
+});
+
+type Snapshot = ReturnType<typeof DesignSnapshotSchema.parse>;
+
+const readSnapshot = async (
+  page: import("@playwright/test").Page,
+  id: string,
+): Promise<Snapshot> =>
+  DesignSnapshotSchema.parse(
+    await (await page.request.get(designPath(id))).json(),
+  );
+
+const htmlSrcs = (snapshot: Snapshot): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const p of snapshot.native?.layout.value ?? [])
+    for (const b of p.boards)
+      if (b.kind === "html" && b.src) out[b.name] = b.src;
+  return out;
+};
+
+const fileText = async (
+  page: import("@playwright/test").Page,
+  id: string,
+  snapshot: Snapshot,
+  src: string,
+): Promise<string> => {
+  const stored = snapshot.native?.html?.value?.[src];
+  if (typeof stored === "string") return stored;
+  const served = designHtmlServedPath(snapshot.native, src);
+  if (!served) throw new Error(`Missing ${src}`);
+  const res = await page.request.get(
+    R.versionFile(id, snapshot.version, served),
+  );
+  expect(res.ok()).toBe(true);
+  return res.text();
+};
+
+const editorOf = (page: import("@playwright/test").Page) =>
+  page.locator("[data-design-source-pane] .cm-content");
+
+test("Edit source replaces one board's file @smoke", async ({
+  page,
+  member,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Uses Chrome input");
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(10_000);
+  const client = await connect(member.pat);
+  try {
+    const create = await client.callTool({
+      name: "design_create",
+      arguments: {
+        requestId: randomUUID(),
+        title: "Edit source",
+        html: `${board("Landing")}\n${board("Pricing")}`,
+      },
+    });
+    const { id } = DesignCommitSchema.parse(create.structuredContent);
+    const before = await readSnapshot(page, id);
+    const srcs = htmlSrcs(before);
+    const landingSrc = srcs.Landing as string;
+    const pricingSrc = srcs.Pricing as string;
+    const pricingBefore = await fileText(page, id, before, pricingSrc);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(viewerPath(id));
+    const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+    const landing = canvas.getByRole("region", { name: "Landing" });
+    const tool = page.locator('[data-design-tool="edit-source"]');
+    await expect(tool).toBeVisible();
+    await expect(tool).toBeDisabled();
+    await landing.locator("[data-html-shield]").click();
+    await expect(tool).toBeEnabled();
+    await tool.click();
+    const pane = page.locator("[data-design-source-pane]");
+    await expect(pane).toBeVisible();
+    await expect(pane.locator("[data-design-source-file]")).toHaveText(
+      landingSrc,
+    );
+    const apply = pane.locator("[data-design-source-apply]");
+    await expect(apply).toBeDisabled();
+    await expect(editorOf(page)).toBeVisible({ timeout: 30_000 });
+    await editorOf(page).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(
+      '<section data-artboard data-name="Landing" data-width="480" data-height="320"><h1>Replaced by source</h1></section>',
+    );
+    await expect(apply).toBeEnabled();
+    const saved = page.waitForResponse(
+      (r) =>
+        r.url().includes(designPath(id)) && r.request().method() === "POST",
+    );
+    await apply.click();
+    expect((await saved).ok()).toBe(true);
+    await expect
+      .poll(async () => {
+        const next = await readSnapshot(page, id);
+        return (await fileText(page, id, next, landingSrc)).includes(
+          "Replaced by source",
+        );
+      })
+      .toBe(true);
+    const after = await readSnapshot(page, id);
+    expect(after.version).toBe(before.version + 1);
+    expect(await fileText(page, id, after, pricingSrc)).toBe(pricingBefore);
+    await pane.locator("[data-design-source-close]").click();
+    await expect(pane).toHaveCount(0);
+    await expect(page.frameLocator("iframe").first().locator("h1")).toHaveText(
+      "Replaced by source",
+    );
+  } finally {
+    await client.close();
+  }
+});
+
+test("Inline text edit inside an active board", async ({
+  page,
+  member,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Uses Chrome input");
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(10_000);
+  const client = await connect(member.pat);
+  try {
+    const create = await client.callTool({
+      name: "design_create",
+      arguments: {
+        requestId: randomUUID(),
+        title: "Inline edit",
+        html: `${board("Landing")}\n${board("Pricing")}`,
+      },
+    });
+    const { id } = DesignCommitSchema.parse(create.structuredContent);
+    const before = await readSnapshot(page, id);
+    const srcs = htmlSrcs(before);
+    const landingSrc = srcs.Landing as string;
+    const pricingSrc = srcs.Pricing as string;
+    const pricingBefore = await fileText(page, id, before, pricingSrc);
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(viewerPath(id));
+    const canvas = page.getByRole("region", { name: "Canvas", exact: true });
+    const landing = canvas.getByRole("region", { name: "Landing" });
+    await landing.locator("[data-html-shield]").dblclick();
+    const hint = page.locator("[data-design-canvas-hint]");
+    await expect(hint).toHaveAttribute(
+      "data-design-canvas-hint",
+      "interactive",
+    );
+    const toggle = hint.locator("[data-design-inline-edit-toggle]");
+    await expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await expect(hint).toHaveAttribute("data-design-canvas-hint", "inline");
+    await expect(hint).toContainText("Inline edit");
+    const h1 = page.frameLocator("iframe").first().locator("h1");
+    // The frame stamps editable leaves once it has the mode message.
+    await expect(h1).toHaveAttribute("data-oa-inline-leaf", /.*/);
+    await h1.click();
+    await expect(h1).toHaveAttribute("contenteditable", "plaintext-only");
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText("Typed inline");
+    const saved = page.waitForResponse(
+      (r) =>
+        r.url().includes(designPath(id)) && r.request().method() === "POST",
+    );
+    await page.keyboard.press("Enter");
+    expect((await saved).ok()).toBe(true);
+    await expect
+      .poll(async () => {
+        const next = await readSnapshot(page, id);
+        return (await fileText(page, id, next, landingSrc)).includes(
+          "Typed inline",
+        );
+      })
+      .toBe(true);
+    const after = await readSnapshot(page, id);
+    expect(after.version).toBe(before.version + 1);
+    const text = await fileText(page, id, after, landingSrc);
+    expect(text).toContain('data-name="Landing"');
+    expect(await fileText(page, id, after, pricingSrc)).toBe(pricingBefore);
+  } finally {
+    await client.close();
+  }
+});
+
+test("Edit source conflict names artboards/<file>.html", async ({
+  page,
+  member,
+  browserName,
+}) => {
+  test.skip(browserName !== "chromium", "Uses Chrome input");
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(10_000);
+  const client = await connect(member.pat);
+  try {
+    const create = await client.callTool({
+      name: "design_create",
+      arguments: {
+        requestId: randomUUID(),
+        title: "Source conflict",
+        html: `${board("Landing")}\n${board("Pricing")}`,
+      },
+    });
+    const { id } = DesignCommitSchema.parse(create.structuredContent);
+    const path = designPath(id);
+    const first = await readSnapshot(page, id);
+    const landingSrc = htmlSrcs(first).Landing as string;
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await page.goto(viewerPath(id));
+    const landing = page
+      .getByRole("region", { name: "Canvas", exact: true })
+      .getByRole("region", { name: "Landing" });
+    await landing.locator("[data-html-shield]").click();
+    await page.locator('[data-design-tool="edit-source"]').click();
+    const pane = page.locator("[data-design-source-pane]");
+    await expect(pane).toBeVisible();
+    await expect(editorOf(page)).toBeVisible({ timeout: 30_000 });
+    await editorOf(page).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.insertText(
+      '<section data-artboard data-name="Landing" data-width="480" data-height="320"><h1>Mine</h1></section>',
+    );
+    // Another writer publishes first; keep the open page on the old version.
+    const stale = (url: URL) =>
+      url.pathname === path &&
+      url.searchParams.get("version") === String(first.version + 1);
+    await page.route(stale, () => {});
+    const other = await page.request.post(path, {
+      headers: { "X-OA-Request": "1" },
+      data: {
+        requestId: randomUUID(),
+        baseVersion: first.version,
+        changes: [
+          {
+            field: `html.${landingSrc.replace(/^artboards\//, "").replace(/\.html$/, "")}`,
+            revision: first.native?.html?.revision,
+            value:
+              '<section data-artboard data-name="Landing" data-width="480" data-height="320"><h1>Theirs</h1></section>',
+          },
+        ],
+      },
+    });
+    expect(other.ok()).toBe(true);
+    await pane.locator("[data-design-source-apply]").click();
+    const bar = page.locator(
+      '[data-design-save-error][data-error-kind="conflict"]',
+    );
+    await expect(bar).toBeVisible();
+    await expect(bar).toContainText(landingSrc);
+    await page.unroute(stale);
+    await bar.locator("[data-design-reload-latest]").click();
+    await expect(bar).toHaveCount(0);
+  } finally {
+    await client.close();
+  }
 });

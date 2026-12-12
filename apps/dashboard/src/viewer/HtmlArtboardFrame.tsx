@@ -205,6 +205,16 @@ export function HtmlArtboardFrame({
         else restore.current();
         return;
       }
+      // The runtime says hello once its listeners exist: a load event can come
+      // first, so a frame under load needs the mode again. Nothing is answered
+      // beyond the mode.
+      if (data.type === "hello" && inline?.on) {
+        frame.current.contentWindow?.postMessage(
+          { oa: 1, type: "inlineEdit.mode", active: true },
+          "*",
+        );
+        return;
+      }
       if (
         !inline?.on ||
         typeof data.type !== "string" ||
