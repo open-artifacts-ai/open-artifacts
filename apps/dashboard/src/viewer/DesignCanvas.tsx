@@ -3529,13 +3529,15 @@ export function DesignCanvas({
             </span>
           </div>
         )}
-        <div className="absolute top-3 right-4 z-30">
-          <DesignZoom
-            scale={viewport.scale}
-            zoom={zoom}
-            fit={() => setCamera(undefined)}
-          />
-        </div>
+        {!(htmlEnabled && !compact) && (
+          <div className="absolute top-3 right-4 z-30">
+            <DesignZoom
+              scale={viewport.scale}
+              zoom={zoom}
+              fit={() => setCamera(undefined)}
+            />
+          </div>
+        )}
         <p
           title={selectionPath.join(" / ")}
           className="pointer-events-none absolute top-4 left-4 z-20 max-w-[60%] truncate text-xs text-muted-foreground"
@@ -3625,7 +3627,14 @@ export function DesignCanvas({
               )}
           </div>
         )}
-        <div className="absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm">
+        <div
+          className={
+            htmlEnabled && !compact
+              ? "oa-float-pill absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 -translate-x-1/2"
+              : "absolute bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-1/2 z-30 flex -translate-x-1/2 rounded-xl border border-border bg-card p-1 shadow-sm"
+          }
+          data-design-float-pill={htmlEnabled && !compact ? "" : undefined}
+        >
           {compact ? (
             <>
               <DesignReviewButton
@@ -3720,6 +3729,20 @@ export function DesignCanvas({
               addElementDisabled={!!commands.addLayer.disabledReason}
               hand={hand}
               setHand={setHand}
+              chrome={
+                htmlEnabled
+                  ? {
+                      zoom: (
+                        <DesignZoom
+                          variant="pill"
+                          scale={viewport.scale}
+                          zoom={zoom}
+                          fit={() => setCamera(undefined)}
+                        />
+                      ),
+                    }
+                  : undefined
+              }
             />
           )}
         </div>

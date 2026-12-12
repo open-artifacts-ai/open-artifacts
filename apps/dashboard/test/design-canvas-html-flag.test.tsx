@@ -359,3 +359,35 @@ it("flag off: the placeholder is not a button and there is no count hint", () =>
     expect(container.querySelector(hook)).toBeNull();
   expect(container.querySelector("button[data-html-placeholder]")).toBeNull();
 });
+
+const PILL = "[data-design-float-pill]";
+
+it("draws the floating pill with Select, Hand and zoom in order when both flags are on", () => {
+  const { container } = mount(
+    { "design.enabled": true, [DESIGN_HTML_ARTBOARDS_FLAG]: true },
+    "current",
+  );
+  const pill = container.querySelector(PILL) as HTMLElement;
+  expect(pill.classList.contains("oa-float-pill")).toBe(true);
+  const select = screen.getByRole("button", { name: "Select" });
+  const hand = screen.getByRole("button", { name: /Pan Canvas/ });
+  const zoom = screen.getByRole("button", { name: /^Canvas zoom/ });
+  for (const button of [select, hand, zoom]) {
+    expect(pill.contains(button)).toBe(true);
+  }
+  const order = (a: Node, b: Node) =>
+    a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING;
+  expect(order(select, hand)).toBeTruthy();
+  expect(order(hand, zoom)).toBeTruthy();
+  expect(container.querySelector("[data-design-tool='present']")).toBeNull();
+  expect(screen.getByRole("group", { name: "Canvas controls" })).toBeTruthy();
+});
+
+it("keeps the top-right zoom and the old pill when the html flag is off", () => {
+  const { container } = mount({ "design.enabled": true }, "current");
+  expect(container.querySelector(PILL)).toBeNull();
+  expect(container.querySelector(".oa-float-pill")).toBeNull();
+  expect(container.querySelector(".absolute.top-3.right-4")).not.toBeNull();
+  expect(container.querySelector("[data-design-tool]")).toBeNull();
+  expect(screen.getByRole("button", { name: "Pan Canvas" })).toBeTruthy();
+});

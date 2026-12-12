@@ -121,10 +121,12 @@ export function DesignZoom({
   scale,
   zoom,
   fit,
+  variant,
 }: {
   scale: number;
   zoom: (factor: number) => void;
   fit: () => void;
+  variant?: "pill";
 }) {
   const percent = Math.max(1, Math.round(scale * 100));
   const modifier = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
@@ -156,14 +158,26 @@ export function DesignZoom({
       }}
     >
       <PopoverTrigger asChild>
-        <Button
-          ref={trigger}
-          variant="outline"
-          aria-label={`Canvas zoom ${percent}%`}
-          className="min-w-24 justify-between bg-card tabular-nums"
-        >
-          {percent}% <ChevronDown />
-        </Button>
+        {variant === "pill" ? (
+          <button
+            ref={trigger}
+            type="button"
+            aria-label={`Canvas zoom ${percent}%`}
+            data-design-zoom
+            className="oa-fb-btn tabular-nums"
+          >
+            {percent}% <ChevronDown aria-hidden="true" />
+          </button>
+        ) : (
+          <Button
+            ref={trigger}
+            variant="outline"
+            aria-label={`Canvas zoom ${percent}%`}
+            className="min-w-24 justify-between bg-card tabular-nums"
+          >
+            {percent}% <ChevronDown />
+          </Button>
+        )}
       </PopoverTrigger>
       <PopoverContent
         onEscapeKeyDown={(event) => {
