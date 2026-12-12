@@ -63,10 +63,6 @@ import { z } from "zod";
  * `share.panel_v2`: the redesigned Share panel (#4281): 2-column people rows
  * with names, handles and guest tooltips, compact role dropdowns, plain-English
  * interactive page permissions, and a sticky Copy link footer.
- * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
- * on the content host, chunked MCP upload, and the import skill v2 runtime
- * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
- * closed and `/skill/import.md` does not advertise the runtime.
  * `artifacts.relink_agent`: click-to-relink the page's linked agent from the
  * TitleBar publisher chip without republishing (#4286). Off, the PUT
  * R.artifactLinkedAgent route 404s and the UI shows the existing read-only
@@ -75,6 +71,11 @@ import { z } from "zod";
  * examples, copy prompts, role-tailored pills, and a 3-step First-Run Quest
  * on the empty Library (#4424). Off, the existing empty Library and
  * GetStarted checklist render identically with zero changes.
+ *
+ * `artifacts.react_runtime`: the first-party `/_oa/react-v1/` React runtime
+ * on the content host, chunked MCP upload, and the import skill v2 runtime
+ * recipe (#4263). Off, `/_oa/react-v1/*` and the chunked upload tools fail
+ * closed and `/skill/import.md` does not advertise the runtime.
  */
 export const FLAG_SLUG_URLS = "artifacts.slug_urls" as const;
 /** Runtime flag key for legal e-signing (#4005). */
@@ -110,14 +111,14 @@ export const LIBRARY_PINS_FLAG = "library.pins" as const;
 export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 /** Runtime flag key for redesigned Share panel (#4281). */
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
-/** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
-export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 /** Runtime flag key for click-to-relink agent on published pages (#4286). */
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 /** Runtime flag key for inline images in Docs (#4400). */
 export const DOCS_IMAGES_FLAG = "docs.images" as const;
 /** Runtime flag key for first-run Inspiration Shelf & activation (#4424). */
 export const ONBOARDING_INSPIRATION_FLAG = "onboarding.inspiration_v1" as const;
+/** Runtime flag key for the first-party React runtime, chunked MCP upload and import skill v2 (#4263). */
+export const REACT_RUNTIME_FLAG = "artifacts.react_runtime" as const;
 
 export const RUNTIME_FLAGS = [
   "design.enabled",

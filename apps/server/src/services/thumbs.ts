@@ -90,8 +90,15 @@ const isBudgetError = (e: unknown) =>
  * page's canvas; html is ready once loaded with the runtime installed (the
  * capture renders top level, with no shell, so the runtime sends no hello).
  */
-const HTML_READY =
-  'document.readyState === "complete" && "openArtifacts" in window';
+// #4263: a page on the first-party React runtime (/_oa/react-v1/boot.js) is
+// blank until boot mounts it and sets <html data-oa-ready>; wait for that, but
+// no longer than REACT_READY_MS after navigation start (then shoot as it is).
+const REACT_READY_MS = 6_000;
+export const HTML_READY =
+  'document.readyState === "complete" && "openArtifacts" in window' +
+  " && (!document.querySelector('script[src*=\"/_oa/react-v1/\"]')" +
+  ' || document.documentElement.hasAttribute("data-oa-ready")' +
+  ` || performance.now() > ${REACT_READY_MS})`;
 const READY: Record<string, string> = {
   html: HTML_READY,
   slides: HTML_READY,

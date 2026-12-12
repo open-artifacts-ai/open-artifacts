@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.443.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.443.0...v0.443.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **dashboard:** memory drag pill, active upload progress, Memory rail badge ([#4441](https://github.com/open-artifacts-ai/open-artifacts/issues/4441), [#4442](https://github.com/open-artifacts-ai/open-artifacts/issues/4442), [#4383](https://github.com/open-artifacts-ai/open-artifacts/issues/4383)) ([#4450](https://github.com/open-artifacts-ai/open-artifacts/issues/4450)) ([c2121c9](https://github.com/open-artifacts-ai/open-artifacts/commit/c2121c9a550b285f69eb178a9921262895f11149))
+
+## [0.443.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.442.0...v0.443.0) (2026-12-12)
+
+
+### Features
+
+* **react-runtime:** first-party /_oa/react-v1 runtime bundle ([#4263](https://github.com/open-artifacts-ai/open-artifacts/issues/4263) Slice 1) ([#4425](https://github.com/open-artifacts-ai/open-artifacts/issues/4425)) ([1f9a74a](https://github.com/open-artifacts-ai/open-artifacts/commit/1f9a74a55ba4462717868c2ef95d02e7ce26ec05))
+
 ## [0.442.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.441.0...v0.442.0) (2026-12-12)
 
 

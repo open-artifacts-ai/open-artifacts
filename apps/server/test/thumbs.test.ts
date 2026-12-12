@@ -36,6 +36,7 @@ import {
   captureContinue,
   captureDesignBoard,
   captureThumbnail,
+  HTML_READY,
   THUMB,
   type ThumbResult,
 } from "../src/services/thumbs.js";
@@ -1691,5 +1692,39 @@ describe("SVG thumbnails (#4263)", () => {
     const f = fake();
     expect(await capture(id, 1, f, flagOn(f))).toBe("skipped");
     expect(f.launched).toBe(0);
+  });
+});
+
+// #4263: pages on /_oa/react-v1 are blank until boot sets data-oa-ready.
+describe("html readiness for react-v1 pages", () => {
+  const ready = (o: {
+    react: boolean;
+    attr: boolean;
+    now?: number;
+    complete?: boolean;
+  }) =>
+    new Function("document", "window", "performance", `return ${HTML_READY}`)(
+      {
+        readyState: o.complete === false ? "loading" : "complete",
+        querySelector: (q: string) =>
+          o.react && q.includes("/_oa/react-v1/") ? {} : null,
+        documentElement: {
+          hasAttribute: (a: string) => o.attr && a === "data-oa-ready",
+        },
+      },
+      { openArtifacts: {} },
+      { now: () => o.now ?? 100 },
+    );
+
+  it("leaves other html pages unchanged", () => {
+    expect(ready({ react: false, attr: false })).toBe(true);
+    expect(ready({ react: false, attr: false, complete: false })).toBe(false);
+  });
+  it("waits for data-oa-ready on a react-v1 page", () => {
+    expect(ready({ react: true, attr: false })).toBe(false);
+    expect(ready({ react: true, attr: true })).toBe(true);
+  });
+  it("gives up waiting after a bounded time", () => {
+    expect(ready({ react: true, attr: false, now: 7_000 })).toBe(true);
   });
 });

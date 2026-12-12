@@ -17,6 +17,10 @@ const ON = {
   PLAN: "paid",
   FEATURES: "spaces",
 } as unknown as Env;
+const FLAGS_ON = {
+  ...(ON as object),
+  FLAG_OVERRIDES: "folders.enabled=1,memory.enabled=1",
+} as unknown as Env;
 const AGENT = { name: "Scout", version: "1.0" } as never;
 const PROJECT_KEY = "github.com/acme/app";
 
@@ -171,5 +175,42 @@ describe("Memory move: owner sealed-to-sealed (#4383)", () => {
     expect(moveRes.status).toBe(403);
     const err = await errOf(moveRes);
     expect(err.code).toBe("sealed_folder");
+  });
+
+  // #4446 acceptance line 1 only: the folder detail returns the items map for a
+  // project subfolder. This moves the artifact with the plain folder-move route;
+  // it does not cover the real memory move or demote flow (line 2 waits on Leo's decision).
+  it("project folder detail returns the items map with pending approval metadata (#4446 line 1)", async () => {
+    const { user, cookie } = await person("mv4446");
+    const { proj, globalItem } = await setupMemory(user);
+    const app = createApp();
+
+    const moved = await api(app, R.moveArtifactFolder(globalItem.id), cookie, {
+      method: "POST",
+      body: { folderId: proj.folderId },
+    });
+    expect(moved.status).toBe(200);
+    await env.DB.prepare(
+      `insert into memory_always_on_proposals
+         (id, user_id, artifact_id, version, title, ask_artifact_id, thread_id, comment_id, status, created_at)
+       values (?1, ?2, ?3, 1, 'pending rule', ?3, 'thread-4446', 'comment-4446', 'pending', ?4)`,
+    )
+      .bind(newId(), user.id, globalItem.id, Date.now())
+      .run();
+
+    const res = await api(app, R.folder(proj.folderId), cookie, {}, FLAGS_ON);
+    expect(res.status).toBe(200);
+    const detail = (await res.json()) as {
+      memory?: {
+        scope: string;
+        items?: Record<string, Record<string, unknown>>;
+      };
+    };
+    expect(detail.memory?.scope).toBe("project");
+    expect(detail.memory?.items?.[globalItem.id]).toMatchObject({
+      alwaysOnPending: true,
+      pendingAskArtifactId: globalItem.id,
+      pendingAskThreadId: "thread-4446",
+    });
   });
 });
