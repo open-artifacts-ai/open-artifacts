@@ -136,8 +136,13 @@ describe("broker ticket", () => {
   });
 
   test("platform principals", () => {
-    expect(PLATFORM_PRINCIPAL_IDS).toEqual(["i000000admin", "i00000signup"]);
+    expect(PLATFORM_PRINCIPAL_IDS).toEqual([
+      "i000000admin",
+      "i00000signup",
+      "i0000gateway",
+    ]);
     expect(isPlatformPrincipalId("i000000admin")).toBe(true);
+    expect(isPlatformPrincipalId("i0000gateway")).toBe(true);
     expect(isPlatformPrincipalId("iabcdefghijk")).toBe(false);
   });
 });

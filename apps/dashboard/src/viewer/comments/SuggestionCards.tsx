@@ -12,6 +12,7 @@ import type {
   DocSuggestionsContextValue,
   ResolvedSuggestionItem,
 } from "../doc/DocSuggestionsContext";
+import type { SlideRailSuggestion } from "../slides/slideSuggestions";
 import { versionDate } from "../versionDate";
 import { initials } from "./AuthorFace";
 import { scrollWithin } from "./keepScroll";
@@ -238,6 +239,7 @@ export function SuggestionCard({
   api: CommentsApi;
   docSuggestions: DocSuggestionsContextValue;
 }) {
+  const slide = (suggestion as Partial<SlideRailSuggestion>).slide ?? null;
   const [replyText, setReplyText] = useState("");
   const [replyError, setReplyError] = useState<string | null>(null);
   const [undoError, setUndoError] = useState<string | null>(null);
@@ -390,7 +392,11 @@ export function SuggestionCard({
       suggestion.suggestionId,
       suggestion.authorId,
     );
-    if (!ok) return;
+    if (!ok) {
+      // #4232: a slide suggestion whose element or text changed since can't apply.
+      if (slide) setUndoError("Can't apply because the slide changed since.");
+      return;
+    }
     resolveThreads(toResolve);
   };
 
@@ -412,7 +418,11 @@ export function SuggestionCard({
       suggestion.authorId,
     );
     if (!ok) {
-      setUndoError("Can't undo because later edits changed this text.");
+      setUndoError(
+        slide
+          ? "Can't undo because later edits changed this slide."
+          : "Can't undo because later edits changed this text.",
+      );
       return;
     }
     const batch = pendingResolveBatches.get(batchKey);
@@ -463,6 +473,8 @@ export function SuggestionCard({
 
   const replies = pairedThreads
     .flatMap((t) => t.comments)
+    // A slide suggestion's root comment is the card itself, not a reply (#4232).
+    .filter((c) => !slide || c.id !== slide.rootCommentId)
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   return (
@@ -474,6 +486,7 @@ export function SuggestionCard({
       data-suggestion-card={suggestion.suggestionId}
       data-suggestion-author={suggestion.authorId}
       data-suggestion-kind={suggestion.kind}
+      data-slide-suggestion={slide ? slide.op : undefined}
       data-suggestion-resolved={resolvedOutcome}
     >
       <div className="oa-sug-head">
@@ -506,7 +519,34 @@ export function SuggestionCard({
           )
         }
       >
-        {suggestion.kind === "replace" ? (
+        {slide ? (
+          <>
+            <strong>{slide.context}:</strong>{" "}
+            {slide.op === "text" ? (
+              <>
+                {suggestion.deletedText && (
+                  <span className="oa-sug-del">{suggestion.deletedText}</span>
+                )}
+                {suggestion.deletedText && suggestion.insertedText && " "}
+                {suggestion.insertedText && (
+                  <span className="oa-sug-ins">{suggestion.insertedText}</span>
+                )}
+              </>
+            ) : slide.op === "delete" ? (
+              <>
+                {slide.change}
+                {suggestion.deletedText && (
+                  <>
+                    {" "}
+                    <span className="oa-sug-del">{suggestion.deletedText}</span>
+                  </>
+                )}
+              </>
+            ) : (
+              slide.change
+            )}
+          </>
+        ) : suggestion.kind === "replace" ? (
           <>
             <strong>Replace:</strong> &ldquo;
             <span className="oa-sug-del">{suggestion.deletedText}</span>&rdquo;
