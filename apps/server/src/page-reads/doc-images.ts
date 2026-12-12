@@ -1,6 +1,7 @@
 import { isId, newId } from "@oa/shared";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logError } from "../log.js";
 
 const MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -123,4 +124,84 @@ export async function getDocImage(
     mime: obj.httpMetadata?.contentType ?? "application/octet-stream",
     size: obj.size,
   };
+}
+
+const DOC_IMAGE_URL_RE =
+  /\/api\/v1\/artifacts\/([\w-]+)\/doc\/images\/([\w-]+)/g;
+
+function extractImageIds(sourceId: string, content: string): Set<string> {
+  const ids = new Set<string>();
+  for (const m of content.matchAll(DOC_IMAGE_URL_RE)) {
+    if (m[1] === sourceId && m[2]) ids.add(m[2]);
+  }
+  return ids;
+}
+
+export type ImageIdMap = ReadonlyMap<string, string>;
+
+const COPY_CONCURRENCY = 5;
+
+export async function copyDocImages(
+  env: Env,
+  sourceId: string,
+  newArtifactId: string,
+  contents: readonly string[],
+): Promise<{ map: ImageIdMap; copiedKeys: string[] }> {
+  const ids = new Set<string>();
+  for (const c of contents) {
+    for (const id of extractImageIds(sourceId, c)) ids.add(id);
+  }
+  if (ids.size === 0) return { map: new Map(), copiedKeys: [] };
+
+  const map = new Map<string, string>();
+  const copiedKeys: string[] = [];
+  const queue = [...ids];
+  let pos = 0;
+
+  async function work() {
+    while (pos < queue.length) {
+      const oldId = queue[pos++];
+      const srcKey = r2Key(sourceId, oldId);
+      const obj = await env.FILES.get(srcKey).catch(() => null);
+      if (!obj) {
+        logError("copy_doc_image_missing", { sourceId, imageId: oldId });
+        continue;
+      }
+      const meta = obj.customMetadata;
+      if (meta?.artifactId && meta.artifactId !== sourceId) continue;
+      const data = new Uint8Array(await obj.arrayBuffer());
+      const newImageId = newId();
+      const dstKey = r2Key(newArtifactId, newImageId);
+      await env.FILES.put(dstKey, data, {
+        httpMetadata: {
+          contentType:
+            obj.httpMetadata?.contentType ?? "application/octet-stream",
+        },
+        customMetadata: { artifactId: newArtifactId },
+      });
+      map.set(oldId, newImageId);
+      copiedKeys.push(dstKey);
+    }
+  }
+
+  const workers = Array.from(
+    { length: Math.min(COPY_CONCURRENCY, queue.length) },
+    () => work(),
+  );
+  await Promise.all(workers);
+  return { map, copiedKeys };
+}
+
+export function rewriteDocImageContent(
+  content: string,
+  sourceId: string,
+  newArtifactId: string,
+  map: ImageIdMap,
+): string {
+  return content.replace(DOC_IMAGE_URL_RE, (match, artId, imgId) => {
+    if (artId !== sourceId) return match;
+    const newImgId = map.get(imgId);
+    if (!newImgId) return match;
+    return `/api/v1/artifacts/${newArtifactId}/doc/images/${newImgId}`;
+  });
 }
