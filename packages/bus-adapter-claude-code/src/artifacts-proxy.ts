@@ -1247,13 +1247,22 @@ export class ArtifactsMcpProxy {
         if (st.late) return { kind };
         const controller = new AbortController();
         st.client = { close: () => controller.abort() };
-        const proof = await bindPiArtifacts(
+        const r = await bindPiArtifacts(
           session,
           this.url.origin,
-          (key) => this.proofFor(key),
+          (key) => {
+            // #4463: known once the host named its generation.
+            seen.key = key;
+            return this.proofFor(key);
+          },
           controller.signal,
         );
-        return proof && !st.late ? { kind, proof } : { kind };
+        if (r.proof && seen.key !== undefined) {
+          this.confirmed.add(seen.key);
+          return st.late ? { kind } : { kind, proof: r.proof };
+        }
+        if (r.refused && seen.key !== undefined) this.refuse(seen.key, seen);
+        return { kind };
       }
       kind = session.hello.kind;
       onKind(kind);
