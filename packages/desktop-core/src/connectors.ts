@@ -287,7 +287,10 @@ export function resolveConnectorConfigPath(
       return pathApi.join(homeDir, ".codex", "config.toml");
 
     case "antigravity":
-      return pathApi.join(homeDir, ".gemini", "antigravity", "mcp_config.json");
+      // Antigravity reads its user-level servers from here (`agy mcp add`
+      // writes it); ~/.gemini/antigravity/mcp_config.json is the older path
+      // it no longer reads.
+      return pathApi.join(homeDir, ".gemini", "config", "mcp_config.json");
 
     case "chatgpt":
     case "pi":
