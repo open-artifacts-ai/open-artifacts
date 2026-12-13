@@ -68,7 +68,15 @@ export function mountApns(app: AppType): void {
 
   app.delete("/api/v1/me/push/apns/:id", async (c) => {
     const user = apnsUser(c);
-    if (!(await removeApnsDevice(c.env, user.id, c.req.param("id"))))
+    const tokenId = c.get("authMethod") === "pat" ? c.var.tokenId : null;
+    if (
+      !(await removeApnsDevice(
+        c.env,
+        user.id,
+        c.req.param("id"),
+        tokenId ?? null,
+      ))
+    )
       throw new ApiError("not_found", "Not found");
     return c.body(null, 204);
   });
