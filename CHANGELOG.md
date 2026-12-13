@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.476.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.475.0...v0.476.0) (2026-12-13)
+
+
+### Features
+
+* **sharing:** add the cross-instance inbox, viewer and home confirmation ([#4634](https://github.com/open-artifacts-ai/open-artifacts/issues/4634)) ([9044917](https://github.com/open-artifacts-ai/open-artifacts/commit/904491769aea673995d09620421f00c823a6baba))
+
 ## [0.475.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.474.0...v0.475.0) (2026-12-13)
 
 
