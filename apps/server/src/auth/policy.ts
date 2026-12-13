@@ -59,7 +59,7 @@ export type PolicyAction =
   | "anonId"
   /** MCP data tools on an artifact without the db capability (B14, narrowed). */
   | "data.seed"
-  /** #4201: read comments, asks, and page chat: non-viewer grants, editors+, or inherited comment access. */
+  /** #4201: read comments and asks: non-viewer grants, editors+, or inherited comment access. */
   | "comments.read"
   /** #682: comment, reply, resolve and reopen; edit and delete (the handler: one's own, or an editor's). */
   | "comments.write"
@@ -207,12 +207,6 @@ export type CanCtx = {
  */
 export const capsReads = (cap: CapReason | null | undefined): boolean =>
   cap === "guest" || cap === "restricted";
-
-/** Chat bindings address the artifact owner's bus, including in a shared space. */
-export const canSelectChatAgent = (
-  user: { id: string },
-  artifact: { ownerId: string },
-): boolean => artifact.ownerId === user.id;
 
 /** Live telemetry streams address the artifact owner's StreamHub, including in a shared space (#3998). */
 export const canConfigureStreams = (
@@ -542,7 +536,7 @@ export function can(
     case "comments.read":
       // #4201: A pure Viewer grant (direct or folder share with role="viewer"
       // and no inherited space/team/public comment access) cannot read
-      // comments, asks, or chat. Fail closed when inputs were not loaded.
+      // comments or asks. Fail closed when inputs were not loaded.
       if (level !== "viewer") return true;
       if (
         ctx.shareRole === undefined ||

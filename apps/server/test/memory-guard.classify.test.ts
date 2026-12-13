@@ -170,9 +170,8 @@ describe("memory guard tool classification (#1218)", () => {
       if ("exempt" in e) expect(e.exempt.length).toBeGreaterThan(10);
   });
 
-  it("guards chat, asks, data and uploads on a memory item", () => {
+  it("guards asks, data and uploads on a memory item", () => {
     for (const t of [
-      "post_chat",
       "place_ask",
       "remove_ask_slot",
       "artifact_data_set",
@@ -329,7 +328,6 @@ describe("memory guard route classification (#1218)", () => {
 
   it("guards the memory-specific writes on a memory item", () => {
     for (const k of [
-      "POST /api/v1/artifacts/:id/chat",
       "PUT /api/v1/artifacts/:id/ask-slots/:key",
       "PUT /api/v1/artifacts/:id/data",
       "POST /api/v1/artifacts/:id/doc/ops",

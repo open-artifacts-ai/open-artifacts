@@ -30,6 +30,7 @@ import {
   summarizeOversizedArtifact,
 } from "../mcp/size-budget.js";
 import {
+  artifactColumns,
   asksForMeSql,
   attachmentFilterSql,
   folderRefsBatch,
@@ -52,7 +53,6 @@ import {
   toSummary,
 } from "./artifacts.js";
 import { isAttachmentsEnabled } from "./attachments.js";
-import { isPageChatEnabled } from "./chat.js";
 import { isDesignEnabled } from "./design-enabled.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
 import { isSlidesEnabled } from "./slides.js";
@@ -530,7 +530,7 @@ export function searchQuery(
   // page-read-ok: fragment the select is built here and completed by the .where(listFilterSql(...)) in the return statement of the same function
   const base = getDb(env)
     .select({
-      a: artifacts,
+      a: artifactColumns,
       ownerEmail: users.email,
       lastPub: lastPublisherSql,
       ownerName: users.name,
@@ -696,8 +696,6 @@ export async function search(
     row: { copiedFromId: string | null; description: string | null };
     out: SearchHit;
   }[] = [];
-  // #3947: page chat is a runtime flag; resolve it once for every hit.
-  const pageChat = await isPageChatEnabled(env, caller);
   for (const [idx, r] of page.entries()) {
     const { level } = r;
     if (!level) continue;
@@ -714,7 +712,6 @@ export async function search(
         caller,
       ),
       level,
-      pageChat,
     );
     out.lastAgent = shownLastAgent(r.lastPub, caller, lastFaces);
     if (
@@ -733,7 +730,6 @@ export async function search(
       r.space?.rank ?? 0,
       r.commenterPath === 1,
       r.sealed === 1,
-      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     if (folderRefsMap && r.a.folderId && r.a.spaceId) {

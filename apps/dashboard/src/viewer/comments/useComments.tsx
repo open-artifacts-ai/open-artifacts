@@ -6,8 +6,6 @@ import type {
 } from "@oa/shared";
 import {
   createContext,
-  type Dispatch,
-  type SetStateAction,
   useCallback,
   useContext,
   useEffect,
@@ -36,7 +34,6 @@ import {
   type Positions,
 } from "./model";
 import { draftBadge, threadBadge } from "./pinBadge";
-import { chatIsOff, useChat } from "./useChat";
 
 type Bridge = ReturnType<typeof createBridge>;
 
@@ -59,16 +56,11 @@ export type PinPoint = Exclude<
 };
 /** #4540: a pin placed on a Design artboard (fractions of the board). */
 export type BoardPin = { artboardId: string; x: number; y: number };
-/** A comment being started: on selected text, or on a placed pin (the server stamps the pin's contentHash). */
-export type PanelView = "comments" | "decisions" | "chat";
-/** A piece of state the shell owns, so it outlives a version swap (#3821). */
+export type PanelView = "comments" | "decisions";
+/** A piece of state the shell owns, so it outlives a version swap. */
 export type Held<T> = [T, (v: T) => void];
-/** #3821: the chat box's unsent words; each edit gets a new id, so a send clears only the draft it sent. */
-export type ChatDraft = { text: string; id: number; sending?: boolean };
-export type HeldChatDraft = [ChatDraft, Dispatch<SetStateAction<ChatDraft>>];
-let draftSeq = 0;
-export const emptyChatDraft = (): ChatDraft => ({ text: "", id: ++draftSeq });
 
+/** Start a comment on selected text or a pin. The server stamps the pin's contentHash. */
 export type Draft =
   | { anchor: SelectionAnchor; version?: number }
   | { pin: PinPoint }
@@ -81,17 +73,9 @@ export type CommentsApi = {
   enabled: boolean;
   /** False while this layer is a hidden live-version preload (`ArtifactShell`). */
   shown?: boolean;
-  chatEnabled?: boolean;
-  chatOwner?: boolean;
-  chatOwnerName?: string;
-  /** The page owner's user id: only the owner's own messages are bubbles (#3830). */
-  chatOwnerId?: string;
-  /** The signed-in viewer's user id (null when signed out): a chat message is the viewer's own when its author id is this. */
   viewerId?: string | null;
   /** The signed-in viewer's display name (null when signed out). */
   viewerName?: string | null;
-  /** #3825: signed in, not a guest, and the server says this caller may write in the chat (`can.chat`). */
-  chatCanWrite?: boolean;
   canComment: boolean;
   /** Owner or editor, signed in: may @mention agents (the server refuses anyone else). */
   canMention: boolean;
@@ -178,17 +162,6 @@ export type CommentsApi = {
   /** #2381: the pane shows the comments, or the decided asks. */
   view: PanelView;
   setView: (v: PanelView) => void;
-  /** The chat box's unsent words; the shell keeps them across a version swap (#3821). */
-  chatText: string;
-  setChatText: (v: string) => void;
-  /** Id of the current draft; a send hands it back to clearChatDraft. */
-  chatDraftId: number;
-  /** Empty the draft only if it is still the one with this id. */
-  clearChatDraft: (id: number) => void;
-  /** The draft with this id has a send in flight (held by the shell, so it outlives a panel swap). */
-  chatSending: boolean;
-  /** Mark or unmark the draft with this id as sending; a newer draft is left alone. */
-  markChatSending: (id: number, sending: boolean) => void;
   /** Every decided ask of the artifact, newest decision first. */
   decisions: readonly Decision[];
   /** The decision whose thread is open in place (its "← Decisions" back row), if any. */
@@ -315,28 +288,18 @@ export function useCommentsController({
   suspendSelection = false,
   activeState,
   viewState,
-  chatTextState,
-  hasDocSuggestions = false,
 }: {
-  /** True when doc suggestions keep the Comments pane active even if comments are disabled. */
-  hasDocSuggestions?: boolean;
   /** #4143: suspend text-selection comment triggers while inline editing is active. */
   suspendSelection?: boolean;
-  /**
-   * #3821: the shell keeps the chosen tab, active thread and chat box's unsent
-   * words, so a new version's layer (a fresh controller) does not reset them.
-   */
   shown?: boolean;
   activeState?: Held<string | null>;
   viewState?: Held<PanelView>;
-  chatTextState?: HeldChatDraft;
   /** #2590: the viewer is a signed-in guest (outside the team). */
   outsider?: boolean;
   /** #2019: the comment box may open beside the flag (not a phone sheet or full screen). */
   besideOk?: boolean;
   /** The signed-in viewer's name, for the initials on the flag being placed. */
   viewerName?: string | null;
-  /** The signed-in viewer's user id, for telling their own chat messages. */
   viewerId?: string | null;
   pinFormat?: PinFormat | null;
   contentHash?: string | null;
@@ -356,7 +319,7 @@ export function useCommentsController({
   locateArtboard?: (id: string) => void;
 }): CommentsApi {
   const id = artifact.id;
-  // #4201: a Viewer without comments.read never fetches comments, chat, or
+  // #4201: a Viewer without comments.read never fetches comments or
   // asks, and receives no comment marks or panel.
   const mayRead = canReadComments(artifact);
   // Absent `comments`: a server without them (older than #1496): nothing to show.
@@ -400,38 +363,8 @@ export function useCommentsController({
   const [heldQuote, setHeldQuote] = useState<SelectionAnchor | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const ownView = useState<PanelView>("comments");
-  const ownChatText = useState(emptyChatDraft);
   const [selectedView, setView] = viewState ?? ownView;
-  const [chatDraft, setChatDraft] = chatTextState ?? ownChatText;
-  const chatText = chatDraft.text;
-  const chatDraftId = chatDraft.id;
-  const setChatText = useCallback(
-    (text: string) => setChatDraft({ text, id: ++draftSeq }),
-    [setChatDraft],
-  );
-  const chatSending = chatDraft.sending === true;
-  const markChatSending = useCallback(
-    (id: number, sending: boolean) =>
-      setChatDraft((d) => (d.id === id ? { ...d, sending } : d)),
-    [setChatDraft],
-  );
-  const clearChatDraft = useCallback(
-    (sent: number) =>
-      setChatDraft((d) => (d.id === sent ? emptyChatDraft() : d)),
-    [setChatDraft],
-  );
-  const wantsChat = !isEmbed() && mayRead && artifact.chat === true;
-  const chatState = useChat(id, wantsChat ? "watch-setting" : "off");
-  const chatEnabled = wantsChat && !chatIsOff(chatState.error);
-  const hasCommentsPane = enabled || (mayRead && hasDocSuggestions);
-  const view =
-    !hasCommentsPane && chatEnabled
-      ? "chat"
-      : selectedView === "chat" && !chatEnabled
-        ? "comments"
-        : selectedView === "decisions" && !enabled
-          ? "comments"
-          : selectedView;
+  const view = !enabled ? "comments" : selectedView;
   const [openDecision, setOpenDecision] = useState<string | null>(null);
   const decisions = useMemo(() => decisionsOf(all ?? []), [all]);
   const [guestName, setGuestName] = useState("");
@@ -838,11 +771,6 @@ export function useCommentsController({
     () => ({
       enabled,
       shown,
-      chatEnabled,
-      chatOwner: authed && !outsider && artifact.access === "owner",
-      chatCanWrite: authed && !outsider && (artifact.can?.chat ?? false),
-      chatOwnerName: artifact.owner.name ?? artifact.owner.email ?? "the owner",
-      chatOwnerId: artifact.owner.id,
       viewerId,
       viewerName,
       canComment: mayComment,
@@ -916,12 +844,6 @@ export function useCommentsController({
       setShowResolved,
       view,
       setView,
-      chatText,
-      setChatText,
-      chatDraftId,
-      clearChatDraft,
-      chatSending,
-      markChatSending,
       decisions,
       openDecision,
       setOpenDecision,
@@ -946,16 +868,13 @@ export function useCommentsController({
     [
       enabled,
       shown,
-      chatEnabled,
       viewerId,
       viewerName,
-      artifact.owner,
       mayComment,
       readOnly,
       authed,
       outsider,
       artifact.can?.share,
-      artifact.can?.chat,
       artifact.access,
       id,
       version,
@@ -1002,12 +921,6 @@ export function useCommentsController({
       onAway,
       setDraftText,
       setView,
-      chatText,
-      setChatText,
-      chatDraftId,
-      clearChatDraft,
-      chatSending,
-      markChatSending,
     ],
   );
 }

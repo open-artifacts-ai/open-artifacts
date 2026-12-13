@@ -39,7 +39,7 @@ export const callerShareOn = (c: Caller): SQL => {
 export const readableSql = (c: Caller): SQL => sql`${levelSql(c)} is not null`;
 
 /**
- * #4201: 1 when `c` may read comments, asks, and chat on the joined `artifacts`
+ * #4201: 1 when `c` may read comments and asks on the joined `artifacts`
  * row (`can(level, "comments.read", ctx)` in SQL). Denies pure Viewer grants
  * (direct or folder `viewer` share without inherited space/team/public comment
  * access). Use only in a statement that joins `spaces` on the page's space and
@@ -86,11 +86,7 @@ export async function recheck(
   env: Env,
   page: string,
   was: Caller,
-  action:
-    | "view"
-    | "comments.read"
-    | "comments.enabled"
-    | "chat.enabled" = "view",
+  action: "view" | "comments.read" | "comments.enabled" = "view",
 ): Promise<void> {
   const who = await callerNow(env, was);
   if (!who) throw notFound();
@@ -99,12 +95,7 @@ export async function recheck(
       ? readableSql(who)
       : action === "comments.read"
         ? commentsReadableSql(who)
-        : action === "comments.enabled"
-          ? and(commentsReadableSql(who), eq(artifacts.comments, 1))
-          : and(
-              commentsReadableSql(who),
-              sql`(${artifacts.chat} = 1 or (${artifacts.chat} is null and ${artifacts.comments} = 1))`,
-            );
+        : and(commentsReadableSql(who), eq(artifacts.comments, 1));
   const [row] = await pageDb(env)
     .select({ ok: sql<number>`1`.as("page_reads_recheck") })
     .from(artifacts)

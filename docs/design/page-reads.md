@@ -174,7 +174,7 @@ an object literal does not compile.
   under the guard, bytes immutable), `contentUrlCheck(env, proof<"content.mint">, v)`.
 - Store reads: `docMarkdown(env, proof<"view">)`, `thumbnail(env, proof<"thumbnail.read">)`,
   `dataGet / dataList / dataQuery / dataCount(env, proof<"data.read">, ...)`,
-  `picture(env, proof<"comments.read">, id)`, `chatList(env, proof<"comments.read">, q)`.
+  `picture(env, proof<"comments.read">, id)`.
 - `readCommentThreads(env, proof<"comments.read">, q, present)`. Built. Also
   `readThread(env, proof, threadId, opts, present)`.
 
@@ -375,7 +375,7 @@ own bounds.
    module, and the list only shrinks.
 2. **Then families, in small PRs, ordered by risk** (live leaks and mutable
    stores first):
-   1. Comments, asks, chat, pictures (DO and R2 content, and the writes that
+   1. Comments, asks, pictures (DO and R2 content, and the writes that
       return threads).
    2. Inbox, push, follows, agent requests, held requests (words and titles
       sent to other people and devices).

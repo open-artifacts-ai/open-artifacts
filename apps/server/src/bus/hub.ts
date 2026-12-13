@@ -4582,7 +4582,7 @@ const LEGACY_COMMENT_TEXT_RE =
 function legacyCommentTargetFromCkey(
   ckey: string,
 ): { artifactId: string; kind: string | null } | null {
-  if (!ckey || ckey.startsWith("chat:") || ckey.startsWith("gh:")) return null;
+  if (!ckey || ckey.startsWith("gh:")) return null;
   const parts = ckey.split(":");
   if (parts.length < 2) return null;
   const artifactId = parts[0] ?? "";
@@ -4638,7 +4638,7 @@ type NoticeAuthzCache = {
 /**
  * #4201: returns the artifact id (or "" to fail closed) when a queued notice
  * belongs to comments/asks and must pass live comments.read + comments === 1
- * before replay; null for non-comment notices (e.g. version changed, chat, github).
+ * before replay; null for non-comment notices (e.g. version changed, github).
  * Handles both current notices (meta/ack/foldRef) and legacy queued rows whose
  * meta, ack, and foldRef are all null via coalesceKey and stored text markers.
  */
@@ -4666,7 +4666,7 @@ function commentNoticeTarget(
   }
   if (r.foldRef) return { artifactId: r.foldRef, kind: inferredKind };
   if (legacyFromCkey) return legacyFromCkey;
-  if (r.ckey.startsWith("chat:") || r.ckey.startsWith("gh:")) return null;
+  if (r.ckey.startsWith("gh:")) return null;
   if (LEGACY_COMMENT_TEXT_RE.test(r.text)) {
     const artifactId =
       extractArtifactIdFromNoticeText(r.text) ?? (isId(r.ckey) ? r.ckey : "");
@@ -6753,81 +6753,6 @@ export class BusHub extends DurableObject<Env> {
     if (mach && mach.total > 0 && (mach.active ?? 0) === 0) return "revoked";
     if (!this.#hasLiveDaemon()) return "daemon_offline";
     return "unbound";
-  }
-
-  /** Translate a picker row from this owner's roster into a durable chat binding. */
-  async chatBinding(
-    selection: string,
-  ): Promise<string | { error: "unlinked" } | null> {
-    const sql = this.ctx.storage.sql;
-    if (selection.startsWith("role:")) {
-      const role = one<{
-        id: string;
-        agentId: string | null;
-        holderRowId: string | null;
-        identityId: string | null;
-        revokedAt: number | null;
-      }>(
-        sql,
-        `select r.id,
-                r.agent_id as agentId,
-                a.id as holderRowId,
-                a.identity_id as identityId,
-                m.revoked_at as revokedAt
-           from roles r
-           left join agents a on a.org_id = r.org_id and a.id = r.agent_id
-           left join machines m on m.id = a.machine_id
-          where r.org_id = ? and r.id = ?`,
-        OWNER_ORG_ID,
-        selection.slice(5),
-      );
-      if (!role) return null;
-      if (role.agentId !== null) {
-        if (!role.holderRowId || role.revokedAt !== null) return null;
-        if (role.identityId === null) return { error: "unlinked" };
-      }
-      return selection;
-    }
-    const agent = one<{ identity: string | null }>(
-      sql,
-      `select a.identity_id as identity from agents a join machines m on m.id = a.machine_id
-       where a.org_id = ? and a.id = ? and m.revoked_at is null`,
-      OWNER_ORG_ID,
-      selection,
-    );
-    if (!agent) return null;
-    if (agent.identity === null) return { error: "unlinked" };
-    return agent.identity;
-  }
-
-  /** Resolve the page owner's selected session or role in this hub only. */
-  async chatTarget(ref: string) {
-    const role = ref.startsWith("role:");
-    const row = one<{
-      namespace: string;
-      name: string;
-      identityId: string;
-      machineId: string;
-      live: number;
-    }>(
-      this.ctx.storage.sql,
-      `select ${role ? "r.namespace" : "a.namespace"} as namespace, ${role ? "r.name" : "a.name"} as name, a.identity_id as identityId, a.machine_id as machineId, a.live
-         from agents a join machines m on m.id = a.machine_id
-         ${role ? "join roles r on r.org_id = a.org_id and r.agent_id = a.id" : ""}
-         where a.org_id = ? and m.revoked_at is null and a.identity_id is not null
-           and ${role ? "r.id" : "a.identity_id"} = ?
-         order by a.live desc, a.updated_at desc limit 1`,
-      OWNER_ORG_ID,
-      role ? ref.slice(5) : ref,
-    );
-    if (!row) return null;
-    const socket = row.live === 1 && liveSocket(this.ctx, row.machineId);
-    return {
-      namespace: row.namespace,
-      name: row.name,
-      identityId: row.identityId,
-      answering: !!socket && noticeGated(socket),
-    };
   }
 
   /**
@@ -11896,7 +11821,7 @@ export class BusHub extends DurableObject<Env> {
         ))
     )
       return "dropped";
-    if (!roleId && !forwarded && n.kind !== "chat") {
+    if (!roleId && !forwarded) {
       // An address-only answer cannot cross a Free. Older senders may omit
       // the ask time, in which case the asker cannot be established either.
       if (

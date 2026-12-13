@@ -313,27 +313,6 @@ export const SURFACES: readonly Surface[] = [
     },
   },
   {
-    id: "page-chat",
-    label: "Page Chat",
-    async run(ctx) {
-      const { view, ws, variant } = ctx;
-      await openDoc(ctx);
-      await openComments(view);
-      await view.getByRole("tab", { name: /^Chat( with .+)?$/ }).click();
-      const text = `Hello from the app ${variant.key} ${uniq()}`;
-      const box = view.getByRole("textbox", { name: "Message" });
-      await box.fill(text);
-      await box.press("Enter");
-      await expect(
-        view.getByRole("log").getByText(text, { exact: true }),
-      ).toBeVisible();
-      await serverHas(ctx, "list_chat", { id: ws.doc.id }, text);
-      ctx.note(
-        "No agent is live on the bus in this walk: the message is stored and shown, and no agent answers it.",
-      );
-    },
-  },
-  {
     id: "share-link",
     label: "Share link",
     async run(ctx) {

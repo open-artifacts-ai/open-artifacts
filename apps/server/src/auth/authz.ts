@@ -15,7 +15,6 @@ import { and, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { Context } from "hono";
 import { type EffectivePlan, planError } from "../billing/plan.js";
 import { getDb } from "../db/client.js";
-import type { artifacts } from "../db/schema.js";
 import {
   directoryMembers,
   orgGroupMappings,
@@ -86,7 +85,7 @@ export type Caller =
       cap?: CapReason | null;
     }
   | { kind: "anonymous" };
-export type ArtifactRow = typeof artifacts.$inferSelect;
+export type ArtifactRow = AccessRows[number]["a"];
 
 // "manager" (hosted M1 contract) is never produced yet; P3 sets its semantics.
 const RANK: Record<AccessLevel, number> = {

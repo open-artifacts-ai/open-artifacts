@@ -416,7 +416,7 @@ describe("nobody but the owner reaches a memory item's comments", () => {
 });
 
 describe("content writes on the same memory item stay sealed", () => {
-  it("MCP: publish, delete, move, ask slots and chat are memory_folder", async () => {
+  it("MCP: publish, delete, move and ask slots are memory_folder", async () => {
     const before = await memoryBody();
     const calls: [string, Record<string, unknown>][] = [
       ["publish_artifact", { id: mem, content: "new", format: "markdown" }],
@@ -433,7 +433,6 @@ describe("content writes on the same memory item stay sealed", () => {
           commentId: "c",
         },
       ],
-      ["post_chat", { id: mem, text: "hi" }],
     ];
     for (const client of [patClient, grantClient])
       for (const [name, args] of calls)

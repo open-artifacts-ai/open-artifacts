@@ -2,7 +2,6 @@ import type { SuggestionItem } from "@oa/doc-schema";
 import {
   DEFAULT_RUNTIME_FLAGS,
   type Me,
-  R,
   SLIDES_MANIFEST_PATH,
   viewerPath,
 } from "@oa/shared";
@@ -658,14 +657,13 @@ describe("viewer shell", () => {
     }
   });
 
-  it("keeps the suggestion-backed Comments tab reachable at panel width when comments and chat are disabled", async () => {
+  it("keeps the suggestion-backed Comments tab reachable at panel width when comments are disabled", async () => {
     const base = fixtures.artifacts.find((a) => a.id === OWNED);
     if (!base) throw new Error("missing fixture");
     const docArtifact = {
       ...base,
       format: "doc" as const,
       comments: false,
-      chat: false,
       capabilities: {
         ...base.capabilities,
         comments: false,
@@ -704,7 +702,6 @@ describe("viewer shell", () => {
     mount(viewerPath(OWNED));
     await screen.findByTestId("doc-editor-stub");
 
-    // Toolbar exposes the suggestion-backed Comments button (not mislabeled as Chat).
     const commentsBtn = await screen.findByRole("button", {
       name: /^Comments, 1 open$/,
     });
@@ -744,147 +741,20 @@ describe("viewer shell", () => {
     ).toBeInTheDocument();
   });
 
-  it("keeps the Comments tab selectable alongside Chat at panel width when comments are disabled and doc suggestions exist", async () => {
+  it("keeps the suggestion-backed Comments tab reachable at column width when comments are disabled and doc suggestions exist", async () => {
     const base = fixtures.artifacts.find((a) => a.id === OWNED);
     if (!base) throw new Error("missing fixture");
     const docArtifact = {
       ...base,
       format: "doc" as const,
       comments: false,
-      chat: true,
       capabilities: {
         ...base.capabilities,
         comments: false,
       },
     };
     const suggestion: SuggestionItem = {
-      suggestionId: "s-panel-chat-1",
-      authorId: "commenter-1",
-      authorName: "Sam",
-      authorKind: "user",
-      createdAt: "2026-12-09T04:00:00.000Z",
-      kind: "replace",
-      deletedText: "Thursday",
-      insertedText: "Friday",
-      from: 1,
-      to: 9,
-    };
-    docStubState = { initialSuggestions: [suggestion] };
-
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...fixtures.me,
-          flags: {
-            ...DEFAULT_RUNTIME_FLAGS,
-            "docs.suggesting_and_ask_bar": true,
-          },
-        }),
-      ),
-      http.get(`*/api/v1/artifacts/${OWNED}`, () =>
-        HttpResponse.json(docArtifact),
-      ),
-      http.get(`*${R.chat(OWNED)}`, () =>
-        HttpResponse.json({
-          agent: null,
-          answering: false,
-          unread: null,
-          messages: [],
-        }),
-      ),
-    );
-
-    // Default jsdom matchMedia returns false for WIDE_QUERY and PHONE_QUERY -> panel surface.
-    mount(viewerPath(OWNED));
-    await screen.findByTestId("doc-editor-stub");
-
-    // Toolbar exposes the suggestion-backed Comments button (not Chat-only).
-    const commentsBtn = await screen.findByRole("button", {
-      name: /^Comments, 1 open$/,
-    });
-    fireEvent.click(commentsBtn);
-
-    // SidePanel opens directly on Comments (not forced to Chat), with Chat selectable beside it and no Decisions tab.
-    const panelCommentsTab = await screen.findByRole("tab", {
-      name: "Comments, 1 open",
-    });
-    const panelChatTab = screen.getByRole("tab", { name: "Chat" });
-    expect(panelCommentsTab).toHaveAttribute("aria-selected", "true");
-    expect(panelChatTab).toHaveAttribute("aria-selected", "false");
-    expect(screen.queryByRole("tab", { name: /Decisions/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument();
-
-    // Switching to Chat and back to Comments works cleanly while the suggestion is active.
-    fireEvent.mouseDown(panelChatTab, { button: 0 });
-    expect(
-      await screen.findByText("No agent is answering."),
-    ).toBeInTheDocument();
-    expect(panelChatTab).toHaveAttribute("aria-selected", "true");
-    fireEvent.mouseDown(panelCommentsTab, { button: 0 });
-    expect(
-      await screen.findByRole("button", { name: "Accept" }),
-    ).toBeInTheDocument();
-    expect(panelCommentsTab).toHaveAttribute("aria-selected", "true");
-
-    // Accepting moves the only suggestion into Resolved: Comments tab stays visible and selected
-    // alongside Chat so Show resolved and Undo remain reachable.
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
-    expect(
-      await screen.findByRole("button", { name: "Show resolved (1)" }),
-    ).toBeInTheDocument();
-    const sidePanel = screen.getByRole("complementary", { name: "Side panel" });
-    const panelTabList = sidePanel.querySelector<HTMLElement>(
-      '[data-slot="tabs-list"]',
-    );
-    expect(panelTabList).not.toBeNull();
-    if (!panelTabList) throw new Error("missing side panel tabs list");
-    const resolvedCommentsTab = within(panelTabList).getByRole("tab", {
-      name: "Comments",
-    });
-    expect(resolvedCommentsTab).toHaveAttribute("aria-selected", "true");
-    expect(
-      within(panelTabList).getByRole("tab", { name: "Chat" }),
-    ).toHaveAttribute("aria-selected", "false");
-
-    // Switching to Chat and back to Comments still preserves access to Show resolved and Undo.
-    fireEvent.mouseDown(
-      within(panelTabList).getByRole("tab", { name: "Chat" }),
-      { button: 0 },
-    );
-    expect(
-      await screen.findByText("No agent is answering."),
-    ).toBeInTheDocument();
-    fireEvent.mouseDown(
-      within(panelTabList).getByRole("tab", { name: "Comments" }),
-      { button: 0 },
-    );
-    const showResolvedBtn = await screen.findByRole("button", {
-      name: "Show resolved (1)",
-    });
-    fireEvent.click(showResolvedBtn);
-    expect(screen.getByText("Accepted")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(
-      await screen.findByRole("button", { name: "Accept" }),
-    ).toBeInTheDocument();
-  });
-
-  it("keeps CommentsTabs selectable alongside Chat at column width when comments are disabled and doc suggestions exist", async () => {
-    const base = fixtures.artifacts.find((a) => a.id === OWNED);
-    if (!base) throw new Error("missing fixture");
-    const docArtifact = {
-      ...base,
-      format: "doc" as const,
-      comments: false,
-      chat: true,
-      capabilities: {
-        ...base.capabilities,
-        comments: false,
-      },
-    };
-    const suggestion: SuggestionItem = {
-      suggestionId: "s-col-chat-1",
+      suggestionId: "s-col-1",
       authorId: "commenter-1",
       authorName: "Sam",
       authorKind: "user",
@@ -923,14 +793,6 @@ describe("viewer shell", () => {
         http.get(`*/api/v1/artifacts/${OWNED}`, () =>
           HttpResponse.json(docArtifact),
         ),
-        http.get(`*${R.chat(OWNED)}`, () =>
-          HttpResponse.json({
-            agent: null,
-            answering: false,
-            unread: null,
-            messages: [],
-          }),
-        ),
       );
 
       mount(viewerPath(OWNED));
@@ -951,28 +813,12 @@ describe("viewer shell", () => {
       const colCommentsTab = within(tabsEl).getByRole("tab", {
         name: /Comments/,
       });
-      const colChatTab = within(tabsEl).getByRole("tab", { name: "Chat" });
       expect(colCommentsTab).toHaveAttribute("aria-selected", "true");
-      expect(colChatTab).toHaveAttribute("aria-selected", "false");
       expect(
         within(tabsEl).queryByRole("tab", { name: /Decisions/ }),
       ).toBeNull();
       expect(
         within(column).getByRole("button", { name: "Accept" }),
-      ).toBeInTheDocument();
-
-      // Switch to Chat and back via CommentsTabs.
-      fireEvent.click(colChatTab);
-      expect(
-        await within(column).findByText("No agent is answering."),
-      ).toBeInTheDocument();
-      expect(within(tabsEl).getByRole("tab", { name: "Chat" })).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
-      fireEvent.click(within(tabsEl).getByRole("tab", { name: /Comments/ }));
-      expect(
-        await within(column).findByRole("button", { name: "Accept" }),
       ).toBeInTheDocument();
 
       // Accept -> resolved suggestion keeps Comments tab visible and Undo reachable.

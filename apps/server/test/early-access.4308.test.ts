@@ -185,7 +185,6 @@ describe("the catalog (GET)", () => {
     for (const internal of [
       "labs.early_access",
       "analytics.mcp_tracking",
-      "comments.page_chat",
       "library.header_v2",
     ])
       expect(v.features.map((f) => f.key)).not.toContain(internal);
@@ -235,7 +234,6 @@ describe("PATCH: validation", () => {
   it.each([
     ["an internal flag", "analytics.mcp_tracking"],
     ["the Early Access gate itself", "labs.early_access"],
-    ["a retired flag", "comments.page_chat"],
     ["an unknown key", "nope.enabled"],
   ])("rejects %s with 400 and writes nothing", async (_, key) => {
     const r = await patch(owner, { flags: { [key]: true } });
@@ -373,7 +371,6 @@ describe("PATCH: self-hosted (offline) opt-in end to end", () => {
       expect(flags[k], k).toBe(k !== "design.enabled");
     for (const k of [
       "analytics.mcp_tracking",
-      "comments.page_chat",
       "auth.readonly_tokens",
     ] as RuntimeFlagKey[])
       expect(flags[k], k).toBe(false);

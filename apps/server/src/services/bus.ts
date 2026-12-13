@@ -213,15 +213,6 @@ export type BusHubRpc = {
   ): Promise<
     "unbound" | "closed" | "unlinked" | "revoked" | "daemon_offline" | "other"
   >;
-  chatBinding(
-    selection: string,
-  ): Promise<string | { error: "unlinked" } | null>;
-  chatTarget(ref: string): Promise<{
-    namespace: string;
-    name: string;
-    identityId: string;
-    answering: boolean;
-  } | null>;
   /** #1890: the identity id and kind of this member's agent at the address (live or away), else null. */
   identityOf(
     namespace: string,

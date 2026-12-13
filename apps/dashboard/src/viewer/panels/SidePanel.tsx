@@ -18,7 +18,6 @@ import { AttachmentsTab } from "../attachments/AttachmentsTab";
 import { useAttachments } from "../attachments/useAttachments";
 import { useCommentsApi } from "../comments/useComments";
 import { useWide } from "../comments/useWide";
-import { useDocSuggestions } from "../doc/DocSuggestionsContext";
 import { TXT } from "../ui";
 import { Details } from "./Details";
 import { Share } from "./Share";
@@ -87,11 +86,6 @@ export function SidePanel({
 }) {
   const ref = useRef<HTMLElement>(null);
   const cmt = useCommentsApi();
-  const docSuggestions = useDocSuggestions();
-  const hasDocSuggestions =
-    docSuggestions !== null &&
-    (docSuggestions.suggestions.length > 0 ||
-      docSuggestions.resolvedSuggestions.length > 0);
   const attachmentsQuery = useAttachments(
     artifact.id,
     attachmentsEnabled && authed,
@@ -109,13 +103,8 @@ export function SidePanel({
   // #2590: never for an outsider.
   const withDecisions =
     comments !== undefined && !wide && !cmt.outsider && cmt.enabled !== false;
-  const withChat = comments !== undefined && !wide && cmt.chatEnabled;
-  const showCommentsTab =
-    cmt.enabled !== false || hasDocSuggestions || !withChat;
   const shown =
-    tab === "comments" &&
-    ((cmt.view === "decisions" && withDecisions) ||
-      (cmt.view === "chat" && withChat))
+    tab === "comments" && cmt.view === "decisions" && withDecisions
       ? cmt.view
       : tab;
   const returnFocusRef = useRef(returnFocus);
@@ -200,7 +189,7 @@ export function SidePanel({
       <Tabs
         value={shown}
         onValueChange={(t) => {
-          if (t === "decisions" || t === "chat") {
+          if (t === "decisions") {
             cmt.setView(t);
             onTab("comments");
           } else if (isPanelTab(t)) {
@@ -214,15 +203,7 @@ export function SidePanel({
             when the panel is too narrow for all tabs, never running under it. */}
         <div className="min-w-0 px-4 pt-[11px]">
           <div className="min-w-0 border-b border-border">
-            <TabStrip
-              tab={shown}
-              count={
-                tabs.length -
-                (tabs.includes("comments") && !showCommentsTab ? 1 : 0) +
-                (withDecisions ? 1 : 0) +
-                (withChat ? 1 : 0)
-              }
-            >
+            <TabStrip tab={shown} count={tabs.length + (withDecisions ? 1 : 0)}>
               <TabsList
                 variant="line"
                 className="flex h-auto w-full min-w-0 max-w-full justify-start group-data-[orientation=horizontal]/tabs:h-auto gap-0 overflow-x-auto overflow-y-hidden border-0 p-0 pb-[5px] [scrollbar-width:none]"
@@ -244,11 +225,7 @@ export function SidePanel({
                       {v === "attachments" && (
                         <Paperclip className="mr-1 inline size-3" aria-hidden />
                       )}
-                      {v === "chat"
-                        ? "Chat"
-                        : v === "decisions"
-                          ? "Decisions"
-                          : LABELS[t]}
+                      {v === "decisions" ? "Decisions" : LABELS[t]}
                       {v === "comments" && !!commentsCount && " "}
                       {v === "comments" && !!commentsCount && (
                         <span
@@ -278,9 +255,8 @@ export function SidePanel({
                   );
                   return t === "comments"
                     ? [
-                        ...(showCommentsTab ? [trigger(t)] : []),
+                        trigger(t),
                         ...(withDecisions ? [trigger("decisions")] : []),
-                        ...(withChat ? [trigger("chat")] : []),
                       ]
                     : [trigger(t)];
                 })}
@@ -300,7 +276,7 @@ export function SidePanel({
           </TabsContent>
         )}
         {comments !== undefined &&
-          (["comments", "decisions", "chat"] as const).map((v) => (
+          (["comments", "decisions"] as const).map((v) => (
             <TabsContent key={v} value={v} className="min-h-0">
               <ScrollArea className="h-full [&>[data-slot=scroll-area-viewport]>div]:!block">
                 {comments}

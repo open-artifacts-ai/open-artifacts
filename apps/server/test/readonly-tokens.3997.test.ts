@@ -1,6 +1,4 @@
 import { env } from "cloudflare:workers";
-import { Client } from "@modelcontextprotocol/client";
-import { InMemoryTransport } from "@modelcontextprotocol/server";
 import {
   type Me,
   type Member,
@@ -9,7 +7,7 @@ import {
   TokenCreatedSchema,
   TokenSchema,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import {
   READONLY_TOKEN_ROUTES,
@@ -18,13 +16,11 @@ import {
 } from "../src/auth/route-policy.js";
 import { PLAN_KEY } from "../src/billing/plan.js";
 import type { Env } from "../src/env.js";
-import { createServer } from "../src/mcp/server.js";
 import {
   READ_TOOLS,
   READONLY_TOKEN_TOOLS,
   WRITE_TOOLS,
 } from "../src/mcp/write-tools.js";
-import * as chatService from "../src/services/chat.js";
 import { getUser } from "../src/services/users.js";
 import { fakeBilling, send } from "./billing-helpers.js";
 import { api, errOf, login } from "./helpers.js";
@@ -501,62 +497,6 @@ describe("scoped read-only API keys (#3997)", () => {
           .bind(PLAN_KEY)
           .run();
       }
-    }
-  });
-
-  it("MCP list_chat passes reader: undefined for read-only tokens so no read receipts are written", async () => {
-    const listChatSpy = vi.spyOn(chatService, "listChat");
-    const chatEnv: Env = {
-      ...ENV_ON,
-      FLAG_OVERRIDES: "auth.readonly_tokens=true,comments.page_chat=true",
-    };
-    const identity = {
-      identityId: `id-${tag}`,
-      name: "test-agent",
-      namespace: "default",
-      kind: "claude",
-      verified: true,
-    };
-
-    async function callListChat(tokenScope: "read" | "full") {
-      const server = createServer({
-        env: chatEnv,
-        user: owner.member,
-        sessionEpoch: 0,
-        agent: { name: "test-agent", version: null, identity },
-        tokenScope,
-      });
-      const [cT, sT] = InMemoryTransport.createLinkedPair();
-      const client = new Client({ name: "test", version: "1.0.0" });
-      await Promise.all([server.connect(sT), client.connect(cT)]);
-      try {
-        return await client.callTool({
-          name: "list_chat",
-          arguments: { id: artifactId },
-        });
-      } finally {
-        await client.close();
-        await server.close();
-      }
-    }
-
-    try {
-      const roRes = await callListChat("read");
-      expect(roRes.isError).not.toBe(true);
-      expect(listChatSpy).toHaveBeenCalledTimes(1);
-      expect(listChatSpy.mock.calls[0]?.[4]).toBeUndefined();
-
-      listChatSpy.mockClear();
-
-      const fullRes = await callListChat("full");
-      expect(fullRes.isError).not.toBe(true);
-      expect(listChatSpy).toHaveBeenCalledTimes(1);
-      expect(listChatSpy.mock.calls[0]?.[4]).toEqual({
-        userId: owner.userId,
-        identityId: identity.identityId,
-      });
-    } finally {
-      listChatSpy.mockRestore();
     }
   });
 

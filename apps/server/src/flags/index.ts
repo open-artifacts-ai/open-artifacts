@@ -5,7 +5,6 @@ import {
   LABS_EARLY_ACCESS_FLAG,
   type LabsPrefs,
   type Member,
-  parseFeatures,
   parseFlagOverrides,
   planOf,
   RUNTIME_FLAGS,
@@ -35,12 +34,11 @@ import { readLabsPrefs } from "./labs.js";
  * refreshed asynchronously (stale-while-revalidate, via `ctx.waitUntil`).
  *
  * Offline: with no QUONFIG_SDK_KEY (self-host, local dev, tests) zero fetch
- * calls are made; evaluation is DEFAULT_RUNTIME_FLAGS + FLAG_OVERRIDES +
- * the legacy FEATURES=page_chat. Any fetch/parse failure fails closed to the
- * same compiled result and never 500s a request.
+ * calls are made; evaluation is DEFAULT_RUNTIME_FLAGS + FLAG_OVERRIDES.
+ * Fetch and parse failures fall back to the same compiled result.
  *
  * Unified precedence (#4308), the same with and without Quonfig:
- *   1. FLAG_OVERRIDES (and the legacy FEATURES=page_chat) always win.
+ *   1. FLAG_OVERRIDES always win.
  *   2. Hosted: a Quonfig kill switch (`kill.<flagKey>` evaluating true,
  *      evaluator.ts) forces the flag off.
  *   3. Quonfig's own value for the flag when its rules matched, else the
@@ -97,8 +95,7 @@ export type FlagUser = Pick<Member, "id" | "role" | "email">;
 
 /**
  * The FlagUser for a request caller: the member's id/role/email, or a guest
- * stub for an anonymous caller. Shared by every runtime-flag gate (page chat
- * #3947, folders #1499) so they all evaluate against the same user shape.
+ * stub for an anonymous caller. Every gate uses the same user shape.
  */
 export const flagUserOf = (caller: Caller): FlagUser =>
   caller.kind === "user"
@@ -129,10 +126,6 @@ export interface RuntimeFlagOptions {
   allowStale?: boolean;
 }
 
-/** Whether the legacy FEATURES env still turns page chat on (#3910). */
-const legacyPageChatOn = (env: Pick<Env, "FEATURES">): boolean =>
-  parseFeatures(env.FEATURES).includes("page_chat");
-
 /**
  * The evaluation contexts: `<contextType>.key` plus the install and user
  * attributes rules may target. Zero secrets or PII beyond what is listed.
@@ -155,12 +148,6 @@ export function buildFlagContexts(env: Env, user: FlagUser): FlagContexts {
   };
 }
 
-/**
- * Apply the operator's explicit overrides and the legacy FEATURES=page_chat
- * fallback on top of an evaluated (or default) flag set. Precedence, lowest
- * to highest: compiled defaults, Quonfig snapshot, FLAG_OVERRIDES, then the
- * legacy page_chat OR (which only ever turns `comments.page_chat` on).
- */
 export function finalizeFlags(env: Env, evaluated: RuntimeFlags): RuntimeFlags {
   const out: RuntimeFlags = { ...evaluated };
   const overrides = parseFlagOverrides(env.FLAG_OVERRIDES);
@@ -168,13 +155,12 @@ export function finalizeFlags(env: Env, evaluated: RuntimeFlags): RuntimeFlags {
     const value = overrides[key];
     if (value !== undefined) out[key] = value;
   }
-  if (legacyPageChatOn(env)) out["comments.page_chat"] = true;
   return out;
 }
 
 /** Which layer decided a flag (resolveFlagsDetailed). */
 export type FlagSource =
-  | "operator" // FLAG_OVERRIDES or FEATURES=page_chat
+  | "operator" // FLAG_OVERRIDES
   | "kill" // a Quonfig kill switch
   | "rollout" // Quonfig's own rules said true
   | "default" // the compiled default is on (GA)
@@ -199,10 +185,7 @@ export function resolveFlagsDetailed(
   prefs: LabsPrefs | null,
 ): ResolvedFlags {
   const overrides = parseFlagOverrides(env.FLAG_OVERRIDES);
-  const legacyChat = legacyPageChatOn(env);
   const base = (key: RuntimeFlagKey): Layered => {
-    if (key === "comments.page_chat" && legacyChat)
-      return { value: true, source: "operator" };
     const forced = overrides[key];
     if (forced !== undefined) return { value: forced, source: "operator" };
     if (quonfig?.killed.has(key)) return { value: false, source: "kill" };
@@ -251,7 +234,7 @@ export function resolveFlagsDetailed(
 }
 
 /**
- * The result with no network: defaults + overrides + legacy chat, plus the
+ * The result with no network: defaults + overrides, plus the
  * workspace's Early Access opt-ins when `prefs` is given (self-hosted).
  */
 export function offlineFlags(

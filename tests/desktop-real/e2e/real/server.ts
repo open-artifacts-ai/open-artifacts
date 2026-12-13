@@ -38,7 +38,6 @@ const FLAGS = [
   "desktop.local_sync=true",
   "memory.enabled=true",
   "artifacts.inline_edit=true",
-  "comments.page_chat=true",
 ];
 
 /** The child env: never the dashboard's mock build. */

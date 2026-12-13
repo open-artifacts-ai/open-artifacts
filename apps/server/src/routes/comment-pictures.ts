@@ -3,15 +3,12 @@ import { interactiveSession } from "../auth/authz.js";
 import { isGuestRole } from "../auth/policy.js";
 import { jsonBody } from "../http/body.js";
 import { ApiError } from "../http/errors.js";
-import { execCtx, requestCaller } from "../http/middleware.js";
 import { recheck } from "../page-reads/index.js";
-import { getChatPicture, isPageChatEnabled } from "../services/chat.js";
 import {
   getPicture,
   putPicture,
   reservePicture,
 } from "../services/comment-pictures.js";
-import { openChat } from "./chat.js";
 import { open } from "./comments.js";
 import type { AppType } from "./index.js";
 
@@ -30,36 +27,21 @@ const SERVED = {
 } as const;
 
 export function mountCommentPictures(app: AppType): void {
-  mountPictures(app, "comment");
-  mountPictures(app, "chat");
-}
-function mountPictures(app: AppType, kind: "chat" | "comment") {
-  const chat = kind === "chat";
-  const table = chat ? "chat_pictures" : "comment_pictures";
-  const pictures = chat
-    ? "/api/v1/artifacts/:id/chat/pictures"
-    : "/api/v1/artifacts/:id/pictures";
+  const pictures = "/api/v1/artifacts/:id/pictures";
   const picture = `${pictures}/:pictureId`;
   app.post(pictures, async (c) => {
-    const { id } = chat ? await openChat(c) : await open(c, "comments.write");
+    const { id } = await open(c, "comments.write");
     const input = await jsonBody(c, CommentPictureReserveSchema);
-    if (chat && !interactiveSession(c))
-      throw new ApiError("not_found", "Not found");
     const user = c.var.user;
     // Guests and signed-out visitors can't add pictures (yet). After the body
     // check, so every caller the policy admits answers a bad body the same.
     if (!user || isGuestRole(user.role))
       throw new ApiError("forbidden", "Log in as a member to add pictures");
-    return c.json(
-      await reservePicture(c.env, user, id, input, Date.now(), table),
-      201,
-    );
+    return c.json(await reservePicture(c.env, user, id, input), 201);
   });
 
   // Authorized by its signature alone (app.ts exempts the session and CSRF).
   app.put(picture, async (c) => {
-    if (chat && !(await isPageChatEnabled(c.env, requestCaller(c), execCtx(c))))
-      throw new ApiError("chat_off", "Chat is off for this page");
     const pic = await putPicture(
       c.env,
       c.req.param("id") ?? "",
@@ -67,29 +49,23 @@ function mountPictures(app: AppType, kind: "chat" | "comment") {
       c.req.query("exp") ?? "",
       c.req.query("sig") ?? "",
       c.req.raw,
-      Date.now(),
-      table,
     );
     return c.json(pic, 200);
   });
 
   app.get(picture, async (c) => {
-    const { id, who } = chat
-      ? await openChat(c)
-      : await open(c, "comments.read");
+    const { id, who } = await open(c, "comments.read");
     const pictureId = c.req.param("pictureId") ?? "";
-    const hit = chat
-      ? await getChatPicture(c.env, id, pictureId)
-      : await getPicture(
-          c.env,
-          id,
-          pictureId,
-          c.var.user?.id ?? null,
-          interactiveSession(c) ? "browser" : "agent",
-        );
+    const hit = await getPicture(
+      c.env,
+      id,
+      pictureId,
+      c.var.user?.id ?? null,
+      interactiveSession(c) ? "browser" : "agent",
+    );
     // #4201: recheck live comments.read before releasing bytes.
     try {
-      await recheck(c.env, id, who, chat ? "chat.enabled" : "comments.enabled");
+      await recheck(c.env, id, who, "comments.enabled");
     } catch (e) {
       await hit.body.cancel().catch(() => {});
       throw e;

@@ -80,9 +80,7 @@ import {
 import {
   CommentsProvider,
   canReadComments,
-  emptyChatDraft,
   type Held,
-  type HeldChatDraft,
   type PanelView,
   useCommentsController,
 } from "./comments/useComments";
@@ -326,7 +324,6 @@ function Viewer({
   colState,
   activeState,
   viewState,
-  chatTextState,
   slot,
   newer = false,
   gone = null,
@@ -370,9 +367,7 @@ function Viewer({
   colState: [boolean | null, (v: boolean | null) => void];
   /** #3999: active thread id, kept by the shell across version swaps so open reply composers survive v1 -> v2. */
   activeState?: Held<string | null>;
-  /** #3821: the side panel's tab and the chat box's unsent words, kept by the shell across version swaps. */
   viewState: Held<PanelView>;
-  chatTextState: HeldChatDraft;
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
@@ -994,8 +989,6 @@ function Viewer({
     suspendSelection: anyEditActive,
     activeState,
     viewState,
-    chatTextState,
-    hasDocSuggestions,
   });
 
   // #4232: Manual Slides editing behind Quonfig `slides.manual_edit` (requires `slides.enabled`).
@@ -1387,8 +1380,7 @@ function Viewer({
         ),
   );
   const commentsOn =
-    cmt.chatEnabled ||
-    (cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0));
+    cmt.enabled && (authed || cmt.canComment || cmt.threads.length > 0);
   const effectiveCommentsOn = commentsOn || hasDocSuggestions;
   // The panel's Comments tab: offered only where comments (or doc suggestions)
   // are on and the list isn't a dialog; a link to it elsewhere falls back to Versions.
@@ -2511,7 +2503,6 @@ function Viewer({
   // #1732: while text is selected the button is the same action as the bar.
   const commentsButton = listButton && {
     ...listButton,
-    chatOnly: !cmt.enabled && !hasDocSuggestions,
     selecting: cmt.hasSelection,
     onClick: cmt.hasSelection ? cmt.commentOnSelection : listButton.onClick,
   };
@@ -3680,11 +3671,9 @@ function ArtifactShell({
   const designState = useState<DesignEditorState>({ draft: {} });
   const designCommitState = useDesignCommitState();
   const designSelection = useState<DesignSelection>({});
-  // #3821: so do the panel's tab (Comments, Decisions, Chat) and the chat box's
-  // unsent words; without this a new version reopened on Comments.
+  // Keep the selected tab and active thread across version swaps.
   const viewState = useState<PanelView>("comments");
   const activeState = useState<string | null>(null);
-  const chatTextState = useState(emptyChatDraft);
   // In render, not an effect: child effects run first, and the viewer may
   // mount in this same commit when the info is cached.
   const prefetched = useRef(false);
@@ -3870,7 +3859,6 @@ function ArtifactShell({
               designSelection={designSelection}
               activeState={activeState}
               viewState={viewState}
-              chatTextState={chatTextState}
               authed={authed}
               anonymous={me.status === "anonymous"}
               readOnly={authed && me.me.auth?.readOnly === true}

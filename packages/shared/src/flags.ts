@@ -20,8 +20,6 @@ import { z } from "zod";
  * `slides.enabled`: Native Slides format and two-window presentation (#3526).
  * `slides.manual_edit`: Manual editing for Slide artifacts with Docs-consistent chrome and visual canvas (#4232, requires `slides.enabled`).
  * `folders.enabled`: the Folders surface (#1499) is on.
- * `comments.page_chat`: page chat is on for the install (off everywhere by
- * default; the legacy FEATURES=page_chat fallback still turns it on, #3910).
  * `comments.ask_cards_v2`: the v2 ask-card UI (#3835 and siblings).
  * `agents.consolidated_view`: the consolidated Agents view (#3933 PR 2).
  * `auth.readonly_tokens`: scoped read-only personal access tokens (#3997).
@@ -161,7 +159,6 @@ export const RUNTIME_FLAGS = [
   "slides.enabled",
   SLIDES_MANUAL_EDIT_FLAG,
   "folders.enabled",
-  "comments.page_chat",
   "comments.ask_cards_v2",
   "agents.consolidated_view",
   "auth.readonly_tokens",
@@ -229,7 +226,6 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   "slides.enabled": false,
   [SLIDES_MANUAL_EDIT_FLAG]: false,
   "folders.enabled": true,
-  "comments.page_chat": false,
   "comments.ask_cards_v2": true,
   "agents.consolidated_view": false,
   "auth.readonly_tokens": false,
@@ -276,7 +272,6 @@ export const RuntimeFlagsSchema = z.object({
   "slides.enabled": z.boolean().default(false),
   [SLIDES_MANUAL_EDIT_FLAG]: z.boolean().default(false),
   "folders.enabled": z.boolean(),
-  "comments.page_chat": z.boolean(),
   "comments.ask_cards_v2": z.boolean(),
   "agents.consolidated_view": z.boolean(),
   "auth.readonly_tokens": z.boolean(),
@@ -412,7 +407,6 @@ export const RUNTIME_FLAG_CATALOG: {
       "Organize artifacts into nested folders that share access with everything inside.",
     stage: "beta",
   },
-  "comments.page_chat": { tier: "internal" },
   "comments.ask_cards_v2": { tier: "internal" },
   "agents.consolidated_view": { tier: "internal" },
   "auth.readonly_tokens": { tier: "internal" },

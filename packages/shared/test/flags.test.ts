@@ -23,7 +23,6 @@ describe("runtime flag registry (#3947)", () => {
       "slides.enabled",
       "slides.manual_edit",
       "folders.enabled",
-      "comments.page_chat",
       "comments.ask_cards_v2",
       "agents.consolidated_view",
       "auth.readonly_tokens",
@@ -90,7 +89,6 @@ describe("runtime flag registry (#3947)", () => {
   it("isRuntimeFlagKey accepts only runtime flag keys", () => {
     expect(isRuntimeFlagKey("design.enabled")).toBe(true);
     expect(isRuntimeFlagKey("folders.enabled")).toBe(true);
-    expect(isRuntimeFlagKey("comments.page_chat")).toBe(true);
     expect(isRuntimeFlagKey("usage_off")).toBe(false);
     expect(isRuntimeFlagKey("")).toBe(false);
   });
@@ -228,7 +226,7 @@ describe("parseFlagOverrides", () => {
     expect(parseFlagOverrides(undefined)).toEqual({});
     expect(parseFlagOverrides("")).toEqual({});
     expect(parseFlagOverrides("   ")).toEqual({});
-    expect(parseFlagOverrides("bogus, usage_off, page_chat")).toEqual({});
+    expect(parseFlagOverrides("bogus, usage_off, spaces")).toEqual({});
   });
 
   it("turns a bare key on and honours explicit values", () => {
@@ -236,10 +234,10 @@ describe("parseFlagOverrides", () => {
       "folders.enabled": true,
     });
     expect(
-      parseFlagOverrides("folders.enabled=true, comments.page_chat=false"),
+      parseFlagOverrides("folders.enabled=true, analytics.mcp_tracking=false"),
     ).toEqual({
       "folders.enabled": true,
-      "comments.page_chat": false,
+      "analytics.mcp_tracking": false,
     });
     expect(
       parseFlagOverrides("folders.enabled=0, agents.consolidated_view=on"),
@@ -281,7 +279,6 @@ describe("Early Access catalog (#4308)", () => {
     for (const key of [
       "analytics.mcp_tracking",
       "design.html_artboards",
-      "comments.page_chat",
       "labs.early_access",
       "comments.ask_cards_v2",
       "agents.consolidated_view",

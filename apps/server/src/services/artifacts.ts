@@ -1,9 +1,8 @@
 import {
   allocateVersion,
+  artifactColumns,
   listSortSpec,
   listWhereConditions,
-  PIN_CHAT,
-  PIN_CHAT_SQL,
   type PinnedScope,
   runListBatches,
   slidesFilterConditions,
@@ -67,7 +66,6 @@ import {
 import {
   can,
   canConfigureStreams,
-  canSelectChatAgent,
   capsReads,
   dataWritersOf,
   isGuestRole,
@@ -118,13 +116,6 @@ import { invalidateAskSlotsCache } from "./ask-slots-cache.js";
 import { libraryWaiting } from "./ask-waiting.js";
 import { isAttachmentsEnabled } from "./attachments.js";
 import { audit, dropAuditOfPage, userActor } from "./audit.js";
-import {
-  chatAgentName,
-  deliverUnanswered,
-  isPageChatEnabled,
-  pageChatOn,
-  resolveChatBinding,
-} from "./chat.js";
 import { isDesignEnabled } from "./design-enabled.js";
 import { apiFormat, refuseDocSettings } from "./doc-format.js";
 import { checkFolderSpace, openFolder } from "./folder-access.js";
@@ -326,7 +317,6 @@ export function toSummary(
   a: ArtifactRow,
   owner: UserRef,
   access: AccessLevel,
-  pageChat = pageChatOn(env),
 ): ArtifactSummary {
   return {
     id: a.id,
@@ -357,12 +347,6 @@ export function toSummary(
     allowAnonymousWrites: dataWritersOf(a) === "viewers",
     comments: a.comments === 1,
     commenters: a.commentAccess === "signed-in" ? "signed-in" : "everyone",
-    // #3624: the page's own chat setting, else its comments setting.
-    // #3910: always false while the install has page chat off; the stored
-    // column is untouched. `pageChat` is the install-level flag, resolved by
-    // the async caller through the Quonfig evaluator (with the FEATURES
-    // fallback as its default here).
-    chat: pageChat && (a.chat === null ? a.comments === 1 : a.chat === 1),
   };
 }
 
@@ -697,10 +681,7 @@ export async function getSummary(
           .where(eq(artifacts.id, id))
           .then((rows) => rows[0]?.p ?? null),
   ]);
-  // #3947: page chat is a runtime flag; resolve it once for the summary's
-  // `chat` and `can.chat` so they agree with the chat endpoints and /me.
-  const pageChat = await isPageChatEnabled(env, caller);
-  const out = toSummary(env, r.artifact, owner, r.level, pageChat);
+  const out = toSummary(env, r.artifact, owner, r.level);
   const faces = await lastAgentFaces(env, caller, [pub]);
   out.lastAgent = shownLastAgent(pub, caller, faces);
   await resolveCopiedDescriptions(env, caller, [{ row: r.artifact, out }]);
@@ -717,7 +698,6 @@ export async function getSummary(
       r.spaceRank,
       r.commenterPath,
       r.sealed,
-      pageChat,
     );
   } else {
     // One PK read for the space (lists and search read it from their join).
@@ -727,7 +707,6 @@ export async function getSummary(
       .where(eq(spaces.id, r.artifact.spaceId ?? ""))
       .limit(1);
     decorated = withSpace(
-      env,
       caller,
       out,
       r.level,
@@ -736,7 +715,6 @@ export async function getSummary(
       r.shareRole,
       r.commenterPath,
       r.sealed,
-      pageChat,
     );
   }
   if (decorated.can?.share) {
@@ -811,7 +789,7 @@ function canComment(
   return !(out.commenters === "signed-in" && caller.kind === "anonymous");
 }
 
-/** #4201: the route policy's own check for comments.read (comments, asks, and chat share it). */
+/** #4201: the route policy's own check for comments.read (comments and asks share it). */
 function mayReadComments(
   caller: Caller,
   level: AccessLevel,
@@ -833,7 +811,7 @@ function mayReadComments(
   });
 }
 
-/** The route policy's own check for comments.write (chat and comments share it). */
+/** The route policy's own check for comments.write. */
 function mayWriteComments(
   caller: Caller,
   level: AccessLevel,
@@ -856,49 +834,16 @@ function mayWriteComments(
 }
 
 /**
- * #3825: whether the caller may write in the page's chat. The same
- * comments.write check the chat route enforces (a 404 otherwise), without the
- * page's comments switch (chat has its own, #3828), and never for a signed-out
- * visitor or a guest: guests read the chat but never write in it.
- */
-function canChat(
-  env: Env,
-  caller: Caller,
-  level: AccessLevel,
-  out: Pick<ArtifactSummary, "visibility">,
-  shareRole: ShareRole | null,
-  spaceRank: number,
-  commenterPath = shareRole === "commenter",
-  pageChat = pageChatOn(env),
-): boolean {
-  if (!pageChat) return false;
-  if (caller.kind !== "user" || isGuestRole(caller.user.role)) return false;
-  return mayWriteComments(
-    caller,
-    level,
-    out.visibility,
-    shareRole,
-    spaceRank,
-    commenterPath,
-  );
-}
-
-/**
- * `comments`, `commenters` and `chat` after `can`, the schema's key order
- * (responses are byte-equal to their schema's parse). #3624: chat rides here so
- * every response puts it in the same place, whatever decorates the summary.
+ * `comments` and `commenters` after `can`, the schema's key order
+ * (responses are byte-equal to their schema's parse).
  */
 function commentsLast<T extends ArtifactSummary>(out: T): T {
   const c = out.comments;
-  const chat = out.chat;
-  if (c === undefined && chat === undefined) return out;
   const k = out.commenters;
   delete out.comments;
   delete out.commenters;
-  delete out.chat;
   if (c !== undefined) out.comments = c;
   if (k !== undefined) out.commenters = k;
-  if (chat !== undefined) out.chat = chat;
   return out;
 }
 
@@ -922,7 +867,6 @@ export const decorates = (env: Env, caller: Caller): boolean =>
  * `space`, so its name and id never leak. Call only when `decorates`.
  */
 export function withSpace<T extends ArtifactSummary>(
-  env: Env,
   caller: Caller,
   out: T,
   level: AccessLevel,
@@ -931,7 +875,6 @@ export function withSpace<T extends ArtifactSummary>(
   shareRole: ShareRole | null = null,
   commenterPath = shareRole === "commenter",
   sealed = false,
-  pageChat = pageChatOn(env),
 ): T {
   const shared = sp?.kind === "shared";
   // A reference goes only to someone entitled to the space: a personal space
@@ -970,16 +913,6 @@ export function withSpace<T extends ArtifactSummary>(
     shareRole,
     sp?.rank ?? 0,
     commenterPath,
-  );
-  out.can.chat = canChat(
-    env,
-    caller,
-    level,
-    out,
-    shareRole,
-    sp?.rank ?? 0,
-    commenterPath,
-    pageChat,
   );
   if (shareRole) out.shareRole = shareRole;
   return commentsLast(sharingFree(caller, out, !shared, sp?.rank ?? 0, sealed));
@@ -1021,7 +954,6 @@ function sharingFree<T extends ArtifactSummary>(
  * No `space`.
  */
 export function withCan<T extends ArtifactSummary>(
-  env: Env,
   caller: Caller,
   out: T,
   level: AccessLevel,
@@ -1029,7 +961,6 @@ export function withCan<T extends ArtifactSummary>(
   spaceRank = 0,
   commenterPath = shareRole === "commenter",
   sealed = false,
-  pageChat = pageChatOn(env),
 ): T {
   out.can = {
     ...artifactCan(level, {
@@ -1057,16 +988,6 @@ export function withCan<T extends ArtifactSummary>(
       spaceRank,
       commenterPath,
     ),
-    chat: canChat(
-      env,
-      caller,
-      level,
-      out,
-      shareRole,
-      spaceRank,
-      commenterPath,
-      pageChat,
-    ),
   };
   if (!out.can.readComments) delete out.asksForYou;
   if (shareRole) out.shareRole = shareRole;
@@ -1088,28 +1009,16 @@ export function decorate<T extends ArtifactSummary>(
   spaceRank = sp?.rank ?? 0,
   commenterPath = shareRole === "commenter",
   sealed = false,
-  pageChat = pageChatOn(env),
 ): T {
   if (caller.kind !== "user") {
     // #2080: a signed-out viewer of a signed-in-only artifact learns it
     // cannot comment (the viewer gates on can.comment); otherwise no `can`.
     if (out.comments !== false && out.commenters === "signed-in")
-      return withCan(
-        env,
-        caller,
-        out,
-        level,
-        undefined,
-        0,
-        undefined,
-        false,
-        pageChat,
-      );
+      return withCan(caller, out, level);
     return out;
   }
   return decorates(env, caller)
     ? withSpace(
-        env,
         caller,
         out,
         level,
@@ -1118,19 +1027,8 @@ export function decorate<T extends ArtifactSummary>(
         shareRole,
         commenterPath,
         sealed,
-        pageChat,
       )
-    : withCan(
-        env,
-        caller,
-        out,
-        level,
-        shareRole,
-        spaceRank,
-        commenterPath,
-        sealed,
-        pageChat,
-      );
+    : withCan(caller, out, level, shareRole, spaceRank, commenterPath, sealed);
 }
 
 // --------------------------------------------------------------------- list
@@ -1271,7 +1169,7 @@ export function listQuery(
   // page-read-ok: fragment the asks-for-you subqueries are built as consts and sit inside the one list statement that carries levelSql and listFilterSql
   return db
     .select({
-      a: artifacts,
+      a: artifactColumns,
       ownerEmail: users.email,
       ownerName: users.name,
       ownerDisplayName: users.displayName,
@@ -1493,8 +1391,6 @@ export async function list(
   );
   const items: ArtifactSummary[] = [];
   const copiedPairs: { row: ArtifactRow; out: ArtifactSummary }[] = [];
-  // #3947: resolve the page-chat flag once for every summary in the page.
-  const pageChat = await isPageChatEnabled(env, caller);
   for (const { row: r, level, lastAgent } of entries) {
     const out = toSummary(
       env,
@@ -1509,7 +1405,6 @@ export async function list(
         caller,
       ),
       level,
-      pageChat,
     );
     out.lastAgent = lastAgent;
     if (r.asksForYou > 0) out.asksForYou = r.asksForYou;
@@ -1524,7 +1419,6 @@ export async function list(
       r.space?.rank ?? 0,
       r.commenterPath === 1,
       r.sealed === 1,
-      pageChat,
     );
     if (decorated.can?.share) decorated.shareCount = r.shareCount;
     copiedPairs.push({ row: r.a, out: decorated });
@@ -1864,9 +1758,7 @@ export async function patch(
     p.capabilities !== undefined ||
     p.dataWriters !== undefined ||
     p.allowAnonymousWrites !== undefined ||
-    p.comments !== undefined ||
-    // #3624: the chat switch is a page setting, guarded like comments.
-    p.chat !== undefined;
+    p.comments !== undefined;
   if (
     sharing &&
     !can(level, "visibility", canCtx(sharingCaller(who, "visibility"), a))
@@ -1902,25 +1794,6 @@ export async function patch(
   const cs = commentsSettingOf(p.comments);
   if (cs.comments !== undefined) set("comments = ?", cs.comments ? 1 : 0);
   if (cs.commenters !== undefined) set("comment_access = ?", cs.commenters);
-  // #3624: the page's own chat switch. It is set explicitly from here on; a
-  // page that never sets it keeps following its comments setting.
-  if (p.chat !== undefined) set("chat = ?", p.chat ? 1 : 0);
-  // #3828: turning comments off keeps a following chat (and its history) on
-  // (pinned only on an on-to-off change; see PIN_CHAT_SQL).
-  else if (cs.comments === false && a.chat === null) sets.push(PIN_CHAT_SQL);
-  if (p.chatAgent !== undefined) {
-    if (!canSelectChatAgent(user, a)) throw notFound();
-    const binding =
-      p.chatAgent === null
-        ? null
-        : await resolveChatBinding(env, user.id, p.chatAgent);
-    set("chat_agent = ?", binding);
-    // #3823: keep the agent's name so a stopped agent can still be named.
-    set(
-      "chat_agent_name = ?",
-      binding ? await chatAgentName(env, user.id, binding) : null,
-    );
-  }
   if (dataWriters !== undefined) {
     set("data_writers = ?", dataWriters);
     // Kept in step for one release (#681): a rollback reads it.
@@ -1940,8 +1813,7 @@ export async function patch(
     set("updated_at = ?", patchNow);
     // Compare-and-set on the visibility and space checked above (#484).
     const cas = p.visibility !== undefined;
-    const ownerOnly =
-      p.chatAgent !== undefined || p.capabilities?.streams !== undefined;
+    const ownerOnly = p.capabilities?.streams !== undefined;
     const toPublic = p.visibility === "public" && a.visibility !== "public";
     const upd = env.DB.prepare(
       `update artifacts set ${sets.join(", ")} where id = ? and deleted_at is null${
@@ -2004,9 +1876,6 @@ export async function patch(
       await withdrawRejectedMemoryAlwaysOnCards(env, id, patchNow);
     }
   }
-  // #3824: messages sent while no agent was picked go to the agent just picked.
-  if (typeof p.chatAgent === "string")
-    await later(ctx, deliverUnanswered(env, id, user.id, who));
   if (
     (p.visibility !== undefined && p.visibility !== a.visibility) ||
     (cs.comments === false && a.comments === 1)
@@ -2079,7 +1948,6 @@ export async function publishSettings(
     dataWriters,
     allowAnonymousWrites,
     comments,
-    chat,
   } = input;
   const p: ArtifactPatch = Object.fromEntries(
     Object.entries({
@@ -2091,7 +1959,6 @@ export async function publishSettings(
       dataWriters,
       allowAnonymousWrites,
       comments,
-      chat,
     }).filter(([, v]) => v !== undefined),
   );
   if (input.expectedVersion !== undefined)
@@ -2112,7 +1979,7 @@ export async function publishSettings(
   if (Object.keys(p).length === 0)
     throw new ApiError(
       "bad_request",
-      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters, comments or chat to update the artifact in place",
+      "Nothing to change: pass content or files to publish a version, or title, description, visibility, capabilities, dataWriters or comments to update the artifact in place",
       { path: "id", reason: "missing" },
     );
   // An id the caller reserved (create_upload) with no artifact yet: only the

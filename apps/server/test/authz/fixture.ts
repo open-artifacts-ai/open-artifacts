@@ -92,7 +92,7 @@ const STAGING_SETTINGS: Partial<Env> = {
   ENVIRONMENT: "production",
   HOSTED: "1",
   AUTH_DOMAIN_JOIN: "invite",
-  FEATURES: "spaces,sync_google,content_revocation,usage_off,page_chat",
+  FEATURES: "spaces,sync_google,content_revocation,usage_off",
   AUTH_BROKER_URL: "https://auth.h.test",
   OPTOUT_PLATFORM: "on",
   OPTOUT_HASH_KEY: "authz-hosted-test-key",
@@ -106,7 +106,7 @@ const STAGING_SETTINGS: Partial<Env> = {
  */
 export const E: Env = (HOSTED_RUN ? hostedEnv : directEnv)({
   PLAN: "paid",
-  FEATURES: "spaces,sync_google,content_revocation,page_chat",
+  FEATURES: "spaces,sync_google,content_revocation",
   // #1499, #3488, #3526, #3929, #3996, #4363, #4005, #4142, #4143, #4145, #4308, #4263, #1500, #4270: runtime-flagged surfaces are off in production;
   // the authz matrix proves every route's policy with the flags on.
   FLAG_OVERRIDES:
