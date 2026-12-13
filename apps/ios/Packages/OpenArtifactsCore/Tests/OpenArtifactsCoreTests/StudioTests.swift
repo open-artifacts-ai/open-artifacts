@@ -59,9 +59,12 @@ struct StudioAPITests {
   }
 
   @Test("a personal token alone cannot open a private viewer")
-  func contentURLInsecure() async throws {
+  func rejectTokenOnlyReader() async throws {
     let t = MockHTTPTransport()
-    let c = try await client(t)
+    let workspace = try WorkspaceAddress(raw: "acme")
+    let creds = InMemoryCredentialStore()
+    try await creds.save(OAuthCredential(accessToken: "pat"), for: workspace.origin)
+    let c = APIClient(workspace: workspace, credentialStore: creds, transport: t)
     await #expect(throws: APIError.unauthorized) { try await c.readerSource(artifactId: "a1") }
     #expect(t.requests.isEmpty)
   }
