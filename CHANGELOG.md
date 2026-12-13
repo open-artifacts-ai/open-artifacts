@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.478.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.3...v0.478.4) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** land browser sign-in on setup and simplify first-run wording ([#4652](https://github.com/open-artifacts-ai/open-artifacts/issues/4652)) ([3dd3f4b](https://github.com/open-artifacts-ai/open-artifacts/commit/3dd3f4ba26e93782993078663a8652aadc1db006))
+
 ## [0.478.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.2...v0.478.3) (2026-12-13)
 
 
