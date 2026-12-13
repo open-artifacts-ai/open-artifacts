@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.478.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.477.0...v0.478.0) (2026-12-13)
+
+
+### Features
+
+* **studio:** link projects from folders and Agents with optional backfill ([#4591](https://github.com/open-artifacts-ai/open-artifacts/issues/4591), slice 2) ([#4629](https://github.com/open-artifacts-ai/open-artifacts/issues/4629)) ([d2af4c6](https://github.com/open-artifacts-ai/open-artifacts/commit/d2af4c68fc995632dbd9ac7cf8d0c201ee8545f0))
+
 ## [0.477.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.476.0...v0.477.0) (2026-12-13)
 
 
