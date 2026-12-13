@@ -8,7 +8,7 @@ import { lstartEpoch } from "./presence/opencode.ts";
 // argv. proc_pidinfo reads just those processes, avoiding a full ps scan.
 // Darwin sys/proc_info.h, PROC_PIDTBSDINFO (3), struct proc_bsdinfo.
 const BSD_INFO = `
-ObjC.import("Foundation");
+ObjC["import"]("Foundation");
 ObjC.bindFunction("proc_pidinfo", ["int", ["int", "int", "unsigned long long", "void *", "int"]]);
 function run(ids) {
   return ids.map(function(id) {
