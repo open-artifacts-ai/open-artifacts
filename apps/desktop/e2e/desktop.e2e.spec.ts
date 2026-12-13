@@ -1510,16 +1510,50 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           });
           expect(labelLines).toBe(1);
         }
+        const metrics = () =>
+          reader.evaluate((node) => ({
+            width: innerWidth,
+            height: innerHeight,
+            dpr: devicePixelRatio,
+            focused: node === document.activeElement,
+            foreground: document.hasFocus(),
+            fonts: document.fonts.status,
+            top: node.scrollTop,
+            total: node.scrollHeight,
+            client: node.clientHeight,
+            remaining: node.scrollHeight - node.clientHeight - node.scrollTop,
+            y: scrollY,
+            overflow: getComputedStyle(node).overflowY,
+            end:
+              (node.querySelector(".oa-offline-text")?.getBoundingClientRect()
+                .bottom ?? 0) - node.getBoundingClientRect().bottom,
+          }));
+        console.log("P55 before", JSON.stringify(await metrics()));
         await reader.press("End");
-        await expect
-          .poll(() =>
-            reader.evaluate(
-              (node) =>
-                node.scrollTop > 0 &&
-                node.scrollHeight - node.clientHeight - node.scrollTop < 1,
-            ),
-          )
-          .toBe(true);
+        try {
+          await expect
+            .poll(async () => {
+              const m = await metrics();
+              console.log("P55 End", JSON.stringify(m));
+              return m.top > 0 && m.remaining < 1;
+            })
+            .toBe(true);
+        } catch (error) {
+          await reader.press("End");
+          await expect
+            .poll(async () => {
+              const m = await metrics();
+              console.log("P55 repeat", JSON.stringify(m));
+              return m.top > 0 && m.remaining < 1;
+            })
+            .toBe(true)
+            .catch(() => {});
+          await reader.evaluate((node) =>
+            node.scrollTo({ top: node.scrollHeight, behavior: "instant" }),
+          );
+          console.log("P55 direct", JSON.stringify(await metrics()));
+          throw error;
+        }
         expect(
           await offline.evaluate(
             () =>
