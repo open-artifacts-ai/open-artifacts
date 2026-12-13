@@ -34,10 +34,10 @@ describe("useFlag (#3947)", () => {
       wrapper,
     });
     expect(result.current).toBe(true);
-    const { result: chat } = renderHook(() => useFlag("comments.page_chat"), {
+    const { result: design } = renderHook(() => useFlag("design.enabled"), {
       wrapper,
     });
-    expect(chat.current).toBe(false);
+    expect(design.current).toBe(false);
   });
 
   it("reads me.flags", () => {
@@ -47,17 +47,17 @@ describe("useFlag (#3947)", () => {
         ...DEFAULT_RUNTIME_FLAGS,
         // kill-switch: a GA flag set off in Quonfig.
         "folders.enabled": false,
-        "comments.page_chat": true,
+        "design.enabled": true,
       },
     });
     const { result } = renderHook(() => useFlag("folders.enabled"), {
       wrapper,
     });
     expect(result.current).toBe(false);
-    const { result: chat } = renderHook(() => useFlag("comments.page_chat"), {
+    const { result: design } = renderHook(() => useFlag("design.enabled"), {
       wrapper,
     });
-    expect(chat.current).toBe(true);
+    expect(design.current).toBe(true);
   });
 
   it("falls back per key when a flag is missing from me.flags", () => {
@@ -65,7 +65,6 @@ describe("useFlag (#3947)", () => {
       ...fixtures.me,
       flags: {
         "folders.enabled": true,
-        "comments.page_chat": false,
         "comments.ask_cards_v2": false,
         // agents.consolidated_view intentionally absent
       } as Me["flags"],

@@ -25,6 +25,7 @@ import {
   verifyPipeStatusProof,
   windowsDaemonPipePath,
 } from "@oa/bus-ipc";
+import type { WorkspaceBridge } from "@oa/desktop-core";
 import {
   type ElectronApplication,
   _electron as electron,
@@ -165,6 +166,16 @@ async function startMockServer({
       return;
     }
 
+    if (parsed.pathname === "/api/v1/bus/agents") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          live: true,
+          agents: [{ state: "live" }, { state: "away" }],
+        }),
+      );
+      return;
+    }
     if (parsed.pathname === "/api/v1/me") {
       meRequests.push({ authHeader: req.headers.authorization });
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -618,14 +629,16 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         const frame = child.webContents.mainFrame.frames.find((f) =>
           f.url.startsWith(`${origin}/artifact`),
         );
-        return frame?.executeJavaScript("document.body.innerText");
+        return frame?.executeJavaScript(
+          "[document.body.innerText, typeof window.oaDesktop]",
+        );
       }, content);
       expect(contentRequests.sort()).toEqual([
         "/artifact",
         "/escape",
         "/start",
       ]);
-      expect(rendered).toBe("Rendered artifact");
+      expect(rendered).toEqual(["Rendered artifact", "undefined"]);
       expect(thirdRequests).toEqual([]);
     } finally {
       if (app) await app.close();
@@ -640,7 +653,237 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
-  test("2. enforces two-partition isolation (persist:oa-servers vs persist:oa-local-pages), zero preload on views, and blocks off-origin/file:// nav", async () => {
+  test("P31 limits sidebar updates to metadata and focuses the picked folder", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-sidebar-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home view");
+      await home.waitForFunction(
+        () =>
+          (window as unknown as { oaDesktop?: WorkspaceBridge }).oaDesktop
+            ?.isDesktop,
+      );
+      const longName = "Finance".repeat(15);
+      for (const name of ["Board", longName]) {
+        const path = join(userDataDir, name);
+        mkdirSync(path);
+        await app.evaluate(({ dialog }, folder) => {
+          dialog.showOpenDialog = async () => ({
+            canceled: false,
+            filePaths: [folder],
+          });
+        }, path);
+        const state = await home.evaluate(async (expected) => {
+          const api = (window as unknown as { oaDesktop: WorkspaceBridge })
+            .oaDesktop;
+          const changed = new Promise<
+            Awaited<ReturnType<WorkspaceBridge["getDesktopSidebarState"]>>
+          >((resolve) => {
+            const off = api.subscribeDesktopSidebarState((next) => {
+              if (next.folders.some((folder) => folder.name === expected)) {
+                off();
+                resolve(next);
+              }
+            });
+          });
+          if ((await api.pickAndAddFolder()) !== undefined)
+            throw new Error("Unexpected picker result");
+          return changed;
+        }, name);
+        const folder = state.folders.find((f) => f.name === name);
+        expect(folder).toEqual({
+          id: expect.any(String),
+          name,
+          syncedCount: 0,
+          status: expect.any(String),
+        });
+      }
+      await expect
+        .poll(() =>
+          home.evaluate(
+            async () =>
+              (
+                await (
+                  window as unknown as { oaDesktop: WorkspaceBridge }
+                ).oaDesktop.getDesktopSidebarState()
+              ).liveAgentCount,
+          ),
+        )
+        .toBe(1);
+      const id = await home.evaluate(async () => {
+        const api = (window as unknown as { oaDesktop: WorkspaceBridge })
+          .oaDesktop;
+        const { folders } = await api.getDesktopSidebarState();
+        return folders[1].id;
+      });
+      await chrome.evaluate((id) => window.oaDesktop?.folders.pause?.(id), id);
+      await expect(chrome.locator(".oa-titlebar")).toContainText("1 paused");
+      await home.evaluate((id) => {
+        const api = (window as unknown as { oaDesktop: WorkspaceBridge })
+          .oaDesktop;
+        return api.openSyncedFolders(id);
+      }, id);
+      await expect(
+        chrome.getByRole("heading", { name: longName }),
+      ).toBeVisible();
+      await expect(
+        chrome.getByText("This synced folder is empty"),
+      ).toBeVisible();
+      for (const width of [390, 1280]) {
+        await app.evaluate(
+          ({ BrowserWindow }, width) =>
+            BrowserWindow.getAllWindows()[0]?.setContentSize(width, 540),
+          width,
+        );
+        await expect
+          .poll(() => chrome.evaluate(() => window.innerWidth))
+          .toBe(width);
+        await chrome.getByRole("button", { name: "Stop syncing..." }).click();
+        const dialog = chrome.getByRole("dialog", {
+          name: `Stop syncing "${longName}"?`,
+        });
+        await expect(dialog).toBeVisible();
+        for (const selector of [
+          ".oa-folder-panel",
+          ".oa-empty-drop",
+          ".oa-native-dialog",
+          "#oa-unlink-title",
+          ".oa-unlink-copy p",
+        ]) {
+          expect(
+            await chrome
+              .locator(selector)
+              .evaluate((el) => el.scrollWidth <= el.clientWidth),
+            selector,
+          ).toBe(true);
+        }
+        await expect(
+          dialog.getByRole("button", { name: "Stop syncing" }),
+        ).toBeInViewport({ ratio: 1 });
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+      }
+      await chrome.getByRole("button", { name: "Back to workspace" }).click();
+      await expect(chrome.locator("[data-oa-webview-slot]")).toBeAttached();
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P12 opens real tabs, tracks SPA and background titles, and hands other origins to the browser", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-tabs-"));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+    });
+    try {
+      const chrome = await getChromeWindow(app);
+      await signInToMock(app, chrome, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home view");
+      await home.evaluate(() => {
+        document.body.innerHTML =
+          '<a href="/a/first">First</a><a href="/a/second">Second</a><a target="_blank" href="/a/third">Third</a>';
+      });
+      const snapshot = () =>
+        chrome.evaluate(
+          async () =>
+            (await window.oaDesktop?.tabs.list()) as {
+              visibleTabs: { url: string; title: string }[];
+              overflowTabs: { url: string; title: string }[];
+            },
+        );
+      await home.getByText("First").click({ modifiers: ["ControlOrMeta"] });
+      await expect
+        .poll(async () => (await snapshot()).visibleTabs[0]?.title)
+        .toBe("OA Mock Server /a/first");
+      const first = app
+        .context()
+        .pages()
+        .find((p) => p.url().endsWith("/a/first"));
+      if (!first) throw new Error("Missing app tab");
+      await chrome.locator(".oa-tab-home").click();
+      await home.getByText("Second").click({ button: "middle" });
+      await expect
+        .poll(async () => (await snapshot()).visibleTabs.length)
+        .toBe(2);
+      await chrome.locator(".oa-tab-home").click();
+      await home.getByText("Third").click();
+      await expect
+        .poll(async () => (await snapshot()).visibleTabs.length)
+        .toBe(3);
+      await first.evaluate(() => {
+        history.pushState({}, "", "/a/changed#section");
+        document.title = "Updated in background";
+      });
+      await expect
+        .poll(async () => (await snapshot()).visibleTabs[0])
+        .toMatchObject({
+          title: "Updated in background",
+          url: `${mock.origin}/a/changed#section`,
+        });
+      for (let n = 4; n <= 6; n++) {
+        await home.evaluate((i) => {
+          window.open(`/a/${i}`, "_blank");
+        }, n);
+        await expect
+          .poll(async () => {
+            const tabs = await snapshot();
+            return [...tabs.visibleTabs, ...tabs.overflowTabs][n - 1]?.title;
+          })
+          .toBe(`OA Mock Server /a/${n}`);
+      }
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800),
+      );
+      await expect(chrome.locator(".oa-tab:visible")).toHaveCount(2);
+      await expect(chrome.locator(".oa-more-compact")).toBeVisible();
+      await expect(chrome.locator(".oa-more-compact")).toHaveText("+4 ▾");
+      await chrome.locator(".oa-tab-more").click();
+      const menu = chrome.getByRole("dialog", { name: "Open Tabs (6)" });
+      await expect(chrome.locator(".oa-tab-backdrop")).toBeVisible();
+      await expect(menu.getByText("Updated in background")).toBeVisible();
+      await expect(menu.getByText("OA Mock Server /a/6")).toBeVisible();
+      await menu.getByText("Updated in background").click();
+      await expect(chrome.locator(".oa-tab.active .oa-tab-lbl")).toHaveText(
+        "Updated in background",
+      );
+      await expect(chrome.locator(".oa-tab-backdrop")).toHaveCount(0);
+      await app.evaluate(({ shell }) => {
+        shell.openExternal = async (url: string) => {
+          Object.assign(globalThis, { externalURL: url });
+        };
+      });
+      await home.evaluate(() => {
+        window.open("https://example.org/out");
+      });
+      await expect
+        .poll(() => app.evaluate(() => Reflect.get(globalThis, "externalURL")))
+        .toBe("https://example.org/out");
+      expect((await snapshot()).overflowTabs).toHaveLength(1);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("2. enforces two-partition isolation (persist:oa-servers vs persist:oa-local-pages), workspace-only bridge, and blocks off-origin/file:// nav", async () => {
     const mock = await startMockServer();
     const previewServer = createServer((_req, res) => {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -702,6 +945,27 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         return w.oaDesktop.tabs.list();
       }, tabUrl);
       expect(tabsAfter.visibleTabs.length).toBe(1);
+      const connected = app;
+      await expect
+        .poll(async () =>
+          Promise.all(
+            connected
+              .context()
+              .pages()
+              .filter((p) => p.url().startsWith(`${mock.origin}/`))
+              .map((p) =>
+                p.evaluate(
+                  () =>
+                    (
+                      window as unknown as {
+                        oaDesktop?: { isDesktop: boolean };
+                      }
+                    ).oaDesktop?.isDesktop,
+                ),
+              ),
+          ),
+        )
+        .toEqual([true, true]);
 
       // Inspect real Chromium sessions, both server WebContentsViews, real nav guard interception,
       // and a real WebContentsView in `persist:oa-local-pages`.
@@ -742,7 +1006,9 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           );
           const preloadsInServerViews = await Promise.all(
             children.map((c) =>
-              c.webContents.executeJavaScript("typeof window.oaDesktop"),
+              c.webContents.executeJavaScript(
+                "Object.keys(window.oaDesktop).sort()",
+              ),
             ),
           );
 
@@ -828,10 +1094,16 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
 
       expect(partitionReport.childCount).toBe(2);
       expect(partitionReport.allUseServerSession).toBe(true);
-      expect(partitionReport.preloadsInServerViews).toEqual([
-        "undefined",
-        "undefined",
-      ]);
+      const methods = [
+        "getDesktopSidebarState",
+        "isDesktop",
+        "openAgentsPanel",
+        "openSyncedFolders",
+        "openTab",
+        "pickAndAddFolder",
+        "subscribeDesktopSidebarState",
+      ];
+      expect(partitionReport.preloadsInServerViews).toEqual([methods, methods]);
       expect(partitionReport.offOriginPrevented).toBe(true);
       expect(partitionReport.homeUrlAfterNav).toBe(`${mock.origin}/`);
       expect(partitionReport.openedExternal).toContain(
@@ -841,6 +1113,20 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       expect(partitionReport.localCookieCount).toBe(0);
       expect(partitionReport.localViewCookiesJs).toBe("");
       expect(partitionReport.localViewPreload).toBe("undefined");
+      // Force a cross-origin document into the very same registered view from
+      // main, bypassing normal blocked renderer navigation.
+      const offOrigin = await app.evaluate(async ({ BrowserWindow }, url) => {
+        const child = BrowserWindow.getAllWindows()[0].contentView
+          .children[0] as unknown as {
+          webContents: {
+            loadURL(url: string): Promise<void>;
+            executeJavaScript(code: string): Promise<unknown>;
+          };
+        };
+        await child.webContents.loadURL(url);
+        return child.webContents.executeJavaScript("typeof window.oaDesktop");
+      }, previewOrigin);
+      expect(offOrigin).toBe("undefined");
     } finally {
       if (app) await app.close();
       await mock.close();

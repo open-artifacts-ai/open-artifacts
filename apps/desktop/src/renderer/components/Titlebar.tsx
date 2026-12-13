@@ -1,9 +1,32 @@
 import { type RefObject, useCallback, useRef, useState } from "react";
 import type { TabBarSnapshot } from "../../main/tab-manager.ts";
 import { useDismissablePopover } from "../hooks/useDialogFocusTrap.ts";
-import type { DesktopOs, UpdateBannerState } from "../types.ts";
+import type {
+  DesktopOs,
+  SyncedFolderState,
+  UpdateBannerState,
+} from "../types.ts";
 import { OaMark } from "./Icons.tsx";
 import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
+
+function folderStatus(statuses: readonly SyncedFolderState["status"][] = []) {
+  const counts = { synced: 0, syncing: 0, paused: 0, error: 0 };
+  for (const status of statuses) counts[status]++;
+  if (!counts.paused && !counts.error) return null;
+
+  const parts = [
+    counts.synced && `${counts.synced} synced`,
+    counts.syncing && `${counts.syncing} syncing`,
+    counts.paused && `${counts.paused} paused`,
+    counts.error && `${counts.error} error${counts.error === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return {
+    tone: counts.error ? "err" : "warn",
+    label: parts.join(" · "),
+    detail: parts.slice(0, -1).join(" · "),
+    primary: parts.at(-1),
+  };
+}
 
 export interface TitlebarProps {
   os: DesktopOs;
@@ -13,6 +36,7 @@ export interface TitlebarProps {
   /** The workspace itself cannot be reached (Launch Offline, DoR v11 #7). */
   unreachable?: boolean;
   liveAgentCount?: number;
+  folderStatuses?: readonly SyncedFolderState["status"][];
   updateState?: UpdateBannerState;
   overflowOpenDefault?: boolean;
   updateTriggerRef?: RefObject<HTMLButtonElement | null>;
@@ -37,6 +61,7 @@ export function Titlebar({
   offline,
   unreachable = false,
   liveAgentCount = 0,
+  folderStatuses,
   updateState = { status: "idle" },
   overflowOpenDefault = false,
   updateTriggerRef,
@@ -63,22 +88,29 @@ export function Titlebar({
     [setOverflowState],
   );
 
-  // A failed page can be active even when the main process put it in
-  // overflow. Keep its title and failure indicator next to Home.
-  const failedTab = suppressActiveTab
+  // An active page must stay reachable even when it was opened in overflow.
+  const activeTab = suppressActiveTab
     ? undefined
     : [...snapshot.visibleTabs, ...snapshot.overflowTabs].find(
-        (tab) => tab.id === snapshot.activeTabId && tab.loadFailed,
+        (tab) => tab.id === snapshot.activeTabId,
       );
-  const stripTabs = failedTab
-    ? [
-        failedTab,
-        ...snapshot.visibleTabs.filter((tab) => tab !== failedTab),
-      ].slice(0, Math.max(1, snapshot.visibleTabs.length))
-    : snapshot.visibleTabs;
+  const failedTab = activeTab?.loadFailed ? activeTab : undefined;
+  const stripTabs =
+    activeTab && (failedTab || snapshot.overflowTabs.includes(activeTab))
+      ? [
+          activeTab,
+          ...snapshot.visibleTabs.filter((tab) => tab !== activeTab),
+        ].slice(0, Math.max(1, snapshot.visibleTabs.length))
+      : snapshot.visibleTabs;
   const totalArtifactTabs =
     snapshot.visibleTabs.length + snapshot.overflowTabs.length;
   const hiddenCount = totalArtifactTabs - stripTabs.length;
+  const compactHidden = failedTab
+    ? totalArtifactTabs - 1
+    : suppressActiveTab
+      ? totalArtifactTabs
+      : Math.max(0, totalArtifactTabs - 2);
+  const sync = folderStatus(folderStatuses);
   const homeActive =
     !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
@@ -93,6 +125,9 @@ export function Titlebar({
     <header
       className="oa-titlebar"
       data-os={os}
+      data-multi-tab={
+        totalArtifactTabs > 0 && !suppressActiveTab ? "" : undefined
+      }
       data-failed-tab={failedTab ? "" : undefined}
     >
       <div className="oa-tb-left">
@@ -106,12 +141,28 @@ export function Titlebar({
           <button
             type="button"
             className={`oa-tab-home${homeActive ? " active" : ""}`}
+            title={
+              suppressActiveTab ? "Back to workspace" : snapshot.homeTab.title
+            }
+            aria-label={suppressActiveTab ? "Back to workspace" : undefined}
             aria-current={homeActive ? "page" : undefined}
             onClick={() => onActivateTab(snapshot.homeTab.id)}
           >
             <OaMark size={14} />
-            <span className="oa-home-desktop">{snapshot.homeTab.title}</span>
-            <span className="oa-home-compact">Open Artifacts</span>
+            <span className="oa-home-desktop">
+              {suppressActiveTab
+                ? "← Workspace"
+                : totalArtifactTabs
+                  ? "Home"
+                  : snapshot.homeTab.title}
+            </span>
+            <span className="oa-home-compact">
+              {suppressActiveTab
+                ? "← Workspace"
+                : totalArtifactTabs
+                  ? "Home"
+                  : "Open Artifacts"}
+            </span>
           </button>
 
           {stripTabs.length > 0 && <span className="oa-tab-sep" />}
@@ -127,6 +178,7 @@ export function Titlebar({
                 <button
                   type="button"
                   className="oa-tab-btn"
+                  title={tab.title}
                   aria-current={isActive ? "page" : undefined}
                   onClick={() => onActivateTab(tab.id)}
                 >
@@ -159,7 +211,7 @@ export function Titlebar({
             );
           })}
 
-          {totalArtifactTabs > (failedTab ? 1 : 0) && (
+          {compactHidden > 0 && (
             <button
               ref={overflowTriggerRef}
               type="button"
@@ -171,9 +223,7 @@ export function Titlebar({
               {hiddenCount > 0 && (
                 <span className="oa-more-desktop">+{hiddenCount} &#9662;</span>
               )}
-              <span className="oa-more-compact">
-                +{failedTab ? totalArtifactTabs - 1 : totalArtifactTabs} &#9662;
-              </span>
+              <span className="oa-more-compact">+{compactHidden} &#9662;</span>
             </button>
           )}
         </nav>
@@ -211,7 +261,20 @@ export function Titlebar({
             Offline
             <span className="oa-pill-detail"> · auto-syncs on reconnect</span>
           </span>
-        ) : failedTab ? null : (
+        ) : failedTab ? null : sync ? (
+          <span
+            className={`oa-pill ${sync.tone}`}
+            role="status"
+            aria-label={sync.label}
+            title={sync.label}
+          >
+            <span className="oa-dot" />
+            {sync.detail && (
+              <span className="oa-folder-detail">{sync.detail} · </span>
+            )}
+            {sync.primary}
+          </span>
+        ) : (
           <span className="oa-pill ok">
             <span className="oa-dot" />
             {liveAgentCount > 0 ? (

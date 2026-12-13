@@ -123,16 +123,13 @@ function NetworkSettings({ uid }: { uid: string }) {
   );
 }
 
-function Home({ me }: { me: Me }) {
+function Home({ me, signup }: { me: Me; signup: string }) {
   const uid = me.user.id;
   const redirect = useRedirect();
   const [move, setMove] = useState<Move | null>(() =>
     readMove(uid, location.hash),
   );
   const current = host(me.instance.appUrl);
-  const signup = current.endsWith(".open-artifacts-staging.app")
-    ? "https://signup.open-artifacts-staging.app/sharing"
-    : "https://signup.open-artifacts.app/sharing";
   const clear = () => {
     try {
       sessionStorage.removeItem(storageKey);
@@ -169,108 +166,119 @@ function Home({ me }: { me: Me }) {
   });
   const sent = confirm.isSuccess;
   return (
-    <div className="xshare">
-      <div className="settings-col">
-        <section
-          className="s-card hm"
-          ref={(el) => {
-            if (move && el) el.scrollIntoView?.({ block: "nearest" });
-          }}
-        >
-          <div className="s-card-bd">
-            <div>
-              <h2 className="s-title">
-                {!move
-                  ? "Where shares from other instances land"
-                  : sent
-                    ? "Confirmation sent"
-                    : "Confirm a change to your sharing home"}
-              </h2>
-              <p className="s-sub">
-                {!move
-                  ? "Choose the workspace that receives new shares for your email address. Sign in again on Open Artifacts to review your choices."
-                  : sent
-                    ? "Return to Open Artifacts and finish within five minutes. Your sharing home stays the same until the change is saved."
-                    : "Only confirm if you started this move. You’ll finish saving on Open Artifacts."}
-              </p>
-            </div>
-            {move && (
-              <dl className="hm-path">
-                <div>
-                  <dt>Current home</dt>
-                  <dd>{current}</dd>
-                </div>
-                <div>
-                  <dt>New home</dt>
-                  <dd>{move.appHost}</dd>
-                </div>
-              </dl>
-            )}
-            {confirm.isPending && (
-              <div aria-live="polite" aria-busy="true">
-                <span className="x-wait">Sending confirmation</span>
-              </div>
-            )}
-            {confirm.isError && (
-              <div className="x-feedback" role="alert">
-                Couldn’t send confirmation. Try again from your current home.
-              </div>
-            )}
+    <>
+      <section
+        className="s-card hm"
+        ref={(el) => {
+          if (move && el) el.scrollIntoView?.({ block: "nearest" });
+        }}
+      >
+        <div className="s-card-bd">
+          <div>
+            <h2 className="s-title">
+              {!move
+                ? "Where shares from other instances land"
+                : sent
+                  ? "Confirmation sent"
+                  : "Confirm a change to your sharing home"}
+            </h2>
+            <p className="s-sub">
+              {!move
+                ? "Choose the workspace that receives new shares for your email address. Sign in again on Open Artifacts to review your choices."
+                : sent
+                  ? "Return to Open Artifacts and finish within five minutes. Your sharing home stays the same until the change is saved."
+                  : "Only confirm if you started this move. You’ll finish saving on Open Artifacts."}
+            </p>
           </div>
-          {!confirm.isPending && (
-            <div className="s-card-ft">
-              {!move ? (
-                <a
-                  className="btn sm dark"
-                  referrerPolicy="no-referrer"
-                  href={signup}
-                >
-                  Manage sharing home
-                </a>
-              ) : sent ? (
-                <a
-                  className="btn sm dark"
-                  referrerPolicy="no-referrer"
-                  href={`${signup}#finish`}
-                >
-                  Return to signup
-                </a>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => {
-                      clear();
-                      setMove(null);
-                      confirm.reset();
-                    }}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    className="btn sm dark"
-                    onClick={() => confirm.mutate(move)}
-                  >
-                    {confirm.isError ? "Retry" : "Confirm move"}
-                  </button>
-                </>
-              )}
+          {move && (
+            <dl className="hm-path">
+              <div>
+                <dt>Current home</dt>
+                <dd>{current}</dd>
+              </div>
+              <div>
+                <dt>New home</dt>
+                <dd>{move.appHost}</dd>
+              </div>
+            </dl>
+          )}
+          {confirm.isPending && (
+            <div aria-live="polite" aria-busy="true">
+              <span className="x-wait">Sending confirmation</span>
             </div>
           )}
-        </section>
-        {!move && <NetworkSettings uid={uid} />}
-      </div>
-    </div>
+          {confirm.isError && (
+            <div className="x-feedback" role="alert">
+              Couldn’t send confirmation. Try again from your current home.
+            </div>
+          )}
+        </div>
+        {!confirm.isPending && (
+          <div className="s-card-ft">
+            {!move ? (
+              <a
+                className="btn sm dark"
+                referrerPolicy="no-referrer"
+                href={signup}
+              >
+                Manage sharing home
+              </a>
+            ) : sent ? (
+              <a
+                className="btn sm dark"
+                referrerPolicy="no-referrer"
+                href={`${signup}#finish`}
+              >
+                Return to signup
+              </a>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => {
+                    clear();
+                    setMove(null);
+                    confirm.reset();
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn sm dark"
+                  onClick={() => confirm.mutate(move)}
+                >
+                  {confirm.isError ? "Retry" : "Confirm move"}
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </section>
+      {!move && <NetworkSettings uid={uid} />}
+    </>
   );
 }
 
 export function SharingSettings({ me }: { me: Me }) {
   const enabled = useFlag("sharing.cross_instance");
-  return enabled &&
-    me.user.role !== "guest" &&
-    me.instance.outsideSharing !== false ? (
-    <Home me={me} key={me.user.id} />
-  ) : null;
+  if (
+    !enabled ||
+    me.user.role === "guest" ||
+    me.instance.outsideSharing === false
+  )
+    return null;
+  const signup = me.instance.hosted && me.instance.sharingHomeUrl;
+  return (
+    <div className="xshare">
+      <div className="settings-col">
+        {signup ? (
+          <Home me={me} signup={signup} key={me.user.id} />
+        ) : (
+          <NetworkSettings uid={me.user.id} />
+        )}
+      </div>
+    </div>
+  );
 }

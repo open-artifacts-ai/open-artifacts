@@ -48,7 +48,6 @@ import {
 import { registerArtifactTools } from "./tools/artifacts.js";
 import { registerAttachmentTools } from "./tools/attachments.js";
 import { registerBusTools } from "./tools/bus.js";
-import { registerChatTools } from "./tools/chat.js";
 import { registerCommentTools } from "./tools/comments.js";
 import { registerDataTools } from "./tools/data.js";
 import { registerEsigningTools } from "./tools/esigning.js";
@@ -228,7 +227,6 @@ export function createServer(ctx: McpContext): McpServer {
   registerAttachmentTools(server, t);
   registerEsigningTools(server, t);
   registerDataTools(server, t);
-  registerChatTools(server, t);
   registerCommentTools(server, t);
   registerBusTools(server, t);
   registerGithubTools(server, t);

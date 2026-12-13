@@ -538,3 +538,28 @@ describe("origins & partition security policy", () => {
     });
   });
 });
+
+it("only accepts the dedicated sandboxed workspace bundle in the server zone", () => {
+  const workspacePreloadPath = "/app/preload/workspace.cjs";
+  expect(
+    webPreferencesForZone("server", { workspacePreloadPath }),
+  ).toMatchObject({
+    sandbox: true,
+    contextIsolation: true,
+    nodeIntegration: false,
+    nodeIntegrationInSubFrames: false,
+    preload: workspacePreloadPath,
+  });
+  for (const zone of ["local-page", "chrome"] as const)
+    expect(() =>
+      webPreferencesForZone(zone, { workspacePreloadPath }),
+    ).toThrow();
+  for (const path of [
+    "../workspace.cjs",
+    "/app/preload/entry.cjs",
+    "//server/workspace.cjs",
+  ])
+    expect(() =>
+      webPreferencesForZone("server", { workspacePreloadPath: path }),
+    ).toThrow();
+});

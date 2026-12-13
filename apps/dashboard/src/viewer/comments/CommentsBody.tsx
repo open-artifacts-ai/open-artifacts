@@ -69,7 +69,6 @@ import {
   unmatchedMentions,
   unmatchedMessage,
 } from "./asks";
-import { ChatPanel } from "./ChatPanel";
 import { ReactionPills, ReactionQuickBar } from "./CommentReactions";
 import { CommentsTabs, DecisionsView } from "./Decisions";
 import {
@@ -3002,11 +3001,7 @@ export function CommentsBody({
     resolvedSuggestions.length === 0;
   const decisions = api.view === "decisions";
   const displayedThreads = useMemo<readonly CommentThread[]>(() => {
-    if (
-      api.loading ||
-      (api.error != null && !api.threads.length) ||
-      api.view === "chat"
-    ) {
+    if (api.loading || (api.error != null && !api.threads.length)) {
       return [];
     }
     if (api.view === "decisions") {
@@ -3088,13 +3083,6 @@ export function CommentsBody({
       <CommentsTabs api={api} />
     </div>
   );
-  if (api.view === "chat")
-    return (
-      <div className="flex min-w-0 flex-1 flex-col gap-4 p-4">
-        {tabsHeader}
-        <ChatPanel key={api.artifactId} comments={api} />
-      </div>
-    );
   return (
     // #1711: in the short sheet the list keeps its content height (`flex-none`:
     // no grow, no shrink, no zero basis), so the action row's outlet sits after

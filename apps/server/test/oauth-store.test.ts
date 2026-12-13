@@ -382,16 +382,15 @@ const robots = (e: unknown) => callWorker(new Request(`${APP}/robots.txt`), e);
  * With the lapse's 5 that makes 30 on the merged tree. The GitHub delivery/event
  * sweep (sweepGithubData, #2619) adds 3: its batch deletes of expired
  * github_deliveries, old github_events, and expired github_read_cache, making 33.
- * The chat-picture sweep (#3625) adds one query for expired reservations.
- * The revoked-session sweep (#3874) adds one bounded delete query, making 35.
+ * The revoked-session sweep (#3874) adds one bounded delete query, making 34.
  * The inline-edit superseded-key sweep (#4143) adds 1 query on an idle night
  * and 2 worst case (SELECT + DELETE when keys are eligible), making
- * NIGHTLY_OTHER_QUERIES = 37 worst case (36 idle). The folder lifecycle (#1499)
+ * NIGHTLY_OTHER_QUERIES = 36 worst case (35 idle). The folder lifecycle (#1499)
  * adds 4 on an idle night: purgeFolders' one leaf select (1), the outbox
  * backstop's one empty check (1), and sweepConfirmEffects' two deletes (2),
- * making 40 idle.
+ * making 39 idle.
  * Worst case on Free, with work for every one of them, is the slots of cron.ts:
- * 37 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 50.
+ * 36 + CONFIRM_SWEEP_QUERIES (2) + NIGHTLY_FOLDER_QUERIES.free (11) = 49.
  */
 const NIGHTLY_QUERIES = NIGHTLY_OTHER_QUERIES - 1 + 4;
 
@@ -1018,7 +1017,7 @@ describe("#769 and revocation", () => {
       NIGHTLY_OTHER_QUERIES +
         CONFIRM_SWEEP_QUERIES +
         NIGHTLY_FOLDER_QUERIES.free,
-    ).toBe(NIGHTLY_BUDGET.free);
+    ).toBeLessThanOrEqual(NIGHTLY_BUDGET.free);
     await seedFolderWork();
     const trashed = () =>
       count("select count(*) n from folders where deleted_at is not null");

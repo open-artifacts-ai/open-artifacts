@@ -176,6 +176,33 @@ export const SURFACES: readonly Surface[] = [
     },
   },
   {
+    id: "desktop-sidebar",
+    label: "Desktop sidebar and Agents panel",
+    async run(ctx) {
+      const { view, desktop, variant } = ctx;
+      await open(ctx, "/");
+      if (variant.viewport === "390")
+        await view.getByRole("button", { name: /^Toggle navigation/ }).click();
+      const nav = view.getByRole("navigation", { name: "Primary" });
+      await expect(
+        nav.getByRole("button", { name: /^Synced Folders/ }),
+      ).toBeVisible();
+      await expect(
+        nav.getByRole("button", { name: "Sync a folder" }),
+      ).toBeVisible();
+      await nav.getByRole("button", { name: /^Agents/ }).click();
+      await expect(
+        desktop.chrome.getByRole("heading", { name: "Agents & Connections" }),
+      ).toBeVisible();
+      await desktop.chrome
+        .getByRole("button", { name: "Back to workspace" })
+        .click();
+      await expect(
+        desktop.chrome.locator("[data-oa-webview-slot]"),
+      ).toBeAttached();
+    },
+  },
+  {
     id: "inbox",
     label: "Inbox",
     async run(ctx) {
@@ -309,27 +336,6 @@ export const SURFACES: readonly Surface[] = [
       await serverHas(ctx, "list_comments", { id: ws.doc.id }, prompt);
       ctx.note(
         "No agent is live on the bus in this walk: the composer says so and posts the prompt to Comments. Delivery to a live agent is not exercised.",
-      );
-    },
-  },
-  {
-    id: "page-chat",
-    label: "Page Chat",
-    async run(ctx) {
-      const { view, ws, variant } = ctx;
-      await openDoc(ctx);
-      await openComments(view);
-      await view.getByRole("tab", { name: /^Chat( with .+)?$/ }).click();
-      const text = `Hello from the app ${variant.key} ${uniq()}`;
-      const box = view.getByRole("textbox", { name: "Message" });
-      await box.fill(text);
-      await box.press("Enter");
-      await expect(
-        view.getByRole("log").getByText(text, { exact: true }),
-      ).toBeVisible();
-      await serverHas(ctx, "list_chat", { id: ws.doc.id }, text);
-      ctx.note(
-        "No agent is live on the bus in this walk: the message is stored and shown, and no agent answers it.",
       );
     },
   },

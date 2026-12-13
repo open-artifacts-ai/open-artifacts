@@ -1,5 +1,6 @@
 import type { ShareNote } from "@oa/auth-core/sharing";
 import { isId, newId } from "@oa/shared";
+import { sharingHomeUrlProp } from "../auth/broker-transport.js";
 import { personKey, sharingMember, sharingPolicy } from "../auth/xshare.js";
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
@@ -13,13 +14,33 @@ import {
   sharingEnabled,
 } from "./xshare-transport.js";
 
-export async function activeViewer(
+async function eligibleViewer(
   env: Env,
   uid: string,
   ctx?: Pick<ExecutionContext, "waitUntil">,
 ) {
   const user = await sharingMember(env, { uid });
-  if (!user || !(await sharingEnabled(env, user, ctx))) throw absent();
+  return user && (await sharingEnabled(env, user, ctx)) ? user : null;
+}
+
+export async function sharingHome(
+  env: Env,
+  uid: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+) {
+  const url = sharingHomeUrlProp();
+  if (!url) return null;
+  const user = await eligibleViewer(env, uid, ctx);
+  return user ? { url, user } : null;
+}
+
+export async function activeViewer(
+  env: Env,
+  uid: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+) {
+  const user = await eligibleViewer(env, uid, ctx);
+  if (!user) throw absent();
   return user;
 }
 

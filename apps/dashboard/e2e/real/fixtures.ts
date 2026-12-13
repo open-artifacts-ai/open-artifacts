@@ -165,7 +165,6 @@ export function devConfig(): Record<string, unknown> {
     // A test-only page that frames /a/<id>/full (artifact-links.spec, embed mode).
     EMBED_ORIGINS: EMBEDDER,
     EMBED_ALLOW_SAME_SITE: "1",
-    // Page chat is off by default on an install; the chat specs need it (#3910).
     // The spaces suite (playwright.spaces.config.ts) also passes OA_E2E_FEATURES
     // for a direct-sign-in install with hosted features on.
     FLAG_OVERRIDES: [
@@ -190,7 +189,6 @@ export function devConfig(): Record<string, unknown> {
     FEATURES: [
       typeof cfg.vars?.FEATURES === "string" ? cfg.vars.FEATURES : "",
       process.env.OA_E2E_FEATURES ?? "",
-      "page_chat",
     ]
       .filter(Boolean)
       .join(","),

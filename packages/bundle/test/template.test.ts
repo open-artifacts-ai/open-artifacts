@@ -125,6 +125,6 @@ describe("stripJsonc", () => {
 
     const testCfg = parseTemplate(testText);
     expect(testCfg.name).toBe("oa-server-test");
-    expect(testCfg.vars?.FEATURES).toBe("page_chat");
+    expect(testCfg.vars?.FEATURES).toBeUndefined();
   });
 });

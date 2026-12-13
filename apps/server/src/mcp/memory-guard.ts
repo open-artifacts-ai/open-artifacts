@@ -120,7 +120,6 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   artifact_data_set: { targets: ["id"] },
   artifact_data_update: { targets: ["id"] },
   artifact_data_delete: { targets: ["id"] },
-  post_chat: { targets: ["id"] },
   // As for POST /pictures, reserving storage is not a thread-only write.
   create_comment_picture: { targets: ["id"] },
   // `ask.replaces.artifactId` is a second artifact: the cross-page replace
@@ -286,11 +285,6 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     targets: ID,
     thread: THREAD_ROUTE_ASK,
   },
-  "POST /api/v1/artifacts/:id/chat/pictures": { targets: ID },
-  "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId": {
-    exempt: SIGNED_PUT,
-  },
-  "POST /api/v1/artifacts/:id/chat": { targets: ID },
   // #4005: Legal E-Signing on Open Artifacts.
   "POST /api/v1/artifacts/:id/signatures": { targets: ID },
   "POST /api/v1/artifacts/:id/signatures/:requestId/sign": { targets: ID },

@@ -205,7 +205,6 @@ describe("Edit Source Viewer integration (#4143 Slice 4)", () => {
             move: false,
             comment: false,
             dataWrite: false,
-            chat: false,
           },
         }),
       ),

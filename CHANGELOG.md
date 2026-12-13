@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.480.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.479.1...v0.480.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** add Agents and synced folders to the sidebar and open live workspace tabs (Wave 2 A2) ([#4677](https://github.com/open-artifacts-ai/open-artifacts/issues/4677)) ([c0ec37e](https://github.com/open-artifacts-ai/open-artifacts/commit/c0ec37e71d8d5b6e639137c20369051fb204306b))
+
+## [0.479.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.479.0...v0.479.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **sharing:** hide Manage sharing home until the hosted endpoint is active ([#4681](https://github.com/open-artifacts-ai/open-artifacts/issues/4681)) ([06da92b](https://github.com/open-artifacts-ai/open-artifacts/commit/06da92baacbefa0d6a8f862cea57d1eb3f37660a))
+
+## [0.479.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.7...v0.479.0) (2026-12-13)
+
+
+### Features
+
+* **mcp:** support signed picture uploads for comments and Ask options ([#4679](https://github.com/open-artifacts-ai/open-artifacts/issues/4679)) ([151cf06](https://github.com/open-artifacts-ai/open-artifacts/commit/151cf06a992da35a5eb7a33314e268f225a28667))
+
+
+### Bug Fixes
+
+* **dashboard:** apply settings immediately and keep permissions server-confirmed ([#4678](https://github.com/open-artifacts-ai/open-artifacts/issues/4678)) ([fdc6792](https://github.com/open-artifacts-ai/open-artifacts/commit/fdc6792fb407e3ca92b46624ced2196023b029d8))
+
 ## [0.478.7](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.6...v0.478.7) (2026-12-13)
 
 
@@ -1838,7 +1864,7 @@
 
 ### Features
 
-* **chat:** gate page chat behind FEATURES=page_chat ([#3910](https://github.com/open-artifacts-ai/open-artifacts/issues/3910)) ([#3913](https://github.com/open-artifacts-ai/open-artifacts/issues/3913)) ([5626dc2](https://github.com/open-artifacts-ai/open-artifacts/commit/5626dc2ad13c797a999ce327cf100f5c24b0610d))
+* **chat:** gate page chat behind an install feature flag ([#3910](https://github.com/open-artifacts-ai/open-artifacts/issues/3910)) ([#3913](https://github.com/open-artifacts-ai/open-artifacts/issues/3913)) ([5626dc2](https://github.com/open-artifacts-ai/open-artifacts/commit/5626dc2ad13c797a999ce327cf100f5c24b0610d))
 * **comments:** say why the asker named a decider ([#3801](https://github.com/open-artifacts-ai/open-artifacts/issues/3801)) ([#3869](https://github.com/open-artifacts-ai/open-artifacts/issues/3869)) ([6b8f7f3](https://github.com/open-artifacts-ai/open-artifacts/commit/6b8f7f3592531fde6e0b06f3b4e3bc2f9106ff29))
 
 
@@ -2128,7 +2154,7 @@
 
 ### Features
 
-* **chat:** MCP list_chat, post_chat and the chat notice ([#3624](https://github.com/open-artifacts-ai/open-artifacts/issues/3624) slice 1B) ([#3715](https://github.com/open-artifacts-ai/open-artifacts/issues/3715)) ([b5db86e](https://github.com/open-artifacts-ai/open-artifacts/commit/b5db86e0ddf4946538013181ef7175e51271d3c6))
+* **chat:** MCP message listing, posting and the chat notice ([#3624](https://github.com/open-artifacts-ai/open-artifacts/issues/3624) slice 1B) ([#3715](https://github.com/open-artifacts-ai/open-artifacts/issues/3715)) ([b5db86e](https://github.com/open-artifacts-ai/open-artifacts/commit/b5db86e0ddf4946538013181ef7175e51271d3c6))
 
 ## [0.322.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.322.0...v0.322.1) (2026-12-03)
 

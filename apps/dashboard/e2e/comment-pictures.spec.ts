@@ -84,7 +84,7 @@ for (const width of [1280, 390]) {
     const card = cardOf(await open(page));
     const input = card.locator("[data-attach-input]");
     await input.setInputFiles(
-      fileURLToPath(new URL("./fixtures/chat-photo.heic", import.meta.url)),
+      fileURLToPath(new URL("./fixtures/comment-photo.heic", import.meta.url)),
     );
     await expect(card.locator('[data-attached-picture="done"]')).toHaveCount(1);
     await card.getByRole("button", { name: "Comment", exact: true }).click();

@@ -48,8 +48,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "PLAN_ADMIN_READS [19138fbb5f37] const PLAN_ADMIN_READS: ReadonlySet<OrgAction> = new ...": 1,
       "READ [93f88c3f3100] const READ: ReadonlySet<PolicyAction> = new Set<Polic...": 1,
       "sealedRefuses [7f1bc9588d69] export const sealedRefuses = ( level: AccessLevel | n...": 3,
-      'PolicyAction [391b6e41ed8d] export type PolicyAction = | "view" | "versions" | "v...': 1,
-      "can [5fcf4bd8ed71] export function can( level: AccessLevel | null, actio...": 1,
+      'PolicyAction [20467b4f79fb] export type PolicyAction = | "view" | "versions" | "v...': 1,
+      "can [46ea2ab359be] export function can( level: AccessLevel | null, actio...": 1,
       'planRefuses [0283a4e796f2] if ( !ctx.plan || READ.has(action) || action === "pre...': 1,
       "planRefuses [a6e37ac400a7] export function planRefuses(action: PolicyAction, ctx...": 1,
     },
@@ -59,8 +59,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     reason: 'route policy notes and the "versions" action, not SQL',
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
-      "ROUTE_POLICY [7f2ce5142800] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
-      "TOOL_POLICY [31edd3da84b5] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
+      "ROUTE_POLICY [559f7053a0b2] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
+      "TOOL_POLICY [b4f9edc46871] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
   "billing/caps.ts": {
@@ -107,14 +107,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       serveFile: 2,
       serve: 4,
       "<top>": 2,
-    },
-  },
-  "cron.ts": {
-    tag: "not yet moved",
-    units: {
-      scheduled: 2,
-      run: 4,
-      daily: 1,
     },
   },
   "db/client.ts": {
@@ -276,7 +268,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "exemption reasons in the memory route guard (copy)",
     statements: {
-      "MEMORY_GUARD_ROUTES [e547e72763d1] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
+      "MEMORY_GUARD_ROUTES [a1c31d2b5c86] export const MEMORY_GUARD_ROUTES: Readonly<Record<str...": 4,
       "memoryTargets [0129af6ea4a2] v = args.params?.[t.slice(6)];": 2,
       "memoryTargets [01d425496a8b] if (!cross && !slotted) threadPage = page;": 2,
       'memoryTargets [1de5293ef431] return typeof v === "string" && v !== "" ? v : undefi...': 3,
@@ -335,8 +327,8 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [eafee0f14dec] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [a686789569e0] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_PART_TEMPLATES [21bfaaece983] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [c41683fd85c7] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
       "SKILL_TEMPLATE [993bc63bfe44] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
       "SKILL_TEMPLATE_NO_SPACES [ca9e3eb063d0] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
@@ -414,7 +406,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [88d9a4307cbf] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
-      'TOOL_DEFS [192eaa05936f] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
+      'TOOL_DEFS [275824ed79da] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
       "toolConfig [3df257cf3810] return { title: d.annotations.title, description: des...": 4,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
       "toolConfig [fd6f2236bba6] export const toolConfig = <N extends ToolName>( name:...": 1,
@@ -460,13 +452,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       mountArtifacts: 2,
-    },
-  },
-  "routes/comment-pictures.ts": {
-    tag: "not yet moved",
-    units: {
-      mountCommentPictures: 3,
-      mountPictures: 4,
     },
   },
   "routes/shell.ts": {
@@ -579,7 +564,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       decorates: 2,
       decorate: 2,
       artifactFilterConditions: 20,
-      listQuery: 20,
+      listQuery: 19,
       list: 33,
       listVersionsWaiting: 6,
       listVersions: 2,
@@ -664,19 +649,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       pendingRoleCards: 2,
     },
   },
-  "services/chat.ts": {
-    tag: "not yet moved",
-    units: {
-      getChatPicture: 3,
-      listChat: 4,
-      chatAgentOf: 1,
-      chatAgentLookup: 2,
-      postChat: 3,
-      deliverUnanswered: 4,
-      postAgentChat: 3,
-      insertMessage: 8,
-    },
-  },
   "services/comment-agents.ts": {
     tag: "not yet moved",
     units: {
@@ -705,13 +677,9 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       "<imports>": 1,
-      PictureTable: 2,
-      uploadedAndUnclaimed: 4,
-      payload: 2,
-      signPicture: 4,
-      reservePicture: 8,
-      putPicture: 12,
-      claimPictures: 6,
+      reservePicture: 3,
+      putPicture: 9,
+      claimPictures: 4,
       releaseHolder: 1,
       releasePictures: 2,
       bindPictures: 2,
@@ -719,7 +687,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       getPicture: 4,
       deleteWhere: 3,
       deleteCommentPictures: 3,
-      sweepPictures: 9,
+      sweepPictures: 4,
     },
   },
   "services/comments.ts": {
@@ -976,7 +944,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       putExtractedText: 9,
       searchOwners: 4,
       snip: 1,
-      searchQuery: 25,
+      searchQuery: 24,
       search: 2,
     },
   },
@@ -1050,7 +1018,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     units: {
       "<imports>": 2,
       managedSpaceIds: 5,
-      listTrash: 35,
+      listTrash: 34,
     },
   },
   "services/uploads.ts": {

@@ -7,11 +7,11 @@ import { cappedJson } from "../http/body.js";
 import { appOrigin } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
 import {
-  activeViewer,
   listIncoming,
   listNetwork,
   revokeNetwork,
   setNetwork,
+  sharingHome,
   updateIncoming,
 } from "../services/xshare-in.js";
 import { absent, gatePost, unavailable } from "../services/xshare-transport.js";
@@ -68,12 +68,13 @@ export function mountXShare(app: AppType) {
     return c.body(null, 204);
   });
   app.post("/api/v1/xshare/home/confirm", async (c) => {
-    const user = await activeViewer(c.env, viewer(c));
+    const home = await sharingHome(c.env, viewer(c));
+    if (!home) throw absent();
     requireFreshReauth(c, "/settings/profile");
     const input = await cappedJson(c, confirm, 512);
     const result = await gatePost(
       "/xshare/v1/confirm-home",
-      JSON.stringify({ ...input, email: user.email }),
+      JSON.stringify({ ...input, email: home.user.email }),
     );
     if (result.status === 404) throw absent();
     if (result.status !== 204) throw unavailable();

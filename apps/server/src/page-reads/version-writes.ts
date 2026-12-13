@@ -115,11 +115,7 @@ import {
   nativeSnapshot,
 } from "./native-state.js";
 import { authorizePage, type PageProof } from "./proof.js";
-import {
-  clearPreviousSlidesBodyStmt,
-  PIN_CHAT,
-  PIN_CHAT_SQL,
-} from "./slide-writes.js";
+import { clearPreviousSlidesBodyStmt } from "./slide-writes.js";
 import { seedSearchStmt, syncTitleStmt } from "./version-statement-api.js";
 
 type Ctx = Pick<ExecutionContext, "waitUntil">;
@@ -340,11 +336,6 @@ export function allocateVersion(
     ...(a.extra ?? []),
   ];
   for (const [col, v] of extra) {
-    if (v === PIN_CHAT) {
-      // #3828: atomic, so an explicit chat setting made meanwhile is kept.
-      sets.push(PIN_CHAT_SQL);
-      continue;
-    }
     sets.push(`${col} = ?`);
     vals.push(v);
   }
@@ -593,8 +584,6 @@ export async function publishNative(
   let prevOwnerId = user.id;
   let prevTitle: string | null = null;
   let prevSlug: string | null = null;
-  /** #3828: the existing page's chat follows its comments setting (null chat). */
-  let followsComments = false;
   const newComments = commentsSettingOf(input.comments);
   // #4263 importKey: refused while artifacts.react_runtime is off; a key this
   // owner already bound publishes a new version of that artifact.
@@ -728,16 +717,12 @@ export async function publishNative(
           "bad_request",
           "This artifact has no Design properties.",
         );
-      // #3828: a page that follows its comments setting keeps its chat when the
-      // owner turns comments off: pin the effective value in the same update.
-      if (a.chat === null) followsComments = true;
       const sharing =
         input.visibility !== undefined ||
         input.capabilities !== undefined ||
         input.dataWriters !== undefined ||
         input.allowAnonymousWrites !== undefined ||
-        input.comments !== undefined ||
-        input.chat !== undefined;
+        input.comments !== undefined;
       if (sharing && !can(level, "visibility", canCtx(who, a)))
         throw new ApiError("bad_request", "only the owner can change sharing");
       // #3998: stream hubs are scoped to artifact.ownerId, so only the artifact's
@@ -1141,8 +1126,8 @@ export async function publishNative(
       db
         .prepare(
           `insert into artifacts (id, owner_id, space_id, title, description, format, visibility,
-             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, chat, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only, import_key)
-           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
+             current_version, capabilities, data_writers, allow_anonymous_writes, comments, comment_access, doc, native_design, slides, created_at, updated_at, folder_id, attachment_only, import_key)
+           select ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? where 1${links}${
              role.sql ? ` and ${role.sql} >= 2` : ""
            }${folderIn ? ` and exists (select 1 from folders f where f.id = ? and f.space_id = ? and f.deleted_at is null and ${opts.sealedFolderId ? sealedKindRaw("f") : "f.kind = 'normal'"})` : ""}${skipCreateWg ? "" : guard}${reservationGuard}`,
         )
@@ -1163,8 +1148,6 @@ export async function publishNative(
           newComments.comments === false ? 0 : 1,
           // #2080: new artifacts default to signed-in people.
           newComments.commenters ?? "signed-in",
-          // #3828: null follows the comments setting; true/false is the page's own.
-          input.chat === undefined ? null : input.chat ? 1 : 0,
           asDoc ? 1 : 0,
           storage.nativeDesign,
           plan.format === "slides" ? 1 : 0,
@@ -1231,18 +1214,6 @@ export async function publishNative(
             : 0,
       ],
       ["comment_access", newComments.commenters],
-      [
-        "chat",
-        input.chat !== undefined
-          ? input.chat
-            ? 1
-            : 0
-          : newComments.comments === false
-            ? followsComments
-              ? PIN_CHAT
-              : undefined
-            : undefined,
-      ],
       // Kept in step for one release (#681): a rollback reads it.
       [
         "allow_anonymous_writes",

@@ -66,8 +66,7 @@ async function sessionCookieFor(
 
 /**
  * Dev sign-in (the local server only). fresh=1 makes it an interactive
- * session, which page chat asks of whoever writes; the app's own session is
- * minted from this one at the consent step, so it inherits that.
+ * session. The app inherits it at the consent step.
  */
 async function devLogin(request: APIRequestContext, email: string) {
   const q = new URLSearchParams({

@@ -29,22 +29,24 @@ await build({
   },
 });
 
-// 2. Build Electron sandboxed preload CJS bundle (`dist/preload/entry.cjs`).
-await build({
-  root: ROOT,
-  configFile: false,
-  logLevel: "warn",
-  build: {
-    outDir: join(ROOT, "dist/preload"),
-    emptyOutDir: true,
-    lib: {
-      entry: join(ROOT, "src/preload/entry.ts"),
-      formats: ["cjs"],
-      fileName: () => "entry.cjs",
+// Keep the workspace bundle independent of all privileged chrome code.
+for (const name of ["entry", "workspace"]) {
+  await build({
+    root: ROOT,
+    configFile: false,
+    logLevel: "warn",
+    build: {
+      outDir: join(ROOT, "dist/preload"),
+      emptyOutDir: name === "entry",
+      lib: {
+        entry: join(ROOT, `src/preload/${name}.ts`),
+        formats: ["cjs"],
+        fileName: () => `${name}.cjs`,
+      },
+      target: "node22",
+      rollupOptions: {
+        external: ["electron", /^node:/],
+      },
     },
-    target: "node22",
-    rollupOptions: {
-      external: ["electron", /^node:/],
-    },
-  },
-});
+  });
+}

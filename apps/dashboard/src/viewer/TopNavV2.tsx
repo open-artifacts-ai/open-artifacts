@@ -98,7 +98,6 @@ export function TopNavV2({
   outsider?: boolean;
   asks?: { count: number; onClick: () => void; inPanel?: boolean };
   comments?: {
-    chatOnly?: boolean;
     open: number;
     expanded: boolean;
     onClick: () => void;
@@ -654,9 +653,7 @@ export function TopNavV2({
                     ? "Comment on selection"
                     : comments.open > 0
                       ? `Comments, ${comments.open} open`
-                      : comments.chatOnly
-                        ? "Chat"
-                        : "Comments"
+                      : "Comments"
               }
               aria-expanded={
                 comments.selecting || goldComments
@@ -677,9 +674,7 @@ export function TopNavV2({
                 ? `${asks.count} ask${asks.count === 1 ? "" : "s"}`
                 : comments.selecting
                   ? "Comment on selection"
-                  : comments.chatOnly
-                    ? "Chat"
-                    : "Comments"}{" "}
+                  : "Comments"}{" "}
               {!comments.selecting && !goldComments && comments.open > 0 && (
                 <span className="rounded-full bg-primary px-1.5 text-[length:var(--oa-text-xs)] text-primary-foreground">
                   {comments.open}
@@ -838,9 +833,7 @@ export function TopNavV2({
                 aria-label={
                   comments.open > 0
                     ? `Comments, ${comments.open} open`
-                    : comments.chatOnly
-                      ? "Chat"
-                      : "Comments"
+                    : "Comments"
                 }
                 aria-expanded={comments.expanded}
                 data-topnav-mobile-comments=""

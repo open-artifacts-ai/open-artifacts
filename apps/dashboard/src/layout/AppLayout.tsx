@@ -101,6 +101,7 @@ import { UploadDialog } from "../upload/UploadDialog";
 import { GUEST } from "../viewer/guest";
 import { ATTENTION, AttentionDot } from "./AttentionDot";
 import { CpuBanner } from "./CpuBanner";
+import { DesktopSidebar, useWorkspaceBridge } from "./DesktopSidebar";
 import { DisplayNamePrompt } from "./DisplayNamePrompt";
 import { GuestSharesBanner } from "./GuestSharesBanner";
 import { PlanBanner } from "./PlanBanner";
@@ -814,6 +815,8 @@ function Sidebar({
   const departed = useDeparted(me).people;
   const sync = syncDot(me);
   const foldersEnabled = useFlag("folders.enabled");
+  const desktop = useWorkspaceBridge();
+  const { isMobile, setOpenMobile } = useSidebar();
   const memoryEnabled = useFlag("memory.enabled");
   const memoryPending = useMemoryPendingCount(memoryEnabled);
   const { activeFolderId, activeFolder, ancestorIds } =
@@ -837,6 +840,16 @@ function Sidebar({
           href={home}
           name={me?.instance.name || "Open Artifacts"}
         />
+        {desktop && !guest && isMobile && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => setOpenMobile(false)}
+          >
+            Done
+          </Button>
+        )}
       </SidebarHeader>
       {/* The phone sheet has no inset container, so it takes the desktop's
           8px itself. */}
@@ -907,13 +920,17 @@ function Sidebar({
                         count={me.inbox?.needsYou}
                       />
                     )}
-                    {canUseBus(me) && (
-                      <Link
-                        to="/agents"
-                        active={on("/agents")}
-                        icon={I.agents}
-                        label="Agents"
-                      />
+                    {desktop ? (
+                      <DesktopSidebar bridge={desktop} />
+                    ) : (
+                      canUseBus(me) && (
+                        <Link
+                          to="/agents"
+                          active={on("/agents")}
+                          icon={I.agents}
+                          label="Agents"
+                        />
+                      )
                     )}
                     {memoryEnabled && (
                       <Link
