@@ -10,13 +10,19 @@ export type DesktopAuthIssue =
   | "expired"
   | "keychain_unavailable"
   | "unreachable";
+export interface DesktopLoadError {
+  readonly url: string;
+  readonly code: string;
+}
 export interface DesktopAuthStatus {
+  readonly loadError?: DesktopLoadError;
   readonly signedIn: boolean;
   readonly instanceOrigin: string | null;
   readonly issue?: DesktopAuthIssue;
 }
 export interface DesktopTabLoadState {
   readonly loadFailed?: true;
+  readonly loadError?: DesktopLoadError;
 }
 
 export const DESKTOP_IPC_CHANNELS = [
@@ -25,6 +31,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "tabs:close",
   "tabs:activate",
   "tabs:retry",
+  "tabs:open-externally",
   "auth:start-sign-in",
   "auth:cancel-sign-in",
   "auth:sign-out",
@@ -43,6 +50,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "folders:resume",
   "folders:retry",
   "app:status",
+  "app:quit",
   "app:check-updates",
   "app:restart-to-update",
   "app:quit-decision",
@@ -251,6 +259,7 @@ function schemaForChannel(
     case "connectors:update-all":
     case "folders:pick-and-add":
     case "folders:list":
+    case "app:quit":
     case "app:status":
     case "app:check-updates":
     case "app:restart-to-update":
@@ -261,6 +270,7 @@ function schemaForChannel(
     case "tabs:open":
       return safeTabUrlSchema(allowDevHttp, allowedInstanceOrigins);
     case "tabs:close":
+    case "tabs:open-externally":
     case "tabs:retry":
     case "tabs:activate":
       return TabIdPayload;

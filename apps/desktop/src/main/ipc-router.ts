@@ -5,6 +5,7 @@ import {
   type DesktopAuthIssue,
   type DesktopAuthStatus,
   type DesktopIpcChannel,
+  type DesktopLoadError,
   IpcValidationError,
   validateIpcRequest,
 } from "@oa/desktop-core";
@@ -53,12 +54,14 @@ export interface DesktopIpcHandlers {
     open(url: string): unknown;
     close(tabId: string): unknown;
     activate(tabId: string): unknown;
+    openExternally(tabId: string): boolean;
     retry(tabId: string): Promise<boolean>;
   };
   readonly auth: {
     startSignIn(instanceOrigin: string): Promise<unknown>;
     cancelSignIn?(): Promise<void> | void;
     retry(): Promise<boolean>;
+    getLoadError?(): DesktopLoadError | undefined;
     getIssue?(): DesktopAuthIssue | undefined;
     isSignedIn(): Promise<boolean> | boolean;
     getInstanceOrigin(): string | null;
@@ -83,6 +86,7 @@ export interface DesktopIpcHandlers {
   };
   readonly app: {
     status(): unknown;
+    quit(): Promise<unknown>;
     checkUpdates(): Promise<unknown>;
     restartToUpdate(): Promise<unknown>;
     submitQuitDecision(
@@ -129,12 +133,20 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.tabs.open((validated as { url: string }).url);
       case "tabs:close":
         return opts.tabs.close((validated as { tabId: string }).tabId);
+      case "tabs:open-externally":
+        return {
+          ok: opts.tabs.openExternally((validated as { tabId: string }).tabId),
+        };
       case "tabs:retry":
         return {
           ok: await opts.tabs.retry((validated as { tabId: string }).tabId),
         };
-      case "auth:retry":
-        return { ok: await opts.auth.retry() };
+      case "auth:retry": {
+        const ok = await opts.auth.retry();
+        return !ok && opts.auth.getIssue?.() === "keychain_unavailable"
+          ? { ok, needsRelaunch: true }
+          : { ok };
+      }
       case "tabs:activate":
         return opts.tabs.activate((validated as { tabId: string }).tabId);
       case "auth:start-sign-in":
@@ -154,6 +166,9 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return {
           signedIn: signedIn && !issue,
           ...(issue ? { issue } : {}),
+          ...(issue === "unreachable"
+            ? { loadError: opts.auth.getLoadError?.() }
+            : {}),
           instanceOrigin: signedIn
             ? opts.auth.getInstanceOrigin()
             : (opts.auth.getSavedInstanceOrigin?.() ?? null),
@@ -216,6 +231,8 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         );
       case "folders:retry":
         return opts.folders.retry((validated as { folderId: string }).folderId);
+      case "app:quit":
+        return opts.app.quit();
       case "app:status":
         return opts.app.status();
       case "app:check-updates":

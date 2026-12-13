@@ -30,6 +30,7 @@ export {
   type DesktopAuthIssue,
   type DesktopAuthStatus,
   type DesktopIpcChannel,
+  type DesktopLoadError,
   type DesktopTabLoadState,
   type IpcSenderFrame,
   IpcValidationError,

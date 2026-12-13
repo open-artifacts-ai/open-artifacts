@@ -39,6 +39,7 @@ export interface ChromeDesktopApi {
     readonly list: () => Promise<unknown>;
     readonly open: (url: string) => Promise<unknown>;
     readonly close: (tabId: string) => Promise<unknown>;
+    readonly openExternally?: (tabId: string) => Promise<unknown>;
     readonly retry?: (tabId: string) => Promise<unknown>;
     readonly activate: (tabId: string) => Promise<unknown>;
   };
@@ -66,6 +67,7 @@ export interface ChromeDesktopApi {
     readonly retry?: (folderId: string) => Promise<unknown>;
   };
   readonly app: {
+    readonly quit?: () => Promise<unknown>;
     readonly status: () => Promise<unknown>;
     readonly checkUpdates: () => Promise<unknown>;
     readonly restartToUpdate: () => Promise<unknown>;
@@ -120,6 +122,10 @@ export function createChromeBridge(
         invoke("tabs:open", { url: clampString(url, MAX_URL_LEN) }),
       close: (tabId: string) =>
         invoke("tabs:close", { tabId: clampString(tabId, MAX_ID_LEN) }),
+      openExternally: (tabId: string) =>
+        invoke("tabs:open-externally", {
+          tabId: clampString(tabId, MAX_ID_LEN),
+        }),
       retry: (tabId: string) =>
         invoke("tabs:retry", { tabId: clampString(tabId, MAX_ID_LEN) }),
       activate: (tabId: string) =>
@@ -177,6 +183,7 @@ export function createChromeBridge(
     }),
     app: Object.freeze({
       status: () => invoke("app:status", {}),
+      quit: () => invoke("app:quit", {}),
       checkUpdates: () => invoke("app:check-updates", {}),
       restartToUpdate: () => invoke("app:restart-to-update", {}),
       submitQuitDecision: (decision: QuitDecisionAction) =>

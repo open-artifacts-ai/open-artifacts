@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.470.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.1...v0.470.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **inbox:** keep snoozed items out of active searches and cached views ([#4606](https://github.com/open-artifacts-ai/open-artifacts/issues/4606)) ([e7ec48e](https://github.com/open-artifacts-ai/open-artifacts/commit/e7ec48e8e886566616a628ae3edf0b26666c7967))
+
 ## [0.470.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.0...v0.470.1) (2026-12-13)
 
 
