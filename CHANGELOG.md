@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.478.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.4...v0.478.5) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** run Windows Electron E2E and verify the portable app’s bundled bus ([#4660](https://github.com/open-artifacts-ai/open-artifacts/issues/4660)) ([71b5f24](https://github.com/open-artifacts-ai/open-artifacts/commit/71b5f245103851fa0991b04db2b760a3d4173251))
+
 ## [0.478.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.3...v0.478.4) (2026-12-13)
 
 
