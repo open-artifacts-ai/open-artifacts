@@ -304,7 +304,7 @@ export function useFolderPickerOptions(
       queue.push(k.id);
     }
   }
-  useQueries({
+  const branches = useQueries({
     queries: expand.map((id) => ({
       enabled,
       retry,
@@ -353,6 +353,13 @@ export function useFolderPickerOptions(
     options,
     pending: enabled && topQ.isPending,
     isError: topQ.isError,
+    // Preserve the existing picker contract. Project links need to distinguish
+    // a failed branch from a successfully loaded empty collection.
+    incomplete: branches.some((q) => !q.data && q.isError),
+    retryMissing: () => {
+      if (topQ.isError) void topQ.refetch();
+      for (const q of branches) if (!q.data && q.isError) void q.refetch();
+    },
   };
 }
 

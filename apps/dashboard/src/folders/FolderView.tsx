@@ -36,6 +36,7 @@ import {
   useRestoreFolder,
   useTrashFolder,
 } from "../api/folders";
+import { useProjectLinks } from "../api/projectLinks";
 import { useBusAgents, useBusRoles } from "../api/queries";
 import { useMyTeammates } from "../api/teammates";
 import { useFlag } from "../api/useFlag";
@@ -84,6 +85,8 @@ import { FolderMoveDialog } from "./FolderMoveDialog";
 import { FolderNameDialog } from "./FolderNameDialog";
 import { FolderShareDialog } from "./FolderShareDialog";
 import { MemoryFolderView } from "./MemoryFolderView";
+import { Loading } from "./ProjectLinkStates";
+import { LinkedProjects, LinkProjects, ProjectMenuItem } from "./ProjectLinks";
 
 function BreadcrumbDropLink({
   href,
@@ -299,7 +302,20 @@ export function FolderView({ folderId }: { folderId: string }) {
   const canCreateFolder = foldersEnabled && Boolean(can?.createFolder);
   const canCreatePage =
     foldersEnabled && !soloPaused && Boolean(can?.createPage);
-  const hasFolderMenu = canRename || canMove || canShare || canTrash;
+  const projects = useProjectLinks(
+    canCreatePage &&
+      isPersonal &&
+      folder?.kind === "normal" &&
+      !guest &&
+      canUseBus(authedMe),
+  );
+  const [linking, setLinking] = useState(false);
+  const linked =
+    projects?.data?.items
+      .filter((l) => l.folderId === folder?.id && !l.folderTrashed)
+      .map((l) => l.namespace) ?? [];
+  const hasFolderMenu =
+    canRename || canMove || canShare || canTrash || Boolean(projects);
   const hasNewMenu = canCreateFolder || canCreatePage;
   const canCreateDesign = designEnabled && canCreatePage;
   const {
@@ -652,7 +668,10 @@ export function FolderView({ folderId }: { folderId: string }) {
                   <MoreHorizontal className="size-4" aria-hidden="true" />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
+              <DropdownMenuContent
+                align={projects && isMobile ? "end" : "start"}
+                className={projects ? "project-menu" : undefined}
+              >
                 {canRename && (
                   <DropdownMenuItem
                     onSelect={() => setDialog({ kind: "rename", folder })}
@@ -681,9 +700,16 @@ export function FolderView({ folderId }: { folderId: string }) {
                     Share…
                   </DropdownMenuItem>
                 )}
+                {projects && (
+                  <ProjectMenuItem
+                    disabled={!projects.data}
+                    count={linked.length}
+                    open={() => setLinking(true)}
+                  />
+                )}
                 {canTrash && (
                   <>
-                    {(canRename || canMove || canShare) && (
+                    {(canRename || canMove || canShare || projects) && (
                       <DropdownMenuSeparator />
                     )}
                     <DropdownMenuItem
@@ -812,6 +838,23 @@ export function FolderView({ folderId }: { folderId: string }) {
         )}
       </div>
 
+      {projects && !projects.data && (
+        <Loading
+          target="folder links"
+          retry={projects.isError ? () => void projects.refetch() : undefined}
+        />
+      )}
+      {projects?.data && (
+        <LinkedProjects names={linked} open={() => setLinking(true)} />
+      )}
+      {projects?.data && linking && (
+        <LinkProjects
+          key={`link-projects-${folder.id}`}
+          folder={folder}
+          data={projects.data}
+          onClose={() => setLinking(false)}
+        />
+      )}
       {/* ROW 2: Full Library operator strip (#4382 DoR Row 2) */}
       {headerV2 && (
         <LibraryToolbarV2
