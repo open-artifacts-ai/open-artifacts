@@ -330,9 +330,14 @@ export function createDesktopRuntime(
     }
   }
 
+  // Home needs the new origin before it can verify a browser hand-off.
+  // Keep the durable workspace unchanged until that navigation settles.
+  let pendingHome: { origin: string; installed: boolean } | undefined;
+
   const getAllowedInstanceOrigins = (): readonly string[] => {
     const set = new Set<string>(opts.allowedInstanceOrigins);
     set.add(currentInstanceOrigin);
+    if (pendingHome) set.add(pendingHome.origin);
     return [...set];
   };
 
@@ -555,6 +560,7 @@ export function createDesktopRuntime(
   const stopOnce = (): void => {
     if (stopped) return;
     stopped = true;
+    void discardPendingHome();
     clearFlagPollTimer();
     stopLiveSync();
     opts.busSupervisor?.stop();
@@ -592,7 +598,8 @@ export function createDesktopRuntime(
       notifyStateChanged();
     },
     onLoginRedirect: (origin) => {
-      if (stopped || origin !== currentInstanceOrigin) return;
+      if (stopped || origin !== (pendingHome?.origin ?? currentInstanceOrigin))
+        return;
       authIssue = "expired";
       signedIn = false;
       clearFlagPollTimer();
@@ -817,9 +824,26 @@ export function createDesktopRuntime(
   };
   const ensureRestored = () => {
     restore ??= restoreSession(signInGeneration).catch(() => {
-      // Keep native Sign In available if the profile cannot be read.
+      // A transient profile read must not poison every later status check.
+      restore = undefined;
     });
     return restore;
+  };
+
+  // Serialize cookie mutations, never navigation. Cancelling a stalled Home
+  // must clear its cookie before a replacement can install one at the same origin.
+  let cookieWrites = Promise.resolve();
+  const writeCookies = (operation: () => Promise<void> | void) => {
+    const result = cookieWrites.then(operation);
+    cookieWrites = result.catch(() => {});
+    return result;
+  };
+  const discardPendingHome = () => {
+    const pending = pendingHome;
+    pendingHome = undefined;
+    if (pending?.installed) {
+      return writeCookies(() => opts.onClearSessionCookies?.(pending.origin));
+    }
   };
 
   const restartsInFlight = new Map<
@@ -901,6 +925,7 @@ export function createDesktopRuntime(
       },
       startSignIn: async (origin) => {
         const generation = ++signInGeneration;
+        void discardPendingHome();
         const result = await opts.signInRunner(origin);
         // Cancel, a newer attempt or sign-out moved on while the browser
         // hand-off was in flight: drop this result before it is stored.
@@ -931,40 +956,47 @@ export function createDesktopRuntime(
           throw new Error(SIGN_IN_CANCELLED);
         }
         authIssue = undefined;
-        if (result.webSessionCookie) {
-          await opts.onInstallSessionCookie?.(
-            nextOrigin,
-            result.webSessionCookie,
-          );
-          if (generation !== signInGeneration) {
-            await opts.onClearSessionCookies?.(nextOrigin);
-            throw new Error(SIGN_IN_CANCELLED);
-          }
-        }
+        const cookie = result.webSessionCookie;
         const previousOrigin = currentInstanceOrigin;
-        stopLiveSync();
+        const pending = { origin: nextOrigin, installed: false };
+        pendingHome = pending;
         try {
-          opts.tokenStore.set(tokenKey, encrypted);
-        } catch (err) {
-          if (result.webSessionCookie) {
-            await opts.onClearSessionCookies?.(nextOrigin);
+          if (cookie) {
+            await writeCookies(async () => {
+              if (pendingHome !== pending || stopped)
+                throw new Error(SIGN_IN_CANCELLED);
+              await opts.onInstallSessionCookie?.(nextOrigin, cookie);
+              if (pendingHome !== pending || stopped) {
+                await opts.onClearSessionCookies?.(nextOrigin);
+                throw new Error(SIGN_IN_CANCELLED);
+              }
+              pending.installed = true;
+            });
           }
-          throw err;
+          if (pendingHome !== pending || stopped)
+            throw new Error(SIGN_IN_CANCELLED);
+          stopLiveSync();
+          signedIn = false;
+          await wrappedTabManager.navigateHome(`${nextOrigin}/`);
+          if (pendingHome !== pending || stopped)
+            throw new Error(SIGN_IN_CANCELLED);
+          if (authIssue) throw new Error("Workspace session expired");
+          if (previousOrigin !== nextOrigin) {
+            await writeCookies(() =>
+              opts.onClearSessionCookies?.(previousOrigin),
+            );
+            if (pendingHome !== pending || stopped)
+              throw new Error(SIGN_IN_CANCELLED);
+          }
+          if (authIssue) throw new Error("Workspace session expired");
+          opts.tokenStore.set(tokenKey, encrypted);
+          opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
+          currentInstanceOrigin = nextOrigin;
+          pendingHome = undefined;
+        } catch (error) {
+          if (pendingHome === pending) await discardPendingHome();
+          throw error;
         }
-        signedIn = false;
-        currentInstanceOrigin = nextOrigin;
-        opts.instanceConfigStore?.setInstanceOrigin(currentInstanceOrigin);
-        if (previousOrigin !== nextOrigin) {
-          await opts.onClearSessionCookies?.(previousOrigin);
-        }
-        if (generation !== signInGeneration || stopped) {
-          throw new Error(SIGN_IN_CANCELLED);
-        }
-        await wrappedTabManager.navigateHome(`${currentInstanceOrigin}/`);
-        if (generation !== signInGeneration || stopped) {
-          throw new Error(SIGN_IN_CANCELLED);
-        }
-        if (authIssue) throw new Error("Workspace session expired");
         signedIn = true;
         ensureFlagPollTimer();
         notifyStateChanged();
@@ -976,7 +1008,7 @@ export function createDesktopRuntime(
         opts.instanceConfigStore?.getInstanceOrigin() ?? null,
       cancelSignIn: async () => {
         signInGeneration += 1;
-        await opts.cancelSignIn?.();
+        await Promise.all([discardPendingHome(), opts.cancelSignIn?.()]);
       },
       onSignOut: async () => {
         signInGeneration += 1;
@@ -985,7 +1017,13 @@ export function createDesktopRuntime(
         syncBoundsAndVisibility();
         clearFlagPollTimer();
         stopLiveSync();
-        await opts.onClearSessionCookies?.(currentInstanceOrigin);
+        const origin = currentInstanceOrigin;
+        const clearingCurrent =
+          pendingHome?.installed && pendingHome.origin === origin;
+        const cleanup = discardPendingHome();
+        await (clearingCurrent
+          ? cleanup
+          : writeCookies(() => opts.onClearSessionCookies?.(origin)));
         notifyStateChanged();
       },
     },
