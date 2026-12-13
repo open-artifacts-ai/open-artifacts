@@ -49,6 +49,9 @@ final class SpeechDictation {
   /// "Dictate more" from review.
   func resume() async {
     state.resume()
+    #if DEBUG
+    if LaunchOptions.demoMode { state.permission(granted: true); return }
+    #endif
     await listen()
   }
 

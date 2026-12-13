@@ -188,7 +188,7 @@ private struct CardTopRow: View {
     HStack(spacing: 6) {
       OAPill(text: pill.text, tone: pill.tone)
       Spacer(minLength: 6)
-      Text(time).font(.oa(11.5)).foregroundStyle(OA.muted).lineLimit(1).fixedSize()
+      Text(time).oaText(11.5).foregroundStyle(OA.muted).lineLimit(1).fixedSize()
     }
   }
 }
@@ -208,11 +208,11 @@ struct AskInboxCard: View {
     OACard {
       CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
       Text(item.artifact?.title ?? "Untitled")
-        .font(.oa(15, .semibold))
+        .oaText(15, 650)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
       Text(Presentation.inboxBody(for: item, ask: ask))
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.text2)
         .fixedSize(horizontal: false, vertical: true)
 
@@ -275,10 +275,10 @@ struct AskOptionRow: View {
         Spacer(minLength: 8)
         if picked { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)) }
       }
-      .font(.oa(13, picked ? .semibold : .medium))
+      .oaText(13, picked ? 600 : 500)
       .foregroundStyle(picked ? OA.accentFg : OA.text)
-      .padding(.vertical, 10)
-      .padding(.horizontal, 11)
+      .padding(.vertical, 11)
+      .padding(.horizontal, 12)
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(picked ? OA.accentSoft : OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
       .overlay(
@@ -303,19 +303,21 @@ struct UpdateInboxCard: View {
     OACard(chrome: chrome) {
       CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
       Text(item.artifact?.title ?? item.text)
-        .font(.oa(14.5, .semibold))
+        .oaText(14.5, 650)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
       if item.artifact != nil {
         Text(Presentation.inboxBody(for: item, ask: nil))
-          .font(.oa(13))
+          .oaText(13)
           .foregroundStyle(OA.text2)
           .fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 8) {
           Button("Read", action: onRead).buttonStyle(OAButtonStyle())
           Button(action: onReply) {
-            Label("Voice reply", systemImage: "mic")
-              .labelStyle(TightLabelStyle(spacing: 8))
+            HStack(spacing: 8) {
+              OAIcon(.mic, size: 13)
+              Text("Voice reply")
+            }
           }
           .buttonStyle(OAButtonStyle())
         }

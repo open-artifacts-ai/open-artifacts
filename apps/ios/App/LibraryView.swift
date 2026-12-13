@@ -58,7 +58,7 @@ struct LibraryView: View {
           HStack {
             SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
             Spacer()
-            Text("Updated \u{25BE}").font(.oa(12)).foregroundStyle(OA.muted)
+            Text("Updated \u{25BE}").oaText(12).foregroundStyle(OA.muted)
           }
           if model.recent.isEmpty {
             Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
@@ -202,18 +202,17 @@ struct FolderStrip: View {
         ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
           NavigationLink(value: StudioRoute.folder(folder)) {
             HStack(spacing: 7) {
-              Image(systemName: "folder")
-                .font(.system(size: 13, weight: .medium))
+              OAIcon(.folder, size: 13)
                 .foregroundStyle(index == 0 ? OA.accent : OA.muted)
-              Text(folder.name).lineLimit(1)
+              Text(folder.name).oaText(13, 600).lineLimit(1)
               if let count = folder.itemCount {
                 Text("\(count)").font(.oa(13, .medium)).foregroundStyle(OA.muted)
               }
             }
             .font(.oa(13, .semibold))
             .foregroundStyle(OA.text)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 11 + OA.hairline)
+            .padding(.vertical, 8 + OA.hairline)
             .background(OA.surface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
               RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline)
@@ -261,13 +260,12 @@ struct ArtifactCard: View {
       ZStack(alignment: .topTrailing) {
         ArtifactThumbnail(item: item, loader: env.thumbnailLoader)
           .frame(maxWidth: .infinity)
-          .frame(height: 82)
+          .frame(height: 82 - OA.hairline)
           .clipped()
           .background(OA.surface2)
         if item.pinned == true {
           // #3929: a quiet monochrome pin, no highlight border.
-          Image(systemName: "pin")
-            .font(.system(size: 10, weight: .medium))
+          OAIcon(.pin, size: 11)
             .foregroundStyle(OA.muted)
             .padding(9)
             .accessibilityLabel("Pinned")
@@ -275,13 +273,14 @@ struct ArtifactCard: View {
       }
       Rectangle().fill(OA.sep).frame(height: OA.hairline)
       VStack(alignment: .leading, spacing: 2) {
-        Text(item.title).font(.oa(12.5, .semibold)).foregroundStyle(OA.text).lineLimit(1)
-        Text(Presentation.artifactMeta(item)).font(.oa(11)).foregroundStyle(OA.muted).lineLimit(1)
+        Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(1)
+        Text(Presentation.artifactMeta(item)).oaText(11).foregroundStyle(OA.muted).lineLimit(1)
       }
       .padding(.horizontal, 9)
       .padding(.vertical, 8)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .padding(OA.hairline)
     .background(OA.surface)
     .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))

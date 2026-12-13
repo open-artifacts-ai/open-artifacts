@@ -158,10 +158,10 @@ struct PlaceholderThumbnail: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
-      Text(item.title).font(.oa(10.5, .bold)).foregroundStyle(OA.text).lineLimit(1)
+      Text(item.title).oaText(10.5, 700).foregroundStyle(OA.text).lineLimit(1)
         .padding(.trailing, item.pinned == true ? 14 : 0)
       if let d = item.description, !d.isEmpty {
-        Text(d).font(.oa(9)).foregroundStyle(OA.text2).lineLimit(3)
+        Text(d).oaText(9).foregroundStyle(OA.text2).lineLimit(3)
       }
       Spacer(minLength: 0)
     }
@@ -179,29 +179,29 @@ struct DemoThumbnail: View {
     VStack(alignment: .leading, spacing: 4) {
       switch kind {
       case "memo":
-        Text(item.title).font(.oa(10.5, .bold)).foregroundStyle(OA.text).lineLimit(1).padding(.trailing, 14)
-        Text(item.description ?? "").font(.oa(9)).foregroundStyle(OA.text2).lineLimit(2)
+        Text(item.title).oaText(10.5, 700).foregroundStyle(OA.text).lineLimit(1).padding(.trailing, 14)
+        Text(item.description ?? "").oaText(9).foregroundStyle(OA.text2).lineLimit(2)
           .fixedSize(horizontal: false, vertical: true)
         Spacer(minLength: 0)
         // The DoR's flex column squeezes these bars under the two-line excerpt.
         Bars(heights: [0.4, 0.6, 0.94], hi: 2, height: 11)
       case "checklist":
-        Text("Launch Checklist").font(.oa(10.5, .bold)).foregroundStyle(OA.text)
+        Text("Launch Checklist").oaText(10.5, 700).foregroundStyle(OA.text)
         Text("\u{2611} Hero visual\n\u{2611} Pricing FAQ\n\u{2610} Smoke check")
-          .font(.oa(9)).foregroundStyle(OA.text2).lineSpacing(1)
+          .oaText(9).foregroundStyle(OA.text2)
         Spacer(minLength: 0)
       case "deck":
-        Text("QBR Slides (5)").font(.oa(10.5, .bold)).foregroundStyle(OA.text)
+        Text("QBR Slides (5)").oaText(10.5, 700).foregroundStyle(OA.text)
         Spacer(minLength: 0)
         Bars(heights: [0.5, 0.82, 0.64, 0.9], hi: 1)
       default:
         HStack {
-          Text("ROI Model").font(.oa(10, .bold)).foregroundStyle(OA.text)
+          Text("ROI Model").oaText(10, 700).foregroundStyle(OA.text)
           Spacer()
-          Text("$48k").font(.oa(10, .bold)).foregroundStyle(OA.accentFg)
+          Text("$48k").oaText(10, 700).foregroundStyle(OA.accentFg)
         }
-        Meter(fraction: 0.72).padding(.top, 4)
-        Meter(fraction: 0.48).padding(.top, 2)
+        Meter(fraction: 0.72).padding(.top, 8)
+        Meter(fraction: 0.48).padding(.top, 6)
         Spacer(minLength: 0)
       }
     }

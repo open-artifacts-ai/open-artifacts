@@ -445,9 +445,9 @@ struct ShareSheetView: View {
         .foregroundStyle(OA.success)
         .frame(width: 52, height: 52)
         .background(OA.successSoft, in: Circle())
-      Text("Saved to Open Artifacts").font(.oa(17, .bold)).foregroundStyle(OA.text)
+      Text("Saved to Open Artifacts").oaText(17, 700).foregroundStyle(OA.text)
       Text(savedLine(outcome))
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.text2)
         .multilineTextAlignment(.center)
       savedActions(outcome)
@@ -493,14 +493,14 @@ private struct ItemRow: View {
         .foregroundStyle(OA.accentFg)
         .frame(width: 36, height: 36)
         .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-      VStack(alignment: .leading, spacing: 1) {
+      VStack(alignment: .leading, spacing: 0) {
         Text(item.displayName).oaText(13.5, 650).foregroundStyle(OA.text).lineLimit(1).truncationMode(.middle)
         Text(item.detail(source: source)).oaText(11.5).foregroundStyle(OA.muted).lineLimit(1)
       }
       Spacer(minLength: 0)
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
+    .padding(.horizontal, 12 + OA.hairline)
+    .padding(.vertical, 10 + OA.hairline)
     .background(OA.surface2, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
   }
@@ -529,8 +529,8 @@ private struct ShareRow<Value: View>: View {
       Spacer(minLength: 8)
       value
     }
-    .padding(.horizontal, 12)
-    .padding(.vertical, 10)
+    .padding(.horizontal, 12 + OA.hairline)
+    .padding(.vertical, 10 + OA.hairline)
     .background(OA.surface2, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
   }
@@ -542,7 +542,7 @@ private struct RowValue: View {
 
   var body: some View {
     Text("\(text) \u{25BE}")
-      .font(.oa(13.5, .semibold))
+      .oaText(13.5, 600)
       .foregroundStyle(accent ? OA.accentFg : OA.text)
       .lineLimit(1)
       .truncationMode(.middle)

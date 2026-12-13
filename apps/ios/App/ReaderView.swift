@@ -206,7 +206,7 @@ struct CommentsSheet: View {
 
   @ViewBuilder private var commentsTab: some View {
     if case .failed(let message) = model.commentsState {
-      Text(message).font(.oa(13)).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
+      Text(message).oaText(13).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
     }
     ForEach(model.openAsks) { card in
       SheetAskCard(card: card) { optionId in
@@ -224,7 +224,7 @@ struct CommentsSheet: View {
     }
     if model.commentsState == .loaded && model.openAsks.isEmpty && model.commentThreads.isEmpty {
       Text("No comments yet. Start one below.")
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.muted)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -237,7 +237,7 @@ struct CommentsSheet: View {
     }
     if model.decidedAsks.isEmpty {
       Text("No decisions on this page yet.")
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.muted)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -258,10 +258,10 @@ struct SheetAskCard: View {
       HStack {
         OAPill(text: "Open ask · \(card.comment.author.name)", tone: .amber)
         Spacer(minLength: 6)
-        Text(Presentation.relativeTime(card.comment.createdAt)).font(.oa(12)).foregroundStyle(OA.muted)
+        Text(Presentation.relativeTime(card.comment.createdAt)).oaText(12).foregroundStyle(OA.muted)
       }
       Text(ask.question)
-        .font(.oa(13.5, .semibold))
+        .oaText(13.5, 600)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
       if canDecide {
@@ -291,16 +291,16 @@ struct SheetCommentCard: View {
   var body: some View {
     OACard(padding: sheetCardPadding) {
       HStack {
-        Text(comment.author.name).font(.oa(12, .bold)).foregroundStyle(OA.text)
+        Text(comment.author.name).oaText(12, 700).foregroundStyle(OA.text)
         Spacer(minLength: 6)
-        Text(Presentation.relativeTime(comment.createdAt)).font(.oa(12)).foregroundStyle(OA.muted)
+        Text(Presentation.relativeTime(comment.createdAt)).oaText(12).foregroundStyle(OA.muted)
       }
       Text(comment.body)
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.text2)
         .fixedSize(horizontal: false, vertical: true)
       if replies > 0 {
-        Text(replies == 1 ? "1 reply" : "\(replies) replies").font(.oa(12)).foregroundStyle(OA.muted)
+        Text(replies == 1 ? "1 reply" : "\(replies) replies").oaText(12).foregroundStyle(OA.muted)
       }
     }
   }
@@ -320,10 +320,10 @@ struct SheetDecisionCard: View {
         }
         Spacer(minLength: 6)
         Text(Presentation.relativeTime(ask.answer?.at ?? card.comment.createdAt))
-          .font(.oa(12)).foregroundStyle(OA.muted)
+          .oaText(12).foregroundStyle(OA.muted)
       }
       Text(ask.question)
-        .font(.oa(13.5, .semibold))
+        .oaText(13.5, 600)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
       if let answered = Presentation.answeredLabel(ask) {

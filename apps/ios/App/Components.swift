@@ -135,7 +135,8 @@ struct OASwipeRow<Front: View>: View {
           }
         }
         .frame(width: width)
-        .accessibilityHidden(offset == 0)
+        .allowsHitTesting(isOpen)
+        .accessibilityHidden(!isOpen)
       }
       // `overflow: hidden` clips at the padding box, inside the border.
       .clipShape(inner)
