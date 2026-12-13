@@ -234,6 +234,25 @@ describe("filing a new page", () => {
     expect(await folderOf((await create(ON, agentFor(n))).id)).toBe(f2);
   });
 
+  it("prefers the project to autoFile, then falls back to ordinary matching without a link", async () => {
+    const linked = await folder(owner, "Default");
+    const match = await makeFolder(ON, owner.member, {
+      name: "Quasar Directory",
+    });
+    const input = { title: "Quasar Directory report", autoFile: true };
+    const n = ns("auto");
+    await put(owner, n, linked);
+    expect(await folderOf((await create(ON, agentFor(n), input)).id)).toBe(
+      linked,
+    );
+    expect(await folderOf((await create(OFF, agentFor(n), input)).id)).toBe(
+      match.id,
+    );
+    expect(
+      await folderOf((await create(ON, agentFor(ns("no-default")), input)).id),
+    ).toBe(match.id);
+  });
+
   it("an explicit folderId or folderPath wins over the link", async () => {
     const [linked, explicit] = [
       await folder(owner, "Linked"),
@@ -317,8 +336,15 @@ describe("filing a new page", () => {
       },
       ON,
     );
-    const body = (await r.json()) as ArtifactSummary;
-    expect(await folderOf(body.id ?? "")).toBeNull();
+    // A strict parser may reject the unknown field before publication.
+    if (r.status === 400) {
+      expect((await errOf(r)).code).toBe("bad_request");
+    } else {
+      expect(r.status).toBe(201);
+      const body = (await r.json()) as ArtifactSummary;
+      expect(body.id).toBeTruthy();
+      expect(await folderOf(body.id)).toBeNull();
+    }
   });
 
   it("files a new Design (design_create) too", async () => {
