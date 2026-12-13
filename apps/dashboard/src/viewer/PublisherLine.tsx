@@ -349,6 +349,8 @@ function AgentFace({
 }
 
 const PICKER_SEARCH_MIN = 5;
+const PRIMARY_ACTION =
+  "border border-[var(--oa-accent)] bg-[var(--oa-accent)] font-semibold text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]";
 
 function RelinkPopoverContent({
   artifact,
@@ -365,8 +367,9 @@ function RelinkPopoverContent({
 }) {
   const [view, setView] = useState<"info" | "picker">("info");
   const [search, setSearch] = useState("");
-  const [saving, setSaving] = useState<string | null>(null);
   const relink = useRelinkAgent(artifact.id);
+  // The optimistic unlink clears pageAgent before the PUT settles.
+  const saving = relink.isPending ? relink.variables.agentKey : undefined;
   const agentsQ = useArtifactAgents(artifact.id, true, {
     livePollMs: 5000,
     refetchOnMountAlways: true,
@@ -383,12 +386,10 @@ function RelinkPopoverContent({
   }, [ownAgents, search]);
 
   const doRelink = (agentKey: string | null) => {
-    setSaving(agentKey);
     relink.mutate(
       { agentKey },
       {
         onSettled: () => {
-          setSaving(null);
           if (agentKey === null) setView("info");
           else onClose();
         },
@@ -402,6 +403,7 @@ function RelinkPopoverContent({
         <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-3 py-2.5">
           <button
             type="button"
+            disabled={relink.isPending}
             onClick={() => {
               setView("info");
               setSearch("");
@@ -442,7 +444,7 @@ function RelinkPopoverContent({
               <button
                 key={a.key}
                 type="button"
-                disabled={saving !== null}
+                disabled={relink.isPending}
                 onClick={() => doRelink(a.key)}
                 className={`flex w-full cursor-pointer items-center gap-2.5 rounded-[7px] border-0 bg-transparent px-2 py-[7px] text-left disabled:cursor-wait disabled:opacity-65 ${
                   pageAgent?.key === a.key
@@ -471,19 +473,17 @@ function RelinkPopoverContent({
             ))
           )}
         </div>
-        {pageAgent && (
+        {(pageAgent || saving === null) && (
           <div className="flex items-center justify-between border-t border-border bg-muted/50 px-3 py-2">
             <button
               type="button"
-              disabled={saving !== null}
+              disabled={relink.isPending}
               onClick={() => doRelink(null)}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-1 py-0.5 text-[12px] text-[var(--oa-danger)] hover:bg-[var(--oa-danger-soft)] disabled:cursor-wait disabled:opacity-55"
             >
               <Link2Off className="size-3" />
               Unlink agent
-              {saving === null && relink.isPending && (
-                <Loader2 className="size-3 animate-spin" />
-              )}
+              {saving === null && <Loader2 className="size-3 animate-spin" />}
             </button>
           </div>
         )}
@@ -526,7 +526,7 @@ function RelinkPopoverContent({
             <ShButton
               variant={isOnline ? "outline" : "default"}
               size="sm"
-              className={`h-7 shrink-0 rounded-[6px] px-2.5 text-[12px] leading-none shadow-none ${isOnline ? "border-[var(--oa-border)] bg-[var(--oa-surface)] text-[var(--oa-text)] hover:border-[var(--oa-border-strong)] hover:bg-[var(--oa-surface-2)] dark:bg-[var(--oa-surface)] dark:hover:bg-[var(--oa-surface-2)]" : "font-semibold"}`}
+              className={`h-7 shrink-0 rounded-[6px] px-2.5 text-[12px] leading-none shadow-none ${isOnline ? "border-[var(--oa-border)] bg-[var(--oa-surface)] text-[var(--oa-text)] hover:border-[var(--oa-border-strong)] hover:bg-[var(--oa-surface-2)] dark:bg-[var(--oa-surface)] dark:hover:bg-[var(--oa-surface-2)]" : PRIMARY_ACTION}`}
               onClick={() => setView("picker")}
             >
               {isOnline ? "Change" : "Relink"}
@@ -541,7 +541,7 @@ function RelinkPopoverContent({
             <ShButton
               variant="default"
               size="sm"
-              className="h-7 px-2.5 text-[12px]"
+              className={`h-7 px-2.5 text-[12px] ${PRIMARY_ACTION}`}
               onClick={() => setView("picker")}
             >
               Link agent
@@ -565,6 +565,7 @@ export function PublisherLine({
   p,
   first,
   phone,
+  phoneAnchor,
   stage,
   signedIn,
   artifact,
@@ -582,6 +583,8 @@ export function PublisherLine({
   first: FirstPublisher | null;
   /** Phone layout (<= 600px): shows the combined access-plus-publisher sheet. */
   phone: boolean;
+  /** TopNavV2 renders its phone button outside the desktop bar. */
+  phoneAnchor?: RefObject<HTMLButtonElement | null>;
   stage: 0 | 1 | 2 | 3;
   signedIn: boolean;
   artifact: ArtifactSummary;
@@ -705,7 +708,11 @@ export function PublisherLine({
   );
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor asChild>
+      <PopoverAnchor
+        key={phone ? "phone" : "desktop"}
+        asChild
+        virtualRef={phone ? phoneAnchor : undefined}
+      >
         <span
           data-publisher=""
           data-publisher-stage={stage}

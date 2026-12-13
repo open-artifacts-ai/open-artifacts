@@ -163,6 +163,7 @@ export function TopNavV2({
   const bar2Right = useRef<HTMLDivElement>(null);
   const bar2 = useRef<HTMLDivElement>(null);
   const [sheet, setSheet] = useState(false);
+  const mobilePublisher = useRef<HTMLButtonElement>(null);
   const pStage = usePublisherStage(
     bar2,
     bar2Left,
@@ -605,7 +606,8 @@ export function TopNavV2({
             <PublisherLine
               p={publisher}
               first={firstPublisher}
-              phone={false}
+              phone={phone}
+              phoneAnchor={mobilePublisher}
               stage={pStage}
               signedIn={authed}
               artifact={artifact}
@@ -808,6 +810,7 @@ export function TopNavV2({
                 cursor: "pointer",
                 padding: 0,
               }}
+              ref={mobilePublisher}
               onClick={() => setSheet(true)}
               aria-label={`Published by ${publisher.person.name ?? "agent"}`}
             >
