@@ -5,6 +5,7 @@ import Observation
 public protocol SettingsDataSource: Sendable {
   func notificationPrefs() async throws -> NotificationPrefs
   func updateNotificationPrefs(_ prefs: NotificationPrefs) async throws -> NotificationPrefs
+  func registeredApnsDeviceId() async -> String?
   func apnsDevices() async throws -> ApnsDeviceList?
   func registerApnsDevice(_ body: ApnsRegisterBody) async throws -> ApnsRegistrationResult
 }
@@ -65,6 +66,9 @@ public final class SettingsModel {
       prefsError = InboxModel.message(for: error)
     }
     do {
+      if registeredDeviceId == nil {
+        registeredDeviceId = await source.registeredApnsDeviceId()
+      }
       if let devices = try await source.apnsDevices() {
         deviceCount = devices.items.count
         if systemAuthorized == false {
@@ -146,6 +150,9 @@ extension DemoDataSource: SettingsDataSource, ShareUploading {
     demoPrefs = prefs
     return prefs
   }
+
+  // A new demo Settings instance represents a phone with no saved enrollment.
+  public func registeredApnsDeviceId() async -> String? { nil }
 
   public func apnsDevices() async throws -> ApnsDeviceList? {
     ApnsDeviceList(items: registeredDevices)

@@ -41,6 +41,57 @@ struct PushRegistrationTests {
   }
 
   @MainActor
+  @Test("Cold launch recognizes the saved device only for the matching workspace login")
+  func coldLaunch() async throws {
+    let address = try WorkspaceAddress(raw: "acme")
+    var credential = try interactiveCredential(for: address)
+    let tokenId = UUID().uuidString
+    credential.tokenId = tokenId
+    try await credentials.save(credential, for: address.origin)
+    let registration = PushRegistration(origin: address.origin, tokenId: tokenId)
+    registration.save("mine")
+    defer { registration.clear() }
+
+    for expected in [SettingsModel.PushStatus.on, .notDetermined] {
+      let api = APIClient(workspace: address, credentialStore: credentials, transport: transport)
+      let model = SettingsModel(source: api)
+      transport.enqueue(.init(json: PrefsTests().prefsJSON))
+      transport.enqueue(.init(json: ["items": [
+        ["id": "mine", "environment": "sandbox", "createdAt": "2026-01-01T00:00:00Z"]
+      ]]))
+      await model.load(systemAuthorized: true)
+      #expect(model.deviceCount == 1)
+      #expect(model.push == expected)
+      credential.tokenId = UUID().uuidString
+      try await credentials.save(credential, for: address.origin)
+    }
+  }
+
+  @Test("Sign-out revokes the captured cookie and still retires the PAT if logout fails")
+  func logout() async throws {
+    let address = try WorkspaceAddress(raw: "acme")
+    var credential = try interactiveCredential(for: address)
+    credential.tokenId = UUID().uuidString
+    let store = WorkspaceStore(credentialStore: credentials, persistence: persistence)
+    try await store.signIn(address: address, credential: credential)
+    let workspace = try #require(await store.active)
+    transport.enqueue(.init(data: Data(), statusCode: 503))
+    transport.enqueue(.init(data: Data(), statusCode: 204))
+    let cleanup = try await store.signOut(id: workspace.id, transport: transport)
+    await cleanup?.value
+    let request = try #require(transport.requests.first)
+    #expect(request.url.absoluteString == address.origin + "/auth/logout")
+    #expect(request.method == "POST")
+    #expect(request.headers["Cookie"] == "__Host-oa_session=test")
+    #expect(request.headers["Authorization"] == nil)
+    #expect(request.headers.first { $0.key.lowercased() == "x-oa-request" }?.value == "1")
+    #expect(transport.requests.last?.method == "DELETE")
+    #expect(transport.requests.last?.headers["Cookie"] == nil)
+    #expect(transport.requests.last?.headers["Authorization"] == "Bearer valid-token")
+    #expect(await store.active == nil)
+  }
+
+  @MainActor
   @Test("A different iPhone on the same account cannot light up APNs Active")
   func differentPhone() async {
     let source = DemoDataSource()

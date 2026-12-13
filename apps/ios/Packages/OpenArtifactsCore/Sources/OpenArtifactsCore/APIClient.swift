@@ -183,8 +183,12 @@ public actor APIClient {
   }
 
   public func hasPushRegistration() async -> Bool {
-    guard let tokenId = try? await credentialStore.load(for: workspace.origin)?.tokenId else { return false }
-    return PushRegistration(origin: workspace.origin, tokenId: tokenId).id != nil
+    await registeredApnsDeviceId() != nil
+  }
+
+  public func registeredApnsDeviceId() async -> String? {
+    guard let tokenId = try? await credentialStore.load(for: workspace.origin)?.tokenId else { return nil }
+    return PushRegistration(origin: workspace.origin, tokenId: tokenId).id
   }
 
   private func unregisterDevice(_ id: String, token: String) async throws {
@@ -195,9 +199,14 @@ public actor APIClient {
     if response.statusCode != 404 { try mapStatusError(response.statusCode) }
   }
 
-  /// Sign-out has already removed local access. Use only its captured PAT,
-  /// never credentials from a subsequent login at the same origin.
+  /// Local sign-out already completed. Never load a later login's credentials.
   func endRegistration(_ credential: OAuthCredential) async {
+    if let session = credential.webSession, session.isValid(for: workspace) {
+      _ = try? await sendRequest(
+        path: "/auth/logout", queryItems: [], method: "POST",
+        body: nil, token: credential.accessToken, session: session
+      )
+    }
     guard let tokenId = credential.tokenId, let segment = try? Self.pathSegment(tokenId) else { return }
     let registration = PushRegistration(origin: workspace.origin, tokenId: tokenId)
     if let id = registration.id {
