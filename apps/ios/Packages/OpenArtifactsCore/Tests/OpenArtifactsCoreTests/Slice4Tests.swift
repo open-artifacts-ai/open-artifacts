@@ -152,6 +152,9 @@ struct ShareComposerTests {
     let pdf = SharedItem.file(data: Data(count: 1_468_006), filename: "Q4-Vendor-Contract.pdf", contentType: "application/pdf")
     #expect(pdf.displayName == "Q4-Vendor-Contract.pdf")
     #expect(pdf.detail == "PDF Document · 1.4 MB")
+    #expect(pdf.detail(source: "Mail") == "PDF Document · 1.4 MB · From Mail")
+    #expect(pdf.detail(source: nil) == "PDF Document · 1.4 MB")
+    #expect(pdf.detail(source: "  ") == "PDF Document · 1.4 MB")
     #expect(SharedItem.text("one two three").detail == "Text · 3 words")
     #expect(SharedItem.url(URL(string: "https://a.com/x")!, title: nil).detail == "Link · a.com")
     #expect(ShareComposer.byteLabel(10) == "1 KB")
@@ -336,7 +339,11 @@ struct PrefsTests {
     #expect(body.keys.contains("quietHours"))
     #expect(body["quietHours"] is NSNull)
     #expect(body["pausedUntil"] == nil)
-    #expect(NotifyLevel.mentions.title == "Asks and @-mentions")
+    // The default is the middle row in Studio v4.
+    #expect(NotifyLevel.displayOrder == [.everything, .mentions, .none])
+    #expect(NotifyLevel.displayOrder.map(\.title)
+      == ["Everything for me", "Asks and @-mentions", "Nothing (Inbox only)"])
+    #expect(Set(NotifyLevel.displayOrder) == Set(NotifyLevel.allCases))
   }
 }
 
@@ -508,7 +515,7 @@ struct MentionChipTests {
   func agents() async {
     let m = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: DemoDataSource())
     await m.load()
-    #expect(m.mentionableAgents == ["Product", "Design"])
+    #expect(m.mentionableAgents == ["Product", "Design", "Manager"])
   }
 }
 

@@ -104,6 +104,48 @@ public struct WorkspaceAddress: Sendable, Equatable, Hashable, Codable {
   }
 }
 
+// MARK: - The sign-in field's rule (hosted slug or custom HTTPS domain)
+
+extension WorkspaceAddress {
+  public enum Kind: String, Sendable, Equatable {
+    case hosted = "Hosted workspace"
+    case custom = "Custom domain"
+  }
+
+  /// What the sign-in field's text resolves to, as the person types.
+  public enum Resolution: Sendable, Equatable {
+    case valid(WorkspaceAddress, kind: Kind)
+    /// Shown under the field.
+    case invalid(String)
+  }
+
+  public static let enterAddressMessage = "Enter a hosted slug (hq) or custom HTTPS domain."
+  public static let httpsOnlyMessage = "Workspace address must use HTTPS."
+  public static let missingSlugMessage = "Include your workspace name before .open-artifacts.app."
+
+  /// A bare slug (`hq`) is a hosted workspace (`https://hq.open-artifacts.app`);
+  /// anything with a dot is a domain. `http://` and the bare hosted apex are
+  /// turned down with the sign-in screen's own words.
+  public static func resolve(_ raw: String) -> Resolution {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lowered = trimmed.lowercased()
+    var rest = Substring(lowered)
+    if rest.hasPrefix("https://") {
+      rest = rest.dropFirst("https://".count)
+    } else if rest.hasPrefix("http://") {
+      rest = rest.dropFirst("http://".count)
+    }
+    let host = String(rest.prefix { $0 != "/" })
+    guard !host.isEmpty else { return .invalid(enterAddressMessage) }
+    if lowered.hasPrefix("http://") { return .invalid(httpsOnlyMessage) }
+    if host == String(hostedSuffix.dropFirst()) { return .invalid(missingSlugMessage) }
+    guard let address = try? WorkspaceAddress(raw: trimmed), address.host.contains(".") else {
+      return .invalid(enterAddressMessage)
+    }
+    return .valid(address, kind: address.host.hasSuffix(hostedSuffix) ? .hosted : .custom)
+  }
+}
+
 public enum WorkspaceAddressError: Error, Equatable, LocalizedError {
   case empty
   case invalidURL

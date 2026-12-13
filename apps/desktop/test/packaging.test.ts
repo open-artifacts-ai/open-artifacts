@@ -7,12 +7,13 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ensureElectronBinary,
   loadElectronManifest,
@@ -564,6 +565,71 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     ).toThrow(/missing/);
   });
 
+  it("checks nested Mach-O files by header, including non-executable resources", () => {
+    const bundle = join(makeTempDir("oa-arch-nested-"), "Open Artifacts.app");
+    const put = (path: string, header: string) => {
+      const file = join(bundle, "Contents", path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, Buffer.from(header, "hex"), { mode: 0o644 });
+      return file;
+    };
+    const binaries = [
+      put("MacOS/Open Artifacts", "cffaedfe"),
+      put(
+        "Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+        "cffaedfe",
+      ),
+      put("Frameworks/Helper.app/Contents/MacOS/Helper", "feedface"),
+      put(
+        "Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt",
+        "cefaedfe",
+      ),
+      put("Frameworks/Libraries/lib.dylib", "feedfacf"),
+      put("Resources/app/native.node", "cffaedfe"),
+      put("Resources/runtime/no-extension", "cafebabe"),
+      put("Resources/assets/fat64", "cafebabf"),
+      put("Resources/assets/swapped", "bebafeca"),
+      put("Resources/assets/swapped64", "bfbafeca"),
+    ];
+    put("Resources/icon.png", "89504e47");
+    put("Resources/tiny", "cf");
+    if (process.platform !== "win32") {
+      symlinkSync(
+        "A",
+        join(
+          bundle,
+          "Contents/Frameworks/Electron Framework.framework/Versions/Current",
+        ),
+      );
+    }
+
+    const read = vi.fn((_path: string) => ["arm64"]);
+    expect(assertMacAppArch(bundle, "arm64", read)).toBe("arm64");
+    expect(read.mock.calls.map(([path]) => path).sort()).toEqual(
+      [...binaries].sort(),
+    );
+
+    for (const other of [["x86_64"], ["arm64", "x86_64"], []]) {
+      expect(() =>
+        assertMacAppArch(bundle, "arm64", (file: string) =>
+          file.endsWith("native.node") ? other : ["arm64"],
+        ),
+      ).toThrow(/native\.node is built for/);
+    }
+    expect(() =>
+      assertMacAppArch(bundle, "x64", (file: string) =>
+        file.endsWith("ShipIt") ? ["arm64"] : ["x86_64"],
+      ),
+    ).toThrow(/ShipIt is built for arm64, not x86_64/);
+
+    if (process.platform !== "win32") {
+      const outside = join(dirname(bundle), "unbundled");
+      writeFileSync(outside, Buffer.from("cffaedfe", "hex"));
+      symlinkSync(outside, join(bundle, "Contents/Resources/external"));
+      expect(() => assertMacAppArch(bundle, "arm64", read)).toThrow(/outside/);
+    }
+  });
+
   it.skipIf(process.platform !== "darwin")(
     "reads a real binary's chip with lipo",
     () => {
@@ -571,6 +637,8 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       const host = process.arch === "x64" ? "x86_64" : "arm64";
       expect(readMacBinaryArchs(process.execPath)).toContain(host);
     },
+    // The first lipo invocation on a cold macOS runner can take over 5s.
+    20_000,
   );
 
   it("imports every Node built-in the packaged macOS smoke test calls", async () => {

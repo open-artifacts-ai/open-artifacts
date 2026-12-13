@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.475.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.474.0...v0.475.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** enroll a bus machine at sign-in and revoke it on sign-out ([#4618](https://github.com/open-artifacts-ai/open-artifacts/issues/4618)) ([cae1c91](https://github.com/open-artifacts-ai/open-artifacts/commit/cae1c915662467bcc1ecbedc980611bca5a7507a))
+
+## [0.474.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.473.0...v0.474.0) (2026-12-13)
+
+
+### Features
+
+* **folders:** auto-file new pages and Designs by verified project ([#4591](https://github.com/open-artifacts-ai/open-artifacts/issues/4591), slice 1) ([#4628](https://github.com/open-artifacts-ai/open-artifacts/issues/4628)) ([0f8a0df](https://github.com/open-artifacts-ai/open-artifacts/commit/0f8a0df57f13d2e141e090ac5139cbd8c923161e))
+
+
+### Bug Fixes
+
+* **desktop:** verify every Mach-O in the packaged Mac app ([#4631](https://github.com/open-artifacts-ai/open-artifacts/issues/4631)) ([81f546c](https://github.com/open-artifacts-ai/open-artifacts/commit/81f546c30c390d6f5043ebce6319c7f34e724cc7))
+
 ## [0.473.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.472.0...v0.473.0) (2026-12-13)
 
 

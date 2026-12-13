@@ -5,7 +5,7 @@ import Foundation
 /// Demo data whose writes can fail, and whose inbox can be replaced, for the
 /// #4496 review fixes.
 actor FlakySource: StudioDataSource {
-  let demo = DemoDataSource(now: Date(timeIntervalSince1970: 1_800_000_000))
+  let demo = DemoDataSource.withMemoAsk(now: Date(timeIntervalSince1970: 1_800_000_000))
   var failWrites = false
   var inboxOverride: InboxResponse?
   var lastQuery: String?
@@ -29,12 +29,12 @@ actor FlakySource: StudioDataSource {
     if failWrites { throw APIError.serverError(500) }
     try await demo.markInboxDone(ids: ids)
   }
-  func recentArtifacts(query: String?, format: String?) async throws -> ArtifactListPage {
+  func recentArtifacts(query: String?, format: String?, cursor: String? = nil) async throws -> ArtifactListPage {
     lastQuery = query
     return try await demo.recentArtifacts(query: query, format: format)
   }
   func topFolders() async throws -> FolderListPage { try await demo.topFolders() }
-  func folderChildren(id: String) async throws -> FolderChildren { try await demo.folderChildren(id: id) }
+  func folderChildren(id: String, cursor: String? = nil) async throws -> FolderChildren { try await demo.folderChildren(id: id) }
   func artifact(id: String) async throws -> ArtifactSummary { try await demo.artifact(id: id) }
   func readerSource(artifactId: String) async throws -> ReaderSource { try await demo.readerSource(artifactId: artifactId) }
   func comments(artifactId: String) async throws -> CommentList {

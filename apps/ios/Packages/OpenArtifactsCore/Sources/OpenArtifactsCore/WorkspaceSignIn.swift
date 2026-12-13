@@ -35,10 +35,12 @@ public struct WorkspaceSession: Codable, Equatable, Sendable {
 }
 
 public enum SignInError: LocalizedError, Equatable {
-  case denied, invalidCallback, missingSession
+  case denied, invalidCallback, missingSession, unreachable, appleUnavailable
 
   public var errorDescription: String? {
     switch self {
+    case .unreachable: "Could not reach this workspace."
+    case .appleUnavailable: "This workspace doesn’t offer Sign in with Apple."
     case .denied: "Sign-in was declined."
     case .invalidCallback: "Couldn’t verify the sign-in response. Try again."
     case .missingSession: "The workspace didn’t return a valid sign-in session. Check with your workspace administrator."
@@ -52,14 +54,51 @@ public struct WorkspaceSignIn: Sendable {
   private let state = OAuthState()
   private let client: DesktopAuthClient
   private let address: WorkspaceAddress
+  private let transport: any HTTPTransport
 
   public init(address: WorkspaceAddress, transport: any HTTPTransport = URLSessionTransport()) {
     self.address = address
+    self.transport = transport
     client = DesktopAuthClient(workspace: address, transport: transport)
   }
 
   public var authorizationURL: URL {
     get async { await client.buildAuthorizationURL(pkce: pkce, state: state) }
+  }
+
+  public enum Entry: Sendable { case workspace, apple, googleOrEmail }
+
+  /// Check the public sign-in offering before presenting the browser. The
+  /// workspace cannot supply a different host or arbitrary redirect target.
+  public func startURL(for entry: Entry) async throws -> URL {
+    struct Offering: Decodable {
+      struct Provider: Decodable { let id: String }
+      let providers: [Provider]
+    }
+    guard let url = URL(string: address.origin + "/auth/providers") else { throw SignInError.unreachable }
+    var request = URLRequest(url: url, timeoutInterval: 12)
+    request.setValue("application/json", forHTTPHeaderField: "Accept")
+    let offering: Offering
+    do {
+      let (data, response) = try await transport.send(request)
+      guard response.statusCode == 200 else { throw SignInError.unreachable }
+      offering = try JSONDecoder().decode(Offering.self, from: data)
+    } catch {
+      try Task.checkCancellation()
+      throw SignInError.unreachable
+    }
+    let authorize = await authorizationURL
+    if entry == .workspace { return authorize }
+    if entry == .apple, !offering.providers.contains(where: { $0.id == "apple" }) {
+      throw SignInError.appleUnavailable
+    }
+    guard var login = URLComponents(url: authorize, resolvingAgainstBaseURL: false),
+          let query = login.percentEncodedQuery else { throw SignInError.unreachable }
+    let next = login.path + "?" + query
+    login.path = entry == .apple ? "/auth/login/apple" : "/auth/login"
+    login.queryItems = [URLQueryItem(name: "next", value: next)]
+    guard let start = login.url else { throw SignInError.unreachable }
+    return start
   }
 
   public func complete(callback: URL, store: WorkspaceStore) async throws {

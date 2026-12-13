@@ -117,4 +117,19 @@ struct WorkspaceStoreTests {
     await store.switchTo(id: "nonexistent")
     #expect(await store.activeWorkspaceId == ws.id)
   }
+
+  @Test("a seeded store starts with its workspaces, the first active")
+  func seeded() async throws {
+    let a = Workspace(id: "a", address: try WorkspaceAddress(raw: "artifacts.leourbina.com"), displayName: "Leo's Artifacts")
+    let b = Workspace(id: "b", address: try WorkspaceAddress(raw: "hq.open-artifacts.app"), displayName: "Open Artifacts HQ")
+    let store = WorkspaceStore(credentialStore: InMemoryCredentialStore(), workspaces: [a, b])
+    #expect(await store.all == [a, b])
+    #expect(await store.active == a)
+    #expect(await store.activeWorkspaceId == "a")
+    await store.switchTo(id: "b")
+    #expect(await store.active == b)
+    // No persistence: load() leaves the seeded list alone.
+    await store.load()
+    #expect(await store.all == [a, b])
+  }
 }

@@ -39,7 +39,8 @@ final class SpeechDictation {
     guard screen != "voice-denied" else { return state.permission(granted: false) }
     state.permission(granted: true)
     state.partial("@Product highlight the 2.8x conversion rate in Slide 4 and add a quick note on iPhone beta timing.")
-    for v in [0.35, 0.7, 0.5, 0.95, 0.6, 0.8, 0.4] { state.level(v) }
+    // The DoR's bar heights: 10, 22, 15, 26, 12, 20, 9 (9 + 19 * level).
+    for v in [1.0, 13, 6, 17, 3, 11, 0] { state.level(v / 19) }
     state.tick(6)
     if screen == "voice-review" { state.stop() }
   }
@@ -48,6 +49,9 @@ final class SpeechDictation {
   /// "Dictate more" from review.
   func resume() async {
     state.resume()
+    #if DEBUG
+    if LaunchOptions.demoMode { state.permission(granted: true); return }
+    #endif
     await listen()
   }
 

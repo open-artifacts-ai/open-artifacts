@@ -298,6 +298,12 @@ export async function nativeCreateState(
       "create",
       title,
       spaceId ?? who.user.id,
+      // Keep old request fingerprints byte-identical without filing inputs.
+      ...(input.folderId === undefined ? [] : [{ folderId: input.folderId }]),
+      ...(input.folderPath === undefined
+        ? []
+        : [{ folderPath: input.folderPath }]),
+      ...(input.autoFile === undefined ? [] : [{ autoFile: input.autoFile }]),
       ...(template === "blank" ? ["blank"] : []),
       ...(pages === undefined ? [] : [pages]),
       ...(styles === undefined ? [] : [{ styles }]),
@@ -475,6 +481,9 @@ export async function commitNativeVersion(
       {
         title: create.title,
         spaceId: create.spaceId,
+        folderId: create.folderId,
+        folderPath: create.folderPath,
+        autoFile: create.autoFile,
         format: "design",
         entry: DESIGN_SOURCE,
       },

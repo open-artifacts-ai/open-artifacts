@@ -1,11 +1,14 @@
 import {
   FolderChildrenQuerySchema,
+  FolderProjectBackfillInputSchema,
+  FolderProjectLinkInputSchema,
   FolderShareInputSchema,
   isId,
   MakeFolderInputSchema,
   type Member,
   MergeFolderInputSchema,
   MoveFolderInputSchema,
+  ProjectNamespaceSchema,
   R,
   RenameFolderInputSchema,
   SuggestFolderInputSchema,
@@ -27,14 +30,19 @@ import {
   listTopFolders,
 } from "../services/folder-read.js";
 import {
+  backfillProjectLink,
   deleteFolderShare,
+  deleteProjectLink,
   isFoldersEnabled,
+  isProjectLinksEnabled,
   listFolderInheritedShares,
   listFolderShares,
+  listProjectLinks,
   makeFolder,
   mergeFolder,
   moveFolder,
   putFolderShare,
+  putProjectLink,
   renameFolder,
   restoreFolder,
   suggestFolders,
@@ -86,7 +94,55 @@ function query<T>(
   return r.data;
 }
 
+/**
+ * #4591: the owner-scoped link routes. Off (`folders.project_links` or
+ * `folders.enabled`) they 404; a PAT or OAuth token cannot write (a cookie
+ * session only), as with the folder sharing writes.
+ */
+async function projectLinksUser(c: Context<AppEnv>, write: boolean) {
+  const user = requireUser(c);
+  if (!(await isProjectLinksEnabled(c.env, callerOf(user), execCtx(c))))
+    throw notFound();
+  if (write && !interactiveSession(c))
+    throw new ApiError(
+      "human_session_required",
+      "Linking projects to folders requires an interactive browser session.",
+    );
+  return user;
+}
+
 export function mountFolders(app: AppType): void {
+  app.get(R.folderProjectLinks, async (c) => {
+    const user = await projectLinksUser(c, false);
+    return c.json(await listProjectLinks(c.env, user));
+  });
+
+  app.put(R.folderProjectLinks, async (c) => {
+    const user = await projectLinksUser(c, true);
+    const body = await jsonBody(c, FolderProjectLinkInputSchema);
+    if (!isId(body.folderId)) throw notFound();
+    return c.json(
+      await putProjectLink(c.env, user, body.namespace, body.folderId),
+    );
+  });
+
+  app.delete(R.folderProjectLinks, async (c) => {
+    const user = await projectLinksUser(c, true);
+    const ns = ProjectNamespaceSchema.safeParse(c.req.query("namespace"));
+    if (!ns.success)
+      throw new ApiError("bad_request", "Invalid namespace", ns.error.issues);
+    await deleteProjectLink(c.env, user, ns.data);
+    return c.body(null, 204);
+  });
+
+  app.post(R.folderProjectBackfill, async (c) => {
+    const user = await projectLinksUser(c, true);
+    const body = await jsonBody(c, FolderProjectBackfillInputSchema);
+    return c.json(
+      await backfillProjectLink(c.env, user, body.namespace, body.folderId),
+    );
+  });
+
   app.get(R.folders, async (c) => {
     const user = requireUser(c);
     if (!(await isFoldersEnabled(c.env, callerOf(user), execCtx(c))))

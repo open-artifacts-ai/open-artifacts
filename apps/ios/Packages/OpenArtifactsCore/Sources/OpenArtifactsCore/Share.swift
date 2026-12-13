@@ -18,6 +18,15 @@ public enum SharedItem: Sendable, Equatable {
     }
   }
 
+  /// `detail` with the app the item came from, when it is known:
+  /// "PDF Document · 1.4 MB · From Mail". iOS does not tell a share
+  /// extension its host app, so today only a caller that really knows the
+  /// source passes one.
+  public func detail(source: String?) -> String {
+    guard let source = source?.nonEmpty else { return detail }
+    return "\(detail) · From \(source)"
+  }
+
   /// "PDF Document · 1.4 MB", "Link · openartifacts.com", "Text · 42 words".
   public var detail: String {
     switch self {
@@ -52,8 +61,28 @@ public struct ShareOutcome: Sendable, Equatable {
   public let artifactId: String
   public let title: String
   public let url: String
+  public let pendingNote: PendingNote?
 
-  public init(artifactId: String, title: String, url: String) {
+  /// The published file is final. Retain only the text and original comment
+  /// target for recovery, including when that target is the parent page.
+  public struct PendingNote: Sendable, Equatable {
+    public let targetId: String
+    public let text: String
+
+    public init(targetId: String, text: String) {
+      self.targetId = targetId
+      self.text = text
+    }
+  }
+
+  public func retryNote(using api: any ShareUploading) async throws -> ShareOutcome {
+    guard let pendingNote else { return self }
+    try await api.addNote(artifactId: pendingNote.targetId, body: pendingNote.text)
+    return ShareOutcome(artifactId: artifactId, title: title, url: url)
+  }
+
+  public init(artifactId: String, title: String, url: String, pendingNote: PendingNote? = nil) {
+    self.pendingNote = pendingNote
     self.artifactId = artifactId
     self.title = title
     self.url = url
@@ -296,16 +325,23 @@ public enum ShareService {
       if attachTo != nil { request.folderId = nil }
       result = try await api.publish(request)
     }
-    if let note = note?.trimmingCharacters(in: .whitespacesAndNewlines), !note.isEmpty {
+    var pendingNote: ShareOutcome.PendingNote?
+    if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       // On an attachment the note goes on the page people read, not the child.
       let noteTarget: String
       switch destination.mode {
       case .attach(let parent): noteTarget = parent
       case .newArtifact: noteTarget = result.id
       }
-      try? await api.addNote(artifactId: noteTarget, body: note)
+      do {
+        try await api.addNote(artifactId: noteTarget, body: note)
+      } catch {
+        pendingNote = .init(targetId: noteTarget, text: note)
+      }
     }
-    return ShareOutcome(artifactId: result.id, title: result.title ?? item.displayName, url: result.url)
+    return ShareOutcome(
+      artifactId: result.id, title: result.title ?? item.displayName, url: result.url, pendingNote: pendingNote
+    )
   }
 }
 

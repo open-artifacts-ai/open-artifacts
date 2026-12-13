@@ -14,6 +14,8 @@ struct VoiceComposerSheet: View {
   @State private var posting = false
   @FocusState private var editorFocused: Bool
 
+  /// The sheet's rows, for an `OASheet` (which supplies the grabber, the
+  /// padding and the 11pt gap).
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack {
@@ -25,20 +27,20 @@ struct VoiceComposerSheet: View {
         }
         .buttonStyle(OAButtonStyle())
       }
-      .padding(.top, 14)
-
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          if !model.mentionableAgents.isEmpty, dictation.state.phase != .denied {
-            MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
-          }
-          phaseBody
-        }
+      // "Highlight Anchor Preserved": the passage the comment pins to. The
+      // denied state draws neither this line nor the chips.
+      if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
+         dictation.state.phase != .denied {
+        (Text("Anchored to highlight: ") + Text("\u{201C}\(anchor)\u{201D}").italic())
+          .oaText(11.5)
+          .foregroundStyle(OA.muted)
+          .fixedSize(horizontal: false, vertical: true)
       }
-      .scrollBounceBehavior(.basedOnSize)
+      if !model.mentionableAgents.isEmpty, dictation.state.phase != .denied {
+        MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
+      }
+      phaseBody
     }
-    .padding(.horizontal, 16)
-    .padding(.bottom, 16)
     .task { await dictation.start(base: model.draft) }
     .onDisappear {
       if dictation.state.isListening { dictation.stop() }
@@ -79,30 +81,42 @@ struct VoiceComposerSheet: View {
         .disabled(dictation.state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
     case .review:
-      TextEditor(text: $dictation.state.text)
-        .focused($editorFocused)
-        .font(.oa(14.5))
-        .lineSpacing(3)
-        .foregroundStyle(OA.text)
-        .scrollContentBackground(.hidden)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .frame(minHeight: 92)
-        .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
-        .accessibilityLabel("Comment text")
+      // Preserve the live transcript's line box and mention styling until
+      // editing begins. The native editor owns focus, selection and typing.
+      ZStack(alignment: .topLeading) {
+        let showPreview = !editorFocused && !dictation.state.text.isEmpty
+        TextEditor(text: $dictation.state.text)
+          .focused($editorFocused)
+          .font(.oa(14.5))
+          .lineSpacing(3)
+          .foregroundStyle(OA.text)
+          .scrollContentBackground(.hidden)
+          .padding(.horizontal, 9)
+          .padding(.vertical, 6)
+          .frame(minHeight: 92)
+          .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+          .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(OA.sep, lineWidth: OA.hairline))
+          .accessibilityLabel("Comment text")
+        if showPreview {
+          TranscriptCard(text: dictation.state.text, caret: false)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+      }
       HStack(spacing: 8) {
         Button {
           Task { await dictation.resume() }
         } label: {
-          Label("Dictate more", systemImage: "mic").labelStyle(TightLabelStyle(spacing: 8))
+          HStack(spacing: 8) {
+            OAIcon(.mic, size: 13)
+            Text("Dictate more")
+          }
         }
         .buttonStyle(OAButtonStyle())
         Spacer(minLength: 8)
         Button(posting ? "Posting\u{2026}" : "Post comment") { Task { await post() } }
           .buttonStyle(OAButtonStyle(kind: .accent))
           .disabled(!dictation.state.canPost || posting)
-          .opacity(dictation.state.canPost ? 1 : 0.45)
       }
     }
   }
@@ -154,14 +168,15 @@ private struct TranscriptCard: View {
 
   var body: some View {
     Text(styled)
-      .font(.oa(14.5))
-      .lineSpacing(3)
+      .oaText(14.5, lineHeight: 1.5)
       .fixedSize(horizontal: false, vertical: true)
-    .frame(maxWidth: .infinity, minHeight: 66, alignment: .topLeading)
-    .padding(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
-    .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
-    .accessibilityLabel(text.isEmpty ? "Listening" : text)
+      .frame(maxWidth: .infinity, alignment: .topLeading)
+      .padding(OA.cardPadding)
+      .padding(OA.hairline)
+      .frame(minHeight: 92, alignment: .topLeading)
+      .background(OA.surface2, in: RoundedRectangle(cornerRadius: 14))
+      .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(OA.sep, lineWidth: OA.hairline))
+      .accessibilityLabel(text.isEmpty ? "Listening" : text)
   }
 
   /// @-mentions in accent, and the caret inline after the last word (DoR).
@@ -186,9 +201,9 @@ private struct TranscriptCard: View {
       out += w
     }
     if caret {
-      var c = AttributedString("\u{202F}|")
+      var c = AttributedString("\u{2009}\u{258F}")
       c.foregroundColor = OA.accent
-      c.font = .oa(14.5, .semibold)
+      c.font = .oa(15)
       out += c
     }
     return out
@@ -230,8 +245,8 @@ private struct DeniedCard: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 9) {
-      Text(title).font(.oa(14, .semibold)).foregroundStyle(OA.danger)
-      Text(message).font(.oa(13)).foregroundStyle(OA.danger).fixedSize(horizontal: false, vertical: true)
+      Text(title).oaText(14, 650).foregroundStyle(OA.danger)
+      Text(message).oaText(13).foregroundStyle(OA.danger).fixedSize(horizontal: false, vertical: true)
       HStack(spacing: 8) {
         if let onSettings {
           Button("Open iOS Settings", action: onSettings).buttonStyle(OAButtonStyle(kind: .accent))
@@ -241,7 +256,8 @@ private struct DeniedCard: View {
       .padding(.top, 4)
     }
     .frame(maxWidth: .infinity, alignment: .leading)
-    .padding(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
+    .padding(OA.cardPadding)
+    .padding(OA.hairline)
     .background(OA.dangerSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
   }
 }
