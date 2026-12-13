@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.482.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.481.0...v0.482.0) (2026-12-13)
+
+
+### Features
+
+* **viewer:** show harness and machine for linked and publishing agents ([#4687](https://github.com/open-artifacts-ai/open-artifacts/issues/4687)) ([8a1e7fc](https://github.com/open-artifacts-ai/open-artifacts/commit/8a1e7fcd563f06596539bac8bb8d29060200a649))
+
 ## [0.481.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.480.0...v0.481.0) (2026-12-13)
 
 
