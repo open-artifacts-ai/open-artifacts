@@ -672,7 +672,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       // (and never leaked into `persist:oa-local-pages`), and verify Chromium accepts
       // our production `buildElectronCookieSetDetails` host-only `__Host-oa_session` payload.
       const hostPrefixDetails = buildElectronCookieSetDetails(
-        "https://artifacts.leourbina.com",
+        "https://artifacts.example.com",
         {
           name: "__Host-oa_session",
           value: "e2e_host_prefix_probe",

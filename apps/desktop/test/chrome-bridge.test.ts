@@ -55,12 +55,12 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
 
     await bridge.tabs.list();
     await bridge.tabs.open(
-      "https://artifacts.leourbina.com/a/123",
+      "https://artifacts.example.com/a/123",
       // Extra args ignored even if cast
     );
     await bridge.tabs.close("tab_1");
     await bridge.tabs.activate("tab_1");
-    await bridge.auth.startSignIn("https://artifacts.leourbina.com");
+    await bridge.auth.startSignIn("https://artifacts.example.com");
     await bridge.auth.cancelSignIn();
     await bridge.auth.signOut();
     await bridge.auth.status();
@@ -98,9 +98,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     expect(pickCall?.payload).toEqual({});
 
     // Oversized string arguments are length-clamped at the bridge boundary.
-    await bridge.tabs.open(
-      `https://artifacts.leourbina.com/${"a".repeat(8000)}`,
-    );
+    await bridge.tabs.open(`https://artifacts.example.com/${"a".repeat(8000)}`);
     const openCalls = calls.filter((c) => c.channel === "tabs:open");
     const lastOpen = openCalls[openCalls.length - 1]?.payload as {
       url: string;
