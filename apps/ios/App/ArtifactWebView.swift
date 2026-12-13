@@ -82,6 +82,16 @@ struct ArtifactWebView: UIViewRepresentable {
       }
     }
 
+    #if DEBUG
+    // Capture harness only. A modal sheet can hide the web view's own
+    // accessibility tree even after its backdrop has finished loading.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+      if LaunchOptions.demoMode, case .html = loaded {
+        webView.window?.accessibilityIdentifier = "studio-web-ready"
+      }
+    }
+    #endif
+
     private func exit(_ webView: WKWebView) {
       guard location != nil else { return }
       location = nil

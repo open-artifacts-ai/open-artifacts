@@ -22,7 +22,7 @@ concurrency:
 jobs:
   simulator:
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: apps/ios
@@ -60,15 +60,17 @@ jobs:
           python3 check-bundles.py "$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/OpenArtifacts.app" \
             --version 1.2.3 --build 42
 
-      - name: Launch without demo flags in both appearances
+      - name: Capture fresh launches and separate Studio fixtures
         run: |
+          failed=0
           for appearance in light dark; do
             xcrun simctl ui "$IPHONE_ID" appearance "$appearance"
             xcodebuild -project OpenArtifacts.xcodeproj -scheme OpenArtifacts \
               -configuration Debug -destination "id=$IPHONE_ID" \
               -derivedDataPath "$RUNNER_TEMP/ios" -parallel-testing-enabled NO \
-              -resultBundlePath "$RUNNER_TEMP/Launch-$appearance.xcresult" test
+              -resultBundlePath "$RUNNER_TEMP/Launch-$appearance.xcresult" test || failed=1
           done
+          exit "$failed"
 
       - name: Check Release app icon appearances
         run: |

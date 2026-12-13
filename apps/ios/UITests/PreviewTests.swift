@@ -23,6 +23,9 @@ final class PreviewTests: XCTestCase {
       let visible = app.descendants(matching: .any)
         .matching(NSPredicate(format: "label CONTAINS[c] %@", signal)).firstMatch
       let ready = visible.waitForExistence(timeout: 12)
+      if ["reader", "sheet", "voice", "voice-review", "voice-denied"].contains(screen) {
+        XCTAssertTrue(app.windows["studio-web-ready"].waitForExistence(timeout: 20), screen)
+      }
       let shot = XCTAttachment(screenshot: app.screenshot())
       shot.name = "Studio-" + screen
       shot.lifetime = .keepAlways
