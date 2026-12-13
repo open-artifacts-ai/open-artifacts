@@ -345,7 +345,20 @@ function setupMock(opts?: {
           },
           { value: "Infra", label: "Infra", id: "fld_infra", count: 2 },
         ],
-        project: [],
+        project: [
+          {
+            value: "open-artifacts",
+            label: "open-artifacts",
+            id: "github.com/open-artifacts-ai/open-artifacts",
+            count: 4,
+          },
+          {
+            value: "billing",
+            label: "billing",
+            id: "github.com/acme/billing",
+            count: 1,
+          },
+        ],
       };
       const filtered = catalog[kind].filter(
         (f) => !q || f.label.toLowerCase().includes(q),
@@ -523,6 +536,43 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("project: autocomplete (and its aliases and negation) shows server facets and inserts the token (#4593)", async () => {
+    const { facetCalls } = setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole("listbox", {
+      name: "Search qualifier suggestions",
+    });
+
+    fireEvent.change(input, { target: { value: "project:open" } });
+    await within(listbox).findByText("project:open-artifacts");
+    expect(within(listbox).getByText("4 items")).toBeInTheDocument();
+    expect(within(listbox).queryByText("project:billing")).toBeNull();
+    expect(
+      facetCalls.some(
+        (u) =>
+          u.searchParams.get("kind") === "project" &&
+          u.searchParams.get("q") === "open",
+      ),
+    ).toBe(true);
+
+    fireEvent.change(input, { target: { value: "-repo:bill" } });
+    await within(listbox).findByText("-project:billing");
+
+    fireEvent.change(input, { target: { value: "ns:open" } });
+    const opt = await within(listbox).findByText("project:open-artifacts");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain(
+        "project%3Aopen-artifacts",
+      ),
+    );
+    expect(opt).toBeDefined();
   });
 
   it("toggles Group by Page: singletons render flat, multi-item groups collapse by default, and Q4 away drawer stays active", async () => {

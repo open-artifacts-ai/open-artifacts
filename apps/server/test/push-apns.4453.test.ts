@@ -798,3 +798,100 @@ describe("delivery to an iPhone", () => {
     expect(toApns(sent2)).toHaveLength(0);
   });
 });
+
+// ------------------------------------------- #4579 token lifecycle
+
+describe("a device follows the token it registered with (#4579)", () => {
+  const tokenIdOf = (deviceToken: string) =>
+    env.DB.prepare("select token_id from apns_devices where device_token = ?")
+      .bind(deviceToken)
+      .first<{ token_id: string | null }>()
+      .then((r) => r?.token_id);
+  const listIds = async (cookie: string | null) =>
+    (
+      (await (await call(cookie, R.meApnsDevices)).json()) as {
+        items: { id: string }[];
+      }
+    ).items.map((i) => i.id);
+
+  async function withToken() {
+    const u = await phoneOnlyBase();
+    const pat = await createPat(env as unknown as Env, u.u.userId, "ios");
+    const b = body();
+    const r = await register(pat.token, b);
+    expect(r.status).toBe(201);
+    return { ...u, pat, b, id: ((await r.json()) as { id: string }).id };
+  }
+  async function phoneOnlyBase() {
+    const u = await mk(`lc-${newId().slice(0, 5)}`);
+    await putPrefs(ON(), u.userId, prefs());
+    return { u };
+  }
+
+  it("a PAT registration stores the token id; a browser stores null", async () => {
+    const { u, pat, b } = await withToken();
+    expect(await tokenIdOf(b.deviceToken)).toBe(pat.id);
+    const bb = body();
+    expect((await register(u.cookie, bb)).status).toBe(201);
+    expect(await tokenIdOf(bb.deviceToken)).toBeNull();
+  });
+
+  it("revoked through /api/v1/tokens/:id: no push, gone from the list, row removed", async () => {
+    const { u, pat, id } = await withToken();
+    const sent = fakeApple();
+    await queue(ON(), u.userId, item("ask:lc1"), T0);
+    expect((await drain(ON(), u.userId, T0)).sent).toBe(1);
+    expect(await listIds(u.cookie)).toEqual([id]);
+    const del = await call(u.cookie, `/api/v1/tokens/${pat.id}`, {
+      method: "DELETE",
+    });
+    expect(del.status).toBe(204);
+    expect(await listIds(u.cookie)).toEqual([]);
+    sent.length = 0;
+    await queue(ON(), u.userId, item("ask:lc2"), T0 + BUNDLE_MS * 2);
+    await drain(ON(), u.userId, T0 + BUNDLE_MS * 2);
+    expect(toApns(sent)).toHaveLength(0);
+    expect(await rows(u.userId)).toEqual([]);
+  });
+
+  it("the token row deleted outright: same", async () => {
+    const { u, pat } = await withToken();
+    const sent = fakeApple();
+    await env.DB.prepare("delete from tokens where id = ?").bind(pat.id).run();
+    expect(await listIds(u.cookie)).toEqual([]);
+    await queue(ON(), u.userId, item("ask:lc3"), T0);
+    await drain(ON(), u.userId, T0);
+    expect(toApns(sent)).toHaveLength(0);
+    expect(await rows(u.userId)).toEqual([]);
+  });
+
+  it("re-registering with a new token sets the new token id and sends again", async () => {
+    const { u, pat, b } = await withToken();
+    await env.DB.prepare("update tokens set revoked_at = ? where id = ?")
+      .bind(T0, pat.id)
+      .run();
+    expect(await listIds(u.cookie)).toEqual([]);
+    const pat2 = await createPat(env as unknown as Env, u.userId, "ios2");
+    expect((await register(pat2.token, b)).status).toBe(201);
+    expect(await tokenIdOf(b.deviceToken)).toBe(pat2.id);
+    expect(await listIds(u.cookie)).toHaveLength(1);
+    const sent = fakeApple();
+    await queue(ON(), u.userId, item("ask:lc4"), T0);
+    expect((await drain(ON(), u.userId, T0)).sent).toBe(1);
+    expect(toApns(sent)).toHaveLength(1);
+  });
+
+  it("null token id rows (a browser, or before the migration) are untouched", async () => {
+    const { u, b } = await phoneOnly();
+    await env.DB.prepare(
+      "update apns_devices set token_id = null where device_token = ?",
+    )
+      .bind(b.deviceToken)
+      .run();
+    const sent = fakeApple();
+    expect(await listIds(u.cookie)).toHaveLength(1);
+    await queue(ON(), u.userId, item("ask:lc5"), T0);
+    expect((await drain(ON(), u.userId, T0)).sent).toBe(1);
+    expect(toApns(sent)).toHaveLength(1);
+  });
+});

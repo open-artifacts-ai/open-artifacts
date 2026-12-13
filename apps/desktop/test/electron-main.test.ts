@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -154,9 +154,13 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
       },
       safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
-        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
+        isAsyncEncryptionAvailable: async () => true,
+        encryptStringAsync: async (plain) =>
+          Buffer.from(`enc:${plain}`, "utf8"),
+        decryptStringAsync: async (buf) => ({
+          result: buf.toString("utf8").replace(/^enc:/, ""),
+          shouldReEncrypt: false,
+        }),
       },
       shell: {
         openExternal: vi.fn(async () => {}),
@@ -507,6 +511,174 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(fakeSupervisor.stop).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    "missing",
+    "wrong",
+    "denied",
+    "unreachable",
+    "expired",
+    "valid",
+  ] as const)(
+    "restores Home only with a web session and readable desktop token (%s)",
+    async (state) => {
+      const mock = makeMockElectron();
+      mock.electron.app.isPackaged = true;
+      const dir = mock.electron.app.getPath("userData");
+      const instanceOrigin = "https://artifacts.example.com";
+      mkdirSync(join(dir, "tokens"));
+      writeFileSync(join(dir, "tokens/session_token.bin"), "enc:old");
+      writeFileSync(
+        join(dir, "instance-origin.json"),
+        JSON.stringify({ instanceOrigin }),
+      );
+      const events = new Map<string, (...args: unknown[]) => void>();
+      let offline = state === "unreachable";
+      const load = vi.fn(async (_url: string) => {
+        if (state === "expired")
+          events.get("did-navigate")?.(
+            {},
+            `${instanceOrigin}/sign-in?next=%2F`,
+          );
+        if (offline) throw new Error("net::ERR_CONNECTION_REFUSED");
+      });
+      const visible = vi.fn();
+      const View = mock.electron.WebContentsView;
+      mock.electron.WebContentsView = class extends View {
+        constructor(opts: ConstructorParameters<typeof View>[0]) {
+          super(opts);
+          this.webContents.loadURL = load;
+          this.webContents.on = (name, fn) => {
+            events.set(name, fn);
+          };
+          this.setVisible = visible;
+        }
+      };
+      const get = vi.fn(async () =>
+        state === "missing"
+          ? []
+          : [
+              {
+                name: state === "wrong" ? "oa_session" : "__Host-oa_session",
+                value: "test",
+              },
+            ],
+      );
+      mock.electron.session = {
+        fromPartition: (partition) => {
+          expect(partition).toBe("persist:oa-servers");
+          return {
+            cookies: {
+              get,
+              set: vi.fn(async () => {}),
+              remove: vi.fn(async () => {}),
+            },
+          };
+        },
+      };
+      let denied = state === "denied";
+      const decrypt = vi.fn(async () => {
+        if (denied) throw new Error("denied");
+        return { result: "old", shouldReEncrypt: false };
+      });
+      mock.electron.safeStorage.decryptStringAsync = decrypt;
+      const fetchFn = vi.fn(async () => new Response("{}"));
+      const booted = await bootElectronDesktop(mock.electron, { fetchFn });
+      try {
+        const status = () =>
+          mock.ipcHandlers.get("auth:status")?.(
+            {
+              sender: mock.webContentsObj,
+              senderFrame: { url: "app://desktop/", isMainFrame: true },
+            },
+            {},
+          );
+        const results = await Promise.all([status(), status()]);
+        for (const result of results)
+          expect(result).toEqual({
+            signedIn: state === "valid",
+            ...(state === "unreachable" || state === "expired"
+              ? { issue: state }
+              : state === "denied"
+                ? { issue: "keychain_unavailable" }
+                : {}),
+            instanceOrigin,
+          });
+        expect(get).toHaveBeenCalledWith(
+          expect.objectContaining({ url: `${instanceOrigin}/` }),
+        );
+        expect(decrypt).toHaveBeenCalledTimes(
+          state === "missing" || state === "wrong" ? 0 : 1,
+        );
+        expect(load.mock.calls).toEqual(
+          state === "valid" || state === "unreachable" || state === "expired"
+            ? [[`${instanceOrigin}/`]]
+            : [],
+        );
+        expect(visible).not.toHaveBeenCalledWith(true);
+        expect(fetchFn).toHaveBeenCalledTimes(
+          state === "valid" || state === "unreachable" ? 1 : 0,
+        );
+        if (state === "denied") {
+          denied = false;
+          expect(
+            await mock.ipcHandlers.get("auth:retry")?.(
+              {
+                sender: mock.webContentsObj,
+                senderFrame: { url: "app://desktop/", isMainFrame: true },
+              },
+              {},
+            ),
+          ).toEqual({ ok: true });
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          expect(mock.webContentsObj.send).toHaveBeenCalledWith(
+            "app:state-changed",
+            {},
+          );
+        }
+        if (state === "unreachable") {
+          offline = false;
+          await mock.ipcHandlers.get("tabs:retry")?.(
+            {
+              sender: mock.webContentsObj,
+              senderFrame: { url: "app://desktop/", isMainFrame: true },
+            },
+            { tabId: "tab_home" },
+          );
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          expect(load).toHaveBeenCalledTimes(2);
+          expect(decrypt).toHaveBeenCalledTimes(1);
+        }
+        if (state === "valid") {
+          events.get("did-fail-load")?.(
+            {},
+            -7,
+            "ERR_TIMED_OUT",
+            instanceOrigin,
+            false,
+          );
+          events.get("did-fail-load")?.(
+            {},
+            -3,
+            "ERR_ABORTED",
+            instanceOrigin,
+            true,
+          );
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          events.get("render-process-gone")?.({}, { reason: "crashed" });
+          expect(await status()).toMatchObject({ issue: "unreachable" });
+          events.get("did-navigate")?.({}, `${instanceOrigin}/auth/login`);
+          expect(await status()).toEqual({
+            signedIn: false,
+            instanceOrigin,
+            issue: "expired",
+          });
+        }
+      } finally {
+        booted?.runtime.stop();
+      }
+    },
+  );
+
   it("installs webSessionCookie into persist:oa-servers BEFORE navigating home, revokes server session on sign-out, preserves saved origin on auth:status, and fails closed on keychain or cookie errors", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
     const callOrder: string[] = [];
@@ -573,6 +745,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const mockFetch = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
         const url = String(input);
+        if (url.endsWith("/api/v1/me")) return Response.json({ flags: {} });
         callOrder.push(`fetch:${url}`);
         logoutCalls.push({
           url,
@@ -592,7 +765,11 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       );
     });
 
-    const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+    const exchangeAuthCode = vi.fn<
+      NonNullable<
+        import("../src/main/electron-main.ts").BootElectronDesktopOptions["exchangeAuthCode"]
+      >
+    >(async ({ instanceOrigin }) => ({
       sessionToken: "pat_cookie_test",
       instanceOrigin,
       webSessionCookie: {
@@ -613,8 +790,24 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(booted).not.toBeNull();
     callOrder.length = 0;
 
+    // A PAT alone cannot authenticate Chromium. Do not commit this login.
+    exchangeAuthCode.mockResolvedValueOnce({
+      sessionToken: "token_only",
+      instanceOrigin: "https://artifacts.example.com",
+    });
+    await expect(
+      mock.ipcHandlers.get("auth:start-sign-in")?.(
+        {
+          sender: mock.webContentsObj,
+          senderFrame: { url: "app://desktop/", isMainFrame: true },
+        },
+        { instanceOrigin: "https://artifacts.example.com" },
+      ),
+    ).rejects.toThrow(/missing workspace session cookie/);
+    expect(callOrder).toEqual([]);
+
     // 1. Keychain unavailable fails closed BEFORE installing webSessionCookie.
-    mock.electron.safeStorage.isEncryptionAvailable = () => false;
+    mock.electron.safeStorage.isAsyncEncryptionAvailable = async () => false;
     await expect(
       mock.ipcHandlers.get("auth:start-sign-in")?.(
         {
@@ -625,7 +818,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       ),
     ).rejects.toThrow(/keychain/i);
     expect(setCookies).toHaveLength(0);
-    mock.electron.safeStorage.isEncryptionAvailable = () => true;
+    mock.electron.safeStorage.isAsyncEncryptionAvailable = async () => true;
 
     // 2. cookies.set failure leaves auth state cleanly signed out and never navigates home.
     shouldFailCookieSet = true;
@@ -776,13 +969,27 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       }
     });
 
+    mock.electron.session = {
+      fromPartition: () => ({
+        cookies: { set: vi.fn(async () => {}), remove: vi.fn(async () => {}) },
+      }),
+    };
     const exchangeAuthCode = vi.fn(async ({ instanceOrigin }) => ({
+      webSessionCookie: {
+        name: "__Host-oa_session",
+        value: "test",
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        sameSite: "lax",
+      } as const,
       sessionToken: "tok_second_attempt",
       instanceOrigin,
     }));
 
     const booted = await bootElectronDesktop(mock.electron, {
       exchangeAuthCode,
+      fetchFn: async () => Response.json({ flags: {} }),
     });
     expect(booted).not.toBeNull();
 
