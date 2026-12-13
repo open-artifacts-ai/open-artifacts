@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MAC_APPLE_EVENTS_USAGE } from "./package-mac.mjs";
+import { assertBundledBusVersion } from "./stage-bus.mjs";
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(SCRIPTS_DIR);
@@ -47,7 +48,14 @@ if (appleEventsUsage !== MAC_APPLE_EVENTS_USAGE) {
 }
 console.log(`[verify-packaged-mac] Automation usage: ${appleEventsUsage}`);
 
-// 1. Verify bundled oa-bus.mjs executes under ELECTRON_RUN_AS_NODE=1 with empty PATH.
+// 1. Verify bundled oa-bus.mjs executes under ELECTRON_RUN_AS_NODE=1 with empty PATH,
+//    and reports the version the app is packaged as, never the unpublished 0.0.0.
+const packagedVersion = JSON.parse(
+  readFileSync(
+    join(appBundle, "Contents", "Resources", "app", "package.json"),
+    "utf8",
+  ),
+).version;
 const tmpBusHome = mkdtempSync(join(tmpdir(), "oa-pkg-bus-"));
 try {
   const busVersion = execFileSync(packagedBin, [packagedBus, "--version"], {
@@ -59,10 +67,10 @@ try {
     },
     encoding: "utf8",
   }).trim();
-  if (!busVersion) {
-    throw new Error("Bundled oa-bus.mjs --version produced empty output");
-  }
-  console.log(`[verify-packaged-mac] bundled oa-bus: ${busVersion}`);
+  assertBundledBusVersion(busVersion, packagedVersion);
+  console.log(
+    `[verify-packaged-mac] bundled oa-bus: ${busVersion} (app ${packagedVersion})`,
+  );
 } finally {
   rmSync(tmpBusHome, { recursive: true, force: true });
 }
