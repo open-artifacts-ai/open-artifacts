@@ -921,15 +921,13 @@ for (const vp of [
   }
 }
 
-test("pagination, empty zero-match, and error states at desktop 1280 light & dark", async ({
-  page,
-}) => {
-  await page.clock.setFixedTime(FIXED_NOW);
-  await page.setViewportSize({ width: 1280, height: 800 });
-
-  for (const theme of ["light", "dark"] as const) {
+for (const theme of ["light", "dark"] as const) {
+  test(`pagination, empty zero-match, and error states at desktop 1280 ${theme}`, async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(FIXED_NOW);
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.emulateMedia({ colorScheme: theme });
-    await page.unrouteAll({ behavior: "ignoreErrors" });
     await mockInboxEnv(page, { searchV2: true, paginate: true });
 
     await page.goto("/inbox?mock=off");
@@ -975,8 +973,8 @@ test("pagination, empty zero-match, and error states at desktop 1280 light & dar
       "Couldn't load Inbox.",
     );
     await saveShot(page, `09-error-state-desktop-1280-${theme}`);
-  }
-});
+  });
+}
 
 test("Snoozed to All hides the old results before the new page arrives", async ({
   page,
