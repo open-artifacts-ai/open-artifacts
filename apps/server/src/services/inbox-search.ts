@@ -1525,13 +1525,22 @@ function matchesFolder(c: CandidateItem, val: string): boolean {
   return c.folderTrail.some((name) => name.toLowerCase().includes(lower));
 }
 
+/** #4593: one normalizer for project matching: lowercase, runs of whitespace, `_` and `-` collapse to `-`. */
+export function normalizeProjectText(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "-");
+}
+
 function matchesProject(item: InboxSearchItem, val: string): boolean {
   if (!item.project) return false;
-  const lower = val.toLowerCase();
+  const needle = normalizeProjectText(val);
+  const ns = normalizeProjectText(item.project.namespace);
   return (
-    item.project.namespace.toLowerCase() === lower ||
-    item.project.label.toLowerCase() === lower ||
-    item.project.namespace.toLowerCase().includes(lower)
+    ns === needle ||
+    normalizeProjectText(item.project.label) === needle ||
+    ns.includes(needle)
   );
 }
 
@@ -2462,11 +2471,12 @@ export async function inboxFacets(
       );
     });
   } else if (needle && query.kind === "project") {
+    const projectNeedle = normalizeProjectText(needle);
     preFiltered = rawCandidates.filter(
       ({ item }) =>
         item.project !== null &&
-        (item.project.label.toLowerCase().includes(needle) ||
-          item.project.namespace.toLowerCase().includes(needle)),
+        (normalizeProjectText(item.project.label).includes(projectNeedle) ||
+          normalizeProjectText(item.project.namespace).includes(projectNeedle)),
     );
   } else if (needle && query.kind === "from") {
     preFiltered = await filterFromFacetCandidates(
@@ -2597,6 +2607,13 @@ export async function inboxFacets(
   const filtered = [...counts.values()]
     .filter((f) => {
       if (!needle) return true;
+      if (query.kind === "project") {
+        const pn = normalizeProjectText(needle);
+        return (
+          normalizeProjectText(f.label).includes(pn) ||
+          normalizeProjectText(f.id ?? "").includes(pn)
+        );
+      }
       return (
         f.label.toLowerCase().includes(needle) ||
         f.value.toLowerCase().includes(needle) ||

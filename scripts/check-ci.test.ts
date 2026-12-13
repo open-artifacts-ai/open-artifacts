@@ -2178,6 +2178,7 @@ describe("release cadence", () => {
         "packages/bus-cli/**",
         ".github/workflows/desktop.yml",
       ],
+      "ios.yml": ["apps/ios/**", ".github/workflows/ios.yml"],
       "landing-preview.yml": ["apps/landing/**"],
     });
   });

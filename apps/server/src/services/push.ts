@@ -345,7 +345,7 @@ async function recipients(
        (select max(send_after) from push_pending q where q.user_id = p.user_id and q.kind <> 'update') as waiting,
        ${
          withPhones
-           ? "(select max(t) from (select max(last_sent_at) as t from push_subscriptions s where s.user_id = p.user_id union all select max(last_sent_at) from apns_devices a where a.user_id = p.user_id))"
+           ? "(select max(t) from (select max(last_sent_at) as t from push_subscriptions s where s.user_id = p.user_id union all select max(last_sent_at) from apns_devices a where a.user_id = p.user_id and (a.token_id is null or exists (select 1 from tokens tk where tk.id = a.token_id and tk.revoked_at is null))))"
            : "(select max(last_sent_at) from push_subscriptions s where s.user_id = p.user_id)"
        } as last
      from (${
