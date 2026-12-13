@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.478.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.2...v0.478.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **ios:** finish voice dictation, recover Keychain access and enable Library sorting ([#4653](https://github.com/open-artifacts-ai/open-artifacts/issues/4653)) ([eea441d](https://github.com/open-artifacts-ai/open-artifacts/commit/eea441d557a5315d4de23e5749d8cbfe451cece7))
+
 ## [0.478.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.1...v0.478.2) (2026-12-13)
 
 
