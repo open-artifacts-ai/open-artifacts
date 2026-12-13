@@ -64,6 +64,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const insertCSS = vi.fn(async (_css: string) => "css-key");
     const quit = vi.fn();
     const focus = vi.fn();
+    const isMinimized = vi.fn(() => false);
+    const restore = vi.fn();
     const show = vi.fn();
     const webContentsObj = {
       send: vi.fn(),
@@ -122,6 +124,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         }
         loadURL = vi.fn(async () => {});
         minimize = vi.fn();
+        isMinimized = isMinimized;
+        restore = restore;
         maximize = vi.fn();
         unmaximize = vi.fn();
         isMaximized = vi.fn(() => false);
@@ -153,6 +157,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         },
       },
       dialog: {
+        showMessageBox: vi.fn(async () => ({})),
         showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
       },
       safeStorage: {
@@ -180,6 +185,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       webContentsObj,
       quit,
       focus,
+      isMinimized,
+      restore,
       show,
       getWindowCreated: () => windowCreated,
       windowOptions,
@@ -201,6 +208,27 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(result).toBeNull();
     expect(mock.quit).toHaveBeenCalledTimes(1);
     expect(mock.getWindowCreated()).toBe(0);
+  });
+
+  it("buffers macOS open-url before ready and restores a minimized window", async () => {
+    const mock = makeMockElectron({ singleInstanceLock: true });
+    mock.isMinimized.mockReturnValue(true);
+    const boot = bootElectronDesktop(mock.electron);
+    for (const fn of mock.appListeners.get("open-url") ?? []) {
+      fn({}, "open-artifacts://open?url=javascript%3Aalert(1)");
+    }
+    expect(mock.electron.dialog.showMessageBox).not.toHaveBeenCalled();
+    const booted = await boot;
+    try {
+      expect(mock.restore).toHaveBeenCalledOnce();
+      expect(mock.focus).toHaveBeenCalledOnce();
+      expect(mock.electron.dialog.showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "This link couldn’t be opened." }),
+      );
+      expect(mock.electron.shell.openExternal).not.toHaveBeenCalled();
+    } finally {
+      booted?.runtime.stop();
+    }
   });
 
   it("enforces chrome window nav/popup/permission guards, sender pinning, second-instance focus, open-url preventDefault, and idempotent before-quit/will-quit stop", async () => {

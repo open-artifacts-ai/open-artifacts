@@ -568,7 +568,9 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         }
         if (
           "screen" in payload &&
-          (payload.screen === "connectors" || payload.screen === "folder")
+          (payload.screen === "connectors" ||
+            payload.screen === "folder" ||
+            payload.screen === "workspace")
         ) {
           setSelectedFolderId(
             "folderId" in payload && typeof payload.folderId === "string"
