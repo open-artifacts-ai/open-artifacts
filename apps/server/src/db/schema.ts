@@ -1079,6 +1079,8 @@ export const apnsDevices = sqliteTable(
     bundleId: text("bundle_id").notNull(),
     label: text("label"),
     installationId: text("installation_id"),
+    // #4579: the personal token the app registered with; null for a browser.
+    tokenId: text("token_id"),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
     lastProviderStatus: integer("last_provider_status"),

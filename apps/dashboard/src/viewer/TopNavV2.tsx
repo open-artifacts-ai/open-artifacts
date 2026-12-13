@@ -573,7 +573,7 @@ export function TopNavV2({
               decorative={iconFormat === "slides"}
             />
           )}
-          {canRename ? (
+          {canRename && !phone ? (
             <EditableTitle
               artifact={artifact}
               editing={editingTitle}
@@ -779,9 +779,21 @@ export function TopNavV2({
             </ShButton>
           )}
           {iconFormat && <FormatIcon format={iconFormat} />}
-          <h1 className="min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight">
-            {artifact.title}
-          </h1>
+          {/* #4589: one EditableTitle at a time, in whichever bar shows (both are mounted; CSS hides one). */}
+          {canRename && phone ? (
+            <EditableTitle
+              artifact={artifact}
+              editing={editingTitle}
+              onEditingChange={setEditingTitle}
+              fresh={freshTitle}
+              onFreshEnter={onFreshTitleEnter}
+              compact
+            />
+          ) : (
+            <h1 className="min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight">
+              {artifact.title}
+            </h1>
+          )}
           {publisher && (
             <button
               type="button"

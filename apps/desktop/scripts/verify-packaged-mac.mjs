@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,7 +11,7 @@ const DESKTOP_ROOT = dirname(SCRIPTS_DIR);
 const arch = process.arch === "x64" ? "x64" : "arm64";
 
 const req = createRequire(join(DESKTOP_ROOT, "package.json"));
-const { _electron: electron } = req("@playwright/test");
+const { _electron: electron, expect } = req("@playwright/test");
 
 const appBundle = join(
   DESKTOP_ROOT,
@@ -69,11 +69,14 @@ try {
 
 // 2. Launch packaged Open Artifacts.app while deliberately passing dev/E2E env overrides
 //    to prove `app.isPackaged === true` ignores all of them fail-closed.
+const testHome = realpathSync(mkdtempSync(join(tmpdir(), "oa-pkg-signin-")));
 const app = await electron.launch({
   executablePath: packagedBin,
   args: ["--use-mock-keychain"],
   env: {
     ...process.env,
+    HOME: testHome,
+    CFFIXED_USER_HOME: testHome,
     OA_DESKTOP_HOME_URL: "https://attacker.example.com",
     OA_DESKTOP_ALLOW_DEV_HTTP: "1",
   },
@@ -85,6 +88,11 @@ try {
   );
   if (isPackaged !== true) {
     throw new Error(`Expected app.isPackaged === true, got ${isPackaged}`);
+  }
+
+  const profile = await app.evaluate(({ app }) => app.getPath("userData"));
+  if (!realpathSync(profile).startsWith(`${testHome}/`)) {
+    throw new Error("Packaged smoke test requires an isolated profile");
   }
 
   let chromeWin;
@@ -141,6 +149,80 @@ try {
   console.log(
     `[verify-packaged-mac] PASS: isPackaged=true chrome=${result.chromeUrl} home=${result.homeUrl}`,
   );
+
+  // 3. Exercise the packaged bridge, real loopback, async safeStorage and
+  // Chromium cookie jar. Only the external browser and HTTPS server are fixtures.
+  const origin = "https://workspace.example.com";
+  await chromeWin.locator("#oa-workspace-address-input").waitFor();
+  await app.evaluate(({ session, shell }, origin) => {
+    const server = session.fromPartition("persist:oa-servers");
+    server.protocol.handle("https", async (request) => {
+      const cookies = await server.cookies.get({
+        url: request.url,
+        name: "__Host-oa_session",
+      });
+      if (
+        request.url !== `${origin}/` ||
+        !cookies.some(
+          (c) =>
+            c.httpOnly && c.secure && c.hostOnly && c.value === "test-session",
+        )
+      ) {
+        return new Response("No session", { status: 403 });
+      }
+      return new Response("<h1>Signed-in workspace</h1>", {
+        headers: { "Content-Type": "text/html" },
+      });
+    });
+    const loopbackFetch = globalThis.fetch;
+    shell.openExternal = async (url) => {
+      const auth = new URL(url);
+      const callback = new URL(auth.searchParams.get("redirect_uri"));
+      if (auth.origin !== origin || callback.hostname !== "127.0.0.1")
+        throw new Error("Unexpected test OAuth URL");
+      callback.searchParams.set("state", auth.searchParams.get("state"));
+      callback.searchParams.set("code", "package-test-code");
+      await loopbackFetch(callback);
+    };
+    globalThis.fetch = async (url, init) => {
+      if (String(url) === `${origin}/api/v1/me`)
+        return Response.json({ flags: {} });
+      const body = new URLSearchParams(init?.body);
+      if (
+        String(url) !== `${origin}/auth/desktop/token` ||
+        body.get("code") !== "package-test-code" ||
+        !body.get("code_verifier")
+      ) {
+        throw new Error("Unexpected test token request");
+      }
+      return Response.json(
+        { session_token: "package-test-token" },
+        {
+          headers: {
+            "Set-Cookie":
+              "__Host-oa_session=test-session; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=3600",
+          },
+        },
+      );
+    };
+  }, origin);
+  await chromeWin.evaluate(
+    (origin) => window.oaDesktop.auth.startSignIn(origin),
+    origin,
+  );
+  await expect
+    .poll(() =>
+      app.evaluate(async ({ BrowserWindow }) => {
+        const home = BrowserWindow.getAllWindows()[0].contentView.children[0];
+        if (!home.getVisible()) return "";
+        return home.webContents.executeJavaScript("document.body.innerText");
+      }),
+    )
+    .toBe("Signed-in workspace");
+  console.log(
+    "[verify-packaged-mac] PASS: HTTPS cookie installed and signed-in Home visible",
+  );
 } finally {
   await app.close();
+  rmSync(testHome, { recursive: true, force: true });
 }
