@@ -286,10 +286,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expect(picked.canceled).toBe(false);
       expect(picked.folder.syncedCount).toBe(1);
       expect(picked.folder.skippedFiles).toEqual([
-        expect.objectContaining({
+        {
           path: ".env.local",
           reason: "Skipped for safety (contains secrets or system files)",
-        }),
+        },
       ]);
 
       // Reveal resolves path strictly by folderId from store (never from renderer).

@@ -43,7 +43,7 @@ struct VoiceComposerSheet: View {
     }
     .task { await dictation.start(base: model.draft) }
     .onDisappear {
-      if dictation.state.isListening { dictation.stop() }
+      _ = dictation.cancel()
     }
   }
 
@@ -69,17 +69,16 @@ struct VoiceComposerSheet: View {
       VoiceWave(label: "Listening\u{2026} \(dictation.state.elapsedLabel)", heights: dictation.state.barHeights)
       HStack(spacing: 8) {
         Button("Stop & edit") {
-          dictation.stop()
-          editorFocused = true
+          Task { if await dictation.stop() { editorFocused = true } }
         }
         .buttonStyle(OAButtonStyle(fullWidth: true))
         Button("Send now") {
-          dictation.stop()
-          Task { await post() }
+          Task { if await dictation.stop() { await post() } }
         }
         .buttonStyle(OAButtonStyle(kind: .accent, fullWidth: true))
         .disabled(dictation.state.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
+      .disabled(dictation.isFinishing)
     case .review:
       // Preserve the live transcript's line box and mention styling until
       // editing begins. The native editor owns focus, selection and typing.

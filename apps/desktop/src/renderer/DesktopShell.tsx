@@ -258,6 +258,10 @@ export function DesktopShell({
   }, [nativeChrome]);
 
   useEffect(() => {
+    if (screen === "signin" || screen === "onboarding") {
+      setQuickOpen(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         if (showQuitGuard) return;
@@ -270,7 +274,7 @@ export function DesktopShell({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showQuitGuard]);
+  }, [screen, showQuitGuard]);
 
   if (screen === "signin" && soloRecovery === "keychain_unavailable") {
     return (

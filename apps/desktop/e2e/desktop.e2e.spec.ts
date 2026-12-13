@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -19,14 +20,24 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  daemonStatus,
+  readPipeSecret,
+  verifyPipeStatusProof,
+  windowsDaemonPipePath,
+} from "@oa/bus-ipc";
+import {
   type ElectronApplication,
   _electron as electron,
   expect,
   type Page,
   test,
 } from "@playwright/test";
+import { resolveDesktopVersion } from "../scripts/desktop-version.mjs";
 import { ensureElectronBinary } from "../scripts/ensure-electron.mjs";
-import { stageBusRuntime } from "../scripts/stage-bus.mjs";
+import {
+  assertBundledBusVersion,
+  stageBusRuntime,
+} from "../scripts/stage-bus.mjs";
 import { buildElectronCookieSetDetails } from "../src/main/electron-main.ts";
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
@@ -54,10 +65,13 @@ interface MockServerHandle {
   close(): Promise<void>;
 }
 
-async function startMockServer(frames?: {
-  content: string;
-  widget: string;
-}): Promise<MockServerHandle> {
+async function startMockServer({
+  frames,
+  secureCookie = false,
+}: {
+  frames?: { content: string; widget: string };
+  secureCookie?: boolean;
+} = {}): Promise<MockServerHandle> {
   let localSyncEnabled = false;
   const meRequests: Array<{ authHeader: string | undefined }> = [];
   const logoutRequests: Array<{
@@ -113,8 +127,9 @@ async function startMockServer(frames?: {
         }
         res.writeHead(200, {
           "Content-Type": "application/json",
-          "Set-Cookie":
-            "oa_session=e2e_live_web_cookie; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600",
+          "Set-Cookie": secureCookie
+            ? "__Host-oa_session=e2e_live_web_cookie; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600"
+            : "oa_session=e2e_live_web_cookie; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600",
         });
         res.end(JSON.stringify({ session_token: "tok_e2e_live" }));
       });
@@ -314,6 +329,7 @@ async function launchDesktopForTest(opts: {
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
   env.OA_DESKTOP_SKIP_BUS = "1";
   if (opts.homeDir) {
+    env.OA_DESKTOP_HOME_DIR = opts.homeDir;
     env.HOME = opts.homeDir;
     env.CFFIXED_USER_HOME = opts.homeDir;
     env.USERPROFILE = opts.homeDir;
@@ -323,7 +339,10 @@ async function launchDesktopForTest(opts: {
   return test.step("Launch isolated Electron", () =>
     electron.launch({
       executablePath: electronBinaryPath,
-      args: [DESKTOP_ROOT, "--use-mock-keychain"],
+      args:
+        process.platform === "darwin"
+          ? [DESKTOP_ROOT, "--use-mock-keychain"]
+          : [DESKTOP_ROOT],
       env,
       timeout: 20_000,
     }));
@@ -372,6 +391,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       const win = await getChromeWindow(app);
 
+      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
       expect(win.url()).toMatch(/^app:\/\/desktop\//);
 
       // Window chrome: the title bar drags the frameless window while its
@@ -407,7 +427,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         });
         expect(buttons?.x).toBe(14);
         expect([13, 14]).toContain(buttons?.y);
-      } else {
+      } else if (process.platform === "win32") {
         expect(chromeRegions.nativeChrome).toBeNull();
       }
 
@@ -555,7 +575,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       res.end("<!doctype html><h1>Rendered artifact</h1>");
     });
     const content = await listen(host);
-    const mock = await startMockServer({ content, widget });
+    const mock = await startMockServer({ frames: { content, widget } });
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-content-"));
     let app: ElectronApplication | null = null;
     try {
@@ -824,12 +844,14 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             ELECTRON_RUN_AS_NODE: "1",
             OA_BUS_HOME: tmpBusHome,
             HOME: tmpBusHome,
+            USERPROFILE: tmpBusHome,
+            SystemRoot: process.env.SystemRoot,
             PATH: "",
           },
           encoding: "utf8",
         },
       );
-      expect(stdout.trim().length).toBeGreaterThan(0);
+      assertBundledBusVersion(stdout, resolveDesktopVersion());
     } finally {
       rmSync(tmpBusHome, { recursive: true, force: true });
     }
@@ -1075,6 +1097,117 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("skipped filenames stay beside their safety reasons at 390px", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-skip-"));
+    const folder = join(userDataDir, "docs");
+    const names = [".env.local", `.env.${"x".repeat(90)}`];
+    mkdirSync(folder);
+    for (const name of names) writeFileSync(join(folder, name), "");
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+      });
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await app.evaluate(({ BrowserWindow, dialog }, path) => {
+        BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800);
+        dialog.showOpenDialog = async () => ({
+          canceled: false,
+          filePaths: [path],
+        });
+      }, folder);
+      await expect.poll(() => win.evaluate(() => window.innerWidth)).toBe(390);
+      await win.evaluate(() => window.oaDesktop?.folders.pickAndAdd());
+      await win.keyboard.press(
+        process.platform === "darwin" ? "Meta+k" : "Control+k",
+      );
+      await win.getByRole("option", { name: "Synced Folders" }).click();
+      const reasons = win.getByText(
+        "Skipped for safety (contains secrets or system files)",
+        { exact: true },
+      );
+      await expect(reasons).toHaveCount(names.length);
+      for (const name of names) {
+        const bounds = await win
+          .getByText(name, { exact: true })
+          .evaluate((file) => {
+            const reason = file.nextElementSibling as HTMLElement;
+            const left = file.getBoundingClientRect();
+            const right = reason.getBoundingClientRect();
+            return {
+              sameLine: left.top === right.top && left.right < right.left,
+              fits:
+                right.right <= window.innerWidth &&
+                file.scrollWidth <= file.clientWidth &&
+                reason.scrollWidth <= reason.clientWidth,
+            };
+          });
+        expect(bounds, name).toEqual({ sameLine: true, fits: true });
+      }
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("Continue in browser lands on setup before opening the workspace", async () => {
+    const mock = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-first-run-"));
+    const homeDir = join(userDataDir, "home");
+    mkdirSync(join(homeDir, ".cursor"), { recursive: true });
+    writeFileSync(join(homeDir, ".cursor", "mcp.json"), "{}\n");
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+        homeDir,
+      });
+      const win = await getChromeWindow(app);
+      // The form accepts HTTPS domains only. Route the test workspace to our
+      // loopback server without changing the app's address or IPC validation.
+      await app.evaluate(({ shell, session }, origin) => {
+        const request = globalThis.fetch;
+        const local = (url: string) =>
+          url.replace("https://workspace.test", origin);
+        shell.openExternal = async (url: string) => {
+          await request(local(url));
+        };
+        globalThis.fetch = (input, init) =>
+          request(typeof input === "string" ? local(input) : input, init);
+        session
+          .fromPartition("persist:oa-servers")
+          .protocol.handle("https", (req: Request) => request(local(req.url)));
+      }, mock.origin);
+
+      const shortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
+      await win.getByLabel(/Workspace address/).fill("workspace.test");
+      await win.keyboard.press(shortcut);
+      await win.getByRole("button", { name: "Continue in browser" }).click();
+      await expect(
+        win.getByRole("heading", {
+          name: "Connect your AI apps & local folders",
+        }),
+      ).toBeVisible();
+      await win.getByRole("button", { name: /Open Workspace/ }).click();
+      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+      await expect(win.getByRole("dialog", { name: "Quick Open" })).toHaveCount(
+        0,
+      );
+      // Restoring an existing session should go straight to the workspace.
+      await win.reload();
+      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("5. runs 1-Click Connect onboarding in the real window: connects an app, shows a failed one, and opens the workspace", async () => {
     const mock = await startMockServer();
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-onboard-"));
@@ -1193,3 +1326,109 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 });
+
+// CI passes the executable extracted from the ZIP, outside the checkout.
+const packagedExe = process.env.OA_DESKTOP_WIN_EXE;
+if (packagedExe) {
+  test("Windows portable .exe launches, serves bundled oa-bus on a named pipe without Node and quits cleanly", async () => {
+    const profile = realpathSync(mkdtempSync(join(tmpdir(), "oa-win-")));
+    const busHome = join(profile, "oa-bus");
+    let app: ElectronApplication | undefined;
+    let busPid: number | undefined;
+    try {
+      // The daemon needs a machine record even to serve local IPC. Use only a
+      // dummy identity and a loopback endpoint, with no external hub.
+      mkdirSync(busHome);
+      writeFileSync(
+        join(busHome, "machine.json"),
+        JSON.stringify({
+          hub: "ws://127.0.0.1:1",
+          machine_id: "A".repeat(16),
+          machine_token: `oa_machine_${"B".repeat(32)}`,
+        }),
+        { mode: 0o600 },
+      );
+
+      // Remove every spelling of Path before passing the environment to cmd.exe.
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (value !== undefined && !/^(path|electron_run_as_node)$/i.test(key))
+          env[key] = value;
+      }
+      app = await electron.launch({
+        executablePath: realpathSync(packagedExe),
+        args: [`--user-data-dir=${profile}`],
+        env: { ...env, PATH: "", USERPROFILE: profile, HOME: profile },
+        timeout: 20_000,
+      });
+      const runtime = await app.evaluate(({ app }) => ({
+        packaged: app.isPackaged,
+        arch: process.arch,
+        profile: app.getPath("userData"),
+        path: process.env.PATH ?? "",
+        version: app.getVersion(),
+      }));
+      expect(realpathSync(runtime.profile)).toBe(profile);
+      expect(runtime).toMatchObject({
+        packaged: true,
+        arch: "x64",
+        path: "",
+        version: resolveDesktopVersion(),
+      });
+      const win = await getChromeWindow(app);
+      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      const status = (await win.evaluate(() =>
+        window.oaDesktop?.app.status(),
+      )) as { busStatus: { pid: number; state: string; restarts: number } };
+      expect(status.busStatus).toMatchObject({
+        state: "running",
+        restarts: 0,
+        pid: expect.any(Number),
+      });
+      busPid = status.busStatus.pid;
+
+      // A file alone doesn't prove the packaged child is listening. Challenge
+      // the pipe and match the responder to Desktop's own supervisor.
+      await expect(async () => {
+        const secret = readPipeSecret(busHome);
+        if (!secret) throw new Error("Waiting for the bundled named pipe");
+        const nonce = randomBytes(16).toString("hex");
+        const reply = await daemonStatus({
+          path: windowsDaemonPipePath(busHome, secret),
+          nonce,
+        });
+        expect(verifyPipeStatusProof(secret, nonce, reply.proof)).toBe(true);
+        expect(reply.pid).toBe(busPid);
+        expect(reply.version).toBe(runtime.version);
+      }).toPass({ timeout: 15_000 });
+    } finally {
+      try {
+        if (app) {
+          const launcher = app.process();
+          await app.close();
+          expect(launcher.exitCode).toBe(0);
+        }
+        if (busPid) {
+          const pid = busPid;
+          await expect
+            .poll(
+              () => {
+                try {
+                  process.kill(pid, 0);
+                  return false;
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code !== "ESRCH")
+                    throw error;
+                  return true;
+                }
+              },
+              { message: `Bundled daemon ${pid} should exit with Desktop` },
+            )
+            .toBe(true);
+        }
+      } finally {
+        rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  });
+}

@@ -69,8 +69,8 @@ export function SyncedFolderPanel({
             {folder.name}
           </h1>
           <div style={{ fontSize: 12, color: "var(--oa-text-muted)" }}>
-            <code>{folder.localPath}</code> · Docs auto-merge with Yjs; binary
-            edits keep Version History
+            <code>{folder.localPath}</code> · Edits merge automatically; other
+            files keep Version History
           </div>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -98,8 +98,8 @@ export function SyncedFolderPanel({
           <div>
             <strong>Sync paused</strong>
             <div style={{ fontSize: 12 }}>
-              Local edits stay saved on disk. Resume anytime to auto-merge Docs
-              with Yjs.
+              Local edits stay saved on disk. Resume anytime and edits merge
+              automatically.
             </div>
           </div>
           <button
@@ -176,10 +176,12 @@ export function SyncedFolderPanel({
                   display: "flex",
                   justifyContent: "space-between",
                   gap: 8,
-                  flexWrap: "wrap",
+                  overflowWrap: "anywhere",
                 }}
               >
-                <code>{entry.path}</code>
+                <code style={{ flexShrink: 0, maxWidth: "50%" }}>
+                  {entry.path}
+                </code>
                 <span>{entry.reason}</span>
               </div>
             ))}

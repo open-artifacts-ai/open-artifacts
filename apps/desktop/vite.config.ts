@@ -20,9 +20,18 @@ export default defineConfig({
     {
       name: "oa-desktop-chrome-strict-csp",
       apply: "build",
-      transformIndexHtml(html) {
-        const meta = `  <meta http-equiv="Content-Security-Policy" content="${CHROME_BUILD_CSP}" />\n`;
-        return html.replace("<head>\n", `<head>\n${meta}`);
+      transformIndexHtml() {
+        // Prepend before any assets on both LF and CRLF checkouts.
+        return [
+          {
+            tag: "meta",
+            attrs: {
+              "http-equiv": "Content-Security-Policy",
+              content: CHROME_BUILD_CSP,
+            },
+            injectTo: "head-prepend",
+          },
+        ];
       },
     },
   ],

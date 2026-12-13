@@ -2184,6 +2184,7 @@ describe("release cadence", () => {
       ],
       "desktop.yml": [
         "apps/desktop/**",
+        "tests/desktop-real/**",
         "packages/desktop-core/**",
         "packages/local-sync/**",
         "packages/bus-cli/**",

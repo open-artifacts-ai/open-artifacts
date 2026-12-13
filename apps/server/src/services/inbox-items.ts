@@ -33,7 +33,7 @@ import { runtimeStub } from "../runtime/do.js";
 import { apnsDeviceUsers } from "./apns.js";
 import { emailCommentRecipients } from "./comment-email.js";
 import { isOutsideUser } from "./mention-guards.js";
-import { queueMentionPush, queuePush } from "./push.js";
+import { agentMuteKeys, queueMentionPush, queuePush } from "./push.js";
 import { getUsers } from "./users.js";
 import { pushOn } from "./web-push.js";
 
@@ -95,7 +95,8 @@ const pushable = (item: NewItem): boolean =>
 
 /**
  * Writes the items whose person can still read the artifact now (a member,
- * not read-capped). An agent can notify its own person by mentioning them.
+ * not read-capped). An agent can notify its own person by mentioning them
+ * or replying in a thread they participated in.
  */
 export async function writeInboxItems(
   env: Env,
@@ -109,7 +110,7 @@ export async function writeInboxItems(
       (it) =>
         it.actor.kind !== "user" ||
         it.actor.ref !== it.userId ||
-        (it.actor.agent && isPersonalMention(it)),
+        (it.actor.agent && (isPersonalMention(it) || it.kind === "reply")),
     );
     const users = await getUsers(env, [
       ...new Set(candidates.map((it) => it.userId)),
@@ -203,7 +204,12 @@ export async function writeInboxItems(
       // "Everything for me"; a mention is asks and @-mentions. Both are queued
       // here and the account's level decides at queue time and again at send.
       if (isPersonalMention(r)) await queueMentionPush(env, r.userId, item);
-      else await queuePush(env, [r.userId], { ...item, kind: "ask" });
+      else
+        await queuePush(env, [r.userId], {
+          ...item,
+          kind: "ask",
+          agentKey: r.kind === "reply" ? agentMuteKeys(r.actor) : null,
+        });
     }
   } catch (e) {
     logWarn("inbox_items_write_failed", e);
@@ -378,9 +384,17 @@ export async function recordCommentItems(
         }
     if (j.reply) {
       const t = await runtimeStub(env, j.artifactId).commentsGet(j.threadId);
-      for (const x of t.comments)
-        if (x.author.kind === "user" && !x.author.agent)
-          by.get("reply")?.add(x.author.ref);
+      const participant = (actor?: StoredActor) => {
+        if (actor?.kind === "user" && !actor.agent)
+          by.get("reply")?.add(actor.ref);
+      };
+      for (const x of t.comments) {
+        participant(x.author);
+        // Picking an option participates even without a text reply. The
+        // stored history includes weigh-ins as well as the final decision.
+        participant(x.ask?.answer?.by);
+        for (const pick of x.ask?.history ?? []) participant(pick.by);
+      }
     }
     const owner = await stmt(
       env.DB,

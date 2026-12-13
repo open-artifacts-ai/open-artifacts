@@ -99,6 +99,16 @@ targets:
               NSExtensionActivationSupportsText: true
               NSExtensionActivationSupportsImageWithMaxCount: 1
               NSExtensionActivationSupportsFileWithMaxCount: 1
+  OpenArtifactsTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: OpenArtifacts
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.openartifacts.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
   OpenArtifactsUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -116,6 +126,7 @@ schemes:
         OpenArtifacts: all
     test:
       targets:
+        - OpenArtifactsTests
         - OpenArtifactsUITests
 packages:
   OpenArtifactsCore:

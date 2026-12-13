@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.478.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.5...v0.478.6) (2026-12-13)
+
+
+### Bug Fixes
+
+* **inbox:** deliver own-agent thread replies and notify Ask participants ([#4669](https://github.com/open-artifacts-ai/open-artifacts/issues/4669)) ([9773d63](https://github.com/open-artifacts-ai/open-artifacts/commit/9773d637d6601f33e9f8ded6d722753f34da4f3a))
+
+## [0.478.5](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.4...v0.478.5) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** run Windows Electron E2E and verify the portable app’s bundled bus ([#4660](https://github.com/open-artifacts-ai/open-artifacts/issues/4660)) ([71b5f24](https://github.com/open-artifacts-ai/open-artifacts/commit/71b5f245103851fa0991b04db2b760a3d4173251))
+
+## [0.478.4](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.3...v0.478.4) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** land browser sign-in on setup and simplify first-run wording ([#4652](https://github.com/open-artifacts-ai/open-artifacts/issues/4652)) ([3dd3f4b](https://github.com/open-artifacts-ai/open-artifacts/commit/3dd3f4ba26e93782993078663a8652aadc1db006))
+
+## [0.478.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.2...v0.478.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **ios:** finish voice dictation, recover Keychain access and enable Library sorting ([#4653](https://github.com/open-artifacts-ai/open-artifacts/issues/4653)) ([eea441d](https://github.com/open-artifacts-ai/open-artifacts/commit/eea441d557a5315d4de23e5749d8cbfe451cece7))
+
 ## [0.478.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.1...v0.478.2) (2026-12-13)
 
 

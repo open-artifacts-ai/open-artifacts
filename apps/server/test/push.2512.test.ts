@@ -1784,6 +1784,61 @@ describe("what interrupts, a pause and a test notification (#3024 step 3)", () =
     expect(await pendingCount(none.u.userId)).toBe(0);
   });
 
+  it("queues own-agent replies only at Everything and respects quiet hours and mutes (#4668)", async () => {
+    const { E } = await world();
+    const { u, b } = await enroll(E, {
+      interrupt: "everything",
+      quietHours: { start: "22:00", end: "07:00" },
+    });
+    const mentions = await enroll(E, { interrupt: "mentions" });
+    const { sent } = fakePush();
+    const night = Date.UTC(2026, 10, 18, 23);
+    const morning = Date.UTC(2026, 10, 19, 7);
+    vi.spyOn(Date, "now").mockReturnValue(night);
+    const write = (
+      userId: string,
+      id: string,
+      artifactId = PUB,
+      via = "g:builder",
+    ) =>
+      writeInboxItems(E, [
+        {
+          userId,
+          kind: "reply",
+          key: `reply:${id}`,
+          artifactId,
+          threadId: "th-own",
+          commentId: id,
+          actor: { kind: "user", ref: userId, agent: { name: "Builder", via } },
+          excerpt: "Ready.",
+          at: night,
+        },
+      ]);
+    await write(mentions.u.userId, "no-interrupt");
+    expect(await pendingCount(mentions.u.userId)).toBe(0);
+    await E.DB.prepare(
+      "insert into inbox_mutes (user_id,kind,target_id,name,created_at) values (?, 'page', ?, null, ?), (?, 'agent', 'g:quiet', 'Quiet', ?)",
+    )
+      .bind(u.userId, MUTED, night, u.userId, night)
+      .run();
+    await write(u.userId, "muted-page", MUTED);
+    await write(u.userId, "muted-agent", PUB, "g:quiet");
+    await write(u.userId, "visible");
+    await write(u.userId, "visible");
+    expect(await pendingCount(u.userId)).toBe(3);
+    await deliverMemberPush(E, u.userId, night);
+    expect(sentTo(sent, b)).toHaveLength(0);
+    await deliverMemberPush(E, u.userId, morning);
+    expect(sentTo(sent, b)).toHaveLength(1);
+    expect(
+      JSON.parse(await decrypt((sentTo(sent, b)[0] as Sent).body, b)),
+    ).toMatchObject({
+      body: "Builder replied in your thread",
+      href: `/a/${PUB}?thread=th-own`,
+    });
+    expect(await pendingCount(u.userId)).toBe(0);
+  });
+
   it("a row written before the level existed keeps its own choice (#3024)", async () => {
     const { E } = await world();
     const off = await enroll(E);

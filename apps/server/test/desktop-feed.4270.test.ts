@@ -251,23 +251,50 @@ describe("GET /api/v1/desktop/feed: what it holds (#4270)", () => {
     expect(on(await feed(mate), id)).toEqual([]);
   });
 
-  it("the caller's own agent: a reply that @-mentions them shows as a mention; its plain reply makes no item (the inbox's rule)", async () => {
+  it("shows the caller's own agent reply once and gives a personal mention precedence", async () => {
     const id = await mkPage(me);
     const threadId = await typesThread(me, id, "Draft the summary");
-    await agentReplies(me, id, threadId, "Working on it.");
-    expect(on(await feed(me), id)).toEqual([]);
+    const plain = await agentReplies(me, id, threadId, "Working on it.");
+    const before = await feed(me);
+    expect(on(before, id)).toMatchObject([
+      {
+        kind: "reply",
+        text: "Working on it.",
+        href: `/a/${id}?thread=${threadId}`,
+        actor: {
+          kind: "agent",
+          name: await shownName(me, id, plain.commentId),
+        },
+      },
+    ]);
     const named = await agentReplies(
       me,
       id,
       threadId,
       `@${me.handle} the summary is ready.`,
     );
-    const items = on(await feed(me), id);
+    const items = on(await feed(me, before.cursor), id);
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "mention" });
     expect(items[0]?.text).toContain("the summary is ready.");
     expect(items[0]?.actor.kind).toBe("agent");
     expect(items[0]?.actor.name).toBe(await shownName(me, id, named.commentId));
+  });
+
+  it("shows a follow-up from the caller's agent after the caller only picked an Ask option", async () => {
+    const id = await mkPage(me);
+    const ask = await agentAsks(me, id, "Ship today?");
+    const answer = await api(
+      app,
+      R.commentAnswer(id, ask.threadId, ask.commentId),
+      me.cookie,
+      { method: "POST", body: { optionId: "ship" } },
+    );
+    expect(answer.status).toBe(200);
+    await agentReplies(me, id, ask.threadId, "Shipped.");
+    expect(on(await feed(me), id)).toMatchObject([
+      { kind: "reply", text: "Shipped." },
+    ]);
   });
 
   it("another member's token reads none of the caller's items", async () => {

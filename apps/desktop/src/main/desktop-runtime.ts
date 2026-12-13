@@ -975,6 +975,8 @@ export function createDesktopRuntime(
         }
         signedIn = true;
         ensureFlagPollTimer();
+        // This push precedes the IPC reply. DesktopApp keeps interactive
+        // sign-in on the waiting card until that reply starts setup.
         notifyStateChanged();
         void startOrRefreshLiveSync(result.sessionToken);
         return { ok: true, instanceOrigin: currentInstanceOrigin };
