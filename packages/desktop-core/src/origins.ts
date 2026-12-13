@@ -143,7 +143,14 @@ function contentOrigin(raw: string, allowDevHttp: boolean): string | undefined {
   );
   if (!match) return;
   const url = parseSafeUrl(raw);
-  if (!url || !isAllowedHttpUrl(url, allowDevHttp)) return;
+  if (!url) return;
+  // The dev server separates its workspace and content using a .localhost
+  // subdomain. Keep this exception out of instance and external-link policy.
+  const devContent =
+    allowDevHttp &&
+    url.protocol === "http:" &&
+    url.hostname.endsWith(".localhost");
+  if (!isAllowedHttpUrl(url, allowDevHttp) && !devContent) return;
   // Reject numeric aliases of loopback and malformed DNS labels accepted by URL.
   if (match[1].toLowerCase() !== url.hostname) return;
   if (
@@ -246,7 +253,12 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
   }
 
   if (input.sourceZone === "server") {
-    if (isAllowedHttpUrl(url, allowDevHttp)) {
+    const contentFrame =
+      input.isMainFrame === false &&
+      input.allowedContentOrigins?.some(
+        (origin) => contentOrigin(origin, allowDevHttp) === url.origin,
+      );
+    if (isAllowedHttpUrl(url, allowDevHttp) || contentFrame) {
       if (allowedOrigins.has(url.origin)) {
         return {
           action: "allow",
@@ -254,12 +266,7 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
           url: url.href,
         };
       }
-      if (
-        input.isMainFrame === false &&
-        input.allowedContentOrigins?.some(
-          (origin) => contentOrigin(origin, allowDevHttp) === url.origin,
-        )
-      ) {
+      if (contentFrame) {
         return {
           action: "allow",
           reason: "server_allowed_content_subframe",

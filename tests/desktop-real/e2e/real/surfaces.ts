@@ -12,7 +12,7 @@ import {
   expectCopied,
 } from "./app.ts";
 import type { Variant } from "./matrix.ts";
-import type { Workspace } from "./seed.ts";
+import type { SeededDoc, Workspace } from "./seed.ts";
 import { type BrowserLeg, uniq } from "./session.ts";
 import type { Target } from "./target.ts";
 
@@ -21,7 +21,7 @@ export interface Ctx {
   readonly view: Page;
   readonly target: Target;
   readonly leg: BrowserLeg;
-  readonly ws: Workspace;
+  readonly ws: Workspace & { readonly doc: SeededDoc };
   readonly variant: Variant;
   /** Something a passing cell could not exercise: goes in the matrix. */
   note(text: string): void;
@@ -139,12 +139,15 @@ async function openComments(view: Page) {
   const box = view.getByRole("textbox", { name: "Comment on the whole page" });
   if (await box.isVisible()) return;
   const tab = view.getByRole("tab", { name: /^Comments/ });
-  if (await tab.isVisible()) await tab.click();
-  else
+  if (await tab.isVisible()) {
+    await tab.click();
+  } else {
+    // On phones this button changes its name when pending asks arrive.
     await view
-      .getByRole("button", { name: /^Comments/ })
+      .getByRole("button", { name: /^(Comments|\d+ asks? for you$)/ })
       .first()
       .click();
+  }
   await expect(box).toBeVisible();
 }
 

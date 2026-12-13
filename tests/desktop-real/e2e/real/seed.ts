@@ -1,6 +1,6 @@
 /// <reference types="node" />
 // What the walk puts in the workspace before the app opens it (#4270 P02):
-// one artifact of every kind the matrix names, published by the test account
+// artifacts of every kind the matrix names, published by the test account
 // through the public API and MCP endpoint, the way an agent would.
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
@@ -35,11 +35,13 @@ export interface Seeded {
   readonly title: string;
 }
 
+export type SeededDoc = Seeded & { readonly heading: string };
+
 export interface Workspace {
   /** One token of every title, so a search or a filter finds only this run. */
   readonly run: string;
   readonly html: Seeded & { readonly marker: string };
-  readonly doc: Seeded & { readonly heading: string };
+  readonly docs: Readonly<Record<string, SeededDoc>>;
   readonly slides: Seeded;
   readonly design: Seeded & { readonly board: string };
   readonly pdf: Seeded & { readonly text: string };
@@ -159,14 +161,20 @@ export async function seedWorkspace(
   });
   made.push(html.id);
 
-  const heading = `Launch plan ${run}`;
-  const docTitle = `Plan doc ${run}`;
-  const doc = await publish(target, leg, {
-    title: docTitle,
-    format: "doc",
-    content: `# ${heading}\n\nShip the desktop app to the first teams.\n\nSecond paragraph for edits.\n`,
-  });
-  made.push(doc.id);
+  // With the frames loading, four variants can now reach a single Doc
+  // faster than its room replenishes its per-actor sync budget.
+  const docs: Record<string, SeededDoc> = {};
+  for (const { key } of VARIANTS) {
+    const heading = `Launch plan ${run} ${key}`;
+    const title = `Plan doc ${run} ${key}`;
+    const { id } = await publish(target, leg, {
+      title,
+      format: "doc",
+      content: `# ${heading}\n\nShip the desktop app to the first teams.\n\nSecond paragraph for edits.\n`,
+    });
+    made.push(id);
+    docs[key] = { id, title, heading };
+  }
 
   const pdfText = "Hello PDF";
   const pdfTitle = `Paper ${run}`;
@@ -239,7 +247,7 @@ export async function seedWorkspace(
   return {
     run,
     html: { id: html.id, title: htmlTitle, marker },
-    doc: { id: doc.id, title: docTitle, heading },
+    docs,
     slides: { id: slides.id, title: slidesTitle },
     design: { id: design.id as string, title: designTitle, board },
     pdf: { id: pdf.id, title: pdfTitle, text: pdfText },

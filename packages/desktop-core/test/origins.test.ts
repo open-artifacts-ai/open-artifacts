@@ -121,6 +121,47 @@ describe("origins & partition security policy", () => {
   describe("decideNavigation", () => {
     const allowed = ["https://artifacts.example.com"];
 
+    it("permits an exact .localhost content subdomain only in dev server frames", () => {
+      const host = "http://content.localhost:8847";
+      const policy = `connect-src 'self' ws://localhost:8847 ${host}; frame-src 'self' ${host}`;
+      const dev = { allowDevHttp: true };
+      const allowedContentOrigins = contentOriginsFromCsp(policy, dev);
+      expect(allowedContentOrigins).toEqual([host]);
+      expect(contentOriginsFromCsp(policy)).toEqual([]);
+      expect(
+        contentOriginsFromCsp(
+          "frame-src http://content.localhost.example:8847",
+          dev,
+        ),
+      ).toEqual([]);
+      expect(() => normalizeInstanceOrigin(host, dev)).toThrow();
+      const frame = {
+        ...dev,
+        sourceZone: "server" as const,
+        targetUrl: `${host}/view`,
+        isMainFrame: false,
+        allowedInstanceOrigins: ["http://localhost:8847"],
+        allowedContentOrigins,
+      };
+      expect(decideNavigation(frame).action).toBe("allow");
+      expect(decideNavigation({ ...frame, isRedirect: true }).action).toBe(
+        "allow",
+      );
+      for (const change of [
+        { allowDevHttp: false },
+        { isMainFrame: true },
+        { allowedContentOrigins: [] },
+        { targetUrl: "http://other.localhost:8847" },
+        { targetUrl: "http://content.localhost:8848" },
+      ]) {
+        expect(decideNavigation({ ...frame, ...change }).action).toBe("block");
+      }
+      expect(
+        decideWindowOpen({ ...dev, targetUrl: host, disposition: "new-window" })
+          .action,
+      ).toBe("block");
+    });
+
     it("confines the content exception to explicit server subframes, including redirects", () => {
       const frame = {
         sourceZone: "server" as const,

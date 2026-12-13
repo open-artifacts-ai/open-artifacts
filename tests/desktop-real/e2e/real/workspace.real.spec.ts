@@ -146,7 +146,7 @@ test("the real workspace inside the dev app: every surface at desktop and 390px,
       notes: [
         "Each cell runs in the app's workspace view (a WebContentsView), on the real dashboard served by the workspace.",
         "A cell opens its page by loading the address in the view; the Library, Inbox and Memory cells go there by clicking.",
-        "The Doc cells of one variant share one load of the Doc: its room admits about three joins a minute per person, fewer than a walk that reloads for every cell would make.",
+        "Each variant uses its own Doc and loads it once to stay within the room’s per-person sync budget.",
       ],
     },
     SURFACES.map((s) => ({ id: s.id, label: s.label })),
@@ -199,12 +199,20 @@ test("the real workspace inside the dev app: every surface at desktop and 390px,
         await app.chrome.screenshot({
           path: join(OUT, "shots", variant.key, "_app-chrome.png"),
         });
+        const workspace = { ...seeded, doc: seeded.docs[variant.key] };
         for (const surface of SURFACES) {
           if (ONLY_SURFACES && !ONLY_SURFACES.has(surface.id)) continue;
           const cell = await test.step(`${surface.label}`, () =>
             runCell(
               surface,
-              { desktop: app, view, target, leg: account, ws: seeded, variant },
+              {
+                desktop: app,
+                view,
+                target,
+                leg: account,
+                ws: workspace,
+                variant,
+              },
               matrix,
             ));
           matrix.record(cell);
