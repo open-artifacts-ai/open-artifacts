@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.477.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.476.0...v0.477.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** return open asks and unread agent activity for notifications ([#4623](https://github.com/open-artifacts-ai/open-artifacts/issues/4623)) ([6229230](https://github.com/open-artifacts-ai/open-artifacts/commit/62292301cde29322d4f47930968055dd49a8ed10))
+
 ## [0.476.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.475.0...v0.476.0) (2026-12-13)
 
 
