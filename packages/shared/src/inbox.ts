@@ -215,6 +215,54 @@ export const InboxSchema = z.object({
 });
 export type Inbox = z.infer<typeof InboxSchema>;
 
+/** #4270: the most items one desktop feed answer holds. */
+export const DESKTOP_FEED_MAX = 400;
+/** #4270: the longest `since` cursor the desktop feed takes. */
+export const DESKTOP_FEED_CURSOR_MAX = 8192;
+
+/**
+ * #4270: one item of the desktop app's feed (GET R.desktopFeed), read with the
+ * app's own token. It follows the For you inbox's rules and adds none:
+ * - `ask`: an open Ask card addressed to the caller. `actor` is who asked (an
+ *   agent, or a person) and `text` is the question.
+ * - `reply`: an agent replied in a thread the caller typed in, still unread.
+ *   `text` is the reply's words, at most 120 characters.
+ * - `mention`: an agent @-mentioned the caller, in a new thread or a reply,
+ *   still unread. `text` is the comment's words, at most 120 characters. This
+ *   is how the caller's own agent reaches them: its plain reply makes no item.
+ * `id` is the inbox item's id (an ask's is `ask:<comment id>`), so an item
+ * keeps one id for as long as it is in the feed.
+ */
+export const DesktopFeedItemSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["ask", "reply", "mention"]),
+  artifact: z.object({ id: z.string(), title: z.string() }),
+  actor: CommentAuthorSchema,
+  text: z.string(),
+  href: SameOriginPath,
+  createdAt: Iso,
+});
+export type DesktopFeedItem = z.infer<typeof DesktopFeedItemSchema>;
+
+/**
+ * #4270: the desktop feed. Without `since`, `items` is what waits now: every
+ * open ask (not put off) and the newest unread agent replies and mentions.
+ * With `since` (the `cursor` of the answer before), only items not sent
+ * before. Oldest first. `counts.asks` is always every open ask that waits.
+ */
+export const DesktopFeedSchema = z.object({
+  items: z.array(DesktopFeedItemSchema).max(DESKTOP_FEED_MAX),
+  /** Opaque: pass it back as `since`. */
+  cursor: z.string().max(DESKTOP_FEED_CURSOR_MAX),
+  counts: z.object({ asks: z.number().int().min(0) }),
+});
+export type DesktopFeed = z.infer<typeof DesktopFeedSchema>;
+
+export const DesktopFeedQuerySchema = z.object({
+  since: z.string().min(1).max(DESKTOP_FEED_CURSOR_MAX).optional(),
+});
+export type DesktopFeedQuery = z.infer<typeof DesktopFeedQuerySchema>;
+
 /** Matches COMMENTS_MAX_THREADS so viewing a busy page never truncates threads. */
 export const INBOX_READ_MAX_THREADS = 500;
 

@@ -208,6 +208,11 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   },
   // #2456 Phase 2: the caller's own decisions and open asks across pages (asks.phase2 gated).
   "GET /api/v1/me/decisions": { user: "the caller" },
+  // #4270: the desktop app's feed: the caller's own open asks and unread agent replies and mentions (desktop.app gated).
+  "GET /api/v1/desktop/feed": {
+    user: "the caller",
+    runtimeFlag: DESKTOP_APP_FLAG,
+  },
   "POST /api/v1/me/inbox/read": { user: "the caller" },
   "POST /api/v1/me/inbox/read-all": { user: "the caller" },
   // #2762: put one of the caller's own Needs-you items off (browser sessions only, handler).

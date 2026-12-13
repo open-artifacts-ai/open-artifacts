@@ -240,6 +240,7 @@ const API = [
   "putFolderShare",
   "readableParentsOf",
   "readActorMovePreviews",
+  "readAgentInboxItems",
   "readCommentThreads",
   "readInboxAskForSnoozeNotice",
   "readInboxBulkTargetsByArtifact",

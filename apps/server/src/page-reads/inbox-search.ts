@@ -3,6 +3,7 @@ import {
   and,
   desc,
   eq,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -1008,6 +1009,67 @@ export async function readPromotedInboxItems(
     )
     .orderBy(inboxItems.createdAt, inboxItems.id)
     .limit(200)) as InboxSearchUpdateRow[];
+}
+
+/**
+ * #4270: the unread rows an agent wrote to `who`: a reply in a thread they
+ * typed in (kind reply) and an @-mention of them (kind mention, Needs you),
+ * for the desktop feed. Readable pages with comments on only, as the inbox
+ * lists them. `from` keeps rows created at or after that time (ms). The
+ * newest `limit` rows, returned oldest first.
+ */
+export async function readAgentInboxItems(
+  env: Env,
+  who: UserCaller,
+  opts: { from?: number; limit: number; excludeMemory?: boolean },
+): Promise<InboxSearchUpdateRow[]> {
+  requestCallerOf(who);
+  const rows = (await pageDb(env)
+    .select({
+      id: inboxItems.id,
+      kind: inboxItems.kind,
+      artifactId: inboxItems.artifactId,
+      title: artifacts.title,
+      threadId: inboxItems.threadId,
+      commentId: inboxItems.commentId,
+      actor: inboxItems.actor,
+      excerpt: inboxItems.excerpt,
+      agentName: inboxItems.agentName,
+      createdAt: inboxItems.createdAt,
+      readAt: inboxItems.readAt,
+    })
+    .from(inboxItems)
+    .innerJoin(artifacts, eq(artifacts.id, inboxItems.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        readableSql(who),
+        commentsReadableSql(who),
+        eq(artifacts.comments, 1),
+        listFilterSql(who, "all"),
+        opts.excludeMemory ? notSealedPageSql() : undefined,
+        eq(inboxItems.userId, who.user.id),
+        isNull(inboxItems.readAt),
+        isNull(artifacts.deletedAt),
+        or(
+          and(eq(inboxItems.kind, "reply"), eq(inboxItems.level, "update")),
+          // A person's own @-mention; a mention of their agent is an Update.
+          and(
+            eq(inboxItems.kind, "mention"),
+            eq(inboxItems.level, "needs_you"),
+          ),
+        ),
+        // Written by an agent: the stored actor carries its agent.
+        sql`json_type(${inboxItems.actor}, '$.agent') = 'object'`,
+        opts.from !== undefined
+          ? gte(inboxItems.createdAt, opts.from)
+          : undefined,
+      ),
+    )
+    .orderBy(desc(inboxItems.createdAt), desc(inboxItems.id))
+    .limit(opts.limit)) as InboxSearchUpdateRow[];
+  return rows.reverse();
 }
 
 /**
