@@ -108,6 +108,7 @@ import {
   MEMORY_CARD_LOCKED,
   mayExtendAnswer,
   type NewExtras,
+  notificationOption,
   openCount,
   type ParticipantRow,
   PICKS_PER_PERSON_MAX,
@@ -3123,6 +3124,7 @@ export class ArtifactRuntime extends DurableObject<Env> {
     allowAlreadyCommitted?: boolean;
     /** Optional expected `editedAt` revision guard (`null` requires an unedited card). */
     expectedEditedAt?: string | null;
+    notificationApproval?: boolean;
     /** #2263: the service verified a passkey assertion for this pick (required on a confirm ask). */
     verified?: "passkey";
     /** #2381: the caller may edit the page (a decider must still). */
@@ -3167,6 +3169,16 @@ export class ArtifactRuntime extends DurableObject<Env> {
       }
       const r = askRow(this.sql, a.threadId, a.commentId);
       if (!r) fail("not_found", "Not found");
+      // Close the gap between the iPhone's live read and the actual write.
+      // A handoff must not silently turn an approval into a weigh-in.
+      if (
+        a.notificationApproval &&
+        (r.editedAt ||
+          r.ask.answer ||
+          a.by.ref !== (r.ask.decider ?? r.author) ||
+          notificationOption(r.ask) !== a.optionId)
+      )
+        fail("conflict", "This notification no longer applies.");
       if (a.expectedEditedAt !== undefined && r.editedAt !== a.expectedEditedAt)
         fail(
           "conflict",

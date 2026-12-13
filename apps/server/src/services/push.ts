@@ -25,6 +25,7 @@ import {
   accessLevels,
   callerOf,
   capOfCaller,
+  meetsLevel,
 } from "../auth/authz.js";
 import { can, capsReads } from "../auth/policy.js";
 import { stmt } from "../db/stmt.js";
@@ -502,7 +503,7 @@ export async function queueAskPush(
 
 // ------------------------------------------------------------------ drain
 
-type Pending = {
+export type Pending = {
   id: string;
   user_id: string;
   key: string;
@@ -517,6 +518,7 @@ type Pending = {
   created_at: number;
   /** Set at send time: the ask is an open approval (artifact_asks.confirm). */
   approval?: boolean;
+  canDecide?: boolean;
 };
 
 type Sub = {
@@ -742,10 +744,12 @@ async function stillWanted(
   const caller = callerOf(user);
   const readable = new Set<string>();
   const commentsReadable = new Set<string>();
+  const editable = new Set<string>();
   for (const id of new Set(rows.map((r) => r.artifact_id).filter(Boolean))) {
     const [lvl] = await accessLevels(env, [caller], id);
     if (lvl?.artifact) {
       readable.add(id);
+      if (meetsLevel(lvl.level, "editor")) editable.add(id);
       if (
         lvl.artifact.comments === 1 &&
         can(lvl.level, "comments.read", accessCtx(caller, lvl))
@@ -921,6 +925,7 @@ async function stillWanted(
         ...r,
         excerpt: a.question ? itemExcerpt(a.question) : r.excerpt,
         approval: a.approval,
+        canDecide: editable.has(r.artifact_id),
       });
     }
   }
@@ -1057,6 +1062,7 @@ async function drainMember(
         device,
         pushPayload(due, prefs.lockScreenDetail, title),
         now,
+        prefs.lockScreenDetail && due.length === 1 ? due[0] : undefined,
       );
     } catch (e) {
       logWarn("push_send_failed", e, { subscription: s?.id });

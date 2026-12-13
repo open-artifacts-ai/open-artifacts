@@ -26,6 +26,7 @@ struct OpenArtifactsApp: App {
   @State private var workspaceStore: WorkspaceStore
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
+  @State private var notificationPage: ReaderTarget?
   private let credentialStore: any CredentialStore
 
   init() {
@@ -53,6 +54,7 @@ struct OpenArtifactsApp: App {
           TabShell(
             workspaceStore: workspaceStore,
             initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox",
+            notificationPage: notificationPage,
             onWorkspaceChange: { Task { await workspaceChanged() } }
           )
           .environment(studio)
@@ -66,6 +68,16 @@ struct OpenArtifactsApp: App {
         }
       }
       .tint(OA.accent)
+      .task(id: checkedSession ? PushRouter.shared.destination?.id : nil) {
+        guard checkedSession, let tap = PushRouter.shared.destination,
+              let ws = await workspaceStore.all.first(where: { $0 == tap.workspace }) else { return }
+        let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
+        guard await client.registeredApnsDeviceId() == tap.deviceId, !Task.isCancelled else { return }
+        await workspaceStore.switchTo(id: ws.id)
+        guard !Task.isCancelled else { return }
+        await restoreSession(reload: false, tap: tap)
+        if PushRouter.shared.destination?.id == tap.id { PushRouter.shared.destination = nil }
+      }
       .task {
         guard studio == nil else { return }
         await restoreSession()
@@ -93,7 +105,7 @@ struct OpenArtifactsApp: App {
 
   /// Open the active workspace if it has a stored credential.
   @MainActor
-  private func restoreSession(reload: Bool = true) async {
+  private func restoreSession(reload: Bool = true, tap: PushRouter.Destination? = nil) async {
     if reload { await workspaceStore.load() }
     defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
@@ -103,6 +115,12 @@ struct OpenArtifactsApp: App {
       return
     }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
+    notificationPage = nil
+    if let tap {
+      guard ws == tap.workspace, await client.registeredApnsDeviceId() == tap.deviceId,
+            !Task.isCancelled else { return }
+      notificationPage = tap.target
+    }
     let creds = credentialStore
     let origin = ws.address.origin
     studio = StudioEnvironment(
@@ -141,9 +159,10 @@ struct TabShell: View {
 
   enum Tab: Hashable { case inbox, library, agents, settings }
 
-  init(workspaceStore: WorkspaceStore, initialScreen: String, onWorkspaceChange: @escaping () -> Void) {
+  init(workspaceStore: WorkspaceStore, initialScreen: String, notificationPage: ReaderTarget?, onWorkspaceChange: @escaping () -> Void) {
     self.workspaceStore = workspaceStore
     self.onWorkspaceChange = onWorkspaceChange
+    let initialScreen = notificationPage == nil ? initialScreen : "library"
     _tab = State(initialValue: initialScreen == "inbox" ? .inbox : initialScreen == "settings" ? .settings : .library)
     switch initialScreen {
     case "folder":
@@ -154,7 +173,7 @@ struct TabShell: View {
         openSheet: initialScreen == "sheet", openVoice: initialScreen.hasPrefix("voice")
       ))]
     default:
-      libraryPath = []
+      libraryPath = notificationPage.map { [.reader($0)] } ?? []
     }
     let item = UITabBarItemAppearance()
     item.normal.badgeBackgroundColor = UIColor(OA.amberDot)

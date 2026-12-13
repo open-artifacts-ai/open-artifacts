@@ -56,6 +56,7 @@ import {
 import { readAnonId, resolveAnonId } from "../runtime/anon-id.js";
 import { ipKey } from "../runtime/routes.js";
 import type { AgentAttr } from "../services/agent-usage.js";
+import { apnsConfig, apnsFlagOn } from "../services/apns.js";
 import {
   getCachedAskSlotsEntries,
   placeAskSlot,
@@ -1069,6 +1070,24 @@ export function mountComments(app: AppType): void {
       canDecide: meetsLevel(level, "editor"),
       guest: capsReads(capOfCaller(cw)),
     };
+    // The marker only tightens the existing interactive answer path.
+    const notificationApproval = c.req.header("X-OA-Push-Action") === "approve";
+    if (
+      notificationApproval &&
+      (!c.var.user ||
+        !apnsConfig(c.env) ||
+        !apnsFlagOn(await runtimeFlags(c.env, c.var.user, execCtx(c))))
+    )
+      throw new ApiError("not_found", "Not found");
+    if (
+      notificationApproval &&
+      (!interactiveSession(c) ||
+        typeof pick !== "string" ||
+        sendInvites ||
+        commitFolderMove ||
+        commitMemoryAlwaysOn)
+    )
+      throw new ApiError("conflict", "Open the page to answer this ask.");
     if (commitMemoryAlwaysOn) {
       let memoryAlwaysOn:
         | Awaited<ReturnType<typeof commitMemoryAlwaysOn.run>>
@@ -1142,7 +1161,11 @@ export function mountComments(app: AppType): void {
       pick,
       { version: artifact.currentVersion, ctx: execCtx(c) },
       // #2263: only a browser session can carry a passkey assertion.
-      { interactive: interactiveSession(c), assertion: raw.data.assertion },
+      {
+        interactive: interactiveSession(c),
+        assertion: raw.data.assertion,
+        notificationApproval,
+      },
       // #2381: a decider must edit the page; a guest-role member's pick is marked.
       caps,
       raw.data.reason,

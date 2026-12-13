@@ -97,6 +97,7 @@ const API = [
   "alwaysOnSessionCharsFor",
   "ancestorLevelsQuery",
   "anyOutsideGrantRaw",
+  "apnsApprovalOption",
   "applyInlineEdit",
   "applyInlineEditSource",
   "applySlidesEdit",

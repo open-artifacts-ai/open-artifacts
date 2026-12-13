@@ -4180,7 +4180,11 @@ async function addReplyInner(
 }
 
 /** How the pick reached the server (#2263): only a browser session may carry a passkey. */
-export type PickAuth = { interactive: boolean; assertion?: unknown };
+export type PickAuth = {
+  interactive: boolean;
+  assertion?: unknown;
+  notificationApproval?: boolean;
+};
 
 /** The stored ask of a comment and its thread's status, or 404. */
 async function storedAsk(
@@ -4365,6 +4369,7 @@ export async function answerAsk(
               ? { counted: true, allowAlreadyCommitted: true }
               : {}),
           ...(expectedEditedAt !== undefined ? { expectedEditedAt } : {}),
+          ...(_pick.notificationApproval ? { notificationApproval: true } : {}),
           ...(reason ? { reason } : {}),
           canDecide: caps.canDecide,
           guest: caps.guest,
