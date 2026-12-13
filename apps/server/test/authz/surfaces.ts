@@ -1780,6 +1780,15 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/doc`],
     read((id) => `${A(id)}/doc`, 400, 426),
   ),
+  // #4270: the doc's live Yjs state over REST (gated by desktop.local_sync):
+  // any signed-in reader. As for the socket, the world's artifacts aren't
+  // docs, so 400 not-a-doc is the allowed answer (a denial is 401 or 404).
+  rest(
+    "rest doc state",
+    "doc.state",
+    [`GET ${ARTS}/doc/state`],
+    read((id) => `${A(id)}/doc/state`, 400),
+  ),
   // MCP
   mcp(
     "design_create",

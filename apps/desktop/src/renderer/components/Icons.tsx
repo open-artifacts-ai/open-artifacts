@@ -40,7 +40,11 @@ export type UiIconName =
   | "radio"
   | "doc"
   | "share"
-  | "lock";
+  | "lock"
+  | "cloud-off"
+  | "alert"
+  | "key"
+  | "refresh";
 
 export function UiIcon({
   name,
@@ -356,6 +360,103 @@ export function UiIcon({
             stroke="currentColor"
             strokeWidth="1.4"
             strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "cloud-off":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 20 20"
+          aria-hidden="true"
+          style={baseStyle}
+        >
+          <path
+            d="M2.5 2.5l15 15"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+          />
+          <path
+            d="M16.2 13.7A3.4 3.4 0 0 0 15.1 7.2h-.6a5.1 5.1 0 0 0-7.7-3.4M5.4 6.1A4.8 4.8 0 0 0 4.8 8a3.5 3.5 0 0 0 .3 7h8.2"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "alert":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 20 20"
+          aria-hidden="true"
+          style={baseStyle}
+        >
+          <path
+            d="M8.7 3.4L2.3 14.5a1.5 1.5 0 0 0 1.3 2.25h12.8a1.5 1.5 0 0 0 1.3-2.25L11.3 3.4a1.5 1.5 0 0 0-2.6 0z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M10 7.6v3.7M10 14h.01"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "key":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 20 20"
+          aria-hidden="true"
+          style={baseStyle}
+        >
+          <circle
+            cx="6.8"
+            cy="11.2"
+            r="3.6"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+          />
+          <path
+            d="M9.6 8.8l7.2-5.4M14.3 5.3l1.7 2.2M12.2 6.9l1.4 1.8"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "refresh":
+      return (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 16 16"
+          aria-hidden="true"
+          style={baseStyle}
+        >
+          <path
+            d="M13.2 8a5.2 5.2 0 1 1-1.4-3.5M13.2 2.8v2.7h-2.7"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
       );

@@ -500,6 +500,22 @@ export const R = {
    * 4404 not_found (deleted).
    */
   doc: (id: string) => `${A}/${seg(id)}/doc`,
+  /**
+   * GET ?sv=<base64url Yjs state vector> (#4270) -> 200
+   * application/octet-stream: the doc's live state as one Yjs update, edits
+   * not yet saved as a version included. For a client that keeps its own Yjs
+   * replica (the desktop app's folder sync) and reads without holding
+   * R.doc's socket; writes still go through that socket. Without `sv` the
+   * whole state; with it only the structs the caller lacks, plus the delete
+   * set (no state vector covers deletions, so the body is never empty: apply
+   * it and compare). `sv` holds at most DOC_STATE_SV_MAX_BYTES; over that,
+   * leave it out. Headers: DOC_STATE_HEADERS. Any signed-in reader of the doc
+   * (401 anonymous, 404 no access); 400 for a non-doc (details.reason
+   * not_a_doc) or a bad `sv` (bad_state_vector, state_vector_too_large); 429
+   * rate_limited with Retry-After past six reads a minute per person and doc.
+   * 404 for everyone while the desktop.local_sync flag is off.
+   */
+  docState: (id: string) => `${A}/${seg(id)}/doc/state`,
   /** POST EditDocBody { ops, expectedVersion? } -> EditDocResult (#1100): the REST twin of the edit_doc tool. Needs edit access (as publish: the plan lock and token caps apply). 400 for a non-doc or any doc-ops refusal (details.reason: quote_not_found, quote_ambiguous, too_many_ops, invalid_op, ...) with nothing applied; 413 too_large (details.reason doc_too_large) past the 2 MB cap; 409 version_conflict for a stale expectedVersion. */
   docOps: (id: string) => `${A}/${seg(id)}/doc/ops`,
   /** GET ?status=open|resolved|all (default all) -> CommentList; POST NewThreadBody -> 201 CommentThread (#682). */

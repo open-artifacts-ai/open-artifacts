@@ -59,6 +59,19 @@ public actor WorkspaceStore {
     await persist()
   }
 
+  /// Local sign-out must still work when the server is unreachable.
+  @discardableResult
+  public func signOut(
+    id: String, transport: any HTTPTransport = URLSessionTransport()
+  ) async throws -> Task<Void, Never>? {
+    guard let address = workspaces.first(where: { $0.id == id })?.address else { return nil }
+    let credential = try? await credentialStore.load(for: address.origin)
+    try await remove(id: id)
+    guard let credential else { return nil }
+    let api = APIClient(workspace: address, credentialStore: credentialStore, transport: transport)
+    return Task { await api.endRegistration(credential) }
+  }
+
   public func remove(id: String) async throws {
     guard let workspace = workspaces.first(where: { $0.id == id }) else { return }
     try await credentialStore.delete(for: workspace.address.origin)

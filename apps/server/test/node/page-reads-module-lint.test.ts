@@ -249,6 +249,7 @@ const API = [
   "readableParentsOf",
   "readActorMovePreviews",
   "readCommentThreads",
+  "readDocState",
   "readInboxAskForSnoozeNotice",
   "readInboxBulkTargetsByArtifact",
   "readInboxBulkTargetsByIds",

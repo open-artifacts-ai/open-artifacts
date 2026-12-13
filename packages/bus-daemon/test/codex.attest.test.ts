@@ -32,9 +32,16 @@ import {
   holdingFiles,
   holdsFileLinux,
   type Proc,
+  parseLsofLockedHolders,
   psRows,
 } from "../src/codex-attest.ts";
-import { daemonHarness, hello, ipcBarrier, stopAll } from "./helpers.ts";
+import {
+  daemonHarness,
+  eventCounter,
+  hello,
+  ipcBarrier,
+  stopAll,
+} from "./helpers.ts";
 
 /** The live capture's thread; its cwd is redacted to CWD. */
 const THREAD = "01a18536-7f07-7680-b17c-199e3dadf886";
@@ -222,6 +229,128 @@ describe("codex attestation (C26c)", () => {
       ok: false,
       reason: CODEX_REFUSALS.notCodex,
     });
+  });
+
+  it("batches concurrent process checks but spends each call exactly once", async () => {
+    const { home } = codexHome({ rollout: AT_CALL + call("call_2") });
+    const base = fakeProcs();
+    const read = vi.fn(async (ids: number[]) => base.procs?.(ids));
+    const check = codexAttestor({ home, ...base, helloProcs: read });
+    const calls = await Promise.all([
+      check.attest(codexHello()),
+      check.attest(codexHello()),
+      check.attest(codexHello({ call_id: "call_2" })),
+      check.attest(codexHello({ ppid: 300 })),
+    ]);
+    expect(read).toHaveBeenCalledExactlyOnceWith([200, 100, 300]);
+    expect(calls.map((r) => (r.ok ? "ok" : r.reason))).toEqual([
+      "ok",
+      CODEX_REFUSALS.callNotFound,
+      "ok",
+      CODEX_REFUSALS.notCodex,
+    ]);
+    read.mockResolvedValueOnce(undefined);
+    expect(await check.attest(codexHello())).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.procUnknown,
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves other sockets during ps and gives arrivals during the scan a new snapshot", async () => {
+    const { home } = codexHome({ rollout: AT_CALL + call("call_2") });
+    const base = fakeProcs();
+    const started = eventCounter();
+    const finish = eventCounter();
+    const read = vi.fn(async (ids: number[]) => {
+      started.hook();
+      await finish.reach(1);
+      return base.procs?.(ids);
+    });
+    const h = await daemonHarness({
+      attest: undefined,
+      codex: { home, ...base, helloProcs: read },
+    });
+    const first = h.adapter(THREAD, codexHello());
+    await started.reach(1);
+    const second = h.adapter(THREAD, codexHello({ call_id: "call_2" }));
+    await ipcBarrier(h.socketPath);
+    expect(read).toHaveBeenCalledTimes(1);
+    finish.hook();
+    await Promise.all([first, second]);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces slow ticks and never drops a new owner from an old snapshot", async () => {
+    const { home } = codexHome({ rollout: AT_CALL + call("call_2") });
+    let holder = 100;
+    const finish = eventCounter();
+    const sweepProcs = vi.fn(async () => {
+      await finish.reach(1);
+      return new Map<number, Proc>();
+    });
+    const h = await daemonHarness({
+      attest: undefined,
+      claude: { syncMs: 60_000 },
+      codex: {
+        home,
+        ...fakeProcs({ holds: (pid) => pid === holder }),
+        sweepProcs,
+      },
+    });
+    await h.adapter(THREAD, codexHello());
+    h.daemon.syncNow();
+    h.daemon.syncNow();
+    expect(sweepProcs).toHaveBeenCalledExactlyOnceWith([100]);
+    holder = 300;
+    await h.adapter(
+      THREAD,
+      codexHello({ call_id: "call_2", ppid: 300 }, { pid: 201 }),
+    );
+    finish.hook();
+    await ipcBarrier(h.socketPath);
+    expect(h.daemon.agents.byRef(THREAD)).toMatchObject({
+      live: true,
+      pid: 300,
+    });
+    h.daemon.syncNow();
+    await ipcBarrier(h.socketPath);
+    expect(h.daemon.agents.byRef(THREAD)?.live).toBe(false);
+  });
+
+  it("uses Darwin LCK only on the continuing file, never for a new lock proof", () => {
+    const out = [
+      "p100",
+      "f45",
+      "l ",
+      "GR,W,LCK;CX",
+      "n/held",
+      "f46",
+      "l ",
+      "GR,W;CX",
+      "n/open",
+      "f47",
+      "l ",
+      "GR,W,LCK;CX",
+      "n/new",
+      "p200",
+      "f45",
+      "l ",
+      "GR,W;CX",
+      "n/held",
+      "f46",
+      "lW",
+      "n/other",
+    ].join("\n");
+    expect(parseLsofLockedHolders(out)).toEqual(
+      new Map([["/other", new Set([200])]]),
+    );
+    expect(parseLsofLockedHolders(out, new Set(["/held", "/open"]))).toEqual(
+      new Map([
+        ["/held", new Set([100])],
+        ["/other", new Set([200])],
+      ]),
+    );
   });
 
   it("a ps that cannot answer is a retryable refusal, never notCodex or admitted", async () => {
@@ -1053,6 +1182,25 @@ describe("codex attestation against real processes (C26c)", () => {
       process.env.PATH = path;
     }
   });
+
+  it.skipIf(process.platform !== "darwin")(
+    "keeps a pinned macOS flock only for its actual open descriptor",
+    async () => {
+      const a = codexHome();
+      const b = codexHome();
+      const pa = await fakeCodex(a.lock);
+      expect(
+        holdingFiles(
+          [
+            { pid: pa.p, file: a.lock },
+            { pid: pa.p, file: b.lock },
+            { pid: process.pid, file: a.lock },
+          ],
+          [a.lock, b.lock],
+        ),
+      ).toEqual([true, false, false]);
+    },
+  );
 
   it("checks every lock in one batch (N5)", async () => {
     const a = codexHome();

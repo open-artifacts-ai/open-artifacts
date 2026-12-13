@@ -55,7 +55,7 @@ struct WorkspaceSwitcherSheet: View {
           Button("Sign Out", role: .destructive) {
             Task {
               if let activeId {
-                try? await workspaceStore.remove(id: activeId)
+                _ = try? await workspaceStore.signOut(id: activeId)
               }
               dismiss()
               onChange()

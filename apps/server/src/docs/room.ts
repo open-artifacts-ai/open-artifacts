@@ -124,6 +124,8 @@ const BUDGET_CAP = 6;
 const BUDGET_REFILL_MS = 60_000;
 const ANON_BUDGET_CAP = 10;
 const ANON_BUDGET_KEY = "ip:*";
+/** The bucket of an actor's REST state reads (state()): its own, apart from its sockets'. */
+const STATE_BUDGET_PREFIX = "state:";
 /** One anonymous IP's share of the anonymous bucket (a key per IP). */
 const ANON_IP_BUDGET_CAP = 6;
 /** The "|{anonShort}" suffix of an anonymous actor with a verified anonId. */
@@ -2972,6 +2974,43 @@ export class DocRoom extends DurableObject<Env> {
     const doc = this.loadDoc();
     try {
       return JSON.stringify(yXmlFragmentToDoc(docFragment(doc)).toJSON());
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  /**
+   * The doc as one Yjs update right now, unsaved edits included (#4270, GET
+   * .../doc/state): the whole state, or with the caller's state vector only
+   * the structs it lacks, plus the delete set. For a client that keeps its
+   * own replica and reads without a socket (the desktop app's folder sync).
+   * It loads the doc, so each read takes a token from a bucket the actor's
+   * sockets do not draw on: a client that polls never locks the same person's
+   * browser out of the room.
+   */
+  async state(
+    actor: string,
+    sv?: Uint8Array,
+  ): Promise<
+    | { update: Uint8Array; bytes: number }
+    | { refused: "bad_state_vector" | "rate_limited" }
+  > {
+    if (sv !== undefined) {
+      try {
+        Y.decodeStateVector(sv);
+      } catch {
+        return { refused: "bad_state_vector" };
+      }
+    }
+    if (!this.takeTokens(`${STATE_BUDGET_PREFIX}${actor}`, 1))
+      return { refused: "rate_limited" };
+    await this.ensureSeeded();
+    const doc = this.loadDoc();
+    try {
+      return {
+        update: Y.encodeStateAsUpdate(doc, sv),
+        bytes: this.storedBytes(),
+      };
     } finally {
       doc.destroy();
     }

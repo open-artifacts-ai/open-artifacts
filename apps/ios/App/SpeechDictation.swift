@@ -18,6 +18,7 @@ final class SpeechDictation {
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
   private var clock: Task<Void, Never>?
+  private var tapInstalled = false
   /// Bumped per run so a late callback from an earlier run is ignored.
   private var runId = 0
 
@@ -51,7 +52,12 @@ final class SpeechDictation {
   }
 
   private func listen() async {
-    let granted = await Self.requestPermissions()
+    runId += 1
+    let run = runId
+    let speech = await Self.speechAuthorized()
+    guard !Task.isCancelled, runId == run else { return }
+    let granted = speech ? await AVAudioApplication.requestRecordPermission() : false
+    guard !Task.isCancelled, runId == run else { return }
     state.permission(granted: granted)
     guard granted else { return }
     guard let recognizer, recognizer.isAvailable else {
@@ -109,17 +115,20 @@ final class SpeechDictation {
 
     let input = engine.inputNode
     let format = input.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else {
+      throw CocoaError(.featureUnsupported)
+    }
     let tap = AudioTap(request: request) { [weak self] level in
       Task { @MainActor in self?.state.level(level) }
     }
-    input.removeTap(onBus: 0)
     input.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap.handle)
+    tapInstalled = true
     engine.prepare()
     try engine.start()
 
     runId += 1
     let run = runId
-    task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+    task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
       let text = result?.bestTranscription.formattedString
       let isFinal = result?.isFinal ?? false
       let failed = error != nil
@@ -152,19 +161,22 @@ final class SpeechDictation {
     clock?.cancel()
     clock = nil
     if engine.isRunning { engine.stop() }
-    engine.inputNode.removeTap(onBus: 0)
+    if tapInstalled {
+      engine.inputNode.removeTap(onBus: 0)
+      tapInstalled = false
+    }
     request = nil
     task = nil
     try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 
-  /// Microphone and speech recognition, asked once each by iOS.
-  static func requestPermissions() async -> Bool {
-    let speech = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-      SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
+  private nonisolated static func speechAuthorized() async -> Bool {
+    await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+      // TCC can invoke this callback on a background queue.
+      SFSpeechRecognizer.requestAuthorization { @Sendable status in
+        c.resume(returning: status == .authorized)
+      }
     }
-    guard speech else { return false }
-    return await AVAudioApplication.requestRecordPermission()
   }
 }
 

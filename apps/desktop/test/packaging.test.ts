@@ -7,12 +7,13 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ensureElectronBinary,
   loadElectronManifest,
@@ -20,12 +21,17 @@ import {
   verifyBufferSha256,
 } from "../scripts/ensure-electron.mjs";
 import {
+  assertMacAppArch,
   buildPackagedAppPackageJson,
   configureInfoPlist,
   MAC_APPLE_EVENTS_USAGE,
   MAC_BUNDLE_ID,
+  MAC_LIPO_ARCH,
   MAC_PROTOCOL_SCHEME,
+  parseMacArchArg,
+  readMacBinaryArchs,
   resolveDesktopVersion,
+  resolveMacArch,
   signMacAppBundle,
 } from "../scripts/package-mac.mjs";
 import {
@@ -451,6 +457,232 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       expect(read("CFBundleShortVersionString")).toBe("1.2.3");
     },
   );
+
+  it("packages for Apple Silicon or Intel only, and reads --arch strictly", () => {
+    // No --arch: the machine's own chip.
+    expect(resolveMacArch(undefined, "arm64")).toBe("arm64");
+    expect(resolveMacArch(undefined, "x64")).toBe("x64");
+    // An Apple Silicon machine can build the Intel app, and the other way round.
+    expect(resolveMacArch("x64", "arm64")).toBe("x64");
+    expect(resolveMacArch("arm64", "x64")).toBe("arm64");
+    // Anything else stops before a download or a build.
+    for (const bad of ["universal", "x86_64", "ia32", ""]) {
+      expect(() => resolveMacArch(bad, "arm64")).toThrow(
+        /Unsupported macOS arch/,
+      );
+    }
+
+    expect(parseMacArchArg(["node", "package-mac.mjs"])).toBeUndefined();
+    expect(parseMacArchArg(["node", "package-mac.mjs", "--arch", "x64"])).toBe(
+      "x64",
+    );
+    // pnpm may pass its own "--" through in front of the script's flags.
+    expect(
+      parseMacArchArg(["node", "package-mac.mjs", "--", "--arch", "arm64"]),
+    ).toBe("arm64");
+    // A bare --arch must not quietly fall back to the machine's own chip:
+    // that would upload an Apple Silicon app under an Intel name.
+    expect(() =>
+      parseMacArchArg(["node", "package-mac.mjs", "--arch"]),
+    ).toThrow(/--arch needs a value/);
+    expect(() =>
+      parseMacArchArg(["node", "package-mac.mjs", "--arch", "--verbose"]),
+    ).toThrow(/--arch needs a value/);
+    expect(() =>
+      parseMacArchArg(["node", "package-mac.mjs", "--arch", "universal"]),
+    ).toThrow(/Unsupported macOS arch/);
+  });
+
+  it("refuses a macOS bundle whose binaries are built for another chip", () => {
+    // What `lipo -archs` prints for each package arch.
+    expect(MAC_LIPO_ARCH).toEqual({ arm64: "arm64", x64: "x86_64" });
+
+    const tmp = makeTempDir("oa-arch-");
+    const bundle = join(tmp, "Open Artifacts.app");
+    const mainBin = join(bundle, "Contents", "MacOS", "Open Artifacts");
+    const fwBin = join(
+      bundle,
+      "Contents",
+      "Frameworks",
+      "Electron Framework.framework",
+      "Versions",
+      "A",
+      "Electron Framework",
+    );
+    mkdirSync(dirname(mainBin), { recursive: true });
+    mkdirSync(dirname(fwBin), { recursive: true });
+    writeFileSync(mainBin, "");
+    writeFileSync(fwBin, "");
+
+    const seen: string[] = [];
+    const reads = (archs: Record<string, string[]>) => (path: string) => {
+      seen.push(path);
+      return archs[path] ?? [];
+    };
+
+    // Every checked binary is Intel: passes, and both were looked at.
+    expect(
+      assertMacAppArch(
+        bundle,
+        "x64",
+        reads({ [mainBin]: ["x86_64"], [fwBin]: ["x86_64"] }),
+      ),
+    ).toBe("x86_64");
+    expect(seen.sort()).toEqual([fwBin, mainBin].sort());
+
+    // An Apple Silicon app under an Intel name.
+    expect(() =>
+      assertMacAppArch(
+        bundle,
+        "x64",
+        reads({ [mainBin]: ["arm64"], [fwBin]: ["arm64"] }),
+      ),
+    ).toThrow(/built for arm64, not x86_64/);
+    // The launcher is right but the framework is not.
+    expect(() =>
+      assertMacAppArch(
+        bundle,
+        "x64",
+        reads({ [mainBin]: ["x86_64"], [fwBin]: ["arm64"] }),
+      ),
+    ).toThrow(/Electron Framework.*built for arm64, not x86_64/);
+    // A fat binary is not the thin build the file name promises.
+    expect(() =>
+      assertMacAppArch(
+        bundle,
+        "arm64",
+        reads({ [mainBin]: ["x86_64", "arm64"], [fwBin]: ["arm64"] }),
+      ),
+    ).toThrow(/built for x86_64 arm64, not arm64/);
+    // lipo printed nothing.
+    expect(() => assertMacAppArch(bundle, "x64", reads({}))).toThrow(
+      /built for nothing, not x86_64/,
+    );
+    // No launcher at all is not a pass.
+    rmSync(mainBin);
+    expect(() =>
+      assertMacAppArch(bundle, "x64", reads({ [fwBin]: ["x86_64"] })),
+    ).toThrow(/missing/);
+  });
+
+  it("checks nested Mach-O files by header, including non-executable resources", () => {
+    const bundle = join(makeTempDir("oa-arch-nested-"), "Open Artifacts.app");
+    const put = (path: string, header: string) => {
+      const file = join(bundle, "Contents", path);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, Buffer.from(header, "hex"), { mode: 0o644 });
+      return file;
+    };
+    const binaries = [
+      put("MacOS/Open Artifacts", "cffaedfe"),
+      put(
+        "Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+        "cffaedfe",
+      ),
+      put("Frameworks/Helper.app/Contents/MacOS/Helper", "feedface"),
+      put(
+        "Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt",
+        "cefaedfe",
+      ),
+      put("Frameworks/Libraries/lib.dylib", "feedfacf"),
+      put("Resources/app/native.node", "cffaedfe"),
+      put("Resources/runtime/no-extension", "cafebabe"),
+      put("Resources/assets/fat64", "cafebabf"),
+      put("Resources/assets/swapped", "bebafeca"),
+      put("Resources/assets/swapped64", "bfbafeca"),
+    ];
+    put("Resources/icon.png", "89504e47");
+    put("Resources/tiny", "cf");
+    if (process.platform !== "win32") {
+      symlinkSync(
+        "A",
+        join(
+          bundle,
+          "Contents/Frameworks/Electron Framework.framework/Versions/Current",
+        ),
+      );
+    }
+
+    const read = vi.fn((_path: string) => ["arm64"]);
+    expect(assertMacAppArch(bundle, "arm64", read)).toBe("arm64");
+    expect(read.mock.calls.map(([path]) => path).sort()).toEqual(
+      [...binaries].sort(),
+    );
+
+    for (const other of [["x86_64"], ["arm64", "x86_64"], []]) {
+      expect(() =>
+        assertMacAppArch(bundle, "arm64", (file: string) =>
+          file.endsWith("native.node") ? other : ["arm64"],
+        ),
+      ).toThrow(/native\.node is built for/);
+    }
+    expect(() =>
+      assertMacAppArch(bundle, "x64", (file: string) =>
+        file.endsWith("ShipIt") ? ["arm64"] : ["x86_64"],
+      ),
+    ).toThrow(/ShipIt is built for arm64, not x86_64/);
+
+    if (process.platform !== "win32") {
+      const outside = join(dirname(bundle), "unbundled");
+      writeFileSync(outside, Buffer.from("cffaedfe", "hex"));
+      symlinkSync(outside, join(bundle, "Contents/Resources/external"));
+      expect(() => assertMacAppArch(bundle, "arm64", read)).toThrow(/outside/);
+    }
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "reads a real binary's chip with lipo",
+    () => {
+      // The Node binary running this test is built for this machine's chip.
+      const host = process.arch === "x64" ? "x86_64" : "arm64";
+      expect(readMacBinaryArchs(process.execPath)).toContain(host);
+    },
+    // The first lipo invocation on a cold macOS runner can take over 5s.
+    20_000,
+  );
+
+  it("imports every Node built-in the packaged macOS smoke test calls", async () => {
+    // Only a macOS runner ever runs this script, and lint does not catch a
+    // name that is called but not imported: a merge that drops one from an
+    // import line would otherwise first show up as a red packaging job.
+    const source = readFileSync(
+      join(DESKTOP_ROOT, "scripts", "verify-packaged-mac.mjs"),
+      "utf8",
+    ).replace(/^\s*\/\/.*$/gm, "");
+    expect(source).not.toMatch(/^(<{7}|={7}|>{7})/m);
+
+    const imported = new Map<string, Set<string>>();
+    for (const [, names, from] of source.matchAll(
+      /^import\s*\{([^}]*)\}\s*from\s*"(node:[^"]+)";/gm,
+    )) {
+      const set = imported.get(from) ?? new Set<string>();
+      for (const name of names.split(",")) {
+        if (name.trim()) set.add(name.trim());
+      }
+      imported.set(from, set);
+    }
+    expect([...imported.keys()]).toContain("node:fs");
+
+    // A bare call (not a method call) of a name one of those modules exports
+    // and that is not also a global, like URL.
+    const called = new Set(
+      [...source.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\(/g)].map((m) => m[1]),
+    );
+    const missing: string[] = [];
+    for (const [from, names] of imported) {
+      const exported = Object.keys(await import(from));
+      for (const name of called) {
+        if (
+          exported.includes(name) &&
+          !names.has(name) &&
+          !(name in globalThis)
+        ) {
+          missing.push(`${name} from ${from}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
 
   it("produces a self-contained dist/main/electron-main.mjs with zero non-node bare imports when built", () => {
     const builtMain = join(DESKTOP_ROOT, "dist", "main", "electron-main.mjs");
