@@ -274,6 +274,73 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
+  it("only adopts a successful main-frame CSP on a matching document commit", async () => {
+    const { electron } = makeMockElectron();
+    const onResponseStarted = vi.fn();
+    electron.session = {
+      fromPartition: () => ({ webRequest: { onResponseStarted } }),
+    };
+    const events = new Map<string, (...args: unknown[]) => void>();
+    const View = electron.WebContentsView;
+    let webContents: object | undefined;
+    electron.WebContentsView = class extends View {
+      constructor(opts: ConstructorParameters<typeof View>[0]) {
+        super(opts);
+        webContents = this.webContents;
+        this.webContents.on = (name, fn) => events.set(name, fn);
+      }
+    };
+    const booted = await bootElectronDesktop(electron);
+    try {
+      const url = "https://open-artifacts.app/a/example";
+      booted?.runtime.tabManager.openTab(url);
+      const response = onResponseStarted.mock.calls[0][0];
+      const details = {
+        url,
+        webContents,
+        resourceType: "mainFrame",
+        statusCode: 200,
+        responseHeaders: {
+          "Content-Security-Policy": ["frame-src 'self' https://media.test"],
+        },
+      };
+      const blocked = () => {
+        const preventDefault = vi.fn();
+        events.get("will-frame-navigate")?.({
+          preventDefault,
+          url: "https://media.test/page",
+          isMainFrame: false,
+        });
+        return preventDefault.mock.calls.length > 0;
+      };
+      for (const change of [
+        { webContents: {} },
+        { resourceType: "subFrame" },
+        { statusCode: 302 },
+        { url: `${url}/other` },
+        {
+          responseHeaders: {
+            "Content-Security-Policy-Report-Only": [
+              "frame-src https://media.test",
+            ],
+          },
+        },
+      ]) {
+        response({ ...details, ...change });
+        events.get("did-navigate")?.({}, url);
+        expect(blocked()).toBe(true);
+      }
+      response(details);
+      expect(blocked()).toBe(true);
+      events.get("did-navigate")?.({}, `${url}#section`);
+      expect(blocked()).toBe(false);
+      events.get("did-navigate")?.({}, url);
+      expect(blocked()).toBe(true);
+    } finally {
+      booted?.runtime.stop();
+    }
+  });
+
   it("blocks external before-quit (Cmd+Q / Dock Quit) via Quit Guard when tabs are dirty and allows runtime-approved quit", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
     const booted = await bootElectronDesktop(mock.electron);

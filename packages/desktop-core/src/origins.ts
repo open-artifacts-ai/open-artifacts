@@ -27,6 +27,8 @@ export interface NavigationInput {
   sourceZone: DesktopZone;
   targetUrl: string;
   allowedInstanceOrigins: readonly string[];
+  /** Exact origins declared by this workspace document, for subframes only. */
+  allowedContentOrigins?: readonly string[];
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
   /** Must be `true` for main-frame navigations; omitted or `false` fails closed on external navigation. */
@@ -133,6 +135,69 @@ export function normalizeInstanceOrigin(
   return url.origin;
 }
 
+// A CSP host-source can restrict paths, match wildcards or omit the scheme.
+// Never turn those into grants for an entire origin via URL normalization.
+function contentOrigin(raw: string, allowDevHttp: boolean): string | undefined {
+  const match = /^https?:\/\/([a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?\/?$/i.exec(
+    raw,
+  );
+  if (!match) return;
+  const url = parseSafeUrl(raw);
+  if (!url) return;
+  // The dev server separates its workspace and content using a .localhost
+  // subdomain. Keep this exception out of instance and external-link policy.
+  const devContent =
+    allowDevHttp &&
+    url.protocol === "http:" &&
+    url.hostname.endsWith(".localhost");
+  if (!isAllowedHttpUrl(url, allowDevHttp) && !devContent) return;
+  // Reject numeric aliases of loopback and malformed DNS labels accepted by URL.
+  if (match[1].toLowerCase() !== url.hostname) return;
+  if (
+    !url.hostname.startsWith("[") &&
+    url.hostname
+      .split(".")
+      .some(
+        (label) =>
+          !label ||
+          label.length > 63 ||
+          label.startsWith("-") ||
+          label.endsWith("-"),
+      )
+  )
+    return;
+  return url.origin;
+}
+
+/** Read the concrete content host emitted by the server's shellCsp. */
+export function contentOriginsFromCsp(
+  policy: string,
+  opts: NormalizeOriginOptions = {},
+): string[] {
+  // Multiple policies are conjunctive. Never union their permissions.
+  if (policy.includes(",")) return [];
+  const sources = new Map<string, Set<string>>();
+  for (const directive of policy.split(";")) {
+    const [key, ...tokens] = directive.trim().split(/\s+/);
+    const name = key.toLowerCase();
+    if (name !== "frame-src" && name !== "connect-src") continue;
+    if (sources.has(name)) return [];
+    const origins = new Set<string>();
+    for (const token of tokens) {
+      const origin = contentOrigin(token, opts.allowDevHttp === true);
+      if (origin) origins.add(origin);
+    }
+    sources.set(name, origins);
+  }
+  // The optional challenge widget is framed too, but only the content
+  // host is also a connection target. Reject ambiguous declarations.
+  const connections = sources.get("connect-src");
+  const candidates = [...(sources.get("frame-src") ?? [])].filter(
+    (origin) => !connections || connections.has(origin),
+  );
+  return candidates.length === 1 ? candidates : [];
+}
+
 /**
  * Decides how Electron should handle a navigation (`will-navigate` / `will-redirect`)
  * for a given trust zone.
@@ -188,11 +253,23 @@ export function decideNavigation(input: NavigationInput): NavigationDecision {
   }
 
   if (input.sourceZone === "server") {
-    if (isAllowedHttpUrl(url, allowDevHttp)) {
+    const contentFrame =
+      input.isMainFrame === false &&
+      input.allowedContentOrigins?.some(
+        (origin) => contentOrigin(origin, allowDevHttp) === url.origin,
+      );
+    if (isAllowedHttpUrl(url, allowDevHttp) || contentFrame) {
       if (allowedOrigins.has(url.origin)) {
         return {
           action: "allow",
           reason: "server_allowed_instance",
+          url: url.href,
+        };
+      }
+      if (contentFrame) {
+        return {
+          action: "allow",
+          reason: "server_allowed_content_subframe",
           url: url.href,
         };
       }

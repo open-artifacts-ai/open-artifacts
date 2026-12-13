@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
+  contentOriginsFromCsp,
   DEEP_LINK_SCHEME,
   decideNavigation,
   decideWindowOpen,
@@ -74,8 +75,154 @@ describe("origins & partition security policy", () => {
     });
   });
 
+  describe("contentOriginsFromCsp", () => {
+    it("extracts the exact frame origin on custom and hosted shells, excluding the widget", () => {
+      expect(
+        contentOriginsFromCsp(
+          "default-src 'self'; FRAME-SRC   'self' HTTPS://Media.test:443",
+        ),
+      ).toEqual(["https://media.test"]);
+      expect(
+        contentOriginsFromCsp(
+          "frame-src 'self' https://media.test:8443 https://widget.test; connect-src 'self' wss://work.test https://media.test:8443",
+        ),
+      ).toEqual(["https://media.test:8443"]);
+      expect(
+        contentOriginsFromCsp(
+          "connect-src 'self' wss://work.test; frame-src 'self' https://widget.test",
+        ),
+      ).toEqual([]);
+    });
+
+    it.each([
+      "default-src https://other.test; frame-ancestors https://other.test",
+      "frame-src 'self' 'none' * https: data: blob: https://*.test https://media.test:*",
+      "frame-src https://user:pass@media.test https://@media.test https://media.test/path",
+      "frame-src https://media.test?x https://media.test#x https://media.test:65536",
+      "frame-src https:///media.test https://media%2etest https://[bad",
+      "frame-src https://bad..test https://-bad.test https://bad-.test",
+      "frame-src https://one.test; frame-src https://two.test",
+      "frame-src https://one.test, frame-src https://two.test",
+      "frame-src https://one.test https://two.test",
+    ])("fails closed for %s", (policy) => {
+      expect(contentOriginsFromCsp(policy)).toEqual([]);
+    });
+
+    it("permits only explicit loopback development HTTP", () => {
+      const policy =
+        "frame-src http://remote.test http://127.1:8010 http://127.0.0.1:8000";
+      expect(contentOriginsFromCsp(policy)).toEqual([]);
+      expect(contentOriginsFromCsp(policy, { allowDevHttp: true })).toEqual([
+        "http://127.0.0.1:8000",
+      ]);
+    });
+  });
+
   describe("decideNavigation", () => {
     const allowed = ["https://artifacts.example.com"];
+
+    it("permits an exact .localhost content subdomain only in dev server frames", () => {
+      const host = "http://content.localhost:8847";
+      const policy = `connect-src 'self' ws://localhost:8847 ${host}; frame-src 'self' ${host}`;
+      const dev = { allowDevHttp: true };
+      const allowedContentOrigins = contentOriginsFromCsp(policy, dev);
+      expect(allowedContentOrigins).toEqual([host]);
+      expect(contentOriginsFromCsp(policy)).toEqual([]);
+      expect(
+        contentOriginsFromCsp(
+          "frame-src http://content.localhost.example:8847",
+          dev,
+        ),
+      ).toEqual([]);
+      expect(() => normalizeInstanceOrigin(host, dev)).toThrow();
+      const frame = {
+        ...dev,
+        sourceZone: "server" as const,
+        targetUrl: `${host}/view`,
+        isMainFrame: false,
+        allowedInstanceOrigins: ["http://localhost:8847"],
+        allowedContentOrigins,
+      };
+      expect(decideNavigation(frame).action).toBe("allow");
+      expect(decideNavigation({ ...frame, isRedirect: true }).action).toBe(
+        "allow",
+      );
+      for (const change of [
+        { allowDevHttp: false },
+        { isMainFrame: true },
+        { allowedContentOrigins: [] },
+        { targetUrl: "http://other.localhost:8847" },
+        { targetUrl: "http://content.localhost:8848" },
+      ]) {
+        expect(decideNavigation({ ...frame, ...change }).action).toBe("block");
+      }
+      expect(
+        decideWindowOpen({ ...dev, targetUrl: host, disposition: "new-window" })
+          .action,
+      ).toBe("block");
+    });
+
+    it("confines the content exception to explicit server subframes, including redirects", () => {
+      const frame = {
+        sourceZone: "server" as const,
+        allowedInstanceOrigins: allowed,
+        allowedContentOrigins: ["HTTPS://Media.test:443"],
+        targetUrl: "https://media.test/artifact#oa=nonce",
+        isMainFrame: false,
+      };
+      for (const isRedirect of [false, true]) {
+        expect(decideNavigation({ ...frame, isRedirect })).toEqual({
+          action: "allow",
+          reason: "server_allowed_content_subframe",
+          url: frame.targetUrl,
+        });
+        expect(
+          decideNavigation({
+            ...frame,
+            isRedirect,
+            targetUrl: "https://media.test.other.test/",
+          }).action,
+        ).toBe("block");
+        expect(
+          decideNavigation({ ...frame, isRedirect, isMainFrame: true }).action,
+        ).toBe(isRedirect ? "block" : "open-external");
+        for (const sourceZone of ["chrome", "local-page"] as const) {
+          expect(
+            decideNavigation({ ...frame, sourceZone, isRedirect }).action,
+          ).toBe("block");
+        }
+      }
+      expect(
+        decideNavigation({ ...frame, isRedirect: true, targetUrl: allowed[0] })
+          .action,
+      ).toBe("allow");
+      expect(
+        decideNavigation({
+          ...frame,
+          isMainFrame: undefined,
+        } as unknown as typeof frame).action,
+      ).toBe("block");
+      expect(
+        decideNavigation({
+          ...frame,
+          allowedContentOrigins: [
+            "https://*.test",
+            "https://user@media.test",
+            "https://media.test/path",
+            "not a URL",
+          ],
+        }),
+      ).toEqual({
+        action: "block",
+        reason: "server_subframe_external_blocked",
+      });
+      expect(
+        decideWindowOpen({
+          targetUrl: frame.targetUrl,
+          disposition: "new-window",
+        }).action,
+      ).toBe("open-external");
+    });
 
     it("blocks dangerous schemes, invalid URLs, and credentials across all zones", () => {
       const dangerous = [
