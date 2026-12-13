@@ -159,6 +159,7 @@
   border-color: var(--oa-border-strong);
 }
 .project-links .folder-trigger .lbl {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -422,6 +423,7 @@
   color: var(--oa-accent-fg);
 }
 .project-links.files-into {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -470,18 +472,12 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.project-links .oa-table .num {
-  width: 9%;
-}
+
 .project-links
   :is(
     .link-chip .mono,
     .proj-name > span:first-child,
-    .cut,
-    .mob-ns-where,
-    .folder-trigger,
-    .fp-row-l,
-    .fp-text,
+    .proj-ns .cut,
     .proj-ns,
     .tag-pill.warn
   ) {
@@ -534,6 +530,7 @@
 }
 .project-links .fp-text,
 .project-links .fp-text span {
+  min-width: 0;
   display: block;
   text-align: left;
 }
@@ -686,17 +683,13 @@
   .project-links .proj-info {
     flex-basis: 160px;
   }
-  .project-links .folder-trigger.path {
-    max-width: 235px;
-  }
+
   .project-links .signal {
     padding: 9px 10px;
   }
 }
 .project-links .proj-ns {
   line-height: 18px;
-}
-.project-links .proj-ns {
   display: flex;
   align-items: baseline;
   gap: 6px;
@@ -713,6 +706,7 @@
   margin-top: 1px;
 }
 .project-links .folder-trigger {
+  min-width: 0;
   max-width: min(220px, 100%);
 }
 .project-links .folder-trigger:disabled:not([aria-busy]),
@@ -767,4 +761,8 @@
 .project-links .modal-body :is(button, [tabindex]):focus-visible {
   outline: 2px solid var(--oa-accent);
   outline-offset: -2px;
+}
+
+.project-mobile .files-into {
+  justify-content: flex-end;
 }
