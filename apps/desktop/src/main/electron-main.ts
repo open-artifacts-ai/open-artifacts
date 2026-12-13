@@ -109,7 +109,7 @@ export interface ElectronModuleLike {
     ): boolean;
     whenReady(): Promise<void>;
     getPath(name: "userData" | "home"): string;
-    setPath?(name: "userData", value: string): void;
+    setPath?(name: "userData" | "home", value: string): void;
     quit(): void;
     exit(code?: number): void;
     on(event: string, listener: (...args: unknown[]) => void): void;
@@ -449,6 +449,11 @@ export async function bootElectronDesktop(
 
   if (!isPackaged && process.env.OA_DESKTOP_USER_DATA_DIR) {
     app.setPath?.("userData", process.env.OA_DESKTOP_USER_DATA_DIR);
+    // Windows resolves the profile through the OS even when USERPROFILE is
+    // overridden. Keep connector writes in the isolated dev profile too.
+    if (platform === "win32" && process.env.OA_DESKTOP_HOME_DIR) {
+      app.setPath?.("home", process.env.OA_DESKTOP_HOME_DIR);
+    }
   }
 
   if (

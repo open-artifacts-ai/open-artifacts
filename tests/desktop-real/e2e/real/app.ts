@@ -9,7 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type ElectronApplication,
@@ -67,6 +67,7 @@ export async function launchDesktop(target: Target): Promise<Desktop> {
   env.OA_DESKTOP_HOME_URL = target.origin;
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
   env.OA_DESKTOP_SKIP_BUS = "1";
+  env.OA_DESKTOP_HOME_DIR = homeDir;
   env.HOME = homeDir;
   env.CFFIXED_USER_HOME = homeDir;
   env.USERPROFILE = homeDir;
@@ -77,7 +78,11 @@ export async function launchDesktop(target: Target): Promise<Desktop> {
 
   const app = await electron.launch({
     executablePath: electronInfo.binaryPath,
-    args: [DESKTOP_ROOT, "--use-mock-keychain"],
+    // Avoid quoting a trailing backslash in the Windows command line.
+    args:
+      process.platform === "darwin"
+        ? [DESKTOP_ROOT, "--use-mock-keychain"]
+        : [resolve(DESKTOP_ROOT)],
     env,
     // Playwright pins every page to a light colour scheme unless told not to.
     // With no pin, the app's theme is what the OS (here nativeTheme) says.

@@ -25,7 +25,8 @@ import {
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SERVER = join(ROOT, "apps/server");
-const WRANGLER = join(SERVER, "node_modules/.bin/wrangler");
+// Launch the JS entry directly. Windows .cmd shims need a shell.
+const WRANGLER = join(SERVER, "node_modules/wrangler/bin/wrangler.js");
 
 /**
  * Flags the walk turns on, on top of the dashboard suite's (Design, Slides):
@@ -68,12 +69,17 @@ function walkConfig(): Record<string, unknown> {
 export async function startRealServer(): Promise<() => Promise<void>> {
   if (await portBusy(PORT)) throw inUse(PORT);
   if (!process.env.OA_E2E_SKIP_BUILD) {
+    const pnpm = process.env.npm_execpath;
     const run = (args: string[]) =>
-      execFileSync("pnpm", args, {
-        cwd: ROOT,
-        stdio: "inherit",
-        env: devEnv(),
-      });
+      execFileSync(
+        pnpm ? process.execPath : "pnpm",
+        pnpm ? [pnpm, ...args] : args,
+        {
+          cwd: ROOT,
+          stdio: "inherit",
+          env: devEnv(),
+        },
+      );
     run(["--filter", "@oa/shared", "build"]);
     run(["--filter", "@oa/server", "build"]);
   }
@@ -97,7 +103,16 @@ export async function startRealServer(): Promise<() => Promise<void>> {
   const kill = (signal: NodeJS.Signals = "SIGTERM") => {
     if (child?.pid === undefined || exited) return;
     try {
-      process.kill(-child.pid, signal);
+      if (process.platform === "win32") {
+        // Windows has no POSIX process groups. Stop only our live Wrangler
+        // process and its descendants, including workerd.
+        execFileSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      } else {
+        process.kill(-child.pid, signal);
+      }
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code;
       if (code !== "ESRCH" && code !== "EPERM") throw e;
@@ -115,8 +130,9 @@ export async function startRealServer(): Promise<() => Promise<void>> {
   try {
     writeFileSync(config, JSON.stringify(walkConfig(), null, 2));
     execFileSync(
-      WRANGLER,
+      process.execPath,
       [
+        WRANGLER,
         "d1",
         "migrations",
         "apply",
@@ -133,8 +149,9 @@ export async function startRealServer(): Promise<() => Promise<void>> {
     // worktree's server may have taken the port meanwhile.
     if (await portBusy(PORT)) throw inUse(PORT);
     child = spawn(
-      WRANGLER,
+      process.execPath,
       [
+        WRANGLER,
         "dev",
         "-c",
         config,
@@ -149,7 +166,8 @@ export async function startRealServer(): Promise<() => Promise<void>> {
       {
         cwd: SERVER,
         stdio: ["ignore", "pipe", "pipe"],
-        detached: true,
+        detached: process.platform !== "win32",
+        windowsHide: true,
         env: workerEnv,
       },
     );
@@ -208,12 +226,12 @@ export async function startRealServer(): Promise<() => Promise<void>> {
       if (!(await gone)) kill("SIGKILL");
       process.removeListener("exit", onExit);
       log.end();
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     };
   } catch (e) {
     kill("SIGKILL");
     process.removeListener("exit", onExit);
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     throw e;
   }
 }

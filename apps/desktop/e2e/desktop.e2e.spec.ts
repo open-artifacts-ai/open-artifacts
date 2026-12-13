@@ -280,6 +280,7 @@ async function launchDesktopForTest(opts: {
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
   env.OA_DESKTOP_SKIP_BUS = "1";
   if (opts.homeDir) {
+    env.OA_DESKTOP_HOME_DIR = opts.homeDir;
     env.HOME = opts.homeDir;
     env.CFFIXED_USER_HOME = opts.homeDir;
     env.USERPROFILE = opts.homeDir;
@@ -1229,8 +1230,9 @@ if (packagedExe) {
     } finally {
       try {
         if (app) {
+          const launcher = app.process();
           await app.close();
-          expect(app.process().exitCode).toBe(0);
+          expect(launcher.exitCode).toBe(0);
         }
         if (busPid) {
           const pid = busPid;

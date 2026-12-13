@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "apps/desktop/**"
+      - "tests/desktop-real/**"
       - "packages/desktop-core/**"
       - "packages/local-sync/**"
       - "packages/bus-cli/**"
@@ -13,6 +14,7 @@ on:
       - main
     paths:
       - "apps/desktop/**"
+      - "tests/desktop-real/**"
       - "packages/desktop-core/**"
       - "packages/local-sync/**"
       - "packages/bus-cli/**"
@@ -143,7 +145,7 @@ jobs:
   desktop-windows:
     name: Desktop Windows (x64 E2E + portable .exe)
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -188,12 +190,17 @@ jobs:
           OA_DESKTOP_WIN_EXE: ${{ runner.temp }}/Open Artifacts/Open Artifacts.exe
         run: pnpm --filter @oa/desktop run test:e2e
 
+      - name: Walk the real workspace in Windows Electron
+        run: pnpm --filter @oa/desktop-real run test:e2e:real --trace retain-on-failure
+
       - name: Upload Windows E2E traces and screenshots
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-windows-e2e-failure
-          path: apps/desktop/test-results/
+          path: |
+            apps/desktop/test-results/
+            tests/desktop-real/test-results/
           if-no-files-found: warn
           retention-days: 7
 
