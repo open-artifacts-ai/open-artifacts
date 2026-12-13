@@ -101,6 +101,26 @@ const folderOf = async (id: string) =>
   )?.f ?? null;
 const ns = (s: string) => `github.com/pl-${tag}/${s}`;
 
+it("lists a nested destination with its root-first path for Studio", async () => {
+  const namespace = ns("nested");
+  const root = await makeFolder(ON, owner.member, { name: `Root ${newId()}` });
+  const parent = await makeFolder(ON, owner.member, {
+    name: "Parent",
+    parentId: root.id,
+  });
+  const child = await makeFolder(ON, owner.member, {
+    name: "Leaf",
+    parentId: parent.id,
+  });
+  expect((await put(owner, namespace, child.id)).status).toBe(200);
+  const list = await api(app, R.folderProjectLinks, owner.cookie, {}, ON);
+  const { items } = (await list.json()) as { items: FolderProjectLink[] };
+  expect(items.find((l) => l.namespace === namespace)).toMatchObject({
+    folderName: "Leaf",
+    folderParents: [root.name, parent.name],
+  });
+});
+
 it("uses the verified MCP bus project for publishing and suggestions only while enabled", async () => {
   const namespace = ns("mcp");
   const target = await folder(owner, "MCP destination");
