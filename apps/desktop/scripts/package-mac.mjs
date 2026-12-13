@@ -1,18 +1,22 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveDesktopVersion } from "./desktop-version.mjs";
 import { ensureElectronBinary } from "./ensure-electron.mjs";
@@ -76,18 +80,53 @@ export function readMacBinaryArchs(binaryPath) {
     .filter(Boolean);
 }
 
-/**
- * Fails unless the bundle's launcher and its Electron framework are thin
- * binaries for `arch`, so an app can never go out under the wrong chip's name.
- * Returns what lipo calls that chip.
- */
+// Thin and fat Mach-O magic, both byte orders and both word sizes. Helpers
+// such as ShipIt have no extension and native modules need no executable bit.
+const MACH_O_MAGIC = new Set([
+  0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca,
+  0xcafebabf, 0xbfbafeca,
+]);
+
+function hasMachOHeader(file) {
+  const magic = Buffer.alloc(4);
+  const fd = openSync(file, "r");
+  try {
+    return (
+      readSync(fd, magic, 0, magic.length, 0) === magic.length &&
+      MACH_O_MAGIC.has(magic.readUInt32BE())
+    );
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Frameworks alias their contents via Versions/Current. Scan the real
+// files once and reject links whose target would escape the inspected tree.
+function* nestedMachOs(dir, root = realpathSync(dir)) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      yield* nestedMachOs(file, root);
+    } else if (entry.isSymbolicLink()) {
+      const target = realpathSync(file);
+      if (target !== root && !target.startsWith(root + sep)) {
+        throw new Error(`macOS bundle link points outside the app: ${file}`);
+      }
+    } else if (entry.isFile() && hasMachOHeader(file)) {
+      yield file;
+    }
+  }
+}
+
+/** Require the launcher and Electron framework, then check every native
+ * component for the single architecture advertised by this package. */
 export function assertMacAppArch(
   appBundlePath,
   arch,
   readArchs = readMacBinaryArchs,
 ) {
   const expected = MAC_LIPO_ARCH[resolveMacArch(arch)];
-  const binaries = [
+  const binaries = new Set([
     join(appBundlePath, "Contents", "MacOS", MAC_APP_NAME),
     join(
       appBundlePath,
@@ -98,7 +137,8 @@ export function assertMacAppArch(
       "A",
       "Electron Framework",
     ),
-  ];
+  ]);
+  for (const file of nestedMachOs(appBundlePath)) binaries.add(file);
   for (const binary of binaries) {
     if (!existsSync(binary)) {
       throw new Error(`macOS bundle is missing ${binary}`);
@@ -358,9 +398,6 @@ export async function packageMacApp(opts = {}) {
   const macOsDir = join(appBundlePath, "Contents", "MacOS");
   renameSync(join(macOsDir, "Electron"), join(macOsDir, MAC_APP_NAME));
 
-  // The Electron we copied must be the chip this package is named for.
-  const lipoArch = assertMacAppArch(appBundlePath, arch);
-
   // Build .icns icon and configure Info.plist.
   const bundleResourcesDir = join(appBundlePath, "Contents", "Resources");
   rmSync(join(bundleResourcesDir, "default_app.asar"), { force: true });
@@ -418,6 +455,9 @@ export async function packageMacApp(opts = {}) {
       { recursive: true },
     );
   }
+
+  // Include native code brought in by the staged app and runtime resources.
+  const lipoArch = assertMacAppArch(appBundlePath, arch);
 
   // Env-gated Developer ID signing (inside-out, no deprecated `--deep`) or ad-hoc local signing.
   // Note: Electron fuses (EnableNodeOptionsEnvironmentVariable=false, EnableNodeCliInspectArguments=false,
