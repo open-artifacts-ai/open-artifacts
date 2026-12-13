@@ -38,13 +38,6 @@ import {
   BusUpdatesPausedPutSchema,
 } from "../bus-notices.js";
 import {
-  CHAT_MAX_BYTES,
-  type ChatMessage,
-  ChatPostBodySchema,
-  UNREAD_AFTER_MS,
-} from "../chat.js";
-import { CommentPictureTypeSchema } from "../comments.js";
-import {
   type ErrorCode,
   QUOTA_MESSAGE,
   STATUS_FOR,
@@ -246,18 +239,6 @@ export type MockOptions = {
    */
   bus?: boolean;
   awayName?: boolean;
-  /**
-   * #3829, with `bus`: every agent is linked, a live session also has its
-   * auto-name role, one session has exited (away, its auto-name role vacant),
-   * so the page chat's agent picker has gone sessions to leave out.
-   */
-  chatPicker?: boolean;
-  /**
-   * #3910: false answers like a server whose install has page chat off (the
-   * default is on): every artifact reports chat false and can.chat false, and
-   * the chat routes refuse as chat_off.
-   */
-  pageChat?: boolean;
   /** #3252: Agents after a confirmed handover, with another session waiting. */
   handoverAfter?: boolean;
   /**
@@ -736,17 +717,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   });
   let inboxSavedFilters: InboxSavedFilter[] = [];
   const artifacts: ArtifactSummary[] = f.artifacts;
-  const chatPhotos = new Map<string, { page: string; blob?: Blob }>();
-  const chatMessages = new Map<string, ChatMessage[]>();
-  const chatBindings = new Map<string, string>();
-  /**
-   * #3825: the caller may write in the page's chat. Mirrors the server's
-   * mayWriteComments (services/artifacts.ts: policy.ts comments.write with
-   * authz.ts inheritedCommentAccess): a viewer-level caller on an explicit
-   * "viewer" share is refused unless the page also gives them inherited access:
-   * a role in the page's shared space (spaceRank > 0), a public page, or a team
-   * page for a team member (guests are refused above).
-   */
   /** #4201: mirrors policy.ts comments.read. */
   const mayReadComments = (a: ArtifactSummary) => {
     if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
@@ -758,20 +728,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         !me.auth?.readOnly)
     );
   };
-  const mayChat = (a: ArtifactSummary, req: Request) => {
-    if (opts.pageChat === false) return false;
-    if (isAnon(req) || me.user.role === "guest" || me.auth?.readOnly)
-      return false;
-    if (a.access !== "viewer" || a.shareRole !== "viewer") return true;
-    return (
-      !!h?.callerSpaceRole(a) ||
-      a.visibility === "public" ||
-      a.visibility === "team"
-    );
-  };
-
-  const chatOn = (a: ArtifactSummary) =>
-    opts.pageChat !== false && (a.chat ?? a.comments === true);
   if (opts.events)
     opts.events.currentVersion = (id) =>
       artifacts.find((x) => x.id === id && x.deletedAt === null)
@@ -903,45 +859,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           : {}),
       }))
     : [];
-  if (opts.bus && opts.chatPicker) {
-    const base = busAgents[0];
-    if (base) {
-      const session = (id: string, name: string, state: BusAgent["state"]) => ({
-        ...base,
-        id,
-        name,
-        state,
-        status: undefined,
-        statusLabel: undefined,
-        statusAt: undefined,
-      });
-      busAgents = [
-        ...busAgents,
-        session("BaP1nPqRsTu4vWxY", "M2PW Chat 3810", "live"),
-        session("BaP2nPqRsTu4vWxY", "M2PW Old 3810", "away"),
-      ].map((a) => ({ ...a, linked: true }));
-      const auto = (agent: BusAgent, gone: boolean): BusRole => ({
-        id: `Br${agent.id.slice(2)}`,
-        namespace: agent.namespace,
-        name: agent.name,
-        agentId: agent.id,
-        holderName: agent.name,
-        holderLinked: Boolean(agent.linked),
-        autoName: true,
-        vacant: gone,
-        lastHolderName: null,
-        freedAt: null,
-        ...(gone ? { awayHolder: true as const } : {}),
-        setAt: agent.updatedAt,
-      });
-      busRoles = [
-        ...busRoles,
-        ...busAgents
-          .filter((a) => a.id.startsWith("BaP"))
-          .map((a) => auto(a, a.state === "away")),
-      ];
-    }
-  }
   if (opts.awayName && busRoles[0]) {
     const role = busRoles[0];
     busRoles[0] = {
@@ -964,14 +881,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
             }
           : a,
       );
-    // #3823: a page shared with the signed-in person, and the first page they
-    // own, are already bound to the away role, so Chat shows the stopped line
-    // (an away role is no longer offered by the picker, and only the owner can
-    // bind a page, so neither state is reachable by clicking).
-    const shared = artifacts.find((x) => x.access !== "owner");
-    if (shared) chatBindings.set(shared.id, `role:${role.id}`);
-    const owned = artifacts.find((x) => x.access === "owner");
-    if (owned) chatBindings.set(owned.id, `role:${role.id}`);
   }
 
   if (opts.handoverAfter && busRoleProposals[0]) {
@@ -1129,7 +1038,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
   const publishTo = (
     a: ArtifactSummary,
     input: z.infer<typeof PublishInputSchema>,
-    creating = false,
   ): Response => {
     const bodies = new Map<string, string>();
     let entry: string;
@@ -1148,20 +1056,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
     }
     if (input.title) a.title = input.title;
     if (input.description !== undefined) a.description = input.description;
-    // #3828: comments and the page's own chat switch, as the server does.
     const cs = commentsSettingOf(input.comments);
-    // The pin is for turning comments off on an existing page; a new page
-    // with chat unset follows its comments setting.
-    // Only on an on-to-off change: an off-to-off update keeps following.
-    if (
-      !creating &&
-      cs.comments === false &&
-      input.chat === undefined &&
-      a.comments !== false
-    )
-      a.chat ??= true;
     if (cs.comments !== undefined) a.comments = cs.comments;
-    if (input.chat !== undefined) a.chat = input.chat;
     // As the server: the given format, else the entry's (formatRefusal ran).
     a.format = input.format ?? inferFormat(entry) ?? "code";
     a.lastAgent = null;
@@ -2108,13 +2004,12 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
       if (placed?.folderId) folders.file(a.id, placed.folderId);
       else if (!h && r.data.folderId) folders.file(a.id, r.data.folderId);
       versions[a.id] = [];
-      return publishTo(a, r.data, true);
+      return publishTo(a, r.data);
     }),
     http.get(
       A,
       withArt((a, { request }) => {
         const out = withShareCount(a, request);
-        // The server always sends `can` to a signed-in caller; chat rides in it (#3825).
         const can =
           out.can ??
           artifactCan(a.access, {
@@ -2134,10 +2029,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
                 can: {
                   ...can,
                   readComments: can.readComments ?? mayReadComments(a),
-                  chat: mayChat(a, request),
                 },
               }),
-          chat: chatOn(a),
         });
       }),
     ),
@@ -2229,150 +2122,6 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         return HttpResponse.json(copy, { status: 201 });
       }, "read")(ctx);
     }),
-    http.post(
-      `${A}/chat/pictures`,
-      withArt((a, ctx) => {
-        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (!mayChat(a, ctx.request)) return notFound();
-        const pictureId = newId();
-        chatPhotos.set(pictureId, { page: a.id });
-        return HttpResponse.json(
-          {
-            pictureId,
-            url: new URL(
-              `/__mock-chat-upload/${a.id}/${pictureId}`,
-              ctx.request.url,
-            ).href,
-            expiresAt: iso(),
-          },
-          { status: 201 },
-        );
-      }),
-    ),
-    http.put("*/__mock-chat-upload/:id/:pid", async ({ params, request }) => {
-      const p = chatPhotos.get(String(params.pid));
-      if (!p || p.page !== params.id) return notFound();
-      p.blob = await request.blob();
-      return HttpResponse.json({});
-    }),
-    http.get(`${A}/chat/pictures/:pid`, ({ params }) => {
-      const p = chatPhotos.get(String(params.pid));
-      return p?.page === params.id && p?.blob
-        ? new HttpResponse(p.blob)
-        : notFound();
-    }),
-    http.get(
-      `${A}/chat`,
-      withArt((a) => {
-        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (!mayReadComments(a)) return notFound();
-        const ref = chatBindings.get(a.id);
-        const role = busRoles.find((r) => `role:${r.id}` === ref);
-        const target = busAgents.find(
-          (agent) => agent.id === (role?.agentId ?? ref),
-        );
-        const messages = chatMessages.get(a.id) ?? [];
-        const answering = target?.state === "live";
-        // As the server does (unreadOf): the newest owner message, older than
-        // UNREAD_AFTER_MS, that no agent message answers. An answer replies to
-        // it, or replies to nothing in particular after it; a reply to another
-        // message (a page event) or another member's message does not clear it.
-        const answered = (m: ChatMessage, i: number) =>
-          messages.some(
-            (r, j) =>
-              r.author.kind === "agent" &&
-              (r.inReplyTo === m.id || (r.inReplyTo == null && j > i)),
-          );
-        let last: ChatMessage | undefined;
-        messages.forEach((m, i) => {
-          if (
-            m.author.kind === "user" &&
-            m.author.id === a.owner.id &&
-            !answered(m, i)
-          )
-            last = m;
-        });
-        const unread =
-          answering &&
-          last &&
-          Date.now() - Date.parse(last.createdAt) >= UNREAD_AFTER_MS
-            ? { messageId: last.id, since: last.createdAt }
-            : null;
-        return HttpResponse.json({
-          messages,
-          agent: role?.name ?? target?.name ?? null,
-          answering,
-          unread,
-        });
-      }),
-    ),
-    http.post(
-      `${A}/chat`,
-      withArt(async (a, ctx) => {
-        if (!chatOn(a)) return err("chat_off", "Chat is off for this page");
-        if (!mayChat(a, ctx.request)) return notFound();
-        const r = await body(ctx.request, ChatPostBodySchema);
-        if (r.error) return r.error;
-        const text = r.data.text.trim();
-        if (
-          r.data.pictures?.some(({ pictureId }) => {
-            const reservation = chatPhotos.get(pictureId);
-            return !reservation?.blob || reservation.page !== a.id;
-          })
-        )
-          return badRequest("Choose photos uploaded to this chat.");
-        const pictures = r.data.pictures?.map(({ pictureId }) => {
-          const blob = chatPhotos.get(pictureId)?.blob;
-          return {
-            id: pictureId,
-            type: CommentPictureTypeSchema.parse(blob?.type),
-            bytes: blob?.size ?? 0,
-            w: 1,
-            h: 1,
-          };
-        });
-        if (!text && !pictures?.length)
-          return badRequest("A message needs text");
-        if (new TextEncoder().encode(text).length > CHAT_MAX_BYTES)
-          return err("too_large", "A message holds at most 8 KB");
-        const message: ChatMessage = {
-          pictures,
-          id: newId(),
-          text,
-          author: {
-            kind: "user",
-            id: me.user.id,
-            name: me.user.name ?? me.user.email,
-          },
-          createdAt: iso(),
-          inReplyTo: null,
-          done: false,
-          suggestedByPage: r.data.text === r.data.suggested,
-        };
-        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
-        return HttpResponse.json(message, { status: 201 });
-      }),
-    ),
-    // Mock only (#3821): a stand-in for the page's agent calling post_chat, so
-    // a spec can have an agent reply arrive while a person has Chat open.
-    http.post(
-      `${A}/chat/__mock-agent`,
-      withArt(async (a, ctx) => {
-        const r = await body(ctx.request, ChatPostBodySchema);
-        if (r.error) return r.error;
-        const message: ChatMessage = {
-          id: newId(),
-          text: r.data.text,
-          author: { kind: "agent", id: "mock-agent", name: "manager" },
-          createdAt: iso(),
-          inReplyTo: null,
-          done: true,
-          suggestedByPage: false,
-        };
-        chatMessages.set(a.id, [...(chatMessages.get(a.id) ?? []), message]);
-        return HttpResponse.json(message, { status: 201 });
-      }),
-    ),
     http.patch(A, async (ctx) => {
       return withArt(async (a) => {
         const r = await body(ctx.request, ArtifactPatchSchema);
@@ -2388,55 +2137,8 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
           a.visibility,
         );
         if (noPublic) return noPublic;
-        const {
-          capabilities,
-          comments: setting,
-          chatAgent,
-          ...patchRest
-        } = r.data;
-        if (chatAgent !== undefined) {
-          if (a.owner.id !== me.user.id || a.access !== "owner")
-            return notFound();
-          if (chatAgent === null) chatBindings.delete(a.id);
-          else {
-            if (chatAgent.startsWith("role:")) {
-              const role = busRoles.find((r) => `role:${r.id}` === chatAgent);
-              if (!role)
-                return badRequest("Choose one of your agents or roles");
-              const holder = role.agentId
-                ? busAgents.find((agent) => agent.id === role.agentId)
-                : undefined;
-              const holderLinked =
-                role.holderLinked !== undefined
-                  ? role.holderLinked
-                  : holder
-                    ? Boolean(holder.linked)
-                    : true;
-              if (role.agentId && !holderLinked)
-                return badRequest(
-                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
-                );
-            } else {
-              const agent = busAgents.find((x) => x.id === chatAgent);
-              if (!agent)
-                return badRequest("Choose one of your agents or roles");
-              if (!agent.linked)
-                return badRequest(
-                  "This session isn't linked to Open Artifacts, so it can't answer chat. Run /mcp and choose Reconnect, or start the session linked to the bus.",
-                );
-            }
-            chatBindings.set(a.id, chatAgent);
-          }
-        }
+        const { capabilities, comments: setting, ...patchRest } = r.data;
         const rest = { ...patchRest, ...commentsSettingOf(setting) };
-        // #3828: turning comments off keeps a following chat (and its history) on.
-        // Only on an on-to-off change: an off-to-off update keeps following.
-        if (
-          rest.comments === false &&
-          rest.chat === undefined &&
-          a.comments !== false
-        )
-          rest.chat = a.chat ?? true;
         const gone =
           (rest.visibility !== undefined && rest.visibility !== a.visibility) ||
           capabilities !== undefined;
@@ -2448,7 +2150,7 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         if (dataWriters) a.dataWriters = dataWriters;
         if (capabilities) Object.assign(a.capabilities, capabilities);
         if (gone) opts.events?.emitGone(a.id, "changed");
-        return HttpResponse.json({ ...a, chat: chatOn(a) });
+        return HttpResponse.json(a);
       }, "write")(ctx);
     }),
     http.delete(

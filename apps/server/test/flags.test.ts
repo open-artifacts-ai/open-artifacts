@@ -1,5 +1,5 @@
 // The Workers-safe runtime-flag evaluator (#3947): offline zero-fetch mode,
-// FLAG_OVERRIDES + FEATURES=page_chat, primary->secondary failover, malformed
+// FLAG_OVERRIDES, primary->secondary failover, malformed
 // and timeout fail-closed behaviour, the in-memory + edge cache with SWR, and
 // the /me payload (booleans only, no rule or secret leakage).
 import { env } from "cloudflare:workers";
@@ -24,9 +24,7 @@ import {
   resetFlagsMemoryCache,
   runtimeFlags,
 } from "../src/flags/index.js";
-import { publish } from "../src/services/artifacts.js";
-import { getUser } from "../src/services/users.js";
-import { api, fetchAndWait, login } from "./helpers.js";
+import { fetchAndWait, login } from "./helpers.js";
 
 const app = createApp();
 
@@ -34,7 +32,6 @@ const E = (over: Record<string, unknown> = {}): Env =>
   ({
     ...(env as object),
     // Deterministic defaults; override the fields each test cares about.
-    FEATURES: undefined,
     QUONFIG_SDK_KEY: undefined,
     QUONFIG_ENV: undefined,
     FLAG_OVERRIDES: undefined,
@@ -97,7 +94,7 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
     expect(out).toEqual({ ...DEFAULT_RUNTIME_FLAGS });
   });
 
-  it("applies FLAG_OVERRIDES and the legacy FEATURES=page_chat fallback", async () => {
+  it("applies FLAG_OVERRIDES", async () => {
     let calls = 0;
     const fetchImpl = (async () => {
       calls++;
@@ -107,7 +104,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       E({
         // A GA kill-switch (=false) and a bare key that turns a rollout flag on.
         FLAG_OVERRIDES: "folders.enabled=false, agents.consolidated_view",
-        FEATURES: "page_chat",
       }),
       user,
       undefined,
@@ -120,7 +116,6 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
       "slides.enabled": false,
       "slides.manual_edit": false,
       "folders.enabled": false,
-      "comments.page_chat": true,
       "comments.ask_cards_v2": true,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,
@@ -158,29 +153,17 @@ describe("offline mode (no QUONFIG_SDK_KEY)", () => {
 });
 
 describe("finalizeFlags / offlineFlags", () => {
-  it("keeps FLAG_OVERRIDES above the evaluation and ORs in legacy page_chat", () => {
+  it("keeps FLAG_OVERRIDES above the evaluation", () => {
     const out = finalizeFlags(E({ FLAG_OVERRIDES: "folders.enabled=false" }), {
       ...DEFAULT_RUNTIME_FLAGS,
       "slides.enabled": false,
       "folders.enabled": true,
     });
     expect(out["folders.enabled"]).toBe(false);
-    expect(out["comments.page_chat"]).toBe(false);
   });
 
-  it("legacy FEATURES=page_chat turns comments.page_chat on even when overridden off", () => {
-    const out = finalizeFlags(
-      E({ FLAG_OVERRIDES: "comments.page_chat=false", FEATURES: "page_chat" }),
-      { ...DEFAULT_RUNTIME_FLAGS },
-    );
-    expect(out["comments.page_chat"]).toBe(true);
-  });
-
-  it("offlineFlags is the compiled defaults plus the env fallbacks", () => {
+  it("offlineFlags is the compiled defaults without overrides", () => {
     expect(offlineFlags(E({}))).toEqual({ ...DEFAULT_RUNTIME_FLAGS });
-    expect(
-      offlineFlags(E({ FEATURES: "page_chat" }))["comments.page_chat"],
-    ).toBe(true);
   });
 });
 
@@ -257,7 +240,6 @@ describe("online evaluation", () => {
       },
     );
     expect(out["folders.enabled"]).toBe(true);
-    expect(out["comments.page_chat"]).toBe(false);
   });
 
   it("uses meta.environment for environment rules when QUONFIG_ENV is unset", async () => {
@@ -675,44 +657,6 @@ describe("cache key isolation (#3948)", () => {
   });
 });
 
-describe("comments.page_chat single source of truth (#3948)", () => {
-  it("FLAG_OVERRIDES enables /api/v1/me and the chat route without FEATURES", async () => {
-    const { cookie, userId } = await login("pagechat@example.com", "owner");
-    const member = await getUser(env, userId);
-    if (!member) throw new Error("no user");
-    const page = await publish(
-      env,
-      member as never,
-      {
-        title: "page chat",
-        format: "html",
-        content: "<p>x</p>",
-        comments: true,
-      } as never,
-      null,
-      undefined,
-      "create",
-    );
-    const e = E({
-      ENVIRONMENT: "dev",
-      FEATURES: undefined,
-      FLAG_OVERRIDES: "comments.page_chat=true",
-    });
-    const me = await fetchAndWait(
-      app,
-      new Request(`http://app.localhost${R.me}`, {
-        headers: { "x-oa-request": "1", cookie },
-      }),
-      e,
-    );
-    expect(me.status).toBe(200);
-    const body = (await me.json()) as { flags: Record<string, boolean> };
-    expect(body.flags["comments.page_chat"]).toBe(true);
-    const chat = await api(app, R.chat(page.id), cookie, { method: "GET" }, e);
-    expect(chat.status).toBe(200);
-  });
-});
-
 describe("GET /api/v1/me flags payload", () => {
   it("returns the evaluated flags, booleans only, no rule or secret leakage", async () => {
     const { cookie } = await login("flags@example.com", "owner");
@@ -723,7 +667,6 @@ describe("GET /api/v1/me flags payload", () => {
       }),
       E({
         ENVIRONMENT: "dev",
-        FEATURES: "page_chat",
         FLAG_OVERRIDES: "agents.consolidated_view, comments.ask_cards_v2=false",
       }),
     );
@@ -736,7 +679,6 @@ describe("GET /api/v1/me flags payload", () => {
       "slides.enabled": false,
       "slides.manual_edit": false,
       "folders.enabled": true,
-      "comments.page_chat": true,
       "comments.ask_cards_v2": false,
       "agents.consolidated_view": true,
       "auth.readonly_tokens": false,

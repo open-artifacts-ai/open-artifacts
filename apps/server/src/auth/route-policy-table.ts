@@ -694,10 +694,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // the embed refusal and who may edit or delete (the author, or an editor).
   [`GET ${ARTS}/comments`]: art("comments.read"),
   [`POST ${ARTS}/comments`]: art("comments.write", { anon401: COMMENT }),
-  // #3624: a page's chat with its agent. It follows the page's comment
-  // settings (or its own chat setting): the handler applies chat_off, and a
-  // guest may read but never write.
-  [`GET ${ARTS}/chat`]: art("comments.read"),
   // #4005: Legal E-Signing on Open Artifacts (gated behind artifacts.esigning).
   [`GET ${ARTS}/signatures`]: art("view", {
     runtimeFlag: "artifacts.esigning",
@@ -721,12 +717,6 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
     ...signedIn,
     runtimeFlag: "artifacts.esigning",
   }),
-  [`POST ${ARTS}/chat/pictures`]: art("comments.write", { anon401: COMMENT }),
-  [`PUT ${ARTS}/chat/pictures/:pictureId`]: {
-    signed: "picture reservation signature",
-  },
-  [`GET ${ARTS}/chat/pictures/:pictureId`]: art("comments.read"),
-  [`POST ${ARTS}/chat`]: art("comments.write", { anon401: COMMENT }),
   [`PATCH ${ARTS}/comments/:threadId`]: art("comments.write", {
     anon401: COMMENT,
   }),
@@ -1042,8 +1032,6 @@ export const READONLY_TOKEN_ROUTES: ReadonlySet<string> = new Set([
   `GET ${ARTS}/thumbnail`,
   `GET ${ARTS}/comments`,
   `GET ${ARTS}/pictures/:pictureId`,
-  `GET ${ARTS}/chat`,
-  `GET ${ARTS}/chat/pictures/:pictureId`,
   `GET ${ARTS}/ask-slots`,
   `GET ${ARTS}/data/:col`,
   `GET ${ARTS}/data-count/:col`,
@@ -1195,13 +1183,10 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   artifact_data_set: art("data.write"),
   artifact_data_update: art("data.write"),
   artifact_data_delete: art("data.write"),
-  list_chat: art("comments.read"),
-  post_chat: art("comments.write"),
   list_user_decisions: {
     user: "filtered by user ID and current comment access",
   },
   list_comments: art("comments.read"),
-  get_chat_picture: art("comments.read"),
   create_comment_picture: art("comments.write"),
   get_comment_picture: art("comments.read"),
   add_comment: art("comments.write"),

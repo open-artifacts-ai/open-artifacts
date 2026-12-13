@@ -79,7 +79,6 @@ export function CommentsTabs({
         n: api.decisions.length,
       });
   }
-  if (api.chatEnabled) tabs.push({ id: "chat", label: "Chat" });
   const go = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     if (tabs.length < 2) return;
@@ -105,9 +104,7 @@ export function CommentsTabs({
   return (
     <div
       role="tablist"
-      aria-label={
-        api.chatEnabled ? "Page discussion" : "Comments and decisions"
-      }
+      aria-label="Comments and decisions"
       data-comments-tabs=""
       className={`flex items-end gap-4 ${className}`}
     >

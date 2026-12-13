@@ -1290,14 +1290,6 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/comments`],
     read((id) => `${A(id)}/comments`, 200),
   ),
-  // #3624: a page's chat with its agent reads like its comments, and a write
-  // stops at an empty body (400) after the access rules, so nothing is written.
-  rest(
-    "chat list",
-    "comments.read",
-    [`GET ${ARTS}/chat`],
-    read((id) => `${A(id)}/chat`, 200),
-  ),
   // #4005: Legal E-Signing on Open Artifacts.
   rest(
     "signatures list",
@@ -1356,17 +1348,6 @@ export const SURFACES: readonly Surface[] = [
     exact(
       "POST",
       (id) => `${A(id)}/signatures/${BAD}/withdraw`,
-      () => ({ body: {} }),
-      badRequest,
-    ),
-  ),
-  rest(
-    "chat post",
-    "comments.write",
-    [`POST ${ARTS}/chat`],
-    exact(
-      "POST",
-      (id) => `${A(id)}/chat`,
       () => ({ body: {} }),
       badRequest,
     ),
@@ -1491,28 +1472,6 @@ export const SURFACES: readonly Surface[] = [
   // adds signed-in and never a guest, after the body check, so an empty body is
   // a 400 for every caller the policy admits); the GET reads like the
   // comments. The signed PUT is listed with the other signed routes.
-  rest(
-    "chat picture reserve",
-    "comments.write",
-    [`POST ${ARTS}/chat/pictures`],
-    exact(
-      "POST",
-      (id) => `${A(id)}/chat/pictures`,
-      () => ({ body: {} }),
-      badRequest,
-    ),
-  ),
-  rest(
-    "chat picture read",
-    "comments.read",
-    [`GET ${ARTS}/chat/pictures/:pictureId`],
-    exact(
-      "GET",
-      (id) => `${A(id)}/chat/pictures/${BAD}`,
-      () => ({}),
-      badRequest,
-    ),
-  ),
   rest(
     "comment picture reserve",
     "comments.write",
@@ -2124,21 +2083,6 @@ export const SURFACES: readonly Surface[] = [
     },
     "data",
   ),
-  mcp(
-    "list_chat",
-    "comments.read",
-    tool("list_chat", (id) => ({ id })),
-  ),
-  mcp(
-    "post_chat",
-    "comments.write",
-    tool(
-      "post_chat",
-      (id) => ({ id, text: "probe" }),
-      (o) =>
-        o.isError && /^forbidden: Only the page's linked agent/.test(o.text),
-    ),
-  ),
   // #682 comments over MCP. The write probes stop after the access rules at
   // a request that fails (an empty body; a thread that does not exist), so
   // nothing is written.
@@ -2146,15 +2090,6 @@ export const SURFACES: readonly Surface[] = [
     "list_comments",
     "comments.read",
     tool("list_comments", (id) => ({ id })),
-  ),
-  mcp(
-    "get_chat_picture",
-    "comments.read",
-    tool(
-      "get_chat_picture",
-      (id) => ({ id, pictureId: "invalid.id" }),
-      (o) => o.isError && /^bad_request: Invalid pictureId/.test(o.text),
-    ),
   ),
   mcp(
     "create_comment_picture",
@@ -4279,7 +4214,6 @@ export const PUBLIC_ROUTES: readonly string[] = [
   "PUT /api/v1/uploads/:uploadId",
   "GET /api/v1/artifacts/:id/pdf/download",
   "PUT /api/v1/artifacts/:id/pictures/:pictureId",
-  "PUT /api/v1/artifacts/:id/chat/pictures/:pictureId",
   "GET /oauth/authorize",
   "POST /oauth/authorize",
   // #2619: signed HMAC webhook (no session, verified before parsing).

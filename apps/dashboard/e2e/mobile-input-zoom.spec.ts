@@ -246,7 +246,7 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
     await assertNoHorizontalOverflow(page, "Library v2 filter");
   });
 
-  test("Viewer title rename, comment composer, Ask custom input, Chat composer, and Inbox filter inputs compute >= 16px without clipping or overflow at 390px", async ({
+  test("Viewer title rename, comment composer, Ask custom input, and Inbox filter inputs compute >= 16px without clipping or overflow at 390px", async ({
     page,
   }) => {
     // Real Viewer TitleBar inline title rename (.oa-vt-input), Comments, and Ask custom input.
@@ -272,17 +272,6 @@ test.describe("iPhone touch profile (390px & 810px coarse pointer)", () => {
     const askCustomBox = mine.locator("textarea");
     await assertMobileField(askCustomBox, "Ask custom textarea");
     await assertNoHorizontalOverflow(page, "Viewer comments & ask custom");
-
-    // Real Viewer Chat composer (#oa-panel-chat .inp textarea).
-    await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=bus");
-    await page
-      .getByRole("button", { name: /^Comments/ })
-      .first()
-      .click();
-    await page.getByRole("tab", { name: "Chat", exact: true }).click();
-    const chatComposer = page.locator("#oa-panel-chat .inp textarea");
-    await assertMobileField(chatComposer, "Viewer chat composer");
-    await assertNoHorizontalOverflow(page, "Viewer chat");
 
     // Real Searchable Inbox query input + Save filter popover inputs.
     await page.goto("/inbox?flags=inbox.search_v2");
@@ -350,18 +339,6 @@ test.describe("desktop fine-pointer profile (1280x800)", () => {
         )
       ).fontSize,
     ).toBe(12);
-
-    // Viewer Chat composer (#oa-panel-chat .inp textarea).
-    await page.goto("/a/Cd5fGhJkLm6nPqRs?mock=bus");
-    await page
-      .getByRole("button", { name: /^Comments/ })
-      .first()
-      .click();
-    await page.getByRole("tab", { name: "Chat", exact: true }).click();
-    expect(
-      (await measureLocator(page.locator("#oa-panel-chat .inp textarea")))
-        .fontSize,
-    ).toBe(13.5);
 
     // Viewer Ask custom textarea (the pre-v2 card: comments.ask_cards_v2 pinned off).
     await page.goto(

@@ -6,7 +6,7 @@ import { flagUserOf, runtimeFlags } from "../flags/index.js";
 /**
  * #1499: the folders surface runs only when the runtime flag
  * `folders.enabled` is on (Quonfig, FLAG_OVERRIDES; off by default in
- * production). Mirrors isPageChatEnabled (#3947): one source of truth for
+ * production). One source of truth for
  * every folder route, artifact/search folderId input and MCP folder tool.
  */
 export const isFoldersEnabled = async (

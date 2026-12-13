@@ -230,17 +230,6 @@ const publishShape = <T extends z.ZodType<Exclude<Format, "design">>>(
      */
     comments: CommentsSettingSchema.optional(),
     /**
-     * #3828: the page's own chat switch (owner only, like comments). Absent: a
-     * new page follows its comments setting; turning comments off keeps chat as
-     * it was. true gives the page a chat with its agent even with comments off.
-     */
-    chat: z
-      .boolean()
-      .optional()
-      .describe(
-        "Chat with the page's agent on or off, separate from comments. If never set, chat is on while comments are on, and turning comments off leaves chat as it was. true keeps chat on with comments off (an app page); false turns chat off.",
-      ),
-    /**
      * Hosted M1: the space to create the artifact in (default: the caller's
      * personal space). Create only: with the id of an existing artifact it is
      * 400 use_move. A space the caller can't publish to is 403
@@ -528,12 +517,6 @@ export const ArtifactSummarySchema = z.object({
   comments: z.boolean().optional(),
   /** #2080: who may post when comments are on. Absent: older server, read as "everyone". */
   commenters: CommentersSchema.optional(),
-  /**
-   * #3624: whether this page has a chat with its agent, as it stands now: the
-   * page's own setting when it has one, else its comments setting. Absent:
-   * an older server, so the shell shows no chat.
-   */
-  chat: z.boolean().optional(),
   /** #1535: open asks addressed to the caller. Absent reads as 0. */
   asksForYou: z.number().int().min(0).optional(),
   /** #2512: open asks on this page waiting on the caller (their own agent, blocked now): how many and the oldest wait (ISO). Absent when none. */
@@ -1506,13 +1489,6 @@ export const ArtifactPatchSchema = z
     allowAnonymousWrites: z.boolean(),
     /** #682, #2080: owner and managers; a boolean, or "everyone" | "signed-in" | "off". */
     comments: CommentsSettingSchema,
-    /**
-     * #3624: the page's own chat switch (owner and managers). Absent leaves it
-     * as it is; a page that never sets it follows its comments setting.
-     */
-    chat: z.boolean(),
-    /** Owner's roster agent id, role:<role id>, or null for the original publisher. */
-    chatAgent: z.string().min(1).max(256).nullable(),
     /**
      * #4296: the readable link's slug (`/@<handle>/<slug>`), owners and
      * editors, with artifacts.slug_urls on. The old slug 308-redirects.
@@ -2719,15 +2695,6 @@ export const MoveFolderToolInputSchema = z.strictObject({
 });
 export type MoveFolderToolInput = z.infer<typeof MoveFolderToolInputSchema>;
 
-export const ListChatInputSchema = IdInputSchema.extend({
-  messageId: IdSchema.optional(),
-});
-export const PostChatInputSchema = IdInputSchema.extend({
-  text: z.string().optional(),
-  inReplyTo: IdSchema.optional(),
-  done: z.boolean().optional(),
-  data: z.json().optional(),
-});
 export type IdInput = z.infer<typeof IdInputSchema>;
 
 /**

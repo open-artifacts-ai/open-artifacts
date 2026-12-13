@@ -42,7 +42,12 @@ export {
   readableParentsOf,
   unlinkAttachment,
 } from "./attachments.js";
-export { accessQuery, levelSql, listFilterSql } from "./authz-sql.js";
+export {
+  accessQuery,
+  artifactColumns,
+  levelSql,
+  listFilterSql,
+} from "./authz-sql.js";
 export { artifactByImportKey, importKeysOf } from "./import-keys.js";
 export {
   type ChunkStored,
@@ -74,11 +79,6 @@ export {
   SQL_ACTIONS,
   type SqlAction,
 } from "./caps.js";
-export {
-  markChatMessagesRead,
-  recordChatNoticeOutcome,
-  unreadChatMessage,
-} from "./chat.js";
 export {
   type DecisionRow,
   ERASE_USER_WORDS_SQL,
@@ -252,11 +252,7 @@ export {
 
 export { readPresenterNotes } from "./slides.js";
 
-export {
-  PIN_CHAT,
-  PIN_CHAT_SQL,
-  slidesFilterConditions,
-} from "./slide-writes.js";
+export { slidesFilterConditions } from "./slide-writes.js";
 export { allocateVersion } from "./version-writes.js";
 export {
   CONFIRM_TOKEN_TTL_MS,

@@ -287,7 +287,6 @@ describe("Pen icon visibility: flag gating, ACL, format, and historical versions
               move: false,
               comment: role === "commenter",
               dataWrite: false,
-              chat: false,
             },
           } satisfies ArtifactSummary),
         ),

@@ -65,21 +65,13 @@ export function cleanAlt(raw: string | undefined): string | undefined {
 
 const signingKey = (env: Env) => contentKey(env, "oa:upload");
 /** A prefix of its own: an upload's signature can never verify as a picture's. */
-type PictureTable = "comment_pictures" | "chat_pictures";
-/** Shared eligibility for both claim paths. Each caller also matches the artifact and uploader. */
-export function uploadedAndUnclaimed(table: PictureTable) {
-  const parent = table === "chat_pictures" ? "message_id" : "comment_id";
-  return `${parent} is null and received_at > 0`;
-}
-const payload = (id: string, exp: number, table: PictureTable) =>
-  `${table === "chat_pictures" ? "chatpic" : "cpic"}:${id}:${exp}`;
+const payload = (id: string, exp: number) => `cpic:${id}:${exp}`;
 
 export const signPicture = async (
   env: Env,
   id: string,
   exp: number,
-  table: PictureTable = "comment_pictures",
-): Promise<string> => hmacSign(await signingKey(env), payload(id, exp, table));
+): Promise<string> => hmacSign(await signingKey(env), payload(id, exp));
 
 const HEIC_TYPES = new Set([
   "image/heic",
@@ -128,7 +120,6 @@ export async function reservePicture(
   artifactId: string,
   input: CommentPictureReserve,
   now = Date.now(),
-  table: PictureTable = "comment_pictures",
 ): Promise<CommentPictureReserved> {
   const type = input.type.trim().toLowerCase();
   if (HEIC_TYPES.has(type))
@@ -150,8 +141,7 @@ export async function reservePicture(
   // Unused reservations first (they expire after an hour), then the day.
   const pending = await stmt(
     env.DB,
-    `select (select count(*) from comment_pictures where user_id = ?1 and comment_id is null and created_at > ?2)
-     + (select count(*) from chat_pictures where user_id = ?1 and message_id is null and created_at > ?2) as n`,
+    `select count(*) as n from comment_pictures where user_id = ?1 and comment_id is null and created_at > ?2`,
   )
     .bind(user.id, now - COMMENT_PICTURE_PENDING_TTL_MS)
     .first<{ n: number }>();
@@ -176,7 +166,7 @@ export async function reservePicture(
   const id = newId();
   await stmt(
     env.DB,
-    `insert into ${table} (id, artifact_id, user_id, type, r2_key, bytes, expected_sha256, created_at)
+    `insert into comment_pictures (id, artifact_id, user_id, type, r2_key, bytes, expected_sha256, created_at)
      values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
   )
     .bind(
@@ -193,10 +183,10 @@ export async function reservePicture(
     )
     .run();
   const exp = Math.floor(now / 1000) + PUT_TTL_SEC;
-  const sig = await signPicture(env, id, exp, table);
+  const sig = await signPicture(env, id, exp);
   return {
     pictureId: id,
-    url: `${appOrigin(env)}${(table === "chat_pictures" ? R.chatPicture : R.commentPicture)(artifactId, id)}?exp=${exp}&sig=${sig}`,
+    url: `${appOrigin(env)}${R.commentPicture(artifactId, id)}?exp=${exp}&sig=${sig}`,
     expiresAt: new Date(exp * 1000).toISOString(),
   };
 }
@@ -296,21 +286,20 @@ export async function putPicture(
   sig: string,
   req: Request,
   now = Date.now(),
-  table: PictureTable = "comment_pictures",
 ): Promise<CommentPicture> {
   if (!isId(pictureId) || !/^\d{1,12}$/.test(exp) || !sig) throw notFound();
   if (Number(exp) * 1000 <= now) throw notFound();
   if (
     !(await hmacVerify(
       await signingKey(env),
-      payload(pictureId, Number(exp), table),
+      payload(pictureId, Number(exp)),
       sig,
     ))
   )
     throw notFound();
   const row = await stmt(
     env.DB,
-    `select * from ${table} where id = ?1 and artifact_id = ?2`,
+    `select * from comment_pictures where id = ?1 and artifact_id = ?2`,
   )
     .bind(pictureId, artifactId)
     .first<Row>();
@@ -326,7 +315,7 @@ export async function putPicture(
     );
   const claim = await stmt(
     env.DB,
-    `update ${table} set received_at = -1 where id = ?1 and received_at is null`,
+    `update comment_pictures set received_at = -1 where id = ?1 and received_at is null`,
   )
     .bind(pictureId)
     .run();
@@ -335,7 +324,7 @@ export async function putPicture(
   const release = () =>
     stmt(
       env.DB,
-      `update ${table} set received_at = null where id = ?1 and received_at = -1`,
+      `update comment_pictures set received_at = null where id = ?1 and received_at = -1`,
     )
       .bind(pictureId)
       .run();
@@ -383,7 +372,7 @@ export async function putPicture(
     });
     const done = await stmt(
       env.DB,
-      `update ${table} set bytes = ?2, w = ?3, h = ?4, type = ?6, received_at = ?5 where id = ?1 and received_at = -1`,
+      `update comment_pictures set bytes = ?2, w = ?3, h = ?4, type = ?6, received_at = ?5 where id = ?1 and received_at = -1`,
     )
       .bind(
         pictureId,
@@ -450,7 +439,7 @@ export async function claimPictures(
       env.DB,
       `update comment_pictures set comment_id = ?1, alt = ?2
         where id = ?3 and user_id = ?4 and artifact_id = ?5
-          and ${uploadedAndUnclaimed("comment_pictures")}`,
+          and comment_id is null and received_at > 0`,
     )
       .bind(holder, alt, r.pictureId, userId, artifactId)
       .run();
@@ -663,15 +652,11 @@ export const deleteCommentPictures = (
     : deleteWhere(env, "comment_id", commentId);
 
 /** The daily sweep: reservations and uploads no comment used for an hour, and rows stuck under a "hold:" claim that long (and their bytes). */
-export async function sweepPictures(
-  env: Env,
-  now: number,
-  table: PictureTable = "comment_pictures",
-): Promise<number> {
+export async function sweepPictures(env: Env, now: number): Promise<number> {
   const { results } = await stmt(
     env.DB,
-    `select id, r2_key from ${table}
-      where (${table === "chat_pictures" ? "message_id" : "comment_id"} is null ${table === "comment_pictures" ? "or comment_id like 'hold:%'" : ""}) and created_at < ?1 limit 500`,
+    `select id, r2_key from comment_pictures
+      where (comment_id is null or comment_id like 'hold:%') and created_at < ?1 limit 500`,
   )
     .bind(now - COMMENT_PICTURE_PENDING_TTL_MS)
     .all<{ id: string; r2_key: string }>();
@@ -679,7 +664,7 @@ export async function sweepPictures(
   await env.FILES.delete(results.map((r) => r.r2_key));
   await stmt(
     env.DB,
-    `delete from ${table} where id in (select value from json_each(?1))`,
+    `delete from comment_pictures where id in (select value from json_each(?1))`,
   )
     .bind(JSON.stringify(results.map((r) => r.id)))
     .run();

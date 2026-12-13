@@ -45,14 +45,10 @@ import { png } from "./picture-fixtures.js";
 
 // #4201: Viewers (direct or folder Viewer share without commenter/editor or
 // inherited space/team/public comment access) must NOT read comments, asks,
-// chat, pictures, agents, decisions, inbox items, or realtime comment events.
+// pictures, agents, decisions, inbox items, or realtime comment events.
 
 const app = createApp();
 const E = env as unknown as Env;
-const chatEnv: Env = {
-  ...E,
-  FEATURES: [E.FEATURES, "page_chat"].filter(Boolean).join(","),
-};
 const tag = newId().slice(0, 6).toLowerCase();
 
 type U = { cookie: string; userId: string; member: Member; email: string };
@@ -122,7 +118,7 @@ async function pub(
 ): Promise<string> {
   const by = opts.by ?? owner;
   const { id } = await publish(
-    chatEnv,
+    E,
     by.member,
     {
       title: `Page ${newId().slice(0, 6)}`,
@@ -161,15 +157,8 @@ const postComment = (
 
 const PNG = png();
 
-async function uploadPicture(
-  id: string,
-  u: U,
-  kind: "comment" | "chat",
-): Promise<string> {
-  const path =
-    kind === "chat"
-      ? `/api/v1/artifacts/${id}/chat/pictures`
-      : `/api/v1/artifacts/${id}/pictures`;
+async function uploadPicture(id: string, u: U): Promise<string> {
+  const path = `/api/v1/artifacts/${id}/pictures`;
   const r = await api(
     app,
     path,
@@ -181,7 +170,7 @@ async function uploadPicture(
         bytes: PNG.byteLength,
       },
     },
-    chatEnv,
+    E,
   );
   expect(r.status).toBe(201);
   const { pictureId, url } = (await r.json()) as {
@@ -199,14 +188,14 @@ async function uploadPicture(
       },
       body: new Uint8Array(PNG),
     },
-    chatEnv,
+    E,
   );
   expect(put.status).toBe(200);
   return pictureId;
 }
 
-const getWithChatEnv = (path: string, cookie: string | null) =>
-  api(app, path, cookie, {}, chatEnv);
+const get = (path: string, cookie: string | null) =>
+  api(app, path, cookie, {}, E);
 
 beforeAll(async () => {
   owner = await mk("v4201-owner", "member");
@@ -319,122 +308,71 @@ describe("policy.ts comments.read invariants (#4201)", () => {
 });
 
 describe("Guest Viewer vs Commenter vs Editor on team & private artifacts (#4201)", () => {
-  it("denies Guest Viewer across REST comments, pictures, ask-slots, chat, agents, and WS events (7gems repro)", async () => {
+  it("denies Guest Viewer across REST comments, pictures, ask-slots, agents, and WS events (7gems repro)", async () => {
     const id = await pub({ visibility: "team", comments: "everyone" });
-    const commentPicId = await uploadPicture(id, owner, "comment");
-    const chatPicId = await uploadPicture(id, owner, "chat");
+    const commentPicId = await uploadPicture(id, owner);
     const posted = await postComment(id, owner, "Confidential internal note", {
       pictures: [{ pictureId: commentPicId }],
     });
     expect(posted.status).toBe(201);
-    const chatPost = await api(
-      app,
-      R.chat(id),
-      owner.cookie,
-      {
-        method: "POST",
-        body: {
-          text: "Private chat message",
-          pictures: [{ pictureId: chatPicId }],
-        },
-      },
-      chatEnv,
-    );
-    expect(chatPost.status).toBe(201);
-
     await share(id, guestViewer.email, "viewer");
     await share(id, guestCommenter.email, "commenter");
     await share(id, guestEditor.email, "editor");
 
     // 1. Artifact summary capability flags
     const gvSummary = (await (
-      await getWithChatEnv(R.artifact(id), guestViewer.cookie)
+      await get(R.artifact(id), guestViewer.cookie)
     ).json()) as ArtifactSummary;
     expect(gvSummary.shareRole).toBe("viewer");
     expect(gvSummary.can?.readComments).toBe(false);
     expect(gvSummary.can?.comment).toBe(false);
-    expect(gvSummary.can?.chat).toBe(false);
 
     const gcSummary = (await (
-      await getWithChatEnv(R.artifact(id), guestCommenter.cookie)
+      await get(R.artifact(id), guestCommenter.cookie)
     ).json()) as ArtifactSummary;
     expect(gcSummary.can?.readComments).toBe(true);
     expect(gcSummary.can?.comment).toBe(true);
 
     const geSummary = (await (
-      await getWithChatEnv(R.artifact(id), guestEditor.cookie)
+      await get(R.artifact(id), guestEditor.cookie)
     ).json()) as ArtifactSummary;
     expect(geSummary.can?.readComments).toBe(true);
     expect(geSummary.can?.comment).toBe(false);
 
-    // 2. Guest Viewer DENIED on every comment/chat/picture/ask-slot/agents endpoint
-    expect(
-      (await getWithChatEnv(R.comments(id), guestViewer.cookie)).status,
-    ).toBe(404);
+    // 2. Guest Viewer DENIED on every comment/picture/ask-slot/agents endpoint
+    expect((await get(R.comments(id), guestViewer.cookie)).status).toBe(404);
     expect(
       (
-        await getWithChatEnv(
+        await get(
           `/api/v1/artifacts/${id}/pictures/${commentPicId}`,
           guestViewer.cookie,
         )
       ).status,
     ).toBe(404);
-    expect(
-      (await getWithChatEnv(R.askSlots(id), guestViewer.cookie)).status,
-    ).toBe(404);
-    expect((await getWithChatEnv(R.chat(id), guestViewer.cookie)).status).toBe(
+    expect((await get(R.askSlots(id), guestViewer.cookie)).status).toBe(404);
+    expect((await get(R.artifactAgents(id), guestViewer.cookie)).status).toBe(
       404,
     );
-    expect(
-      (
-        await getWithChatEnv(
-          `/api/v1/artifacts/${id}/chat/pictures/${chatPicId}`,
-          guestViewer.cookie,
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (await getWithChatEnv(R.artifactAgents(id), guestViewer.cookie)).status,
-    ).toBe(404);
 
     // 3. Guest Commenter ALLOWED on all read channels
-    const gcListRes = await getWithChatEnv(
-      R.comments(id),
-      guestCommenter.cookie,
-    );
+    const gcListRes = await get(R.comments(id), guestCommenter.cookie);
     expect(gcListRes.status).toBe(200);
     expect(((await gcListRes.json()) as CommentList).threads).toHaveLength(1);
     expect(
       (
-        await getWithChatEnv(
+        await get(
           `/api/v1/artifacts/${id}/pictures/${commentPicId}`,
           guestCommenter.cookie,
         )
       ).status,
     ).toBe(200);
+    expect((await get(R.askSlots(id), guestCommenter.cookie)).status).toBe(200);
     expect(
-      (await getWithChatEnv(R.askSlots(id), guestCommenter.cookie)).status,
-    ).toBe(200);
-    expect(
-      (await getWithChatEnv(R.chat(id), guestCommenter.cookie)).status,
-    ).toBe(200);
-    expect(
-      (
-        await getWithChatEnv(
-          `/api/v1/artifacts/${id}/chat/pictures/${chatPicId}`,
-          guestCommenter.cookie,
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (await getWithChatEnv(R.artifactAgents(id), guestCommenter.cookie))
-        .status,
+      (await get(R.artifactAgents(id), guestCommenter.cookie)).status,
     ).toBe(200);
 
     // 4. Capped Guest Editor ALLOWED to read comments, denied write
-    expect(
-      (await getWithChatEnv(R.comments(id), guestEditor.cookie)).status,
-    ).toBe(200);
+    expect((await get(R.comments(id), guestEditor.cookie)).status).toBe(200);
     expect((await postComment(id, guestEditor, "cannot post")).status).toBe(
       404,
     );
@@ -560,21 +498,7 @@ describe("Team member shared as Viewer on private vs team artifact, MCP, cross-p
     const teamId = await pub({ visibility: "team", comments: "everyone" });
     const hostId = await pub({ visibility: "private", comments: "everyone" });
 
-    const picId = await uploadPicture(privId, owner, "comment");
-    const chatPicId = await uploadPicture(privId, owner, "chat");
-    await api(
-      app,
-      R.chat(privId),
-      owner.cookie,
-      {
-        method: "POST",
-        body: {
-          text: "Private agent chat",
-          pictures: [{ pictureId: chatPicId }],
-        },
-      },
-      chatEnv,
-    );
+    const picId = await uploadPicture(privId, owner);
 
     // Start memberViewer as Commenter on privId so we can create an open ask &
     // answered decision for them, then downgrade to Viewer.
@@ -594,7 +518,7 @@ describe("Team member shared as Viewer on private vs team artifact, MCP, cross-p
     // Create two asks via owner's MCP client (addressed to memberViewer):
     // one stays open (and placed onto hostId), one memberViewer answers.
     const ownerPat = await createPat(E, owner.userId, "Owner Agent");
-    const ownerClient = await connect(ownerPat.token, { env: chatEnv });
+    const ownerClient = await connect(ownerPat.token, { env: E });
     let openAskThreadId = "";
     let openAskCommentId = "";
     let decidedThreadId = "";
@@ -690,34 +614,22 @@ describe("Team member shared as Viewer on private vs team artifact, MCP, cross-p
     );
 
     // REST denials on privId
-    expect(
-      (await getWithChatEnv(R.comments(privId), memberViewer.cookie)).status,
-    ).toBe(404);
+    expect((await get(R.comments(privId), memberViewer.cookie)).status).toBe(
+      404,
+    );
     expect(
       (
-        await getWithChatEnv(
+        await get(
           `/api/v1/artifacts/${privId}/pictures/${picId}`,
           memberViewer.cookie,
         )
       ).status,
     ).toBe(404);
+    expect((await get(R.askSlots(privId), memberViewer.cookie)).status).toBe(
+      404,
+    );
     expect(
-      (await getWithChatEnv(R.askSlots(privId), memberViewer.cookie)).status,
-    ).toBe(404);
-    expect(
-      (await getWithChatEnv(R.chat(privId), memberViewer.cookie)).status,
-    ).toBe(404);
-    expect(
-      (
-        await getWithChatEnv(
-          `/api/v1/artifacts/${privId}/chat/pictures/${chatPicId}`,
-          memberViewer.cookie,
-        )
-      ).status,
-    ).toBe(404);
-    expect(
-      (await getWithChatEnv(R.artifactAgents(privId), memberViewer.cookie))
-        .status,
+      (await get(R.artifactAgents(privId), memberViewer.cookie)).status,
     ).toBe(404);
 
     // Cross-page placed ask on hostId (where memberViewer IS Editor) must NOT leak privId's ask!
@@ -754,10 +666,10 @@ describe("Team member shared as Viewer on private vs team artifact, MCP, cross-p
       ),
     ).toBe(false);
 
-    // MCP tools: list_comments, get_comment_picture, list_chat, get_chat_picture DENIED;
+    // MCP tools: list_comments, get_comment_picture DENIED;
     // list_user_decisions must NOT return privId's decision.
     const pat = await createPat(E, memberViewer.userId, "Viewer Agent");
-    const client = await connect(pat.token, { env: chatEnv });
+    const client = await connect(pat.token, { env: E });
     try {
       expect(
         (await tool(client, "list_comments", { id: privId })).isError,
@@ -776,17 +688,6 @@ describe("Team member shared as Viewer on private vs team artifact, MCP, cross-p
           await tool(client, "get_comment_picture", {
             id: privId,
             pictureId: picId,
-          })
-        ).isError,
-      ).toBe(true);
-      expect((await tool(client, "list_chat", { id: privId })).isError).toBe(
-        true,
-      );
-      expect(
-        (
-          await tool(client, "get_chat_picture", {
-            id: privId,
-            pictureId: chatPicId,
           })
         ).isError,
       ).toBe(true);
@@ -887,7 +788,7 @@ describe("Security hardening regressions (#4201)", () => {
     await share(srcId, memberViewer.email, "viewer");
     await share(srcId, memberCommenter.email, "commenter");
 
-    const picId = await uploadPicture(srcId, owner, "comment");
+    const picId = await uploadPicture(srcId, owner);
     const tRes = await postComment(srcId, owner, "Confidential open thread", {
       pictures: [{ pictureId: picId }],
     });
@@ -1372,7 +1273,7 @@ describe("Security hardening regressions (#4201)", () => {
     // Comment pictures ALWAYS serve Cache-Control: private, no-store (including
     // anonymous public reads) so a browser cannot reuse cached bytes after a page
     // goes private or comments turn off (#4201).
-    const privPic = await uploadPicture(homeA, owner, "comment");
+    const privPic = await uploadPicture(homeA, owner);
     expect(
       (
         await postComment(homeA, owner, "With pic", {
@@ -1389,7 +1290,7 @@ describe("Security hardening regressions (#4201)", () => {
     expect(authedPicRes.headers.get("cache-control")).toBe("private, no-store");
 
     const pubId = await pub({ visibility: "public", comments: "everyone" });
-    const pubPic = await uploadPicture(pubId, owner, "comment");
+    const pubPic = await uploadPicture(pubId, owner);
     expect(
       (
         await postComment(pubId, owner, "Public pic", {

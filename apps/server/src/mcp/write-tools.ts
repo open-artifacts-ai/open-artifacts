@@ -31,7 +31,6 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "artifact_data_set",
   "artifact_data_update",
   "artifact_data_delete",
-  "post_chat",
   "create_comment_picture",
   "add_comment",
   "resolve_comment",
@@ -57,11 +56,9 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   "artifact_data_get",
   "artifact_data_list",
   "artifact_data_query",
-  "list_chat",
   "list_comments",
   "list_user_decisions",
   "get_comment_picture",
-  "get_chat_picture",
   "list_spaces",
   "github_get_pr",
   "github_get_checks",
@@ -91,9 +88,7 @@ export const READONLY_TOKEN_TOOLS: ReadonlySet<string> = new Set([
   "artifact_data_query",
   "get_folder",
   "list_spaces",
-  "list_chat",
   "get_comment_picture",
-  "get_chat_picture",
 ]);
 
 /** #1218/#3593: `/memory/mcp` tools that mutate state (enforced by bus mustLink/linkUnknown). */
