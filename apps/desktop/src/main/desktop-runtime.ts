@@ -5,6 +5,7 @@ import {
   CONNECTOR_DOCS_URLS,
   type ConnectorDocsId,
   type ConnectorId,
+  type DesktopAuthIssue,
   type HardenedWebPreferences,
   normalizeInstanceOrigin,
 } from "@oa/desktop-core";
@@ -338,6 +339,7 @@ export function createDesktopRuntime(
   // The native child sits above the entire renderer, including Sign In.
   let viewVisible = false;
   let signedIn = false;
+  let authIssue: DesktopAuthIssue | undefined;
   let offline = false;
   const pendingDecisions = 0;
   let pendingView: HostWebContentsViewAdapter | null = null;
@@ -568,16 +570,36 @@ export function createDesktopRuntime(
 
   const syncBoundsAndVisibility = (): void => {
     const activeId = tabManager.getTabBarSnapshot().activeTabId;
+    const active = tabManager.listTabs().find((tab) => tab.id === activeId);
     const bounds = computeContentViewBounds(opts.windowHost.getContentBounds());
     for (const [id, view] of viewsByTabId.entries()) {
       view.setBounds(bounds);
-      view.setVisible(viewVisible && id === activeId);
+      view.setVisible(
+        viewVisible &&
+          (!opts.hasWebSession || signedIn) &&
+          id === active?.id &&
+          !active.loadFailed,
+      );
     }
   };
 
   const tabManager = createTabManager({
     homeUrl: initialHomeUrl,
     deferHomeLoad: !!opts.hasWebSession,
+    onLoadStateChanged: () => {
+      if (stopped) return;
+      syncBoundsAndVisibility();
+      notifyStateChanged();
+    },
+    onLoginRedirect: (origin) => {
+      if (stopped || origin !== currentInstanceOrigin) return;
+      authIssue = "expired";
+      signedIn = false;
+      clearFlagPollTimer();
+      stopLiveSync();
+      syncBoundsAndVisibility();
+      notifyStateChanged();
+    },
     allowedInstanceOrigins: getAllowedInstanceOrigins,
     allowDevHttp: opts.allowDevHttp,
     localPreviewOrigin: opts.localPreviewOrigin,
@@ -769,26 +791,33 @@ export function createDesktopRuntime(
   // Renderer hydration and startup race. Share one restore, keeping only
   // its completion (never the decrypted PAT) for subsequent status reads.
   let restore: Promise<void> | undefined;
-  const restoreSession = async (): Promise<void> => {
-    if (signInGeneration !== 0 || stopped) return;
+  const restoreSession = async (generation: number): Promise<void> => {
+    if (stopped) return;
+    if (!opts.tokenStore.get(tokenKey)) return;
     if (opts.hasWebSession) {
-      if (!persistedOrigin || !opts.tokenStore.get(tokenKey)) return;
+      if (!opts.instanceConfigStore?.getInstanceOrigin()) return;
       if (!(await opts.hasWebSession(currentInstanceOrigin))) return;
-      if (signInGeneration !== 0 || stopped) return;
+      if (signInGeneration !== generation || stopped) return;
     }
     const token = await getStoredSessionToken();
-    if (!token || signInGeneration !== 0 || stopped) return;
+    if (signInGeneration !== generation || stopped) return;
+    if (!token) {
+      authIssue = "keychain_unavailable";
+      notifyStateChanged();
+      return;
+    }
+    authIssue = undefined;
     if (opts.hasWebSession) {
-      await wrappedTabManager.navigateHome(initialHomeUrl);
-      if (signInGeneration !== 0 || stopped) return;
+      await wrappedTabManager.navigateHome(`${currentInstanceOrigin}/`);
+      if (signInGeneration !== generation || stopped || authIssue) return;
     }
     signedIn = true;
     ensureFlagPollTimer();
     void startOrRefreshLiveSync(token);
   };
   const ensureRestored = () => {
-    restore ??= restoreSession().catch(() => {
-      // Unreadable profile, cookie jar or failed Home load. Keep Sign In available.
+    restore ??= restoreSession(signInGeneration).catch(() => {
+      // Keep native Sign In available if the profile cannot be read.
     });
     return restore;
   };
@@ -830,6 +859,7 @@ export function createDesktopRuntime(
     tokenKey,
     tabs: {
       list: () => wrappedTabManager.getTabBarSnapshot(),
+      retry: async (id) => signedIn && wrappedTabManager.retryTab(id),
       open: (url) => {
         const opened = wrappedTabManager.openTab(url);
         notifyStateChanged();
@@ -847,6 +877,22 @@ export function createDesktopRuntime(
       },
     },
     auth: {
+      getIssue: () =>
+        authIssue ??
+        (signedIn && tabManager.getTabBarSnapshot().homeTab.loadFailed
+          ? "unreachable"
+          : undefined),
+      retry: async () => {
+        if (signedIn)
+          return wrappedTabManager.retryTab(
+            tabManager.getTabBarSnapshot().homeTab.id,
+          );
+        if (authIssue !== "keychain_unavailable") return false;
+        restore = undefined;
+        await ensureRestored();
+        notifyStateChanged();
+        return signedIn;
+      },
       isSignedIn: async () => {
         if (signInGeneration === 0) await ensureRestored();
         return signedIn;
@@ -862,18 +908,27 @@ export function createDesktopRuntime(
         if (opts.hasWebSession && !result.webSessionCookie) {
           throw new Error("Sign-in failed: missing workspace session cookie");
         }
-        if (!(await opts.safeStorage.isEncryptionAvailable())) {
-          throw new Error("OS keychain encryption is unavailable");
-        }
         const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
           allowDevHttp: opts.allowDevHttp,
         });
-        const encrypted = await opts.safeStorage.encryptString(
-          result.sessionToken,
-        );
+        let encrypted: Buffer;
+        try {
+          if (!(await opts.safeStorage.isEncryptionAvailable()))
+            throw new Error("unavailable");
+          if (generation !== signInGeneration || stopped)
+            throw new Error(SIGN_IN_CANCELLED);
+          encrypted = await opts.safeStorage.encryptString(result.sessionToken);
+        } catch {
+          if (generation !== signInGeneration || stopped)
+            throw new Error(SIGN_IN_CANCELLED);
+          authIssue = "keychain_unavailable";
+          notifyStateChanged();
+          throw new Error("OS keychain encryption is unavailable");
+        }
         if (generation !== signInGeneration || stopped) {
           throw new Error(SIGN_IN_CANCELLED);
         }
+        authIssue = undefined;
         if (result.webSessionCookie) {
           await opts.onInstallSessionCookie?.(
             nextOrigin,
@@ -907,6 +962,7 @@ export function createDesktopRuntime(
         if (generation !== signInGeneration || stopped) {
           throw new Error(SIGN_IN_CANCELLED);
         }
+        if (authIssue) throw new Error("Workspace session expired");
         signedIn = true;
         ensureFlagPollTimer();
         notifyStateChanged();
@@ -923,6 +979,8 @@ export function createDesktopRuntime(
       onSignOut: async () => {
         signInGeneration += 1;
         signedIn = false;
+        authIssue = undefined;
+        syncBoundsAndVisibility();
         clearFlagPollTimer();
         stopLiveSync();
         await opts.onClearSessionCookies?.(currentInstanceOrigin);

@@ -436,6 +436,21 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await expect
         .poll(() => home(connected))
         .toEqual({ visible: true, url: `${mock.origin}/` });
+
+      // The session cookie still exists when the dashboard sends a
+      // revoked session back to web login. Restore the native sign-in UI.
+      await app.evaluate(async ({ BrowserWindow }, origin) => {
+        const child = BrowserWindow.getAllWindows()[0]?.contentView
+          .children[0] as unknown as {
+          webContents: { loadURL(url: string): Promise<void> };
+        };
+        await child.webContents.loadURL(`${origin}/sign-in?next=%2F`);
+      }, mock.origin);
+      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
+        { signedIn: false, instanceOrigin: mock.origin, issue: "expired" },
+      );
+      expect((await home(connected)).visible).toBe(false);
     } finally {
       if (app) await app.close();
       await mock.close();

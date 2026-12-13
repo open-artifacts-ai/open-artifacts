@@ -41,8 +41,10 @@ describe("main-process Desktop IPC router", () => {
         },
         close: () => true,
         activate: () => true,
+        retry: async () => false,
       },
       auth: {
+        retry: async () => false,
         startSignIn: async (origin) => ({
           authorizeUrl: `${origin}/auth/desktop/authorize`,
         }),
@@ -171,8 +173,10 @@ describe("main-process Desktop IPC router", () => {
         open: (url) => ({ id: "t1", url }),
         close: () => true,
         activate: () => true,
+        retry: async () => false,
       },
       auth: {
+        retry: async () => false,
         startSignIn: async () => ({ ok: true }),
         isSignedIn: () => false,
         getInstanceOrigin: () =>

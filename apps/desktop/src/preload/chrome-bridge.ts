@@ -39,10 +39,12 @@ export interface ChromeDesktopApi {
     readonly list: () => Promise<unknown>;
     readonly open: (url: string) => Promise<unknown>;
     readonly close: (tabId: string) => Promise<unknown>;
+    readonly retry?: (tabId: string) => Promise<unknown>;
     readonly activate: (tabId: string) => Promise<unknown>;
   };
   readonly auth: {
     readonly startSignIn: (instanceOrigin: string) => Promise<unknown>;
+    readonly retry?: () => Promise<unknown>;
     readonly cancelSignIn?: () => Promise<unknown>;
     readonly signOut: () => Promise<unknown>;
     readonly status: () => Promise<unknown>;
@@ -105,6 +107,7 @@ export function createChromeBridge(
   invoke: ChromeInvokeFn,
   subscribe: ChromeSubscribeFn = NOOP_SUBSCRIBE,
 ): Required<ChromeDesktopApi> & {
+  readonly tabs: Required<ChromeDesktopApi["tabs"]>;
   readonly auth: Required<ChromeDesktopApi["auth"]>;
   readonly connectors: Required<ChromeDesktopApi["connectors"]>;
   readonly folders: Required<ChromeDesktopApi["folders"]>;
@@ -117,6 +120,8 @@ export function createChromeBridge(
         invoke("tabs:open", { url: clampString(url, MAX_URL_LEN) }),
       close: (tabId: string) =>
         invoke("tabs:close", { tabId: clampString(tabId, MAX_ID_LEN) }),
+      retry: (tabId: string) =>
+        invoke("tabs:retry", { tabId: clampString(tabId, MAX_ID_LEN) }),
       activate: (tabId: string) =>
         invoke("tabs:activate", { tabId: clampString(tabId, MAX_ID_LEN) }),
     }),
@@ -128,6 +133,7 @@ export function createChromeBridge(
       cancelSignIn: () => invoke("auth:cancel-sign-in", {}),
       signOut: () => invoke("auth:sign-out", {}),
       status: () => invoke("auth:status", {}),
+      retry: () => invoke("auth:retry", {}),
     }),
     connectors: Object.freeze({
       detect: () => invoke("connectors:detect", {}),

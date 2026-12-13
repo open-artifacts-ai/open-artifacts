@@ -670,6 +670,26 @@ export async function bootElectronDesktop(
       mainWindow.contentView.addChildView(view);
       return {
         loadURL: (url) => view.webContents.loadURL(url),
+        onLoadFailure: (handler) => {
+          view.webContents.on(
+            "did-fail-load",
+            (_event, code, _description, _url, mainFrame) => {
+              if (mainFrame && code !== -3) handler();
+            },
+          );
+          view.webContents.on("render-process-gone", handler);
+        },
+        onNavigation: (handler) => {
+          view.webContents.on("did-navigate", (_event, url) =>
+            handler(String(url)),
+          );
+          view.webContents.on(
+            "did-navigate-in-page",
+            (_event, url, mainFrame) => {
+              if (mainFrame) handler(String(url));
+            },
+          );
+        },
         onWillNavigate: (handler) => {
           view.webContents.on("will-navigate", (e, url) =>
             handler(e as { preventDefault: () => void }, String(url)),

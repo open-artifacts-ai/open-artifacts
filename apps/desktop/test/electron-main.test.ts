@@ -511,7 +511,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(fakeSupervisor.stop).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["missing", "wrong", "denied", "unreachable", "valid"] as const)(
+  it.each([
+    "missing",
+    "wrong",
+    "denied",
+    "unreachable",
+    "expired",
+    "valid",
+  ] as const)(
     "restores Home only with a web session and readable desktop token (%s)",
     async (state) => {
       const mock = makeMockElectron();
@@ -524,9 +531,15 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         join(dir, "instance-origin.json"),
         JSON.stringify({ instanceOrigin }),
       );
+      const events = new Map<string, (...args: unknown[]) => void>();
+      let offline = state === "unreachable";
       const load = vi.fn(async (_url: string) => {
-        if (state === "unreachable")
-          throw new Error("net::ERR_CONNECTION_REFUSED");
+        if (state === "expired")
+          events.get("did-navigate")?.(
+            {},
+            `${instanceOrigin}/sign-in?next=%2F`,
+          );
+        if (offline) throw new Error("net::ERR_CONNECTION_REFUSED");
       });
       const visible = vi.fn();
       const View = mock.electron.WebContentsView;
@@ -534,6 +547,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         constructor(opts: ConstructorParameters<typeof View>[0]) {
           super(opts);
           this.webContents.loadURL = load;
+          this.webContents.on = (name, fn) => {
+            events.set(name, fn);
+          };
           this.setVisible = visible;
         }
       };
@@ -559,8 +575,9 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           };
         },
       };
+      let denied = state === "denied";
       const decrypt = vi.fn(async () => {
-        if (state === "denied") throw new Error("denied");
+        if (denied) throw new Error("denied");
         return { result: "old", shouldReEncrypt: false };
       });
       mock.electron.safeStorage.decryptStringAsync = decrypt;
@@ -579,6 +596,11 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         for (const result of results)
           expect(result).toEqual({
             signedIn: state === "valid",
+            ...(state === "unreachable" || state === "expired"
+              ? { issue: state }
+              : state === "denied"
+                ? { issue: "keychain_unavailable" }
+                : {}),
             instanceOrigin,
           });
         expect(get).toHaveBeenCalledWith(
@@ -588,12 +610,69 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           state === "missing" || state === "wrong" ? 0 : 1,
         );
         expect(load.mock.calls).toEqual(
-          state === "valid" || state === "unreachable"
+          state === "valid" || state === "unreachable" || state === "expired"
             ? [[`${instanceOrigin}/`]]
             : [],
         );
         expect(visible).not.toHaveBeenCalledWith(true);
-        expect(fetchFn).toHaveBeenCalledTimes(state === "valid" ? 1 : 0);
+        expect(fetchFn).toHaveBeenCalledTimes(
+          state === "valid" || state === "unreachable" ? 1 : 0,
+        );
+        if (state === "denied") {
+          denied = false;
+          expect(
+            await mock.ipcHandlers.get("auth:retry")?.(
+              {
+                sender: mock.webContentsObj,
+                senderFrame: { url: "app://desktop/", isMainFrame: true },
+              },
+              {},
+            ),
+          ).toEqual({ ok: true });
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          expect(mock.webContentsObj.send).toHaveBeenCalledWith(
+            "app:state-changed",
+            {},
+          );
+        }
+        if (state === "unreachable") {
+          offline = false;
+          await mock.ipcHandlers.get("tabs:retry")?.(
+            {
+              sender: mock.webContentsObj,
+              senderFrame: { url: "app://desktop/", isMainFrame: true },
+            },
+            { tabId: "tab_home" },
+          );
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          expect(load).toHaveBeenCalledTimes(2);
+          expect(decrypt).toHaveBeenCalledTimes(1);
+        }
+        if (state === "valid") {
+          events.get("did-fail-load")?.(
+            {},
+            -7,
+            "ERR_TIMED_OUT",
+            instanceOrigin,
+            false,
+          );
+          events.get("did-fail-load")?.(
+            {},
+            -3,
+            "ERR_ABORTED",
+            instanceOrigin,
+            true,
+          );
+          expect(await status()).toEqual({ signedIn: true, instanceOrigin });
+          events.get("render-process-gone")?.({}, { reason: "crashed" });
+          expect(await status()).toMatchObject({ issue: "unreachable" });
+          events.get("did-navigate")?.({}, `${instanceOrigin}/auth/login`);
+          expect(await status()).toEqual({
+            signedIn: false,
+            instanceOrigin,
+            issue: "expired",
+          });
+        }
       } finally {
         booted?.runtime.stop();
       }

@@ -2,6 +2,8 @@ import {
   type ConnectorDocsId,
   type ConnectorId,
   DESKTOP_IPC_CHANNELS,
+  type DesktopAuthIssue,
+  type DesktopAuthStatus,
   type DesktopIpcChannel,
   IpcValidationError,
   validateIpcRequest,
@@ -51,10 +53,13 @@ export interface DesktopIpcHandlers {
     open(url: string): unknown;
     close(tabId: string): unknown;
     activate(tabId: string): unknown;
+    retry(tabId: string): Promise<boolean>;
   };
   readonly auth: {
     startSignIn(instanceOrigin: string): Promise<unknown>;
     cancelSignIn?(): Promise<void> | void;
+    retry(): Promise<boolean>;
+    getIssue?(): DesktopAuthIssue | undefined;
     isSignedIn(): Promise<boolean> | boolean;
     getInstanceOrigin(): string | null;
     getSavedInstanceOrigin?(): string | null;
@@ -124,6 +129,12 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.tabs.open((validated as { url: string }).url);
       case "tabs:close":
         return opts.tabs.close((validated as { tabId: string }).tabId);
+      case "tabs:retry":
+        return {
+          ok: await opts.tabs.retry((validated as { tabId: string }).tabId),
+        };
+      case "auth:retry":
+        return { ok: await opts.auth.retry() };
       case "tabs:activate":
         return opts.tabs.activate((validated as { tabId: string }).tabId);
       case "auth:start-sign-in":
@@ -139,12 +150,14 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return { ok: true };
       case "auth:status": {
         const signedIn = await opts.auth.isSignedIn();
+        const issue = opts.auth.getIssue?.();
         return {
-          signedIn,
+          signedIn: signedIn && !issue,
+          ...(issue ? { issue } : {}),
           instanceOrigin: signedIn
             ? opts.auth.getInstanceOrigin()
             : (opts.auth.getSavedInstanceOrigin?.() ?? null),
-        };
+        } satisfies DesktopAuthStatus;
       }
       case "connectors:detect":
         return opts.connectors.detect();
