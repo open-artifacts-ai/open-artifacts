@@ -208,6 +208,10 @@ it("scopes blocks and coalesces updates without mutating earlier pages", () => {
 });
 it("opens only a sandboxed ticket, retries consent and reloads after save", async () => {
   let opens = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   const writes: unknown[] = [];
   server.use(
     http.get(path, () => list(accepted)),
@@ -216,6 +220,7 @@ it("opens only a sandboxed ticket, retries consent and reloads after save", asyn
     ),
     http.put(`${target}/network`, async ({ request }) => {
       writes.push(await request.json());
+      await gate;
       return writes.length === 1 ? error() : ok();
     }),
   );
@@ -227,6 +232,10 @@ it("opens only a sandboxed ticket, retries consent and reloads after save", asyn
   expect(el).toHaveAttribute("referrerpolicy", "no-referrer");
   expect(el).toHaveAttribute("src", `${frame}1`);
   await click("Save consent");
+  await screen.findByText("Enabling consent…");
+  expect(screen.queryByText("Consent saved")).toBeNull();
+  expect(el).toHaveAttribute("src", `${frame}1`);
+  release();
   await screen.findByText("Couldn’t save consent.");
   expect(opens).toBe(1);
   await click("Retry");

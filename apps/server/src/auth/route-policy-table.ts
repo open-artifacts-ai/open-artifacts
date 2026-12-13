@@ -1187,6 +1187,7 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
     user: "filtered by user ID and current comment access",
   },
   list_comments: art("comments.read"),
+  create_comment_picture: art("comments.write"),
   get_comment_picture: art("comments.read"),
   add_comment: art("comments.write"),
   resolve_comment: art("comments.write"),

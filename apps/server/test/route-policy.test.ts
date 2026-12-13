@@ -150,6 +150,8 @@ describe("enforcement", () => {
       Object.assign(args, { email: "z@y.com", role: "viewer" });
     if (name === "unshare_artifact") args.email = "z@y.com";
     if (name === "set_visibility") args.visibility = "public";
+    if (name === "create_comment_picture")
+      Object.assign(args, { type: "image/png", bytes: 1 });
     if (name === "add_comment") args.body = "hi";
     if (name === "get_comment_picture") args.pictureId = "AAAAAAAAAAAAAAAA";
     if (name === "resolve_comment") args.threadId = "AAAAAAAAAAAAAAAA";

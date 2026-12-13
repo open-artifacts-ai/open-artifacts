@@ -5,7 +5,9 @@ import {
   ArtifactSummarySchema,
   type AudienceFilter,
   type Folder,
+  type FolderChildren,
   FolderChildrenSchema,
+  type FolderDetail,
   FolderDetailSchema,
   FolderSchema,
   type FolderShareInput,
@@ -18,6 +20,7 @@ import {
   MergeFolderResultSchema,
   type MoveArtifactFolderInput,
   type MoveFolderInput,
+  type Page,
   PageSchema,
   R,
   type Share,
@@ -38,6 +41,7 @@ import { useEffect, useRef } from "react";
 import { z } from "zod";
 import { hasAccessChanges } from "../folders/accessSummary";
 import { api } from "./client";
+import { mapMatching, mapPages, useOptimisticMutation } from "./optimistic";
 import { qk } from "./queries";
 import { shouldRetry } from "./queryClient";
 import { useFlagState } from "./useFlag";
@@ -449,12 +453,53 @@ export function useCreateFolder() {
 
 /** Rename a folder. */
 export function useRenameFolder() {
-  const qc = useQueryClient();
-  return useMutation({
+  return useOptimisticMutation({
+    scope: "folder-names",
     mutationFn: ({ id, name }: { id: string; name: string }) =>
       api.send("PATCH", R.folder(id), { name }, FolderSchema),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: fk.all });
+    edit: (edit, { id, name }) => {
+      const matches = (item: { id: string }) => item.id === id;
+      const rename = (rows: Folder[], result?: Folder) =>
+        mapMatching(rows, matches, (row) => ({
+          ...row,
+          ...(result ?? { name }),
+        }));
+      edit<FolderDetail>(
+        ["folders", "detail"],
+        (folder, result) => {
+          const breadcrumb = mapMatching(folder.breadcrumb, matches, (row) => ({
+            ...row,
+            name: result?.name ?? name,
+          }));
+          if (!matches(folder) && breadcrumb === folder.breadcrumb)
+            return folder;
+          return {
+            ...folder,
+            ...(matches(folder) && (result ?? { name })),
+            breadcrumb,
+          };
+        },
+        true,
+      );
+      edit<{ pages: Page<Folder>[] } | Page<Folder>>(
+        ["folders", "top"],
+        (data, result) =>
+          mapPages<Page<Folder>>(data, (page) => {
+            const items = rename(page.items, result);
+            return items === page.items ? page : { ...page, items };
+          }),
+        true,
+      );
+      edit<{ pages: FolderChildren[] } | FolderChildren>(
+        fk.childrenAll,
+        (data, result) =>
+          mapPages<FolderChildren>(data, (page) => {
+            const folders = rename(page.folders, result);
+            return folders === page.folders ? page : { ...page, folders };
+          }),
+        true,
+      );
+      edit<Folder[]>(["folders", "picker"], rename, true);
     },
   });
 }
@@ -512,12 +557,21 @@ export function usePutFolderShare(folderId: string) {
 /** Remove a direct folder share. */
 export function useDeleteFolderShare(folderId: string) {
   const qc = useQueryClient();
-  return useMutation({
+  return useOptimisticMutation({
+    scope: `folder-shares:${folderId}`,
     mutationFn: (email: string) =>
       api.send("DELETE", R.folderShare(folderId, email), undefined),
+    edit: (edit, email) =>
+      edit<Share[]>(fk.shares(folderId), (rows) =>
+        rows.filter((s) => s.email !== email),
+      ),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: fk.shares(folderId) });
-      void qc.invalidateQueries({ queryKey: fk.all });
+      // Only direct shares are known locally. The server computes inherited access.
+      void qc.invalidateQueries({
+        queryKey: fk.all,
+        predicate: (q) =>
+          q.queryKey[1] !== "shares" || q.queryKey[3] === "inherited",
+      });
       void qc.invalidateQueries({ queryKey: ["artifacts"] });
       void qc.invalidateQueries({ queryKey: fk.artifactInheritedSharesAll });
     },

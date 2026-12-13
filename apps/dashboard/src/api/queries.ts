@@ -1,5 +1,7 @@
 import {
+  type ArtifactAgent,
   type ArtifactPatch,
+  type ArtifactSummary,
   ArtifactSummarySchema,
   AUDIT_WINDOW_HEADER,
   type AuditCategory,
@@ -21,12 +23,14 @@ import {
   BusRolesClearedSchema,
   BusRolesSchema,
   type CopyArtifactInput,
+  commentsSettingOf,
   DocVersionResultSchema,
   type GithubAppManifestInput,
   GithubAppViewSchema,
   GithubManifestStartViewSchema,
   type GithubRepoPatch,
   type GithubRepoPut,
+  type GithubRepoView,
   GithubRepoViewSchema,
   HandleAvailabilitySchema,
   type ListQueryInput,
@@ -44,14 +48,18 @@ import {
   type Onboarding,
   type OnboardingPatch,
   OnboardingSchema,
+  type Page,
   PageSchema,
   type PublishInput,
   PublishResultSchema,
   R,
   type RelinkAgentBody,
+  resolveDataWriters,
   SearchHitSchema,
+  type Settings,
   type SettingsPatch,
   SettingsSchema,
+  type Share,
   type ShareInput,
   ShareResultSchema,
   ShareSchema,
@@ -101,6 +109,7 @@ import {
   errorLink,
 } from "./errorCopy";
 import { keepLocal } from "./myOnboarding";
+import { mapMatching, mapPages, useOptimisticMutation } from "./optimistic";
 
 const failToast = (e: unknown, fallback: string) =>
   toast({
@@ -349,9 +358,9 @@ export const useToggleTokenGithubReads = () => {
   });
 };
 /** PATCH a grant's label (null clears it); the list shows the answer. */
-export const useLabelOAuthClient = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useLabelOAuthClient = () =>
+  useOptimisticMutation({
+    scope: "oauth-clients",
     mutationFn: (v: { grantId: string; label: string | null }) =>
       api.send(
         "PATCH",
@@ -359,17 +368,19 @@ export const useLabelOAuthClient = () => {
         { label: v.label },
         OAuthClientSchema,
       ),
-    onSuccess: (c) =>
-      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) =>
-        list?.map((x) => (x.grantId === c.grantId ? c : x)),
+    edit: (edit, v) =>
+      edit<OAuthClient[]>(qk.oauthClients, (list, result) =>
+        list.map((c) =>
+          c.grantId === v.grantId
+            ? (result ?? { ...c, label: v.label ?? undefined })
+            : c,
+        ),
       ),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
   });
-};
 /** PATCH an OAuth app grant's per-agent GitHub repo reads opt-in (#2619). */
-export const useToggleOAuthClientGithubReads = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useToggleOAuthClientGithubReads = () =>
+  useOptimisticMutation({
+    scope: "oauth-clients",
     mutationFn: (v: { grantId: string; githubReads: boolean }) =>
       api.send(
         "PATCH",
@@ -377,30 +388,18 @@ export const useToggleOAuthClientGithubReads = () => {
         { githubReads: v.githubReads },
         OAuthClientSchema,
       ),
-    onMutate: async (v) => {
-      await qc.cancelQueries({ queryKey: qk.oauthClients });
-      const prev = qc.getQueryData<OAuthClient[]>(qk.oauthClients);
-      if (prev) {
-        qc.setQueryData<OAuthClient[]>(
-          qk.oauthClients,
-          prev.map((c) =>
-            c.grantId === v.grantId ? { ...c, githubReads: v.githubReads } : c,
-          ),
-        );
-      }
-      return { prev };
-    },
-    onError: (e, _v, ctx) => {
-      if (ctx?.prev) qc.setQueryData(qk.oauthClients, ctx.prev);
-      failToast(e, "Couldn't update GitHub repo reads. Try again.");
-    },
-    onSuccess: (c) =>
-      qc.setQueryData<OAuthClient[]>(qk.oauthClients, (list) =>
-        list?.map((x) => (x.grantId === c.grantId ? c : x)),
+    edit: (edit, v) =>
+      edit<OAuthClient[]>(qk.oauthClients, (list, result) =>
+        list.map((c) =>
+          c.grantId === v.grantId
+            ? (result ?? { ...c, githubReads: v.githubReads })
+            : c,
+        ),
       ),
-    onSettled: () => qc.invalidateQueries({ queryKey: qk.oauthClients }),
+    onError: (e) =>
+      failToast(e, "Couldn't update GitHub repo reads. Try again."),
   });
-};
+
 export const useRevokeOAuthClient = () =>
   useInvalidating(
     (grantId: string) => api.send("DELETE", R.oauthClient(grantId), undefined),
@@ -472,9 +471,9 @@ export const useSaveGithubRepo = () => {
   });
 };
 
-export const usePatchGithubRepo = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const usePatchGithubRepo = () =>
+  useOptimisticMutation({
+    scope: "github-repos",
     mutationFn: (v: { repo: string; patch: GithubRepoPatch }) => {
       const [owner, name] = splitRepo(v.repo);
       return api.send(
@@ -484,15 +483,18 @@ export const usePatchGithubRepo = () => {
         GithubRepoViewSchema,
       );
     },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.githubRepos });
-    },
+    edit: (edit, v) =>
+      edit<GithubRepoView[]>(qk.githubRepos, (list, result) =>
+        list.map((repo) =>
+          repo.repo === v.repo ? (result ?? { ...repo, ...v.patch }) : repo,
+        ),
+      ),
+    onError: (e) => failToast(e, "Couldn't save the repository. Try again."),
   });
-};
 
-export const useSetGithubRepoAccess = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useSetGithubRepoAccess = () =>
+  useOptimisticMutation({
+    scope: "github-repos",
     mutationFn: (v: { repo: string; userIds: string[] }) => {
       const [owner, name] = splitRepo(v.repo);
       return api.send(
@@ -502,11 +504,16 @@ export const useSetGithubRepoAccess = () => {
         GithubRepoViewSchema,
       );
     },
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.githubRepos });
-    },
+    edit: (edit, v) =>
+      edit<GithubRepoView[]>(qk.githubRepos, (list, result) =>
+        list.map((repo) =>
+          repo.repo === v.repo
+            ? (result ?? { ...repo, allowedUserIds: v.userIds })
+            : repo,
+        ),
+      ),
+    onError: (e) => failToast(e, "Couldn't save the repository. Try again."),
   });
-};
 
 export const useDeleteGithubRepo = () =>
   useInvalidating(
@@ -822,12 +829,79 @@ export const useDocRestore = (id: string) =>
       api.send("POST", R.docRestore(id, v), undefined, DocVersionResultSchema),
     () => [...artifactKeys(id)(), qk.versions(id)],
   );
-export const usePatchArtifact = (id: string) =>
-  useInvalidating(
-    (patch: ArtifactPatch) =>
+function patchSummary(
+  old: ArtifactSummary,
+  patch: ArtifactPatch,
+): ArtifactSummary {
+  const { comments, capabilities, chatAgent: _agent, ...fields } = patch;
+  const writers =
+    resolveDataWriters(patch, patch.visibility ?? old.visibility) ??
+    old.dataWriters;
+  return {
+    ...old,
+    ...fields,
+    ...commentsSettingOf(comments),
+    capabilities: capabilities
+      ? { ...old.capabilities, ...capabilities }
+      : old.capabilities,
+    dataWriters: writers,
+    allowAnonymousWrites: writers === "viewers",
+  };
+}
+
+export const usePatchArtifact = (id: string) => {
+  const qc = useQueryClient();
+  return useOptimisticMutation({
+    scope: `artifact:${id}`,
+    mutationFn: (patch: ArtifactPatch) =>
       api.send("PATCH", R.artifact(id), patch, ArtifactSummarySchema),
-    artifactKeys(id),
-  );
+    edit: (edit, patch) => {
+      // PATCH omits GET-only fields such as the publishing agent.
+      const apply = (row: ArtifactSummary, result?: ArtifactSummary) =>
+        result
+          ? {
+              ...row,
+              ...result,
+              ...(patch.attachmentOnly === false && {
+                attachmentOnly: result.attachmentOnly ?? false,
+              }),
+            }
+          : patchSummary(row, patch);
+      edit<ArtifactSummary>(qk.artifact(id), apply);
+      type List = Page<ArtifactSummary>;
+      for (const key of [["artifacts"], ["folders", "children"]]) {
+        edit<List | { pages: List[] }>(
+          key,
+          (data, result) =>
+            mapPages<List>(data, (page) => {
+              const items = mapMatching(
+                page.items,
+                (row) => row.id === id,
+                (row) => apply(row, result),
+              );
+              return items === page.items ? page : { ...page, items };
+            }),
+          true,
+        );
+      }
+    },
+    onError: (e) => {
+      if (
+        e instanceof ApiClientError &&
+        e.code === "conflict" &&
+        qc.isMutating({ mutationKey: [`artifact:${id}`] }) === 1
+      )
+        void qc.invalidateQueries({ queryKey: qk.artifact(id), exact: true });
+    },
+    onSuccess: (_, patch) => {
+      // Promotion can add the page to a previously empty list.
+      if (patch.attachmentOnly === false || patch.archived !== undefined) {
+        void qc.invalidateQueries({ queryKey: ["artifacts"] });
+        void qc.invalidateQueries({ queryKey: ["folders", "children"] });
+      }
+    },
+  });
+};
 /** The caller navigates away, then drops `qk.artifact(id)` once its observers unmount. */
 export const useDeleteArtifact = (id: string) =>
   useInvalidating(
@@ -842,16 +916,33 @@ export const useCopyArtifact = (id: string) =>
     () => [["artifacts"]],
   );
 export const usePutShare = (id: string) =>
-  useInvalidating(
-    (input: ShareInput) =>
+  useOptimisticMutation({
+    scope: `shares:${id}`,
+    mutationFn: (input: ShareInput) =>
       api.send("PUT", R.shares(id), input, ShareResultSchema),
-    () => [qk.shares(id)],
-  );
+    edit: (edit, input) =>
+      edit<Share[]>(qk.shares(id), (rows, result) => {
+        const matches = (share: Share) =>
+          share.email.toLowerCase() === input.email.toLowerCase();
+        // Never synthesize a recipient or delivery status for a new invitation.
+        if (!rows.some(matches)) return result ? [...rows, result] : rows;
+        return rows.map((share) =>
+          matches(share)
+            ? { ...share, ...(result ?? { role: input.role ?? "editor" }) }
+            : share,
+        );
+      }),
+  });
 export const useDeleteShare = (id: string) =>
-  useInvalidating(
-    (email: string) => api.send("DELETE", R.share(id, email), undefined),
-    () => [qk.shares(id)],
-  );
+  useOptimisticMutation({
+    scope: `shares:${id}`,
+    mutationFn: (email: string) =>
+      api.send("DELETE", R.share(id, email), undefined),
+    edit: (edit, email) =>
+      edit<Share[]>(qk.shares(id), (rows) =>
+        rows.filter((s) => s.email !== email),
+      ),
+  });
 
 export const useInviteMember = () => {
   const qc = useQueryClient();
@@ -981,14 +1072,28 @@ export const useDismissNotice = () => {
   });
 };
 
-/** PATCH /me; the response is the new Me, so it replaces the cache. Errors are the caller's to show. */
+/** Profile errors are inline. Only the server can clear the first-login prompt. */
 export const useUpdateMe = () => {
   const qc = useQueryClient();
-  return useMutation({
+  return useOptimisticMutation({
+    scope: "account",
     mutationFn: (patch: MePatch) =>
       api.send("PATCH", R.me, patch, DashboardMeSchema),
-    onSuccess: (me) => {
-      qc.setQueryData(qk.me, me);
+    edit: (edit, patch) =>
+      edit<Me>(
+        qk.me,
+        (me, result) =>
+          result ?? {
+            ...me,
+            ...patch,
+            user: {
+              ...me.user,
+              ...(patch.displayName && { name: patch.displayName }),
+              ...(patch.handle && { handle: patch.handle }),
+            },
+          },
+      ),
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: qk.members });
     },
     onError: (error, patch) => {
@@ -1005,20 +1110,24 @@ export const useUpdateMe = () => {
   });
 };
 
-export const useUpdateSettings = () => {
-  const qc = useQueryClient();
-  return useMutation({
+export const useUpdateSettings = () =>
+  useOptimisticMutation({
+    scope: "account",
     mutationFn: (patch: SettingsPatch) =>
       api.send("PATCH", R.settings, patch, SettingsSchema),
-    onError: (e: unknown) => failToast(e, "Couldn't save settings"),
-    // Refetch rather than trust the response: untouched fields resync too.
-    onSettled: () =>
-      Promise.all([
-        qc.invalidateQueries({ queryKey: qk.settings }),
-        qc.invalidateQueries({ queryKey: qk.me }), // the sidebar shows the name
-      ]),
+    edit: (edit, patch) => {
+      edit<Settings>(
+        qk.settings,
+        (old, result) => result ?? { ...old, ...patch },
+      );
+      edit<Me>(qk.me, (me, result) => {
+        const { spaceManagerMappings: _mappings, ...instance } =
+          result ?? patch;
+        return { ...me, instance: { ...me.instance, ...instance } };
+      });
+    },
+    onError: (e) => failToast(e, "Couldn't save settings"),
   });
-};
 
 // Hosted M1 (packages/shared/HOSTED_CONTRACT.md). Only hosted pages call these.
 
@@ -1591,11 +1700,38 @@ export const useAuditLog = (params: AuditQueryParams, enabled = true) =>
 
 export const useRelinkAgent = (artifactId: string) => {
   const qc = useQueryClient();
-  return useMutation({
+  return useOptimisticMutation({
+    scope: `artifact:${artifactId}`,
     mutationFn: (body: RelinkAgentBody) =>
       api.send("PUT", R.artifactLinkedAgent(artifactId), body),
+    edit: (edit, { agentKey }) => {
+      const agent = qc
+        .getQueryData<ArtifactAgent[]>(["comment-agents", artifactId])
+        ?.find((a) => a.key === agentKey && a.owner === null);
+      if (agentKey !== null && !agent) return;
+      edit<ArtifactSummary>(qk.artifact(artifactId), (page) => ({
+        ...page,
+        linkedAgent: agent
+          ? {
+              key: agent.key,
+              name: agent.name,
+              me: true,
+              for: qc.getQueryData<Me>(qk.me)?.user.name ?? "Member",
+              linked: agent.linked,
+              product: agent.product,
+              appKind: agent.appKind,
+              animal: agent.animal,
+            }
+          : null,
+      }));
+    },
+    // The PUT returns 204. Fetch the server's resolved roster entry.
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: qk.artifact(artifactId) });
+      if (qc.isMutating({ mutationKey: [`artifact:${artifactId}`] }) === 1)
+        void qc.invalidateQueries({
+          queryKey: qk.artifact(artifactId),
+          exact: true,
+        });
     },
     onError: (e) => failToast(e, "Couldn't update the linked agent."),
   });

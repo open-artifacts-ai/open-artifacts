@@ -1,7 +1,6 @@
 import {
   INBOX_SEARCH_DEFAULT_LIMIT,
   INBOX_SEARCH_MAX_PAGE,
-  type InboxBulkBody,
   type InboxBulkResponse,
   InboxBulkResponseSchema,
   type InboxFacetKind,
@@ -28,8 +27,8 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { invalidateAllInbox } from "../foryou/api";
 import { ApiClientError, api } from "./client";
+import { beginTriage, type TriageInput } from "./inbox-optimistic";
 
 export type InboxSearchParams = {
   q: string;
@@ -282,11 +281,17 @@ export function useDeleteInboxFilter() {
  */
 export function useInboxBulkTriage() {
   const qc = useQueryClient();
-  return useMutation<InboxBulkResponse, unknown, InboxBulkBody>({
-    mutationFn: (body) =>
+  return useMutation<
+    InboxBulkResponse,
+    unknown,
+    TriageInput,
+    ReturnType<typeof beginTriage>
+  >({
+    mutationFn: ({ undoItems: _undoItems, ...body }) =>
       api.send("POST", R.inboxBulk, body, InboxBulkResponseSchema),
-    onSuccess: ({ action }) => {
-      invalidateAllInbox(qc, action === "snooze" || action === "unsnooze");
-    },
+    onMutate: (body) => beginTriage(qc, inboxSearchKeys.lists(), body),
+    onSuccess: (res, _body, ctx) => ctx.reconcile(res),
+    onError: (_error, _body, ctx) => ctx?.reconcile(),
+    onSettled: (_res, _error, _body, ctx) => ctx?.finish(),
   });
 }

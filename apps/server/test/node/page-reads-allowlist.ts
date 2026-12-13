@@ -60,7 +60,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     statements: {
       "art [cedeeaee104f] const art = ( action: PolicyAction, extra: Omit<Extra...": 2,
       "ROUTE_POLICY [559f7053a0b2] export const ROUTE_POLICY: Readonly<Record<string, Po...": 25,
-      "TOOL_POLICY [3dc7f5164da2] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
+      "TOOL_POLICY [b4f9edc46871] export const TOOL_POLICY: Readonly<Record<string, Pol...": 12,
     },
   },
   "billing/caps.ts": {
@@ -313,24 +313,24 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "prose",
     reason: "skill copy",
     statements: {
-      'renderSkillPartTemplate [49f76f4dd245] return `${header("Formats, uploads, sharing and error...': 1,
+      'renderSkillPartTemplate [cdaf917bbf4b] return `${header("Formats, uploads, sharing and error...': 1,
       'renderSkillPartTemplate [d9f5fcd4fad8] return `${header("Working with other agents")}## Work...': 1,
       "renderSkillPartTemplate [ca701ab763d9] const header = (title: string) => `# Open Artifacts (...": 1,
       'renderSkillPartTemplate [df5669aa5e18] return `${header("Live data and public interactive pa...': 1,
       'renderSkillPartTemplate [4dcdbc2df289] return `${header("Import artifacts from past chats")}...': 5,
-      "renderSkillPartTemplate [3e78ad0974f5] export function renderSkillPartTemplate( part: SkillP...": 1,
-      'renderSkillTemplate [1660a711dd78] return `--- name: ${T("name")} description: "Open Art...': 4,
-      "renderSkillTemplate [93e564edad5e] export function renderSkillTemplate(spaces = true): s...": 1,
+      "renderSkillPartTemplate [1308e0a5ea6e] export function renderSkillPartTemplate( part: SkillP...": 1,
+      'renderSkillTemplate [bf991fb98167] return `--- name: ${T("name")} description: "Open Art...': 4,
+      "renderSkillTemplate [77d46ea63e82] export function renderSkillTemplate(spaces = true): s...": 1,
     },
   },
   "mcp/skill.generated.ts": {
     tag: "prose",
     reason: "generated skill copy",
     statements: {
-      "SKILL_PART_TEMPLATES [cd116e9270c7] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
-      "SKILL_PART_TEMPLATES_NO_SPACES [8e588e1a71e8] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
-      "SKILL_TEMPLATE [c7e942ee7737] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
-      "SKILL_TEMPLATE_NO_SPACES [cc2a02fd854d] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
+      "SKILL_PART_TEMPLATES [21bfaaece983] export const SKILL_PART_TEMPLATES: Record<SkillPart, ...": 7,
+      "SKILL_PART_TEMPLATES_NO_SPACES [c41683fd85c7] export const SKILL_PART_TEMPLATES_NO_SPACES: Record<S...": 7,
+      "SKILL_TEMPLATE [993bc63bfe44] export const SKILL_TEMPLATE = `--- name: {{name}} des...": 2,
+      "SKILL_TEMPLATE_NO_SPACES [ca9e3eb063d0] export const SKILL_TEMPLATE_NO_SPACES = `--- name: {{...": 2,
     },
   },
   "mcp/skill.ts": {
@@ -406,7 +406,7 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
       "descriptionFor [f188b3ebf5fd] return d;": 1,
       'DESIGN_APPLY_RESULT [758289df856c] export const DESIGN_APPLY_RESULT = "Updated Design. I...': 2,
       "NO_SPACES_TEXT [88d9a4307cbf] export const NO_SPACES_TEXT: Readonly< Partial<Record...": 7,
-      'TOOL_DEFS [14f288de47c6] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
+      'TOOL_DEFS [275824ed79da] export const TOOL_DEFS = [ { name: "design_create", i...': 21,
       "toolConfig [3df257cf3810] return { title: d.annotations.title, description: des...": 4,
       "toolConfig [9d2236b5fc4b] const d = defOf(name);": 1,
       "toolConfig [fd6f2236bba6] export const toolConfig = <N extends ToolName>( name:...": 1,
@@ -824,7 +824,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       laterRows: 2,
-      recordLater: 3,
       sweepInboxLater: 2,
     },
   },

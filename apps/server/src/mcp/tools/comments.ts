@@ -9,6 +9,7 @@ import { placeAskSlot, removeAskSlot } from "../../services/ask-slots.js";
 import {
   getPicture,
   previewForAgent,
+  reservePicture,
 } from "../../services/comment-pictures.js";
 import { setCommentReaction } from "../../services/comment-reactions.js";
 import {
@@ -391,6 +392,22 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
   );
 
   server.registerTool(
+    "create_comment_picture",
+    toolConfig("create_comment_picture"),
+    ({ id, ...input }) =>
+      guard(async () => {
+        const { viewer } = await open(id, "comments.write");
+        if (viewer.guest)
+          throw new ApiError("forbidden", "Log in as a member to add pictures");
+        const picture = await reservePicture(env, t.user, id, input);
+        return ok(
+          `Picture ${picture.pictureId} reserved for artifact ${id}. PUT the bytes to ${picture.url} before ${picture.expiresAt}.`,
+          picture,
+        );
+      }),
+  );
+
+  server.registerTool(
     "get_comment_picture",
     toolConfig("get_comment_picture"),
     (i) =>
@@ -434,7 +451,12 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         !(await isOutsideMember(env, t.user.id))
           ? await mentionedHandles(env, i.body, i.id)
           : {};
-      const targets = { people: Object.keys(labels), personLabels: labels };
+      const extras = {
+        people: Object.keys(labels),
+        personLabels: labels,
+        pictures: i.pictures,
+        ...(i.ask ? { ask: i.ask } : {}),
+      };
       const opts = {
         moderator: viewer.moderator === true,
         after: {
@@ -462,8 +484,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
             viewer,
             i.body,
             {
-              ...targets,
-              ...(i.ask ? { ask: i.ask } : {}),
+              ...extras,
               ...(i.requestCommentId
                 ? { requestCommentId: i.requestCommentId }
                 : {}),
@@ -495,8 +516,7 @@ export function registerCommentTools(server: McpServer, t: ToolEnv): void {
         {
           anchor: i.anchor ?? { kind: "note" },
           body: i.body,
-          ...targets,
-          ...(i.ask ? { ask: i.ask } : {}),
+          ...extras,
         },
         opts,
       );

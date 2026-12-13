@@ -155,7 +155,7 @@ describe("instance settings", () => {
     fireEvent.change(input, { target: { value: "Renamed" } });
     // Server-side change to visibility while editing name.
     server.use(
-      http.get(`*${R.settings}`, () =>
+      http.patch(`*${R.settings}`, () =>
         HttpResponse.json({ name: "Renamed", defaultVisibility: "team" }),
       ),
     );

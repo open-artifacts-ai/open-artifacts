@@ -922,7 +922,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
+        if (
+          url === "https://a.example.com/api/v1/folders" &&
+          init?.method === "POST"
+        ) {
+          return Response.json({ id: "workspaceA" }, { status: 201 });
+        }
         if (url.startsWith("https://a.example.com/api/v1/artifacts")) {
+          expect(new URL(url).searchParams.get("folderId")).toBe("workspaceA");
           if (init?.signal) aListSignals.push(init.signal);
           await new Promise<void>((resolve) => {
             releaseAList = resolve;

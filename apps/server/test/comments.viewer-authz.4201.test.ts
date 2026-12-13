@@ -676,6 +676,15 @@ describe("Team member shared as Viewer on private vs team artifact, MCP, cross-p
       ).toBe(true);
       expect(
         (
+          await tool(client, "create_comment_picture", {
+            id: privId,
+            type: "image/png",
+            bytes: 1,
+          })
+        ).isError,
+      ).toBe(true);
+      expect(
+        (
           await tool(client, "get_comment_picture", {
             id: privId,
             pictureId: picId,

@@ -113,6 +113,14 @@ describe("must-link sessions (#3593)", () => {
       expect(c2.isError).toBe(true);
       expect(textOf(c2)).toMatch(/^not_linked: /);
 
+      const picture = await tool(bare, "create_comment_picture", {
+        id: (ok.structuredContent as { id: string }).id,
+        type: "image/png",
+        bytes: 1,
+      });
+      expect(picture.isError).toBe(true);
+      expect(textOf(picture)).toMatch(/^not_linked: /);
+
       // Reads are never refused, and nothing was written.
       const seen = await titles(bare);
       expect(seen).toContain("Linked write");

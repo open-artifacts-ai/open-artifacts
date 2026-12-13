@@ -246,7 +246,6 @@ function AccessSwitch() {
             label="Space managers can map groups"
             describedBy="oa-spaces-access-hint"
             checked={on}
-            disabled={update.isPending}
             onChange={(next) => update.mutate({ spaceManagerMappings: next })}
           />
         </WriteLock>

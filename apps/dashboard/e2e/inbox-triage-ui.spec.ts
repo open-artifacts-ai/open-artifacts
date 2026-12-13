@@ -236,7 +236,7 @@ async function checkAxe(page: Page) {
   expect(violations, violations.join("\n")).toEqual([]);
 }
 
-async function mockTriageEnv(page: Page) {
+async function mockTriageEnv(page: Page, gate?: Promise<void>) {
   let items: InboxSearchItem[] = structuredClone([
     LIVE_1,
     LIVE_2,
@@ -263,7 +263,10 @@ async function mockTriageEnv(page: Page) {
       const me = structuredClone(fixtures.me);
       me.flags[INBOX_SEARCH_V2_FLAG] = true;
       me.flags["folders.enabled"] = true;
-      me.inbox = { needsYou: items.length, unreadUpdates: 2 };
+      me.inbox = {
+        needsYou: items.filter((i) => !i.snoozed).length,
+        unreadUpdates: 2,
+      };
       return route.fulfill({ json: me });
     }
 
@@ -399,6 +402,7 @@ async function mockTriageEnv(page: Page) {
     if (url.pathname === R.inboxBulk && method === "POST") {
       const body = req.postDataJSON() as InboxBulkBody;
       bulkCalls.push(body);
+      await gate;
       if (body.action === "done" && body.itemIds) {
         const drop = new Set(body.itemIds);
         items = items.filter((i) => !drop.has(i.id));
@@ -437,6 +441,75 @@ for (const vp of [
   { width: 390, height: 844, label: "mobile-390" },
 ]) {
   for (const theme of ["light", "dark"] as const) {
+    test(`safe checkbox target and pending snooze at ${vp.label} ${theme}`, async ({
+      page,
+    }) => {
+      await page.clock.setFixedTime(FIXED_NOW);
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      let release = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { bulkCalls } = await mockTriageEnv(page, gate);
+      await page.goto("/inbox?mock=off");
+      const rows = page.locator("[data-inbox-search-row]");
+      const first = rows.first();
+      const link = first.locator(".oa-ib-row-link");
+      const hit = first.locator(".oa-ib-chk-wrap");
+      await link.hover();
+      await expect(link).toHaveCSS("text-decoration-line", "underline");
+      await checkNoOverflow(page, vp.width);
+      await saveShot(page, `title-${vp.label}-${theme}`);
+      const box = await hit.boundingBox();
+      expect(box?.width).toBeGreaterThanOrEqual(40);
+      expect(box?.height).toBeGreaterThanOrEqual(
+        ((await first.boundingBox())?.height ?? 0) - 1,
+      );
+      await hit.click({ position: { x: 3, y: 3 } });
+      await first
+        .locator(".oa-ib-row-meta")
+        .click({ position: { x: 2, y: 2 } });
+      await first.click({ position: { x: 60, y: 2 } });
+      await expect(first.locator("input")).toBeChecked();
+      await rows
+        .nth(1)
+        .locator(".oa-ib-chk-wrap")
+        .click({ position: { x: 3, y: 3 }, modifiers: ["Shift"] });
+      await expect(page.locator("[data-inbox-bulk-count]")).toHaveText(
+        "2 selected",
+      );
+      await saveShot(page, `range-${vp.label}-${theme}`);
+      const refreshed = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return (
+          bulkCalls.length === 2 &&
+          url.pathname === R.inboxSearch &&
+          !url.searchParams.has("q") &&
+          response.ok()
+        );
+      });
+      try {
+        await page.locator("[data-inbox-bulk-snooze]").click();
+        await page
+          .locator('[data-inbox-snooze-menu] [data-inbox-snooze-option="4h"]')
+          .click();
+        await expect.poll(() => bulkCalls.length).toBe(1);
+        await expect(rows).toHaveCount(1);
+        await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+        await saveShot(page, `pending-${vp.label}-${theme}`);
+        await first.locator("input").check();
+        await page.locator("[data-inbox-bulk-done]").click();
+        await expect.poll(() => bulkCalls.length).toBe(2);
+        await expect(rows).toHaveCount(0);
+      } finally {
+        release();
+      }
+      await refreshed;
+      expect(bulkCalls.map((c) => c.action)).toEqual(["snooze", "done"]);
+      await expect(rows).toHaveCount(0);
+    });
+
     test(`saved filters, bulk triage bar, snooze menu, and group select at ${vp.label} ${theme}`, async ({
       page,
     }) => {

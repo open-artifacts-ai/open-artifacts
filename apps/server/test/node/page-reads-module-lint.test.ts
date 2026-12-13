@@ -270,6 +270,7 @@ const API = [
   "reconcileUserWords",
   "recheck",
   "recordFolderMoveConfirm",
+  "recordInboxLaterKeys",
   "recordMemoryAlwaysOnProposal",
   "refuseMemoryWrite",
   "rejectMemoryAlwaysOnProposal",

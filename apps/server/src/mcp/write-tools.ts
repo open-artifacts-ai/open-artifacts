@@ -31,6 +31,7 @@ export const WRITE_TOOLS: ReadonlySet<string> = new Set([
   "artifact_data_set",
   "artifact_data_update",
   "artifact_data_delete",
+  "create_comment_picture",
   "add_comment",
   "resolve_comment",
   "withdraw_ask",

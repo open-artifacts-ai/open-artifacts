@@ -255,7 +255,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   query_too_large: 400,
   /** A bus follow() past FOLLOW_LIMIT follows for one member (#1292): unfollow first. */
   follow_limit: 409,
-  /** POST R.meInboxLater on an item already deferred once. */
+  /** Older servers refused a second deferral. */
   later_used: 409,
   /** GET R.mePushKey on a server with no push key configured. */
   push_unavailable: 404,

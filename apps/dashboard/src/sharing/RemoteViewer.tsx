@@ -1,27 +1,67 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { ChevronLeft, FileText, Globe, Lock, ShieldOff } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { ApiClientError } from "../api/client";
-import { consent, host, type Incoming, openPage } from "./api";
+import { useConfirmedData, useOptimisticMutation } from "../api/optimistic";
+import {
+  consent,
+  host,
+  type InboxPage,
+  type Incoming,
+  inboxKey,
+  networkKey,
+  openPage,
+  sameSender,
+} from "./api";
 import { Bars, Retry, Role } from "./Pieces";
 
 type Props = {
   row: Incoming;
   back: () => void;
   hide: () => Promise<void>;
-  saved: (allow: boolean) => Promise<void>;
+  uid: string;
 };
-export function RemoteViewer({ row, back, hide, saved }: Props) {
+export function RemoteViewer({ row, back, hide, uid }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = dialog.current;
     el?.showModal();
     return () => el?.close();
   }, []);
+  const client = useQueryClient();
+  const change = useOptimisticMutation({
+    scope: `network:${uid}:${row.issuer}:${row.sender}`,
+    mutationFn: (allow: boolean) => consent(row.id, allow),
+    edit: (edit, allow) =>
+      edit<InfiniteData<InboxPage>>(inboxKey(uid), (data) => ({
+        ...data,
+        pages: data.pages.map((page) => ({
+          ...page,
+          items: page.items.map((item) =>
+            sameSender(item, row) ? { ...item, network: allow } : item,
+          ),
+        })),
+      })),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: networkKey(uid) });
+    },
+  });
+  // Keep the existing sandboxed ticket until the server confirms the change.
+  const confirmed = useConfirmedData<InfiniteData<InboxPage>>(inboxKey(uid));
+  const verified =
+    confirmed?.pages
+      .flatMap((page) => page.items)
+      .find((item) => item.id === row.id)?.network ?? row.network;
+  const saving = change.isPending || verified !== row.network;
   // A frame ticket is single-view state. Never reuse one across opens or
   // consent changes, and never attach the local artifact bridge.
   const open = useQuery({
-    queryKey: ["xshare-frame", row.id, row.network],
+    queryKey: ["xshare-frame", row.id, verified],
     gcTime: 0,
     retry: false,
     queryFn: ({ signal }) => openPage(row.id, signal),
@@ -29,19 +69,13 @@ export function RemoteViewer({ row, back, hide, saved }: Props) {
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   });
-  const change = useMutation({
-    mutationFn: async (allow: boolean) => {
-      await consent(row.id, allow);
-      await saved(allow);
-    },
-  });
   const remove = useMutation({ mutationFn: hide, onSuccess: back });
   const revoked =
     row.state === "revoked" ||
     (open.error instanceof ApiClientError && open.error.status === 404);
   const source = host(row.issuer);
   const who = row.sender;
-  const allowed = row.network;
+  const allowed = change.isPending ? change.variables : row.network;
   const toggle = () => change.mutate(!allowed);
   const ticket = revoked ? undefined : open.data;
   const fullscreen = () => {
@@ -92,10 +126,16 @@ export function RemoteViewer({ row, back, hide, saved }: Props) {
                   <button
                     type="button"
                     className="btn sm"
-                    disabled={change.isPending || change.isError}
+                    disabled={saving || change.isError}
                     onClick={toggle}
                   >
-                    {allowed ? "Consent saved" : "Outbound network off"}
+                    {saving
+                      ? allowed
+                        ? "Enabling consent…"
+                        : "Disabling consent…"
+                      : allowed
+                        ? "Consent saved"
+                        : "Outbound network off"}
                   </button>
                 )}
                 <span className="btn sm">
@@ -121,16 +161,20 @@ export function RemoteViewer({ row, back, hide, saved }: Props) {
                 <strong>
                   {!who
                     ? "Sender unavailable"
-                    : allowed
-                      ? "Network preference saved"
-                      : "Outbound network off"}
+                    : saving
+                      ? "Saving network preference"
+                      : allowed
+                        ? "Network preference saved"
+                        : "Outbound network off"}
                   .
                 </strong>{" "}
                 {!who
                   ? "Network consent needs a verified sender. External media stays blocked."
-                  : allowed
-                    ? `Your preference is saved for pages from ${who} on ${source}. External media stays blocked in this viewer.`
-                    : `External media is blocked. Saving a preference for ${who} on ${source} will not load it in this viewer.`}
+                  : saving
+                    ? "External media stays blocked in this viewer."
+                    : allowed
+                      ? `Your preference is saved for pages from ${who} on ${source}. External media stays blocked in this viewer.`
+                      : `External media is blocked. Saving a preference for ${who} on ${source} will not load it in this viewer.`}
               </span>
             </div>
             {who &&
@@ -153,10 +197,10 @@ export function RemoteViewer({ row, back, hide, saved }: Props) {
                   <button
                     type="button"
                     className={`btn sm${allowed ? "" : " accent"}`}
-                    disabled={change.isPending}
+                    disabled={saving}
                     onClick={toggle}
                   >
-                    {change.isPending ? (
+                    {saving ? (
                       <span className="x-wait">Saving</span>
                     ) : allowed ? (
                       "Turn off consent"

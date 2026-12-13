@@ -9,7 +9,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
     vi.useRealTimers();
   });
 
-  it("parses real ArtifactSummarySchema (currentVersion, title, format), sets scope=mine when unbound, rejects unsafe paths, and throws on truncated listings", async () => {
+  it("parses real ArtifactSummarySchema (currentVersion, title, format), refuses unbound listings, rejects unsafe paths, and throws on truncated listings", async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const fetchFn = vi.fn(
       async (input: string | URL | Request, init?: RequestInit) => {
@@ -83,13 +83,19 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
       }),
     ).rejects.toThrow(/Disallowed/i);
 
-    // Unbound folder requests scope=mine so shared/team artifacts are excluded.
+    await expect(
+      client.listRemoteFiles({
+        instanceOrigin: "https://artifacts.example.com",
+        remoteFolderId: null,
+      }),
+    ).rejects.toThrow(/workspace folder/);
+    expect(fetchFn).not.toHaveBeenCalled();
     const listed = await client.listRemoteFiles({
       instanceOrigin: "https://artifacts.example.com",
-      remoteFolderId: null,
+      remoteFolderId: "fld_1",
     });
 
-    expect(listed).toEqual([
+    expect(listed).toMatchObject([
       {
         artifactId: "art_1",
         relPath: "notes/plan.md",
@@ -119,7 +125,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
       },
       {
         artifactId: "art_renamed",
-        relPath: null,
+        relPath: "Q3 Plan.md",
         format: "doc",
         remoteFormat: "markdown",
         version: 3,
@@ -136,13 +142,13 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         deleted: undefined,
       },
     ]);
-    expect(calls[0]?.url).toContain("scope=mine");
+    expect(calls[0]?.url).toContain("folderId=fld_1");
     expect(calls[0]?.init?.redirect).toBe("error");
     expect(
       (calls[0]?.init?.headers as Record<string, string>)?.Authorization,
     ).toBe("Bearer oat_secret_token");
 
-    // Truncated listing (>20 pages with non-null nextCursor) throws instead of returning a partial list.
+    // A repeated cursor must never turn a partial listing into deletions.
     const endlessClient = createHttpRemoteSyncClient({
       getToken: () => "oat_secret_token",
       fetchFn: vi.fn(
@@ -170,7 +176,80 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         instanceOrigin: "https://artifacts.example.com",
         remoteFolderId: "fld_1",
       }),
-    ).rejects.toThrow(/truncated/i);
+    ).rejects.toThrow(/cursor/i);
+  });
+
+  it("follows opaque cursors through 2,501 items with the same folder on every request", async () => {
+    let offset = 0;
+    const client = createHttpRemoteSyncClient({
+      getToken: () => "test",
+      fetchFn: async (input) => {
+        const q = new URL(String(input)).searchParams;
+        expect(q.get("folderId")).toBe("dedicated");
+        expect(q.get("cursor")).toBe(offset ? `opaque +/${offset}` : null);
+        const items = Array.from(
+          { length: Math.min(100, 2501 - offset) },
+          () => {
+            const id = String(++offset);
+            return {
+              id,
+              title: `${id}.txt`,
+              access: offset === 1 ? "manager" : "owner",
+              currentVersion: 1,
+              format: "code",
+            };
+          },
+        );
+        return Response.json({
+          items,
+          nextCursor: offset < 2501 ? `opaque +/${offset}` : null,
+        });
+      },
+    });
+    const result = await client.listRemoteFiles({
+      instanceOrigin: "https://example.test",
+      remoteFolderId: "dedicated",
+    });
+    expect(result).toHaveLength(2501);
+    expect(result[0].owned).toBe(false);
+    expect(result.at(-1)).toMatchObject({ artifactId: "2501", owned: true });
+  });
+
+  it("titles a new document by filename and rejects unbound or conflict uploads before reserving bytes", async () => {
+    const fetchFn = vi.fn(
+      async (_input: string | URL | Request, _init?: RequestInit) =>
+        Response.json({ id: "hello", version: 1 }),
+    );
+    const client = createHttpRemoteSyncClient({
+      getToken: () => "test",
+      fetchFn,
+    });
+    const input = {
+      instanceOrigin: "https://example.test",
+      remoteFolderId: "folder",
+      artifactId: null,
+      relPath: "sub/My plan.md",
+      format: "doc",
+      bytes: Buffer.from("# Body"),
+      expectedVersion: null,
+    } as const;
+    await expect(
+      client.publishFile({ ...input, remoteFolderId: null }),
+    ).rejects.toThrow(/workspace folder/);
+    await expect(
+      client.publishFile({
+        ...input,
+        relPath: "plan (conflict 2026-12-10 15-12).pdf",
+        format: "pdf",
+      }),
+    ).rejects.toThrow(/conflict/i);
+    expect(fetchFn).not.toHaveBeenCalled();
+    await client.publishFile(input);
+    expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toMatchObject({
+      title: "My plan",
+      folderId: "folder",
+      visibility: "private",
+    });
   });
 
   it("downloads version files using real VersionInfo.entry (never hardcoding index.md) and enforces 25 MB LIMITS.fileBytes cap", async () => {
@@ -318,7 +397,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
       instanceOrigin: "https://artifacts.example.com",
       remoteFolderId: "fld_1",
       artifactId: null,
-      relPath: "deck.pdf",
+      relPath: "reports/deck.pdf",
       format: "pdf",
       bytes: Buffer.from("%PDF-1.4"),
       expectedVersion: null,
@@ -329,6 +408,8 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
     );
     expect(createCall?.json).toMatchObject({
       id: "art_reserved_1",
+      title: "deck.pdf",
+      visibility: "private",
       folderId: "fld_1",
       format: "pdf",
     });
@@ -351,6 +432,7 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
         s.url.endsWith("/api/v1/artifacts/art_existing/versions"),
     );
     expect(updateCall?.json?.folderId).toBeUndefined();
+    expect(updateCall?.json?.title).toBeUndefined();
     expect(updateCall?.json?.expectedVersion).toBe(1);
     expect(updateCall?.json?.format).toBe("markdown");
 

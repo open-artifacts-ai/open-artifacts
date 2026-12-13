@@ -59,6 +59,7 @@ export const TOOLS = [
   "artifact_data_delete",
   "list_comments",
   "list_user_decisions",
+  "create_comment_picture",
   "get_comment_picture",
   "add_comment",
   "react_to_comment",

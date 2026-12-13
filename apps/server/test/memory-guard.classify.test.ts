@@ -178,6 +178,7 @@ describe("memory guard tool classification (#1218)", () => {
       "artifact_data_update",
       "artifact_data_delete",
       "create_upload",
+      "create_comment_picture",
       "edit_doc",
       "design_apply",
       "design_undo",

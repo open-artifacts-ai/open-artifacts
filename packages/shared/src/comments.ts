@@ -871,6 +871,7 @@ export type GetCommentPictureInput = z.infer<
 export const AddCommentInputSchema = z.strictObject({
   id: IdSchema,
   body: z.string(),
+  pictures: pictureRefs,
   threadId: IdSchema.optional(),
   anchor: anchorInputSchema.optional(),
   /** Turns the comment into an ask (#1535): owner and editors only. */

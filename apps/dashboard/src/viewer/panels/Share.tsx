@@ -322,6 +322,7 @@ function ShareV1({
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
+  const roleChange = usePutShare(id);
   const del = useDeleteShare(id);
   // A 409 on a visibility change: the choice reverts to the server's value.
   const [conflict, setConflict] = useState(false);
@@ -453,14 +454,15 @@ function ShareV1({
       : null;
 
   const save = (p: ArtifactPatch) =>
-    patch.mutate(p, { onError: (e) => fail(e, "Couldn't save") });
+    void patch.mutateAsync(p).catch((e) => fail(e, "Couldn't save"));
   // One request per action: a double click or Enter can't send two.
+  const visibility = usePatchArtifact(id);
   const visOnce = useSingleFlight();
   const inviteOnce = useSingleFlight();
   const removeOnce = useSingleFlight();
   const commitVisibility = (v: Visibility) =>
     visOnce((done) =>
-      patch.mutate(
+      visibility.mutate(
         { visibility: v },
         {
           onSettled: done,
@@ -624,7 +626,7 @@ function ShareV1({
                         : `oa-access-${v}-line`
                     }
                     className="mt-[3px] size-[14px] flex-none accent-[var(--oa-accent)] outline-none"
-                    onChange={() => !patch.isPending && setPending(v)}
+                    onChange={() => !visibility.isPending && setPending(v)}
                   />
                   <span className="flex min-w-0 flex-col">
                     <span
@@ -671,8 +673,8 @@ function ShareV1({
             <Button
               size="sm"
               className={CONTROL}
-              disabled={patch.isPending}
-              aria-busy={patch.isPending || undefined}
+              disabled={visibility.isPending}
+              aria-busy={visibility.isPending || undefined}
               // #2509: Anyone with the link applies like the others, with no confirm.
               onClick={() => commitVisibility(staged)}
             >
@@ -682,7 +684,7 @@ function ShareV1({
               variant="ghost"
               size="sm"
               className={CONTROL}
-              disabled={patch.isPending}
+              disabled={visibility.isPending}
               onClick={() => setPending(null)}
             >
               Cancel
@@ -882,10 +884,9 @@ function ShareV1({
                 label={`Role for ${s.email}`}
                 value={s.role}
                 onChange={(r) =>
-                  put.mutate(
-                    { email: s.email, role: r },
-                    { onError: (x) => failShare(x, "Couldn't change role") },
-                  )
+                  void roleChange
+                    .mutateAsync({ email: s.email, role: r })
+                    .catch((x) => failShare(x, "Couldn't change role"))
                 }
                 onRemove={() =>
                   removeOnce((done) =>
@@ -1036,11 +1037,7 @@ function ShareV1({
       {/* Absent: a server without comments (older than #1496). */}
       {artifact.comments !== undefined && (
         <section>
-          <CommentsChoice
-            artifact={artifact}
-            disabled={!vis || patch.isPending}
-            onSave={save}
-          />
+          <CommentsChoice artifact={artifact} disabled={!vis} onSave={save} />
         </section>
       )}
 
@@ -1058,7 +1055,7 @@ function ShareV1({
                 describedBy={`oa-cap-${k}-hint`}
                 label={label}
                 checked={artifact.capabilities[k]}
-                disabled={!vis || patch.isPending}
+                disabled={!vis}
                 onCheckedChange={(on) => setCap(k, on)}
               />
               <small id={`oa-cap-${k}-hint`} className="oa-muted">
@@ -1101,7 +1098,6 @@ function ShareV1({
                 onValueChange={(w) =>
                   w &&
                   w !== artifact.dataWriters &&
-                  !patch.isPending &&
                   save({ dataWriters: w as DataWriters })
                 }
               >
@@ -1109,7 +1105,6 @@ function ShareV1({
                   <ToggleGroupItem
                     key={o.value}
                     value={o.value}
-                    disabled={patch.isPending}
                     className={`px-[var(--oa-space-3)] ${CONTROL}`}
                   >
                     {o.label}

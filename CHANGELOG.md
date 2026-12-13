@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.478.7](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.6...v0.478.7) (2026-12-13)
+
+
+### Bug Fixes
+
+* **inbox:** make selection safe, apply triage immediately and support repeat snoozes ([#4667](https://github.com/open-artifacts-ai/open-artifacts/issues/4667)) ([57725ca](https://github.com/open-artifacts-ai/open-artifacts/commit/57725ca1cc1274340bd3d974f00c6fb82ab460a4))
+* **local-sync:** isolate synced folders and preserve page history on rename ([#4654](https://github.com/open-artifacts-ai/open-artifacts/issues/4654)) ([4e92cf9](https://github.com/open-artifacts-ai/open-artifacts/commit/4e92cf9650e2f05b0a165a29048c939f75ae6b42))
+
 ## [0.478.6](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.5...v0.478.6) (2026-12-13)
 
 
