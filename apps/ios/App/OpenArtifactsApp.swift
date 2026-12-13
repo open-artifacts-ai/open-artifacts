@@ -185,16 +185,13 @@ struct OpenArtifactsApp: App {
       return
     }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
-    let creds = credentialStore
     let origin = ws.address.origin
     let env = StudioEnvironment(
       source: client,
       // The capsule shows the host even when the workspace has a name.
       workspaceLabel: ws.address.host,
       workspaceOrigin: origin,
-      thumbnailLoader: ThumbnailLoader(origin: origin) {
-        try? await creds.load(for: origin)?.accessToken
-      }
+      thumbnailLoader: ThumbnailLoader(client: client)
     )
     env.showWorkspacesAction = { [router] in router.switcherShown = true }
     studio = env
@@ -223,7 +220,7 @@ struct OpenArtifactsApp: App {
       workspaceLabel: DemoDataSource.workspaceLabel,
       workspaceOrigin: origin,
       deviceLabel: DemoDataSource.deviceLabel,
-      thumbnailLoader: ThumbnailLoader(origin: origin) { nil }
+      thumbnailLoader: ThumbnailLoader(client: nil)
     )
     env.tab = screen.hasPrefix("inbox") || screen.hasPrefix("signin") ? .inbox : screen == "settings" ? .settings : .library
     env.showWorkspacesAction = { [router] in router.switcherShown = true }
