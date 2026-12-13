@@ -315,7 +315,7 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     );
   });
 
-  it("ships minimal macOS entitlements, Windows 11 NSIS packaging config, and valid static icons", () => {
+  it("ships minimal macOS entitlements and Windows 11 NSIS packaging config", () => {
     const entitlements = readFileSync(
       join(DESKTOP_ROOT, "packaging", "entitlements.mac.plist"),
       "utf8",
@@ -340,31 +340,52 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     expect(winYml).toContain(`appId: ${MAC_BUNDLE_ID}`);
     expect(winYml).toContain(`- ${MAC_PROTOCOL_SCHEME}`);
     expect(winYml).toContain("target: nsis");
+    expect(winYml).toContain("icon: packaging/icons/icon.ico");
     expect(winYml).toContain("resources/runtime/oa-bus.mjs");
 
     // Packaged app package.json uses ESM and points at self-contained electron-main.mjs.
     const appPkg = buildPackagedAppPackageJson("0.424.0");
     expect(appPkg.type).toBe("module");
     expect(appPkg.main).toBe("./dist/main/electron-main.mjs");
+  });
 
-    // Static brand icons exist with valid PNG / ICO headers.
-    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
-    for (const rel of [
-      "resources/icons/tray-iconTemplate.png",
-      "resources/icons/tray-iconTemplate@2x.png",
-      "resources/icons/tray-icon.png",
-      "packaging/icons/icon.png",
-    ]) {
-      const buf = readFileSync(join(DESKTOP_ROOT, rel));
-      expect(buf.subarray(0, 4).equals(pngSig)).toBe(true);
-    }
-    const icoBuf = readFileSync(
-      join(DESKTOP_ROOT, "packaging", "icons", "icon.ico"),
+  function expectSquarePng(png: Buffer, size: number) {
+    expect(png.toString("hex", 0, 8)).toBe("89504e470d0a1a0a");
+    expect(png.toString("ascii", 12, 16)).toBe("IHDR");
+    expect(png.readUInt32BE(16)).toBe(size);
+    expect(png.readUInt32BE(20)).toBe(size);
+  }
+
+  it("ships a 1024px Dock master and 1x and 2x menu bar templates", () => {
+    const packaging = join(DESKTOP_ROOT, "packaging", "icons");
+    const tray = join(DESKTOP_ROOT, "resources", "icons");
+    expect(existsSync(join(packaging, "icon.svg"))).toBe(true);
+    expectSquarePng(readFileSync(join(packaging, "icon.png")), 1024);
+    expectSquarePng(readFileSync(join(tray, "tray-iconTemplate.png")), 18);
+    expectSquarePng(readFileSync(join(tray, "tray-iconTemplate@2x.png")), 36);
+  });
+
+  it("ships all ten Windows ICO sizes and uses the 32px frame for the tray", () => {
+    const ico = readFileSync(join(DESKTOP_ROOT, "packaging/icons/icon.ico"));
+    const tray = readFileSync(
+      join(DESKTOP_ROOT, "resources/icons/tray-icon.png"),
     );
-    expect(icoBuf.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0]))).toBe(true);
-    expect(
-      existsSync(join(DESKTOP_ROOT, "packaging", "icons", "icon.svg")),
-    ).toBe(true);
+    const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+    expect(ico.readUInt16LE(0)).toBe(0); // Reserved
+    expect(ico.readUInt16LE(2)).toBe(1); // Icon
+    expect(ico.readUInt16LE(4)).toBe(sizes.length);
+    for (const [index, size] of sizes.entries()) {
+      const entry = 6 + index * 16;
+      // ICO encodes a 256px dimension as zero.
+      expect(ico[entry] || 256).toBe(size);
+      expect(ico[entry + 1] || 256).toBe(size);
+      const length = ico.readUInt32LE(entry + 8);
+      const offset = ico.readUInt32LE(entry + 12);
+      const frame = ico.subarray(offset, offset + length);
+      expect(frame.length).toBe(length);
+      expectSquarePng(frame, size);
+      if (size === 32) expect(frame).toEqual(tray);
+    }
   });
 
   it("lets only the outer macOS app ask to control other apps, and tells macOS why", () => {
@@ -434,7 +455,7 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
   });
 
   it.skipIf(process.platform !== "darwin")(
-    "writes the Automation sentence into the app's Info.plist",
+    "writes the Automation sentence and app metadata into Info.plist",
     () => {
       const tmp = makeTempDir("oa-plist-");
       const plist = join(tmp, "Info.plist");
@@ -454,6 +475,7 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
         MAC_APPLE_EVENTS_USAGE,
       );
       expect(read("CFBundleIdentifier")).toBe(MAC_BUNDLE_ID);
+      expect(read("CFBundleIconFile")).toBe("icon.icns");
       expect(read("CFBundleShortVersionString")).toBe("1.2.3");
     },
   );
