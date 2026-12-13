@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.473.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.472.0...v0.473.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** show workspace, tab, session and keychain recovery screens ([#4624](https://github.com/open-artifacts-ai/open-artifacts/issues/4624)) ([5bcc23c](https://github.com/open-artifacts-ai/open-artifacts/commit/5bcc23c680d2d929fe7706c8f7acc38c21cbd65c))
+
 ## [0.472.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.2...v0.472.0) (2026-12-13)
 
 
