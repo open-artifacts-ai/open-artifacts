@@ -376,8 +376,8 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     expect(screen.getByText("Open Artifacts 1.4.2")).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-    expect(screen.getByText("Synced Folders")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("Synced Folders"));
+    expect(screen.getByText("Board Packet")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Board Packet"));
     expect(screen.getByText("Board Packet")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Stop syncing..." }));
     fireEvent.click(screen.getByRole("button", { name: "Stop syncing" }));
@@ -844,7 +844,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     // Navigate to Synced Folders via Cmd+K -> hides WebContentsView & wires reveal/resume/retry.
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-    fireEvent.click(screen.getByText("Synced Folders"));
+    fireEvent.click(screen.getByText("Live Folder"));
     await waitFor(() => expect(setViewVisible).toHaveBeenCalledWith(false));
     fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
     fireEvent.click(screen.getByRole("button", { name: "Resume sync" }));

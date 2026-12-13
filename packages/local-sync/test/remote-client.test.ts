@@ -296,6 +296,29 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
     },
   );
 
+  it.each(["docs_unavailable", "docs_need_paid"])(
+    "does not replace New Doc with static Markdown for %s",
+    async (code) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code } }, { status: 400 }),
+        );
+      const client = createHttpRemoteSyncClient({
+        getToken: () => "test",
+        fetchFn,
+      });
+      await expect(
+        client.publishFile({
+          ...markdownCreate,
+          requireLiveDoc: true,
+          bytes: Buffer.alloc(0),
+        }),
+      ).rejects.toThrow("Could not create live Doc (400)");
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("uploads the full Markdown file when the empty Doc seed is refused", async () => {
     const bytes = Buffer.alloc(LIMITS.inlineBytes + 1, "x");
     const fetchFn = vi

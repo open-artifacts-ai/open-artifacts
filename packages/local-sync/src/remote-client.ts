@@ -595,6 +595,7 @@ export function createHttpRemoteSyncClient(
     },
 
     async publishFile({
+      requireLiveDoc,
       instanceOrigin,
       remoteFolderId,
       artifactId,
@@ -698,7 +699,10 @@ export function createHttpRemoteSyncClient(
               } | null)
             : null;
         const code = refusal?.error?.code;
-        if (code !== "docs_unavailable" && code !== "docs_need_paid")
+        if (
+          requireLiveDoc ||
+          (code !== "docs_unavailable" && code !== "docs_need_paid")
+        )
           throw new Error(`Could not create live Doc (${res.status})`);
       }
       const useUpload =

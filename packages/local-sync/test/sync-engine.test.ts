@@ -201,6 +201,72 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     }
   });
 
+  it("projects the retry deadline and counts only local edits, clearing offline state on pause and retry", async () => {
+    vi.useFakeTimers();
+    const { root, store, origin } = makeEnv();
+    const remote = createMemoryRemoteClient();
+    const engine = createFolderSyncEngine({
+      store,
+      instanceOrigin: origin,
+      remote: remote.client,
+      baseRetryMs: 15000,
+      remotePollIntervalMs: 0,
+      watchFn: () => ({ close: vi.fn(), on: vi.fn() }),
+    });
+    try {
+      writeFileSync(join(root, "unchanged.txt"), "saved");
+      await engine.startFolder("fld_main");
+      remote.setOffline(true);
+      writeFileSync(join(root, "queued.txt"), "one");
+      writeFileSync(join(root, "queued.md"), "two");
+      writeFileSync(join(root, ".env"), "not an edit");
+      const snap = await engine.syncNow("fld_main");
+      expect(snap).toMatchObject({
+        serverUnreachable: true,
+        nextRetryAt: Date.now() + 15000,
+        queuedEditCount: 2,
+      });
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(engine.getSnapshot("fld_main")?.nextRetryAt).toBe(
+        Date.now() + 30000,
+      );
+      expect(engine.pauseFolder("fld_main")).toMatchObject({
+        serverUnreachable: false,
+        nextRetryAt: null,
+      });
+      remote.setOffline(false);
+      remote.setFailListWithError(new Error("token=must-never-leak"));
+      const failed = await engine.resumeFolder("fld_main");
+      expect(failed.status).toBe("error");
+      expect(failed.serverUnreachable).toBe(false);
+      expect(failed.errorMessage).not.toContain("token");
+      remote.setFailListWithError(null);
+      expect(await engine.syncNow("fld_main")).toMatchObject({
+        status: "synced",
+        nextRetryAt: null,
+        queuedEditCount: 0,
+        serverUnreachable: false,
+      });
+      expect(store.listFolderArtifacts(origin, "fld_main")).toHaveLength(3);
+      expect(
+        store.listFolderArtifacts("https://other.example", "fld_main"),
+      ).toEqual([]);
+    } finally {
+      engine.stopAll();
+    }
+  });
+
+  it("locates a moved folder only by the original disk identity", () => {
+    const { root, store, origin } = makeEnv();
+    const other = makeEnv();
+    expect(store.locateFolder(origin, "fld_main", other.root)).toBe(false);
+    const moved = `${root}-moved`;
+    renameSync(root, moved);
+    dirs.push(moved);
+    expect(store.locateFolder(origin, "fld_main", moved)).toBe(true);
+    expect(store.getFolder(origin, "fld_main")?.rootPath).toContain("-moved");
+  });
+
   it("binds a live Doc before hydration, reads unsaved edits and backs up concurrent Markdown once", async () => {
     const { root, store, origin } = makeEnv();
     const room = new Y.Doc();

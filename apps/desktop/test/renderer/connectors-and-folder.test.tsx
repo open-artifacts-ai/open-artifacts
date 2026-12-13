@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConnectorsPanel } from "../../src/renderer/components/ConnectorsPanel.tsx";
 import { SyncedFolderPanel } from "../../src/renderer/components/SyncedFolderPanel.tsx";
@@ -295,6 +295,91 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     expect(onConfirmUnlink).not.toHaveBeenCalled();
   });
 
+  it("searches ten real file rows by kind and name, displays the last success and opens only the matching id", () => {
+    const now = Date.now();
+    const onOpenArtifact = vi.fn();
+    const artifacts = Array.from({ length: 10 }, (_, i) => ({
+      relPath: i === 4 ? "investor briefing.pdf" : `Report ${i}.md`,
+      format: i === 4 ? ("pdf" as const) : ("doc" as const),
+      version: 4,
+      state: "synced" as const,
+      syncedAt: now - 120000,
+      artifactId: `art_${i}`,
+    }));
+    render(
+      <SyncedFolderPanel
+        os="mac"
+        folder={{ ...baseFolder, artifacts, syncedCount: 10 }}
+        onOpenArtifact={onOpenArtifact}
+      />,
+    );
+    expect(screen.getAllByText("Synced 2m ago")).toHaveLength(9);
+    expect(screen.getByText("v4 · 2m ago")).toBeVisible();
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "yjs doc" } });
+    expect(screen.queryByText("investor briefing.pdf")).toBeNull();
+    fireEvent.change(search, { target: { value: "  InVesTor " } });
+    fireEvent.click(screen.getByRole("button", { name: /investor briefing/ }));
+    expect(onOpenArtifact).toHaveBeenCalledWith("art_4");
+    expect(screen.queryAllByText("Synced 2m ago")).toHaveLength(0);
+  });
+
+  it("uses the absolute deadline, never claims success during failure and separates admin and disk errors", () => {
+    vi.useFakeTimers();
+    try {
+      const onRetryNow = vi.fn();
+      const { rerender } = render(
+        <SyncedFolderPanel
+          os="mac"
+          folder={{
+            ...baseFolder,
+            status: "error",
+            nextRetryAt: Date.now() + 15000,
+            serverUnreachable: { retryInSeconds: 15, queuedEdits: 2 },
+          }}
+          onRetryNow={onRetryNow}
+        />,
+      );
+      act(() => vi.advanceTimersByTime(6000));
+      expect(screen.getByText(/in 9s · 2 local edits/)).toBeVisible();
+      expect(screen.queryByText(/your other/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
+      expect(onRetryNow).toHaveBeenCalledWith("f_q4");
+      rerender(
+        <SyncedFolderPanel
+          os="mac"
+          folder={{
+            ...baseFolder,
+            status: "error",
+            errorMessage: "Folder unavailable on this computer",
+          }}
+        />,
+      );
+      expect(screen.getByText(/Could not read/)).toBeVisible();
+      expect(
+        screen.queryByText(/your other|Could not reach server/),
+      ).toBeNull();
+      rerender(
+        <SyncedFolderPanel
+          os="mac"
+          workspaceHost="studio.example"
+          folder={{ ...baseFolder, syncOff: true }}
+        />,
+      );
+      expect(
+        screen.getByText("Local folder sync is turned off for studio.example"),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: "New Doc here" }),
+      ).toBeDisabled();
+      expect(
+        screen.queryByText(/Retry now|Could not reach server|your other/),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders skipped files, empty drop zone, paused + retry banners, and non-destructive unlink confirmation", () => {
     const onReveal = vi.fn();
     const onNewDoc = vi.fn();
@@ -315,9 +400,7 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     );
 
     expect(
-      screen.getByText(
-        "3 files skipped for safety (your other 14 files are synced)",
-      ),
+      screen.getByText("3 files skipped (your other 14 files are synced)"),
     ).toBeInTheDocument();
     expect(
       screen.getByText(

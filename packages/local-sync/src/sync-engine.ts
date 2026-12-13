@@ -106,6 +106,7 @@ export interface RemoteSyncClient {
     signal?: AbortSignal;
   }): Promise<RemoteArtifactContent>;
   publishFile(opts: {
+    requireLiveDoc?: boolean;
     instanceOrigin: string;
     remoteFolderId: string | null;
     artifactId: string | null;
@@ -207,6 +208,7 @@ interface FolderActions {
 }
 
 export interface FolderSyncPassResult extends FolderActions {
+  readonly queuedEditCount?: number;
   readonly folderId: string;
   readonly status: FolderSyncStatus;
   readonly syncedCount: number;
@@ -222,7 +224,36 @@ export interface FolderSyncPassResult extends FolderActions {
   readonly errorMessage?: string;
 }
 
+// Do not pass through arbitrary server bodies, OS errors or credentials to chrome.
+export const FOLDER_UNAVAILABLE = "Folder unavailable on this computer";
+function publicFailure(message?: string): string {
+  if (message === "Failed to publish remote artifact (400)") return message;
+  if (
+    message === FOLDER_UNAVAILABLE ||
+    /^(EACCES|EPERM|ENOENT|ENOTDIR):/.test(message ?? "")
+  )
+    return FOLDER_UNAVAILABLE;
+  if (message === "Failed to list remote artifacts (404)")
+    return "The workspace folder could not be found.";
+  if (message === "401 Unauthorized" || message?.endsWith("(401)"))
+    return "Sign in again to sync this folder (401).";
+  if (message?.startsWith("Could not create live Doc"))
+    return "The workspace could not create this Doc. Your file is saved on disk.";
+  if (message === "403 Forbidden" || message?.endsWith("(403)"))
+    return "You no longer have permission to sync this folder.";
+  if (
+    message ===
+      "The folder appears empty. Check that the drive is connected." ||
+    message === "Could not rename this page."
+  )
+    return message;
+  return "Could not sync this folder. Check your workspace access and file permissions.";
+}
+
 export interface FolderSyncSnapshot extends FolderActions {
+  readonly serverUnreachable: boolean;
+  readonly queuedEditCount: number;
+  readonly nextRetryAt: number | null;
   readonly folderId: string;
   readonly status: FolderSyncStatus;
   readonly syncedCount: number;
@@ -234,6 +265,7 @@ export interface FolderSyncSnapshot extends FolderActions {
 }
 
 export interface SyncFolderOnceOptions {
+  readonly requireLiveDoc?: (folderId: string, path: string) => boolean;
   readonly confirmedDeletes?: readonly string[];
   readonly restorePaths?: ReadonlyMap<string, string>;
   readonly store: SyncStateStore;
@@ -383,7 +415,7 @@ export async function syncFolderOnce(
       platform: opts.platform,
       maxFileBytes: opts.maxFileBytes,
     });
-  } catch (err) {
+  } catch {
     const tracked = opts.store.listFiles(opts.instanceOrigin, folder.folderId);
     return {
       folderId: folder.folderId,
@@ -397,10 +429,7 @@ export async function syncFolderOnce(
       deletedLocal: 0,
       archivedRemote: 0,
       skippedFiles: [],
-      errorMessage:
-        err instanceof Error
-          ? err.message
-          : "Synced folder root is unavailable on disk",
+      errorMessage: FOLDER_UNAVAILABLE,
     };
   }
 
@@ -467,7 +496,10 @@ export async function syncFolderOnce(
       const ts = now();
       for (const local of scan.files) {
         const stored = storedByPath.get(local.relPath);
-        if (!stored || stored.baseHash !== local.sha256) {
+        if (
+          !protectedPath(local.relPath) &&
+          (!stored || stored.baseHash !== local.sha256)
+        ) {
           pendingCount += 1;
           opts.store.upsertFile(opts.instanceOrigin, {
             folderId: folder.folderId,
@@ -603,6 +635,11 @@ export async function syncFolderOnce(
         return {
           ...paused(),
           status: isOfflineSyncError(err) ? "offline" : "error",
+          queuedEditCount: scan.files.filter(
+            (f) =>
+              !protectedPath(f.relPath) &&
+              storedByPath.get(f.relPath)?.baseHash !== f.sha256,
+          ).length,
           errorMessage: err instanceof Error ? err.message : String(err),
         };
       }
@@ -1052,7 +1089,14 @@ export async function syncFolderOnce(
       yjsState: state,
       syncState: "synced",
       lastError: null,
-      updatedAt: now(),
+      // A room poll without a change is not a new edit.
+      updatedAt:
+        stored?.syncState === "synced" &&
+        !changedHere &&
+        !changedThere &&
+        stored.baseVersion === version
+          ? stored.updatedAt
+          : now(),
     });
   };
 
@@ -1101,6 +1145,7 @@ export async function syncFolderOnce(
       const published = await opts.remote.publishFile({
         instanceOrigin: opts.instanceOrigin,
         remoteFolderId,
+        requireLiveDoc: opts.requireLiveDoc?.(folderId, relPath),
         artifactId: forceNewArtifact
           ? null
           : (stored?.artifactId ?? remoteEntry?.artifactId ?? null),
@@ -1520,6 +1565,12 @@ export async function syncFolderOnce(
     status,
     syncedCount,
     pendingCount,
+    queuedEditCount: finalTracked.filter(
+      (f) =>
+        f.syncState === "offline" &&
+        f.localHash !== f.baseHash &&
+        !protectedPath(f.relPath),
+    ).length,
     uploaded,
     pulled,
     merged,
@@ -1534,6 +1585,7 @@ export async function syncFolderOnce(
 }
 
 export interface FolderSyncEngineOptions {
+  readonly requireLiveDoc?: SyncFolderOnceOptions["requireLiveDoc"];
   readonly store: SyncStateStore;
   readonly remote: RemoteSyncClient;
   readonly instanceOrigin: string;
@@ -1660,6 +1712,9 @@ export function createFolderSyncEngine(
       rerunRequested: false,
       snapshot: {
         folderId,
+        serverUnreachable: false,
+        nextRetryAt: null,
+        queuedEditCount: 0,
         status: "syncing",
         syncedCount: 0,
         pendingCount: 0,
@@ -1698,6 +1753,7 @@ export function createFolderSyncEngine(
       maxRetryMs,
       baseRetryMs * 2 ** Math.min(state.retryAttempt, 10),
     );
+    state.snapshot = { ...state.snapshot, nextRetryAt: now() + delay };
     state.retryAttempt += 1;
     state.retryTimer = scheduleTimer(() => {
       state.retryTimer = undefined;
@@ -1740,11 +1796,15 @@ export function createFolderSyncEngine(
           state.snapshot = {
             ...state.snapshot,
             status: "syncing",
+            nextRetryAt: null,
+            serverUnreachable: false,
+            errorMessage: undefined,
           };
           emitSnapshot(state);
         }
 
         const result = await syncFolderOnce({
+          requireLiveDoc: opts.requireLiveDoc,
           confirmedDeletes,
           restorePaths: state.recentTrash,
           store: opts.store,
@@ -1783,10 +1843,22 @@ export function createFolderSyncEngine(
           pendingCount: result.pendingCount,
           skippedFiles: result.skippedFiles,
           lastSyncedAt,
-          errorMessage: result.errorMessage,
+          serverUnreachable: result.status === "offline",
+          nextRetryAt: null,
+          queuedEditCount:
+            result.status === "offline"
+              ? (result.queuedEditCount ?? result.pendingCount)
+              : 0,
+          errorMessage:
+            result.status === "error"
+              ? publicFailure(result.errorMessage)
+              : result.status === "offline"
+                ? (result.errorMessage?.match(
+                    /^Server temporarily unavailable \((?:408|429|502|503|504)\)$/,
+                  )?.[0] ?? "Could not reach server")
+                : undefined,
           watcherMode: state.watcher?.mode ?? null,
         };
-        emitSnapshot(state);
 
         if (result.needsRescan) {
           state.rerunRequested = true;
@@ -1804,7 +1876,7 @@ export function createFolderSyncEngine(
           scheduleRetry(folderId, state, runGen);
         }
 
-        return state.snapshot;
+        return emitSnapshot(state);
       } catch (err) {
         if (
           isAbortError(err) ||
@@ -1819,12 +1891,15 @@ export function createFolderSyncEngine(
         state.snapshot = {
           ...state.snapshot,
           status,
-          errorMessage: err instanceof Error ? err.message : String(err),
+          serverUnreachable: status === "offline",
+          errorMessage:
+            status === "error"
+              ? publicFailure(err instanceof Error ? err.message : undefined)
+              : undefined,
           watcherMode: state.watcher?.mode ?? null,
         };
-        emitSnapshot(state);
         scheduleRetry(folderId, state, runGen);
-        return state.snapshot;
+        return emitSnapshot(state);
       }
     };
 
@@ -1882,29 +1957,28 @@ export function createFolderSyncEngine(
           state.snapshot = { ...state.snapshot, watcherMode: mode };
           emitSnapshot(state);
         },
-        onRootUnavailable: (err) => {
+        onRootUnavailable: () => {
           if (!isLive(folderId, state, watchGen)) return;
           state.snapshot = {
             ...state.snapshot,
             status: "error",
-            errorMessage: err.message,
+            serverUnreachable: false,
+            errorMessage: FOLDER_UNAVAILABLE,
           };
-          emitSnapshot(state);
           scheduleRetry(folderId, state, watchGen);
+          emitSnapshot(state);
         },
       });
       state.snapshot = {
         ...state.snapshot,
         watcherMode: state.watcher.mode,
       };
-    } catch (err) {
+    } catch {
       state.snapshot = {
         ...state.snapshot,
         status: "error",
-        errorMessage:
-          err instanceof Error
-            ? err.message
-            : "Synced folder root is unavailable on disk",
+        serverUnreachable: false,
+        errorMessage: FOLDER_UNAVAILABLE,
         watcherMode: null,
       };
       emitSnapshot(state);
@@ -1986,6 +2060,9 @@ export function createFolderSyncEngine(
       state.snapshot = {
         ...state.snapshot,
         status: "paused",
+        serverUnreachable: false,
+        nextRetryAt: null,
+        errorMessage: undefined,
         watcherMode: null,
       };
       return emitSnapshot(state);

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
-import { basename } from "node:path";
+import { lstatSync, realpathSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import {
   CONNECTOR_DOCS_URLS,
   type ConnectorDocsId,
@@ -13,6 +13,9 @@ import {
   createFolderSyncEngine,
   createHttpRemoteSyncClient,
   describeSkip,
+  diskIdentity,
+  FOLDER_UNAVAILABLE,
+  type FolderArtifact,
   type FolderSyncEngine,
   type FolderSyncEngineOptions,
   type FolderSyncSnapshot,
@@ -110,6 +113,11 @@ export interface DesktopFolderSummary {
   readonly syncedCount: number;
   readonly status: "synced" | "syncing" | "paused" | "error";
   readonly errorMessage?: string;
+  readonly serverUnreachable?: boolean;
+  readonly queuedEditCount?: number;
+  readonly nextRetryAt?: number | null;
+  readonly syncOff?: boolean;
+  readonly artifacts?: FolderArtifact[];
   readonly skippedFiles: ReadonlyArray<{
     readonly path: string;
     readonly reason: string;
@@ -389,6 +397,8 @@ export function createDesktopRuntime(
     rosterTimer.unref();
   }
 
+  const pendingDocs = new Map<string, Set<string>>();
+  let syncDisabled = opts.localSyncEnabled === false;
   const folderSnapshots = new Map<string, FolderSyncSnapshot>();
   let liveSyncEngine: FolderSyncEngine | null = null;
   let liveSyncActiveOrigin: string | null = null;
@@ -488,6 +498,8 @@ export function createDesktopRuntime(
     }
     liveSyncActiveOrigin = null;
     folderSnapshots.clear();
+    pendingDocs.clear();
+    syncDisabled = opts.localSyncEnabled === false;
     pendingRetryFolderIds.clear();
     offline = false;
   };
@@ -542,8 +554,9 @@ export function createDesktopRuntime(
     if (flagState === "on") syncStore.setCacheSession(origin, cacheSession());
     if (flagState === "off") {
       syncStore.setCacheSession(origin, null);
-      if (liveSyncEngine) {
-        stopLiveSync();
+      if (liveSyncEngine) stopLiveSync();
+      if (!syncDisabled) {
+        syncDisabled = true;
         notifyStateChanged();
       }
       return;
@@ -568,6 +581,7 @@ export function createDesktopRuntime(
       return;
     }
 
+    syncDisabled = false;
     if (!liveSyncEngine || liveSyncActiveOrigin !== origin) {
       liveSyncEngine?.stopAll();
       folderSnapshots.clear();
@@ -581,6 +595,7 @@ export function createDesktopRuntime(
         instanceOrigin: engineOrigin,
         platform,
         ...opts.syncEngineOptions,
+        requireLiveDoc: (id, path) => pendingDocs.get(id)?.has(path) ?? false,
         onSnapshot: (snap) => {
           if (
             stopped ||
@@ -590,6 +605,10 @@ export function createDesktopRuntime(
             return;
           }
           folderSnapshots.set(snap.folderId, snap);
+          // A watcher pass may already be in flight when New Doc is clicked.
+          // Wait for this specific file's room acknowledgement, even on retry.
+          if (snap.status !== "syncing" && snap.status !== "paused")
+            openReadyDocs(snap.folderId);
           syncOfflineState();
           notifyStateChanged();
         },
@@ -724,6 +743,30 @@ export function createDesktopRuntime(
     sendTabs();
   }
 
+  function openReadyDocs(id: string) {
+    const paths = pendingDocs.get(id);
+    if (!paths || !signedInOrigin()) return;
+    for (const path of paths) {
+      const file = syncStore.getFile(currentInstanceOrigin, id, path);
+      if (
+        !file?.artifactId ||
+        file.syncState !== "synced" ||
+        !file.yjsState ||
+        file.format !== "doc"
+      )
+        continue;
+      paths.delete(path);
+      openWorkspaceTab(
+        `${currentInstanceOrigin}/a/${encodeURIComponent(file.artifactId)}`,
+        path,
+      );
+      opts.windowHost.sendToChrome("app:state-changed", {
+        screen: "workspace",
+      });
+    }
+    if (paths.size === 0) pendingDocs.delete(id);
+  }
+
   const registerHomeView = () => {
     if (!pendingView) return;
     viewsByTabId.set(tabManager.getTabBarSnapshot().homeTab.id, pendingView);
@@ -797,14 +840,11 @@ export function createDesktopRuntime(
       };
       folderScanCache.set(folderId, entry);
       return entry;
-    } catch (err) {
+    } catch {
       const entry = {
         syncedCount: 0,
         skippedFiles: [],
-        error:
-          err instanceof Error
-            ? err.message
-            : "Synced folder is unavailable on disk",
+        error: FOLDER_UNAVAILABLE,
       };
       folderScanCache.set(folderId, entry);
       return entry;
@@ -829,10 +869,16 @@ export function createDesktopRuntime(
     return "syncing";
   };
 
-  const listFolderSummaries = (): DesktopFolderSummary[] => {
+  const listFolderSummaries = (
+    includeArtifacts = false,
+  ): DesktopFolderSummary[] => {
     if (stopped) return [];
     const records = syncStore.listFolders(currentInstanceOrigin);
     return records.map((rec) => {
+      const artifacts =
+        includeArtifacts && signedIn && rec.remoteFolderId
+          ? syncStore.listFolderArtifacts(currentInstanceOrigin, rec.folderId)
+          : undefined;
       const liveSnap = liveSyncEngine
         ? folderSnapshots.get(rec.folderId)
         : undefined;
@@ -845,9 +891,13 @@ export function createDesktopRuntime(
           localPath: rec.rootPath,
           syncedCount: liveSnap.syncedCount,
           status,
+          artifacts,
+          serverUnreachable: liveSnap.serverUnreachable,
+          nextRetryAt: liveSnap.nextRetryAt,
+          queuedEditCount: liveSnap.queuedEditCount,
           errorMessage:
-            liveSnap.status === "offline"
-              ? (liveSnap.errorMessage ?? "Offline — queued for sync")
+            liveSnap.errorMessage === "Failed to publish remote artifact (400)"
+              ? "The workspace could not accept this file. Check its format and try again."
               : liveSnap.errorMessage,
           skippedFiles: liveSnap.skippedFiles.map((s) => ({
             path: s.relPath,
@@ -864,6 +914,8 @@ export function createDesktopRuntime(
         localPath: rec.rootPath,
         syncedCount: cached.syncedCount,
         status: resolveFolderStatus(rec.folderId, rec.paused, cached),
+        artifacts,
+        syncOff: syncDisabled,
         errorMessage: cached.error,
         skippedFiles: cached.skippedFiles,
       };
@@ -991,10 +1043,17 @@ export function createDesktopRuntime(
   const addPickedFolder = async (pickedPath: string) => {
     const canonicalPicked = canonicalOrRaw(pickedPath);
     const existing = syncStore.listFolders(currentInstanceOrigin);
-    if (
-      existing.some((rec) => canonicalOrRaw(rec.rootPath) === canonicalPicked)
-    ) {
+    const duplicate = existing.find(
+      (rec) => canonicalOrRaw(rec.rootPath) === canonicalPicked,
+    );
+    if (duplicate) {
+      opts.windowHost.sendToChrome("app:state-changed", {
+        screen: "folder",
+        folderId: duplicate.folderId,
+        duplicate: true,
+      });
       return {
+        folderId: duplicate.folderId,
         duplicate: true,
         error: "This folder is already synced with Open Artifacts.",
       };
@@ -1346,8 +1405,140 @@ export function createDesktopRuntime(
     },
     folders: {
       addPickedFolder,
-      list: () => listFolderSummaries(),
+      list: () => listFolderSummaries(true),
+      // Only a thumbnail of a mapped page from the current signed-in origin.
+      // No arbitrary URL, redirects, SVG, credentials or file paths cross IPC.
+      async thumbnail(id, artifactId) {
+        const origin = signedInOrigin();
+        const engine = liveSyncEngine;
+        if (
+          !engine ||
+          !origin ||
+          liveSyncActiveOrigin !== origin ||
+          !syncStore.hasFolderArtifact(origin, id, artifactId)
+        )
+          return null;
+        const current = () =>
+          engine === liveSyncEngine &&
+          origin === signedInOrigin() &&
+          syncStore.hasFolderArtifact(origin, id, artifactId);
+        try {
+          const token = await getStoredSessionToken();
+          if (!token || !current()) return null;
+          const response = await (opts.fetchFn ?? fetch)(
+            origin +
+              "/api/v1/artifacts/" +
+              encodeURIComponent(artifactId) +
+              "/thumbnail",
+            {
+              headers: { Authorization: `Bearer ${token}` },
+              redirect: "error",
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+          const mime = response.headers.get("content-type");
+          const size = Number(response.headers.get("content-length"));
+          if (
+            !response.ok ||
+            !response.body ||
+            !mime ||
+            !/^image\/(webp|png|jpeg|gif)$/.test(mime) ||
+            !(size > 0 && size <= 1024 * 1024)
+          ) {
+            await response.body?.cancel();
+            return null;
+          }
+          const reader = response.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let length = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            length += value.byteLength;
+            if (length > size) {
+              await reader.cancel();
+              return null;
+            }
+            chunks.push(value);
+          }
+          return length === size && current()
+            ? "data:" +
+                mime +
+                ";base64," +
+                Buffer.concat(chunks).toString("base64")
+            : null;
+        } catch {
+          return null;
+        }
+      },
+      async newDoc(id) {
+        const engine = liveSyncEngine;
+        const origin = signedInOrigin();
+        if (!engine || !origin || liveSyncActiveOrigin !== origin)
+          return { ok: false };
+        const rec = syncStore.getFolder(origin, id);
+        if (!rec || rec.paused || syncStore.getPrompt(origin, id))
+          return { ok: false };
+        try {
+          const stat = lstatSync(rec.rootPath);
+          if (
+            !stat.isDirectory() ||
+            realpathSync.native(rec.rootPath) !== rec.rootPath ||
+            (rec.rootId && diskIdentity(stat) !== rec.rootId)
+          )
+            throw new Error();
+          // Never reuse a mapped name (including a pending delete), or follow
+          // an existing symlink. Concurrent requests compete via O_EXCL.
+          for (let index = 1; index <= 10000; index++) {
+            const name = index === 1 ? "Untitled.md" : `Untitled ${index}.md`;
+            if (syncStore.getFile(origin, id, name)) continue;
+            try {
+              writeFileSync(join(rec.rootPath, name), "", {
+                flag: "wx",
+                mode: 0o600,
+              });
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+              throw err;
+            }
+            const paths = pendingDocs.get(id) ?? new Set<string>();
+            paths.add(name);
+            pendingDocs.set(id, paths);
+            void engine.syncNow(id);
+            return { ok: true };
+          }
+        } catch {
+          void engine.syncNow(id);
+        }
+        return { ok: false, errorMessage: FOLDER_UNAVAILABLE };
+      },
+      async locate(id) {
+        const origin = signedInOrigin();
+        const engine = liveSyncEngine;
+        if (!origin || !engine || !syncStore.getFolder(origin, id))
+          return { ok: false };
+        const picked = await opts.dialog.showOpenDialog({
+          title: "Locate folder...",
+          properties: ["openDirectory"],
+        });
+        if (picked.canceled || !picked.filePaths[0]) return { canceled: true };
+        if (engine !== liveSyncEngine || origin !== signedInOrigin())
+          return { ok: false };
+        const rec = syncStore.getFolder(origin, id);
+        if (
+          !rec ||
+          rec.paused ||
+          !syncStore.locateFolder(origin, id, picked.filePaths[0])
+        )
+          return { ok: false };
+        engine.stopFolder(id);
+        folderScanCache.delete(id);
+        void engine.startFolder(id);
+        return { ok: true };
+      },
       remove: (folderId) => {
+        pendingDocs.delete(folderId);
+        pendingRetryFolderIds.delete(folderId);
         liveSyncEngine?.stopFolder(folderId);
         folderSnapshots.delete(folderId);
         syncStore.removeFolder(currentInstanceOrigin, folderId);
@@ -1508,6 +1699,17 @@ export function createDesktopRuntime(
   const handleTrayAction = async (itemId: string): Promise<void> => {
     if (itemId === "open-workspace" || itemId === "needs-decision") {
       opts.windowHost.focus();
+      return;
+    }
+    if (itemId.startsWith("folder:") && signedInOrigin()) {
+      const folderId = itemId.slice("folder:".length);
+      if (syncStore.getFolder(currentInstanceOrigin, folderId)) {
+        opts.windowHost.focus();
+        opts.windowHost.sendToChrome("app:state-changed", {
+          screen: "folder",
+          folderId,
+        });
+      }
       return;
     }
     if (itemId === "toggle-pause") {
