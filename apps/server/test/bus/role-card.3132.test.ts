@@ -13,6 +13,8 @@ import {
   type BusRoleProposal,
   type BusRoles,
   type Inbox,
+  InboxFacetsResponseSchema,
+  InboxSearchResponseSchema,
   type Me,
   R,
 } from "@oa/shared";
@@ -140,6 +142,37 @@ const rows = async (userId: string) =>
   ).results.map((r) => r.action);
 
 describe("the handover card (#3132)", () => {
+  it("filters a pageless handover by its bus project and counts it once (#4600)", async () => {
+    const s = await setup();
+    try {
+      const { proposal } = await s.propose();
+      const query = new URLSearchParams({
+        scope: "needs_you",
+        q: `project:${s.namespace}`,
+      });
+      const result = await api(app, `${R.inboxSearch}?${query}`, s.who.cookie);
+      expect(
+        InboxSearchResponseSchema.parse(await result.json()).items,
+      ).toMatchObject([
+        {
+          id: `role:${proposal.id}`,
+          artifact: null,
+          project: { namespace: s.namespace },
+        },
+      ]);
+      const facets = await api(
+        app,
+        `${R.inboxFacets}?kind=project&scope=needs_you`,
+        s.who.cookie,
+      );
+      expect(
+        InboxFacetsResponseSchema.parse(await facets.json()).facets,
+      ).toMatchObject([{ id: s.namespace, count: 1 }]);
+    } finally {
+      s.d.close();
+    }
+  });
+
   it("a take-over request is a Needs-you item with who asks, who holds it and its count; it goes once decided", async () => {
     const s = await setup();
     const { proposal } = await s.propose();

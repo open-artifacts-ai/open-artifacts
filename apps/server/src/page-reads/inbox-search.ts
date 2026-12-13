@@ -25,6 +25,7 @@ import {
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
 import { logWarn } from "../log.js";
+import type { StoredActor } from "../runtime/comments-store.js";
 import { pushOn } from "../services/web-push.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
@@ -228,14 +229,65 @@ export async function readProjectsForPages(
 function projectRefOf(json: string | null): InboxProjectRef | null {
   if (!json) return null;
   try {
-    const parsed = JSON.parse(json) as { namespace?: unknown };
-    if (typeof parsed.namespace !== "string" || !parsed.namespace) return null;
-    const ns = parsed.namespace;
-    const label = ns.includes("/") ? ns.slice(ns.lastIndexOf("/") + 1) : ns;
-    return { namespace: ns, label };
+    return inboxProjectRef(JSON.parse(json)?.namespace);
   } catch {
     return null;
   }
+}
+
+export function inboxProjectRef(namespace: unknown): InboxProjectRef | null {
+  if (typeof namespace !== "string" || !namespace.trim()) return null;
+  const label = namespace.slice(namespace.lastIndexOf("/") + 1);
+  return label ? { namespace, label } : null;
+}
+
+/**
+ * #4600: a decided item's actor is the answerer. Read the original asker
+ * for both open and decided asks in one batch, scoped to the recipient and
+ * the exact (page, comment) pair. A teammate's bus project stays private.
+ */
+export async function readInboxAskAgents(
+  env: Env,
+  who: UserCaller,
+  asks: readonly [string, string][],
+  opts?: ReadOpts,
+) {
+  requestCallerOf(who);
+  const out = new Map<string, { identityId: string; namespace?: string }>();
+  if (!asks.length) return out;
+  const rows = await pageDb(env)
+    .select({
+      artifactId: artifactAsks.artifactId,
+      commentId: artifactAsks.commentId,
+      asker: artifactAsks.asker,
+    })
+    .from(artifactAsks)
+    .innerJoin(artifacts, eq(artifacts.id, artifactAsks.artifactId))
+    .leftJoin(spaces, eq(spaces.id, artifacts.spaceId))
+    .leftJoin(shares, callerShareOn(who))
+    .where(
+      and(
+        sql`(${artifactAsks.artifactId}, ${artifactAsks.commentId}) in
+        (select json_extract(value, '$[0]'), json_extract(value, '$[1]') from json_each(${JSON.stringify(asks)}))`,
+        eq(artifactAsks.addressee, who.user.id),
+        sql`json_valid(${artifactAsks.asker})`,
+        eq(artifacts.comments, 1),
+        isNull(artifacts.deletedAt),
+        commentsReadableSql(who),
+        opts?.excludeMemory ? notSealedPageSql() : undefined,
+      ),
+    );
+  for (const row of rows) {
+    if (!row.asker) continue;
+    const actor = JSON.parse(row.asker) as StoredActor;
+    if (
+      actor?.kind === "user" &&
+      actor.ref === who.user.id &&
+      actor.agent?.identity?.identityId
+    )
+      out.set(`${row.artifactId}:${row.commentId}`, actor.agent.identity);
+  }
+  return out;
 }
 
 /**
