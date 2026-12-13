@@ -2,7 +2,7 @@ import type { OnBehalfOf } from "@oa/auth-core/sharing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   frameHeaders,
-  frameUrl,
+  frameTicket,
   serveFrame,
 } from "../../src/content/xshare.js";
 import { renderStatic } from "../../src/content/xshare-render.js";
@@ -47,7 +47,7 @@ const open = (url: string, override: Partial<Env> = {}, dest = "iframe") =>
     { ...env, ...override },
     new Request(url, { headers: { "sec-fetch-dest": dest } }),
   );
-const mint = () => frameUrl(env, uid, id);
+const mint = async () => (await frameTicket(env, uid, id)).url;
 const missing = { code: "not_found" };
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -62,7 +62,8 @@ afterEach(() => {
 
 describe("remote frame capability", () => {
   it("binds the ticket to the content host, reauthorizes each request and redacts paths", async () => {
-    const url = await mint();
+    const { url, version } = await frameTicket(env, uid, id);
+    expect(version).toBe(fixture.version);
     expect(url).toMatch(/^https:\/\/bob\.content\.example\.com\/xv1\//);
     expect(redact(new URL(url).pathname)).toBe("<path>");
     for (let n = 0; n < 2; n++)

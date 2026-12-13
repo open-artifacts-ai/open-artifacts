@@ -56,6 +56,7 @@ import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
+import { Delivery, OutsideOff } from "../../sharing/Delivery";
 import { ReadableLink } from "./ReadableLink";
 import { parseEmail } from "./Share";
 import {
@@ -166,6 +167,7 @@ function PersonRow({
   handle,
   email,
   line2,
+  delivery,
   isYou,
   right,
   showGuestTooltip,
@@ -175,6 +177,7 @@ function PersonRow({
   handle?: string | null;
   email: string;
   line2?: string | null;
+  delivery?: React.ReactNode;
   isYou?: boolean;
   right: React.ReactNode;
   showGuestTooltip?: boolean;
@@ -202,12 +205,13 @@ function PersonRow({
             </span>
           )}
         </div>
-        {line2 && (
-          <div className="flex min-w-0 items-center gap-[4px] text-[11.5px] text-muted-foreground">
-            <span className="min-w-0 truncate">{line2}</span>
-            {showGuestTooltip && <GuestTooltip />}
-          </div>
-        )}
+        {delivery ??
+          (line2 && (
+            <div className="flex min-w-0 items-center gap-[4px] text-[11.5px] text-muted-foreground">
+              <span className="min-w-0 truncate">{line2}</span>
+              {showGuestTooltip && <GuestTooltip />}
+            </div>
+          ))}
       </div>
       <div className="mt-[1px] flex flex-none items-center gap-[4px] whitespace-nowrap text-[12px] text-muted-foreground">
         {right}
@@ -450,6 +454,8 @@ export function ShareV2({
   } | null>(null);
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
+  const crossInstance = useFlag("sharing.cross_instance");
+  const outsideOff = crossInstance && me?.instance.outsideSharing === false;
   const navigate = useNavigate();
   const failShare = (x: unknown, title: string) => {
     const off = outsideSharingOff(x, me);
@@ -693,6 +699,9 @@ export function ShareV2({
   return (
     <div className="oa-share flex h-full flex-col">
       <div className="flex min-h-0 flex-1 flex-col gap-[16px] overflow-y-auto px-[16px] pb-[20px] pt-[14px]">
+        {people && outsideOff && me && (
+          <OutsideOff workspace={me.instance.name} />
+        )}
         {/* Add People */}
         {people && (
           <section className="flex flex-col gap-[8px]">
@@ -749,9 +758,13 @@ export function ShareV2({
               </div>
             )}
             <p className="m-0 text-[11.5px] text-muted-foreground">
-              {typedOutside
-                ? "Outside guests get view-only access until they join your team."
-                : "Teammates get instant access; outside emails join as view-only guests."}
+              {crossInstance
+                ? outsideOff
+                  ? "Only workspace members can be added."
+                  : "People on other instances can accept in Shared with me."
+                : typedOutside
+                  ? "Outside guests get view-only access until they join your team."
+                  : "Teammates get instant access; outside emails join as view-only guests."}
             </p>
           </section>
         )}
@@ -865,6 +878,11 @@ export function ShareV2({
                   handle={s.handle ?? null}
                   email={s.email}
                   line2={guestLine}
+                  delivery={
+                    crossInstance && !outsideOff && s.delivery ? (
+                      <Delivery row={s} />
+                    ) : undefined
+                  }
                   showGuestTooltip={isGuest && storedEditor}
                   right={
                     people ? (

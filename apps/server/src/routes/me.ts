@@ -69,6 +69,7 @@ import {
   instanceOwnerName,
   markListensAsked,
 } from "../services/onboarding.js";
+import { OUTSIDE_SHARING_KEY, outsideSharingOn } from "../services/outside.js";
 import { handleAvailability } from "../services/person-handles.js";
 import { instanceUpdate, RELEASE_KEY } from "../services/release.js";
 import { directoryMode, mySharedSpaces, spacesOn } from "../services/spaces.js";
@@ -266,6 +267,11 @@ async function toMe(
   // Hosted M1 (#359): in every sign-in mode (Access-only included, parity 1),
   // so the dashboard reads one shape.
   me.instance.hosted = c.env.HOSTED === "1";
+  if (me.instance.hosted && flags["sharing.cross_instance"]) {
+    me.instance.outsideSharing = kv.has(OUTSIDE_SHARING_KEY)
+      ? kv.get(OUTSIDE_SHARING_KEY) === "true"
+      : await outsideSharingOn(c.env);
+  }
   // Hosted: the billing plan's tier when there is one (the same tier as
   // Me.instance.billing.tier; null for free, which has no Tier), else the
   // provisioned TIER. Features follow the same tier (featuresOf). Null off

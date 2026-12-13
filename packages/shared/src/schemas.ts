@@ -1754,6 +1754,8 @@ export const MeSchema = z.object({
     update: InstanceUpdateSchema.nullable().optional(),
     /** Hosted M1 (all optional; older servers omit them, and Access-only installs omit hosted, tier and signIn). A hosted install (HOSTED=1). */
     hosted: z.boolean().optional(),
+    /** Stored outside-sharing policy during the cross-instance rollout. */
+    outsideSharing: z.boolean().optional(),
     /** Hosted billing tier; null when self-hosted. */
     tier: TierSchema.nullable().optional(),
     /** Sign-in mode and enabled providers (same data as GET AUTH.providers, ids only). */

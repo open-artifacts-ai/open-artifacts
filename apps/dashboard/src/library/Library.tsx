@@ -42,6 +42,7 @@ import {
   useCanSetUpAgent,
 } from "../settings/AgentSetupCard";
 import { copyText } from "../settings/ui";
+import { PendingBadge, Shared, useIncoming } from "../sharing/Shared";
 import { sharedSpaceName } from "../spaces/label";
 import { useUploadSpace } from "../spaces/SpacePicker";
 import { isHostedSolo } from "../spaces/solo";
@@ -316,6 +317,17 @@ export function Library({ scope }: { scope: Scope }) {
   const agents = [...seenAgents.current].sort();
   const authedMe = me.status === "authed" ? me.me : null;
   const meId = authedMe?.user.id;
+  const crossInstance = useFlag("sharing.cross_instance");
+  const incoming = useIncoming(
+    crossInstance &&
+      !guest &&
+      !space &&
+      !filtered &&
+      scope === "shared" &&
+      authedMe?.instance.outsideSharing !== false
+      ? meId
+      : undefined,
+  );
   const org = authedMe?.instance.name ?? "";
   // #4163: Q2 multi-member workspace check + unified Agent catalog (ONLY when flag is on).
   const workspaceTier =
@@ -550,6 +562,15 @@ export function Library({ scope }: { scope: Scope }) {
           }}
         />
       )}
+      {incoming.enabled && meId && (
+        <Shared
+          key={meId}
+          uid={meId}
+          view={view}
+          incoming={incoming}
+          localEmpty={q.isSuccess && items.length === 0}
+        />
+      )}
       {q.isError &&
         !showRevoked &&
         (headerV2 ? (
@@ -587,6 +608,7 @@ export function Library({ scope }: { scope: Scope }) {
         </div>
       )}
       {q.isSuccess &&
+        !incoming.enabled &&
         items.length === 0 &&
         topFolders.length === 0 &&
         (inspirationEnabled &&
@@ -898,6 +920,7 @@ export function Library({ scope }: { scope: Scope }) {
       >
         {headerV2 ? (
           <LibraryToolbarV2
+            pendingShares={incoming.count}
             authedMember={me.status === "authed" && !guest}
             inSpace={Boolean(space)}
             multiMember={multiMember}
@@ -954,6 +977,7 @@ export function Library({ scope }: { scope: Scope }) {
                   className="h-full flex-none px-0 text-[length:var(--oa-text-sm)] group-data-[orientation=horizontal]/tabs:after:bottom-0 group-data-[orientation=horizontal]/tabs:after:h-[2px] focus-visible:outline-offset-[-2px]"
                 >
                   {t.label}
+                  {t.id === "shared" && <PendingBadge count={incoming.count} />}
                 </TabsTrigger>
               ))}
             </TabsList>

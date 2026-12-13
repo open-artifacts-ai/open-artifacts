@@ -52,11 +52,7 @@ function claims(env: Env, uid: string, id: string, frame: Frame, exp: number) {
 
 /** The app's session route has already authenticated uid. loadFrame performs
  * live checks on both installs before a capability can be issued. */
-export async function frameUrl(
-  env: Env,
-  uid: string,
-  id: string,
-): Promise<string> {
+export async function frameTicket(env: Env, uid: string, id: string) {
   const { content } = authorizeHost(env);
   const frame = await loadFrame(env, uid, id);
   const body = claims(env, uid, id, frame, now() + TTL);
@@ -64,7 +60,7 @@ export async function frameUrl(
     await contentKey(env, "oa:xshare-frame"),
     transcript(env, body),
   );
-  return `${content}/xv1/${body}.${signature}`;
+  return { url: `${content}/xv1/${body}.${signature}`, version: frame.version };
 }
 
 /** Apply last, even to errors. No grants to the public embed allowlist. */
