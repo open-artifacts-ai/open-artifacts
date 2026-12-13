@@ -62,13 +62,14 @@ final class PushRegistrar {
 
   /// Renew an existing opt-in on launch without prompting or enrolling another workspace.
   func refreshEnrollment(_ api: APIClient) async {
-    guard await api.hasPushRegistration(), await Self.systemAuthorized() == true,
+    guard await api.hasPushOptIn(), await Self.systemAuthorized() == true,
           case .success(let token) = await currentToken() else { return }
-    let model = SettingsModel(source: api)
-    await model.register(
-      token: token, bundleId: Self.bundleId, label: UIDevice.current.name,
-      installationId: Self.installationId, isDebug: Self.isDebug
-    )
+    let hex = Apns.hexToken(token)
+    guard Apns.isValidToken(hex) else { return }
+    try? await api.refreshApnsDevice(.init(
+      deviceToken: hex, environment: Apns.environment(isDebug: Self.isDebug),
+      bundleId: Self.bundleId, label: UIDevice.current.name, installationId: Self.installationId
+    ))
   }
 
   static func systemAuthorized() async -> Bool? {
@@ -202,12 +203,8 @@ struct SettingsView: View {
     }
     let authorized = await PushRegistrar.systemAuthorized()
     await model.load(systemAuthorized: authorized)
-    // Already allowed: refresh this iPhone's token with the server.
-    // A failure here stays quiet; "Turn on" is still offered.
-    if authorized == true, model.push == .notDetermined, !LaunchOptions.demoMode {
-      let result = await PushRegistrar.shared.currentToken()
-      if case .success = result { await register(result) }
-    }
+    // System authorization applies to the app. A new workspace account
+    // still needs its own explicit "Turn on" before enrolling this phone.
   }
 
   private func turnOn() async {

@@ -40,6 +40,61 @@ struct PushRegistrationTests {
     #expect(deletes.allSatisfy { $0.headers["Authorization"] == "Bearer test-pat" && $0.headers["Cookie"] == nil })
   }
 
+  @Test("A returning member rebinds push to the new PAT without enrolling a different account")
+  func rebindAfterLogin() async throws {
+    let address = try WorkspaceAddress(raw: "https://\(UUID().uuidString.lowercased()).example.com")
+    let api = APIClient(workspace: address, credentialStore: credentials, transport: transport)
+    let optIn = PushOptIn(origin: address.origin)
+    let first = PushRegistration(origin: address.origin, tokenId: UUID().uuidString)
+    let second = PushRegistration(origin: address.origin, tokenId: UUID().uuidString)
+    defer {
+      first.clear()
+      second.clear()
+      optIn.clear()
+    }
+    let body = ApnsRegisterBody(
+      deviceToken: String(repeating: "a", count: 64), environment: .sandbox,
+      bundleId: "app.openartifacts.ios", label: nil, installationId: nil
+    )
+    var credential = try interactiveCredential(for: address)
+    credential.tokenId = first.tokenId
+    try await credentials.save(credential, for: address.origin)
+    try await api.refreshApnsDevice(body)
+    #expect(transport.requests.isEmpty)
+
+    transport.enqueue(.init(json: ["id": "device"], statusCode: 201))
+    transport.enqueue(.init(json: APIClientTests().meJSON))
+    _ = try await api.registerApnsDevice(body)
+    #expect(optIn.matches("u-123"))
+    transport.enqueue(.init(data: Data(), statusCode: 204))
+    transport.enqueue(.init(data: Data(), statusCode: 204))
+    transport.enqueue(.init(data: Data(), statusCode: 204))
+    try await credentials.delete(for: address.origin)
+    await api.endRegistration(credential)
+    #expect(first.id == nil)
+
+    credential.tokenId = second.tokenId
+    credential.accessToken = "new-pat"
+    try await credentials.save(credential, for: address.origin)
+    #expect(await api.hasPushOptIn())
+    #expect(await api.registeredApnsDeviceId() == nil)
+    var other = APIClientTests().meJSON
+    other["user"] = ["id": "different", "email": "other@example.com", "role": "member"]
+    transport.enqueue(.init(json: other))
+    try await api.refreshApnsDevice(body)
+    #expect(transport.requests.last?.url.path == "/api/v1/me")
+    #expect(second.id == nil)
+
+    transport.enqueue(.init(json: APIClientTests().meJSON))
+    transport.enqueue(.init(json: ["id": "rebound"], statusCode: 201))
+    try await api.refreshApnsDevice(body)
+    #expect(second.id == "rebound")
+    let request = try #require(transport.requests.last)
+    #expect(request.url.path == "/api/v1/me/push/apns")
+    #expect(request.headers["Authorization"] == "Bearer new-pat")
+    #expect(request.headers["Cookie"] == nil)
+  }
+
   @MainActor
   @Test("Cold launch recognizes the saved device only for the matching workspace login")
   func coldLaunch() async throws {

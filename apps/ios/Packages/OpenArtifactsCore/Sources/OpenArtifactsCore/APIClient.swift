@@ -155,10 +155,42 @@ public actor APIClient {
 
   /// Register this iPhone for push. 404 means `mobile.apns_push` is off.
   public func registerApnsDevice(_ body: ApnsRegisterBody) async throws -> ApnsRegistrationResult {
-    do {
-      guard let credential = try await credentialStore.load(for: workspace.origin) else {
-        throw APIError.unauthorized
+    guard let credential = try await credentialStore.load(for: workspace.origin) else {
+      throw APIError.unauthorized
+    }
+    let result = try await enroll(body, credential: credential)
+    if case .registered = result, let tokenId = credential.tokenId {
+      let optIn = PushOptIn(origin: workspace.origin)
+      optIn.clear()
+      if let userId = try? await me().user.id, !userId.isEmpty,
+         let current = try? await credentialStore.load(for: workspace.origin),
+         current.tokenId == tokenId {
+        optIn.remember(userId)
       }
+    }
+    return result
+  }
+
+  /// A new PAT has no device binding yet. Confirm the same workspace member
+  /// opted in before sending this phone's token to the workspace again.
+  public func refreshApnsDevice(_ body: ApnsRegisterBody) async throws {
+    guard let credential = try await credentialStore.load(for: workspace.origin),
+          let tokenId = credential.tokenId,
+          credential.webSession?.isValid(for: workspace) == true else { return }
+    if PushRegistration(origin: workspace.origin, tokenId: tokenId).id == nil {
+      let optIn = PushOptIn(origin: workspace.origin)
+      guard optIn.exists else { return }
+      let userId = try await me().user.id
+      guard optIn.matches(userId),
+            try await credentialStore.load(for: workspace.origin)?.tokenId == tokenId else { return }
+    }
+    _ = try await enroll(body, credential: credential)
+  }
+
+  private func enroll(
+    _ body: ApnsRegisterBody, credential: OAuthCredential
+  ) async throws -> ApnsRegistrationResult {
+    do {
       let (data, response) = try await sendRequest(
         path: "/api/v1/me/push/apns", queryItems: [], method: "POST",
         body: try JSONEncoder().encode(body), token: credential.accessToken
@@ -184,6 +216,10 @@ public actor APIClient {
 
   public func hasPushRegistration() async -> Bool {
     await registeredApnsDeviceId() != nil
+  }
+
+  public func hasPushOptIn() async -> Bool {
+    await hasPushRegistration() || PushOptIn(origin: workspace.origin).exists
   }
 
   public func registeredApnsDeviceId() async -> String? {

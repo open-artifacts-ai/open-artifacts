@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Storage the app and its Share Extension share: the workspace list in the
@@ -74,4 +75,27 @@ struct PushRegistration: Sendable {
   var id: String? { UserDefaults.standard.string(forKey: key) }
   func save(_ id: String) { UserDefaults.standard.set(id, forKey: key) }
   func clear() { UserDefaults.standard.removeObject(forKey: key) }
+}
+
+/// Keep the opt-in separate from a login's short-lived device binding.
+/// Remember only the most recently enrolled account at each workspace.
+struct PushOptIn {
+  let origin: String
+
+  private func digest(_ value: String) -> String {
+    Data(SHA256.hash(data: Data(value.utf8))).base64EncodedString()
+  }
+
+  private var key: String { "oa.push.optIn." + digest(origin) }
+  var exists: Bool { UserDefaults.standard.string(forKey: key) != nil }
+
+  func clear() { UserDefaults.standard.removeObject(forKey: key) }
+
+  func remember(_ userId: String) {
+    UserDefaults.standard.set(digest(origin + "|" + userId), forKey: key)
+  }
+
+  func matches(_ userId: String) -> Bool {
+    UserDefaults.standard.string(forKey: key) == digest(origin + "|" + userId)
+  }
 }
