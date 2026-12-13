@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.469.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.468.0...v0.469.0) (2026-12-13)
+
+
+### Features
+
+* **streams:** Settings stream keys and live telemetry card ([#3998](https://github.com/open-artifacts-ai/open-artifacts/issues/3998) slice 3a) ([#4572](https://github.com/open-artifacts-ai/open-artifacts/issues/4572)) ([96b98ea](https://github.com/open-artifacts-ai/open-artifacts/commit/96b98ea94cd83a10186709cac689fec1fd3566e6))
+
 ## [0.468.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.467.0...v0.468.0) (2026-12-12)
 
 
