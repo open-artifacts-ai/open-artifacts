@@ -12,7 +12,7 @@ import {
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
-import { apnsConfig } from "./apns.js";
+import { APNS_DEVICE_ACTIVE, apnsConfig } from "./apns.js";
 
 /** iPhones one member may have; the oldest is dropped past it. */
 export const MAX_APNS_DEVICES = 10;
@@ -36,7 +36,7 @@ export async function listApnsDevices(
   const { results } = await stmt(
     env.DB,
     `select id, label, environment, created_at, last_sent_at, last_provider_status, last_provider_reason
-     from apns_devices where user_id = ?1 order by created_at, id`,
+     from apns_devices d where d.user_id = ?1 and ${APNS_DEVICE_ACTIVE} order by created_at, id`,
   )
     .bind(userId)
     .all<Row>();
@@ -65,6 +65,7 @@ export async function addApnsDevice(
   userId: string,
   body: ApnsRegisterBody,
   now = Date.now(),
+  tokenId: string | null = null,
 ): Promise<string> {
   const cfg = apnsConfig(env);
   if (!cfg) throw new ApiError("not_found", "Not found");
@@ -91,12 +92,13 @@ export async function addApnsDevice(
     ).bind(userId, body.deviceToken, body.installationId ?? null),
     stmt(
       env.DB,
-      `insert into apns_devices (id, user_id, device_token, environment, bundle_id, label, installation_id, created_at)
-       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+      `insert into apns_devices (id, user_id, device_token, environment, bundle_id, label, installation_id, created_at, token_id)
+       values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
        on conflict (device_token) do update set
          environment = excluded.environment, bundle_id = excluded.bundle_id,
          installation_id = coalesce(excluded.installation_id, installation_id),
          label = coalesce(excluded.label, label),
+         token_id = excluded.token_id,
          last_provider_status = null, last_provider_reason = null`,
     ).bind(
       id,
@@ -107,6 +109,7 @@ export async function addApnsDevice(
       label,
       body.installationId ?? null,
       now,
+      tokenId,
     ),
     stmt(env.DB, "select id from apns_devices where device_token = ?1").bind(
       body.deviceToken,

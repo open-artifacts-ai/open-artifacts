@@ -177,7 +177,7 @@ export function SignInView({
                 type="text"
                 value={currentInput}
                 onChange={handleInputChange}
-                placeholder="hq or artifacts.yourcompany.com"
+                placeholder="acme or artifacts.example.com"
                 autoComplete="off"
                 spellCheck={false}
                 aria-invalid={inputInvalid ? "true" : "false"}
@@ -202,8 +202,8 @@ export function SignInView({
               {!isUnreachable && res.status === "empty" && (
                 <div className="oa-resolve-row">
                   <span>
-                    Type a hosted slug like <code>hq</code> or a custom domain
-                    like <code>artifacts.leourbina.com</code>.
+                    Type a hosted slug like <code>acme</code> or a custom domain
+                    like <code>artifacts.example.com</code>.
                   </span>
                 </div>
               )}

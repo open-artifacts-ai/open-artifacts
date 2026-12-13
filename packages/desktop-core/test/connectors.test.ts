@@ -145,7 +145,7 @@ describe("model- and harness-independent Connector Registry", () => {
       { env: { password_hash: "scrypt$12345" } },
       { env: { SECRET_VALUE: "top-secret" } },
       { args: ["--token", "oa_pat_AbCdEf1234567890"] },
-      { url: "https://user:pass@artifacts.leourbina.com/mcp" },
+      { url: "https://user:pass@artifacts.example.com/mcp" },
       {
         args: [
           "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
@@ -213,7 +213,7 @@ describe("model- and harness-independent Connector Registry", () => {
     const vscode = mergeJsonMcpConfig(vscodeJsonc, {
       rootKey: "servers",
       serverName: "open-artifacts",
-      entry: { type: "http", url: "https://artifacts.leourbina.com/mcp" },
+      entry: { type: "http", url: "https://artifacts.example.com/mcp" },
     });
     expect(vscode.changed).toBe(true);
     expect(JSON.parse(vscode.nextRaw)).toEqual({
@@ -224,7 +224,7 @@ describe("model- and harness-independent Connector Registry", () => {
         },
         "open-artifacts": {
           type: "http",
-          url: "https://artifacts.leourbina.com/mcp",
+          url: "https://artifacts.example.com/mcp",
         },
       },
     });
@@ -235,7 +235,7 @@ describe("model- and harness-independent Connector Registry", () => {
       mergeJsonMcpConfig("{ broken json", {
         rootKey: "mcpServers",
         serverName: "open-artifacts",
-        entry: { url: "https://artifacts.leourbina.com/mcp" },
+        entry: { url: "https://artifacts.example.com/mcp" },
       }),
     ).toThrow(CorruptConfigError);
 
@@ -243,7 +243,7 @@ describe("model- and harness-independent Connector Registry", () => {
       mergeJsonMcpConfig('{"mcpServers": ["not-an-object"]}', {
         rootKey: "mcpServers",
         serverName: "open-artifacts",
-        entry: { url: "https://artifacts.leourbina.com/mcp" },
+        entry: { url: "https://artifacts.example.com/mcp" },
       }),
     ).toThrow(CorruptConfigError);
 
@@ -257,7 +257,7 @@ describe("model- and harness-independent Connector Registry", () => {
         mergeJsonMcpConfig("{}", {
           rootKey: "mcpServers",
           serverName: badName,
-          entry: { url: "https://artifacts.leourbina.com/mcp" },
+          entry: { url: "https://artifacts.example.com/mcp" },
         }),
       ).toThrow();
     }
