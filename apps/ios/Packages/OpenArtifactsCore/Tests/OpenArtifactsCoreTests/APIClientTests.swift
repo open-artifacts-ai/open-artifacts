@@ -140,6 +140,24 @@ struct APIClientTests {
     #expect(page.items[0].currentVersion == 3)
   }
 
+  @Test("private thumbnails use the workspace session and never fall back to a PAT")
+  func thumbnailSession() async throws {
+    let transport = MockHTTPTransport()
+    let bytes = Data([1, 2, 3])
+    transport.enqueue(.init(data: bytes))
+    transport.enqueue(.init(data: Data(), statusCode: 401))
+    let (client, _) = try await makeClient(transport: transport)
+    #expect(try await client.thumbnail(artifactId: "art-1") == bytes)
+    await #expect(throws: APIError.unauthorized) { try await client.thumbnail(artifactId: "art-1") }
+    await #expect(throws: APIError.self) { try await client.thumbnail(artifactId: "../other") }
+    #expect(transport.requests.count == 2)
+    for request in transport.requests {
+      #expect(request.url.absoluteString == "https://test.open-artifacts.app/api/v1/artifacts/art-1/thumbnail")
+      #expect(request.headers["Authorization"] == nil)
+      #expect(request.headers["Cookie"] == "__Host-oa_session=test")
+    }
+  }
+
   @Test("reads use the interactive session without a bearer token")
   func sessionHeader() async throws {
     let transport = MockHTTPTransport()

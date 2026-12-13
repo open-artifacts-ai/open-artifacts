@@ -190,6 +190,9 @@ struct PresentationTests {
   func labels() {
     let memo = DemoFixtures(now: now).artifacts[0]
     #expect(Presentation.artifactMeta(memo, now: now) == "Doc · 12m ago")
+    // The DoR's four cards, in order.
+    #expect(DemoFixtures(now: now).artifacts.map { Presentation.artifactMeta($0, now: now) }
+      == ["Doc · 12m ago", "HTML · 1h ago", "Slides · v4", "HTML · 3h ago"])
     #expect(Presentation.formatLabel("html") == "HTML")
     #expect(Presentation.formatLabel("widget") == "Widget")
     #expect(Presentation.versionLabel(4) == "v4 · Current")
@@ -207,7 +210,7 @@ struct ModelTests {
 
   @Test("inbox splits segments and loads inline asks")
   func inboxLoad() async {
-    let m = InboxModel(source: DemoDataSource(now: now))
+    let m = InboxModel(source: DemoDataSource.withMemoAsk(now: now))
     await m.load()
     #expect(m.state == .loaded)
     #expect(m.needsYou.count == 3)
@@ -235,7 +238,7 @@ struct ModelTests {
 
   @Test("snooze and done skip open asks but clear mentions")
   func inboxSwipe() async {
-    let m = InboxModel(source: DemoDataSource(now: now))
+    let m = InboxModel(source: DemoDataSource.withMemoAsk(now: now))
     await m.load()
     await m.markDone(m.needsYou[0])
     #expect(m.needsYou.count == 3)
@@ -274,7 +277,7 @@ struct ModelTests {
     #expect(m.commentCount == 3)
     #expect(m.askPillLabel == "1 ask for you")
     #expect(m.openAsks.count == 1)
-    #expect(m.commentThreads.count == 2)
+    #expect(m.commentThreads.map(\.id) == ["t-memo-2"])
     #expect(m.decidedAsks.count == 1)
     if case .html(let html)? = m.source { #expect(html.contains("Q4 Board Memo")) } else { Issue.record("no source") }
   }
@@ -372,5 +375,105 @@ extension StudioAPITests {
     #expect(posts.map(\.url.path) == ["/api/v1/artifacts/a/comments/topic/replies",
                                       "/api/v1/artifacts/a/comments/topic/replies", "/api/v1/artifacts/a/comments"])
     #expect(body(posts[1])["body"] as? String == "Try again")
+  }
+}
+
+@MainActor
+@Suite("Library paging")
+struct LibraryPagingTests {
+  @Test("folder pages continue past an entire response of child folders")
+  func folderPage() async throws {
+    let t = MockHTTPTransport()
+    let client = try await StudioAPITests().client(t)
+    let demo = DemoDataSource()
+    let folder = try #require(try await demo.topFolders().items.first)
+    let page = try #require(try await demo.recentArtifacts(query: nil, format: nil).items.first)
+    let first = FolderChildren(folders: [folder], items: [], nextCursor: "pages")
+    let next = FolderChildren(folders: [], items: [page], nextCursor: nil)
+    t.enqueue(.init(data: try JSONEncoder().encode(first)))
+    t.enqueue(.init(data: try JSONEncoder().encode(next)))
+    let model = FolderModel(folder: folder, source: client)
+    await model.load()
+    #expect(model.subfolders == [folder])
+    #expect(model.items == [page])
+    #expect(t.requests.last?.url.query?.contains("cursor=pages") == true)
+  }
+
+  @Test("folder search matches child names and page titles, filtering only pages by format")
+  func folderSearch() async throws {
+    let demo = DemoDataSource()
+    let folder = try #require(try await demo.topFolders().items.first)
+    let model = FolderModel(folder: folder, source: demo)
+    await model.load()
+    model.query = "  POLL "
+    #expect(model.visibleItems.map(\.title) == ["Q3 Launch Poll"])
+    #expect(model.visibleFolders.isEmpty)
+    model.format = "pdf"
+    #expect(model.visibleItems.isEmpty)
+    model.query = "ios"
+    #expect(model.visibleFolders.map(\.name) == ["iOS"])
+    model.clearFilters()
+    #expect(!model.isFiltering)
+    #expect(model.visibleItems == model.items)
+    #expect(model.visibleFolders == model.subfolders)
+  }
+
+  @Test("a match on the last page survives an intermediate failure and retry")
+  func filteredPaging() async throws {
+    let transport = MockHTTPTransport()
+    let client = try await StudioAPITests().client(transport)
+    let demo = DemoDataSource()
+    let folder = try #require(try await demo.topFolders().items.first)
+    let items = try await demo.recentArtifacts(query: nil, format: nil).items
+    let first = FolderChildren(folders: [], items: [items[0]], nextCursor: "cursor1")
+    let last = FolderChildren(folders: [], items: [items[1]], nextCursor: "cursor1")
+    transport.enqueue(.init(data: try JSONEncoder().encode(first)))
+    transport.enqueue(.init(json: [:], statusCode: 500))
+    transport.enqueue(.init(data: try JSONEncoder().encode(first)))
+    transport.enqueue(.init(data: try JSONEncoder().encode(last)))
+    let model = FolderModel(folder: folder, source: client)
+    model.query = "poll"
+    model.format = "html"
+    await model.load()
+    guard case .failed = model.state else { Issue.record("Presented a false empty state"); return }
+    await model.load()
+    #expect(model.state == .loaded)
+    #expect(model.visibleItems.map(\.title) == ["Q3 Launch Poll"])
+    #expect(model.nextCursor == nil)
+    #expect(transport.requests.count == 4)
+    model.clearFilters()
+    #expect(model.visibleItems.count == 2)
+  }
+
+  @Test("a disabled folders flag leaves the Library usable")
+  func noFolders() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: [:], statusCode: 404))
+    let client = try await StudioAPITests().client(t)
+    #expect(try await client.topFolders().items.isEmpty)
+  }
+
+  @Test("paging keeps the submitted query and format, removes duplicates and stops repeated cursors")
+  func more() async throws {
+    let t = MockHTTPTransport()
+    let client = try await StudioAPITests().client(t)
+    let demo = DemoDataSource()
+    let items = try await demo.recentArtifacts(query: nil, format: nil).items
+    for part in [Array(items.prefix(1)), items] {
+      t.enqueue(.init(data: try JSONEncoder().encode(ArtifactListPage(items: part, nextCursor: "same"))))
+    }
+    let model = LibraryModel(source: client)
+    model.query = " memo "
+    model.format = "doc"
+    await model.search()
+    model.query = "unsent"
+    await model.loadMore()
+    await model.loadMore()
+    #expect(model.recent == items)
+    #expect(model.nextCursor == nil)
+    #expect(t.requests.count == 2)
+    #expect(t.requests.last?.url.query?.contains("cursor=same") == true)
+    #expect(t.requests.last?.url.query?.contains("q=memo") == true)
+    #expect(t.requests.last?.url.query?.contains("format=doc") == true)
   }
 }

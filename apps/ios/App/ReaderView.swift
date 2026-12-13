@@ -11,6 +11,8 @@ struct ReaderView: View {
   let backTitle: String
   @State private var sheetOpen: Bool
   @State private var voiceOpen: Bool
+  /// Voice was opened from the sheet's mic: closing it goes back to the sheet.
+  @State private var voiceFromSheet = false
   @State private var replyThreadId: String?
   @FocusState private var composerFocused: Bool
   @Environment(StudioEnvironment.self) private var env
@@ -26,60 +28,95 @@ struct ReaderView: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      ReaderStyleNav(
-        backTitle: backTitle,
-        title: model.title.isEmpty ? " " : model.title,
-        subtitle: model.version > 0 ? Presentation.versionLabel(model.version) : nil,
-        onBack: { dismiss() }
-      ) {
-        if let url = env.pageURL(artifactId: model.artifactId) {
-          ShareLink(item: url) {
-            Image(systemName: "square.and.arrow.up")
-              .font(.system(size: 15, weight: .medium))
-              .foregroundStyle(OA.accentFg)
-              .frame(width: 28, height: 28)
-          }
-          .accessibilityLabel("Share")
-        }
-      }
+      nav
+      // The DoR's body: the page, the dock, and the sheets with their scrim.
+      // The top bar is outside it, so a sheet never dims the bar.
       ZStack(alignment: .bottom) {
-        OA.surface.ignoresSafeArea(edges: .bottom)
-        page(for: model.source)
+        OA.bg.ignoresSafeArea(edges: .bottom)
+        ZStack {
+          OA.surface.ignoresSafeArea(edges: .bottom)
+          page(for: model.source)
+        }
+        // The voice states fade the page to 45% behind the composer: one
+        // group over `--ios-bg`, not each layer on its own.
+        .compositingGroup()
+        .opacity(voiceOpen ? 0.45 : 1)
         if !sheetOpen && !voiceOpen {
           ReaderDock(
             commentsLabel: Presentation.commentsLabel(model.commentCount),
             askLabel: model.askPillLabel,
             onComments: { open(tab: .comments) },
             onAsks: { open(tab: .comments) },
-            onMic: { voiceOpen = true }
+            onMic: { openVoice(fromSheet: false) }
           )
           .padding(.horizontal, 12)
           .padding(.bottom, 12)
           .transition(.move(edge: .bottom).combined(with: .opacity))
         }
       }
+      .oaSheet(isPresented: $sheetOpen) {
+        CommentsSheet(
+          model: model, composerFocused: $composerFocused, onDone: { sheetOpen = false },
+          onVoice: { openVoice(fromSheet: true) }
+        )
+      }
+      // Dictation ends on Cancel, Send or the back control, not on a stray tap.
+      .oaSheet(isPresented: $voiceOpen, dismissOnScrimTap: false) {
+        VoiceComposerSheet(model: model, onClose: closeVoice, replyThreadId: replyThreadId)
+      }
     }
-    .background(OA.surface.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
     .toolbar(.hidden, for: .tabBar)
-    .sheet(isPresented: $sheetOpen) {
-      CommentsSheet(model: model, composerFocused: $composerFocused, onDone: { sheetOpen = false })
-        .presentationDetents([.medium, .large])
-        .presentationCornerRadius(22)
-        .presentationDragIndicator(.visible)
-        .presentationBackground(OA.surface)
-    }
-    .sheet(isPresented: $voiceOpen, onDismiss: { replyThreadId = nil }) {
-      VoiceComposerSheet(model: model, onClose: { voiceOpen = false }, replyThreadId: replyThreadId)
-        .voiceSheetPresentation()
-    }
     .animation(.snappy(duration: 0.22), value: sheetOpen)
+    .animation(.snappy(duration: 0.22), value: voiceOpen)
     .task { await model.load() }
+  }
+
+  /// `.reader-nav`. The voice states draw their own variant: the back
+  /// control reads "Reader" and closes the composer, the title is bold with
+  /// no version line, and a blank 42pt spacer holds the share button's place.
+  @ViewBuilder private var nav: some View {
+    let title = model.title.isEmpty ? " " : model.title
+    if voiceOpen {
+      ReaderStyleNav(backTitle: "Reader", title: title, subtitle: nil, titleWeight: 700, onBack: closeVoice) {
+        Color.clear.frame(width: 42, height: 1)
+      }
+    } else {
+      ReaderStyleNav(
+        backTitle: backTitle,
+        title: title,
+        subtitle: model.version > 0 ? Presentation.versionLabel(model.version) : nil,
+        onBack: { dismiss() }
+      ) {
+        if let url = env.pageURL(artifactId: model.artifactId) {
+          ShareLink(item: url) { OAIcon(.share, size: 16) }
+            .buttonStyle(OAButtonStyle(kind: .text, hPadding: 6))
+            .accessibilityLabel("Share")
+        }
+      }
+    }
   }
 
   private func open(tab: ReaderModel.SheetTab) {
     model.sheetTab = tab
     sheetOpen = true
+  }
+
+  /// Voice never stacks on the Comments sheet: it takes its place.
+  private func openVoice(fromSheet: Bool) {
+    voiceFromSheet = fromSheet
+    composerFocused = false
+    sheetOpen = false
+    voiceOpen = true
+  }
+
+  private func closeVoice() {
+    replyThreadId = nil
+    voiceOpen = false
+    if voiceFromSheet {
+      voiceFromSheet = false
+      sheetOpen = true
+    }
   }
 
   @ViewBuilder private func page(for source: ReaderSource?) -> some View {
@@ -99,48 +136,6 @@ struct ReaderView: View {
   }
 }
 
-/// `.reader-nav`: back, centered title + subtitle, trailing control.
-struct ReaderStyleNav<Trailing: View>: View {
-  let backTitle: String
-  let title: String
-  let subtitle: String?
-  let onBack: () -> Void
-  @ViewBuilder var trailing: Trailing
-
-  var body: some View {
-    ZStack {
-      VStack(spacing: 1) {
-        Text(title).font(.oa(13.5, .semibold)).foregroundStyle(OA.text).lineLimit(1).truncationMode(.tail)
-        if let subtitle {
-          Text(subtitle).font(.oa(10.5)).foregroundStyle(OA.muted).lineLimit(1)
-        }
-      }
-      .padding(.horizontal, 96)
-      HStack {
-        Button(action: onBack) {
-          HStack(spacing: 3) {
-            Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
-            Text(backTitle).font(.oa(13, .semibold)).lineLimit(1)
-          }
-          .foregroundStyle(OA.accentFg)
-          .frame(maxWidth: 92, alignment: .leading)
-          .frame(height: 44)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Back to \(backTitle)")
-        Spacer()
-        trailing
-      }
-      .padding(.horizontal, 12)
-    }
-    .frame(height: 44)
-    .background(.bar)
-    .background(OA.chrome)
-    .overlay(alignment: .bottom) { Rectangle().fill(OA.sep).frame(height: OA.hairline) }
-  }
-}
-
 /// `.reader-dock`: Comments (N), the amber ask pill (hidden at zero), the mic.
 struct ReaderDock: View {
   let commentsLabel: String
@@ -152,7 +147,10 @@ struct ReaderDock: View {
   var body: some View {
     HStack(spacing: 8) {
       Button(action: onComments) {
-        Label(commentsLabel, systemImage: "bubble.left").labelStyle(TightLabelStyle(spacing: 8))
+        HStack(spacing: 8) {
+          OAIcon(.chat, size: 14)
+          Text(commentsLabel)
+        }
       }
       .buttonStyle(OAButtonStyle())
       Spacer(minLength: 0)
@@ -160,35 +158,30 @@ struct ReaderDock: View {
         Button(askLabel, action: onAsks).buttonStyle(OAButtonStyle(kind: .amber))
         Spacer(minLength: 0)
       }
-      OACircleButton(systemImage: "mic", size: 34, label: "Voice note", action: onMic)
+      OACircleButton(icon: .mic, size: 34, label: "Voice note", action: onMic)
     }
     .padding(.horizontal, 10)
     .padding(.vertical, 7)
     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .background(OA.chrome, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background {
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(OA.chrome)
+        .shadow(color: OA.dockShadow.color, radius: OA.dockShadow.radius, y: OA.dockShadow.y)
+    }
     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
-    .shadow(color: .black.opacity(0.16), radius: 12, y: 8)
-  }
-}
-
-extension View {
-  /// The Voice Comment sheet: medium and large, surface background.
-  func voiceSheetPresentation() -> some View {
-    presentationDetents([.medium, .large])
-      .presentationCornerRadius(22)
-      .presentationDragIndicator(.visible)
-      .presentationBackground(OA.surface)
-      .interactiveDismissDisabled()
   }
 }
 
 // MARK: - Comments / Asks sheet
 
+/// The Comments / Decisions sheet's rows, for an `OASheet` (which supplies
+/// the grabber, the padding and the 11pt gap).
 struct CommentsSheet: View {
   @Bindable var model: ReaderModel
   var composerFocused: FocusState<Bool>.Binding
   let onDone: () -> Void
-  @State private var voiceOpen = false
+  /// The composer's mic: the Voice Comment sheet takes this sheet's place.
+  let onVoice: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
@@ -204,32 +197,19 @@ struct CommentsSheet: View {
         Spacer(minLength: 8)
         Button("Done", action: onDone).buttonStyle(OAButtonStyle())
       }
-      .padding(.top, 14)
 
-      ScrollView {
-        VStack(spacing: 11) {
-          switch model.sheetTab {
-          case .comments: commentsTab
-          case .decisions: decisionsTab
-          }
-        }
-        .padding(.bottom, 4)
+      switch model.sheetTab {
+      case .comments: commentsTab
+      case .decisions: decisionsTab
       }
-      .scrollBounceBehavior(.basedOnSize)
 
-      Composer(model: model, focused: composerFocused, onVoice: { voiceOpen = true })
-    }
-    .padding(.horizontal, 16)
-    .padding(.bottom, 16)
-    .sheet(isPresented: $voiceOpen) {
-      VoiceComposerSheet(model: model, onClose: { voiceOpen = false })
-        .voiceSheetPresentation()
+      Composer(model: model, focused: composerFocused, onVoice: onVoice)
     }
   }
 
   @ViewBuilder private var commentsTab: some View {
     if case .failed(let message) = model.commentsState {
-      Text(message).font(.oa(13)).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
+      Text(message).oaText(13).foregroundStyle(OA.danger).frame(maxWidth: .infinity, alignment: .leading)
     }
     ForEach(model.openAsks) { card in
       SheetAskCard(card: card) { optionId in
@@ -247,7 +227,7 @@ struct CommentsSheet: View {
     }
     if model.commentsState == .loaded && model.openAsks.isEmpty && model.commentThreads.isEmpty {
       Text("No comments yet. Start one below.")
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.muted)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -260,7 +240,7 @@ struct CommentsSheet: View {
     }
     if model.decidedAsks.isEmpty {
       Text("No decisions on this page yet.")
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.muted)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)
@@ -268,7 +248,7 @@ struct CommentsSheet: View {
   }
 }
 
-private let sheetCardPadding = EdgeInsets(top: 11, leading: 12, bottom: 11, trailing: 12)
+private let sheetCardPadding = OA.cardPaddingCompact
 
 struct SheetAskCard: View {
   let card: ReaderModel.AskCard
@@ -281,10 +261,10 @@ struct SheetAskCard: View {
       HStack {
         OAPill(text: "Open ask · \(card.comment.author.name)", tone: .amber)
         Spacer(minLength: 6)
-        Text(Presentation.relativeTime(card.comment.createdAt)).font(.oa(12)).foregroundStyle(OA.muted)
+        Text(Presentation.relativeTime(card.comment.createdAt)).oaText(12).foregroundStyle(OA.muted)
       }
       Text(ask.question)
-        .font(.oa(13.5, .semibold))
+        .oaText(13.5, 600)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
       if canDecide {
@@ -314,16 +294,16 @@ struct SheetCommentCard: View {
   var body: some View {
     OACard(padding: sheetCardPadding) {
       HStack {
-        Text(comment.author.name).font(.oa(12, .bold)).foregroundStyle(OA.text)
+        Text(comment.author.name).oaText(12, 700).foregroundStyle(OA.text)
         Spacer(minLength: 6)
-        Text(Presentation.relativeTime(comment.createdAt)).font(.oa(12)).foregroundStyle(OA.muted)
+        Text(Presentation.relativeTime(comment.createdAt)).oaText(12).foregroundStyle(OA.muted)
       }
       Text(comment.body)
-        .font(.oa(13))
+        .oaText(13)
         .foregroundStyle(OA.text2)
         .fixedSize(horizontal: false, vertical: true)
       if replies > 0 {
-        Text(replies == 1 ? "1 reply" : "\(replies) replies").font(.oa(12)).foregroundStyle(OA.muted)
+        Text(replies == 1 ? "1 reply" : "\(replies) replies").oaText(12).foregroundStyle(OA.muted)
       }
     }
   }
@@ -343,10 +323,10 @@ struct SheetDecisionCard: View {
         }
         Spacer(minLength: 6)
         Text(Presentation.relativeTime(ask.answer?.at ?? card.comment.createdAt))
-          .font(.oa(12)).foregroundStyle(OA.muted)
+          .oaText(12).foregroundStyle(OA.muted)
       }
       Text(ask.question)
-        .font(.oa(13.5, .semibold))
+        .oaText(13.5, 600)
         .foregroundStyle(OA.text)
         .fixedSize(horizontal: false, vertical: true)
       if let answered = Presentation.answeredLabel(ask) {
@@ -373,31 +353,26 @@ struct Composer: View {
   var body: some View {
     let hasText = !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     HStack(spacing: 8) {
-      TextField("Reply or @mention an agent...", text: $model.draft, axis: .vertical)
-        .lineLimit(1...4)
-        .font(.oa(13.5))
-        .foregroundStyle(OA.text)
-        .focused(focused)
-        .submitLabel(.send)
-        .onSubmit { Task { await model.sendDraft() } }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(minHeight: 38)
-        .background(OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-          RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .strokeBorder(focused.wrappedValue ? OA.accent : OA.sep, lineWidth: 1)
-        )
-      OACircleButton(
-        systemImage: hasText ? "arrow.up" : "mic",
-        size: 38,
-        label: hasText ? "Send comment" : "Voice to comment"
-      ) {
+      TextField(
+        "Reply or @mention an agent...", text: $model.draft,
+        prompt: OA.prompt("Reply or @mention an agent..."), axis: .vertical
+      )
+      .lineLimit(1...4)
+      .focused(focused)
+      .submitLabel(.send)
+      .onSubmit { Task { await model.sendDraft() } }
+      .oaInput(.sheet, focused: focused.wrappedValue, multiline: true)
+      // Send (with text) is a state the DoR does not draw; the mic is.
+      Group {
         if hasText {
-          Task { await model.sendDraft() }
+          OACircleButton(systemImage: "arrow.up", size: 38, label: "Send comment") {
+            Task { await model.sendDraft() }
+          }
         } else {
-          focused.wrappedValue = false
-          onVoice()
+          OACircleButton(icon: .mic, size: 38, label: "Voice to comment") {
+            focused.wrappedValue = false
+            onVoice()
+          }
         }
       }
       .disabled(model.sending)

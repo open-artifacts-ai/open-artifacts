@@ -35,13 +35,67 @@ enum OA {
   static let amberDot = dyn(0xD97706, 0xF59E0B)
   static let danger = dyn(0xBE2F1C, 0xFF7F6B)
   static let dangerSoft = dyn(0xFBE7E3, 0xFF7F6B, da: 0.18)
+  /// `--oa-purple`: defined by the DoR, used by no drawn element.
+  static let purple = dyn(0x7C3AED, 0xA78BFA)
+
+  // `.ios-btn.apple`
+  static let appleBg = dyn(0x111317, 0xFFFFFF)
+  static let appleFg = dyn(0xFFFFFF, 0x111317)
 
   // Swipe actions (fixed in both modes)
   static let swipeSnooze = Color(UIColor(hex: 0x5856D6))
   static let swipeDone = Color(UIColor(hex: 0x157A3A))
 
-  /// The DoR's 0.5px hairline.
+  /// `.ios-scrim`: the same 36% black in both modes.
+  static let scrim = Color.black.opacity(0.36)
+  /// The input placeholder as the DoR renders it (both modes).
+  static let placeholder = Color(UIColor(hex: 0x757575))
+  /// The sign-in logo tile's tinted shadow, `rgba(35,80,208,.14)` (both modes).
+  static let tileShadow = Color(UIColor(hex: 0x2350D0, alpha: 0.14))
+
+  /// The DoR's 0.5px hairline. The CSS value wins: the reference PNGs draw it
+  /// as 1px only because of the renderer's emulated device scale.
   static let hairline: CGFloat = 0.5
+
+  // MARK: Shadows (CSS blur B is SwiftUI radius B / 2)
+
+  struct Shadow {
+    let color: Color
+    let radius: CGFloat
+    let y: CGFloat
+  }
+
+  /// `.ios-seg` selected thumb: `0 1px 3px rgba(0,0,0,.12)`.
+  static let segShadow = Shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+  /// `.reader-dock`: `0 8px 24px rgba(0,0,0,.16)`.
+  static let dockShadow = Shadow(color: .black.opacity(0.16), radius: 12, y: 8)
+  /// `.ios-sheet`: `0 -10px 30px rgba(0,0,0,.22)`.
+  static let sheetShadow = Shadow(color: .black.opacity(0.22), radius: 15, y: -10)
+  /// Sign-in logo tile: `0 6px 18px rgba(35,80,208,.14)`.
+  static let logoShadow = Shadow(color: tileShadow, radius: 9, y: 6)
+
+  // MARK: Type
+
+  /// The DoR's inherited `line-height: 1.45`.
+  static let lineHeight: CGFloat = 1.45
+
+  /// UIKit weight for a CSS `font-weight`. 650 is a real in-between weight in
+  /// the DoR (card titles, nav title, row names).
+  static func weight(css: Int) -> UIFont.Weight {
+    switch css {
+    case ..<450: .regular
+    case ..<550: .medium
+    case ..<625: .semibold
+    case ..<675: UIFont.Weight(rawValue: 0.35)
+    default: .bold
+    }
+  }
+}
+
+extension View {
+  func shadow(_ s: OA.Shadow) -> some View {
+    shadow(color: s.color, radius: s.radius, y: s.y)
+  }
 }
 
 extension UIColor {
@@ -55,10 +109,89 @@ extension UIColor {
   }
 }
 
+extension UIFont {
+  /// SF at an exact point size and CSS weight (400, 500, 600, 650, 700).
+  static func oa(_ size: CGFloat, css: Int = 400) -> UIFont {
+    .systemFont(ofSize: size, weight: OA.weight(css: css))
+  }
+}
+
 extension Font {
   /// SF at an exact point size and weight (the DoR specifies px at 1x).
   static func oa(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
     .system(size: size, weight: weight)
+  }
+
+  /// SF at an exact point size and CSS weight: `.oa(15, css: 650)`.
+  static func oa(_ size: CGFloat, css: Int) -> Font {
+    Font(UIFont.oa(size, css: css))
+  }
+
+  /// The DoR's `code` face (SF Mono; 12px unless the markup overrides it).
+  static func oaMono(_ size: CGFloat = 12, _ weight: Font.Weight = .regular) -> Font {
+    .system(size: size, weight: weight, design: .monospaced)
+  }
+}
+
+// MARK: - CSS line boxes
+
+/// How to pad SF text so it fills a CSS line box (`size * lineHeight`) with
+/// its glyphs where the browser puts them.
+struct OALineMetrics {
+  /// Extra space between wrapped lines.
+  let spacing: CGFloat
+  let top: CGFloat
+  let bottom: CGFloat
+
+  init(size: CGFloat, css: Int = 400, lineHeight: CGFloat = OA.lineHeight) {
+    let natural = UIFont.oa(size, css: css).lineHeight
+    let extra = size * lineHeight - natural
+    spacing = max(0, extra)
+    top = extra / 2
+    bottom = extra / 2
+  }
+}
+
+extension OA {
+  /// The label of a `line-height: 1` control (button, segment) sits this far
+  /// from where SwiftUI centres it: the browser floors the baseline, SwiftUI
+  /// centres the glyph box. Measured on the DoR renders at 3x, per font size;
+  /// negative is up. Text in a taller line box (`oaText`) needs none.
+  static func labelShift(_ size: CGFloat) -> CGFloat {
+    switch size {
+    case 12.5, 13: -2.0 / 3
+    case 12, 15: -1.0 / 3
+    default: 0
+    }
+  }
+}
+
+extension View {
+  /// CSS `font: <weight> <size>px/<lineHeight>`: sets the font and makes every
+  /// line `size * lineHeight` tall, for text that sizes its own box (anything
+  /// outside a fixed-height control). Wrapped text keeps the same pitch.
+  ///
+  ///     Text(title).oaText(15, 650)            // 21.75pt line
+  ///     Text("Inbox").oaText(28, 700, lineHeight: 1.15, tracking: -0.7)
+  func oaText(_ size: CGFloat, _ css: Int = 400, lineHeight: CGFloat = OA.lineHeight, tracking: CGFloat = 0) -> some View {
+    let m = OALineMetrics(size: size, css: css, lineHeight: lineHeight)
+    return font(.oa(size, css: css))
+      .tracking(tracking)
+      .lineSpacing(m.spacing)
+      .padding(.top, m.top)
+      .padding(.bottom, m.bottom)
+  }
+
+  /// The line box alone, for text whose font is set elsewhere (for example a
+  /// row that mixes weights): spacing and padding for `size * lineHeight`.
+  func oaLineHeight(_ size: CGFloat, css: Int = 400, _ lineHeight: CGFloat = OA.lineHeight) -> some View {
+    let m = OALineMetrics(size: size, css: css, lineHeight: lineHeight)
+    return lineSpacing(m.spacing).padding(.top, m.top).padding(.bottom, m.bottom)
+  }
+
+  /// A one-line CSS line box by height only: `frame(height: size * lineHeight)`.
+  func oaLineBox(_ size: CGFloat, _ lineHeight: CGFloat = OA.lineHeight) -> some View {
+    frame(height: size * lineHeight)
   }
 }
 #endif

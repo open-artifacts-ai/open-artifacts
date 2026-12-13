@@ -117,6 +117,7 @@ struct SettingsView: View {
         .padding(.bottom, 18)
       }
       .refreshable { await refresh() }
+      StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
     .task { await refresh() }
@@ -136,26 +137,34 @@ struct SettingsView: View {
       Divider().overlay(OA.sep)
       if let prefs = model.prefs {
         Text("Notify me about").font(.oa(13, .semibold)).foregroundStyle(OA.text)
-        VStack(spacing: 6) {
-          ForEach(NotifyLevel.allCases, id: \.self) { level in
+        VStack(spacing: 0) {
+          ForEach(NotifyLevel.displayOrder, id: \.self) { level in
             let on = prefs.level == level
+            if level != NotifyLevel.displayOrder.first { OAHairline() }
             Button {
               Task { await model.setLevel(level) }
             } label: {
-              HStack {
-                Text(level.title)
-                  .font(.oa(13, on ? .semibold : .regular))
-                  .foregroundStyle(on ? OA.accentFg : OA.text2)
-                Spacer()
-                if on { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(OA.accentFg) }
+              HStack(alignment: .top, spacing: 8) {
+                Circle()
+                  .strokeBorder(on ? OA.accent : OA.muted, lineWidth: 1)
+                  .overlay { if on { Circle().fill(OA.accent).padding(3) } }
+                  .frame(width: 16, height: 16)
+                  .padding(.top, 1)
+                  .frame(width: 18, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(level.title).oaText(13, 700).foregroundStyle(on ? OA.accentFg : OA.text)
+                  Text(level.detail).oaText(12, lineHeight: 1.4).foregroundStyle(OA.text2)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
               }
-              .frame(minHeight: 24)
+              .multilineTextAlignment(.leading)
+              .padding(.vertical, 8)
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(model.saving)
             .accessibilityAddTraits(on ? .isSelected : [])
-            .accessibilityHint(level.detail)
           }
         }
         Divider().overlay(OA.sep)
@@ -174,7 +183,7 @@ struct SettingsView: View {
 
   private var pushDetail: String {
     switch model.push {
-    case .on: "On for \(UIDevice.current.name)"
+    case .on: "On for \(env.deviceLabel)"
     case .registering: "Turning on\u{2026}"
     case .notDetermined: "Get asks and @-mentions on this iPhone."
     case .systemOff: "Turned off for Open Artifacts in iOS Settings."
@@ -210,7 +219,7 @@ struct SettingsView: View {
   private func turnOn() async {
     if LaunchOptions.demoMode {
       await model.register(
-        token: Data(repeating: 0xAB, count: 32), bundleId: PushRegistrar.bundleId, label: UIDevice.current.name,
+        token: Data(repeating: 0xAB, count: 32), bundleId: PushRegistrar.bundleId, label: env.deviceLabel,
         installationId: PushRegistrar.installationId, isDebug: true
       )
       return
@@ -227,7 +236,7 @@ struct SettingsView: View {
     switch result {
     case .success(let token):
       await model.register(
-        token: token, bundleId: PushRegistrar.bundleId, label: UIDevice.current.name,
+        token: token, bundleId: PushRegistrar.bundleId, label: env.deviceLabel,
         installationId: PushRegistrar.installationId, isDebug: PushRegistrar.isDebug
       )
     case .failure:

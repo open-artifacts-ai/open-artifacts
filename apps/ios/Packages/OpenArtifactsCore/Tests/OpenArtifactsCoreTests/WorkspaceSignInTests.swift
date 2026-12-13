@@ -172,3 +172,38 @@ extension WorkspaceSignInTests {
     }
   }
 }
+
+extension WorkspaceSignInTests {
+  @Test("Reachability probe is anonymous and provider sign-in returns to this exact PKCE request")
+  func providerEntry() async throws {
+    let address = try WorkspaceAddress(raw: "acme")
+    let attempt = WorkspaceSignIn(address: address, transport: transport)
+    let auth = await attempt.authorizationURL
+    for (entry, path) in [(WorkspaceSignIn.Entry.apple, "/auth/login/apple"), (.googleOrEmail, "/auth/login")] {
+      transport.enqueue(.init(json: ["providers": [["id": "apple", "start": "https://other.example.com/"]]]))
+      let start = try await attempt.startURL(for: entry)
+      #expect(start.host == auth.host && start.path == path)
+      let next = try #require(URLComponents(url: start, resolvingAgainstBaseURL: false)?.queryItems?.first)
+      #expect(next.name == "next")
+      #expect(address.origin + (next.value ?? "") == auth.absoluteString)
+    }
+    transport.enqueue(.init(json: ["providers": [["id": "email"]]]))
+    #expect(try await attempt.startURL(for: .workspace) == auth)
+    #expect(transport.requests.allSatisfy {
+      $0.url.absoluteString == address.origin + "/auth/providers" &&
+      $0.headers["Authorization"] == nil && $0.headers["Cookie"] == nil
+    })
+  }
+
+  @Test("Unreachable, unexpected HTML and unavailable Apple sign-in do not start a browser")
+  func providerErrors() async throws {
+    let address = try WorkspaceAddress(raw: "acme")
+    let attempt = WorkspaceSignIn(address: address, transport: transport)
+    transport.enqueue(.init(json: ["providers": []], statusCode: 503))
+    await #expect(throws: SignInError.unreachable) { try await attempt.startURL(for: .workspace) }
+    transport.enqueue(.init(data: Data("<html>".utf8), statusCode: 200))
+    await #expect(throws: SignInError.unreachable) { try await attempt.startURL(for: .workspace) }
+    transport.enqueue(.init(json: ["providers": [["id": "email"]]]))
+    await #expect(throws: SignInError.appleUnavailable) { try await attempt.startURL(for: .apple) }
+  }
+}
