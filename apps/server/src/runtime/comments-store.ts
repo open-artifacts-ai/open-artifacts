@@ -44,7 +44,7 @@ create table if not exists comment_ask_picks (
   user_id text not null, option_id text not null, by text not null,
   at text not null, typed integer not null default 0, verified text,
   guest integer not null default 0, decision integer not null default 0,
-  reason text, own_words text
+  reason text, own_words text, retracted integer not null default 0
 );
 create index if not exists comment_ask_picks_person on comment_ask_picks (comment_id, user_id, at, seq);
 create table if not exists comment_targets (
@@ -143,6 +143,7 @@ export type MentionState =
 
 /** #2381: one pick, kept for good. `guest`: the picker was a guest-role member then. */
 export type StoredPick = {
+  retracted?: true;
   reason?: string;
   /** "" when the pick is the person's own words (#2895): no option. */
   optionId: string;
@@ -578,6 +579,7 @@ type TargetRow = {
 };
 
 type PickRow = {
+  retracted: number;
   comment_id: string;
   option_id: string;
   by: string;
@@ -589,6 +591,7 @@ type PickRow = {
   own_words: string | null;
 };
 const pickOf = (r: PickRow): StoredPick => ({
+  ...(r.retracted ? { retracted: true } : {}),
   ...(r.reason ? { reason: r.reason } : {}),
   optionId: r.option_id,
   ...(r.own_words !== null ? { ownWords: r.own_words } : {}),
@@ -685,7 +688,7 @@ function attachExtras(
     }
     const hist = new Map<string, StoredPick[]>();
     for (const r of sql.exec<PickRow>(
-      `select comment_id, option_id, by, at, verified, guest, decision, reason, own_words from comment_ask_picks
+      `select comment_id, option_id, by, at, verified, guest, decision, reason, own_words, retracted from comment_ask_picks
        where comment_id in (select value from json_each(?)) order by seq`,
       JSON.stringify(asked),
     )) {
@@ -1695,6 +1698,18 @@ export function recordAnswerNotice(
   threadId: string,
   key: string,
 ): boolean {
+  // A retraction can win the race with a background answer notice. Never
+  // enqueue the old answer after the agent was told to stop.
+  if (
+    !sql
+      .exec(
+        "select 1 from comment_asks where comment_id = ? and thread_id = ? and answer is not null",
+        commentId,
+        threadId,
+      )
+      .toArray().length
+  )
+    return false;
   // Keys are ISO times: an older decision's late run never deletes or
   // replaces a newer decision's row.
   sql.exec(
@@ -1953,7 +1968,7 @@ export function addPick(
   p: StoredPick,
 ): void {
   sql.exec(
-    "insert into comment_ask_picks (comment_id, user_id, option_id, by, at, typed, verified, guest, decision, own_words,reason) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "insert into comment_ask_picks (comment_id, user_id, option_id, by, at, typed, verified, guest, decision, own_words, reason, retracted) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     commentId,
     p.by.ref,
     p.optionId,
@@ -1965,6 +1980,7 @@ export function addPick(
     p.decision ? 1 : 0,
     p.ownWords ?? null,
     p.reason ?? null,
+    p.retracted ? 1 : 0,
   );
 }
 
@@ -1979,7 +1995,7 @@ export function pickCount(
 ): number {
   return sql
     .exec<{ n: number }>(
-      "select count(*) as n from comment_ask_picks where comment_id = ? and user_id = ?",
+      "select count(*) as n from comment_ask_picks where comment_id = ? and user_id = ? and retracted = 0",
       commentId,
       userId,
     )
@@ -2028,7 +2044,7 @@ export function askRow(
   const ask = askOf(r);
   const rows = sql
     .exec<PickRow>(
-      "select comment_id, option_id, by, at, verified, guest, decision, reason, own_words from comment_ask_picks where comment_id = ? order by seq",
+      "select comment_id, option_id, by, at, verified, guest, decision, reason, own_words, retracted from comment_ask_picks where comment_id = ? order by seq",
       commentId,
     )
     .toArray()

@@ -106,6 +106,7 @@ export const ERROR_CODES = [
   "already_replaced",
   "replaced",
   "withdrawn",
+  "retract_window_expired",
   "slot_taken",
   // Publish with expectedVersion or edits (#1216, #1540).
   "version_conflict",
@@ -315,6 +316,7 @@ export const STATUS_FOR: Record<ErrorCode, number> = {
   replaced: 409,
   /** #2511: the ask was withdrawn, so it takes no more picks. */
   withdrawn: 409,
+  retract_window_expired: 409,
   /** #2536: the requested ask slot key is already occupied on this page. */
   slot_taken: 409,
   /** Publish with an expectedVersion that is no longer current, or an edits publish whose base version was replaced first (#1216, #1540); details { currentVersion }. Nothing is published. */

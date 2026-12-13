@@ -278,6 +278,7 @@ const API = [
   "resolveFolderPath",
   "resolveSlugTarget",
   "restoreFolder",
+  "retractAskPick",
   "runListBatches",
   "saveMemory",
   "saveMemoryCore",

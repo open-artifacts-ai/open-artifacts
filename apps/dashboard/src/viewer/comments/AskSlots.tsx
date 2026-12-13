@@ -24,6 +24,7 @@ import { AuthorFace } from "./AuthorFace";
 import type { AskSlotStore } from "./askSlotStore";
 import { isSendingAnswer, isSendingAsk, myPickOf } from "./askState";
 import "./liveAsks.css";
+import { useAskUndo } from "./AskUndo";
 import { askedWho, isRiskyAsk } from "./asks";
 import { optionIdOf, textOf } from "./ownWords";
 import { useCommentsApi } from "./useComments";
@@ -277,6 +278,7 @@ function AskSlotCard({
 }) {
   const api = useCommentsApi();
   const answer = useAnswerAsk(slot.home.artifactId);
+  const undo = useAskUndo(slot.ask, slot.threadId, slot.commentId, answer);
   const errCtx = useCommentErrorCtx();
   const [err, setErr] = useState<unknown>(null);
   const mutSeqRef = useRef(0);
@@ -324,18 +326,30 @@ function AskSlotCard({
   const pickOption = (optionId: string) => {
     setErr(null);
     const seq = ++mutSeqRef.current;
-    answer.mutate(
-      {
-        thread: slot.threadId,
-        comment: slot.commentId,
-        optionId,
-      },
-      {
-        onError: (e) => {
-          if (seq !== mutSeqRef.current) return;
-          setErr(e);
-        },
-      },
+    undo.choose(
+      optionId,
+      () =>
+        answer.mutate(
+          {
+            waitForServer: undo.enabled,
+            keepalive: undo.enabled,
+            thread: slot.threadId,
+            comment: slot.commentId,
+            optionId,
+          },
+          {
+            onError: (e) => {
+              if (seq !== mutSeqRef.current) return;
+              setErr(e);
+            },
+          },
+        ),
+      () =>
+        ref.current
+          ?.querySelector<HTMLButtonElement>(
+            `[data-ask-slot-option="${CSS.escape(optionId)}"]`,
+          )
+          ?.focus(),
     );
   };
 
@@ -552,8 +566,9 @@ function AskSlotCard({
               className="flex flex-wrap gap-1.5"
             >
               {slot.ask.options.map((opt) => {
-                const isPicked =
-                  slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
+                const isPicked = undo.selected
+                  ? undo.selected === opt.id
+                  : slot.ask.role === "weigh" && optionIdOf(myPick) === opt.id;
                 const isSendingPick = isPicked && isSendingAnswer(myPick);
                 return (
                   <button
@@ -561,7 +576,7 @@ function AskSlotCard({
                     type="button"
                     data-ask-slot-option={opt.id}
                     aria-pressed={isPicked ? "true" : undefined}
-                    disabled={isPicked}
+                    disabled={isPicked || undo.busy}
                     onClick={() => pickOption(opt.id)}
                     className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] disabled:cursor-not-allowed disabled:opacity-60 ${
                       isPicked
@@ -595,6 +610,7 @@ function AskSlotCard({
           </p>
         )}
 
+        {!viewerReadOnly && undo.footer}
         {err != null && (
           <p
             role="alert"

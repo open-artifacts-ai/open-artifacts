@@ -59,6 +59,7 @@ import {
   recheck,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
+  retractAskPick,
   setThreadStatus,
   storeCall,
 } from "../page-reads/index.js";
@@ -132,6 +133,7 @@ import {
   indexStatus,
   indexTakenBack,
   indexWeighed,
+  latestPicks,
   reconcileAsks,
 } from "./asks.js";
 import { askApproveAudit, audit, userActor } from "./audit.js";
@@ -1415,16 +1417,6 @@ function userIds(c: StoredComment, into: Set<string>): void {
   for (const p of c.ask.history ?? [])
     if (p.by.kind === "user") into.add(p.by.ref);
 }
-
-/** #2381: the latest pick of each person, oldest first by their last change. */
-const latestPicks = (h: readonly StoredPick[]): StoredPick[] => {
-  const last = new Map<string, StoredPick>();
-  for (const p of h) {
-    last.delete(p.by.ref);
-    last.set(p.by.ref, p);
-  }
-  return [...last.values()];
-};
 
 /** The viewer's part in an ask (#2381): decides, weighs in, or neither. Agents are neither. */
 const roleOf = (
@@ -4507,6 +4499,56 @@ export async function answerAsk(
       ),
     );
   return commentView(env, c, viewer);
+}
+
+export async function retractAsk(
+  env: Env,
+  proof: PageProof<"comments.write">,
+  threadId: string,
+  commentId: string,
+  who: CommentWho,
+  viewer: CommentViewer,
+  canDecide: boolean,
+  after: Announce,
+  expectedAt?: string,
+): Promise<Comment> {
+  if (who.kind !== "user" || !who.typed || who.agent || viewer.guest)
+    throw new ApiError("forbidden", "Only the person who picked can unsend.");
+  const artifactId = pageOf(proof, "comments.write");
+  const { comment, decision, asker, askerId } = await retractAskPick(
+    env,
+    proof,
+    {
+      threadId,
+      commentId,
+      by: actorOf(who),
+      rate: rateKeyOf(who),
+      canDecide,
+      expectedAt,
+    },
+    viewer,
+  );
+  invalidateAskSlotsCache(artifactId);
+  if (asker)
+    await inBackground(
+      after.ctx,
+      notifyAskPick(
+        env,
+        artifactId,
+        after.version,
+        threadId,
+        commentId,
+        askerId,
+        asker,
+        false,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        decision ? "retracted" : "vote_retracted",
+      ),
+    );
+  return comment;
 }
 
 async function tellAskerOfPass(

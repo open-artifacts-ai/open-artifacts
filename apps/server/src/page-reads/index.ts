@@ -198,6 +198,7 @@ export {
   readInboxAskForSnoozeNotice,
   releaseAskAnswerLock,
   reserveAskAnswerLock,
+  retractAskPick,
   setCommentReactionInStore,
   setThreadStatus,
   toggleCommentReactionInStore,

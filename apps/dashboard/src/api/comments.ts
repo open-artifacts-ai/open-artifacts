@@ -751,6 +751,9 @@ function applyStateToCaches(
   flight: AskFlightState,
   activePending?: PendingClick,
 ): void {
+  // A concurrent pick on another surface must also wait for verification.
+  if (activePending?.vars.waitForServer || activePending?.vars.retractAt)
+    activePending = undefined;
   const matchSlot = (s: {
     home: { artifactId: string };
     threadId: string;
@@ -844,7 +847,18 @@ function applyStateToCaches(
       flight.baselines.decisionBaseline?.entry ??
       (idx >= 0 ? data.items[idx] : undefined);
     if (!sourceEntry) return data;
-    const patched = patchDecisionFromAsk(sourceEntry, askForDecisions);
+    const patched =
+      v.retractAt && flight.confirmedAsk && !askForDecisions.answer
+        ? {
+            ...sourceEntry,
+            status: "open" as const,
+            answer: null,
+            decidedByMe: false,
+            actor: null,
+            was: undefined,
+            ownWords: undefined,
+          }
+        : patchDecisionFromAsk(sourceEntry, askForDecisions);
     if (patched === null) {
       if (idx < 0) return data;
       return { ...data, items: data.items.filter((_, i) => i !== idx) };
@@ -919,18 +933,25 @@ export const useAnswerAsk = (
     { askKey: string; seq: number }
   >({
     mutationFn: (v) =>
-      withAnon(false, false, (x) =>
-        api.send(
-          "POST",
-          R.commentAnswer(id, v.thread, v.comment),
-          v.ownWords
-            ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
-            : { optionId: v.optionId, reason: v.reason },
-          CommentSchema,
-          undefined,
-          x,
-        ),
-      ),
+      v.retractAt !== undefined
+        ? api.send(
+            "DELETE",
+            R.commentAnswer(id, v.thread, v.comment) +
+              "?at=" +
+              encodeURIComponent(v.retractAt),
+            undefined,
+            CommentSchema,
+          )
+        : api.send(
+            "POST",
+            R.commentAnswer(id, v.thread, v.comment),
+            v.ownWords
+              ? { ownWords: v.ownWords, addToAnswer: v.addToAnswer }
+              : { optionId: v.optionId, reason: v.reason },
+            CommentSchema,
+            undefined,
+            { keepalive: v.keepalive },
+          ),
     onMutate: (v) => {
       const askKey = makeAskKey(id, v.thread, v.comment);
       const flights = askFlightMap(qc);
@@ -1002,7 +1023,8 @@ export const useAnswerAsk = (
       };
       flight.pending.set(seq, click);
 
-      applyStateToCaches(qc, id, askKey, v, flight, click);
+      if (!v.waitForServer && v.retractAt === undefined)
+        applyStateToCaches(qc, id, askKey, v, flight, click);
 
       return { askKey, seq };
     },
