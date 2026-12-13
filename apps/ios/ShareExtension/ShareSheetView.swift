@@ -21,11 +21,10 @@ final class ShareModel {
   var phase: Phase = .loading
   var item: SharedItem?
   var workspaces: [Workspace] = []
-  var workspace: Workspace?
-  var folders: [Folder] = []
-  var folder: Folder?
-  var pages: [ArtifactSummary] = []
-  var target: ArtifactSummary?
+  var choices = ShareDestinations()
+  var workspace: Workspace? { choices.workspace }
+  var folder: Folder? { choices.folder }
+  var target: ArtifactSummary? { choices.target }
   var mode: Mode = .newArtifact
   var note = ""
 
@@ -62,14 +61,14 @@ final class ShareModel {
   }
 
   func pick(_ ws: Workspace) async {
-    workspace = ws
-    folder = nil
-    target = nil
-    folders = []
-    pages = []
+    guard phase != .saving, workspaces.contains(ws) else { return }
+    if case .saved = phase { return }
+    let request = choices.begin(ws)
     let api = client(for: ws)
-    folders = (try? await api.folders(cursor: nil).items) ?? []
-    pages = (try? await api.artifacts(cursor: nil, limit: 25).items) ?? []
+    async let folders = try? api.folders(cursor: nil).items
+    async let pages = try? api.artifacts(cursor: nil, limit: 25).items
+    let result = await (folders, pages)
+    choices.finish(request, folders: result.0 ?? [], pages: result.1 ?? [])
   }
 
   /// Save works from ready and again after a failure (retry).
@@ -79,7 +78,7 @@ final class ShareModel {
     case .ready, .failed: retryable = true
     default: retryable = false
     }
-    return retryable && workspace != nil && (mode == .newArtifact || target != nil)
+    return retryable && choices.loaded && (mode == .newArtifact || target != nil)
   }
 
   var saveTitle: String {
@@ -114,20 +113,19 @@ final class ShareModel {
     let m = ShareModel(close: {})
     let ws = Workspace(address: try! WorkspaceAddress(raw: "https://artifacts.leourbina.com"))
     m.workspaces = [ws]
-    m.workspace = ws
+    let request = m.choices.begin(ws)
     m.item = .file(data: Data(count: 1_468_006), filename: "Q4-Vendor-Contract.pdf", contentType: "application/pdf")
     let board = Folder(id: "f-q4", name: "Q4 Board", createdAt: "", updatedAt: "", itemCount: 6)
-    m.folders = [board]
-    m.folder = board
     let memo = ArtifactSummary(
       id: "a-q4-memo", title: "Q4 Board Memo", format: "doc", owner: ArtifactOwner(id: "u-leo", name: "Leo"),
       currentVersion: 4, createdAt: "", updatedAt: ""
     )
-    m.pages = [memo]
+    m.choices.finish(request, folders: [board], pages: [memo])
+    m.choices.select(folder: board, revision: request)
     switch screen {
     case "share-attach":
       m.mode = .attach
-      m.target = memo
+      m.choices.select(page: memo, revision: request)
       m.phase = .ready
     case "share-saved":
       m.phase = .saved(ShareOutcome(artifactId: "a-contract", title: "Q4-Vendor-Contract.pdf", url: ""))
@@ -199,11 +197,12 @@ struct ShareSheetView: View {
     case .saved(let outcome):
       saved(outcome)
     case .ready, .saving, .failed:
-      form
+      form.disabled(model.phase == .saving)
     }
   }
 
   @ViewBuilder private var form: some View {
+    let revision = model.choices.revision
     if let item = model.item { ItemRow(item: item) }
     OASegmented(
       items: [.init(tag: ShareModel.Mode.newArtifact, title: "New artifact"), .init(tag: .attach, title: "Attach to page")],
@@ -222,8 +221,8 @@ struct ShareSheetView: View {
       if model.mode == .attach {
         ShareRow(label: "Target page") {
           Menu {
-            ForEach(model.pages) { page in
-              Button(page.title) { model.target = page }
+            ForEach(model.choices.pages) { page in
+              Button(page.title) { model.choices.select(page: page, revision: revision) }
             }
           } label: {
             RowValue(text: model.target?.title ?? "Choose a page", accent: true)
@@ -232,9 +231,9 @@ struct ShareSheetView: View {
       } else {
         ShareRow(label: "Folder") {
           Menu {
-            Button("Library (no folder)") { model.folder = nil }
-            ForEach(model.folders) { f in
-              Button(f.name) { model.folder = f }
+            Button("Library (no folder)") { model.choices.select(folder: nil, revision: revision) }
+            ForEach(model.choices.folders) { f in
+              Button(f.name) { model.choices.select(folder: f, revision: revision) }
             }
           } label: {
             RowValue(text: model.folder?.name ?? "Library")

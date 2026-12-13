@@ -1,6 +1,7 @@
 import {
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
+  DESKTOP_LOCAL_SYNC_FLAG,
   DOCS_IMAGES_FLAG,
   type ENV_FEATURE_FLAGS,
   FOLDER_PROJECT_LINKS_FLAG,
@@ -658,6 +659,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
+  // #4270: the doc's live Yjs state over REST, for a client that keeps its own
+  // replica (the desktop app's folder sync). Whoever may read the doc through
+  // its socket and is signed in; 404 while desktop.local_sync is off.
+  [`GET ${ARTS}/doc/state`]: art("view", {
+    ...signedIn,
+    runtimeFlag: DESKTOP_LOCAL_SYNC_FLAG,
+  }),
   // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
   // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
   // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing

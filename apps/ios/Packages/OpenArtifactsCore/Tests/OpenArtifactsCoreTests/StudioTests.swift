@@ -48,22 +48,25 @@ struct StudioAPITests {
     #expect(page.nextCursor == "next")
   }
 
-  @Test("content-url returns an https reader source")
+  @Test("content-url returns an HTTPS frame URL")
   func contentURL() async throws {
     let t = MockHTTPTransport()
     t.enqueue(.init(json: ["url": "https://content.example/s/abc/__view", "expiresAt": NSNull(), "version": 3]))
     let c = try await client(t)
-    let source = try await c.readerSource(artifactId: "a1")
+    let source = try await c.contentURL(artifactId: "a1")
     #expect(t.requests[0].url.path == "/api/v1/artifacts/a1/content-url")
-    #expect(source == .url(URL(string: "https://content.example/s/abc/__view")!))
+    #expect(source.url == "https://content.example/s/abc/__view")
   }
 
-  @Test("rejects a non-https content URL")
-  func contentURLInsecure() async throws {
+  @Test("a personal token alone cannot open a private viewer")
+  func rejectTokenOnlyReader() async throws {
     let t = MockHTTPTransport()
-    t.enqueue(.init(json: ["url": "http://content.example/x", "expiresAt": NSNull(), "version": 1]))
-    let c = try await client(t)
-    await #expect(throws: APIError.self) { try await c.readerSource(artifactId: "a1") }
+    let workspace = try WorkspaceAddress(raw: "acme")
+    let creds = InMemoryCredentialStore()
+    try await creds.save(OAuthCredential(accessToken: "pat"), for: workspace.origin)
+    let c = APIClient(workspace: workspace, credentialStore: creds, transport: t)
+    await #expect(throws: APIError.unauthorized) { try await c.readerSource(artifactId: "a1") }
+    #expect(t.requests.isEmpty)
   }
 
   @Test("decodes comments with an open ask and recommendation")

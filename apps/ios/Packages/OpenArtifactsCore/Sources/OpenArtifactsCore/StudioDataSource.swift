@@ -2,8 +2,8 @@ import Foundation
 
 /// What the Reader loads into its WKWebView.
 public enum ReaderSource: Sendable, Equatable {
-  /// A signed (or public) URL on the workspace's content origin.
-  case url(URL)
+  /// The workspace's chromeless viewer owns the sandboxed artifact iframe.
+  case viewer(ReaderPage)
   /// Inline HTML (demo mode and tests).
   case html(String)
 }
@@ -50,13 +50,5 @@ extension APIClient: StudioDataSource {
 
   public func folderChildren(id: String) async throws -> FolderChildren {
     try await folderChildren(id: id, cursor: nil)
-  }
-
-  public func readerSource(artifactId: String) async throws -> ReaderSource {
-    let minted = try await contentURL(artifactId: artifactId, version: nil)
-    guard let url = URL(string: minted.url), url.scheme == "https" else {
-      throw APIError.networkError("Invalid content URL")
-    }
-    return .url(url)
   }
 }
