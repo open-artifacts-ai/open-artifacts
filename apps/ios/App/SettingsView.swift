@@ -137,26 +137,34 @@ struct SettingsView: View {
       Divider().overlay(OA.sep)
       if let prefs = model.prefs {
         Text("Notify me about").font(.oa(13, .semibold)).foregroundStyle(OA.text)
-        VStack(spacing: 6) {
+        VStack(spacing: 0) {
           ForEach(NotifyLevel.displayOrder, id: \.self) { level in
             let on = prefs.level == level
+            if level != NotifyLevel.displayOrder.first { OAHairline() }
             Button {
               Task { await model.setLevel(level) }
             } label: {
-              HStack {
-                Text(level.title)
-                  .font(.oa(13, on ? .semibold : .regular))
-                  .foregroundStyle(on ? OA.accentFg : OA.text2)
-                Spacer()
-                if on { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(OA.accentFg) }
+              HStack(alignment: .top, spacing: 8) {
+                Circle()
+                  .strokeBorder(on ? OA.accent : OA.muted, lineWidth: 1)
+                  .overlay { if on { Circle().fill(OA.accent).padding(3) } }
+                  .frame(width: 16, height: 16)
+                  .padding(.top, 1)
+                  .frame(width: 18, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(level.title).oaText(13, 700).foregroundStyle(on ? OA.accentFg : OA.text)
+                  Text(level.detail).oaText(12, lineHeight: 1.4).foregroundStyle(OA.text2)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
               }
-              .frame(minHeight: 24)
+              .multilineTextAlignment(.leading)
+              .padding(.vertical, 8)
               .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(model.saving)
             .accessibilityAddTraits(on ? .isSelected : [])
-            .accessibilityHint(level.detail)
           }
         }
         Divider().overlay(OA.sep)

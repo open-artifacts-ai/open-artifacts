@@ -399,6 +399,52 @@ struct LibraryPagingTests {
     #expect(t.requests.last?.url.query?.contains("cursor=pages") == true)
   }
 
+  @Test("folder search matches child names and page titles, filtering only pages by format")
+  func folderSearch() async throws {
+    let demo = DemoDataSource()
+    let folder = try #require(try await demo.topFolders().items.first)
+    let model = FolderModel(folder: folder, source: demo)
+    await model.load()
+    model.query = "  POLL "
+    #expect(model.visibleItems.map(\.title) == ["Q3 Launch Poll"])
+    #expect(model.visibleFolders.isEmpty)
+    model.format = "pdf"
+    #expect(model.visibleItems.isEmpty)
+    model.query = "ios"
+    #expect(model.visibleFolders.map(\.name) == ["iOS"])
+    model.clearFilters()
+    #expect(!model.isFiltering)
+    #expect(model.visibleItems == model.items)
+    #expect(model.visibleFolders == model.subfolders)
+  }
+
+  @Test("a match on the last page survives an intermediate failure and retry")
+  func filteredPaging() async throws {
+    let transport = MockHTTPTransport()
+    let client = try await StudioAPITests().client(transport)
+    let demo = DemoDataSource()
+    let folder = try #require(try await demo.topFolders().items.first)
+    let items = try await demo.recentArtifacts(query: nil, format: nil).items
+    let first = FolderChildren(folders: [], items: [items[0]], nextCursor: "cursor1")
+    let last = FolderChildren(folders: [], items: [items[1]], nextCursor: "cursor1")
+    transport.enqueue(.init(data: try JSONEncoder().encode(first)))
+    transport.enqueue(.init(json: [:], statusCode: 500))
+    transport.enqueue(.init(data: try JSONEncoder().encode(first)))
+    transport.enqueue(.init(data: try JSONEncoder().encode(last)))
+    let model = FolderModel(folder: folder, source: client)
+    model.query = "poll"
+    model.format = "html"
+    await model.load()
+    guard case .failed = model.state else { Issue.record("Presented a false empty state"); return }
+    await model.load()
+    #expect(model.state == .loaded)
+    #expect(model.visibleItems.map(\.title) == ["Q3 Launch Poll"])
+    #expect(model.nextCursor == nil)
+    #expect(transport.requests.count == 4)
+    model.clearFilters()
+    #expect(model.visibleItems.count == 2)
+  }
+
   @Test("a disabled folders flag leaves the Library usable")
   func noFolders() async throws {
     let t = MockHTTPTransport()

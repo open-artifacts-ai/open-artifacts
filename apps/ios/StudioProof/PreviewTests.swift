@@ -8,7 +8,12 @@ final class PreviewTests: XCTestCase {
     let states = [
       ("signin", "Continue"), ("signin-switcher", "Add workspace"), ("signin-error", "Try again"),
       ("inbox", "Send answer"), ("inbox-swipe", "Snooze"), ("inbox-empty", "All caught up"),
-      ("library", "Q4 Board Memo"), ("folder", "Open Artifacts"), ("settings", "iPhone Push Alerts"),
+      ("library", "Q4 Board Memo"), ("folder", "ROI Calculator"), ("settings", "Nothing (Inbox only)"),
+      ("folder-leaf", "Q4 Board Memo"), ("folder-empty", "No artifacts in this folder yet"),
+      ("folder-folders", "Desktop"), ("folder-long", "International launch readiness"),
+      ("folder-search", "Q3 Launch Poll"), ("folder-filtered", "ROI Calculator"),
+      ("folder-none", "Clear search and filters"), ("folder-loading", "Loading folder"),
+      ("folder-error", "Try again"),
       ("reader", "Comments ("), ("sheet", "Done"),
       ("voice", "Stop & edit"), ("voice-review", "Post comment"), ("voice-denied", "Type instead"),
       ("share", "Save to Open Artifacts"), ("share-attach", "Attach to Q4 Board Memo"),
@@ -31,6 +36,12 @@ final class PreviewTests: XCTestCase {
       shot.lifetime = .keepAlways
       add(shot)
       XCTAssertTrue(ready, screen + " expected " + signal)
+      if screen == "folder-error" || screen == "folder-none" {
+        app.buttons[signal].tap()
+        let restored = app.descendants(matching: .any)
+          .matching(NSPredicate(format: "label CONTAINS %@", "ROI Calculator")).firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 10), screen)
+      }
       app.terminate()
     }
   }

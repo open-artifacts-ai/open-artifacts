@@ -80,14 +80,14 @@ struct ReaderTarget: Hashable {
 }
 
 enum StudioRoute: Hashable {
-  case folder(Folder)
+  case folder(Folder, backTitle: String = "Library")
   case reader(ReaderTarget)
 
   @MainActor @ViewBuilder
   func destination(env: StudioEnvironment) -> some View {
     switch self {
-    case .folder(let folder):
-      FolderView(model: FolderModel(folder: folder, source: env.source))
+    case .folder(let folder, let backTitle):
+      FolderView(model: FolderModel(folder: folder, source: env.source), backTitle: backTitle)
     case .reader(let t):
       ReaderView(
         model: Self.readerModel(t, source: env.source),
@@ -132,6 +132,7 @@ final class ThumbnailLoader {
 struct ArtifactThumbnail: View {
   let item: ArtifactSummary
   let loader: ThumbnailLoader
+  var inFolder = false
   @State private var image: UIImage?
 
   var body: some View {
@@ -140,6 +141,8 @@ struct ArtifactThumbnail: View {
         Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
       } else if LaunchOptions.demoMode, let raw = item.thumbnailUrl, raw.hasPrefix("demo-thumb://") {
         DemoThumbnail(kind: String(raw.dropFirst("demo-thumb://".count)), item: item)
+      } else if inFolder {
+        Text(Presentation.formatLabel(item.format)).oaText(12).foregroundStyle(OA.muted)
       } else {
         PlaceholderThumbnail(item: item)
       }

@@ -297,6 +297,32 @@ public final class FolderModel {
   public private(set) var subfolders: [Folder] = []
   public private(set) var items: [ArtifactSummary] = []
 
+  // The folder endpoint has no query or format parameters. Match direct
+  // children only, and keep paging while there are no matching pages.
+  public var query = ""
+  public var format: String?
+  public var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+  public var isFiltering: Bool { !searchTerm.isEmpty || format != nil }
+
+  public var visibleFolders: [Folder] {
+    let term = searchTerm
+    guard !term.isEmpty else { return subfolders }
+    return subfolders.filter { $0.name.localizedCaseInsensitiveContains(term) }
+  }
+
+  public var visibleItems: [ArtifactSummary] {
+    let term = searchTerm
+    return items.filter { item in
+      (format == nil || item.format.lowercased() == format) &&
+        (term.isEmpty || item.title.localizedCaseInsensitiveContains(term))
+    }
+  }
+
+  public func clearFilters() {
+    query = ""
+    format = nil
+  }
+
   private let source: any StudioDataSource
 
   public init(folder: Folder, source: any StudioDataSource) {
@@ -309,7 +335,7 @@ public final class FolderModel {
   public private(set) var nextCursor: String?
 
   public func load() async {
-    if state == .idle { state = .loading }
+    if state != .loaded { state = .loading }
     revision = UUID()
     visited.removeAll()
     nextCursor = nil
@@ -317,29 +343,37 @@ public final class FolderModel {
   }
 
   public func loadMore() async {
-    guard let cursor = nextCursor, visited.insert(cursor).inserted else { return }
+    guard let cursor = nextCursor else { return }
     await fetch(cursor: cursor)
   }
 
   private func fetch(cursor: String?) async {
     let request = revision
-    do {
-      let children = try await source.folderChildren(id: folder.id, cursor: cursor)
-      guard request == revision else { return }
-      if cursor == nil { subfolders = []; items = [] }
-      var foldersSeen = Set(subfolders.map(\.id))
-      var pagesSeen = Set(items.map(\.id))
-      subfolders += children.folders.filter { foldersSeen.insert($0.id).inserted }
-      items += children.items.filter { pagesSeen.insert($0.id).inserted }
-      nextCursor = children.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
-      state = .loaded
-      // A folder page can fill the limit exactly, leaving all pages behind a cursor.
-      if items.isEmpty, nextCursor != nil { await loadMore() }
-    } catch {
-      guard request == revision else { return }
-      if let cursor { visited.remove(cursor) }
-      else { state = .failed(InboxModel.message(for: error)) }
-    }
+    var current = cursor
+    repeat {
+      if let current, !visited.insert(current).inserted { return }
+      do {
+        let children = try await source.folderChildren(id: folder.id, cursor: current)
+        guard request == revision else { return }
+        if current == nil { subfolders = []; items = [] }
+        var foldersSeen = Set(subfolders.map(\.id))
+        var pagesSeen = Set(items.map(\.id))
+        subfolders += children.folders.filter { foldersSeen.insert($0.id).inserted }
+        items += children.items.filter { pagesSeen.insert($0.id).inserted }
+        current = children.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
+        nextCursor = current
+      } catch {
+        guard request == revision else { return }
+        if let current { visited.remove(current) }
+        if Task.isCancelled {
+          if state == .loading { state = .idle }
+        } else {
+          state = .failed(InboxModel.message(for: error))
+        }
+        return
+      }
+    } while current != nil && visibleItems.isEmpty
+    state = .loaded
   }
 }
 

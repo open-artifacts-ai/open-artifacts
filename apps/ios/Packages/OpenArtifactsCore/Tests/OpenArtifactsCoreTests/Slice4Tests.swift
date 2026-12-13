@@ -339,10 +339,10 @@ struct PrefsTests {
     #expect(body.keys.contains("quietHours"))
     #expect(body["quietHours"] is NSNull)
     #expect(body["pausedUntil"] == nil)
-    // The DoR's rows: the server default first, selected.
-    #expect(NotifyLevel.displayOrder == [.mentions, .everything, .none])
+    // The default is the middle row in Studio v4.
+    #expect(NotifyLevel.displayOrder == [.everything, .mentions, .none])
     #expect(NotifyLevel.displayOrder.map(\.title)
-      == ["Only things needing my action", "Everything", "Nothing (Inbox only)"])
+      == ["Everything for me", "Asks and @-mentions", "Nothing (Inbox only)"])
     #expect(Set(NotifyLevel.displayOrder) == Set(NotifyLevel.allCases))
   }
 }

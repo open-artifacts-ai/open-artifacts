@@ -78,57 +78,127 @@ struct LibraryView: View {
   }
 }
 
-/// A folder's direct children: subfolders, then pages (#4374).
+/// A folder's direct children. Each stack entry owns its filters and scroll position.
 struct FolderView: View {
   @State var model: FolderModel
+  let backTitle: String
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
     VStack(spacing: 0) {
-      ReaderStyleNav(backTitle: "Library", title: model.folder.name, subtitle: nil, onBack: { dismiss() }) {
-        Color.clear.frame(width: 28, height: 28)
+      navigation
+      HStack(spacing: 10) {
+        SearchField(text: $model.query, prompt: "Search this folder")
+        FilterMenu(format: $model.format, inFolder: true)
       }
-      Group {
-        switch model.state {
-        case .idle, .loading:
-          ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .failed(let message):
-          ScrollView {
-            StateMessage(
-              systemImage: "folder.badge.questionmark", title: "Couldn't open this folder", message: message,
-              tint: OA.danger, tintSoft: OA.dangerSoft, retry: { Task { await model.load() } }
-            )
-          }
-        case .loaded:
-          ScrollView {
-            VStack(alignment: .leading, spacing: 11) {
-              if !model.subfolders.isEmpty {
-                SectionLabel(text: "Folders")
-                FolderStrip(folders: model.subfolders)
-              }
-              if !model.items.isEmpty {
-                SectionLabel(text: "Pages")
-                ArtifactGrid(items: model.items, backTitle: model.folder.name, cursor: model.nextCursor, more: model.loadMore)
-              }
-              if model.subfolders.isEmpty && model.items.isEmpty {
-                StateMessage(
-                  systemImage: "folder", title: "This folder is empty",
-                  message: "Pages moved here show up in this folder.", tint: OA.muted, tintSoft: OA.fill
-                )
-              }
+      .padding(.horizontal, 16)
+      .padding(.top, 12)
+      .padding(.bottom, 8)
+      .disabled(model.state != .loaded)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 11) {
+          switch model.state {
+          case .idle, .loading:
+            message {
+              ProgressView()
+              Text("Loading folder")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 18)
+          case .failed:
+            message {
+              OAIcon(.folder, size: 15).foregroundStyle(OA.muted)
+              Text("Couldn't open this folder").bold().foregroundStyle(OA.text)
+              Text("Check your connection and try again.")
+              Button("Try again") { Task { await model.load() } }.buttonStyle(OAButtonStyle(size: .small))
+            }
+          case .loaded:
+            children
           }
-          .refreshable { await model.load() }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 18)
       }
+      .refreshable { await model.load() }
       StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)
-    .task { if model.state == .idle { await model.load() } }
+    .task {
+      guard model.state == .idle else { return }
+      if LaunchOptions.demoMode && model.folder.id == "f-oa" && !model.isFiltering {
+        switch LaunchOptions.demoScreen {
+        case "folder-loading": return
+        case "folder-search": model.query = "poll"
+        case "folder-none": model.query = "budget"
+        case "folder-filtered": model.format = "html"
+        default: break
+        }
+      }
+      await model.load()
+    }
+  }
+
+  private var navigation: some View {
+    GeometryReader { proxy in
+      let width = max(0, proxy.size.width - 40)
+      let side = width / (backTitle == "Library" ? 3.8 : 3)
+      HStack(spacing: 8) {
+        Button { dismiss() } label: {
+          ViewThatFits(in: .horizontal) {
+            Text("‹ " + backTitle).fixedSize()
+            Text("‹")
+          }
+          .oaText(13, 550)
+          .foregroundStyle(OA.accentFg)
+          .frame(width: side, height: 44, alignment: .leading)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back to " + backTitle)
+        Text(model.folder.name).oaText(14, 700).foregroundStyle(OA.text)
+          .lineLimit(1).frame(width: width - 2 * side)
+          .accessibilityAddTraits(.isHeader)
+          .contextMenu { Text(model.folder.name) }
+      }
+      .padding(.horizontal, 12)
+    }
+    .frame(height: 44)
+    .background(OA.chrome, ignoresSafeAreaEdges: [])
+    .overlay(alignment: .bottom) { OAHairline() }
+  }
+
+  @ViewBuilder private var children: some View {
+    let folders = model.visibleFolders
+    let items = model.visibleItems
+    if !folders.isEmpty {
+      SectionLabel(text: "Folders")
+      FolderStrip(folders: folders, parent: model.folder.name)
+    }
+    if !items.isEmpty {
+      SectionLabel(text: model.searchTerm.isEmpty ? "Pages" : "Results")
+      ArtifactGrid(items: items, backTitle: model.folder.name, cursor: model.nextCursor,
+                   more: model.loadMore, inFolder: true)
+    } else if let cursor = model.nextCursor {
+      // A filter can hide the grid's last cell, which normally requests the next page.
+      ProgressView().frame(maxWidth: .infinity).task(id: cursor) { await model.loadMore() }
+    } else if folders.isEmpty || model.format != nil {
+      message {
+        if model.isFiltering {
+          Text("No matching artifacts").bold().foregroundStyle(OA.text)
+          Button("Clear search and filters") { model.clearFilters() }
+            .buttonStyle(OAButtonStyle(size: .small))
+        } else {
+          OAIcon(.folder, size: 32).foregroundStyle(OA.muted)
+          Text("No artifacts in this folder yet.")
+        }
+      }
+    }
+  }
+
+  private func message<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    VStack(spacing: 10, content: content)
+      .font(.oa(14)).foregroundStyle(OA.text2).multilineTextAlignment(.center)
+      .frame(maxWidth: .infinity).padding(.top, 94).padding(.bottom, 30)
   }
 }
 
@@ -137,7 +207,7 @@ struct FolderView: View {
 struct SearchField: View {
   @Binding var text: String
   let prompt: String
-  let onSubmit: () -> Void
+  var onSubmit: (() -> Void)? = nil
 
   var body: some View {
     HStack(spacing: 7) {
@@ -148,11 +218,11 @@ struct SearchField: View {
         .submitLabel(.search)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
-        .onSubmit(onSubmit)
+        .onSubmit { onSubmit?() }
       if !text.isEmpty {
         Button {
           text = ""
-          onSubmit()
+          onSubmit?()
         } label: {
           Image(systemName: "xmark.circle.fill")
         }
@@ -170,7 +240,8 @@ struct SearchField: View {
 /// The zero-row Filter control (#4391): a menu, no filter rows on the page.
 struct FilterMenu: View {
   @Binding var format: String?
-  let onChange: () -> Void
+  var inFolder = false
+  var onChange: (() -> Void)? = nil
 
   var body: some View {
     Menu {
@@ -182,29 +253,31 @@ struct FilterMenu: View {
     } label: {
       Text(format.map { "\(Presentation.formatLabel($0)) \u{25BE}" } ?? "Filter \u{25BE}")
         .font(.oa(12, .semibold))
-        .foregroundStyle(OA.text)
-        .padding(.horizontal, 12)
-        .frame(height: 28)
-        .background(OA.surface, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .foregroundStyle(inFolder && format != nil ? OA.accentFg : OA.text)
+        .padding(.horizontal, inFolder ? 10 : 12)
+        .frame(height: inFolder ? 30 : 28)
+        .background(inFolder && format != nil ? OA.accentSoft : OA.surface,
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
     }
-    .onChange(of: format) { onChange() }
+    .onChange(of: format) { onChange?() }
     .accessibilityLabel("Filter")
   }
 }
 
 struct FolderStrip: View {
   let folders: [Folder]
+  var parent = "Library"
 
   var body: some View {
     ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 8) {
         ForEach(Array(folders.enumerated()), id: \.element.id) { index, folder in
-          NavigationLink(value: StudioRoute.folder(folder)) {
+          NavigationLink(value: StudioRoute.folder(folder, backTitle: parent)) {
             HStack(spacing: 7) {
               OAIcon(.folder, size: 13)
                 .foregroundStyle(index == 0 ? OA.accent : OA.muted)
-              Text(folder.name).oaText(13, 600).lineLimit(1)
+              Text(folder.name).oaText(13, 600).lineLimit(1).frame(maxWidth: 216)
               if let count = folder.itemCount {
                 Text("\(count)").font(.oa(13, .medium)).foregroundStyle(OA.muted)
               }
@@ -219,6 +292,7 @@ struct FolderStrip: View {
             )
           }
           .buttonStyle(.plain)
+          .contextMenu { Text(folder.name) }
         }
       }
       .padding(.bottom, 2)
@@ -232,6 +306,7 @@ struct ArtifactGrid: View {
   let backTitle: String
   let cursor: String?
   let more: @MainActor () async -> Void
+  var inFolder = false
 
   var body: some View {
     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -239,9 +314,10 @@ struct ArtifactGrid: View {
         NavigationLink(value: StudioRoute.reader(ReaderTarget(
           artifactId: item.id, title: item.title, version: item.currentVersion, backTitle: backTitle, openSheet: false
         ))) {
-          ArtifactCard(item: item)
+          ArtifactCard(item: item, inFolder: inFolder)
         }
         .buttonStyle(.plain)
+        .contextMenu { Text(item.title) }
         .task(id: item.id == items.last?.id ? cursor : nil) {
           if cursor != nil, item.id == items.last?.id { await more() }
         }
@@ -253,6 +329,7 @@ struct ArtifactGrid: View {
 /// `.mini-art`: thumbnail (82pt) over title and meta.
 struct ArtifactCard: View {
   let item: ArtifactSummary
+  let inFolder: Bool
   @Environment(StudioEnvironment.self) private var env
 
   var body: some View {
@@ -273,7 +350,7 @@ struct ArtifactCard: View {
       }
       Rectangle().fill(OA.sep).frame(height: OA.hairline)
       VStack(alignment: .leading, spacing: 2) {
-        Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(1)
+        Text(item.title).oaText(12.5, 650).foregroundStyle(OA.text).lineLimit(inFolder ? 2 : 1)
         Text(Presentation.artifactMeta(item)).oaText(11).foregroundStyle(OA.muted).lineLimit(1)
       }
       .padding(.horizontal, 9)

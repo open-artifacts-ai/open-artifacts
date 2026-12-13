@@ -194,19 +194,13 @@ public struct NotificationPrefs: Sendable, Codable, Equatable {
 public enum NotifyLevel: String, CaseIterable, Sendable {
   case everything, mentions, none
 
-  /// The rows of "Notify me about", top to bottom. The DoR lists the
-  /// narrowest level first; `none`, which it does not draw, stays last.
-  public static let displayOrder: [NotifyLevel] = [.mentions, .everything, .none]
+  /// Studio v4 uses the same three account-wide choices as the web app.
+  public static let displayOrder: [NotifyLevel] = [.everything, .mentions, .none]
 
-  /// The DoR's labels for the two levels it draws that the server has
-  /// (#4378): `mentions` pushes exactly the Inbox's Needs you set (asks and
-  /// @-mentions), `everything` is everything. The DoR's middle row,
-  /// "Mentions & comments", has no server level, and the server's `none`
-  /// has no DoR row, so it keeps the web app's label.
   public var title: String {
     switch self {
-    case .everything: "Everything"
-    case .mentions: "Only things needing my action"
+    case .everything: "Everything for me"
+    case .mentions: "Asks and @-mentions"
     case .none: "Nothing (Inbox only)"
     }
   }
@@ -214,8 +208,8 @@ public enum NotifyLevel: String, CaseIterable, Sendable {
   public var detail: String {
     switch self {
     case .everything: "Asks, @-mentions, replies in threads I'm part of, and shares."
-    case .mentions: "Asks, and when a person or agent @-mentions you."
-    case .none: "No push notifications. Asks and @-mentions still show in Inbox."
+    case .mentions: "Asks, and when a person or agent @-mentions you. Other replies and shares go to Updates."
+    case .none: "No push notifications. Asks and @-mentions still show in Inbox > Needs you."
     }
   }
 }

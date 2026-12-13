@@ -213,13 +213,14 @@ struct OpenArtifactsApp: App {
 
   @MainActor
   static func demoEnvironment(router: AppRouter) -> StudioEnvironment {
-    let origin = "https://\(DemoDataSource.workspaceLabel)"
     let screen = LaunchOptions.demoScreen
+    let library = screen == "library" || screen == "settings" || screen.hasPrefix("folder")
+    let host = library ? "acme.open-artifacts.app" : DemoDataSource.workspaceLabel
     let env = StudioEnvironment(
       source: DemoDataSource(scenario: .init(demoScreen: screen)),
-      workspaceLabel: DemoDataSource.workspaceLabel,
-      workspaceOrigin: origin,
-      deviceLabel: DemoDataSource.deviceLabel,
+      workspaceLabel: host,
+      workspaceOrigin: "https://\(host)",
+      deviceLabel: "this iPhone",
       thumbnailLoader: ThumbnailLoader(client: nil)
     )
     env.tab = screen.hasPrefix("inbox") || screen.hasPrefix("signin") ? .inbox : screen == "settings" ? .settings : .library
@@ -242,8 +243,22 @@ struct TabShell: View {
   init(initialScreen: String) {
     self.initialScreen = initialScreen
     switch initialScreen {
-    case "folder":
-      libraryPath = [.folder(Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18))]
+    case let screen where screen.hasPrefix("folder") && LaunchOptions.demoMode:
+      let parent = Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18)
+      switch screen {
+      case "folder-leaf", "folder-empty":
+        let leaf = screen == "folder-leaf"
+        let child = Folder(id: leaf ? "f-ios" : "f-desktop", name: leaf ? "iOS" : "Desktop",
+                           parentId: parent.id, createdAt: "", updatedAt: "")
+        libraryPath = [.folder(parent), .folder(child, backTitle: parent.name)]
+      case "folder-long", "folder-error", "folder-folders":
+        let long = screen == "folder-long"
+        let id = long ? "f-long" : screen == "folder-error" ? "f-error" : "f-only"
+        let title = long ? "Acme Platform research and quarterly planning" : parent.name
+        libraryPath = [.folder(Folder(id: id, name: title, createdAt: "", updatedAt: ""))]
+      default:
+        libraryPath = [.folder(parent)]
+      }
     case "reader", "sheet", "voice", "voice-review", "voice-denied":
       // The voice states anchor the comment to the DoR's highlighted text.
       let anchored = initialScreen == "voice" || initialScreen == "voice-review"

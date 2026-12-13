@@ -104,7 +104,7 @@ struct SignInView: View {
         Spacer()
         Text("Slug or HTTPS domain").oaText(12, 500).foregroundStyle(OA.muted)
       }
-      TextField("Workspace address", text: $addressText, prompt: OA.prompt("hq or artifacts.yourco.com"))
+      TextField("Workspace address", text: $addressText, prompt: OA.prompt("acme or artifacts.example.com"))
         .keyboardType(.URL)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()

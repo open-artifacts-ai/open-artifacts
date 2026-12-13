@@ -106,7 +106,16 @@ public actor DemoDataSource: StudioDataSource {
     FolderListPage(items: folders, nextCursor: nil)
   }
 
+  private var retriedFolder = false
+
   public func folderChildren(id: String, cursor: String? = nil) async throws -> FolderChildren {
+    if id == "f-error" {
+      guard retriedFolder else {
+        retriedFolder = true
+        throw APIError.notFound
+      }
+      return try await folderChildren(id: "f-oa")
+    }
     guard let children = folderContents[id] else { throw APIError.notFound }
     return children
   }
@@ -333,17 +342,32 @@ struct DemoFixtures {
 
   var folderContents: [String: FolderChildren] {
     let all = artifacts
+    let children = [
+      Folder(id: "f-ios", name: "iOS", parentId: "f-oa", createdAt: ago(9000), updatedAt: ago(2), itemCount: 4),
+      Folder(id: "f-desktop", name: "Desktop", parentId: "f-oa", createdAt: ago(9000), updatedAt: ago(90)),
+    ]
+    let longTitle = ArtifactSummary(
+      id: all[1].id, title: "International launch readiness and localization checklist", format: "html",
+      owner: Self.owner, currentVersion: 2, createdAt: ago(9000), updatedAt: ago(60),
+      thumbnailUrl: all[1].thumbnailUrl
+    )
+    let noPreview = ArtifactSummary(
+      id: all[3].id, title: all[3].title, format: "html", owner: Self.owner,
+      currentVersion: 1, createdAt: ago(9000), updatedAt: ago(180)
+    )
     return [
-      "f-oa": FolderChildren(
-        folders: [
-          Folder(id: "f-ios", name: "iOS", parentId: "f-oa", createdAt: ago(9000), updatedAt: ago(2), itemCount: 4),
-          Folder(id: "f-desktop", name: "Desktop", parentId: "f-oa", createdAt: ago(9000), updatedAt: ago(90)),
-        ],
-        items: [all[1], all[3]], nextCursor: nil
-      ),
+      "f-oa": FolderChildren(folders: children, items: [all[1], all[3]], nextCursor: nil),
+      "f-only": FolderChildren(folders: children, items: [], nextCursor: nil),
+      "f-long": FolderChildren(folders: [
+        Folder(id: "f-ios", name: "iOS accessibility and internationalization",
+               createdAt: ago(9000), updatedAt: ago(2), itemCount: 4),
+        children[1],
+        Folder(id: "f-design", name: "Research", createdAt: ago(9000), updatedAt: ago(2)),
+        Folder(id: "f-q4", name: "Operations", createdAt: ago(9000), updatedAt: ago(2)),
+      ], items: [longTitle, noPreview], nextCursor: nil),
       "f-q4": FolderChildren(folders: [], items: [all[0], all[2]], nextCursor: nil),
       "f-design": FolderChildren(folders: [], items: [], nextCursor: nil),
-      "f-ios": FolderChildren(folders: [], items: [all[0]], nextCursor: nil),
+      "f-ios": FolderChildren(folders: [], items: all, nextCursor: nil),
       "f-desktop": FolderChildren(folders: [], items: [], nextCursor: nil),
     ]
   }
