@@ -68,6 +68,16 @@ jobs:
               -resultBundlePath "$RUNNER_TEMP/Launch-$appearance.xcresult" test
           done
 
+      - name: Check Release app icon appearances
+        run: |
+          app="$RUNNER_TEMP/ios/Build/Products/Release-iphonesimulator/OpenArtifacts.app"
+          test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
+          test -s "$app/Assets.car"
+          xcrun assetutil --info "$app/Assets.car" | jq -e '
+            [.[] | select(.Name == "AppIcon" and .PixelWidth == 1024 and .PixelHeight == 1024)
+              | .Appearance // "default"] | unique
+              | contains(["default", "UIAppearanceDark", "ISAppearanceTintable"])'
+
       - name: Keep launch screenshots and test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
