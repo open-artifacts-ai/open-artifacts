@@ -1,8 +1,9 @@
-// #2762 "Later": a Needs-you item put off once. The rows hold (user, item id,
+// #2762 "Later": a Needs-you item put off. The rows hold (user, item id,
 // until); the item itself is still the open ask or held request, so nothing
 // here copies it. Never touches artifact_asks.
 
 import type { Env } from "../env.js";
+import { logWarn } from "../log.js";
 import { pushOn } from "./web-push.js";
 import { instantAt, wall } from "./zone-time.js";
 
@@ -77,10 +78,7 @@ export async function laterRows(
   return new Map(results.map((r) => [r.item_id, r.until]));
 }
 
-/**
- * Records the put-off. False: the item was put off before (once only), by the
- * primary key, so two taps race to one row.
- */
+/** Set or replace a wake time without first bringing the item back. */
 export async function recordLater(
   env: Env,
   userId: string,
@@ -88,18 +86,48 @@ export async function recordLater(
   until: number,
   now: number,
 ): Promise<boolean> {
-  const r = await env.DB.prepare(
-    "insert or ignore into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)",
-  )
-    .bind(userId, itemId, until, now)
-    .run();
-  if (pushOn(env) && r.meta.changes)
-    await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
-      userId,
-      undefined,
-      until,
-    );
-  return (r.meta.changes ?? 0) > 0;
+  return (await recordLaterBatch(env, userId, [itemId], until, now)).has(
+    itemId,
+  );
+}
+
+/** One atomic D1 batch (at most INBOX_BULK_MAX_ITEMS), one wake-up alarm. */
+export async function recordLaterBatch(
+  env: Env,
+  userId: string,
+  keys: readonly string[],
+  until: number,
+  now: number,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<Set<string>> {
+  if (!keys.length) return new Set();
+  const insert = env.DB.prepare(
+    `insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)
+     on conflict(user_id, item_id) do update set until = excluded.until, created_at = excluded.created_at`,
+  );
+  const results = await env.DB.batch(
+    keys.map((key) => insert.bind(userId, key, until, now)),
+  );
+  const changed = new Set(
+    keys.filter((_, i) => (results[i]?.meta.changes ?? 0) > 0),
+  );
+  if (changed.size && pushOn(env)) {
+    // A failed alarm must not report a committed write as a refusal.
+    const schedule = async () => {
+      try {
+        await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
+          userId,
+          undefined,
+          until,
+        );
+      } catch (error) {
+        logWarn("inbox_later_push_failed", error);
+      }
+    };
+    if (ctx) ctx.waitUntil(schedule());
+    else await schedule();
+  }
+  return changed;
 }
 
 /**

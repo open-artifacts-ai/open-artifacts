@@ -176,7 +176,7 @@ describe("a person @mentioned", () => {
     ).toEqual([]);
   });
 
-  it("can be put off with Later once, then comes back on top", async () => {
+  it("can be put off with Later repeatedly, then comes back on top", async () => {
     const id = await mkArtifact();
     await mention(id, owner, [sam.userId]);
     const [r] = await rows(id, sam);
@@ -187,7 +187,7 @@ describe("a person @mentioned", () => {
       });
     const before = await bell(sam);
     expect((await later()).status).toBe(200);
-    expect((await later()).status).toBe(409);
+    expect((await later("morning")).status).toBe(200);
     expect(await bell(sam)).toBe(before - 1);
     const i = await inbox(sam);
     expect(i.later.map((x) => x.id)).toContain(r?.id);

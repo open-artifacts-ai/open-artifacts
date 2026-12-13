@@ -621,7 +621,7 @@ export async function inboxOf(
     ].sort(byAge),
   ];
   // #2762: put-off items sit in Later until their time, then return on top,
-  // once, marked backFromLater (they cannot be put off again).
+  // marked backFromLater until their next snooze.
   // A failed read must not silently return every snoozed item as active.
   const away = await laterRows(env, caller.user.id);
   const now = Date.now();
@@ -663,9 +663,8 @@ export async function inboxOf(
 }
 
 /**
- * #2762 POST /me/inbox/:id/later: puts one Needs-you item off, once. 404: not
- * one of theirs (an update, someone else's, gone). 409 later_used: put off
- * before (a return from Later cannot be put off again). The asking agent, if
+ * #2762 POST /me/inbox/:id/later: sets a wake time for a Needs-you item.
+ * Missing or inaccessible items return 404. The asking agent, if
  * the item is its ask, is told by name when they will look at it. Time:
  * "hour" is one hour on; "morning" the next 08:00 in `timeZone` (the
  * browser's), else UTC (their saved zone, S4's prefs, is not stored yet).
@@ -679,7 +678,6 @@ export async function deferItem(
   timeZone?: string,
   now = Date.now(),
 ): Promise<InboxItem> {
-  const away = await laterRows(env, caller.user.id);
   const [asks, requests, mentionRows] = await Promise.all([
     needsYou(env, caller),
     heldRequestItems(env, caller).catch(() => [] as InboxItem[]),
@@ -696,12 +694,9 @@ export async function deferItem(
   ].find((i) => i.id === id);
   if (!item) throw new ApiError("not_found", "Not found");
   const key = laterKey(item);
-  if (away.has(key))
-    throw new ApiError("later_used", "You already put this off once.");
   const zone = timeZone ?? "UTC";
   const until = laterUntil(which, now, zone);
-  if (!(await recordLater(env, caller.user.id, key, until, now)))
-    throw new ApiError("later_used", "You already put this off once.");
+  await recordLater(env, caller.user.id, key, until, now);
   if (item.kind === "ask")
     await tellAsker(env, caller, id, {
       until,

@@ -1,0 +1,361 @@
+import type {
+  InboxBulkBody,
+  InboxBulkResponse,
+  InboxSearchItem,
+  InboxSearchResponse,
+  Me,
+} from "@oa/shared";
+import type {
+  InfiniteData,
+  QueryClient,
+  QueryKey,
+} from "@tanstack/react-query";
+import {
+  inboxKey,
+  invalidateAllInbox,
+  snoozeUntilEstimate,
+} from "../foryou/api";
+import type { Item, List } from "../foryou/contract";
+import { qk } from "./queries";
+
+type Search = InboxSearchResponse;
+type Results = Search | InfiniteData<Search>;
+type Target = Item | InboxSearchItem;
+type Batch = {
+  ids: Set<string>;
+  targets: Map<string, Target>;
+  action: InboxBulkBody["action"];
+  at: string;
+};
+
+// A preset badge has only one row, even when ten selected rows match it.
+function matchesPreset(page: Search, item: Target) {
+  if (page.scope === "needs_you" && item.level !== "needs_you") return false;
+  if (page.scope === "updates" && item.level !== "update") return false;
+  if (page.scope === "decisions" && item.kind !== "ask") return false;
+  switch (page.parsed.raw.trim()) {
+    case "":
+    case "is:snoozed":
+      return true;
+    case "agent:live":
+      return "agentState" in item && item.agentState === "live";
+    case "type:ask agent:live":
+      return (
+        item.kind === "ask" &&
+        "agentState" in item &&
+        item.agentState === "live"
+      );
+    case "is:approval is:unread":
+      return item.urgency === "approval" && !item.readAt;
+    case "type:mention":
+      return item.kind === "mention";
+    default:
+      return false;
+  }
+}
+
+function snoozed(item: Target) {
+  return "snoozed" in item ? item.snoozed : !!item.later && !item.backFromLater;
+}
+
+function eligible(item: Target, action: Batch["action"]) {
+  if (action === "mute_source") return false;
+  if (action === "snooze" || action === "unsnooze")
+    return (
+      item.level === "needs_you" &&
+      ["ask", "mention", "request"].includes(item.kind) &&
+      (action === "snooze" || snoozed(item))
+    );
+  return (
+    item.readAt === null &&
+    !["ask", "request", "role", "machine_update"].includes(item.kind)
+  );
+}
+
+function adjust(count: number, change: number) {
+  return Math.max(0, count + change);
+}
+
+function counts<T extends List["counts"] & { openDecisions?: number }>(
+  base: T,
+  b: Batch,
+): T {
+  let needs = 0,
+    unread = 0,
+    decisions = 0;
+  for (const [id, item] of b.targets) {
+    if (!b.ids.has(id)) continue;
+    if (item.level === "update") {
+      if (item.kind !== "away") unread--;
+    } else {
+      const delta = b.action === "unsnooze" ? 1 : snoozed(item) ? 0 : -1;
+      needs += delta;
+      if (item.kind === "ask") decisions += delta;
+    }
+  }
+  return {
+    ...base,
+    needsYou: adjust(base.needsYou, needs),
+    unreadUpdates: adjust(base.unreadUpdates, unread),
+    ...(base.openDecisions === undefined
+      ? {}
+      : { openDecisions: adjust(base.openDecisions, decisions) }),
+  };
+}
+
+function searchResults(data: Results, b: Batch): Results {
+  const pages = "pages" in data ? data.pages : [data];
+  const loaded = new Set(pages.flatMap((p) => p.items.map((i) => i.id)));
+  function edit(page: Search): Search {
+    const { is, notIs } = page.parsed.filters;
+    const later = is.includes("snoozed");
+    const unreadOnly =
+      is.includes("unread") ||
+      notIs.includes("read") ||
+      notIs.includes("done") ||
+      (page.scope === "updates" &&
+        !is.includes("read") &&
+        !is.includes("done") &&
+        !notIs.includes("unread"));
+    const removed = new Set<string>();
+    const added: InboxSearchItem[] = [];
+    let live = 0,
+      away = 0;
+    for (const [id, item] of b.targets) {
+      if (!b.ids.has(id)) continue;
+      const present = loaded.has(id);
+      if (!present && !matchesPreset(page, item)) continue;
+      let delta = 0;
+      if (b.action === "snooze" || b.action === "unsnooze") {
+        const toLater = b.action === "snooze";
+        if (toLater !== later) {
+          if (present || snoozed(item) === later) delta = -1;
+        } else if (!present && snoozed(item) !== later) {
+          delta = 1;
+          if ("scope" in item && page.page === 1 && !page.groups)
+            added.push(item);
+        }
+      } else if (
+        (item.level === "needs_you" || unreadOnly) &&
+        (present || later === snoozed(item))
+      )
+        delta = -1;
+      if (delta < 0) removed.add(id);
+      if ("liveBucket" in item && item.liveBucket === "away") away += delta;
+      else live += delta;
+    }
+    const editRows = (items: InboxSearchItem[]) =>
+      items
+        .filter((i) => !removed.has(i.id))
+        .map((i) => {
+          if (!b.ids.has(i.id)) return i;
+          if (b.action === "snooze") {
+            const { backFromLater: _back, ...rest } = i;
+            return {
+              ...rest,
+              snoozed: true,
+              snoozedUntil: b.at,
+              later: { until: b.at, used: true as const },
+            };
+          }
+          if (b.action === "unsnooze") {
+            const { later: _later, backFromLater: _back, ...rest } = i;
+            return { ...rest, snoozed: false, snoozedUntil: null };
+          }
+          return { ...i, readAt: b.at };
+        });
+    const split = page.splitLiveAway;
+    return {
+      ...page,
+      total: adjust(page.total, live + away),
+      items: editRows([...added, ...page.items]).slice(0, page.pageSize),
+      ...(split
+        ? {
+            splitLiveAway: {
+              ...split,
+              liveCount: adjust(split.liveCount, live),
+              awayCount: adjust(split.awayCount, away),
+            },
+          }
+        : {}),
+      ...(page.groups
+        ? {
+            groups: page.groups.flatMap((group) => {
+              const items = editRows(group.items);
+              return items.length
+                ? [
+                    {
+                      ...group,
+                      items,
+                      count: items.length,
+                      totalInGroup: adjust(
+                        group.totalInGroup,
+                        items.length - group.items.length,
+                      ),
+                    },
+                  ]
+                : [];
+            }),
+          }
+        : {}),
+    };
+  }
+  return "pages" in data
+    ? { ...data, pages: data.pages.map(edit) }
+    : edit(data);
+}
+
+function legacy(data: InfiniteData<List>, b: Batch, unreadOnly: boolean) {
+  return {
+    ...data,
+    pages: data.pages.map((page, index) => {
+      const keep = (i: Item) => !b.ids.has(i.id);
+      const needsYou = page.needsYou.filter(keep);
+      const later = page.later.filter(keep);
+      if (b.action === "snooze" || b.action === "unsnooze") {
+        for (const item of [...page.needsYou, ...page.later]) {
+          if (keep(item)) continue;
+          const { backFromLater: _back, later: _later, ...rest } = item;
+          if (b.action === "snooze")
+            later.push({ ...rest, later: { until: b.at, used: true } });
+          else needsYou.unshift(rest);
+        }
+        later.sort((a, c) =>
+          (a.later?.until ?? "").localeCompare(c.later?.until ?? ""),
+        );
+      }
+      const updates = page.updates.flatMap((i) =>
+        keep(i)
+          ? [i]
+          : unreadOnly || i.kind === "away"
+            ? []
+            : [{ ...i, readAt: b.at }],
+      );
+      return {
+        ...page,
+        needsYou,
+        later,
+        updates,
+        counts: index === 0 ? counts(page.counts, b) : page.counts,
+      };
+    }),
+  };
+}
+
+// Keep the original order while concurrent batches settle in either order.
+// Replaying only the surviving edits also avoids double-counting shared badges.
+type PendingTriage = {
+  pending: number;
+  snooze: boolean;
+  batches: Batch[];
+  replay: Map<QueryKey, () => void>;
+};
+const pendingTriage = new WeakMap<QueryClient, PendingTriage>();
+
+// A just-snoozed selection may have left every cached page before Undo.
+export type TriageInput = InboxBulkBody & { undoItems?: InboxSearchItem[] };
+
+export function beginTriage(
+  qc: QueryClient,
+  lists: QueryKey,
+  body: TriageInput,
+) {
+  const state: PendingTriage = pendingTriage.get(qc) ?? {
+    pending: 0,
+    snooze: false,
+    batches: [],
+    replay: new Map(),
+  };
+  pendingTriage.set(qc, state);
+  state.pending++;
+  state.snooze ||= body.action === "snooze" || body.action === "unsnooze";
+  const wanted = new Set(body.itemIds);
+  const targets = new Map<string, Target>();
+  function collect(items: Target[]) {
+    for (const i of items)
+      if (wanted.has(i.id) && eligible(i, body.action)) targets.set(i.id, i);
+  }
+  const b: Batch = {
+    action: body.action,
+    targets,
+    ids: new Set(),
+    at:
+      body.action === "snooze"
+        ? snoozeUntilEstimate(body.until)
+        : new Date().toISOString(),
+  };
+  const first = state.batches.push(b) - 1;
+  function stage<T>(
+    key: QueryKey,
+    base: T,
+    apply: (data: T, batch: Batch) => T,
+  ) {
+    if (!state.replay.has(key)) {
+      // A filter first opened during a write has its own starting point.
+      state.replay.set(key, () => {
+        if (!qc.getQueryState(key)) return;
+        const next = state.batches
+          .slice(first)
+          .reduce(
+            (data, batch) => (batch.ids.size ? apply(data, batch) : data),
+            base,
+          );
+        qc.setQueryData(key, next);
+      });
+    }
+    if (b.ids.size) qc.setQueryData(key, apply(base, b));
+  }
+  for (const queryKey of [lists, inboxKey, qk.me]) {
+    void qc.cancelQueries({
+      queryKey,
+      exact: queryKey === qk.me,
+      predicate: (q) => q.state.data !== undefined,
+    });
+  }
+  const legacyLists = qc.getQueriesData<InfiniteData<List>>({
+    queryKey: inboxKey,
+  });
+  const searches = qc.getQueriesData<Results>({ queryKey: lists });
+  for (const [, data] of legacyLists) {
+    for (const page of data?.pages ?? [])
+      collect([...page.needsYou, ...page.later, ...page.updates]);
+  }
+  for (const [, data] of searches) {
+    if (data)
+      for (const page of "pages" in data ? data.pages : [data])
+        collect(page.items);
+  }
+  if (body.action === "unsnooze" && body.undoItems) {
+    for (const item of body.undoItems)
+      if (wanted.has(item.id)) targets.set(item.id, { ...item, snoozed: true });
+  }
+  b.ids = new Set(targets.keys());
+  for (const [key, data] of legacyLists) {
+    if (data)
+      stage(key, data, (current, batch) =>
+        legacy(current, batch, key[1] === "unread"),
+      );
+  }
+  for (const [key, data] of searches) {
+    if (data) stage(key, data, searchResults);
+  }
+  const me = qc.getQueryData<Me>(qk.me);
+  if (me?.inbox)
+    stage(qk.me, me, (current, batch) =>
+      current.inbox
+        ? { ...current, inbox: counts(current.inbox, batch) }
+        : current,
+    );
+  return {
+    reconcile(result?: InboxBulkResponse) {
+      if (!b.ids.size || (result?.updated && !result.updatedIds)) return;
+      b.ids = new Set(result?.updatedIds?.filter((id) => targets.has(id)));
+      for (const replay of state.replay.values()) replay();
+    },
+    finish() {
+      if (--state.pending) return;
+      pendingTriage.delete(qc);
+      invalidateAllInbox(qc, state.snooze);
+    },
+  };
+}

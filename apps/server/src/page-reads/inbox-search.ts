@@ -735,7 +735,7 @@ export async function readInboxBulkTargetsByArtifact(
               isNotNull(artifactAsks.asker),
               isNotNull(artifactAsks.askedAt),
               opts.action === "snooze"
-                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId})`
+                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${nowMs})`
                 : undefined,
               isMuteAgent
                 ? sql`json_valid(${artifactAsks.asker}) and json_type(${artifactAsks.asker}, '$.agent.identity.identityId') = 'text' and length(json_extract(${artifactAsks.asker}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${artifactAsks.asker}, '$.agent.identity.identityId'))`
@@ -765,7 +765,7 @@ export async function readInboxBulkTargetsByArtifact(
               eq(heldRequests.receiverId, who.user.id),
               sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
               sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
-              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id})`,
+              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id} and l.until > ${nowMs})`,
             ),
           )
           .orderBy(heldRequests.lastAt)
@@ -790,7 +790,7 @@ export async function readInboxBulkTargetsByArtifact(
               ? [
                   eq(inboxItems.level, "needs_you"),
                   isNull(inboxItems.readAt),
-                  sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
+                  sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${nowMs})`,
                 ]
               : [sql`0`]
             : [

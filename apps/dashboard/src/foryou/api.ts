@@ -345,7 +345,7 @@ const laterBody = (
   return timeZone ? { until, timeZone } : { until };
 };
 
-/** Put off once: the server answers the deferred item, which joins Later. A failure puts the row back and says so. */
+/** Put off: the server answers the deferred item, which joins Later. A failure puts the row back and says so. */
 export const useLater = () => {
   const qc = useQueryClient();
   return useEdit(
@@ -427,15 +427,13 @@ const bulkOne = async (
 };
 
 /**
- * #4554 swipe left to snooze: one Needs you row (or a Later row, `again`,
+ * #4554 swipe left to snooze: one Needs you row (or a Later row
  * moving to a new time) goes to Later at once; a failure puts it back.
  */
 export const useSnoozeItem = () =>
   useEdit(
-    async (v: { id: string; until: InboxSnoozeUntil; again?: boolean }) => {
-      if (v.again) await bulkOne({ action: "unsnooze", id: v.id });
-      return bulkOne({ action: "snooze", until: v.until, id: v.id });
-    },
+    (v: { id: string; until: InboxSnoozeUntil }) =>
+      bulkOne({ action: "snooze", until: v.until, id: v.id }),
     (p, v) => {
       const it = [...p.needsYou, ...p.later].find((x) => x.id === v.id);
       if (!it) return p;

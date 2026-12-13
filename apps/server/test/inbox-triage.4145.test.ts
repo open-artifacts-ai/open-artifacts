@@ -2,6 +2,10 @@
 // `inbox.search_v2` (fail-closed 404 when off, authn/CSRF/session/cross-user/ACL
 // isolation, validation, 50-filter cap, all 4 bulk actions by itemIds and
 // artifactId, 50-item bulk cap, and per-user rate limiting).
+import {
+  createExecutionContext,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import {
   INBOX_BULK_MAX_ITEMS,
@@ -14,7 +18,7 @@ import {
   newId,
   R,
 } from "@oa/shared";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
@@ -22,6 +26,7 @@ import type { Env } from "../src/env.js";
 import { mintRequestCaller } from "../src/page-reads/caller.js";
 import { readInboxAskForSnoozeNotice } from "../src/page-reads/index.js";
 import { publish } from "../src/services/artifacts.js";
+import * as notices from "../src/services/comment-agents.js";
 import { addThread, type CommentWho } from "../src/services/comments.js";
 import { awayItem } from "../src/services/inbox-away.js";
 import {
@@ -34,7 +39,7 @@ import { listMutes } from "../src/services/inbox-mutes.js";
 import { DEFAULT_PREFS } from "../src/services/notification-prefs.js";
 import { deleteShare, putShare } from "../src/services/shares.js";
 import { getUser } from "../src/services/users.js";
-import { api, login } from "./helpers.js";
+import { api, deferred, login } from "./helpers.js";
 
 const app = createApp();
 const E = env as unknown as Env;
@@ -760,6 +765,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
       ok: true,
       action: "snooze",
       updated: 2,
+      updatedIds: [`ask:${askA.commentId}`, mentionAId],
       skipped: 1,
     });
 
@@ -780,7 +786,7 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     ).toBe(true);
     expect(snoozedSearch.items.some((i) => i.id === mentionAId)).toBe(true);
 
-    // Second snooze on already-snoozed askA -> skipped (once-only later semantics)
+    // An explicit target can change its active wake time.
     const snoozeRepeat = await api(
       app,
       R.inboxBulk,
@@ -798,8 +804,8 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
     expect(InboxBulkResponseSchema.parse(await snoozeRepeat.json())).toEqual({
       ok: true,
       action: "snooze",
-      updated: 0,
-      skipped: 1,
+      updated: 1,
+      skipped: 0,
     });
 
     // 4. Action "done" by itemIds: marks commentA2 & snoozed mentionA done, clearing mentionA's inbox_later row,
@@ -1204,6 +1210,97 @@ describe("Inbox Saved Filters & Bulk Triage API behind inbox.search_v2 (#4145 Sl
   });
 
   // ------------------------------------------------ Codex v1 regression tests
+  it("commits one D1 batch before responding and delivers one alarm and all ask notices in waitUntil", async () => {
+    const owner = await mk("batch");
+    const page = await mkPage(owner, "Batch");
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const ask = await mkAsk(page, owner, `Question ${i}?`, {
+        kind: "user",
+        id: owner.userId,
+        agent: {
+          name: "BatchBot",
+          version: null,
+          identity: {
+            identityId: `batch-${tag}`,
+            namespace: "ns",
+            kind: "claude-code",
+            name: "BatchBot",
+          },
+        },
+      });
+      ids.push(`ask:${ask.commentId}`);
+    }
+    const release = deferred<void>();
+    const pushEvent = vi.fn(() => release.promise);
+    const notice = vi
+      .spyOn(notices, "notifyAskLater")
+      .mockImplementation(() => release.promise);
+    const batch = vi.spyOn(E.DB, "batch");
+    const env = {
+      ...E_ON,
+      ARTIFACT_RUNTIME: {
+        get: E.ARTIFACT_RUNTIME.get.bind(E.ARTIFACT_RUNTIME),
+        idFromName: E.ARTIFACT_RUNTIME.idFromName.bind(E.ARTIFACT_RUNTIME),
+        getByName: (name: string) =>
+          name === `push:${owner.userId}`
+            ? { pushEvent }
+            : E.ARTIFACT_RUNTIME.getByName(name),
+      },
+    } as unknown as Env;
+    const ctx = createExecutionContext();
+    const post = (itemIds = ids) =>
+      app.fetch(
+        new Request(`http://app.localhost${R.inboxBulk}`, {
+          method: "POST",
+          headers: {
+            cookie: owner.cookie,
+            "x-oa-request": "1",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ action: "snooze", itemIds, until: "1h" }),
+        }),
+        env,
+        ctx,
+      );
+    try {
+      const response = await post();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ updated: 6, skipped: 0 });
+      expect(
+        batch.mock.calls.filter(([statements]) => statements.length === 6),
+      ).toHaveLength(1);
+      const rows = await E.DB.prepare(
+        "select item_id, until from inbox_later where user_id=?",
+      )
+        .bind(owner.userId)
+        .all();
+      expect(rows.results.map((r) => r.item_id).sort()).toEqual(
+        [...ids].sort(),
+      );
+      expect(pushEvent).toHaveBeenCalledExactlyOnceWith(
+        owner.userId,
+        undefined,
+        rows.results[0]?.until,
+      );
+      expect(await (await post(["ask:missing"])).json()).toMatchObject({
+        updated: 0,
+        skipped: 1,
+      });
+      expect(pushEvent).toHaveBeenCalledTimes(1);
+      expect(notice.mock.calls.length).toBeLessThanOrEqual(4);
+      release.resolve();
+      await waitOnExecutionContext(ctx);
+      expect(notice.mock.calls.map((args) => `ask:${args[4]}`).sort()).toEqual(
+        [...ids].sort(),
+      );
+    } finally {
+      release.resolve();
+      batch.mockRestore();
+      notice.mockRestore();
+    }
+  });
+
   it("scopes snooze notice lookup by (artifactId, threadId, commentId) and rechecks caller readability", async () => {
     const noticeOwner = await mk("s2-notice-owner");
     const noticeReader = await mk("s2-notice-reader");

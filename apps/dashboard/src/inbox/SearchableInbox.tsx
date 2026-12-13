@@ -251,7 +251,7 @@ function formatBulkError(err: unknown): string {
   if (err instanceof ApiClientError && err.message) {
     return err.message;
   }
-  return "Couldn't apply bulk action. Your selection was preserved — try again.";
+  return "Couldn't apply bulk action. Try again.";
 }
 
 function TriCheckbox({
@@ -461,7 +461,7 @@ function InboxRow({
   snoozeMenuOpen: boolean;
   snoozeMenuId: string;
   snoozeFirstItemRef?: (el: HTMLButtonElement | null) => void;
-  onToggleSelect: (id: string) => void;
+  onToggleSelect: (id: string, shift: boolean) => void;
   onDone: (id: string) => void;
   onUnsnooze: (id: string) => void;
   onToggleSnooze: (id: string) => void;
@@ -534,7 +534,18 @@ function InboxRow({
       className={rowClass}
     >
       {swipe.tray}
-      <div className="oa-ib-chk-wrap">
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: the native checkbox handles the keyboard */}
+      <label
+        className="oa-ib-chk-wrap"
+        onClick={(event) => {
+          event.stopPropagation();
+          // Label activation can drop Shift on the forwarded input click.
+          if (event.target === event.currentTarget) {
+            event.preventDefault();
+            onToggleSelect(item.id, event.shiftKey);
+          }
+        }}
+      >
         <input
           type="checkbox"
           className="oa-ib-row-chk"
@@ -542,10 +553,14 @@ function InboxRow({
           checked={selected}
           disabled={selectDisabled}
           aria-label={`Select ${titleText}`}
-          onClick={(e) => e.stopPropagation()}
-          onChange={() => onToggleSelect(item.id)}
+          onChange={(e) =>
+            onToggleSelect(
+              item.id,
+              (e.nativeEvent as globalThis.MouseEvent).shiftKey,
+            )
+          }
         />
-      </div>
+      </label>
       <RowAvatar item={item} />
       {item.kind === "role" && item.role ? (
         <div className="oa-ib-row-body">
@@ -568,17 +583,15 @@ function InboxRow({
               }}
             >
               <span>{titleText}</span>
-              {isUnread && (
-                <>
-                  <span
-                    aria-hidden="true"
-                    data-unread-dot=""
-                    className="oa-ib-unread-dot"
-                  />
-                  <span className="oa-sr">, unread</span>
-                </>
-              )}
+              {isUnread && <span className="oa-sr">, unread</span>}
             </a>
+            {isUnread && (
+              <span
+                aria-hidden="true"
+                data-unread-dot=""
+                className="oa-ib-unread-dot"
+              />
+            )}
           </div>
           <div className="oa-ib-row-meta">
             {!groupedChild && item.artifact && (
@@ -1004,79 +1017,60 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const deleteFilter = useDeleteInboxFilter();
   const bulkTriage = useInboxBulkTriage();
   const swipeOn = useFlag(INBOX_SWIPE_SNOOZE_FLAG);
-  /** #4554: rows a swipe just snoozed or woke, hidden until the list refetches. */
-  const [swipedAway, setSwipedAway] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const unhide = useCallback((id: string) => {
-    setSwipedAway((prev) => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
-    });
-  }, []);
   const swipeSnooze = useCallback(
     (id: string, until: InboxSnoozeUntil, again = false) => {
-      setSwipedAway((prev) => new Set(prev).add(id));
-      const run = async () => {
-        if (again)
-          await bulkTriage.mutateAsync({ action: "unsnooze", itemIds: [id] });
-        return bulkTriage.mutateAsync({
+      bulkTriage
+        .mutateAsync({
           action: "snooze",
           until,
           timeZone: browserTimeZone(),
           itemIds: [id],
-        });
-      };
-      run().then(
-        (res) => {
-          if (res.updated === 0) {
-            unhide(id);
-            toast({ title: "Couldn't snooze this.", tone: "danger" });
-            return;
-          }
-          const when = backText(snoozeUntilEstimate(until)).replace(
-            /^Back (at )?/,
-            "",
-          );
-          toast({
-            tone: "neutral",
-            title: `${again ? "Updated to" : "Snoozed until"} ${when}.`,
-            secondary:
-              until === "1h" && !again
-                ? {
-                    label: "Tomorrow",
-                    onClick: () => swipeSnooze(id, "tomorrow", true),
-                  }
-                : undefined,
-            action: {
-              label: "Undo",
-              onClick: () =>
-                void bulkTriage
-                  .mutateAsync({ action: "unsnooze", itemIds: [id] })
-                  .catch((e) =>
-                    toast({ title: formatBulkError(e), tone: "danger" }),
-                  ),
-            },
-          });
-        },
-        (e) => {
-          unhide(id);
-          toast({ title: formatBulkError(e), tone: "danger" });
-        },
-      );
+        })
+        .then(
+          (res) => {
+            if (res.updated === 0) {
+              toast({ title: "Couldn't snooze this.", tone: "danger" });
+              return;
+            }
+            const when = backText(snoozeUntilEstimate(until)).replace(
+              /^Back (at )?/,
+              "",
+            );
+            toast({
+              tone: "neutral",
+              title: `${again ? "Updated to" : "Snoozed until"} ${when}.`,
+              secondary:
+                until === "1h" && !again
+                  ? {
+                      label: "Tomorrow",
+                      onClick: () => swipeSnooze(id, "tomorrow", true),
+                    }
+                  : undefined,
+              action: {
+                label: "Undo",
+                onClick: () =>
+                  void bulkTriage
+                    .mutateAsync({ action: "unsnooze", itemIds: [id] })
+                    .catch((e) =>
+                      toast({ title: formatBulkError(e), tone: "danger" }),
+                    ),
+              },
+            });
+          },
+          (e) => {
+            toast({ title: formatBulkError(e), tone: "danger" });
+          },
+        );
     },
-    [bulkTriage, unhide],
+    [bulkTriage],
   );
   const swipeWake = useCallback(
     (item: InboxSearchItem) => {
       const id = item.id;
       const was = item.snoozedUntil ?? null;
-      setSwipedAway((prev) => new Set(prev).add(id));
       bulkTriage.mutateAsync({ action: "unsnooze", itemIds: [id] }).then(
         (res) => {
           if (res.updated === 0) {
-            unhide(id);
             toast({ title: "Couldn't wake this.", tone: "danger" });
             return;
           }
@@ -1103,12 +1097,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           });
         },
         (e) => {
-          unhide(id);
           toast({ title: formatBulkError(e), tone: "danger" });
         },
       );
     },
-    [bulkTriage, unhide],
+    [bulkTriage],
   );
 
   const savedFilters = useMemo(
@@ -1395,10 +1388,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const data = searchQuery.data;
   const items = data?.items ?? [];
-  // A refetched list is the server's word: rows a swipe hid show as it says.
-  useEffect(() => {
-    if (data) setSwipedAway((prev) => (prev.size ? new Set() : prev));
-  }, [data]);
   const splitMeta = data?.splitLiveAway;
   const splitEnabled = splitMeta?.enabled === true;
 
@@ -1465,13 +1454,17 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const isPlaceholder = searchQuery.isPlaceholderData;
   const isRefetching = searchQuery.isFetching && !searchQuery.isPending;
-  const triageDisabled = bulkTriage.isPending || isPlaceholder;
+  const triageDisabled = isPlaceholder;
+  const anchor = useRef<string | null>(null);
+  const interaction = useRef(0);
 
   // Reset focused row & selection when query/scope/page/group changes so stale IDs are never triaged.
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset when inbox search state changes
   useEffect(() => {
     focusedRowIdRef.current = null;
     setFocusedRowId(null);
+    anchor.current = null;
+    interaction.current++;
     selectedIdsRef.current = new Set();
     setSelectedIds(new Set());
     setSnoozeTarget(null);
@@ -1527,34 +1520,42 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [snoozeTarget, selectedIds.size]);
 
-  const toggleRowSelect = useCallback(
-    (id: string) => {
-      if (triageDisabled) return;
-      setBulkNotice(null);
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(id)) {
-          next.delete(id);
-          return next;
-        }
-        if (next.size >= INBOX_BULK_MAX_ITEMS) {
-          setBulkNotice({
-            kind: "info",
-            message: `You can select up to ${INBOX_BULK_MAX_ITEMS} items per bulk action.`,
-          });
-          return prev;
-        }
-        next.add(id);
-        return next;
-      });
-    },
-    [triageDisabled],
-  );
-
   const visibleRowIds = useMemo(
     () => visibleRows.map((r) => r.id),
     [visibleRows],
   );
+  const toggleRowSelect = useCallback(
+    (id: string, shift = false) => {
+      if (triageDisabled) return;
+      interaction.current++;
+      setBulkNotice(null);
+      const start =
+        shift && anchor.current ? visibleRowIds.indexOf(anchor.current) : -1;
+      const end = visibleRowIds.indexOf(id);
+      const range =
+        start < 0 || end < 0
+          ? [id]
+          : visibleRowIds.slice(Math.min(start, end), Math.max(start, end) + 1);
+      const next = new Set(selectedIdsRef.current);
+      const remove = next.has(id);
+      for (const rowId of range) {
+        if (remove) next.delete(rowId);
+        else next.add(rowId);
+      }
+      if (next.size > INBOX_BULK_MAX_ITEMS) {
+        setBulkNotice({
+          kind: "info",
+          message: `You can select up to ${INBOX_BULK_MAX_ITEMS} items per bulk action.`,
+        });
+        return;
+      }
+      anchor.current = id;
+      selectedIdsRef.current = next;
+      setSelectedIds(next);
+    },
+    [triageDisabled, visibleRowIds],
+  );
+
   const selectedVisibleCount = useMemo(
     () => visibleRowIds.filter((id) => selectedIds.has(id)).length,
     [visibleRowIds, selectedIds],
@@ -1566,6 +1567,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
   const toggleSelectAll = useCallback(() => {
     if (triageDisabled) return;
+    anchor.current = null;
+    interaction.current++;
     setBulkNotice(null);
     if (allVisibleSelected) {
       setSelectedIds(new Set());
@@ -1585,6 +1588,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const togglePageGroupSelect = useCallback(
     (groupItems: readonly InboxSearchItem[]) => {
       if (triageDisabled) return;
+      anchor.current = null;
+      interaction.current++;
       setBulkNotice(null);
       const ids = groupItems.map((it) => it.id);
       setSelectedIds((prev) => {
@@ -1651,58 +1656,95 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         body = { action: "done", itemIds: targetIds };
       }
 
-      setBulkNotice(null);
+      const serial = ++interaction.current;
+      const previous = selectedIdsRef.current;
+      const remaining = new Set(previous);
+      for (const id of targetIds) remaining.delete(id);
+      selectedIdsRef.current = remaining;
+      setSelectedIds(remaining);
+      anchor.current = null;
       setSnoozeTarget(null);
-      bulkTriage.mutate(body, {
-        onSuccess: (res) => {
-          setSelectedIds((prev) => {
-            const next = new Set(prev);
-            for (const id of targetIds) next.delete(id);
-            return next;
-          });
-          if (
-            action !== "read" &&
-            res.updated > 0 &&
-            res.skipped === 0 &&
-            focusedRowIdRef.current !== null &&
-            targetIds.includes(focusedRowIdRef.current)
-          ) {
-            focusedRowIdRef.current = null;
-            setFocusedRowId(null);
+      const focused = focusedRowIdRef.current;
+      const request = bulkTriage.mutateAsync(body);
+      if (action === "snooze") {
+        const undoItems = data?.items.filter((item) =>
+          targetIds.includes(item.id),
+        );
+        const preset = SNOOZE_PRESET_OPTIONS.find(
+          (o) => o.value === snoozePreset,
+        );
+        const label = preset
+          ? preset.label.startsWith("In ")
+            ? `Snoozed for ${preset.label.slice(3)}`
+            : `Snoozed until ${preset.label}`
+          : "Snoozed";
+        setBulkNotice({
+          kind: "info",
+          message: `${label} · ${targetIds.length} ${targetIds.length === 1 ? "item" : "items"}`,
+          onUndo: () => {
+            // An early Undo must follow this exact write, even across other batches.
+            void request.then(
+              (res) => {
+                const ids = res.updatedIds ?? (res.skipped ? [] : targetIds);
+                if (!res.updated || !ids.length) return;
+                // Don't reset selection or replace a newer batch's notice.
+                void bulkTriage
+                  .mutateAsync({ action: "unsnooze", itemIds: ids, undoItems })
+                  .then(
+                    (result) => {
+                      if (result.skipped)
+                        toast({
+                          title: `Woke ${result.updated} of ${ids.length} items.`,
+                          tone: "neutral",
+                        });
+                    },
+                    (error) =>
+                      toast({ title: formatBulkError(error), tone: "danger" }),
+                  );
+              },
+              () => {},
+            ); // The original request reports its own error below.
+          },
+        });
+      } else setBulkNotice(null);
+
+      // mutateAsync keeps callbacks for every overlapping batch.
+      void request.then(
+        (res) => {
+          if (!res.skipped && res.updated) return;
+          const message =
+            res.updated === 0
+              ? `No items updated (${res.skipped} already handled or skipped).`
+              : `Updated ${res.updated} ${res.updated === 1 ? "item" : "items"}; ${res.skipped} skipped.`;
+          if (serial !== interaction.current) {
+            toast({ title: message, tone: "neutral" });
+            return;
           }
-          if (res.skipped > 0 && res.updated === 0) {
-            setBulkNotice({
-              kind: "info",
-              message: `No items updated (${res.skipped} already handled or skipped).`,
-            });
-          } else if (res.skipped > 0 && res.updated > 0) {
-            setBulkNotice({
-              kind: "info",
-              message: `Updated ${res.updated} ${res.updated === 1 ? "item" : "items"}; ${res.skipped} skipped.`,
-            });
-          } else if (action === "snooze" && res.updated > 0) {
-            const presetOpt = snoozePreset
-              ? SNOOZE_PRESET_OPTIONS.find((o) => o.value === snoozePreset)
-              : null;
-            const label = presetOpt
-              ? `Snoozed until ${presetOpt.label.replace(/^In /, "")}`
-              : "Snoozed";
-            const snoozedIds = [...targetIds];
-            setBulkNotice({
-              kind: "info",
-              message: `${label} · ${res.updated} ${res.updated === 1 ? "item" : "items"}`,
-              onUndo: () => runBulkAction("unsnooze", undefined, snoozedIds),
-            });
-          } else {
-            setBulkNotice(null);
+          if (focused && !focusedRowIdRef.current) {
+            focusedRowIdRef.current = focused;
+            setFocusedRowId(focused);
           }
+          setBulkNotice((previous) => ({
+            kind: "info",
+            message,
+            ...(res.updatedIds?.length && previous?.onUndo
+              ? { onUndo: previous.onUndo }
+              : {}),
+          }));
         },
-        onError: (err) => {
-          setBulkNotice({ kind: "error", message: formatBulkError(err) });
+        (err) => {
+          const message = formatBulkError(err);
+          if (serial !== interaction.current) {
+            toast({ title: message, tone: "danger" });
+            return;
+          }
+          selectedIdsRef.current = previous;
+          setSelectedIds(previous);
+          setBulkNotice({ kind: "error", message });
         },
-      });
+      );
     },
-    [triageDisabled, bulkTriage],
+    [triageDisabled, bulkTriage, data],
   );
 
   const handleRowDone = useCallback(
@@ -2540,7 +2582,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const bulkSnoozeOpen = snoozeTarget?.kind === "bulk";
 
   const renderInboxRow = (item: InboxSearchItem, groupedChild = false) => {
-    if (swipedAway.has(item.id)) return null;
     const rowSnoozeOpen =
       snoozeTarget?.kind === "row" && snoozeTarget.itemId === item.id;
     return (
@@ -3852,6 +3893,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                   onClick={() => {
                     setSelectedIds(new Set());
                     setSnoozeTarget(null);
+                    anchor.current = null;
+                    interaction.current++;
                     setBulkNotice(null);
                   }}
                 >
