@@ -65,6 +65,7 @@ import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
+import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
 import { ShareInheritanceNotice } from "../attachments/ShareInheritanceNotice";
 import { ReadableLink } from "./ReadableLink";
 import { ShareV2 } from "./ShareV2";
@@ -364,6 +365,8 @@ function ShareV1({
   const domains = useSignInDomains();
   const state = useMe();
   const me = state.status === "authed" ? state.me : null;
+  const crossInstance = useFlag("sharing.cross_instance");
+  const outsideOff = crossInstance && me?.instance.outsideSharing === false;
   const navigate = useNavigate();
   /** A refused share or role change. Outside sharing off (#4272) says where
       it's turned on, with a link for the owner who can. */
@@ -694,6 +697,9 @@ function ShareV1({
         </section>
       )}
 
+      {people && outsideOff && me && (
+        <OutsideOff workspace={me.instance.name} />
+      )}
       {people && (
         <section>
           <h3 className={H3}>Add people</h3>
@@ -764,15 +770,17 @@ function ShareV1({
               {noTickReason}
             </p>
           )}
-          {outsideNote && (
+          {!crossInstance && outsideNote && (
             <p className={`mt-[var(--oa-space-3)] mb-0 ${MUTED}`}>
               {outsideNote}
             </p>
           )}
           <p className={`mt-[var(--oa-space-3)] ${MUTED}`}>
-            {sends
-              ? "We'll email them a link. You can also copy it and send it yourself."
-              : "We won't email them about this share. Copy the link and send it yourself."}
+            {crossInstance
+              ? sharingGuidance(outsideOff)
+              : sends
+                ? "We'll email them a link. You can also copy it and send it yourself."
+                : "We won't email them about this share. Copy the link and send it yourself."}
           </p>
         </section>
       )}
@@ -935,6 +943,7 @@ function ShareV1({
                     </>
                   )}
                 </div>
+                {crossInstance && !outsideOff && <Delivery row={s} />}
                 {caption && (
                   // Wraps only where the line can't hold them, under about 340px.
                   <div className="flex flex-wrap items-center justify-between gap-x-[var(--oa-space-2)] gap-y-[var(--oa-space-1)]">

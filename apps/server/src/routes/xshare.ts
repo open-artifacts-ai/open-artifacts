@@ -2,7 +2,7 @@ import type { Context } from "hono";
 import { z } from "zod";
 import { interactiveSession, requireUser } from "../auth/authz.js";
 import { requireFreshReauth } from "../auth/reauth.js";
-import { frameUrl } from "../content/xshare.js";
+import { frameTicket } from "../content/xshare.js";
 import { cappedJson } from "../http/body.js";
 import { appOrigin } from "../http/errors.js";
 import type { AppEnv } from "../http/middleware.js";
@@ -32,6 +32,11 @@ const network = z.object({ allow: z.boolean() }).strict();
 const confirm = z
   .object({
     installId: z.string().regex(/^i[a-z0-9]{11}$/),
+    appHost: z
+      .string()
+      .max(253)
+      .regex(/^[a-z0-9.-]+$/)
+      .optional(),
     generation: z.number().int().positive(),
   })
   .strict();
@@ -47,7 +52,7 @@ export function mountXShare(app: AppType) {
     });
   }
   app.post("/api/v1/xshare/inbox/:id/open", async (c) =>
-    c.json({ url: await frameUrl(c.env, viewer(c), c.req.param("id")) }),
+    c.json(await frameTicket(c.env, viewer(c), c.req.param("id"))),
   );
   app.put("/api/v1/xshare/inbox/:id/network", async (c) => {
     const uid = viewer(c);
@@ -65,7 +70,7 @@ export function mountXShare(app: AppType) {
   app.post("/api/v1/xshare/home/confirm", async (c) => {
     const user = await activeViewer(c.env, viewer(c));
     requireFreshReauth(c, "/settings/profile");
-    const input = await cappedJson(c, confirm, 256);
+    const input = await cappedJson(c, confirm, 512);
     const result = await gatePost(
       "/xshare/v1/confirm-home",
       JSON.stringify({ ...input, email: user.email }),

@@ -1,6 +1,7 @@
 // #4163: Simplified 1-row Library toolbar, single Filter popover (desktop) /
 // bottom sheet (390px phone), active removable filter chips, and unified
 // searchable Agent picker (#3984). Gated behind Quonfig `library.header_v2`.
+
 import type { AudienceFilter, Format } from "@oa/shared";
 import {
   DropdownMenu,
@@ -22,6 +23,7 @@ import { FolderCheck } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useFlag } from "../api/useFlag";
 import { AppMark } from "../bus/AgentApp";
+import { PendingBadge } from "../sharing/Shared";
 import { PartyFace, PresenceDot } from "../viewer/comments/AuthorFace";
 import {
   filterAgentCatalog,
@@ -257,6 +259,7 @@ function UnifiedAgentRow({
 }
 
 export type LibraryToolbarV2Props = {
+  pendingShares?: number;
   /** Signed in and not a guest: show scope tabs and visibility/agent/asks filters. */
   authedMember: boolean;
   /** Inside a space: hide Team scope tab. */
@@ -623,6 +626,9 @@ export function LibraryToolbarV2(p: LibraryToolbarV2Props) {
               className="libv2-scope-tab h-auto rounded-none border-0 bg-transparent shadow-none"
             >
               {t.label}
+              {t.id === "shared" && (
+                <PendingBadge count={p.pendingShares ?? 0} />
+              )}
             </TabsTrigger>
           ))}
         </TabsList>

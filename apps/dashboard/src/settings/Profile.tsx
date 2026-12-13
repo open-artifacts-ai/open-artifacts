@@ -21,6 +21,7 @@ import { HandleField } from "../auth/HandleField";
 import { useMe } from "../auth/useMe";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
+import { SharingSettings } from "../sharing/SharingSettings";
 import { GetStartedRow } from "./GetStartedRow";
 import { SignInMethodsCard } from "./SignInMethods";
 import { CARD, INSET, STACK } from "./ui";
@@ -32,6 +33,7 @@ export function Profile() {
   return (
     <div className={`${STACK} max-w-[560px]`}>
       <ProfileForm key={state.me.user.id} me={state.me} />
+      <SharingSettings me={state.me} />
       <SignInMethodsCard key={`signin-${state.me.user.id}`} me={state.me} />
     </div>
   );

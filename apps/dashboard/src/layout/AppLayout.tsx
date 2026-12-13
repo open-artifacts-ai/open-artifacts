@@ -91,6 +91,7 @@ import { PaletteHost } from "../palette/CommandPalette";
 import { usePaletteCreateHost } from "../palette/usePaletteCreateHost";
 import { useDeparted } from "../settings/departed";
 import { MEASURE } from "../settings/ui";
+import { useIncoming } from "../sharing/useIncoming";
 import { useUploadSpace } from "../spaces/SpacePicker";
 import { SpaceSwitcher } from "../spaces/SpaceSwitcher";
 import { useCurrentSpace } from "../spaces/useCurrentSpace";
@@ -610,6 +611,7 @@ function Link({
   label,
   count,
   countLabel,
+  countTone,
   attention,
   rootDropSpaceId,
   memoryGlobalDrop,
@@ -622,6 +624,7 @@ function Link({
   count?: number;
   /** Names what `count` counts (e.g. "pending approval"); read out and shown as a tooltip. */
   countLabel?: string;
+  countTone?: "warning";
   /** A lasting dot: a sync tone (D13 B) wins over true (something there needs an admin). */
   attention?: boolean | "warning" | "danger" | null;
   /** When set and DnD is enabled, allows dropping artifacts here to move them to the root of that space. */
@@ -749,7 +752,11 @@ function Link({
               data-inbox-count={countLabel ? undefined : ""}
               data-nav-count={countLabel ? "" : undefined}
               title={countLabel ? `${count} ${countLabel}` : undefined}
-              className="ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+              className={
+                countTone === "warning"
+                  ? "ml-auto rounded-full bg-[var(--oa-warning-soft)] px-1.5 py-px text-[11px] font-semibold tabular-nums text-[var(--oa-warning)]"
+                  : "ml-auto rounded-full bg-[var(--oa-sunken)] px-1.5 py-px font-[family-name:var(--oa-font-mono)] text-[11px] font-medium tabular-nums text-[var(--oa-text-2)]"
+              }
             >
               {count}
               {countLabel && <span className="sr-only"> {countLabel}</span>}
@@ -799,6 +806,7 @@ function Sidebar({
   const on = (p: string) => path === p || path.startsWith(`${p}/`);
   const go = useGo();
   const home = guest ? "/shared" : "/";
+  const { count: pendingShares } = useIncoming(me, "sidebar");
   const { space } = useSearch({ strict: false }) as { space?: string };
   const inSpace = Boolean(space) && hasFeature(me, "spaces");
   const update = instanceUpdate(me);
@@ -858,6 +866,9 @@ function Sidebar({
                       }
                       icon={I.lib}
                       label="Library"
+                      count={pendingShares}
+                      countLabel="pending cross-instance shares"
+                      countTone="warning"
                       rootDropSpaceId={
                         foldersEnabled && me && !hasFeature(me, "spaces")
                           ? (me.personalSpaceId ?? me.user.id)
