@@ -124,6 +124,7 @@ export const LIBRARY_PINS_FLAG = "library.pins" as const;
 export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 /** Runtime flag key for redesigned Share panel (#4281). */
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
+export const CROSS_INSTANCE_SHARING_FLAG = "sharing.cross_instance" as const;
 /** Runtime flag key for click-to-relink agent on published pages (#4286). */
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 /** Runtime flag key for inline images in Docs (#4400). */
@@ -142,6 +143,12 @@ export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
 /** Runtime flag key for swipe left to snooze on Inbox and For you rows (#4554). */
 export const INBOX_SWIPE_SNOOZE_FLAG = "inbox.swipe_snooze" as const;
+/**
+ * Runtime flag key for linking folders to agent projects (bus namespaces) so
+ * new pages file automatically (#4591). Off, filing is unchanged and the
+ * `/api/v1/folder-project-links` routes 404 (fail closed).
+ */
+export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -174,6 +181,7 @@ export const RUNTIME_FLAGS = [
   LIBRARY_PINS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
+  CROSS_INSTANCE_SHARING_FLAG,
   RELINK_AGENT_FLAG,
   DOCS_IMAGES_FLAG,
   ONBOARDING_INSPIRATION_FLAG,
@@ -183,6 +191,7 @@ export const RUNTIME_FLAGS = [
   APP_COMMAND_PALETTE_FLAG,
   REFERRAL_INVITES_FLAG,
   INBOX_SWIPE_SNOOZE_FLAG,
+  FOLDER_PROJECT_LINKS_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -240,6 +249,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LIBRARY_PINS_FLAG]: false,
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
+  [CROSS_INSTANCE_SHARING_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
   [DOCS_IMAGES_FLAG]: false,
   [ONBOARDING_INSPIRATION_FLAG]: false,
@@ -249,6 +259,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [APP_COMMAND_PALETTE_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
   [INBOX_SWIPE_SNOOZE_FLAG]: false,
+  [FOLDER_PROJECT_LINKS_FLAG]: false,
 };
 
 /**
@@ -285,6 +296,7 @@ export const RuntimeFlagsSchema = z.object({
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
+  [CROSS_INSTANCE_SHARING_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
   [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
@@ -294,6 +306,7 @@ export const RuntimeFlagsSchema = z.object({
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [INBOX_SWIPE_SNOOZE_FLAG]: z.boolean().default(false),
+  [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -466,6 +479,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
+  [CROSS_INSTANCE_SHARING_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
   [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
@@ -475,6 +489,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [INBOX_SWIPE_SNOOZE_FLAG]: { tier: "internal" },
+  [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

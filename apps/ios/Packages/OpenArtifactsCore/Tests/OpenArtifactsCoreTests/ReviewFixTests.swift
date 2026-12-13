@@ -67,14 +67,14 @@ struct ReviewFixTests {
     let source = FlakySource()
     let m = InboxModel(source: source)
     await m.load()
-    m.pick(itemId: "i-dor-ask", optionId: "ready")
-    #expect(await m.sendAnswer(itemId: "i-dor-ask"))
+    m.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+    #expect(await m.sendAnswer(itemId: "ask:c-dor-ask"))
     #expect(m.badgeCount == 2)
 
     // The server now leaves the answered ask out and counts 2.
     let before = try await source.demo.inbox()
     await source.setInbox(InboxResponse(
-      needsYou: before.needsYou.filter { $0.id != "i-dor-ask" }, later: [], updates: before.updates,
+      needsYou: before.needsYou.filter { $0.id != "ask:c-dor-ask" }, later: [], updates: before.updates,
       cursor: nil, counts: InboxCounts(needsYou: 2, unreadUpdates: 2)
     ))
     await m.load()
@@ -86,8 +86,8 @@ struct ReviewFixTests {
   func badgeBeforeServerCatchesUp() async {
     let m = InboxModel(source: FlakySource())
     await m.load()
-    m.pick(itemId: "i-dor-ask", optionId: "ready")
-    await m.sendAnswer(itemId: "i-dor-ask")
+    m.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+    await m.sendAnswer(itemId: "ask:c-dor-ask")
     await m.load()
     #expect(m.badgeCount == 2)
   }
@@ -96,11 +96,11 @@ struct ReviewFixTests {
   func decideGate() async {
     let m = InboxModel(source: FlakySource())
     await m.load()
-    #expect(m.canAnswerInline(itemId: "i-dor-ask"))
-    #expect(!m.canAnswerInline(itemId: "i-memo-ask"))
-    m.pick(itemId: "i-memo-ask", optionId: "lock")
-    #expect(await m.sendAnswer(itemId: "i-memo-ask") == false)
-    #expect(m.answered["i-memo-ask"] == nil)
+    #expect(m.canAnswerInline(itemId: "ask:c-dor-ask"))
+    #expect(!m.canAnswerInline(itemId: "ask:c-memo-ask"))
+    m.pick(itemId: "ask:c-memo-ask", optionId: "lock")
+    #expect(await m.sendAnswer(itemId: "ask:c-memo-ask") == false)
+    #expect(m.answered["ask:c-memo-ask"] == nil)
   }
 
   @Test("a failed answer shows a banner and keeps the list")
@@ -109,11 +109,37 @@ struct ReviewFixTests {
     let m = InboxModel(source: source)
     await m.load()
     await source.setFailWrites(true)
-    m.pick(itemId: "i-dor-ask", optionId: "ready")
-    #expect(await m.sendAnswer(itemId: "i-dor-ask") == false)
+    m.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+    #expect(await m.sendAnswer(itemId: "ask:c-dor-ask") == false)
     #expect(m.state == .loaded)
     #expect(m.actionError?.hasPrefix("Your answer wasn't sent.") == true)
     #expect(m.needsYou.count == 3)
+  }
+
+  @Test("Done persists on refresh and cold launch even if the server returns read history")
+  func doneAfterRelaunch() async throws {
+    let source = FlakySource()
+    let model = InboxModel(source: source)
+    await model.load()
+    let original = try await source.inbox()
+    let reply = try #require(model.updates.first)
+    let decision = try #require(model.decisions.first)
+    await model.markDone(reply)
+    await model.markDone(decision)
+    let history = original.updates.map { item -> InboxItem in
+      guard item.id == reply.id || item.id == decision.id else { return item }
+      return InboxItem(id: item.id, level: item.level, kind: item.kind, artifact: item.artifact,
+                       actor: item.actor, text: item.text, href: item.href, createdAt: item.createdAt,
+                       readAt: "2026-12-13T01:00:00Z")
+    }
+    await source.setInbox(InboxResponse(needsYou: original.needsYou, later: [], updates: history,
+                                        cursor: nil, counts: InboxCounts(needsYou: 3, unreadUpdates: 1)))
+    for inbox in [model, InboxModel(source: source)] {
+      await inbox.load()
+      #expect(inbox.updates.map(\.kind) == ["share"])
+      #expect(inbox.decisions.isEmpty)
+      #expect(inbox.badgeCount == 3)
+    }
   }
 
   @Test("failed snooze and done put the item back where it was")

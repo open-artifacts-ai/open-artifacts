@@ -977,6 +977,14 @@ export const SearchHitSchema = ArtifactSummarySchema.extend({
 export type SearchHit = z.infer<typeof SearchHitSchema>;
 
 export const ShareSchema = z.object({
+  /** #1500: no destination information until the recipient accepts. */
+  delivery: z
+    .discriminatedUnion("state", [
+      z.object({ state: z.literal("sent") }),
+      z.object({ state: z.literal("waiting") }),
+      z.object({ state: z.literal("accepted"), origin: z.string() }),
+    ])
+    .optional(),
   email: z.string().email(),
   /** As stored: a guest's row keeps it, but they can only view (see `guest`). */
   role: ShareRoleSchema,
@@ -1231,6 +1239,59 @@ export const SuggestFolderResultSchema = z.object({
   suggestedNewName: z.string().nullable(),
 });
 export type SuggestFolderResult = z.infer<typeof SuggestFolderResultSchema>;
+
+/** Matches the canonical WireNamespaceSchema in @oa/bus-protocol. */
+export const ProjectNamespaceSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-z0-9._~/-]+$/);
+
+/** PUT R.folderProjectLinks: link or relink a namespace to one of the caller's folders (#4591). */
+export const FolderProjectLinkInputSchema = z.strictObject({
+  namespace: ProjectNamespaceSchema,
+  folderId: z.string(),
+});
+export type FolderProjectLinkInput = z.infer<
+  typeof FolderProjectLinkInputSchema
+>;
+
+/** POST R.folderProjectBackfill (#4591). */
+export const FolderProjectBackfillInputSchema = z.strictObject({
+  /** Pin the preview destination across concurrent relinks. */
+  folderId: z.string().optional(),
+  namespace: ProjectNamespaceSchema,
+});
+export type FolderProjectBackfillInput = z.infer<
+  typeof FolderProjectBackfillInputSchema
+>;
+
+/** One link: a namespace files into a folder (#4591). `unfiledCount`: the owner's unfiled pages from that namespace. */
+export const FolderProjectLinkSchema = z.object({
+  namespace: z.string(),
+  folderId: z.string(),
+  folderName: z.string(),
+  /** True while the folder is in the trash: new pages then fall back to Unfiled. */
+  folderTrashed: z.boolean(),
+  createdAt: z.string(),
+  unfiledCount: z.number().int().min(0),
+});
+export type FolderProjectLink = z.infer<typeof FolderProjectLinkSchema>;
+
+export const FolderProjectLinksSchema = z.object({
+  items: z.array(FolderProjectLinkSchema),
+  unfiledCounts: z.record(z.string(), z.number().int().min(0)),
+});
+export type FolderProjectLinks = z.infer<typeof FolderProjectLinksSchema>;
+
+export const FolderProjectBackfillResultSchema = z.object({
+  moved: z.number().int().min(0),
+  /** Unfiled pages from the namespace still left (the move is bounded per call). */
+  remaining: z.number().int().min(0),
+});
+export type FolderProjectBackfillResult = z.infer<
+  typeof FolderProjectBackfillResultSchema
+>;
 
 /** POST R.mergeFolder(id): merge source folder into target folder in the same space (#1499 Slice 2A). */
 export const MergeFolderInputSchema = z.strictObject({

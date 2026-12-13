@@ -86,6 +86,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "library.pins": false,
       "artifacts.attachments": false,
       "share.panel_v2": false,
+      "sharing.cross_instance": false,
       "artifacts.relink_agent": false,
       "docs.images": false,
       "onboarding.inspiration_v1": false,
@@ -95,6 +96,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "app.command_palette": false,
       "billing.referral_invites": false,
       "inbox.swipe_snooze": false,
+      "folders.project_links": false,
     });
   });
 

@@ -81,6 +81,15 @@ export async function createDesign(
   ctx?: Ctx,
 ) {
   await requireDesignEnabled(env, who, ctx);
+  if (
+    input.folderId !== undefined ||
+    input.folderPath !== undefined ||
+    input.autoFile !== undefined
+  ) {
+    const { isProjectLinksEnabled } = await import("./folders.js");
+    if (!(await isProjectLinksEnabled(env, who, ctx)))
+      throw new ApiError("not_found", "Not found");
+  }
   const { template, styles, html, files } = input;
   const usesHtml =
     html !== undefined ||

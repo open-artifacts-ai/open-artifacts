@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import {
   closeSync,
   fstatSync,
@@ -172,6 +172,10 @@ export type CodexAttestDeps = {
   home?: string;
   /** One `ps -o pid=,ppid=,lstart=,comm=` for all of `pids`; a gone pid is absent. */
   procs?: (pids: number[]) => Map<number, Proc> | undefined;
+  /** Optional async process reader for background liveness ticks. */
+  sweepProcs?: (pids: number[]) => Promise<Map<number, Proc> | undefined>;
+  /** Async process inspection for socket hellos. Defaults to a fresh batched ps on POSIX. */
+  helloProcs?: (pids: number[]) => Promise<Map<number, Proc> | undefined>;
   /**
    * For each (pid, file), whether the pid holds the file: one `lsof` (macOS)
    * or one /proc/locks read (Linux) for all of them.
@@ -204,7 +208,7 @@ export type CodexAttest =
   | { ok: false; reason: string };
 
 export type CodexAttestor = {
-  /** A promise only while an absent call gets its one asynchronous retry. */
+  /** May await process inspection and one retry for an absent call. */
   attest: (hello: Hello) => CodexAttest | Promise<CodexAttest>;
   /** `attest` without the retry: an absent call is refused at once. */
   attestNow: (hello: Hello) => CodexAttest;
@@ -220,6 +224,7 @@ export type CodexAttestor = {
   sweep: (
     live: { thread: string; pid: number; live?: boolean }[],
     relock: boolean,
+    inspect?: CodexAttestDeps["procs"],
   ) => Set<string>;
   /**
    * #2029: for each thread given, a `codex` process that holds its writer lock
@@ -405,7 +410,11 @@ const plainFile = (path: string): boolean => {
  */
 export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   const procs = deps.procs ?? psRows;
-  const holding = deps.holding ?? holdingFiles;
+  const readHello =
+    deps.helloProcs ??
+    (deps.procs || process.platform === "win32" ? undefined : psRowsAsync);
+  const helloRows = readHello && batchHelloRows(readHello);
+  const holding: typeof holdingFiles = deps.holding ?? holdingFiles;
   const retryMs = deps.retryMs ?? 50;
   const sleep =
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
@@ -461,6 +470,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
   const check = (
     hello: Hello,
     retry: boolean,
+    inspect = procs,
   ): CodexAttest | Promise<CodexAttest> => {
     const cx = hello.codex;
     if (!cx || cx.thread_id !== hello.agent_ref)
@@ -469,7 +479,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     const thread = cx.thread_id;
     const p = cx.ppid;
     // 1. Parent: the claimed ppid is the adapter's real parent, and it is codex.
-    const rows = procs([hello.pid, p]);
+    const rows = inspect([hello.pid, p]);
     // ps timed out or failed: unknown, never "not Codex" and never admitted.
     if (!rows) return no(CODEX_REFUSALS.procUnknown);
     const proc = rows.get(p);
@@ -612,10 +622,10 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     });
   };
 
-  const sweep: CodexAttestor["sweep"] = (live, relock) => {
+  const sweep: CodexAttestor["sweep"] = (live, relock, inspect = procs) => {
     const home = deps.home ?? codexHome();
     const rows = live.length
-      ? procs([...new Set(live.map((l) => l.pid))])
+      ? inspect([...new Set(live.map((l) => l.pid))])
       : new Map<number, Proc>();
     const still = new Set<string>();
     // ps could not run: nothing is learned, so live stays live.
@@ -645,7 +655,14 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       else lapsed.add(key);
     }
     // One lsof (or /proc read) for every thread's lock.
-    const held = recheck.length ? holding(recheck.map((r) => r.hold)) : [];
+    const pairs = recheck.map((r) => r.hold);
+    // Only a daemon sweep supplies live explicitly. A restore, new
+    // admission or revival must never rely on a historical flock flag.
+    const continuing =
+      process.platform === "darwin" && pairs.length
+        ? live.filter((l) => l.live === true).map((l) => lockOf(home, l.thread))
+        : [];
+    const held = pairs.length ? holding(pairs, continuing) : [];
     if (!held) return alive;
     recheck.forEach(({ thread, key }, i) => {
       if (held[i]) {
@@ -714,7 +731,7 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       ((fs: string[]) =>
         (deps.platform ?? process.platform) === "linux"
           ? lockHoldersLinux(fs, deps.procRoot)
-          : lsofHolders(fs));
+          : lsofHolders(fs, true));
     const held = lookup(files.map((t) => lockOf(home, t)));
     if (!held) return undefined;
     const pids = new Set<number>();
@@ -903,8 +920,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       : (deps.platform ?? process.platform) === "linux"
         ? lockHoldersLinux(files, deps.procRoot)
         : only !== undefined && files.length <= 32
-          ? lsofHolders(files)
-          : lsofDirHolders(locksDir, files);
+          ? lsofHolders(files, true)
+          : lsofDirHolders(locksDir, files, true);
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
@@ -960,8 +977,8 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
       : (deps.platform ?? process.platform) === "linux"
         ? lockHoldersLinux(files, deps.procRoot)
         : files.length <= 32
-          ? lsofHolders(files)
-          : lsofDirHolders(locksDir, files);
+          ? lsofHolders(files, true)
+          : lsofDirHolders(locksDir, files, true);
     if (!held) return undefined;
     const pids = new Set<number>();
     for (const f of files) for (const p of held.get(f) ?? []) pids.add(p);
@@ -1003,7 +1020,14 @@ export function codexAttestor(deps: CodexAttestDeps = {}): CodexAttestor {
     holders,
     heldLocks,
     discover,
-    attest: (hello) => check(hello, true),
+    attest: (hello) => {
+      const cx = hello.codex;
+      if (!helloRows || !cx || cx.thread_id !== hello.agent_ref)
+        return check(hello, true);
+      return helloRows(hello.pid, cx.ppid).then((rows) =>
+        check(hello, true, () => rows),
+      );
+    },
     attestNow: (hello) => check(hello, false) as CodexAttest,
     sweep,
     startOf: (pid) => pinned.get(pid),
@@ -1438,6 +1462,66 @@ const exitedOne = (e: unknown): boolean => {
   return x.status === 1 && !x.signal && x.code !== "ETIMEDOUT";
 };
 
+type Rows = Map<number, Proc> | undefined;
+
+/**
+ * Combine hellos received in the same poll cycle. A later arrival never
+ * borrows an earlier snapshot (even for the same pid). At most one ps runs
+ * at a time and the next batch collects while it runs.
+ */
+function batchHelloRows(read: (pids: number[]) => Promise<Rows>) {
+  let pending = new Set<number>();
+  let waiters: ((rows: Rows) => void)[] = [];
+  let running = false;
+  const flush = async () => {
+    const ids = [...pending];
+    const batch = waiters;
+    pending = new Set();
+    waiters = [];
+    let rows: Rows;
+    try {
+      rows = await read(ids);
+    } catch {
+      // Unknown process identity refuses the whole batch. Never reuse old rows.
+    }
+    for (const resolve of batch) resolve(rows);
+    if (waiters.length) setImmediate(flush);
+    else running = false;
+  };
+  return (pid: number, parent: number) =>
+    new Promise<Rows>((resolve) => {
+      pending.add(pid).add(parent);
+      waiters.push(resolve);
+      if (!running) {
+        running = true;
+        setImmediate(flush);
+      }
+    });
+}
+
+const psArgs = (pids: number[]) => [
+  "-o",
+  "pid=,ppid=,lstart=,comm=",
+  "-p",
+  pids.join(","),
+];
+const psOptions = () => ({
+  encoding: "utf8" as const,
+  env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+  timeout: 2000,
+});
+
+export function psRowsAsync(pids: number[]): Promise<Rows> {
+  return new Promise((resolve) => {
+    execFile(systemTool("ps"), psArgs(pids), psOptions(), (err, text) => {
+      // Unlike execFileSync, execFile reports the exit status in code.
+      if (err && (err.code !== 1 || err.signal || err.killed))
+        return resolve(undefined);
+      resolve(parsePsRows(text));
+    });
+  });
+}
+
 /**
  * `ps` once for every pid: `pid ppid lstart comm`, in UTC and the C locale.
  * lstart is five fields; comm is the rest (it may hold spaces).
@@ -1461,22 +1545,21 @@ export function psRows(pids: number[]): Map<number, Proc> | undefined {
   }
   let text: string;
   try {
-    text = execFileSync(
-      systemTool("ps"),
-      ["-o", "pid=,ppid=,lstart=,comm=", "-p", pids.join(",")],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
-        timeout: 2000,
-      },
-    );
+    text = execFileSync(systemTool("ps"), psArgs(pids), {
+      ...psOptions(),
+      stdio: ["ignore", "pipe", "ignore"],
+    });
   } catch (e) {
     // ps exits 1 when some pid is gone, and still prints the others.
     // Any other failure (timeout, spawn error, signal) is unknown, not "gone".
     if (!exitedOne(e)) return undefined;
     text = String((e as { stdout?: unknown }).stdout ?? "");
   }
+  return parsePsRows(text);
+}
+
+function parsePsRows(text: string): Map<number, Proc> {
+  const out = new Map<number, Proc>();
   for (const row of text.split("\n")) {
     const f = row.trim().split(/\s+/);
     if (f.length < 8) continue;
@@ -1512,19 +1595,28 @@ export const lockEveryFor = (platform: NodeJS.Platform): number =>
  * absent or blank) are ignored so open-without-lock never masquerades as a
  * lock holder.
  */
-export function parseLsofLockedHolders(out: string): Map<string, Set<number>> {
+export function parseLsofLockedHolders(
+  out: string,
+  continuing?: ReadonlySet<string>,
+): Map<string, Set<number>> {
   const holders = new Map<string, Set<number>>();
   let pid = 0;
   let fdName = "";
   let fdLocked = false;
+  let flockFlag = false;
   const flushFd = () => {
-    if (pid > 0 && fdLocked && fdName) {
+    if (
+      pid > 0 &&
+      fdName &&
+      (fdLocked || (flockFlag && continuing?.has(fdName)))
+    ) {
       const set = holders.get(fdName) ?? new Set<number>();
       set.add(pid);
       holders.set(fdName, set);
     }
     fdName = "";
     fdLocked = false;
+    flockFlag = false;
   };
   for (const l of out.split("\n")) {
     if (l.startsWith("p")) {
@@ -1534,6 +1626,12 @@ export function parseLsofLockedHolders(out: string): Map<string, Set<number>> {
       flushFd();
     } else if (l.startsWith("l")) {
       if (l.slice(1).trim().length > 0) fdLocked = true;
+    } else if (l.startsWith("G")) {
+      // Apple's libproc lsof leaves l blank even on a locked flock fd.
+      // LCK can persist until close after LOCK_UN. Only use it to keep
+      // an already-live proof for the same pinned pid and writer file.
+      flockFlag =
+        l.slice(1).split(";", 1)[0]?.split(",").includes("LCK") ?? false;
     } else if (l.startsWith("n")) {
       fdName = l.slice(1);
     }
@@ -1546,7 +1644,10 @@ export function parseLsofLockedHolders(out: string): Map<string, Set<number>> {
  * Which (pid, file) pairs hold a lock: one `lsof -F pfnl` over every file
  * (macOS), or one /proc/locks read (Linux). lsof names files by their real path.
  */
-export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
+export function holdingFiles(
+  pairs: Hold[],
+  continuing: string[] = [],
+): boolean[] | undefined {
   if (!pairs.length) return [];
   if (process.platform === "linux") return holdingLinux(pairs);
   const real = (f: string) => {
@@ -1559,19 +1660,31 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
   const files = [...new Set(pairs.map((p) => p.file))];
   let out: string;
   try {
-    out = execFileSync(systemTool("lsof"), ["-F", "pfnl", ...files], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      // It blocks the daemon, and the adapter waits 5 s for its hello.
-      timeout: 2000,
-    });
+    const pids = [...new Set(pairs.map((p) => p.pid))];
+    const fields =
+      process.platform === "darwin" && continuing.length
+        ? ["-F", "pfnlG", "+fg"]
+        : ["-F", "pfnl"];
+    out = execFileSync(
+      systemTool("lsof"),
+      ["-nP", "-a", "-p", pids.join(","), ...fields, ...files],
+      {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+        // It blocks the daemon, and the adapter waits 5 s for its hello.
+        timeout: 2000,
+      },
+    );
   } catch (e) {
     // lsof exits 1 when some file has no holder, and still lists the others.
     // Any other failure (timeout, spawn error, signal) is unknown.
     if (!exitedOne(e)) return undefined;
     out = String((e as { stdout?: unknown }).stdout ?? "");
   }
-  const holders = parseLsofLockedHolders(out);
+  const holders = parseLsofLockedHolders(
+    out,
+    new Set(continuing.map(real).filter((f) => f !== undefined)),
+  );
   return pairs.map(({ pid, file }) => {
     const r = real(file);
     return r !== undefined && (holders.get(r)?.has(pid) ?? false);
@@ -1581,8 +1694,9 @@ export function holdingFiles(pairs: Hold[]): boolean[] | undefined {
 /** Every pid `lsof` lists for each file, by the file's real path; undefined when lsof could not run. */
 export function lsofHolders(
   files: string[],
+  codexOnly = false,
 ): Map<string, number[]> | undefined {
-  return parseLsofHolders(["-F", "pn", ...files], files);
+  return parseLsofHolders(["-F", "pn", ...files], files, codexOnly);
 }
 
 /**
@@ -1593,17 +1707,23 @@ export function lsofHolders(
 export function lsofDirHolders(
   dir: string,
   files: string[],
+  codexOnly = false,
 ): Map<string, number[]> | undefined {
-  return parseLsofHolders(["-F", "pn", "+d", dir], files);
+  return parseLsofHolders(["-F", "pn", "+d", dir], files, codexOnly);
 }
 
 function parseLsofHolders(
   args: string[],
   files: string[],
+  codexOnly: boolean,
 ): Map<string, number[]> | undefined {
   let out: string;
   try {
-    out = execFileSync(systemTool("lsof"), args, {
+    // Limit expensive fd inspection to likely holders. ps still verifies
+    // the executable and start time independently.
+    const filter =
+      codexOnly && process.platform === "darwin" ? ["-a", "-c", "codex"] : [];
+    out = execFileSync(systemTool("lsof"), ["-nP", ...filter, ...args], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 2000,

@@ -43,6 +43,7 @@ struct ReaderTarget: Hashable {
   let backTitle: String
   let openSheet: Bool
   var openVoice = false
+  var replyThreadId: String?
 }
 
 enum StudioRoute: Hashable {
@@ -59,7 +60,7 @@ enum StudioRoute: Hashable {
         model: ReaderModel(artifactId: t.artifactId, title: t.title, version: t.version, source: env.source),
         backTitle: t.backTitle,
         openSheet: t.openSheet,
-        openVoice: t.openVoice
+        openVoice: t.openVoice, replyThreadId: t.replyThreadId
       )
     }
   }

@@ -1,5 +1,98 @@
 # Changelog
 
+## [0.474.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.473.0...v0.474.0) (2026-12-13)
+
+
+### Features
+
+* **folders:** auto-file new pages and Designs by verified project ([#4591](https://github.com/open-artifacts-ai/open-artifacts/issues/4591), slice 1) ([#4628](https://github.com/open-artifacts-ai/open-artifacts/issues/4628)) ([0f8a0df](https://github.com/open-artifacts-ai/open-artifacts/commit/0f8a0df57f13d2e141e090ac5139cbd8c923161e))
+
+
+### Bug Fixes
+
+* **desktop:** verify every Mach-O in the packaged Mac app ([#4631](https://github.com/open-artifacts-ai/open-artifacts/issues/4631)) ([81f546c](https://github.com/open-artifacts-ai/open-artifacts/commit/81f546c30c390d6f5043ebce6319c7f34e724cc7))
+
+## [0.473.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.472.0...v0.473.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** show workspace, tab, session and keychain recovery screens ([#4624](https://github.com/open-artifacts-ai/open-artifacts/issues/4624)) ([5bcc23c](https://github.com/open-artifacts-ai/open-artifacts/commit/5bcc23c680d2d929fe7706c8f7acc38c21cbd65c))
+
+## [0.472.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.2...v0.472.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** read live Doc state for folder sync ([#4621](https://github.com/open-artifacts-ai/open-artifacts/issues/4621)) ([5f5c08b](https://github.com/open-artifacts-ai/open-artifacts/commit/5f5c08b7c85c59981203d9e51fd625ef0134c6fd))
+
+
+### Bug Fixes
+
+* **desktop:** verify the architecture of packaged macOS apps and disk images ([#4615](https://github.com/open-artifacts-ai/open-artifacts/issues/4615)) ([5272e92](https://github.com/open-artifacts-ai/open-artifacts/commit/5272e92f9bba3cfaf049989ca27503285e171666))
+* **ios:** keep Share destinations scoped to the current workspace selection ([#4602](https://github.com/open-artifacts-ai/open-artifacts/issues/4602)) ([35f8c32](https://github.com/open-artifacts-ai/open-artifacts/commit/35f8c32f96f78fdc5c7ad74f5dd7a4377094ea75))
+* **ios:** open private pages in an isolated authenticated reader ([#4585](https://github.com/open-artifacts-ai/open-artifacts/issues/4585)) ([a039db0](https://github.com/open-artifacts-ai/open-artifacts/commit/a039db03227e4bafba64a900a55439a27f8840ac))
+* **ios:** refresh this phone’s registration and retire it on sign-out ([#4592](https://github.com/open-artifacts-ai/open-artifacts/issues/4592)) ([7512037](https://github.com/open-artifacts-ai/open-artifacts/commit/7512037ff3529416706ccf7982a0fb4ff4b1f826))
+* **ios:** send Inbox answers and voice replies to their original threads ([#4587](https://github.com/open-artifacts-ai/open-artifacts/issues/4587)) ([6df2ac2](https://github.com/open-artifacts-ai/open-artifacts/commit/6df2ac20b729f6804dfbb758ddf7d1a034218787))
+
+## [0.471.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.1...v0.471.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bus:** batch Codex process checks and stop macOS liveness churn ([#4625](https://github.com/open-artifacts-ai/open-artifacts/issues/4625)) ([56f8fa9](https://github.com/open-artifacts-ai/open-artifacts/commit/56f8fa940a9bc05c7602649b9468664d8eed317f))
+
+## [0.471.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.0...v0.471.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** roll back cancelled Home sign-in and retry transient restores ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4601](https://github.com/open-artifacts-ai/open-artifacts/issues/4601)) ([4018582](https://github.com/open-artifacts-ai/open-artifacts/commit/401858250e8fc45f8b17143d8aa7769ff7352ffd))
+* **ios:** accept speech permission results off the main actor ([#4616](https://github.com/open-artifacts-ai/open-artifacts/issues/4616)) ([33dfd2b](https://github.com/open-artifacts-ai/open-artifacts/commit/33dfd2b24b0d801c2b9138d990a941992752d10f))
+* **ios:** bundle approved default, dark and tinted iPhone icons ([#4612](https://github.com/open-artifacts-ai/open-artifacts/issues/4612)) ([b8d714d](https://github.com/open-artifacts-ai/open-artifacts/commit/b8d714d5fa2b23d4b25c7207e238542e494e8600))
+
+## [0.471.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.3...v0.471.0) (2026-12-13)
+
+
+### Features
+
+* **sharing:** verify hosted grants and render isolated remote pages ([#4594](https://github.com/open-artifacts-ai/open-artifacts/issues/4594)) ([3e073b8](https://github.com/open-artifacts-ai/open-artifacts/commit/3e073b865a3db67a146fdf4423be97d3077f3c22))
+
+
+### Bug Fixes
+
+* **apns:** a late sign-out DELETE from an old token can't remove a newer enrollment ([#4609](https://github.com/open-artifacts-ai/open-artifacts/issues/4609)) ([f14e578](https://github.com/open-artifacts-ai/open-artifacts/commit/f14e57872eda41601d03529dcc9caf7ac6577a8f))
+* **desktop:** bundled oa-bus helper carries the release version (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4605](https://github.com/open-artifacts-ai/open-artifacts/issues/4605)) ([c9055a7](https://github.com/open-artifacts-ai/open-artifacts/commit/c9055a713ea47348ac55b94deb9acd14a3b8f911))
+* **desktop:** write the MCP entry each AI app accepts (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4610](https://github.com/open-artifacts-ai/open-artifacts/issues/4610)) ([d19a72f](https://github.com/open-artifacts-ai/open-artifacts/commit/d19a72f13ef33f58b37286df4ccc9da1f2a7d665))
+* **ios:** complete workspace sign-in and authenticate human actions ([#4583](https://github.com/open-artifacts-ai/open-artifacts/issues/4583)) ([0f3d66e](https://github.com/open-artifacts-ai/open-artifacts/commit/0f3d66e5d4e4ddc7333fa16c997d6b65e7a48ba5))
+* **ios:** read PDF text without requiring async iteration in WebKit ([#4608](https://github.com/open-artifacts-ai/open-artifacts/issues/4608)) ([79bcde7](https://github.com/open-artifacts-ai/open-artifacts/commit/79bcde7a13d3afa5dcc60a373dd981db5c911b0c))
+* **ios:** verify release metadata and privacy manifests in both built bundles ([#4598](https://github.com/open-artifacts-ai/open-artifacts/issues/4598)) ([c792e46](https://github.com/open-artifacts-ai/open-artifacts/commit/c792e46ca3125d168727b7d084a952fdaaaac26c))
+
+## [0.470.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.2...v0.470.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** expose recovery details and guarded actions to chrome ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4595](https://github.com/open-artifacts-ai/open-artifacts/issues/4595)) ([d89d8a7](https://github.com/open-artifacts-ai/open-artifacts/commit/d89d8a7e1f461ee4af60ec4c45d7302cf95f66dd))
+
+## [0.470.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.1...v0.470.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **inbox:** keep snoozed items out of active searches and cached views ([#4606](https://github.com/open-artifacts-ai/open-artifacts/issues/4606)) ([e7ec48e](https://github.com/open-artifacts-ai/open-artifacts/commit/e7ec48e8e886566616a628ae3edf0b26666c7967))
+
+## [0.470.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.0...v0.470.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **apns:** a revoked iOS token stops push to its iPhone ([#4579](https://github.com/open-artifacts-ai/open-artifacts/issues/4579)) ([#4586](https://github.com/open-artifacts-ai/open-artifacts/issues/4586)) ([bfda69e](https://github.com/open-artifacts-ai/open-artifacts/commit/bfda69ec5ae622440def4e5430a37df19923dcc4))
+* **desktop:** gate Home on a web session and use async Keychain access ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4582](https://github.com/open-artifacts-ai/open-artifacts/issues/4582)) ([0e0fed2](https://github.com/open-artifacts-ai/open-artifacts/commit/0e0fed265f09da9ded1d0f335c5460fd80273e5c))
+* **inbox:** project: filter suggests and matches projects ([#4593](https://github.com/open-artifacts-ai/open-artifacts/issues/4593)) ([#4599](https://github.com/open-artifacts-ai/open-artifacts/issues/4599)) ([375bc45](https://github.com/open-artifacts-ai/open-artifacts/commit/375bc45dce35928e802e1062a0773086dfe105f5))
+* **ios:** build and test fresh iPhone launch in CI ([#4588](https://github.com/open-artifacts-ai/open-artifacts/issues/4588)) ([b4b1c62](https://github.com/open-artifacts-ai/open-artifacts/commit/b4b1c620be55ab41b77c32066a9afd6f3b11db2f))
+* **nav:** tap the phone bar's title to rename it under top nav v2 ([#4589](https://github.com/open-artifacts-ai/open-artifacts/issues/4589)) ([#4596](https://github.com/open-artifacts-ai/open-artifacts/issues/4596)) ([6fbc211](https://github.com/open-artifacts-ai/open-artifacts/commit/6fbc211625ca2e7cd1c6d2465cf33d82a2e456fa))
+
 ## [0.470.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.469.2...v0.470.0) (2026-12-13)
 
 

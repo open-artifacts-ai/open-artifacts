@@ -1,8 +1,10 @@
 import {
   ARTIFACT_ATTACHMENTS_FLAG,
   DESKTOP_APP_FLAG,
+  DESKTOP_LOCAL_SYNC_FLAG,
   DOCS_IMAGES_FLAG,
   type ENV_FEATURE_FLAGS,
+  FOLDER_PROJECT_LINKS_FLAG,
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
@@ -174,6 +176,42 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #3087 slice 7: the caller's own sign-in methods; DELETE browser sessions only (handler).
   "GET /api/v1/me/sign-in-methods": { user: "the caller" },
   "DELETE /api/v1/me/sign-in-methods/:provider": { user: "the caller" },
+  "POST /api/v1/xshare/home/confirm": {
+    user: "fresh interactive session on old home",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "GET /api/v1/xshare/inbox": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "GET /api/v1/xshare/network": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "DELETE /api/v1/xshare/network/:id": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "PUT /api/v1/xshare/inbox/:id/network": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/accept": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/block": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/hide": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/open": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
   // #4145: ACL-scoped GitHub-style inbox search & facets (gated behind inbox.search_v2).
@@ -275,6 +313,24 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/folders": { user: "top folders of a space the caller can open" },
   "POST /api/v1/folders": {
     user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  // #4591: owner-scoped (the caller's own links and folders; the service),
+  // 404 while folders.project_links is off; writes need a browser session.
+  "GET /api/v1/folder-project-links": {
+    user: "the caller's own project links",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "PUT /api/v1/folder-project-links": {
+    user: "owner of the folder (the service); browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "DELETE /api/v1/folder-project-links": {
+    user: "the caller's own link; browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "POST /api/v1/folder-project-links/backfill": {
+    user: "owner of the folder and pages (the service); browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
   },
   [`POST ${FOLDERS_ROOT}/suggest`]: {
     user: "smart non-sealed folder suggestions (the service)",
@@ -603,6 +659,13 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   }),
   // #1100: the doc room socket; the handler grants role edit by "publish".
   [`GET ${ARTS}/doc`]: art("events"),
+  // #4270: the doc's live Yjs state over REST, for a client that keeps its own
+  // replica (the desktop app's folder sync). Whoever may read the doc through
+  // its socket and is signed in; 404 while desktop.local_sync is off.
+  [`GET ${ARTS}/doc/state`]: art("view", {
+    ...signedIn,
+    runtimeFlag: DESKTOP_LOCAL_SYNC_FLAG,
+  }),
   // #1100, #4142: edit_doc over REST; floor is view+signedIn so explicit
   // Commenters can reach suggest: true (behind docs.suggesting_and_ask_bar).
   // The handler runs authorizeDocEdit BEFORE Zod body validation, enforcing
@@ -1035,7 +1098,10 @@ export const CONTENT_POLICY: Readonly<Record<string, Policy>> = {
   "GET /robots.txt": { public: "robots" },
   "ALL /robots.txt": { public: "405" },
   "GET /_oa/*": { public: "render bundles" },
-  "GET /*": { signed: "/c/ signed token or /p/ public visibility" },
+  "GET /*": {
+    signed:
+      "/c/ signed token, /xv1/ signed remote frame or /p/ public visibility",
+  },
 };
 
 /**

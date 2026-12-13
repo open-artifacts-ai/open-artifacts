@@ -45,6 +45,7 @@ describe("runtime flag registry (#3947)", () => {
       "library.pins",
       "artifacts.attachments",
       "share.panel_v2",
+      "sharing.cross_instance",
       "artifacts.relink_agent",
       "docs.images",
       "onboarding.inspiration_v1",
@@ -54,6 +55,7 @@ describe("runtime flag registry (#3947)", () => {
       "app.command_palette",
       "billing.referral_invites",
       "inbox.swipe_snooze",
+      "folders.project_links",
     ]);
     expect(Object.keys(DEFAULT_RUNTIME_FLAGS).sort()).toEqual(
       [...RUNTIME_FLAGS].sort(),

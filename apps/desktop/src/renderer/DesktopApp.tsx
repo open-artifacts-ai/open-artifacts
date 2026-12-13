@@ -1,4 +1,9 @@
-import type { ConnectorDocsId, ConnectorId } from "@oa/desktop-core";
+import type {
+  ConnectorDocsId,
+  ConnectorId,
+  DesktopAuthIssue,
+  DesktopLoadError,
+} from "@oa/desktop-core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { ChromeDesktopApi } from "../preload/chrome-bridge.ts";
@@ -20,6 +25,7 @@ import type {
   QuickOpenItem,
   SignInMode,
   SkippedFileEntry,
+  SoloRecovery,
   SyncedFolderState,
   UpdateBannerState,
 } from "./types.ts";
@@ -95,18 +101,69 @@ function parseWorkspaceOriginOrUndefined(value: unknown): string | undefined {
   }
 }
 
+const AUTH_ISSUES = new Set<DesktopAuthIssue>([
+  "expired",
+  "keychain_unavailable",
+  "unreachable",
+]);
+
 function parseAuthStatus(raw: unknown): {
   signedIn: boolean;
   instanceOrigin?: string;
+  issue?: DesktopAuthIssue;
+  loadError?: DesktopLoadError;
 } {
   if (!raw || typeof raw !== "object") {
     return { signedIn: false };
   }
   const obj = raw as Record<string, unknown>;
+  const issue = AUTH_ISSUES.has(obj.issue as DesktopAuthIssue)
+    ? (obj.issue as DesktopAuthIssue)
+    : undefined;
   return {
     signedIn: obj.signedIn === true,
     instanceOrigin: parseWorkspaceOriginOrUndefined(obj.instanceOrigin),
+    issue,
+    // The main process sends it only while the workspace is unreachable.
+    loadError:
+      issue === "unreachable" ? parseLoadError(obj.loadError) : undefined,
   };
+}
+
+/** Reads `{ ok }` from a tab retry; anything else counts as a failed retry. */
+function parseOk(raw: unknown): boolean {
+  return (
+    !!raw && typeof raw === "object" && (raw as { ok?: unknown }).ok === true
+  );
+}
+
+/**
+ * Reads `{ ok, needsRelaunch }` from `auth.retry()`. `needsRelaunch` means the
+ * keychain will not answer until the app is reopened: the retry failed, and
+ * the Keychain card's banner and its "quit and reopen" line say what to do.
+ */
+function parseAuthRetry(raw: unknown): { ok: boolean; needsRelaunch: boolean } {
+  const needsRelaunch =
+    !!raw &&
+    typeof raw === "object" &&
+    (raw as { needsRelaunch?: unknown }).needsRelaunch === true;
+  return { ok: parseOk(raw) && !needsRelaunch, needsRelaunch };
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Reads `loadError: { url, code }`: the address that failed to load and the
+ * network error. A part that is missing is left empty and is not drawn.
+ */
+function parseLoadError(raw: unknown): DesktopLoadError | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const url = nonEmptyString(obj.url) ?? "";
+  const code = nonEmptyString(obj.code) ?? "";
+  return url || code ? { url, code } : undefined;
 }
 
 function parseTabSummary(raw: unknown): DesktopTabSummary | null {
@@ -126,6 +183,9 @@ function parseTabSummary(raw: unknown): DesktopTabSummary | null {
     zone: obj.zone === "local-page" ? "local-page" : "server",
     pinned: obj.pinned === true,
     dirty: obj.dirty === true,
+    ...(obj.loadFailed === true
+      ? { loadFailed: true as const, loadError: parseLoadError(obj.loadError) }
+      : {}),
   };
 }
 
@@ -306,6 +366,18 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     null,
   );
   const [signInError, setSignInError] = useState<string | null>(null);
+  const [authIssue, setAuthIssue] = useState<DesktopAuthIssue | null>(null);
+  // "Sign in again" leaves the Session Expired card for the browser sign-in.
+  const [leftExpiredCard, setLeftExpiredCard] = useState(false);
+  // The issue whose last "Try again" failed; its card shows the banner.
+  const [authRetryFailedFor, setAuthRetryFailedFor] =
+    useState<DesktopAuthIssue | null>(null);
+  const [retryFailedTabId, setRetryFailedTabId] = useState<string | null>(null);
+  const [workspaceLoadError, setWorkspaceLoadError] = useState<
+    DesktopLoadError | undefined
+  >(undefined);
+  const authRetryInFlightRef = useRef(false);
+  const tabRetryInFlightRef = useRef(new Set<string>());
   const hasEditedWorkspaceInputRef = useRef(false);
   const signInAttemptRef = useRef(0);
   const [offline, setOffline] = useState(false);
@@ -366,7 +438,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           }
         }
 
-        if (!auth.signedIn) {
+        setAuthIssue(auth.issue ?? null);
+        setWorkspaceLoadError(auth.loadError);
+        if (auth.issue !== "expired") setLeftExpiredCard(false);
+        if (!auth.issue) setAuthRetryFailedFor(null);
+
+        // An unreachable workspace keeps its session: stay in the shell,
+        // where the Home tab shows Launch Offline, and off Sign In.
+        if (!auth.signedIn && auth.issue !== "unreachable") {
           setScreen("signin");
           return;
         }
@@ -381,6 +460,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         const parsedTabs = parseTabBarSnapshot(tabsRaw);
         if (parsedTabs) {
           setTabSnapshot(parsedTabs);
+          const failedIds = new Set(
+            [...parsedTabs.visibleTabs, ...parsedTabs.overflowTabs]
+              .filter((tab) => tab.loadFailed)
+              .map((tab) => tab.id),
+          );
+          setRetryFailedTabId((prev) =>
+            prev && failedIds.has(prev) ? prev : null,
+          );
         }
         setConnectors(parseConnectors(connectorsRaw));
         setFolders(parseFolders(foldersRaw));
@@ -473,9 +560,47 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       .catch(() => undefined);
   }, [bridge, refreshState]);
 
+  const handleRetryAuth = useCallback(() => {
+    if (!bridge?.auth.retry || authRetryInFlightRef.current) return;
+    const issue = authIssue;
+    authRetryInFlightRef.current = true;
+    void bridge.auth
+      .retry()
+      .then(parseAuthRetry, () => ({ ok: false, needsRelaunch: false }))
+      .then((result) => {
+        setAuthRetryFailedFor(result.ok ? null : issue);
+        return refreshState();
+      })
+      .finally(() => {
+        authRetryInFlightRef.current = false;
+      });
+  }, [bridge, authIssue, refreshState]);
+
+  const handleRetryTab = useCallback(
+    (tabId: string) => {
+      const inFlight = tabRetryInFlightRef.current;
+      if (!bridge?.tabs.retry || inFlight.has(tabId)) return;
+      inFlight.add(tabId);
+      void bridge.tabs
+        .retry(tabId)
+        .then(parseOk, () => false)
+        .then((ok) => {
+          setRetryFailedTabId((prev) =>
+            ok ? (prev === tabId ? null : prev) : tabId,
+          );
+          return refreshState();
+        })
+        .finally(() => {
+          inFlight.delete(tabId);
+        });
+    },
+    [bridge, refreshState],
+  );
+
   const handleActivateTab = useCallback(
     (tabId: string) => {
       setScreen("workspace");
+      setRetryFailedTabId(null);
       if (!bridge) return;
       void bridge.tabs
         .activate(tabId)
@@ -569,6 +694,40 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     [handleActivateTab, handlePickFolder],
   );
 
+  // Opens Sign In with the saved workspace address in the field.
+  const handleUseCustomServer = useCallback(() => {
+    setConnectorOutcomes({});
+    setSignInError(null);
+    setSignInWaitingOrigin(null);
+    setSignInMode("input");
+    const formatted = formatSavedWorkspaceInput(workspaceOrigin);
+    if (formatted) {
+      hasEditedWorkspaceInputRef.current = true;
+      setSignInWorkspaceInput(formatted);
+    }
+    setScreen("signin");
+  }, [workspaceOrigin]);
+
+  // "Switch workspace" (DoR v11 #7): signs out of this workspace and opens
+  // Sign In, its address still in the field, with no confirm step.
+  const handleSwitchWorkspace = useCallback(() => {
+    if (!bridge) return;
+    void bridge.auth
+      .signOut()
+      .then(() => {
+        handleUseCustomServer();
+        return refreshState();
+      })
+      .catch(() => undefined);
+  }, [bridge, handleUseCustomServer, refreshState]);
+
+  const soloRecovery: SoloRecovery | null =
+    authIssue === "keychain_unavailable"
+      ? "keychain_unavailable"
+      : authIssue === "expired" && workspaceOrigin && !leftExpiredCard
+        ? "expired"
+        : null;
+
   const handleViewVisibleChange = useCallback(
     (visible: boolean) => {
       if (!bridge?.app.setViewVisible) return;
@@ -588,6 +747,14 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       signInWorkspaceInput={signInWorkspaceInput}
       signInWaitingOrigin={signInWaitingOrigin}
       workspaceHost={workspaceHost}
+      workspaceOrigin={workspaceOrigin}
+      soloRecovery={soloRecovery}
+      workspaceUnreachable={authIssue === "unreachable"}
+      workspaceLoadError={workspaceLoadError}
+      authRetryFailed={
+        authRetryFailedFor !== null && authRetryFailedFor === authIssue
+      }
+      retryFailedTabId={retryFailedTabId}
       mcpUrl={
         workspaceOrigin ? `${workspaceOrigin.replace(/\/$/, "")}/mcp` : ""
       }
@@ -616,18 +783,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setSignInMode(nextMode);
       }}
       onClearSignInError={() => setSignInError(null)}
-      onUseCustomServer={() => {
-        setConnectorOutcomes({});
-        setSignInError(null);
-        setSignInWaitingOrigin(null);
-        setSignInMode("input");
-        const formatted = formatSavedWorkspaceInput(workspaceOrigin);
-        if (formatted) {
-          hasEditedWorkspaceInputRef.current = true;
-          setSignInWorkspaceInput(formatted);
-        }
-        setScreen("signin");
-      }}
+      onUseCustomServer={handleUseCustomServer}
       onConnectConnector={(id: ConnectorId) => {
         if (!bridge) return;
         const item = connectors.find((c) => c.id === id) ?? {
@@ -727,6 +883,17 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           .then(() => refreshState())
           .catch(() => undefined);
       }}
+      onRetryAuth={bridge?.auth.retry ? handleRetryAuth : undefined}
+      onRetryTab={bridge?.tabs.retry ? handleRetryTab : undefined}
+      onSignInAgain={
+        workspaceOrigin
+          ? () => {
+              setLeftExpiredCard(true);
+              handleStartSignIn(workspaceOrigin);
+            }
+          : undefined
+      }
+      onSwitchWorkspace={bridge ? handleSwitchWorkspace : undefined}
       onSelectQuickOpen={handleSelectQuickOpen}
       onRestartToUpdate={() => {
         if (!bridge) return;

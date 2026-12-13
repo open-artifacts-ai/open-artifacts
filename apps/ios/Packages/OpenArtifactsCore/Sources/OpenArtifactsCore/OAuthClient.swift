@@ -25,6 +25,7 @@ public struct DesktopTokenResponse: Sendable, Codable {
   public let sessionToken: String
   public let accessToken: String
   public let tokenId: String
+  var webSession: WorkspaceSession?
 
   enum CodingKeys: String, CodingKey {
     case tokenType = "token_type"
@@ -83,6 +84,9 @@ private final class SameOriginAuthRedirectDelegate: NSObject, URLSessionTaskDele
     willPerformHTTPRedirection response: HTTPURLResponse,
     newRequest request: URLRequest
   ) async -> URLRequest? {
+    // Never replay a code, verifier, session or upload across redirects.
+    guard task.originalRequest?.httpMethod == "GET",
+          task.originalRequest?.value(forHTTPHeaderField: "Cookie") == nil else { return nil }
     var next = request
     let origURL = task.originalRequest?.url
     let nextURL = request.url
@@ -98,12 +102,22 @@ private final class SameOriginAuthRedirectDelegate: NSObject, URLSessionTaskDele
 }
 
 public struct URLSessionTransport: HTTPTransport, Sendable {
+  private static let session: URLSession = {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.httpCookieStorage = nil
+    configuration.urlCache = nil
+    configuration.urlCredentialStorage = nil
+    return URLSession(configuration: configuration)
+  }()
   private let delegate = SameOriginAuthRedirectDelegate()
 
   public init() {}
 
   public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-    let (data, response) = try await URLSession.shared.data(for: request, delegate: delegate)
+    var isolated = request
+    isolated.httpShouldHandleCookies = false
+    isolated.cachePolicy = .reloadIgnoringLocalCacheData
+    let (data, response) = try await Self.session.data(for: isolated, delegate: delegate)
     guard let httpResponse = response as? HTTPURLResponse else {
       throw OAuthClientError.invalidResponse
     }
@@ -141,6 +155,7 @@ public actor DesktopAuthClient {
   public func buildAuthorizationURL(pkce: PKCE, state: OAuthState) -> URL {
     var components = URLComponents(string: "\(workspace.origin)/auth/desktop/authorize")!
     components.queryItems = [
+      URLQueryItem(name: "client", value: "ios"),
       URLQueryItem(name: "response_type", value: "code"),
       URLQueryItem(name: "code_challenge_method", value: "S256"),
       URLQueryItem(name: "code_challenge", value: pkce.challenge),
@@ -182,7 +197,9 @@ public actor DesktopAuthClient {
       throw OAuthClientError.tokenExchangeFailed("HTTP \(response.statusCode)")
     }
 
-    return try JSONDecoder().decode(DesktopTokenResponse.self, from: data)
+    var token = try JSONDecoder().decode(DesktopTokenResponse.self, from: data)
+    token.webSession = WorkspaceSession(response: response, workspace: workspace)
+    return token
   }
 }
 

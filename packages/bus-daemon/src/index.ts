@@ -152,6 +152,7 @@ import {
   type DiscoveredCodex,
   instanceOrigin,
   lockEveryFor,
+  psRowsAsync,
 } from "./codex-attest.ts";
 import {
   AWAY_IDLE_MS,
@@ -7032,7 +7033,8 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (
       prev?.live &&
       prev.kind === "codex" &&
-      !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid }], true).size
+      !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid, live: true }], true)
+        .size
     ) {
       prev.live = false;
       sweptDead = true;
@@ -7093,37 +7095,83 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
    * Holding the lock means Codex has the thread loaded, not that a user is
    * watching (the shared daemon keeps threads).
    */
+  const scanPids =
+    cx.sweepProcs ??
+    (cx.procs || process.platform === "win32" ? undefined : psRowsAsync);
+  let firstCodexSync = true;
+  let scanningCodex = false;
   const syncCodex = () => {
-    try {
-      syncCodexInner();
-    } finally {
-      trackAway();
-      if (!deps.attest && relockTickNow) void wakeAway();
-    }
-  };
-  let relockTickNow = false;
-  const syncCodexInner = () => {
-    // Not-live threads join only on a relock tick: a thread that dropped its
-    // lock keeps its proof, and comes back when the same process holds it again.
+    if (scanningCodex) return;
     codexTicks = (codexTicks + 1) % relockEvery;
     const relockTick = codexTicks === 0;
-    relockTickNow = relockTick;
-    // #3192: the lock check that decides liveness has its own cadence, so a
-    // cheap one (Linux) does not also speed up discovery or wakeAway.
+    // #3192: the lock check has its own cadence, so a cheap one (Linux)
+    // does not also speed up discovery or wakeAway.
     lockTicks = (lockTicks + 1) % lockEvery;
-    const lockTick = lockTicks === 0;
-    const all = agents
-      .all()
-      .filter(
-        (a) =>
-          a.kind === "codex" &&
-          !retiredCodex.has(a.ref) &&
-          (a.live || relockTick),
+    const candidates = () =>
+      agents
+        .all()
+        .filter(
+          (a) =>
+            a.kind === "codex" &&
+            !retiredCodex.has(a.ref) &&
+            (a.live || relockTick),
+        );
+    const finish = (inspect?: CodexAttestDeps["procs"]) => {
+      if (codexStopped) return;
+      try {
+        syncCodexInner(candidates(), relockTick, lockTicks === 0, inspect);
+      } finally {
+        trackAway();
+        if (!deps.attest && relockTick) void wakeAway();
+      }
+    };
+    // Startup reconciles restored sessions before announcing them. Later
+    // POSIX ticks must not park every socket behind a slow ps.
+    if (firstCodexSync || !scanPids || deps.attest) {
+      firstCodexSync = false;
+      return finish();
+    }
+    const pins = new Map(
+      candidates().map(({ pid }) => [pid, codexCheck.startOf(pid)]),
+    );
+    if (!pins.size) return finish();
+    scanningCodex = true;
+    void scanPids([...pins.keys()])
+      .catch(() => undefined)
+      .then((rows) => {
+        // A hello can replace the pinned process during ps. Never drop a
+        // new owner on the strength of an earlier process snapshot.
+        finish((ids) =>
+          ids.every(
+            (id) => pins.has(id) && pins.get(id) === codexCheck.startOf(id),
+          )
+            ? rows
+            : undefined,
+        );
+      })
+      .catch((e) =>
+        log(
+          `codex session sync failed: ${e instanceof Error ? e.message : String(e)}`,
+        ),
       )
-      .map((a) => ({ thread: a.ref, pid: a.pid, live: a.live }));
+      .finally(() => {
+        scanningCodex = false;
+      });
+  };
+  const syncCodexInner = (
+    candidates: AgentRecord[],
+    relockTick: boolean,
+    lockTick: boolean,
+    inspect?: CodexAttestDeps["procs"],
+  ) => {
+    const all = candidates.map((a) => ({
+      thread: a.ref,
+      pid: a.pid,
+      live: a.live,
+    }));
     // Stubbed attestation leaves no proofs to sweep.
     if (all.length && !deps.attest) {
-      const still = codexCheck.sweep(all, lockTick);
+      const still = codexCheck.sweep(all, lockTick, inspect);
       const dropped: string[] = [];
       for (const { thread, live } of all) {
         if (still.has(thread) === live) continue;
@@ -7466,6 +7514,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
   };
 
   const syncT3Code = () => {
+    // This poll only closes or renames existing agents. With no T3 sessions
+    // it used to run ps and a listener probe every two seconds anyway.
+    if (!agents.all().some((a) => a.kind === "t3code" && a.live)) return;
     const t3Running = deps.t3code?.isRunning ?? isRunning;
     const t3Home = deps.t3code?.t3codeHome ?? t3codeHome();
     const t3Runtime = inspectT3CodeRuntime(t3Home, {

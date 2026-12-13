@@ -44,6 +44,10 @@ export const SHAPE = {
   versions: 750_000, // 1 to 4 per artifact, 2.5 on average
   version_contributors: 300_000, // #1100: docs' versions; the owner on 1 in 3
   shares: 200_000,
+  xshare_out: 20_000,
+  xshare_in: 20_000,
+  xshare_policy: 5_000,
+  xshare_seen: 50_000,
   follows: 50_000,
   share_notice_agents: 5_000,
   artifact_search: 300_000, // one per live artifact (rowid = the artifact's)
@@ -81,6 +85,7 @@ export const SHAPE = {
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
   stream_key_requests: 500, // #3998 Slice 3b: short-lived, swept after an hour
+  folder_project_links: 1_000, // #4591: a linked project namespace on some depth-1 folders
   stream_keys: 500, // #3998: write-only stream keys, a few members at most
   passkeys: 2_000, // #2263
   pick_assertions: 1_000,
@@ -962,6 +967,25 @@ export const RULES: Record<string, Rule> = {
       return {
         user_id: u.id,
         key: `github.com/seed/project-${i}`,
+        folder_id: `fld-${f}`,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #4591: a namespace linked to a depth-1 normal folder of the same user.
+  folder_project_links: {
+    rows: (c) =>
+      Math.min(
+        c.count("folder_project_links"),
+        Math.floor(c.count("folders") / 4),
+      ),
+    row(i, c) {
+      const f = i * 4;
+      const u = c.users[Math.floor(f / 4) % c.users.length];
+      if (!u || f >= c.count("folders")) return null;
+      return {
+        user_id: u.id,
+        namespace: `github.com/seed/link-${i}`,
         folder_id: `fld-${f}`,
         created_at: c.time(),
       };
@@ -1899,6 +1923,67 @@ export const RULES: Record<string, Rule> = {
         position: i % 10,
         created_at: at,
         updated_at: at,
+      };
+    },
+  },
+  xshare_out: {
+    rows: (c) => c.count("xshare_out"),
+    row(i, c) {
+      const a = c.artifacts[i % c.artifacts.length];
+      if (!a) return null;
+      return {
+        grant_id: c.id("out"),
+        artifact: a.id,
+        recipient: `reader${i}@remote.example`,
+        sender: a.owner,
+        rev: 1,
+        event: "grant",
+        since_s: Math.floor(c.time() / 1000),
+        next_s: 0,
+      };
+    },
+  },
+  xshare_in: {
+    rows: (c) => c.count("xshare_in"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        id: c.id("in"),
+        uid: u.id,
+        issuer: `https://home${i % 20}.example`,
+        grant_id: c.id("grant"),
+        artifact: c.id("remote"),
+        recipient: u.email,
+        sender: `sender${i}@remote.example`,
+        title: `Page ${i}`,
+        rev: 1,
+        role: "viewer",
+        state: i % 2 ? "accepted" : "pending",
+        updated_s: Math.floor(c.time() / 1000),
+      };
+    },
+  },
+  xshare_policy: {
+    rows: (c) => c.count("xshare_policy"),
+    row(i, c) {
+      const u = c.users[i % c.users.length];
+      if (!u) return null;
+      return {
+        scope: u.id,
+        kind: "person",
+        subject: `sender${i}@remote.example`,
+        decision: "block",
+      };
+    },
+  },
+  xshare_seen: {
+    rows: (c) => c.count("xshare_seen"),
+    row(i, c) {
+      return {
+        issuer: `https://home${i % 20}.example`,
+        nonce: c.id("nonce"),
+        expires_s: Math.floor(c.time() / 1000) + 300,
       };
     },
   },

@@ -1261,10 +1261,55 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@types/node@22.20.5)(happy-dom@20.14.6)(jsdom@30.1.3)(msw@2.15.0(@types/node@22.20.5)(typescript@5.9.3))(vite@8.3.4(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
+  tests/desktop-real:
+    devDependencies:
+      '@oa/dashboard':
+        specifier: workspace:*
+        version: link:../../apps/dashboard
+      '@oa/desktop':
+        specifier: workspace:*
+        version: link:../../apps/desktop
+      '@oa/server':
+        specifier: workspace:*
+        version: link:../../apps/server
+      '@oa/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      '@playwright/test':
+        specifier: 1.64.1
+        version: 1.64.1
+      '@types/node':
+        specifier: ^22.19.0
+        version: 22.20.5
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   tests/import:
     devDependencies:
       '@types/node':
         specifier: ^22.20.5
+        version: 22.20.5
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.12
+        version: 4.1.12(@types/node@22.20.5)(happy-dom@20.14.6)(jsdom@30.1.3)(msw@2.15.0(@types/node@22.20.5)(typescript@5.9.3))(vite@8.3.4(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+
+  tests/local-sync-real:
+    devDependencies:
+      '@oa/local-sync':
+        specifier: workspace:*
+        version: link:../../packages/local-sync
+      '@oa/server':
+        specifier: workspace:*
+        version: link:../../apps/server
+      '@oa/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      '@types/node':
+        specifier: ^22.19.0
         version: 22.20.5
       typescript:
         specifier: ^5.9.3
