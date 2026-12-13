@@ -279,6 +279,15 @@
   & .shelf-tabs-row .vbtn.icon {
     margin-bottom: 4px;
   }
+  [data-collapsed] textarea {
+    min-height: 32px;
+    height: 32px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+    background: var(--oa-surface-2);
+    border-color: var(--oa-border);
+    border-radius: 7px;
+  }
   .filter-pills {
     padding: 0;
     margin: 0;
@@ -492,11 +501,10 @@
     overflow: visible;
   }
   & .oa-share > footer {
-    padding: 0;
-    border: 0;
+    padding: 6px 0 0;
   }
-  & .oa-share > section:empty {
-    display: none;
+  & .oa-share > button:last-child {
+    align-self: flex-start;
   }
 }
 
@@ -528,7 +536,7 @@
     color: var(--oa-text);
   }
 }
-.oa-nav-share [type="submit"] {
+.oa-nav-share .compact-invite {
   background: var(--oa-accent);
   color: var(--oa-accent-text);
 }

@@ -471,7 +471,9 @@ function FlatShelf({
           key={key}
           value={key}
           className={
-            key === "comments" ? "min-h-0 overflow-y-auto" : "shelf-body"
+            key === "comments"
+              ? "min-h-0 flex-col data-[state=active]:flex"
+              : "shelf-body"
           }
         >
           {body}

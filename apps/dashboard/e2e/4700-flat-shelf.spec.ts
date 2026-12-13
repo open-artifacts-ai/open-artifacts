@@ -4,6 +4,37 @@ const owner = "Cd5fGhJkLm6nPqRs";
 const viewer = "HjAmNpQrSt2uVwXy";
 
 for (const width of [390, 1280]) {
+  test(`legacy Share keeps one gap before People with and without a notice at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 810 });
+    await page.goto(
+      `/a/${owner}?mock=foryou&panel=open&tab=share&flags=viewer.top_nav_v2=false,share.panel_v2=false`,
+    );
+    const people = page.getByRole("heading", { name: "People", exact: true });
+    const gap = () =>
+      people.evaluate((el) => {
+        const section = el.closest("section");
+        const prev = section?.previousElementSibling;
+        if (!section || !prev?.clientHeight)
+          throw Error("Empty section above People");
+        return (
+          section.getBoundingClientRect().top -
+          prev.getBoundingClientRect().bottom
+        );
+      });
+    await expect(people).toBeVisible();
+    expect(await gap()).toBe(16);
+    await page
+      .getByRole("textbox", { name: "Email", exact: true })
+      .fill("eve@example.com");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(page.getByText("Shared with eve@example.com")).toBeVisible();
+    expect(await gap()).toBe(16);
+    await page.getByRole("button", { name: "Dismiss", exact: true }).click();
+    expect(await gap()).toBe(16);
+  });
+
   for (const id of [owner, viewer]) {
     test(`flat shelf, Share and More for ${id === owner ? "owner" : "viewer"} at ${width}px`, async ({
       page,
@@ -54,7 +85,18 @@ for (const width of [390, 1280]) {
         dialog.getByRole("button", { name: "Invite", exact: true }),
       ).toHaveCount(id === owner ? 1 : 0);
       if (id === owner) {
-        await dialog.getByRole("button", { name: /Manage access/ }).click();
+        const invite = dialog.getByRole("button", {
+          name: "Invite",
+          exact: true,
+        });
+        await expect(invite).toHaveCSS("background-color", "rgb(35, 80, 208)");
+        const copy = dialog.getByRole("button", { name: "Copy link" });
+        const access = dialog.getByRole("button", { name: /Manage access/ });
+        expect((await copy.boundingBox())?.x).toBeCloseTo(
+          await access.evaluate((el) => el.getBoundingClientRect().x),
+          0,
+        );
+        await access.click();
         await expect(
           dialog.getByText("General access", { exact: true }),
         ).toBeVisible();
@@ -68,9 +110,31 @@ for (const width of [390, 1280]) {
       await expect(shelf.getByRole("tablist")).toHaveCount(1);
       await expect(shelf.getByRole("button", { name: /^Asks/ })).toBeVisible();
       if (id === owner) {
+        const note = shelf.getByRole("textbox", {
+          name: "Comment on the whole page",
+        });
+        const post = shelf.getByRole("button", { name: "Post", exact: true });
+        await expect(note).toBeInViewport({ ratio: 1 });
+        await expect(post).toBeInViewport({ ratio: 1 });
+        const bottom = await post.evaluate(
+          (el) => el.getBoundingClientRect().y,
+        );
+        expect(bottom).toBeGreaterThan(740);
+        await expect(shelf.locator("[data-thread]").nth(3)).toBeAttached();
+        await shelf.locator("[data-thread]").last().scrollIntoViewIfNeeded();
+        expect(await post.evaluate((el) => el.getBoundingClientRect().y)).toBe(
+          bottom,
+        );
+        await note.fill("Keep my draft");
+        await expect(post).toBeEnabled();
         await shelf.getByRole("button", { name: /^Resolved/ }).click();
         await expect(shelf.locator("[data-resolved-line]")).toHaveCount(1);
-        await shelf.getByRole("button", { name: /^Asks/ }).click();
+        await page.locator("[data-asks-for-you]").click();
+        await expect(
+          shelf.getByRole("button", { name: /^Asks/ }),
+        ).toHaveAttribute("aria-pressed", "true");
+        await expect(note).toHaveValue("Keep my draft");
+        await expect(post).toBeInViewport({ ratio: 1 });
         await expect(shelf.locator("[data-resolved-line]")).toHaveCount(0);
         await expect(shelf.locator("[data-thread]").first()).toBeVisible();
       }

@@ -528,6 +528,7 @@ function Viewer({
       ? fullPath(artifact.id)
       : viewerPath(artifact.id, explicitVersion ? version : undefined),
   );
+  const [asksOnly, setAsksOnly] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const shareLink =
     topNavV2 && search.panel === "open" && requestedTab === "share";
@@ -2571,6 +2572,10 @@ function Viewer({
           onClick: () => {
             const id = nextAskFor(cmt, cmt.active, { includeSelf: true });
             if (!id) return;
+            if (topNavV2) {
+              setAsksOnly(true);
+              cmt.setShowResolved(false);
+            }
             openSurface.current();
             cmt.reveal(id);
           },
@@ -3636,6 +3641,8 @@ function Viewer({
                     <CompactComments value={surface === "panel"}>
                       <CommentsBody
                         flat={topNavV2}
+                        asksOnly={topNavV2 && asksOnly}
+                        setAsksOnly={setAsksOnly}
                         textFormat={textFormat}
                         onDisplayedThreads={handleDisplayedThreads}
                       />

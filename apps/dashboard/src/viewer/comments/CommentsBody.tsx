@@ -1301,13 +1301,25 @@ function CommentComposer({
     if (!alwaysOpen) setOpen(false);
     onCancel?.();
   };
+  const submitBtn = (
+    <Button
+      size="xs"
+      className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
+      disabled={!canSend || busy || waitingSubmit}
+      onClick={() => void go()}
+    >
+      {checking || waitingSubmit ? "Checking names…" : submit}
+    </Button>
+  );
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: #2508 drop target; the picture button is the keyboard way in.
     <div
       className={
         card && !shut
           ? `flex flex-col gap-2 rounded-lg bg-card p-3${flat ? "" : " border border-input"}`
-          : "flex flex-col gap-2"
+          : flat && shut
+            ? "flex gap-1.5"
+            : "flex flex-col gap-2"
       }
       ref={wrap}
       data-oa-composer=""
@@ -1353,7 +1365,13 @@ function CommentComposer({
       }
     >
       {quote}
-      <div className="relative rounded-md bg-card">
+      <div
+        className={
+          flat && shut
+            ? "relative min-w-0 flex-1 rounded-md bg-card"
+            : "relative rounded-md bg-card"
+        }
+      >
         <Textarea
           ref={ref}
           aria-label={label}
@@ -1507,6 +1525,7 @@ function CommentComposer({
           </div>
         )}
       </div>
+      {flat && shut && submitBtn}
       {attach && <AttachedThumbs d={pics} />}
       {attach && <PictureNotes d={pics} needWords={needWords} />}
       {!canMention &&
@@ -1677,16 +1696,6 @@ function CommentComposer({
                     text.trim() === "" && attach && pics.items.length > 0,
                 })
               : lead;
-          const submitBtn = (
-            <Button
-              size="xs"
-              className={`bg-[var(--oa-accent)] text-[var(--oa-accent-text)] hover:bg-[var(--oa-accent-fg)]${card ? " h-8 px-4" : ""}`}
-              disabled={!canSend || busy || waitingSubmit}
-              onClick={() => void go()}
-            >
-              {checking || waitingSubmit ? "Checking names…" : submit}
-            </Button>
-          );
           const notify = mentionOk && (
             <WhoIsNotified
               recipients={notifyRecipients}
@@ -2782,7 +2791,7 @@ function NewThread({
   );
 }
 
-function NoteComposer({ api }: { api: CommentsApi }) {
+function NoteComposer({ api, flat }: { api: CommentsApi; flat: boolean }) {
   const create = useCreateThread(api.artifactId, api.guest);
   const lost = useLost(lostKey.note(api.artifactId));
   // #1100: a doc's "Comment" on a selection hands its quote here.
@@ -2818,9 +2827,14 @@ function NoteComposer({ api }: { api: CommentsApi }) {
       {api.guest && <GuestName api={api} />}
       <Composer
         label="Comment on the whole page"
-        placeholder="Comment on the whole page"
-        mentionPlaceholder="Add a comment. Type @ to mention an agent or a person."
-        submit="Comment"
+        placeholder={flat ? "Write a comment…" : "Comment on the whole page"}
+        mentionPlaceholder={
+          flat
+            ? undefined
+            : "Add a comment. Type @ to mention an agent or a person."
+        }
+        submit={flat ? "Post" : "Comment"}
+        flat={flat}
         card
         keepOnEsc
         pictures
@@ -2890,6 +2904,8 @@ function AsksForYou({
 
 /** The list, header and composers: one body for the column, panel tab and sheet. */
 export function CommentsBody({
+  asksOnly = false,
+  setAsksOnly,
   flat = false,
   textFormat = true,
   /** Grow to fill the surface. Off in the phone sheet's short height, where the
@@ -2902,6 +2918,8 @@ export function CommentsBody({
   /** Reports the exact comment threads currently displayed in the rail. */
   onDisplayedThreads,
 }: {
+  asksOnly?: boolean;
+  setAsksOnly?: (value: boolean) => void;
   flat?: boolean;
   heading?: boolean;
   textFormat?: boolean;
@@ -2931,7 +2949,6 @@ export function CommentsBody({
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
   // Standalone comments exclude only threads actually paired onto a suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
-  const [asksOnly, setAsksOnly] = useState(false);
   const askIds = useMemo(
     () => new Set(asksForMe([...api.ordered, ...api.orphans])),
     [api.ordered, api.orphans],
@@ -2949,7 +2966,7 @@ export function CommentsBody({
     lastRailRevealTick.current = api.revealed.tick;
     if (flat) {
       const target = api.threads.find((t) => t.id === api.revealed.id);
-      if (!askIds.has(api.revealed.id)) setAsksOnly(false);
+      if (!askIds.has(api.revealed.id)) setAsksOnly?.(false);
       api.setShowResolved(target?.status === "resolved");
     }
     const isPaired = pairedThreadIds.has(api.revealed.id);
@@ -2961,6 +2978,7 @@ export function CommentsBody({
     }
   }, [
     flat,
+    setAsksOnly,
     askIds,
     api.setShowResolved,
     api.revealed.id,
@@ -3128,7 +3146,28 @@ export function CommentsBody({
       <CommentsTabs api={api} />
     </div>
   );
-  return (
+  /* #1783: the short sheet is for the pinned card, so the whole-page box
+          is not shown there. Hidden with CSS, never unmounted: a typed draft has
+          to survive a pin tap, and dragging the sheet up brings the box back. */
+  const note = (
+    <div
+      hidden={draftOpen || decisions}
+      className={
+        short || draftOpen || decisions
+          ? "hidden"
+          : flat
+            ? "mx-4 max-h-[60%] shrink-0 overflow-y-auto border-t border-[var(--oa-divider)] py-2"
+            : "contents"
+      }
+    >
+      {api.canComment ? (
+        <NoteComposer api={api} flat={flat} />
+      ) : (
+        api.guest && <SignInLink box />
+      )}
+    </div>
+  );
+  const list = (
     // #1711: in the short sheet the list keeps its content height (`flex-none`:
     // no grow, no shrink, no zero basis), so the action row's outlet sits after
     // it, stuck to the sheet's bottom, instead of riding up to the sheet's top
@@ -3169,10 +3208,9 @@ export function CommentsBody({
               key={key}
               type="button"
               className={key === "asks" ? "fpill warn" : "fpill"}
-              data-asks-for-you={key === "asks" && count > 0 ? "" : undefined}
               aria-pressed={filter === key}
               onClick={() => {
-                setAsksOnly(key === "asks");
+                setAsksOnly?.(key === "asks");
                 api.setShowResolved(key === "resolved");
               }}
             >
@@ -3231,25 +3269,7 @@ export function CommentsBody({
           api={api}
         />
       )}
-      {/* #1783: the short sheet is for the pinned card, so the whole-page box
-          is not shown there. Hidden with CSS, never unmounted: a typed draft has
-          to survive a pin tap, and dragging the sheet up brings the box back. */}
-      <div
-        hidden={draftOpen || decisions}
-        className={
-          short || draftOpen || decisions
-            ? "hidden"
-            : flat
-              ? "order-last mt-auto border-t border-[var(--oa-divider)] pt-2"
-              : "contents"
-        }
-      >
-        {api.canComment ? (
-          <NoteComposer api={api} />
-        ) : (
-          api.guest && <SignInLink box />
-        )}
-      </div>
+      {!flat && note}
       <div
         {...(!flat && {
           role: "tabpanel",
@@ -3366,5 +3386,13 @@ export function CommentsBody({
         />
       )}
     </div>
+  );
+  return flat ? (
+    <>
+      <div className="min-h-0 flex-1 overflow-y-auto">{list}</div>
+      {note}
+    </>
+  ) : (
+    list
   );
 }

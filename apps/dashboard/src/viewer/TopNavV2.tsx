@@ -129,7 +129,7 @@ export function TopNavV2({
   meId?: string | null;
   org?: string;
   outsider?: boolean;
-  asks?: { count: number; onClick: () => void; inPanel?: boolean };
+  asks?: { count: number; onClick: () => void };
   comments?: {
     open: number;
     expanded: boolean;
@@ -233,7 +233,7 @@ export function TopNavV2({
   const go = (to: string) => void navigate({ to: to as string });
 
   const files = useAttachments(artifact.id, !!onAttachments).data?.items.length;
-  const waiting = comments && asks && asks.count > 0 && !asks.inPanel;
+  const waiting = comments && asks && asks.count > 0;
   const asksLabel = `${asks?.count ?? 0} ask${asks?.count === 1 ? "" : "s"} for you`;
   const canRename = authed && !outsider && can.edit && !gone && !titleReadOnly;
 
@@ -1041,7 +1041,7 @@ function ShareActions({
         <Share artifact={artifact} usedCaps={usedCaps} compact={!expanded} />
       )}
       {!canManageShare && (
-        <button type="button" className="vbtn" onClick={copyLink}>
+        <button type="button" className="vbtn self-start" onClick={copyLink}>
           <Link size={13} />
           Copy link
         </button>

@@ -33,7 +33,6 @@ import { useArtifactInheritedShares } from "../../api/folders";
 import {
   qk,
   useDeleteShare,
-  useMembers,
   usePatchArtifact,
   usePutShare,
   useShares,
@@ -58,7 +57,7 @@ import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
 import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
 import { ReadableLink } from "./ReadableLink";
-import { parseEmail } from "./Share";
+import { useInviteRecipient } from "./Share";
 import {
   type NotEmailed,
   notEmailedLine,
@@ -480,10 +479,13 @@ export function ShareV2({
   };
   const install = me?.instance.name ?? "";
   const domainList = useSignInDomainList();
-  const typed = parseEmail(email);
-  const listMembers =
-    isOrgAdmin(me) && (domainList.length === 0 || (people && !!typed));
-  const memberList = useMembers(undefined, listMembers).data;
+  const { typed, memberList, handles, checkingHandle } = useInviteRecipient(
+    email,
+    compact,
+    people,
+    isOrgAdmin(me),
+    domainList,
+  );
   const known = memberList
     ? new Set(
         memberList
@@ -495,7 +497,7 @@ export function ShareV2({
     : null;
   const typedOutside =
     outsideAddress(
-      email,
+      typed ?? email,
       domainList,
       isOrgAdmin(me) && domainList.length === 0 ? known : null,
     ) === true;
@@ -532,7 +534,8 @@ export function ShareV2({
   };
 
   const invite = () => {
-    const e = parseEmail(email);
+    if (checkingHandle) return;
+    const e = typed;
     setInvalid(!e);
     if (!e) return;
     const listen = showTick && askTick;
@@ -705,9 +708,15 @@ export function ShareV2({
             {!compact && <span className={LABEL}>Add people</span>}
             <div className="flex items-center gap-[6px]">
               <Input
-                type="email"
-                aria-label="Email"
-                placeholder={compact ? "Invite by email…" : "name@company.com"}
+                type={handles ? "text" : "email"}
+                aria-label={handles ? "Email or @handle" : "Email"}
+                placeholder={
+                  handles
+                    ? "Invite by email or @handle…"
+                    : compact
+                      ? "Invite by email…"
+                      : "name@company.com"
+                }
                 value={email}
                 aria-invalid={invalid}
                 className={`min-w-0 flex-1 ${CONTROL}`}
@@ -732,8 +741,8 @@ export function ShareV2({
               <Button
                 type="button"
                 size="sm"
-                className={CONTROL}
-                disabled={put.isPending}
+                className={compact ? `${CONTROL} compact-invite` : CONTROL}
+                disabled={put.isPending || checkingHandle}
                 aria-busy={put.isPending || undefined}
                 onClick={invite}
               >
@@ -742,7 +751,9 @@ export function ShareV2({
             </div>
             {invalid && (
               <p role="alert" className="m-0 text-destructive text-[11.5px]">
-                Enter a valid email address.
+                {handles
+                  ? "Enter a valid email or an active member’s exact @handle."
+                  : "Enter a valid email address."}
               </p>
             )}
             {showTick && (
@@ -1076,7 +1087,11 @@ export function ShareV2({
         <Button
           variant="outline"
           size="sm"
-          className="flex-none gap-[6px] text-[12.5px]"
+          className={
+            compact
+              ? "order-first h-7 flex-none text-xs"
+              : "flex-none gap-[6px] text-[12.5px]"
+          }
           onClick={copyLink}
         >
           {linkCopied ? (
