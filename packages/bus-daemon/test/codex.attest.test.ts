@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -28,13 +29,16 @@ import {
   callOpen,
   codexAttestor,
   codexProxyNamespaces,
+  darwinWriters,
   devParts,
   holdingFiles,
   holdsFileLinux,
   type Proc,
   parseLsofLockedHolders,
   psRows,
+  threadRow,
 } from "../src/codex-attest.ts";
+import { sameDarwinProcesses } from "../src/darwin-procs.ts";
 import {
   daemonHarness,
   eventCounter,
@@ -83,13 +87,14 @@ const call = (
   namespace = "mcp__oa_bus",
   turn?: string,
   timestamp?: string,
+  name = "send_message",
 ) =>
   line(
     "response_item",
     {
       type: "function_call",
       id: "fc_2",
-      name: "send_message",
+      name,
       namespace,
       arguments: '{"to":"peer","text":"hi"}',
       call_id,
@@ -199,6 +204,181 @@ describe("codex attestation (C26c)", () => {
     });
   });
 
+  it("uses the current WAL cwd in discovery, restore, and a cached hello without permitting replay", () => {
+    const { home, lock } = codexHome({
+      rollout: meta({ cwd: "/unmapped" }) + call("call_1") + call("call_2"),
+    });
+    const db = new DatabaseSync(join(home, "state_5.sqlite"));
+    try {
+      const move = db.prepare("UPDATE threads SET cwd=?");
+      move.run("/mapped/project");
+      const deps = {
+        home,
+        ...fakeProcs(),
+        holdersOf: () => new Map([[lock, [100]]]),
+      };
+      const check = codexAttestor(deps);
+      expect(check.discover(new Set())).toEqual([
+        { thread: THREAD, pid: 100, start: START, cwd: "/mapped/project" },
+      ]);
+      expect(
+        codexAttestor(deps).restore({ thread: THREAD, pid: 100, start: START }),
+      ).toEqual({ cwd: "/mapped/project" });
+      expect(check.attestNow(codexHello())).toMatchObject({
+        ok: true,
+        cwd: "/mapped/project",
+      });
+      move.run("/other/project");
+      expect(check.attestNow(codexHello())).toEqual({
+        ok: false,
+        reason: CODEX_REFUSALS.callNotFound,
+      });
+      expect(check.attestNow(codexHello({ call_id: "call_2" }))).toEqual({
+        ok: true,
+        pid: 100,
+        cwd: "/other/project",
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    "absent",
+    "empty",
+    "legacy",
+    null,
+    "",
+    "relative",
+    "/bad\0path",
+    "/a\nb",
+  ])(
+    "falls back to session_meta for an unusable database cwd (%j)",
+    (value) => {
+      const { home, lock, rollout } = codexHome({
+        db: value === "absent" ? false : {},
+      });
+      if (value !== "absent") {
+        const db = new DatabaseSync(join(home, "state_5.sqlite"));
+        if (value === "legacy") db.exec("ALTER TABLE threads DROP COLUMN cwd");
+        else if (value === "empty") db.exec("DROP TABLE threads");
+        else db.prepare("UPDATE threads SET cwd=?").run(value);
+        db.close();
+      }
+      if (value === "legacy")
+        expect(threadRow(home, THREAD)).toMatchObject({
+          source: "exec",
+          rollout_path: rollout,
+        });
+      const deps = {
+        home,
+        ...fakeProcs(),
+        holdersOf: () => new Map([[lock, [100]]]),
+      };
+      expect(codexAttestor(deps).discover(new Set())?.[0]?.cwd).toBe(CWD);
+      expect(
+        codexAttestor(deps).restore({ thread: THREAD, pid: 100, start: START }),
+      ).toEqual({ cwd: CWD });
+      expect(
+        codexAttestor(deps).attestNow(codexHello({}, { cwd: "/guess" })),
+      ).toMatchObject({ ok: true, cwd: CWD });
+    },
+  );
+
+  it("does not lose an older schema's subagent veto", () => {
+    const { home } = codexHome({ db: { source: '{"subagent":"worker"}' } });
+    const db = new DatabaseSync(join(home, "state_5.sqlite"));
+    db.exec("ALTER TABLE threads DROP COLUMN cwd");
+    db.close();
+    expect(
+      codexAttestor({ home, ...fakeProcs() }).attestNow(codexHello()),
+    ).toEqual({ ok: false, reason: CODEX_REFUSALS.subagent });
+  });
+
+  it("distinguishes missing writer files, unavailable probes and negative lock evidence", () => {
+    const { home, lock } = codexHome();
+    const check = codexAttestor({
+      home,
+      ...fakeProcs(),
+      holding: () => undefined,
+    });
+    expect(check.attestNow(codexHello())).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.lockUnknown,
+    });
+    expect(
+      codexAttestor({ home, ...fakeProcs({ holds: () => false }) }).attestNow(
+        codexHello(),
+      ),
+    ).toEqual({ ok: false, reason: CODEX_REFUSALS.notLoaded });
+    rmSync(lock);
+    expect(check.attestNow(codexHello())).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.lockMissing,
+    });
+  });
+
+  it("requires contention for Darwin discovery with historical LCK, and rejects bare fds and ambiguous PIDs", () => {
+    const { lock } = codexHome();
+    const fd = (pid: number, flags: string) =>
+      `p${pid}\nf4\n${flags}\nn${realpathSync(lock)}\n`;
+    const lck = fd(100, "l \nGR,W,LCK;CX");
+    expect(darwinWriters(fd(100, "lW"), [lock], () => false).get(lock)).toEqual(
+      [100],
+    );
+    expect(darwinWriters(fd(100, "l \nGR,W;CX"), [lock], () => true).size).toBe(
+      0,
+    );
+    expect(darwinWriters(lck, [lock], () => false).size).toBe(0);
+    expect(darwinWriters(lck, [lock], () => true).get(lock)).toEqual([100]);
+    expect(
+      darwinWriters(lck + fd(300, "l \nGR,W,LCK;CX"), [lock], () => true).size,
+    ).toBe(0);
+  });
+
+  it("re-proves rotated rollouts only for an uninterrupted pinned writer, preserving replay history", () => {
+    const { home, lock } = codexHome();
+    const held = vi.fn((_: unknown, continuing?: string[]) => [
+      continuing?.includes(lock) ?? false,
+    ]);
+    const check = codexAttestor({
+      home,
+      ...fakeProcs(),
+      platform: "darwin",
+      holdersOf: () => new Map([[lock, [100]]]),
+      holding: held,
+    });
+    expect(check.discover(new Set())).toHaveLength(1);
+    expect(check.attestNow(codexHello()).ok).toBe(true);
+    const db = new DatabaseSync(join(home, "state_5.sqlite"));
+    const next = join(home, "new.jsonl");
+    db.prepare("UPDATE threads SET rollout_path=?").run(next);
+    db.close();
+    const second = codexHello({ call_id: "call_2" });
+    expect(check.attestNow(second)).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.callNotFound,
+    });
+    writeFileSync(
+      next,
+      meta() + call("call_1") + call("call_2") + call("call_3"),
+    );
+    expect(check.attestNow(second).ok).toBe(true);
+    expect(check.attestNow(codexHello()).ok).toBe(false);
+    held.mockReturnValueOnce([false]);
+    expect(
+      check.sweep([{ thread: THREAD, pid: 100, live: true }], true).size,
+    ).toBe(0);
+    const third = codexHello({ call_id: "call_3" });
+    expect(check.attestNow(third)).toEqual({
+      ok: false,
+      reason: CODEX_REFUSALS.notLoaded,
+    });
+    expect(held.mock.lastCall?.[1]).toEqual([]);
+    expect(check.discover(new Set())).toHaveLength(1);
+    expect(check.attestNow(third).ok).toBe(true);
+  });
+
   it("closes the call on the capture's item_completed and output lines", async () => {
     const { rollout } = codexHome();
     expect(callOpen(rollout, "call_1")).toBe(true);
@@ -256,6 +436,109 @@ describe("codex attestation (C26c)", () => {
     });
     expect(read).toHaveBeenCalledTimes(2);
   });
+
+  it("reuses only a fully attested, live Darwin pair for five seconds and never caches failed probes", async () => {
+    const { home } = codexHome({
+      rollout: AT_CALL + call("call_2") + call("call_3") + call("call_4"),
+    });
+    const base = fakeProcs();
+    const read = vi.fn(async (ids: number[]) => base.procs?.(ids));
+    const sameProcesses = vi.fn(async () => true);
+    const check = codexAttestor({
+      home,
+      ...base,
+      platform: "darwin",
+      helloProcs: read,
+      sameProcesses,
+    });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    try {
+      read
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error("ps failed"));
+      for (let i = 0; i < 2; i++)
+        expect(await check.attest(codexHello())).toEqual({
+          ok: false,
+          reason: CODEX_REFUSALS.procUnknown,
+        });
+      expect((await check.attest(codexHello())).ok).toBe(true);
+      now.mockReturnValue(4999);
+      expect((await check.attest(codexHello({ call_id: "call_2" }))).ok).toBe(
+        true,
+      );
+      expect((await check.attest(codexHello({ call_id: "call_2" }))).ok).toBe(
+        false,
+      );
+      expect(kill).toHaveBeenCalledWith(100, 0);
+      expect(kill).toHaveBeenCalledWith(200, 0);
+      expect(read).toHaveBeenCalledTimes(3);
+      now.mockReturnValue(5000);
+      expect((await check.attest(codexHello({ call_id: "call_3" }))).ok).toBe(
+        true,
+      );
+      expect(read).toHaveBeenCalledTimes(4);
+      kill.mockImplementationOnce(() => {
+        throw Object.assign(new Error("gone"), { code: "ESRCH" });
+      });
+      read.mockResolvedValueOnce(new Map());
+      const fourth = codexHello({ call_id: "call_4" });
+      expect(await check.attest(fourth)).toEqual({
+        ok: false,
+        reason: CODEX_REFUSALS.notCodex,
+      });
+      expect((await check.attest(fourth)).ok).toBe(true);
+      expect(read).toHaveBeenCalledTimes(6);
+    } finally {
+      kill.mockRestore();
+      now.mockRestore();
+    }
+  });
+
+  it("re-reads ps on reuse despite successful kill(0) and evicts the restarted parent", async () => {
+    const { home } = codexHome({ rollout: AT_CALL + call("call_2") });
+    let start = START;
+    const t = table(() => start);
+    const read = vi.fn(
+      async (ids: number[]) =>
+        new Map(ids.flatMap((p) => (t[p] ? [[p, t[p]()] as const] : []))),
+    );
+    const sameProcesses = vi.fn(async () => false);
+    const check = codexAttestor({
+      home,
+      ...fakeProcs(),
+      platform: "darwin",
+      helloProcs: read,
+      sameProcesses,
+    });
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    try {
+      expect((await check.attest(codexHello())).ok).toBe(true);
+      start = "Sun Nov  1 01:00:00 2026";
+      expect(await check.attest(codexHello({ call_id: "call_2" }))).toEqual({
+        ok: false,
+        reason: CODEX_REFUSALS.restarted,
+      });
+      expect(sameProcesses).toHaveBeenCalledOnce();
+      expect(check.startOf(100)).toBeUndefined();
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "checks live Darwin identity against ps and detects a different start",
+    async () => {
+      const rows = psRows([process.pid]);
+      if (!rows) throw new Error("ps unavailable");
+      expect(await sameDarwinProcesses(rows)).toBe(true);
+      const self = rows.get(process.pid);
+      if (!self) throw new Error("missing self");
+      self.start = START;
+      expect(await sameDarwinProcesses(rows)).toBe(false);
+    },
+  );
 
   it("serves other sockets during ps and gives arrivals during the scan a new snapshot", async () => {
     const { home } = codexHome({ rollout: AT_CALL + call("call_2") });
@@ -1182,6 +1465,49 @@ describe("codex attestation against real processes (C26c)", () => {
       process.env.PATH = path;
     }
   });
+
+  it.skipIf(process.platform !== "darwin")(
+    "discovers a real Darwin writer before rollout flush and admits its first self call",
+    async () => {
+      const { home, lock, rollout } = codexHome({ db: false });
+      rmSync(rollout);
+      const { p, adapter } = await fakeCodex(lock);
+      const check = codexAttestor({ home });
+      const control = new Map([
+        [
+          THREAD,
+          {
+            id: THREAD,
+            cwd: CWD,
+            source: "vscode",
+            threadSource: "user",
+            status: "idle",
+            parentThreadId: null,
+            attachedToThreadId: null,
+            ephemeral: false,
+          },
+        ],
+      ]);
+      expect(check.discover(new Set(), [THREAD], control)).toMatchObject([
+        { thread: THREAD, pid: p },
+      ]);
+      writeFileSync(
+        rollout,
+        meta() +
+          call(
+            "call_1",
+            "mcp__oa_bus",
+            undefined,
+            new Date(Date.now() + 2000).toISOString(),
+            "self",
+          ),
+      );
+      expect(
+        await check.attest(codexHello({ ppid: p }, { pid: adapter })),
+      ).toMatchObject({ ok: true, pid: p });
+    },
+    30_000,
+  );
 
   it.skipIf(process.platform !== "darwin")(
     "keeps a pinned macOS flock only for its actual open descriptor",

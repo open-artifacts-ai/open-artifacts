@@ -3025,7 +3025,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
               a.live &&
               a.ref === frame.thread_id &&
               a.pid !== undefined &&
-              homedOf(a) === lane.name,
+              a.instance === lane.name,
           );
       let rec = findRec();
       if (!rec) {
@@ -3037,8 +3037,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         const hit = await codexCheck.remote(frame, {
           pid: rec.pid as number,
           namespaces: names.map(codexEntryNamespace),
+          cwd: rec.cwd,
         });
-        if (hit) {
+        if (hit && findRec() === rec) {
           ok = true;
           const entry = names.find((n) => codexEntryNamespace(n) === hit.ns);
           const now = Date.now();
@@ -5105,8 +5106,11 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           hello.kind === "codex" &&
           prev.pid !== pid &&
           !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid }], true).size
-        )
+        ) {
           prev.pid = pid;
+          const start = codexCheck.startOf(pid);
+          if (start !== undefined) prev.procStart = start;
+        }
         // A FreeHand session resumed under a new PID may beat the next sync tick:
         // attest already verified the new PID owns the session, so move the record
         // once the old PID is gone, session.json has moved to the new PID, web.json
@@ -5174,7 +5178,9 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           ) {
             return { error: "agent_ref is in use by another session" };
           }
-          // The same session reconnecting keeps its record: never re-homed.
+          // Only attestation can move a live Codex session. Ignore adapter cwd.
+          if (prev.kind === "codex" && check.cwd && check.cwd !== prev.cwd)
+            rebindCodex(prev, check.cwd);
           attested(pid);
           conns.set(prev.ref, (conns.get(prev.ref) ?? 0) + 1);
           // Socket-driven adapters are told on their connection, once welcomed (onOpen).
@@ -6509,6 +6515,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
           prev.procStart = start;
           changed = true;
         }
+        if (prev.cwd !== cwd) rebindCodex(prev, cwd);
         continue;
       }
       const instance = homeInstance(cwd);
@@ -6600,56 +6607,66 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }
   };
 
-  /**
-   * #3073/#3393: a live Codex thread started in an untied folder moves onto
-   * its instance once `oa-bus use` binds that folder, matching `syncClaude`.
-   */
-  const rehomeCodex = (): void => {
-    let changed = false;
+  // Keep the session and its connections. A resume must go through the
+  // destination folder's normal mapping and namespace approvals (#4693).
+  const rebindCodex = (rec: AgentRecord, cwd: string) => {
+    const moved = cwd !== rec.cwd;
+    const instance = moved ? homeInstance(cwd) : connectedHome(cwd);
+    if (!moved && instance === undefined) return;
+    let ns: Namespace | undefined;
+    try {
+      const resolved = resolveNs(cwd, true, { instance });
+      if (WireNamespaceSchema.safeParse(resolved.namespace).success)
+        ns = resolved;
+    } catch {
+      // A folder that cannot resolve must not keep the previous hub.
+    }
+    if (!ns && !moved) return;
+    const old = laneOfRef(rec.ref);
+    const next = ns && instance;
+    if (rec.instance !== next) {
+      delete rec.linkHashes;
+      delete rec.linkedAt;
+      clearLimited(rec.ref);
+    }
+    delete rec.replaces;
+    delete rec.inheritedCodexName;
+    rec.cwd = cwd;
+    if (next === undefined) delete rec.instance;
+    else rec.instance = next;
+    if (ns) {
+      rec.namespace = ns.namespace;
+      rec.namespaceSource = ns.source;
+      noteFolder(cwd);
+    }
+    rec.global = ns?.global ?? false;
+    seenAt.set(rec.ref, ++seenSeq);
+    const lane = laneOfRef(rec.ref);
+    // The old hub ends every session omitted from its open list.
+    if (old && old !== lane) sendSessions(old);
+    if (rec.live && lane?.hub.open) {
+      announceUp(rec);
+      tellOwed(rec.ref);
+    } else persistAnnounced();
+    persistCodex();
+    trackAway();
+  };
+
+  const refreshCodexCwd = (thread: string, cwd: string) => {
+    const rec = agents.byRef(thread);
+    if (rec?.kind === "codex" && rec.cwd !== cwd) rebindCodex(rec, cwd);
+  };
+
+  // #3073/#3393: oa-bus use can also bind a previously untied folder.
+  const rehomeCodex = () => {
     for (const a of agents.all()) {
       if (
-        a.kind !== "codex" ||
-        !a.live ||
-        a.instance !== undefined ||
-        !isAbsolute(a.cwd)
+        a.kind === "codex" &&
+        a.live &&
+        a.instance === undefined &&
+        isAbsolute(a.cwd)
       )
-        continue;
-      const instance = connectedHome(a.cwd);
-      if (instance === undefined) continue;
-      let ns: Namespace;
-      try {
-        ns = resolveNs(a.cwd, true, { instance });
-      } catch {
-        continue;
-      }
-      if (!WireNamespaceSchema.safeParse(ns.namespace).success) continue;
-      noteFolder(a.cwd);
-      seenAt.set(a.ref, ++seenSeq);
-      const rec = agents.up({
-        ref: a.ref,
-        kind: "codex",
-        proposedName: a.proposedName,
-        busName: a.busName,
-        namespace: ns.namespace,
-        namespaceSource: ns.source,
-        global: ns.global,
-        instance,
-        pid: a.pid,
-        ...(a.procStart !== undefined ? { procStart: a.procStart } : {}),
-        ...(a.nameChosen ? { nameChosen: true } : {}),
-        ...(a.sessionName !== undefined ? { sessionName: a.sessionName } : {}),
-        cwd: a.cwd,
-        live: true,
-      });
-      changed = true;
-      if (laneOfRef(rec.ref)?.hub.open) {
-        announceUp(rec);
-        tellOwed(rec.ref);
-      }
-    }
-    if (changed) {
-      persistCodex();
-      trackAway();
+        rebindCodex(a, a.cwd);
     }
   };
 
@@ -7033,8 +7050,12 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     if (
       prev?.live &&
       prev.kind === "codex" &&
-      !codexCheck.sweep([{ thread: prev.ref, pid: prev.pid, live: true }], true)
-        .size
+      !codexCheck.sweep(
+        [{ thread: prev.ref, pid: prev.pid, live: true }],
+        true,
+        undefined,
+        refreshCodexCwd,
+      ).size
     ) {
       prev.live = false;
       sweptDead = true;
@@ -7171,7 +7192,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
     }));
     // Stubbed attestation leaves no proofs to sweep.
     if (all.length && !deps.attest) {
-      const still = codexCheck.sweep(all, lockTick, inspect);
+      const still = codexCheck.sweep(all, lockTick, inspect, refreshCodexCwd);
       const dropped: string[] = [];
       for (const { thread, live } of all) {
         if (still.has(thread) === live) continue;

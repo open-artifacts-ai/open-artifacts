@@ -14,10 +14,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { busHome } from "@oa/bus-adapter-claude-code";
 import { daemonHabits, daemonRegisterLaunch, type Hello } from "@oa/bus-ipc";
-import { BUS_CAPS, canonicalArgsSha256 } from "@oa/bus-protocol";
+import { BUS_CAPS, canonicalArgsSha256, PING, PONG } from "@oa/bus-protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readCodexAgents } from "../src/codex-agents.ts";
 import {
@@ -29,7 +30,8 @@ import {
   type Proc,
   parseCodexConfigHome,
 } from "../src/codex-attest.ts";
-import { daemonHarness, hello, stopAll } from "./helpers.ts";
+import { readFolders, writeFolders } from "../src/folders.ts";
+import { daemonHarness, hello, stopAll, wsServer } from "./helpers.ts";
 
 const dirs: string[] = [];
 const tmp = (p: string) => {
@@ -1160,6 +1162,185 @@ describe("daemon Codex first-write registration (#3393)", () => {
       pid: P2,
       procStart: START2,
     });
+  });
+
+  it("moves a live resumed thread on lock sweep and on hello, and leaves the hub for an unapproved folder", async () => {
+    const w = makeWorld();
+    const myBusHome = tmp("ob-resume-");
+    const { wss, url } = await wsServer();
+    const otherFrames: { type: string; namespace?: string; open?: string[] }[] =
+      [];
+    wss.on("connection", (ws) =>
+      ws.on("message", (raw) => {
+        if (String(raw) === PING) return ws.send(PONG);
+        const frame = JSON.parse(String(raw));
+        otherFrames.push(frame);
+        if (frame.type === "hello")
+          ws.send(
+            JSON.stringify({
+              v: 1,
+              type: "hello_ok",
+              id: frame.id,
+              machine_id: "2".repeat(16),
+              machine_label: "other",
+              server_version: "1",
+              caps: ["ids"],
+            }),
+          );
+      }),
+    );
+    writeFileSync(
+      join(myBusHome, "machine.json"),
+      JSON.stringify({
+        hub: "https://m.example.com",
+        machine_token: `oa_machine_${"a".repeat(28)}7f3a`,
+      }),
+      { mode: 0o600 },
+    );
+    const folders = {
+      map: { "/mapped": "main", "/other": "other" },
+      no: {},
+      seen: {},
+    };
+    writeFolders(folders, myBusHome);
+    mkdirSync(join(myBusHome, "instances"), { mode: 0o700 });
+    writeFileSync(
+      join(myBusHome, "instances", "other.json"),
+      JSON.stringify({
+        name: "other",
+        hub: url.replace(/\/hub$/, ""),
+        label: "other",
+        machine_id: "",
+        machine_token: `oa_machine_${"b".repeat(28)}7f3a`,
+      }),
+      { mode: 0o600 },
+    );
+    writeThread(w.codexDir, THREAD, {
+      meta: { cwd: "/unmapped" },
+      call: "call_first_bus",
+    });
+    w.state.locks.set(THREAD, [P]);
+    const db = new DatabaseSync(join(w.codexDir, "state_5.sqlite"));
+    try {
+      db.exec(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, source TEXT, rollout_path TEXT, cwd TEXT)",
+      );
+      db.prepare(
+        "INSERT INTO threads VALUES (?, 'exec', NULL, '/unmapped')",
+      ).run(THREAD);
+      const move = db.prepare("UPDATE threads SET cwd=?");
+      const resolveNamespace = vi.fn((cwd: string) => ({
+        namespace: basename(cwd),
+        source: "cwd" as const,
+        global: false,
+      }));
+      const h = await daemonHarness({
+        attest: undefined,
+        instancesHome: myBusHome,
+        resolveNamespace,
+        codex: {
+          home: w.codexDir,
+          busHome: myBusHome,
+          discover: true,
+          configHome: () => myBusHome,
+          watchLocks: false,
+          procs: w.procs,
+          holding: w.holding,
+          holdersOf: w.holdersOf,
+          retryMs: 0,
+          relockEvery: 1,
+        },
+      });
+      h.toDaemon({
+        id: "h1",
+        type: "hello_ok",
+        machine_id: "1".repeat(16),
+        machine_label: "laptop",
+        server_version: "1",
+        caps: ["ids"],
+      });
+      await h.barrier();
+      const session = h.daemon.agents.byRef(THREAD);
+      expect(session).toMatchObject({
+        live: true,
+        cwd: "/unmapped",
+        namespace: "unmapped",
+      });
+      expect(session?.instance).toBeUndefined();
+      const connect = (call_id: string) =>
+        h.adapter(
+          THREAD,
+          hello({
+            kind: "codex",
+            agent_ref: THREAD,
+            pid: ADAPTER,
+            cwd: "/mapped/guess",
+            proposed_name: "codex",
+            codex: {
+              thread_id: THREAD,
+              call_id,
+              ppid: P,
+              thread_source: "user",
+            },
+          }),
+        );
+      move.run("/mapped/project");
+      h.daemon.syncNow();
+      await h.barrier();
+      expect(session).toMatchObject({
+        live: true,
+        pid: P,
+        cwd: "/mapped/project",
+        instance: "main",
+        namespace: "project",
+      });
+      expect(resolveNamespace).toHaveBeenCalledWith("/mapped/project");
+      expect((await connect("call_first_bus")).welcome.namespace).toBe(
+        "project",
+      );
+      move.run("/mapped/second");
+      writeThread(w.codexDir, THREAD, { call: "call_again" });
+      expect((await connect("call_again")).welcome.namespace).toBe("second");
+      await h.barrier();
+      expect(h.of("agent_up").map((f) => f.namespace)).toEqual([
+        "project",
+        "second",
+      ]);
+      if (!session) throw new Error("missing Codex session");
+      session.linkHashes = ["a".repeat(64)];
+      move.run("/other/third");
+      h.daemon.syncNow();
+      await h.barrier();
+      await vi.waitFor(() =>
+        expect(otherFrames.find((f) => f.type === "agent_up")).toMatchObject({
+          namespace: "third",
+        }),
+      );
+      expect(h.of("sessions").at(-1)?.open).toEqual([]);
+      expect(session.instance).toBe("other");
+      expect(session.linkHashes).toBeUndefined();
+      expect(otherFrames.some((f) => f.type === "link_bind")).toBe(false);
+      otherFrames.length = 0;
+      move.run("/unapproved");
+      h.daemon.syncNow();
+      await h.barrier();
+      expect(h.daemon.agents.byRef(THREAD)).toBe(session);
+      expect(session).toMatchObject({
+        live: true,
+        cwd: "/unapproved",
+        namespace: "unapproved",
+      });
+      expect(session?.instance).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(otherFrames.find((f) => f.type === "sessions")?.open).toEqual(
+          [],
+        ),
+      );
+      expect(h.of("agent_up")).toHaveLength(2);
+      expect(readFolders(myBusHome).map).toEqual(folders.map);
+    } finally {
+      db.close();
+    }
   });
 
   it("rehomes a discovered Codex thread once its untied folder is bound to an instance (#3073)", async () => {
