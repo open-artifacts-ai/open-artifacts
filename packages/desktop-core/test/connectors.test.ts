@@ -39,7 +39,7 @@ describe("model- and harness-independent Connector Registry", () => {
     return dir;
   }
 
-  it("registers all 10 model/harness connectors including VS Code and Claude Desktop", () => {
+  it("registers supported local and remote connectors including VS Code and Claude Desktop", () => {
     expect(CONNECTOR_IDS).toContain("claude-desktop");
     expect(CONNECTOR_IDS).toContain("vscode");
     expect(CONNECTOR_IDS).toContain("cursor");
@@ -47,9 +47,9 @@ describe("model- and harness-independent Connector Registry", () => {
     expect(CONNECTOR_IDS).toContain("codex");
     expect(CONNECTOR_IDS).toContain("antigravity");
     expect(CONNECTOR_IDS).toContain("chatgpt");
-    expect(CONNECTOR_IDS).toContain("pi");
-    expect(CONNECTOR_IDS).toContain("opencode");
-    expect(CONNECTOR_IDS).toContain("hermes");
+    expect(CONNECTOR_IDS).toContain("gemini");
+    for (const id of ["pi", "opencode", "hermes"])
+      expect(CONNECTOR_IDS).not.toContain(id);
     expect(CONNECTOR_REGISTRY.length).toBe(CONNECTOR_IDS.length);
   });
 

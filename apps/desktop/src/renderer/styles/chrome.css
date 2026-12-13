@@ -1744,3 +1744,91 @@ summary:focus-visible {
     width: 274px;
   }
 }
+
+/* Bound the native panel so only its list scrolls beneath the titlebar. */
+.oa-win:has(.oa-agents) {
+  height: 100vh;
+  overflow: hidden;
+}
+.oa-agent-bus {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.oa-agent-bus .oa-pill {
+  margin-top: 6px;
+}
+.oa-agents {
+  overflow-y: auto;
+  min-width: 0;
+  max-width: 930px;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+}
+.oa-agents > * {
+  flex: none;
+}
+.oa-agents h1 {
+  margin: 0 0 3px;
+  color: var(--oa-text);
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.oa-agents h2 {
+  margin: 0;
+  color: var(--oa-text-muted);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.oa-agent-toolbar,
+.oa-agent-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oa-agent-toolbar {
+  justify-content: space-between;
+  color: var(--oa-text-2);
+}
+.oa-agents .oa-agent-path {
+  white-space: normal;
+  margin-top: 3px;
+}
+.oa-agents .oa-pill {
+  white-space: normal;
+  height: auto;
+}
+.oa-agents .oa-banner {
+  flex-wrap: wrap;
+}
+.oa-agents .oa-details-box {
+  background: var(--oa-surface-2);
+}
+.oa-agents .oa-details-inner {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px;
+}
+.oa-agents .oa-details-inner > button {
+  justify-self: start;
+}
+.oa-agent-notice {
+  position: sticky;
+  bottom: 0;
+  padding: 10px 14px;
+  background: var(--oa-surface);
+  border: 1px solid var(--oa-divider);
+  border-radius: 8px;
+}
+@media (max-width: 540px) {
+  .oa-agents .oa-agent-actions {
+    flex-basis: 100%;
+  }
+  .oa-agents .oa-agent-info {
+    flex: 1 1 0;
+  }
+}

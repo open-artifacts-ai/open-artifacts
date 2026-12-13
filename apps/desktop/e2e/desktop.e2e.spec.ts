@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -48,6 +48,7 @@ const MOCK_FOLDER_ID = "fld_e2e_1";
 
 interface MockServerHandle {
   readonly origin: string;
+  readonly revoked: string[];
   readonly server: Server;
   setLocalSyncFlag(enabled: boolean): void;
   readonly meRequests: Array<{ authHeader: string | undefined }>;
@@ -74,6 +75,7 @@ async function startMockServer({
   frames?: { content: string; widget: string };
   secureCookie?: boolean;
 } = {}): Promise<MockServerHandle> {
+  const revoked: string[] = [];
   let localSyncEnabled = false;
   const meRequests: Array<{ authHeader: string | undefined }> = [];
   const logoutRequests: Array<{
@@ -134,8 +136,34 @@ async function startMockServer({
             ? "__Host-oa_session=e2e_live_web_cookie; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600"
             : "oa_session=e2e_live_web_cookie; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600",
         });
-        res.end(JSON.stringify({ session_token: "tok_e2e_live" }));
+        res.end(
+          JSON.stringify({
+            session_token: "tok_e2e_live",
+            ...(body.get("bus_machine_label")
+              ? {
+                  token_id: "C".repeat(16),
+                  bus_machine: {
+                    hub: origin,
+                    machine_id: "A".repeat(16),
+                    label: "Desktop",
+                    machine_token: `oa_machine_${"B".repeat(32)}`,
+                  },
+                }
+              : {}),
+          }),
+        );
       });
+      return;
+    }
+
+    if (
+      req.method === "DELETE" &&
+      parsed.pathname.startsWith("/api/v1/tokens/") &&
+      req.headers.authorization === "Bearer tok_e2e_live"
+    ) {
+      revoked.push(parsed.pathname);
+      res.writeHead(204);
+      res.end();
       return;
     }
 
@@ -298,6 +326,7 @@ async function startMockServer({
 
   return {
     origin,
+    revoked,
     server,
     setLocalSyncFlag(enabled: boolean) {
       localSyncEnabled = enabled;
@@ -347,6 +376,7 @@ async function launchDesktopForTest(opts: {
   userDataDir: string;
   /** A throwaway home folder, so connector configs are never the real ones. */
   homeDir?: string;
+  withBus?: boolean;
 }): Promise<ElectronApplication> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -356,14 +386,14 @@ async function launchDesktopForTest(opts: {
   env.OA_DESKTOP_HOME_URL = opts.homeOrigin;
   env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
   env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
-  env.OA_DESKTOP_SKIP_BUS = "1";
-  if (opts.homeDir) {
-    env.OA_DESKTOP_HOME_DIR = opts.homeDir;
-    env.HOME = opts.homeDir;
-    env.CFFIXED_USER_HOME = opts.homeDir;
-    env.USERPROFILE = opts.homeDir;
-    env.APPDATA = join(opts.homeDir, "AppData", "Roaming");
-  }
+  env.OA_DESKTOP_SKIP_BUS = opts.withBus ? "0" : "1";
+  const homeDir = opts.homeDir ?? join(opts.userDataDir, "home");
+  mkdirSync(homeDir, { recursive: true });
+  env.OA_DESKTOP_HOME_DIR = homeDir;
+  env.HOME = homeDir;
+  env.CFFIXED_USER_HOME = homeDir;
+  env.USERPROFILE = homeDir;
+  env.APPDATA = join(homeDir, "AppData", "Roaming");
 
   return test.step("Launch isolated Electron", () =>
     electron.launch({
@@ -1577,6 +1607,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     const homeDir = join(userDataDir, "home");
     mkdirSync(join(homeDir, ".cursor"), { recursive: true });
     writeFileSync(join(homeDir, ".cursor", "mcp.json"), "{}\n");
+    const broken = join(homeDir, ".claude.json");
+    writeFileSync(broken, "{broken");
     let app: ElectronApplication | null = null;
     try {
       app = await launchDesktopForTest({
@@ -1606,9 +1638,23 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await win.keyboard.press(shortcut);
       await win.getByRole("button", { name: "Continue in browser" }).click();
       await expect(
-        win.getByRole("heading", {
-          name: "Connect your AI apps & local folders",
-        }),
+        win.getByRole("heading", { name: "Connect your AI apps", exact: true }),
+      ).toBeVisible();
+      await expect(win.locator(".oa-onboard-box")).toHaveCount(1);
+      await expect(win.getByRole("button", { name: /Choose/ })).toHaveCount(0);
+      await expect(
+        win.getByRole("button", { name: "Switch workspace" }),
+      ).toBeVisible();
+      const repair = win.getByRole("alert");
+      await expect(repair).toContainText(".claude.json");
+      expect(readFileSync(broken, "utf8")).toBe("{broken");
+      writeFileSync(broken, "{}");
+      await repair.getByRole("button", { name: "Re-detect apps" }).click();
+      await expect(repair).toHaveCount(0);
+      await expect(
+        win
+          .locator(".oa-ob-row", { hasText: "Claude Code" })
+          .getByRole("button", { name: "Connect" }),
       ).toBeVisible();
       await win.getByRole("button", { name: /Open Workspace/ }).click();
       await expect(win.locator(".oa-tab-home").first()).toBeVisible();
@@ -1625,18 +1671,160 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("A3 signs in with a bundled daemon and connects and disconnects Cursor without changing its sibling", async () => {
+    const mock = await startMockServer();
+    const userDataDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-a3-")));
+    const homeDir = join(userDataDir, "home");
+    const cursor = join(homeDir, ".cursor", "mcp.json");
+    const sibling = { filesystem: { command: "local" } };
+    mkdirSync(dirname(cursor), { recursive: true });
+    writeFileSync(cursor, JSON.stringify({ mcpServers: sibling }));
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
+      homeDir,
+      withBus: true,
+    });
+    try {
+      const win = await getChromeWindow(app);
+      expect(
+        realpathSync(await app.evaluate(({ app }) => app.getPath("home"))),
+      ).toBe(homeDir);
+      const bus = () =>
+        win.evaluate(async () => {
+          if (!window.oaDesktop) throw new Error("Missing Desktop bridge");
+          const status = (await window.oaDesktop.app.status()) as {
+            busStatus: { state: string; pid: number };
+          };
+          return status.busStatus;
+        });
+      expect((await bus()).state).toBe("stopped");
+      await signInToMock(app, win, mock.origin);
+      await expect
+        .poll(async () => (await bus()).state, { timeout: 15000 })
+        .toBe("running");
+      const pid = (await bus()).pid;
+      const machine = join(homeDir, ".oa-bus", "machine.json");
+      expect(existsSync(machine)).toBe(true);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home");
+      const count = () =>
+        home.evaluate(
+          async () =>
+            (
+              await (
+                window as unknown as { oaDesktop: WorkspaceBridge }
+              ).oaDesktop.getDesktopSidebarState()
+            ).connectedAppCount,
+        );
+      await home.evaluate(() =>
+        (
+          window as unknown as { oaDesktop: WorkspaceBridge }
+        ).oaDesktop.openAgentsPanel(),
+      );
+      const panel = win.locator(".oa-agents");
+      const clipboard = () =>
+        app.evaluate(({ clipboard }) => clipboard.readText());
+      await panel
+        .getByRole("button", { name: "Copy connection link" })
+        .first()
+        .click();
+      await expect.poll(clipboard).toBe(`${mock.origin}/mcp`);
+      await panel.getByText(/Other AI apps/).click();
+      await panel.getByRole("button", { name: "Copy MCP config" }).click();
+      await expect.poll(clipboard).toContain("mcpServers");
+      expect(JSON.parse(await clipboard())).toEqual({
+        mcpServers: { "open-artifacts": { url: `${mock.origin}/mcp` } },
+      });
+      const row = win.locator(".oa-agent-row", { hasText: "Cursor" });
+      await expect(row.getByText("Not connected")).toBeVisible();
+      await expect.poll(count).toBe(0);
+      await row.getByRole("button", { name: "Connect", exact: true }).click();
+      await expect(row.getByText("Connected", { exact: true })).toBeVisible();
+      expect(JSON.parse(readFileSync(cursor, "utf8")).mcpServers).toEqual({
+        ...sibling,
+        "open-artifacts": { url: `${mock.origin}/mcp` },
+      });
+      await expect.poll(count).toBe(1);
+      await row.getByRole("button", { name: "Disconnect" }).click();
+      await expect(row.getByText("Not connected")).toBeVisible();
+      expect(JSON.parse(readFileSync(cursor, "utf8")).mcpServers).toEqual(
+        sibling,
+      );
+      await expect.poll(count).toBe(0);
+      const back = win.getByRole("button", { name: "Back to workspace" });
+      await expect(back).toHaveCount(1);
+      await panel.getByText(/Not detected/).click();
+      for (const width of [1280, 390]) {
+        await app.evaluate(
+          ({ BrowserWindow }, w) =>
+            BrowserWindow.getAllWindows()[0]?.setContentSize(w, 500),
+          width,
+        );
+        await expect.poll(() => win.evaluate(() => innerWidth)).toBe(width);
+        await panel
+          .getByRole("button", { name: "Copy MCP config" })
+          .scrollIntoViewIfNeeded();
+        await expect
+          .poll(() =>
+            panel.evaluate((list) => ({
+              scrolled: list.scrollTop > 0,
+              windowTop: window.scrollY,
+              titlebarTop: document
+                .querySelector(".oa-titlebar")
+                ?.getBoundingClientRect().top,
+              windowOverflow:
+                document.documentElement.scrollHeight - innerHeight,
+              listOverflow: list.scrollWidth - list.clientWidth,
+            })),
+          )
+          .toEqual({
+            scrolled: true,
+            windowTop: 0,
+            titlebarTop: 0,
+            windowOverflow: 0,
+            listOverflow: 0,
+          });
+        await expect(back).toBeInViewport();
+      }
+      await back.click();
+      await expect(win.locator(".oa-agents")).toHaveCount(0);
+      await win.evaluate(() => window.oaDesktop?.auth.signOut());
+      expect((await bus()).state).toBe("stopped");
+      expect(existsSync(machine)).toBe(false);
+      expect(mock.revoked).toEqual([`/api/v1/tokens/${"C".repeat(16)}`]);
+      await expect
+        .poll(() => {
+          try {
+            process.kill(pid, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        })
+        .toBe(true);
+    } finally {
+      await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("5. runs 1-Click Connect onboarding in the real window: connects an app, shows a failed one, and opens the workspace", async () => {
     const mock = await startMockServer();
+    mock.setLocalSyncFlag(true);
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-onboard-"));
     // Every AI app config this test touches lives in this throwaway home.
     const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-e2e-home-")));
     const cursorConfig = join(homeDir, ".cursor", "mcp.json");
     mkdirSync(dirname(cursorConfig), { recursive: true });
     writeFileSync(cursorConfig, "{}\n", "utf8");
-    // Codex's config path is a folder, so writing it fails on every OS and user.
+    // Simulate a config becoming unwritable between detection and Connect.
     const codexConfig = join(homeDir, ".codex", "config.toml");
-    mkdirSync(codexConfig, { recursive: true });
-    writeFileSync(join(codexConfig, "keep"), "", "utf8");
+    mkdirSync(dirname(codexConfig), { recursive: true });
     let app: ElectronApplication | null = null;
     try {
       app = await launchDesktopForTest({
@@ -1709,6 +1897,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
 
       // Connect Codex: the write fails, and the row says so with a way out.
       const codexRow = win.locator(".oa-ob-row", { hasText: "Codex" });
+      mkdirSync(codexConfig);
       await codexRow.getByRole("button", { name: "Connect" }).click();
       await expect(codexRow.locator(".oa-pill.err")).toHaveText("Failed");
       await expect(codexRow.locator(".oa-ob-note.err")).toContainText(
@@ -1752,6 +1941,7 @@ if (packagedExe) {
     const busHome = join(profile, "oa-bus");
     let app: ElectronApplication | undefined;
     let busPid: number | undefined;
+    let helper: ChildProcess | undefined;
     try {
       // The daemon needs a machine record even to serve local IPC. Use only a
       // dummy identity and a loopback endpoint, with no external hub.
@@ -1797,15 +1987,33 @@ if (packagedExe) {
       const status = (await win.evaluate(() =>
         window.oaDesktop?.app.status(),
       )) as { busStatus: { pid: number; state: string; restarts: number } };
-      expect(status.busStatus).toMatchObject({
-        state: "running",
-        restarts: 0,
-        pid: expect.any(Number),
-      });
-      busPid = status.busStatus.pid;
+      expect(status.busStatus).toMatchObject({ state: "stopped", pid: null });
+      // Packaged builds refuse loopback HTTP sign-in. Exercise their exact
+      // staged binary in isolation here. Signed-in lifecycle runs above.
+      helper = spawn(
+        packagedExe,
+        [
+          join(dirname(packagedExe), "resources", "runtime", "oa-bus.mjs"),
+          "daemon",
+        ],
+        {
+          env: {
+            PATH: "",
+            USERPROFILE: profile,
+            HOME: profile,
+            OA_BUS_HOME: busHome,
+            ELECTRON_RUN_AS_NODE: "1",
+            SystemRoot: process.env.SystemRoot,
+          },
+          stdio: "ignore",
+          windowsHide: true,
+        },
+      );
+      busPid = helper.pid;
+      expect(busPid).toBeDefined();
 
       // A file alone doesn't prove the packaged child is listening. Challenge
-      // the pipe and match the responder to Desktop's own supervisor.
+      // the pipe and match the responder to the packaged executable.
       await expect(async () => {
         const secret = readPipeSecret(busHome);
         if (!secret) throw new Error("Waiting for the bundled named pipe");
@@ -1825,6 +2033,7 @@ if (packagedExe) {
           await app.close();
           expect(launcher.exitCode).toBe(0);
         }
+        helper?.kill();
         if (busPid) {
           const pid = busPid;
           await expect
@@ -1839,7 +2048,7 @@ if (packagedExe) {
                   return true;
                 }
               },
-              { message: `Bundled daemon ${pid} should exit with Desktop` },
+              { message: `Bundled daemon ${pid} should exit cleanly` },
             )
             .toBe(true);
         }

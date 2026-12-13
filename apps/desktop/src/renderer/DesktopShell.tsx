@@ -20,6 +20,7 @@ import { UpdatePopover } from "./components/UpdatePopover.tsx";
 import { useDismissablePopover } from "./hooks/useDialogFocusTrap.ts";
 import type { NativeChrome } from "./native-chrome.ts";
 import type {
+  BusState,
   ConnectorItemState,
   DesktopOs,
   DesktopTheme,
@@ -74,7 +75,12 @@ export interface DesktopShellProps {
   retryFailedTabId?: string | null;
   mcpUrl?: string;
   selectedFolderPath?: string | null;
+  localSyncEnabled?: boolean;
   offline?: boolean;
+  busState?: BusState;
+  onDisconnectConnector?: (id: ConnectorId) => void;
+  onCopyConnector?: (id?: ConnectorId) => Promise<unknown>;
+  onDownloadConnector?: (id: ConnectorId) => void;
   liveAgentCount?: number;
   folderStatuses?: readonly SyncedFolderState["status"][];
   tabSnapshot: TabBarSnapshot;
@@ -156,7 +162,12 @@ export function DesktopShell({
   retryFailedTabId = null,
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
+  localSyncEnabled = false,
   offline = false,
+  busState,
+  onDisconnectConnector,
+  onDownloadConnector,
+  onCopyConnector,
   liveAgentCount = 0,
   folderStatuses,
   tabSnapshot,
@@ -373,20 +384,19 @@ export function DesktopShell({
           workspaceHost={workspaceHost}
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
+          localSyncEnabled={localSyncEnabled}
           connectors={connectors}
           onConnect={(id) => onConnectConnector?.(id)}
           onPickFolder={() => onPickFolder?.()}
           onImportFiles={onImportFiles}
           onUseCustomServer={onUseCustomServer}
           onOpenWorkspace={() => onActivateTab?.(tabSnapshot.homeTab.id)}
-          onCopyMcpUrl={(url) => {
-            void navigator.clipboard?.writeText(url);
-          }}
+          onCopyMcpUrl={() => void onCopyConnector?.("chatgpt").catch(() => {})}
           onRedetect={() => onRedetectConnectors?.()}
           onRestartApp={onRestartApp}
-          onCopyManualSnippet={(_id, snippet) => {
-            void navigator.clipboard?.writeText(snippet);
-          }}
+          onCopyManualSnippet={(id) =>
+            void onCopyConnector?.(id).catch(() => {})
+          }
           onWindowMinimize={onWindowMinimize}
           onWindowMaximize={onWindowMaximize}
           onWindowClose={onWindowClose}
@@ -428,6 +438,17 @@ export function DesktopShell({
       : [...tabSnapshot.visibleTabs, ...tabSnapshot.overflowTabs].find(
           (tab) => tab.id === tabSnapshot.activeTabId,
         );
+  // Native panels suppress the active tab. Updates, workspace connectivity
+  // and folder trouble still take priority over the bus in the titlebar.
+  const busOfflineInTitlebar =
+    (busState === "error" || busState === "offline") &&
+    updateState.status !== "ready" &&
+    updateState.status !== "downloading" &&
+    !homeUnreachable &&
+    !offline &&
+    !folderStatuses?.some(
+      (status) => status === "paused" || status === "error",
+    );
   const showLaunchOffline = activeTab === homeTab && homeUnreachable;
   const failedTab =
     activeTab && activeTab !== homeTab && activeTab.loadFailed
@@ -441,6 +462,7 @@ export function DesktopShell({
         snapshot={tabSnapshot}
         suppressActiveTab={screen !== "workspace"}
         offline={offline}
+        busOffline={busOfflineInTitlebar}
         unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
         folderStatuses={folderStatuses}
@@ -507,13 +529,12 @@ export function DesktopShell({
                 : undefined)
             }
             onRestartApp={onRestartApp}
-            onCopyManualSnippet={(_id, snippet) => {
-              void navigator.clipboard?.writeText(snippet);
-            }}
-            onAddProjectFolder={onPickFolder}
-            onCopyMcpConfig={() => {
-              void navigator.clipboard?.writeText(mcpUrl);
-            }}
+            busOfflineInTitlebar={busOfflineInTitlebar}
+            onDisconnect={onDisconnectConnector}
+            onCopy={onCopyConnector}
+            onDownload={onDownloadConnector}
+            busState={busState}
+            mcpUrl={mcpUrl}
             onOpenDocs={onOpenDocs}
           />
         )}

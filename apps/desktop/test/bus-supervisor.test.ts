@@ -1,12 +1,23 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type BusChildHandle,
   createBusSupervisor,
 } from "../src/main/bus-supervisor.ts";
+import {
+  createWorkspaceBus,
+  machineForOrigin,
+} from "../src/main/workspace-bus.ts";
 
 class FakeChild extends EventEmitter implements BusChildHandle {
   killedWith: NodeJS.Signals[] = [];
@@ -42,6 +53,78 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     writeFileSync(join(runtimeDir, "oa-bus.mjs"), "// stub\n");
     return { resourcesDir, entryRelPath: "runtime/oa-bus.mjs" };
   }
+
+  it("starts only after enrollment, switches without overlapping children and preserves CLI-owned machines", async () => {
+    const home = join(makeRuntimeDir().resourcesDir, ".oa-bus");
+    const path = join(home, "machine.json");
+    const origin = "https://team.example";
+    const machine = {
+      hub: origin,
+      machine_id: "A".repeat(16),
+      label: "Desktop",
+      machine_token: `oa_machine_${"B".repeat(32)}`,
+    };
+    expect(machineForOrigin(machine, "https://other.example")).toBeUndefined();
+    const supervisor = {
+      start: vi.fn(),
+      stop: vi.fn(),
+      getStatus: () => ({
+        state: "running" as const,
+        pid: 101,
+        restarts: 0,
+        lastExitCode: null,
+        lastError: null,
+      }),
+    };
+    const reply = {
+      v: 1 as const,
+      type: "status" as const,
+      pid: 101,
+      version: "1",
+      label: "Desktop",
+      machine_id: machine.machine_id,
+      hub: "connected" as const,
+      namespaces: [],
+    };
+    const inspect = vi
+      .fn()
+      .mockResolvedValue(reply)
+      .mockResolvedValueOnce(null);
+    const bus = createWorkspaceBus(home, supervisor, inspect);
+    expect(bus.getStatus().state).toBe("stopped");
+    const running = () =>
+      new Promise<void>((resolve) =>
+        bus.subscribe?.(() => {
+          if (bus.getStatus().state === "running") resolve();
+        }),
+      );
+    const ready = running();
+    bus.start(origin, machine, machine.machine_id);
+    expect(bus.getStatus().state).toBe("starting");
+    await ready;
+    expect(supervisor.start).toHaveBeenCalledOnce();
+    expect(JSON.stringify(bus.getStatus())).not.toContain("oa_machine");
+    expect(JSON.parse(readFileSync(path, "utf8")).hub).toBe(origin);
+    await bus.stop(true);
+    expect(existsSync(path)).toBe(false);
+    const other = { ...machine, hub: "https://other.example" };
+    writeFileSync(path, JSON.stringify(other), { mode: 0o600 });
+    const attached = running();
+    bus.start(other.hub);
+    await attached;
+    expect(supervisor.start).toHaveBeenCalledOnce();
+    await bus.stop(true);
+    expect(readFileSync(path, "utf8")).toBe(JSON.stringify(other));
+    const failed = new Promise<void>((resolve) =>
+      bus.subscribe?.(() => {
+        if (bus.getStatus().state === "error") resolve();
+      }),
+    );
+    bus.start(origin, machine, machine.machine_id);
+    await failed;
+    expect(readFileSync(path, "utf8")).toBe(JSON.stringify(other));
+    await bus.stop();
+  });
 
   it("spawns detached ELECTRON_RUN_AS_NODE=1 child, backs off on crash up to maxRestarts, and resets after stableMs", () => {
     const { resourcesDir, entryRelPath } = makeRuntimeDir();
@@ -100,10 +183,10 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     expect(spawned[0]?.env.OPENAI_API_KEY).toBeUndefined();
     expect(spawned[0]?.child.unreffed).toBe(true);
 
-    // Crash #1 -> backing-off with 1000ms delay.
+    // Crash #1 -> starting with 1000ms delay.
     spawned[0]?.child.emit("exit", 1, null);
     expect(sup.getStatus()).toMatchObject({
-      state: "backing-off",
+      state: "starting",
       restarts: 1,
       lastExitCode: 1,
     });
@@ -118,7 +201,7 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     nowMs += 31_000;
     spawned[1]?.child.emit("exit", 1, null);
     expect(sup.getStatus()).toMatchObject({
-      state: "backing-off",
+      state: "starting",
       restarts: 1,
     });
     const resetTimer = [...timers.values()][0];
@@ -129,7 +212,7 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     // Crash again quickly (restarts=2), then crash beyond maxRestarts -> failed.
     spawned[2]?.child.emit("exit", 2, null);
     expect(sup.getStatus()).toMatchObject({
-      state: "backing-off",
+      state: "starting",
       restarts: 2,
     });
     const secondTimer = [...timers.values()][0];
@@ -139,7 +222,7 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
 
     spawned[3]?.child.emit("exit", 3, null);
     expect(sup.getStatus()).toMatchObject({
-      state: "failed",
+      state: "error",
       lastExitCode: 3,
     });
     expect(timers.size).toBe(0);
@@ -270,13 +353,13 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     children[0]?.emit("error", new Error("transient IPC error"));
     expect(sup.getStatus()).toMatchObject({
       state: "running",
-      lastError: "transient IPC error",
+      lastError: "Bus process error.",
     });
     expect(timers.size).toBe(0);
 
     // Subsequent 'exit' schedules a single backoff restart.
     children[0]?.emit("exit", 1, null);
-    expect(sup.getStatus().state).toBe("backing-off");
+    expect(sup.getStatus().state).toBe("starting");
     expect(timers.size).toBe(1);
 
     // Firing backoff timer invokes spawnFn which throws synchronously -> caught cleanly, transitions to failed.
@@ -284,8 +367,8 @@ describe("bundled oa-bus supervisor (ELECTRON_RUN_AS_NODE=1)", () => {
     timers.clear();
     expect(() => retryTimer?.fn()).not.toThrow();
     expect(sup.getStatus()).toMatchObject({
-      state: "failed",
-      lastError: "spawn EACCES",
+      state: "error",
+      lastError: "Could not launch the bundled bus.",
     });
   });
 });

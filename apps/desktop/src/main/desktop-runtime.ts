@@ -22,7 +22,6 @@ import {
   scanSyncedFolder,
 } from "@oa/local-sync";
 import type { QuitDecisionAction } from "../preload/chrome-bridge.ts";
-import type { BusSupervisor } from "./bus-supervisor.ts";
 import type {
   ConnectConnectorResult,
   DetectedConnector,
@@ -48,6 +47,7 @@ import {
   type TrayMenuItem,
   type TraySyncStatus,
 } from "./tray-menu.ts";
+import { machineForOrigin, type WorkspaceBus } from "./workspace-bus.ts";
 import {
   isWorkspaceDocument,
   registerWorkspaceIpc,
@@ -139,9 +139,16 @@ export interface DesktopRuntimeOptions {
   shell: DesktopShellHost;
   appHost: DesktopAppHost;
   trayHost?: DesktopTrayHost;
-  busSupervisor?: BusSupervisor;
+  busSupervisor?: WorkspaceBus;
+  revokeSession?: (
+    origin: string,
+    tokenId: string,
+    token: string,
+  ) => Promise<void>;
   signInRunner: (instanceOrigin: string) => Promise<{
     sessionToken: string;
+    tokenId?: string;
+    busMachine?: unknown;
     instanceOrigin: string;
     webSessionCookie?: DesktopWebSessionCookie;
   }>;
@@ -153,6 +160,8 @@ export interface DesktopRuntimeOptions {
   ) => Promise<void> | void;
   onClearSessionCookies?: (instanceOrigin: string) => Promise<void> | void;
   detectConnectorsFn: () => Promise<readonly DetectedConnector[]>;
+  copyConnectorFn?: (origin: string, id?: ConnectorId) => void;
+  disconnectConnectorFn?: (id: ConnectorId) => Promise<ConnectConnectorResult>;
   connectConnectorFn: (id: ConnectorId) => Promise<ConnectConnectorResult>;
   /**
    * Quits and reopens an AI app so it loads its new config. Only ever called
@@ -400,15 +409,39 @@ export function createDesktopRuntime(
       : null;
   };
 
-  const getStoredSessionToken = async (): Promise<string | null> => {
+  const storedSession = async (origin: string) => {
     try {
       const encrypted = opts.tokenStore.get(tokenKey);
       if (!encrypted) return null;
       if (!(await opts.safeStorage.isEncryptionAvailable())) return null;
-      return (await opts.safeStorage.decryptString(encrypted)).trim() || null;
+      const plain = (await opts.safeStorage.decryptString(encrypted)).trim();
+      if (!plain) return null;
+      // Previous releases encrypted just the PAT. Keep the token id bound
+      // to the same origin and ciphertext for sign-out after a relaunch.
+      if (!plain.startsWith("{"))
+        return { token: plain, tokenId: undefined, machineId: undefined };
+      const saved = JSON.parse(plain) as {
+        origin: string;
+        token: string;
+        tokenId?: string;
+        machineId?: string;
+      };
+      return saved.origin === origin && typeof saved.token === "string"
+        ? saved
+        : null;
     } catch {
       return null;
     }
+  };
+
+  const getStoredSessionToken = async () =>
+    (await storedSession(currentInstanceOrigin))?.token ?? null;
+  const revokeStored = async (origin: string) => {
+    const saved = await storedSession(origin);
+    if (saved?.tokenId)
+      await opts
+        .revokeSession?.(origin, saved.tokenId, saved.token)
+        .catch(() => {});
   };
 
   const createRemoteClientForEngine = (
@@ -561,6 +594,8 @@ export function createDesktopRuntime(
           notifyStateChanged();
         },
       });
+      // A first-run workspace has no folder snapshot to announce the flag.
+      notifyStateChanged();
     }
 
     const activeEngine = liveSyncEngine;
@@ -598,6 +633,7 @@ export function createDesktopRuntime(
     flagPollTimer.unref?.();
   };
 
+  let busStopped: void | Promise<void>;
   const stopOnce = (): void => {
     if (stopped) return;
     stopped = true;
@@ -605,14 +641,15 @@ export function createDesktopRuntime(
     void discardPendingHome();
     clearFlagPollTimer();
     stopLiveSync();
-    opts.busSupervisor?.stop();
+    busStopped = opts.busSupervisor?.stop();
     syncStore.close();
   };
 
-  const shutdownAndQuit = (): void => {
+  const shutdownAndQuit = async () => {
     if (quitting) return;
     quitting = true;
     stopOnce();
+    if (busStopped) await busStopped;
     opts.appHost.quitNow();
   };
 
@@ -650,6 +687,7 @@ export function createDesktopRuntime(
       if (stopped || origin !== (pendingHome?.origin ?? currentInstanceOrigin))
         return;
       authIssue = "expired";
+      void opts.busSupervisor?.stop(true);
       signedIn = false;
       stopRoster();
       syncStore.setCacheSession(origin, null);
@@ -874,7 +912,8 @@ export function createDesktopRuntime(
       if (!(await opts.hasWebSession(currentInstanceOrigin))) return;
       if (signInGeneration !== generation || stopped) return;
     }
-    const token = await getStoredSessionToken();
+    const session = await storedSession(currentInstanceOrigin);
+    const token = session?.token;
     if (signInGeneration !== generation || stopped) return;
     if (!token) {
       authIssue = "keychain_unavailable";
@@ -887,6 +926,11 @@ export function createDesktopRuntime(
       if (signInGeneration !== generation || stopped || authIssue) return;
     }
     signedIn = true;
+    opts.busSupervisor?.start(
+      currentInstanceOrigin,
+      undefined,
+      session?.machineId,
+    );
     startRoster();
     notifySidebar();
     ensureFlagPollTimer();
@@ -933,7 +977,7 @@ export function createDesktopRuntime(
       flushDirty: opts.flushDirtyTabs,
     });
     if (decision.action === "proceed") {
-      shutdownAndQuit();
+      await shutdownAndQuit();
       return decision;
     }
     viewVisible = false;
@@ -1078,79 +1122,107 @@ export function createDesktopRuntime(
         const generation = ++signInGeneration;
         void discardPendingHome();
         const result = await opts.signInRunner(origin);
-        // Cancel, a newer attempt or sign-out moved on while the browser
-        // hand-off was in flight: drop this result before it is stored.
-        if (generation !== signInGeneration) {
-          throw new Error(SIGN_IN_CANCELLED);
-        }
-        if (opts.hasWebSession && !result.webSessionCookie) {
-          throw new Error("Sign-in failed: missing workspace session cookie");
-        }
         const nextOrigin = normalizeInstanceOrigin(result.instanceOrigin, {
           allowDevHttp: opts.allowDevHttp,
         });
-        let encrypted: Buffer;
+        const machine = machineForOrigin(result.busMachine, nextOrigin);
         try {
-          if (!(await opts.safeStorage.isEncryptionAvailable()))
-            throw new Error("unavailable");
-          if (generation !== signInGeneration || stopped)
+          // Cancel, a newer attempt or sign-out moved on while the browser
+          // hand-off was in flight: drop this result before it is stored.
+          if (generation !== signInGeneration || stopped) {
             throw new Error(SIGN_IN_CANCELLED);
-          encrypted = await opts.safeStorage.encryptString(result.sessionToken);
-        } catch {
-          if (generation !== signInGeneration || stopped)
-            throw new Error(SIGN_IN_CANCELLED);
-          authIssue = "keychain_unavailable";
-          notifyStateChanged();
-          throw new Error("OS keychain encryption is unavailable");
-        }
-        if (generation !== signInGeneration || stopped) {
-          throw new Error(SIGN_IN_CANCELLED);
-        }
-        authIssue = undefined;
-        const cookie = result.webSessionCookie;
-        const previousOrigin = currentInstanceOrigin;
-        const pending = { origin: nextOrigin, installed: false };
-        pendingHome = pending;
-        try {
-          if (cookie) {
-            await writeCookies(async () => {
-              if (pendingHome !== pending || stopped)
-                throw new Error(SIGN_IN_CANCELLED);
-              await opts.onInstallSessionCookie?.(nextOrigin, cookie);
-              if (pendingHome !== pending || stopped) {
-                await opts.onClearSessionCookies?.(nextOrigin);
-                throw new Error(SIGN_IN_CANCELLED);
-              }
-              pending.installed = true;
-            });
           }
-          if (pendingHome !== pending || stopped)
-            throw new Error(SIGN_IN_CANCELLED);
-          stopLiveSync();
-          signedIn = false;
-          stopRoster();
-          await wrappedTabManager.navigateHome(`${nextOrigin}/`);
-          if (pendingHome !== pending || stopped)
-            throw new Error(SIGN_IN_CANCELLED);
-          if (authIssue) throw new Error("Workspace session expired");
-          if (previousOrigin !== nextOrigin) {
-            await writeCookies(() =>
-              opts.onClearSessionCookies?.(previousOrigin),
+          if (opts.hasWebSession && !result.webSessionCookie) {
+            throw new Error("Sign-in failed: missing workspace session cookie");
+          }
+          let encrypted: Buffer;
+          try {
+            if (!(await opts.safeStorage.isEncryptionAvailable()))
+              throw new Error("unavailable");
+            if (generation !== signInGeneration || stopped)
+              throw new Error(SIGN_IN_CANCELLED);
+            encrypted = await opts.safeStorage.encryptString(
+              result.tokenId || machine
+                ? JSON.stringify({
+                    origin: nextOrigin,
+                    token: result.sessionToken,
+                    tokenId: result.tokenId,
+                    machineId: machine?.machine_id,
+                  })
+                : result.sessionToken,
             );
+          } catch {
+            if (generation !== signInGeneration || stopped)
+              throw new Error(SIGN_IN_CANCELLED);
+            authIssue = "keychain_unavailable";
+            notifyStateChanged();
+            throw new Error("OS keychain encryption is unavailable");
+          }
+          if (generation !== signInGeneration || stopped) {
+            throw new Error(SIGN_IN_CANCELLED);
+          }
+          authIssue = undefined;
+          const cookie = result.webSessionCookie;
+          const previousOrigin = currentInstanceOrigin;
+          const pending = { origin: nextOrigin, installed: false };
+          pendingHome = pending;
+          try {
+            if (cookie) {
+              await writeCookies(async () => {
+                if (pendingHome !== pending || stopped)
+                  throw new Error(SIGN_IN_CANCELLED);
+                await opts.onInstallSessionCookie?.(nextOrigin, cookie);
+                if (pendingHome !== pending || stopped) {
+                  await opts.onClearSessionCookies?.(nextOrigin);
+                  throw new Error(SIGN_IN_CANCELLED);
+                }
+                pending.installed = true;
+              });
+            }
             if (pendingHome !== pending || stopped)
               throw new Error(SIGN_IN_CANCELLED);
-            syncStore.setCacheSession(previousOrigin, null);
+            if (signedIn) {
+              const revoke = revokeStored(previousOrigin);
+              signedIn = false;
+              await Promise.all([opts.busSupervisor?.stop(true), revoke]);
+              if (pendingHome !== pending || stopped)
+                throw new Error(SIGN_IN_CANCELLED);
+            }
+            stopLiveSync();
+            signedIn = false;
+            stopRoster();
+            await wrappedTabManager.navigateHome(`${nextOrigin}/`);
+            if (pendingHome !== pending || stopped)
+              throw new Error(SIGN_IN_CANCELLED);
+            if (authIssue) throw new Error("Workspace session expired");
+            if (previousOrigin !== nextOrigin) {
+              await writeCookies(() =>
+                opts.onClearSessionCookies?.(previousOrigin),
+              );
+              if (pendingHome !== pending || stopped)
+                throw new Error(SIGN_IN_CANCELLED);
+              syncStore.setCacheSession(previousOrigin, null);
+            }
+            if (authIssue) throw new Error("Workspace session expired");
+            opts.tokenStore.set(tokenKey, encrypted);
+            opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
+            currentInstanceOrigin = nextOrigin;
+            pendingHome = undefined;
+          } catch (error) {
+            if (pendingHome === pending) await discardPendingHome();
+            throw error;
           }
-          if (authIssue) throw new Error("Workspace session expired");
-          opts.tokenStore.set(tokenKey, encrypted);
-          opts.instanceConfigStore?.setInstanceOrigin(nextOrigin);
-          currentInstanceOrigin = nextOrigin;
-          pendingHome = undefined;
         } catch (error) {
-          if (pendingHome === pending) await discardPendingHome();
+          // The exchange can finish after a cancellation or before a failed
+          // cookie install. Its PAT also owns any newly enrolled machine.
+          if (result.tokenId)
+            await opts
+              .revokeSession?.(nextOrigin, result.tokenId, result.sessionToken)
+              .catch(() => {});
           throw error;
         }
         signedIn = true;
+        opts.busSupervisor?.start(nextOrigin, machine, machine?.machine_id);
         startRoster();
         ensureFlagPollTimer();
         // This push precedes the IPC reply. DesktopApp keeps interactive
@@ -1170,6 +1242,8 @@ export function createDesktopRuntime(
         syncStore.setCacheSession(currentInstanceOrigin, null);
         signInGeneration += 1;
         signedIn = false;
+        const busStop = opts.busSupervisor?.stop(true);
+        const revoke = revokeStored(currentInstanceOrigin);
         stopRoster();
         authIssue = undefined;
         syncBoundsAndVisibility();
@@ -1182,6 +1256,7 @@ export function createDesktopRuntime(
         await (clearingCurrent
           ? cleanup
           : writeCookies(() => opts.onClearSessionCookies?.(origin)));
+        await Promise.all([busStop, revoke]);
         notifyStateChanged();
       },
     },
@@ -1200,12 +1275,27 @@ export function createDesktopRuntime(
         }
         return detected;
       },
+      copy: (id) => {
+        const origin = signedInOrigin();
+        if (!origin || !opts.copyConnectorFn)
+          throw new Error("Copy unavailable");
+        opts.copyConnectorFn(origin, id);
+      },
+      disconnect: async (id) => {
+        if (!signedInOrigin() || !opts.disconnectConnectorFn)
+          throw new Error("Disconnect unavailable");
+        const result = await opts.disconnectConnectorFn(id);
+        notifyStateChanged();
+        return result;
+      },
       connect: async (id) => {
+        if (!signedInOrigin()) throw new Error("Sign in to connect");
         const res = await opts.connectConnectorFn(id);
         notifyStateChanged();
         return res;
       },
       updateAll: async () => {
+        if (!signedInOrigin()) throw new Error("Sign in to connect");
         const detected = await opts.detectConnectorsFn();
         let updated = 0;
         for (const item of detected) {
@@ -1235,6 +1325,18 @@ export function createDesktopRuntime(
         });
         restartsInFlight.set(id, run);
         return run;
+      },
+      download: (id) => {
+        const urls: Partial<Record<ConnectorId, string>> = {
+          "claude-desktop": "https://claude.com/download",
+          vscode: "https://code.visualstudio.com/download",
+          cursor: "https://cursor.com/download",
+          "claude-code": "https://code.claude.com/docs/en/setup",
+          codex: "https://developers.openai.com/codex/cli/",
+          antigravity: "https://antigravity.google/download",
+        };
+        const url = urls[id];
+        if (url) opts.shell.openExternal(url);
       },
       openDocs: (connectorId: ConnectorDocsId) => {
         const docsUrl = CONNECTOR_DOCS_URLS[connectorId];
@@ -1309,6 +1411,10 @@ export function createDesktopRuntime(
       status: () => ({
         offline,
         liveAgentCount,
+        localSyncEnabled:
+          signedIn &&
+          liveSyncEngine !== null &&
+          liveSyncActiveOrigin === currentInstanceOrigin,
         busStatus: opts.busSupervisor?.getStatus() ?? null,
       }),
       checkUpdates: async () =>
@@ -1334,6 +1440,7 @@ export function createDesktopRuntime(
         }
         quitting = true;
         stopOnce();
+        if (busStopped) await busStopped;
         return opts.appHost.restartToUpdate();
       },
       submitQuitDecision: async (decision: QuitDecisionAction) => {
@@ -1343,14 +1450,14 @@ export function createDesktopRuntime(
           return { ok: true };
         }
         if (decision === "quit-anyway") {
-          shutdownAndQuit();
+          await shutdownAndQuit();
           return { ok: true };
         }
         const retryDecision = await wrappedTabManager.requestQuit({
           flushDirty: opts.flushDirtyTabs,
         });
         if (retryDecision.action === "proceed") {
-          shutdownAndQuit();
+          await shutdownAndQuit();
         }
         return retryDecision;
       },
@@ -1435,7 +1542,7 @@ export function createDesktopRuntime(
     tabManager: wrappedTabManager,
     syncStore,
     start() {
-      opts.busSupervisor?.start();
+      opts.busSupervisor?.subscribe?.(notifyStateChanged);
       syncBoundsAndVisibility();
       refreshTrayMenu();
       void ensureRestored();

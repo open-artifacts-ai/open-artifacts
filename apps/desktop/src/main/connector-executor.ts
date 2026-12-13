@@ -1,6 +1,6 @@
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
-  existsSync,
   constants as fsConstants,
   fstatSync,
   lstatSync,
@@ -8,6 +8,7 @@ import {
   readFileSync,
   unlinkSync,
 } from "node:fs";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import {
   assertNoPlaintextSecrets,
   CONNECTOR_REGISTRY,
@@ -65,7 +66,7 @@ const REMOTE_ENTRY_RULES: Readonly<
   "claude-desktop": { write: null, loads: () => false },
   "claude-code": {
     write: (url) => ({ type: "http", url }),
-    loads: (entry) => hasUrl(entry) && typeof entry.type === "string",
+    loads: (entry) => hasUrl(entry) && entry.type === "http",
   },
   vscode: { write: (url) => ({ type: "http", url }), loads: hasUrl },
   cursor: { write: (url) => ({ url }), loads: hasUrl },
@@ -99,7 +100,13 @@ function entryForConnector(
 function connectorLoadsEntry(id: ConnectorId, value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const entry = value as Record<string, unknown>;
-  if (typeof entry.command === "string") return true;
+  if (
+    entry.command !== undefined ||
+    entry.disabled === true ||
+    entry.enabled === false ||
+    (entry.type !== undefined && entry.type !== "http")
+  )
+    return false;
   const rule = REMOTE_ENTRY_RULES[id];
   return rule ? rule.loads(entry) : hasUrl(entry);
 }
@@ -110,6 +117,9 @@ export interface DetectedConnector {
   readonly category: ConnectorCategory;
   readonly detected: boolean;
   readonly status:
+    | "installed"
+    | "config_error"
+    | "needs_reconnect"
     | "connected"
     | "not_installed"
     | "update_available"
@@ -120,10 +130,14 @@ export interface DetectedConnector {
 export interface DetectConnectorsOptions {
   platform?: NodeJS.Platform;
   env: ConnectorPathEnv;
+  mcpUrl: string;
+  // Claude Desktop requires the bundled stdio proxy pinned to this instance.
+  desktopEntry?: Record<string, unknown>;
   installedAppPaths?: ReadonlySet<string>;
 }
 
 export interface MergeTomlMcpOptions {
+  remove?: boolean;
   serverName: string;
   entry: Record<string, unknown>;
 }
@@ -138,7 +152,7 @@ export interface ConnectConnectorOptions {
    * takes no URL server fails without a write.
    */
   entry: Record<string, unknown>;
-  verifyHandshake: (
+  verifyHandshake?: (
     id: ConnectorId,
     configPath: string | null,
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
@@ -148,7 +162,7 @@ export type ConnectConnectorResult =
   | {
       ok: true;
       id: ConnectorId;
-      status: "connected" | "restart_needed";
+      status: "connected" | "restart_needed" | "disconnected";
       configPath: string | null;
       changed: boolean;
     }
@@ -407,6 +421,7 @@ export function mergeTomlMcpConfig(
     : undefined;
 
   if (
+    !opts.remove &&
     existingRaw !== null &&
     previousEntry !== undefined &&
     deepEqualJson(previousEntry, opts.entry)
@@ -414,9 +429,11 @@ export function mergeTomlMcpConfig(
     return { nextRaw: existingRaw, changed: false };
   }
 
-  const entryBlock = stringifyToml({
-    mcp_servers: { [opts.serverName]: opts.entry },
-  }).trim();
+  const entryBlock = opts.remove
+    ? ""
+    : stringifyToml({
+        mcp_servers: { [opts.serverName]: opts.entry },
+      }).trim();
 
   if (existingRaw === null || existingRaw.trim() === "") {
     return { nextRaw: `${entryBlock}\n`, changed: true };
@@ -439,7 +456,6 @@ export function mergeTomlMcpConfig(
       const hdr = parseTomlHeaderLine(line);
       if (hdr) {
         const isTarget =
-          !hdr.isArrayTable &&
           hdr.segments.length >= 2 &&
           hdr.segments[0] === "mcp_servers" &&
           hdr.segments[1] === opts.serverName;
@@ -482,7 +498,7 @@ export function mergeTomlMcpConfig(
     for (let i = 0; i < lines.length; ) {
       const r = removeRanges[rangeIdx];
       if (r && i === r.start) {
-        if (!inserted) {
+        if (!inserted && !opts.remove) {
           outLines.push(...blockLines);
           inserted = true;
         }
@@ -511,6 +527,20 @@ export function mergeTomlMcpConfig(
   const reparsedSection = reparsed.mcp_servers as
     | Record<string, unknown>
     | undefined;
+  if (opts.remove) {
+    delete section[opts.serverName];
+    const expected = { ...root, mcp_servers: section };
+    if (
+      !deepEqualJson(
+        { ...reparsed, mcp_servers: reparsedSection ?? {} },
+        expected,
+      )
+    )
+      throw new CorruptConfigError(
+        "Could not remove just the Open Artifacts table",
+      );
+    return { nextRaw, changed: true };
+  }
   if (
     !reparsedSection ||
     !Object.hasOwn(reparsedSection, opts.serverName) ||
@@ -963,48 +993,105 @@ function mergeJsoncMcpConfigInPlace(
   return { nextRaw, changed: existingRaw !== nextRaw };
 }
 
-function hasConfiguredServerEntry(
-  def: ConnectorDefinition,
-  raw: string,
-  serverName = "open-artifacts",
-): boolean {
-  if (def.configFormat === "toml") {
-    const parsed = parseToml(raw) as Record<string, unknown>;
-    const section = parsed.mcp_servers;
-    return (
-      section !== null &&
-      typeof section === "object" &&
-      !Array.isArray(section) &&
-      Object.hasOwn(section, serverName) &&
-      connectorLoadsEntry(
-        def.id,
-        (section as Record<string, unknown>)[serverName],
-      )
-    );
-  }
+const SERVER = "open-artifacts";
+
+function parseServers(def: ConnectorDefinition, raw: string) {
+  const toml = def.configFormat === "toml";
+  const key = toml
+    ? "mcp_servers"
+    : def.configFormat === "json-servers"
+      ? "servers"
+      : "mcpServers";
+  const root = toml ? parseToml(raw) : JSON.parse(stripJsonc(raw));
+  if (!root || typeof root !== "object" || Array.isArray(root))
+    throw new CorruptConfigError("Invalid root");
+  const servers = root[key];
   if (
-    def.configFormat === "json-servers" ||
-    def.configFormat === "json-mcpServers"
-  ) {
-    const parsed = JSON.parse(stripJsonc(raw)) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return false;
-    }
-    const rootKey =
-      def.configFormat === "json-servers" ? "servers" : "mcpServers";
-    const section = parsed[rootKey];
-    return (
-      section !== null &&
-      typeof section === "object" &&
-      !Array.isArray(section) &&
-      Object.hasOwn(section, serverName) &&
-      connectorLoadsEntry(
-        def.id,
-        (section as Record<string, unknown>)[serverName],
-      )
+    servers !== undefined &&
+    (!servers || typeof servers !== "object" || Array.isArray(servers))
+  )
+    throw new CorruptConfigError("Invalid servers");
+  if (!toml) {
+    const sections = scanJsoncValue(raw, 0)?.props?.filter(
+      (p) => p.key === key,
     );
+    if (
+      !sections ||
+      sections.length > 1 ||
+      (sections[0]?.valueNode.props?.filter((p) => p.key === SERVER).length ??
+        0) > 1
+    )
+      throw new CorruptConfigError("Ambiguous config");
   }
-  return false;
+  return { root, key, servers: (servers ?? {}) as Record<string, unknown> };
+}
+
+function removeEntry(def: ConnectorDefinition, raw: string) {
+  const { root, key, servers } = parseServers(def, raw);
+  if (!Object.hasOwn(servers, SERVER)) return raw;
+  if (def.configFormat === "toml")
+    return mergeTomlMcpConfig(raw, {
+      serverName: SERVER,
+      entry: {},
+      remove: true,
+    }).nextRaw;
+  const props = scanJsoncValue(raw, 0)?.props?.find((p) => p.key === key)
+    ?.valueNode.props;
+  const i = props?.findIndex((p) => p.key === SERVER) ?? -1;
+  const prop = props?.[i];
+  if (!prop) throw new CorruptConfigError("Ambiguous entry");
+  const previousComma = props?.[i - 1]?.commaPos;
+  let prefix = raw.slice(0, prop.keyStart);
+  if (prop.commaPos === null && previousComma != null)
+    prefix = prefix.slice(0, previousComma) + prefix.slice(previousComma + 1);
+  const next =
+    prefix +
+    raw.slice(prop.commaPos === null ? prop.valueEnd : prop.commaPos + 1);
+  delete servers[SERVER];
+  if (!deepEqualJson(parseServers(def, next).root, root))
+    throw new CorruptConfigError("Unsafe edit");
+  return next;
+}
+
+// The root comes from Electron, never from IPC. Check each component even
+// when the leaf is missing (a redirected parent could otherwise create it).
+function checkParents(path: string, env: ConnectorPathEnv) {
+  for (const base of [env.homeDir, env.appData]) {
+    if (!base) continue;
+    const rel = relative(base, path);
+    if (!rel || isAbsolute(rel) || rel.split(sep).includes("..")) continue;
+    let dir = base;
+    for (const part of ["", ...dirname(rel).split(sep)]) {
+      dir = join(dir, part);
+      try {
+        const st = lstatSync(dir);
+        if (!st.isDirectory() || st.isSymbolicLink())
+          throw new SymlinkRefusedError("Unsafe directory");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        throw error;
+      }
+    }
+    return;
+  }
+  throw new SymlinkRefusedError("Outside connector profile");
+}
+
+function commitConfig(
+  path: string,
+  env: ConnectorPathEnv,
+  expectedRaw: string | null,
+  nextRaw: string,
+) {
+  checkParents(path, env);
+  if (Buffer.byteLength(nextRaw) > MAX_CONFIG_READ_BYTES)
+    throw new CorruptConfigError("Config too large");
+  if (expectedRaw !== null && (lstatSync(path).mode & 0o222) === 0)
+    throw new Error("Read-only");
+  writeConnectorConfigAtomic(path, nextRaw, {
+    expectedRaw,
+    backupSuffix: `.oa-backup-${Date.now()}-${randomBytes(6).toString("hex")}`,
+  });
 }
 
 function readRegularConfigNoFollow(configPath: string): string | null {
@@ -1037,6 +1124,7 @@ function readRegularConfigNoFollow(configPath: string): string | null {
     const afterLstat = lstatSync(configPath);
     if (
       !st.isFile() ||
+      st.nlink !== 1 ||
       st.dev !== lstatRes.dev ||
       st.ino !== lstatRes.ino ||
       afterLstat.isSymbolicLink() ||
@@ -1053,7 +1141,9 @@ function readRegularConfigNoFollow(configPath: string): string | null {
         `Connector config exceeds ${MAX_CONFIG_READ_BYTES} bytes: ${configPath}`,
       );
     }
-    return readFileSync(fd, "utf8");
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+      readFileSync(fd),
+    );
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ELOOP") {
       throw new SymlinkRefusedError(
@@ -1086,6 +1176,26 @@ function buildManualSnippet(
   return mergeJsonMcpConfig(null, { rootKey, serverName, entry }).nextRaw;
 }
 
+/** Build from the signed-in origin, never renderer text or existing file contents. */
+export function connectorClipboardText(
+  url: string,
+  id?: ConnectorId,
+  desktopEntry?: Record<string, unknown>,
+) {
+  if (!id)
+    return mergeJsonMcpConfig(null, {
+      rootKey: "mcpServers",
+      serverName: SERVER,
+      entry: { url },
+    }).nextRaw;
+  const def = findConnectorDef(id);
+  if (def.configFormat === "remote-mcp") return url;
+  const entry =
+    id === "claude-desktop" ? desktopEntry : entryForConnector(id, { url });
+  if (!entry) throw new Error("Copy unavailable");
+  return buildManualSnippet(def, SERVER, entry);
+}
+
 /**
  * Detects installed AI apps and editors using static per-OS config paths and known app locations.
  */
@@ -1108,41 +1218,105 @@ export function detectConnectors(
       };
     }
 
-    const configExists = configPath !== null && existsSync(configPath);
-    const macAppPath =
+    const macPath =
       platform === "darwin" ? STATIC_MAC_APP_PATHS[def.id] : undefined;
-    const appInstalled =
-      macAppPath !== undefined &&
-      (appSet ? appSet.has(macAppPath) : existsSync(macAppPath));
-    const detected = configExists || appInstalled;
-
-    let status: DetectedConnector["status"] = "not_installed";
-    if (configExists && configPath) {
+    const profile =
+      def.id === "claude-code"
+        ? join(opts.env.homeDir, ".claude")
+        : def.id === "antigravity"
+          ? join(opts.env.homeDir, ".gemini", "antigravity")
+          : configPath
+            ? dirname(configPath)
+            : undefined;
+    const installed = [macPath, profile].some((path) => {
+      if (!path) return false;
+      if (appSet) return appSet.has(path);
       try {
-        const raw = readRegularConfigNoFollow(configPath);
-        if (raw !== null && hasConfiguredServerEntry(def, raw)) {
-          status = "connected";
-        }
+        return lstatSync(path).isDirectory();
       } catch {
-        // Leave not_installed / retryable if corrupt or unreadable.
+        return false;
       }
+    });
+    let status: DetectedConnector["status"] = installed
+      ? "installed"
+      : "not_installed";
+    try {
+      if (configPath) {
+        checkParents(configPath, opts.env);
+        const raw = readRegularConfigNoFollow(configPath);
+        if (raw !== null) {
+          const { servers } = parseServers(def, raw);
+          status = "installed";
+          if (Object.hasOwn(servers, SERVER)) {
+            const entry = servers[SERVER] as Record<string, unknown>;
+            const matches =
+              def.id === "claude-desktop"
+                ? !!opts.desktopEntry && deepEqualJson(entry, opts.desktopEntry)
+                : connectorLoadsEntry(def.id, entry) &&
+                  (entry.serverUrl ?? entry.url) === opts.mcpUrl &&
+                  (entry.url === undefined || entry.url === opts.mcpUrl) &&
+                  entry.headers === undefined &&
+                  entry.http_headers === undefined &&
+                  entry.env_http_headers === undefined &&
+                  entry.token === undefined &&
+                  entry.auth === undefined &&
+                  entry.authorization === undefined &&
+                  entry.bearer_token_env_var === undefined;
+            status = matches ? "connected" : "needs_reconnect";
+          }
+        }
+      }
+    } catch {
+      status = "config_error";
     }
-
     return {
       id: def.id,
       displayName: def.displayName,
       category: def.category,
-      detected,
+      detected: status !== "not_installed",
       status,
       configPath,
     };
   });
 }
 
-/**
- * Performs 1-click backup-first atomic config merge for a known AI app connector and
- * verifies live connectivity via `verifyHandshake` before reporting connected status.
- */
+export async function disconnectConnector(
+  id: ConnectorId,
+  opts: Pick<ConnectConnectorOptions, "platform" | "env">,
+): Promise<ConnectConnectorResult> {
+  const def = findConnectorDef(id);
+  const configPath = resolveConnectorConfigPath(
+    id,
+    opts.platform ?? process.platform,
+    opts.env,
+  );
+  try {
+    if (!configPath) throw new Error("Unsupported connector");
+    checkParents(configPath, opts.env);
+    const raw = readRegularConfigNoFollow(configPath);
+    const next = raw === null ? null : removeEntry(def, raw);
+    if (next !== null && next !== raw)
+      commitConfig(configPath, opts.env, raw, next);
+    return {
+      ok: true,
+      id,
+      status: "disconnected",
+      configPath,
+      changed: raw !== next,
+    };
+  } catch {
+    return {
+      ok: false,
+      id,
+      status: "failed",
+      configPath,
+      error: "Could not disconnect safely.",
+      manualSnippet: "",
+    };
+  }
+}
+
+/** Verify the written config. The AI app performs its own OAuth at next use. */
 export async function connectConnector(
   id: ConnectorId,
   opts: ConnectConnectorOptions,
@@ -1178,43 +1352,74 @@ export async function connectConnector(
   }
 
   let changed = false;
-  let wroteConfig = false;
+  let written: string | null = null;
   let existingRaw: string | null = null;
-  if (configPath !== null) {
-    try {
-      existingRaw = readRegularConfigNoFollow(configPath);
-      const merged =
-        def.configFormat === "toml"
-          ? mergeTomlMcpConfig(existingRaw, { serverName, entry })
-          : mergeJsoncMcpConfigInPlace(existingRaw, {
-              rootKey:
-                def.configFormat === "json-servers" ? "servers" : "mcpServers",
-              serverName,
-              entry,
-            });
-      changed = merged.changed;
-      if (changed || existingRaw === null) {
-        writeConnectorConfigAtomic(configPath, merged.nextRaw, { platform });
-        wroteConfig = true;
-      }
-    } catch (err) {
-      return {
-        ok: false,
-        id,
-        status: "failed",
-        configPath,
-        error: err instanceof Error ? err.message : "Failed to update config",
-        manualSnippet,
-      };
+  if (!configPath)
+    return {
+      ok: false,
+      id,
+      status: "failed",
+      configPath,
+      error: "Unsupported platform",
+      manualSnippet: "",
+    };
+  try {
+    checkParents(configPath, opts.env);
+    existingRaw = readRegularConfigNoFollow(configPath);
+    if (existingRaw !== null) parseServers(def, existingRaw);
+    const merged =
+      def.configFormat === "toml"
+        ? mergeTomlMcpConfig(existingRaw, { serverName, entry })
+        : mergeJsoncMcpConfigInPlace(existingRaw, {
+            rootKey:
+              def.configFormat === "json-servers" ? "servers" : "mcpServers",
+            serverName,
+            entry,
+          });
+    changed = merged.changed;
+    if (changed || existingRaw === null) {
+      commitConfig(configPath, opts.env, existingRaw, merged.nextRaw);
+      written = merged.nextRaw;
     }
+  } catch (err) {
+    return {
+      ok: false,
+      id,
+      status: "failed",
+      configPath,
+      error:
+        err instanceof Error &&
+        (err.message === "Read-only" ||
+          ["EACCES", "EPERM", "EROFS"].includes(
+            (err as NodeJS.ErrnoException).code ?? "",
+          ))
+          ? "Config is read-only."
+          : "Failed to update config",
+      manualSnippet,
+    };
   }
 
-  const probe = await opts.verifyHandshake(id, configPath);
-  if (!probe.ok) {
-    if (wroteConfig && configPath !== null) {
+  try {
+    checkParents(configPath, opts.env);
+    const raw = readRegularConfigNoFollow(configPath);
+    if (
+      raw === null ||
+      !deepEqualJson(parseServers(def, raw).servers[serverName], entry)
+    )
+      throw new Error("Config verification failed");
+    if (
+      opts.verifyHandshake &&
+      !(await opts.verifyHandshake(id, configPath)).ok
+    )
+      throw new Error("Handshake failed");
+  } catch {
+    if (written !== null) {
       try {
+        checkParents(configPath, opts.env);
+        if (readRegularConfigNoFollow(configPath) !== written)
+          throw new Error("Concurrent change");
         if (existingRaw !== null) {
-          writeConnectorConfigAtomic(configPath, existingRaw, { platform });
+          commitConfig(configPath, opts.env, written, existingRaw);
         } else {
           const st = lstatSync(configPath);
           if (!st.isSymbolicLink() && st.isFile()) {
@@ -1230,7 +1435,7 @@ export async function connectConnector(
       id,
       status: "failed",
       configPath,
-      error: probe.error,
+      error: "Could not verify the connection.",
       manualSnippet,
     };
   }

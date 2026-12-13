@@ -250,6 +250,49 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     },
   ];
 
+  it("shows a repair action beside the affected file and keeps P21 setup single-column", () => {
+    const onRedetect = vi.fn();
+    const onUseCustomServer = vi.fn();
+    render(
+      <OnboardingConnectView
+        os="mac"
+        theme="light"
+        workspaceHost="artifacts.example.com"
+        mcpUrl="https://artifacts.example.com/mcp"
+        localSyncEnabled={false}
+        selectedFolderPath="~/Private"
+        connectors={sampleConnectors.map((c) =>
+          c.id === "vscode" ? { ...c, status: "config_error" } : c,
+        )}
+        onConnect={vi.fn()}
+        onPickFolder={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onCopyMcpUrl={vi.fn()}
+        onRedetect={onRedetect}
+        onUseCustomServer={onUseCustomServer}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { name: "Connect your AI apps" }),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Detected AI apps & editors (1-click connect)"),
+    ).toBeVisible();
+    expect(document.querySelectorAll(".oa-onboard-box")).toHaveLength(1);
+    expect(screen.queryByText(/Choose|local folder|Private/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
+    expect(onUseCustomServer).toHaveBeenCalledOnce();
+    expect(screen.getByText("1 app needs attention")).toBeVisible();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(
+      "~/Library/Application Support/Code/User/mcp.json",
+    );
+    const retry = screen.getByRole("button", { name: "Re-detect apps" });
+    expect(alert).toContainElement(retry);
+    fireEvent.click(retry);
+    expect(onRedetect).toHaveBeenCalledOnce();
+  });
+
   it("renders 2-column 1-click connect, triggers connect & folder pick, and renders zero-apps fallback", () => {
     const onConnect = vi.fn();
     const onPickFolder = vi.fn();
@@ -259,6 +302,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
 
     const { rerender } = render(
       <OnboardingConnectView
+        localSyncEnabled
         os="mac"
         theme="light"
         workspaceHost="artifacts.example.com"
@@ -291,6 +335,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     // Zero detected AI apps renders Companion DoR v2 #2b fallback.
     rerender(
       <OnboardingConnectView
+        localSyncEnabled
         os="win"
         theme="dark"
         workspaceHost="artifacts.example.com"
@@ -329,6 +374,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
     const onCloseWin = vi.fn();
     rerender(
       <OnboardingConnectView
+        localSyncEnabled
         os="win"
         theme="dark"
         workspaceHost="artifacts.example.com"
@@ -353,6 +399,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
   ) {
     return render(
       <OnboardingConnectView
+        localSyncEnabled
         os="mac"
         theme="light"
         workspaceHost="artifacts.example.com"

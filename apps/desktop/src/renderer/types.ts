@@ -12,7 +12,20 @@ export type SoloRecovery = Extract<
   "expired" | "keychain_unavailable"
 >;
 
+export type BusState =
+  | "running"
+  | "offline"
+  | "stopped"
+  | "starting"
+  | "restarting"
+  | "error";
+
 export type ConnectorUiStatus =
+  | "installed"
+  | "config_error"
+  | "needs_reconnect"
+  | "connecting"
+  | "disconnecting"
   | "connected"
   | "not_installed"
   | "update_available"
@@ -31,6 +44,7 @@ export interface ConnectorItemState {
   readonly manualSnippet?: string;
   /** A Restart click could not restart the app; the person has to. */
   readonly restartFailed?: boolean;
+  readonly disconnectFailed?: boolean;
 }
 
 export type UpdateBannerState =

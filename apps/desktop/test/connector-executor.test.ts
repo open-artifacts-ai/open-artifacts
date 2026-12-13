@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -23,6 +24,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   connectConnector,
   detectConnectors,
+  disconnectConnector,
   mergeTomlMcpConfig,
 } from "../src/main/connector-executor.ts";
 import {
@@ -146,6 +148,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
       process.platform === "win32" ? "win32" : "darwin";
     const appData = join(home, "AppData", "Roaming");
     const detected = detectConnectors({
+      mcpUrl: "https://artifacts.example.com/mcp",
       platform: testPlatform,
       env: { homeDir: home, appData },
       installedAppPaths: new Set([
@@ -156,9 +159,9 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
 
     const byId = new Map(detected.map((d) => [d.id, d]));
     expect(byId.get("cursor")?.detected).toBe(true);
-    expect(byId.get("cursor")?.status).toBe("not_installed");
+    expect(byId.get("cursor")?.status).toBe("installed");
     expect(byId.get("codex")?.detected).toBe(true);
-    expect(byId.get("codex")?.status).toBe("not_installed");
+    expect(byId.get("codex")?.status).toBe("installed");
     if (testPlatform === "darwin") {
       expect(byId.get("claude-desktop")?.detected).toBe(true);
       expect(byId.get("vscode")?.detected).toBe(true);
@@ -285,7 +288,7 @@ describe("connector executor (JSON/JSONC + Codex TOML + live handshake)", () => 
     expect(probeFail.ok).toBe(false);
     expect(probeFail.status).toBe("failed");
     if (!probeFail.ok) {
-      expect(probeFail.error).toContain("MCP initialize timed out");
+      expect(probeFail.error).toContain("Could not verify");
     }
     expect(existsSync(antigravityPath)).toBe(false);
 
@@ -360,6 +363,78 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
     return configPath;
   }
 
+  it.each(["cursor", "codex"] as const)(
+    "detects all five %s states, refuses corruption, backs up every edit and removes only OA",
+    async (id) => {
+      const env = makeHome();
+      const opts = {
+        env,
+        platform: testPlatform,
+        mcpUrl: MCP_URL,
+        installedAppPaths: new Set<string>(),
+      };
+      const detect = () => detectConnectors(opts).find((c) => c.id === id);
+      expect(detect()?.status).toBe("not_installed");
+      const broken =
+        id === "cursor"
+          ? '{"mcpServers":{"private":"oa_pat_ExampleSecret"'
+          : '[mcp_servers.bad\ntoken="oa_pat_ExampleSecret"';
+      const path = seedConfig(id, env, broken);
+      expect(detect()?.status).toBe("config_error");
+      const connect = () =>
+        connectConnector(id, { ...opts, entry: { url: MCP_URL } });
+      for (const result of [
+        await connect(),
+        await disconnectConnector(id, opts),
+      ]) {
+        expect(result.ok).toBe(false);
+        expect(JSON.stringify(result)).not.toContain("ExampleSecret");
+      }
+      expect(readFileSync(path, "utf8")).toBe(broken);
+      const backups = () =>
+        readdirSync(dirname(path))
+          .filter((n) => /\.oa-backup-\d{13}-/.test(n))
+          .map((n) => readFileSync(join(dirname(path), n), "utf8"));
+      expect(backups()).toEqual([]);
+      const raw =
+        id === "cursor"
+          ? '{\n// Keep\n"mcpServers":{"sibling":{"command":"local"}}\n}'
+          : '# Keep\n[mcp_servers.sibling]\ncommand="local"\n';
+      writeFileSync(path, raw);
+      expect(detect()?.status).toBe("installed");
+      expect((await connect()).ok).toBe(true);
+      expect(backups()).toEqual([raw]);
+      expect(detect()?.status).toBe("connected");
+      const connected = readFileSync(path, "utf8");
+      const stale = connected.replace(MCP_URL, "https://other.example/mcp");
+      writeFileSync(path, stale);
+      expect(detect()?.status).toBe("needs_reconnect");
+      expect((await connect()).ok).toBe(true);
+      const repaired = readFileSync(path, "utf8");
+      expect((await disconnectConnector(id, opts)).ok).toBe(true);
+      expect(backups()).toEqual(expect.arrayContaining([raw, stale, repaired]));
+      const edited = readFileSync(path, "utf8");
+      expect(edited).toContain("Keep");
+      expect(parseServers(id, edited.replace("// Keep", ""))).toEqual({
+        sibling: { command: "local" },
+      });
+      expect(detect()?.status).toBe("installed");
+    },
+  );
+
+  it("refuses a redirected parent even when no config exists", async () => {
+    const env = makeHome();
+    const outside = makeHome().homeDir;
+    symlinkSync(outside, join(env.homeDir, ".cursor"), "junction");
+    const opts = { env, platform: testPlatform, mcpUrl: MCP_URL };
+    expect(
+      (await connectConnector("cursor", { ...opts, entry: { url: MCP_URL } }))
+        .ok,
+    ).toBe(false);
+    expect((await disconnectConnector("cursor", opts)).ok).toBe(false);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
   function parseServers(id: ConnectorId, raw: string): Record<string, unknown> {
     if (id === "codex") {
       return (parseToml(raw).mcp_servers ?? {}) as Record<string, unknown>;
@@ -427,6 +502,7 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
       expect(readFileSync(configPath, "utf8")).toBe(golden);
 
       const row = detectConnectors({
+        mcpUrl: "https://artifacts.example.com/mcp",
         platform: testPlatform,
         env,
         installedAppPaths: new Set(),
@@ -473,11 +549,12 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
       manualSnippet: "",
     });
     const detected = detectConnectors({
+      mcpUrl: "https://artifacts.example.com/mcp",
       platform: testPlatform,
       env,
       installedAppPaths: new Set(),
     }).find((c) => c.id === "claude-desktop");
-    expect(detected?.status).toBe("not_installed");
+    expect(detected?.status).toBe("installed");
     const [row] = applyConnectorOutcomes(
       [
         {
@@ -536,14 +613,15 @@ describe("connector executor: the entry each AI app accepts (golden files)", () 
 
     const statusOf = (id: ConnectorId) =>
       detectConnectors({
+        mcpUrl: "https://artifacts.example.com/mcp",
         platform: testPlatform,
         env,
         installedAppPaths: new Set(),
       }).find((c) => c.id === id)?.status;
 
     // Claude Code skips a url with no type; Claude Desktop skips any url.
-    expect(statusOf("claude-code")).toBe("not_installed");
-    expect(statusOf("claude-desktop")).toBe("not_installed");
+    expect(statusOf("claude-code")).toBe("needs_reconnect");
+    expect(statusOf("claude-desktop")).toBe("needs_reconnect");
     // These three do load a bare url.
     expect(statusOf("antigravity")).toBe("connected");
     expect(statusOf("cursor")).toBe("connected");
