@@ -74,10 +74,12 @@ async function look(ctx: Ctx): Promise<Look> {
     );
   if (c.dimensions !== DIMENSIONS)
     problems.push(`${c.dimensions} dimensions, needs ${DIMENSIONS}`);
-  if (c.metric !== METRIC) problems.push(`${c.metric} metric, needs ${METRIC}`);
+  // Wrangler can return capitalized enum values such as "String" and "Number".
+  if (c.metric.toLowerCase() !== METRIC)
+    problems.push(`${c.metric} metric, needs ${METRIC}`);
   for (const [p, type] of RECALL_META) {
     const got = have.get(p);
-    if (got !== undefined && got !== type)
+    if (got !== undefined && got.toLowerCase() !== type)
       problems.push(`field ${p} is ${got}, needs ${type}`);
   }
   return { name, exists: true, have, problems };
