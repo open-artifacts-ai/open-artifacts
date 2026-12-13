@@ -1241,6 +1241,9 @@ export const busMachines = sqliteTable(
     createdAt: integer("created_at").notNull(),
     lastUsedAt: integer("last_used_at"),
     revokedAt: integer("revoked_at"),
+    // #4270: the personal token (`tokens.id`) of the desktop sign-in that
+    // enrolled this machine. Null: approved through /bus/approve.
+    desktopTokenId: text("desktop_token_id"),
   },
   (t) => [
     index("bus_machines_user_idx").on(t.userId, t.revokedAt),

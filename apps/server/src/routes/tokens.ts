@@ -27,7 +27,12 @@ import { ApiError } from "../http/errors.js";
 import { execCtx } from "../http/middleware.js";
 import { revokeUserLive } from "../runtime/revoke.js";
 import { audit, auditText, userActor } from "../services/audit.js";
-import { expireBusRoleProposalsOf } from "../services/bus.js";
+import {
+  closeDesktopMachines,
+  desktopMachinesOfToken,
+  expireBusRoleProposalsOf,
+  revokeDesktopMachinesWithToken,
+} from "../services/bus.js";
 import {
   LIVE_STREAM_KEYS_SQL,
   mintStreamKey,
@@ -276,14 +281,25 @@ export function mountTokens(app: AppType): void {
     )
       .bind(id, user.id)
       .first<{ label: string }>();
+    // #4270: the bus machine a desktop sign-in enrolled goes with its token
+    // (the app's sign-out), in the same batch.
+    const desktopMachines = await desktopMachinesOfToken(c.env, user.id, id);
+    const revokedAt = Date.now();
     const [res] = await c.env.DB.batch([
       c.env.DB.prepare(
         "update tokens set revoked_at = ?1 where id = ?2 and user_id = ?3 and revoked_at is null",
-      ).bind(Date.now(), id, user.id),
+      ).bind(revokedAt, id, user.id),
       audit(c.env, "token.revoke", { type: "token", id }, userActor(user.id), {
         when: { sql: "changes() > 0", args: [] },
         detail: { label: auditText(was?.label ?? "") },
       }),
+      ...revokeDesktopMachinesWithToken(
+        c.env,
+        user.id,
+        id,
+        desktopMachines,
+        revokedAt,
+      ),
     ]);
     let revoked = !!res && res.meta.changes > 0;
     if (!revoked) {
@@ -311,6 +327,7 @@ export function mountTokens(app: AppType): void {
       revoked = !!kres && kres.meta.changes > 0;
     }
     if (!revoked) throw new ApiError("not_found", "Not found");
+    await closeDesktopMachines(c.env, user.id, desktopMachines);
     // A PAT can open sockets as its user, so a revoke closes them (the
     // revocation lint's "user" guard); the person's session reconnects.
     await revokeUserLive(c.env, user.id, "token_revoked", c.executionCtx);
