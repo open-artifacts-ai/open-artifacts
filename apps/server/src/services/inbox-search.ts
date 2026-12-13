@@ -1198,7 +1198,7 @@ async function gatherInboxCandidates(
   env: Env,
   caller: MeCaller,
   scope: InboxSearchScope,
-  opts: SearchOpts,
+  opts: SearchOpts & { includeSnoozed?: boolean },
   nowMs: number,
   foldersEnabled: boolean,
   outsider: boolean,
@@ -1253,7 +1253,9 @@ async function gatherInboxCandidates(
     for (const item of inbox.needsYou) {
       openInboxMap.set(item.id, { item, snoozed: false });
     }
-    for (const item of inbox.later) {
+    // Keep Later out of facets, count probes and pagination in every scope.
+    // The Decisions projection uses the same opt-in for open asks.
+    for (const item of opts.includeSnoozed ? inbox.later : []) {
       const snoozed =
         item.later !== undefined && Date.parse(item.later.until) > nowMs;
       openInboxMap.set(item.id, { item, snoozed });
@@ -1952,7 +1954,11 @@ export async function searchInbox(
     env,
     caller,
     query.scope,
-    { ...opts, unreadUpdatesOnly },
+    {
+      ...opts,
+      unreadUpdatesOnly,
+      includeSnoozed: parsed.filters.is.includes("snoozed"),
+    },
     nowMs,
     foldersEnabled,
     outsider,
@@ -2151,12 +2157,6 @@ export async function searchInbox(
       structurallyMatched = structurallyMatched.filter(
         (c) => c.item.readAt === null,
       );
-    }
-
-    // #4433: needs_you hides snoozed items by default; only visible via
-    // is:snoozed qualifier or the Snoozed pill.
-    if (query.scope === "needs_you" && !parsed.filters.is.includes("snoozed")) {
-      structurallyMatched = structurallyMatched.filter((c) => !c.item.snoozed);
     }
 
     let matchedCandidates: CandidateItem[];
