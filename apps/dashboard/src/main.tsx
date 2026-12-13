@@ -529,6 +529,11 @@ async function startMocks() {
       ),
     );
   }
+  // ?mock=streams[&streams=empty] (with &flags=artifacts.streams): Settings › Connections with the live telemetry streams card; see mockStreams.ts.
+  if (params.get("mock") === "streams") {
+    const { streamsHandlers } = await import("./mockStreams");
+    extra.push(...streamsHandlers(params.get("streams") === "empty"));
+  }
   // ?mock=transfer-error (with ?hosted=1): a transfer's counts fail to load.
   if (params.get("mock") === "transfer-error")
     extra.push(

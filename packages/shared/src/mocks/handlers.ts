@@ -3029,10 +3029,13 @@ export function createHandlers(opts: MockOptions = {}): HttpHandler[] {
         lastUsedAt: null,
         versionsPublished: 0,
         scope: r.data.scope ?? "full",
+        ...(r.data.streamName ? { streamName: r.data.streamName } : {}),
       };
       tokens.push(t);
       return HttpResponse.json({ ...t, token: newPat() }, { status: 201 });
     }),
+    // #3998: no streams until a test or ?mock=streams adds some.
+    http.get("*/api/v1/streams", () => HttpResponse.json([])),
     http.patch("*/api/v1/tokens/:id", async ({ request, params }) => {
       const t = tokens.find((x) => x.id === params.id);
       if (!t) return notFound();
