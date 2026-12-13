@@ -25,6 +25,7 @@
     "stage:bus": "node scripts/stage-bus.mjs",
     "test": "vitest run",
     "test:e2e": "playwright test --config playwright.config.ts",
+    "test:e2e:real": "playwright test --config playwright.real.config.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
