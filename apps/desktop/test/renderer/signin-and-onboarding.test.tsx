@@ -40,25 +40,27 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
     );
     expect(signupLink).toHaveAttribute("target", "_blank");
 
-    // Hosted slug resolves live to https://hq.open-artifacts.app + Hosted workspace badge.
-    fireEvent.change(input, { target: { value: "hq" } });
+    // Hosted slug resolves live to https://acme.open-artifacts.app + Hosted workspace badge.
+    fireEvent.change(input, { target: { value: "acme" } });
     expect(
-      screen.getByText("https://hq.open-artifacts.app"),
+      screen.getByText("https://acme.open-artifacts.app"),
     ).toBeInTheDocument();
     expect(screen.getByText("Hosted workspace")).toBeInTheDocument();
     expect(submitBtn).toBeEnabled();
     fireEvent.click(submitBtn);
-    expect(onStartSignIn).toHaveBeenCalledWith("https://hq.open-artifacts.app");
+    expect(onStartSignIn).toHaveBeenCalledWith(
+      "https://acme.open-artifacts.app",
+    );
 
     // Custom domain resolves live and submits via Enter / form submit.
-    fireEvent.change(input, { target: { value: "artifacts.leourbina.com" } });
+    fireEvent.change(input, { target: { value: "artifacts.example.com" } });
     expect(
-      screen.getByText("https://artifacts.leourbina.com"),
+      screen.getByText("https://artifacts.example.com"),
     ).toBeInTheDocument();
     expect(screen.getByText("Custom domain")).toBeInTheDocument();
     fireEvent.submit(input.closest("form") as HTMLFormElement);
     expect(onStartSignIn).toHaveBeenLastCalledWith(
-      "https://artifacts.leourbina.com",
+      "https://artifacts.example.com",
     );
 
     // Invalid HTTP scheme sets aria-invalid, displays inline error, and disables button.
@@ -84,8 +86,8 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
         os="mac"
         theme="light"
         mode="waiting"
-        initialWorkspaceInput="hq"
-        waitingOrigin="https://hq.open-artifacts.app"
+        initialWorkspaceInput="acme"
+        waitingOrigin="https://acme.open-artifacts.app"
         onStartSignIn={onStartSignIn}
         onReopenBrowser={onReopenBrowser}
         onCancelSignIn={onCancelSignIn}
@@ -96,7 +98,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
       screen.getByText("Waiting for sign-in in Safari..."),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("https://hq.open-artifacts.app"),
+      screen.getByText("https://acme.open-artifacts.app"),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("link", { name: "Sign up" }),
@@ -104,7 +106,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
 
     fireEvent.click(screen.getByRole("button", { name: "Reopen browser" }));
     expect(onReopenBrowser).toHaveBeenCalledWith(
-      "https://hq.open-artifacts.app",
+      "https://acme.open-artifacts.app",
     );
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancelSignIn).toHaveBeenCalledTimes(1);
@@ -114,8 +116,8 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
         os="win"
         theme="dark"
         mode="waiting"
-        initialWorkspaceInput="artifacts.leourbina.com"
-        waitingOrigin="https://artifacts.leourbina.com"
+        initialWorkspaceInput="artifacts.example.com"
+        waitingOrigin="https://artifacts.example.com"
         onStartSignIn={onStartSignIn}
         onReopenBrowser={onReopenBrowser}
         onCancelSignIn={onCancelSignIn}
@@ -125,7 +127,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
       screen.getByText("Waiting for sign-in in Microsoft Edge..."),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("https://artifacts.leourbina.com"),
+      screen.getByText("https://artifacts.example.com"),
     ).toBeInTheDocument();
 
     // Unreachable Error state hides resolve row, marks input invalid, shows error banner + Try again CTA.
@@ -153,7 +155,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
     ).toBeEnabled();
 
     // Typing clears error mode immediately.
-    fireEvent.change(errInput, { target: { value: "hq" } });
+    fireEvent.change(errInput, { target: { value: "acme" } });
     expect(onModeChange).toHaveBeenCalledWith("input");
     expect(onClearError).toHaveBeenCalledTimes(1);
 
@@ -163,7 +165,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
         os="mac"
         theme="light"
         mode="cancelled"
-        workspaceInput="hq"
+        workspaceInput="acme"
         onModeChange={onModeChange}
         onClearError={onClearError}
         onStartSignIn={onStartSignIn}
@@ -187,7 +189,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
         os="win"
         theme="light"
         mode="input"
-        workspaceInput="hq"
+        workspaceInput="acme"
         onStartSignIn={onStartSignIn}
         onReopenBrowser={onReopenBrowser}
         onCancelSignIn={onCancelSignIn}
@@ -208,7 +210,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
         os="win"
         theme="light"
         mode="input"
-        workspaceInput="hq"
+        workspaceInput="acme"
         onStartSignIn={onStartSignIn}
         onReopenBrowser={onReopenBrowser}
         onCancelSignIn={onCancelSignIn}
@@ -258,8 +260,8 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
       <OnboardingConnectView
         os="mac"
         theme="light"
-        workspaceHost="artifacts.leourbina.com"
-        mcpUrl="https://artifacts.leourbina.com/mcp"
+        workspaceHost="artifacts.example.com"
+        mcpUrl="https://artifacts.example.com/mcp"
         selectedFolderPath="~/Documents/Q4 Board"
         connectors={sampleConnectors}
         onConnect={onConnect}
@@ -290,8 +292,8 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
       <OnboardingConnectView
         os="win"
         theme="dark"
-        workspaceHost="artifacts.leourbina.com"
-        mcpUrl="https://artifacts.leourbina.com/mcp"
+        workspaceHost="artifacts.example.com"
+        mcpUrl="https://artifacts.example.com/mcp"
         selectedFolderPath={null}
         connectors={sampleConnectors.map((c) => ({ ...c, detected: false }))}
         onConnect={onConnect}
@@ -306,11 +308,11 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
       screen.getByText("No desktop AI apps found on this computer"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("https://artifacts.leourbina.com/mcp"),
+      screen.getByText("https://artifacts.example.com/mcp"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
     expect(onCopyMcpUrl).toHaveBeenCalledWith(
-      "https://artifacts.leourbina.com/mcp",
+      "https://artifacts.example.com/mcp",
     );
     fireEvent.click(screen.getByRole("button", { name: "Re-detect apps" }));
     expect(onRedetect).toHaveBeenCalledTimes(1);
@@ -323,8 +325,8 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
       <OnboardingConnectView
         os="win"
         theme="dark"
-        workspaceHost="artifacts.leourbina.com"
-        mcpUrl="https://artifacts.leourbina.com/mcp"
+        workspaceHost="artifacts.example.com"
+        mcpUrl="https://artifacts.example.com/mcp"
         selectedFolderPath={null}
         connectors={sampleConnectors}
         onConnect={onConnect}
@@ -347,8 +349,8 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
       <OnboardingConnectView
         os="mac"
         theme="light"
-        workspaceHost="artifacts.leourbina.com"
-        mcpUrl="https://artifacts.leourbina.com/mcp"
+        workspaceHost="artifacts.example.com"
+        mcpUrl="https://artifacts.example.com/mcp"
         selectedFolderPath="~/Documents/Q4 Board"
         connectors={connectors}
         onConnect={vi.fn()}

@@ -68,8 +68,8 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     const openedExternal: string[] = [];
 
     const mgr = createTabManager({
-      homeUrl: "https://artifacts.leourbina.com/",
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      homeUrl: "https://artifacts.example.com/",
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       localPreviewOrigin: "http://127.0.0.1:49152",
       openExternal: (url) => openedExternal.push(url),
       createView: (prefs) => {
@@ -159,7 +159,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
           prevented = true;
         },
       },
-      "https://artifacts.leourbina.com/settings",
+      "https://artifacts.example.com/settings",
     );
     expect(prevented).toBe(true);
     expect(mgr.closeTab(localTab.id)).toBe(true);
@@ -171,8 +171,8 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     let nextId = 1;
 
     const mgr = createTabManager({
-      homeUrl: "https://artifacts.leourbina.com/",
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      homeUrl: "https://artifacts.example.com/",
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       openExternal: () => {},
       createView: (prefs) => new FakeView(prefs),
       scheduleTimer: (fn, delayMs) => {
@@ -188,7 +188,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     const openedIds: string[] = [];
     for (let i = 1; i <= 7; i++) {
       const tab = mgr.openTab(
-        `https://artifacts.leourbina.com/a/doc_${i}`,
+        `https://artifacts.example.com/a/doc_${i}`,
         `Doc ${i}`,
       );
       openedIds.push(tab.id);
@@ -265,8 +265,8 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     let nowMs = 10_000;
 
     createTabManager({
-      homeUrl: "https://artifacts.leourbina.com/",
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      homeUrl: "https://artifacts.example.com/",
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       openExternal: (url) => openedExternal.push(url),
       createView: (prefs) => {
         const v = new FakeView(prefs);
@@ -329,17 +329,17 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     );
 
     // Once allowed origins include the custom server, navigateHome updates Home view & activates it.
-    allowed.push("https://artifacts.leourbina.com");
-    const updated = mgr.navigateHome("https://artifacts.leourbina.com/");
+    allowed.push("https://artifacts.example.com");
+    const updated = mgr.navigateHome("https://artifacts.example.com/");
     expect(updated.id).toBe("tab_home");
-    expect(updated.url).toBe("https://artifacts.leourbina.com/");
+    expect(updated.url).toBe("https://artifacts.example.com/");
     expect(mgr.getTabBarSnapshot().homeTab.url).toBe(
-      "https://artifacts.leourbina.com/",
+      "https://artifacts.example.com/",
     );
     expect(mgr.getTabBarSnapshot().activeTabId).toBe("tab_home");
     expect(createdViews[0]?.loadedUrls).toEqual([
       "https://open-artifacts.app/",
-      "https://artifacts.leourbina.com/",
+      "https://artifacts.example.com/",
     ]);
   });
 });
