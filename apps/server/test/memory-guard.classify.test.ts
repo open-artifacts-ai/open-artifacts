@@ -68,6 +68,9 @@ const idPaths = (schema: Z, prefix = "", depth = 0): string[] => {
 /** Id-like input fields that name no artifact the tool writes, with the reason. */
 const IGNORED_ID_FIELDS: Record<string, string> = {
   "add_comment.ask.options.id": "the id of an answer option, not an artifact",
+  "design_create.pages.id": "a page in the new Design",
+  "design_create.pages.boards.id": "an artboard in the new Design",
+  "design_create.pages.boards.elements.id": "a layer in the new Design",
   "design_apply.changes.value.id":
     "a page id inside the target Design's layout, not an artifact",
   "design_apply.changes.value.boards.id":
@@ -212,8 +215,21 @@ describe("memory guard tool classification (#1218)", () => {
 });
 
 it("classifies Design creates separately from existing-artifact writes and reads", () => {
-  expect(MEMORY_GUARD_TOOLS.design_create).toHaveProperty("exempt");
-  expect(MEMORY_GUARD_ROUTES["POST /api/v1/design"]).toHaveProperty("exempt");
+  expect(
+    memoryTargets("tool", "design_create", { input: { folderId: "folder" } }),
+  ).toEqual(["folder"]);
+  expect(
+    memoryTargets("route", "POST /api/v1/design", {
+      body: { folderId: "folder" },
+    }),
+  ).toEqual(["folder"]);
+  expect(MEMORY_GUARD_TOOLS.design_create).toHaveProperty("folderPaths", [
+    "folderPath",
+  ]);
+  expect(MEMORY_GUARD_ROUTES["POST /api/v1/design"]).toHaveProperty(
+    "folderPaths",
+    ["body.folderPath"],
+  );
   expect(READ_TOOLS.has("design_inspect")).toBe(true);
   expect(MEMORY_GUARD_TOOLS).not.toHaveProperty("design_inspect");
   for (const name of ["design_apply", "design_undo"]) {
@@ -234,6 +250,7 @@ it("classifies Design creates separately from existing-artifact writes and reads
 /** The body schema of each body-targeted route; a body target with no entry fails. */
 const BODY_SCHEMAS: Record<string, Z> = {
   "POST /api/v1/artifacts": PublishInputSchema,
+  "POST /api/v1/design": schemaOf("design_create"),
   "POST /api/v1/artifacts/:id/attachments": AttachArtifactInputSchema,
   "POST /api/v1/uploads": schemaOf("create_upload"),
   "PUT /api/v1/artifacts/:id/ask-slots/:key": PlaceAskBodySchema,
@@ -283,6 +300,7 @@ describe("memory guard route classification (#1218)", () => {
     // find it spent and answer 400. Map each body-target route to its source.
     const SOURCE: Record<string, string> = {
       "POST /api/v1/artifacts": artifacts,
+      "POST /api/v1/design": artifacts,
       "POST /api/v1/artifacts/:id/attachments": attachments,
       "PUT /api/v1/artifacts/:id/ask-slots/:key": comments,
       "POST /api/v1/artifacts/:id/comments/:threadId/comments/:commentId/withdraw":

@@ -632,6 +632,9 @@ export const DesignCreateSchema = z
     requestId: Revision,
     title: z.string().trim().min(1).max(160),
     spaceId: z.string().refine(isId).optional(),
+    folderId: z.string().refine(isId).optional(),
+    folderPath: z.string().max(500).optional(),
+    autoFile: z.boolean().optional(),
     template: z.enum(["sample", "blank"]).optional(),
     styles: DesignStylesSchema.optional(),
     pages: z

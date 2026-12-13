@@ -56,7 +56,7 @@ struct OpenArtifactsApp: App {
             onWorkspaceChange: { Task { await workspaceChanged() } }
           )
           .environment(studio)
-          .id(studio.workspaceOrigin)
+          .id(ObjectIdentifier(studio))
         } else if !checkedSession {
           ProgressView()
         } else {
@@ -97,11 +97,11 @@ struct OpenArtifactsApp: App {
     if reload { await workspaceStore.load() }
     defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
-          (try? await credentialStore.load(for: ws.address.origin)) != nil else {
+          let credential = try? await credentialStore.load(for: ws.address.origin),
+          credential.webSession?.isValid(for: ws.address) == true else {
       studio = nil
       return
     }
-    if studio?.workspaceOrigin == ws.address.origin { return }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
     let creds = credentialStore
     let origin = ws.address.origin
@@ -113,6 +113,7 @@ struct OpenArtifactsApp: App {
         try? await creds.load(for: origin)?.accessToken
       }
     )
+    await PushRegistrar.shared.refreshEnrollment(client)
   }
 
   @MainActor
@@ -211,7 +212,7 @@ struct TabShell: View {
       // Demo screenshots show the DoR's inbox state: the first ask's option picked.
       if LaunchOptions.demoMode, tab == .inbox {
         if inbox.state != .loaded { await inbox.load() }
-        inbox.pick(itemId: "i-dor-ask", optionId: "ready")
+        inbox.pick(itemId: "ask:c-dor-ask", optionId: "ready")
       }
       #endif
     }

@@ -56,6 +56,7 @@ import {
 } from "../../services/folder-read.js";
 import {
   isFoldersEnabled,
+  isProjectLinksEnabled,
   makeFolder,
   renameFolder,
   restoreFolder,
@@ -178,12 +179,27 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     "design_create",
     toolConfig("design_create", sp),
     (input) =>
-      guard(async () =>
-        ok(
+      guard(async () => {
+        if (
+          (input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined) &&
+          !(await isProjectLinksEnabled(env, t.caller, t.exec))
+        )
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text" as const,
+                text: "Project filing for Designs is not enabled on this instance.",
+              },
+            ],
+          };
+        return ok(
           "Created Design",
           await createDesign(env, t.caller, input, t.agentNow(), t.exec),
-        ),
-      ),
+        );
+      }),
   );
   server.registerTool(
     "design_inspect",
@@ -828,7 +844,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
-        const r = await suggestFolders(env, caller, input);
+        // #4591: rank the linked project folder first, by the VERIFIED bus namespace.
+        const ns = t.agentNow()?.identity?.namespace;
+        const r = await suggestFolders(
+          env,
+          caller,
+          input,
+          ns !== undefined &&
+            (await isProjectLinksEnabled(t.env, t.caller, t.exec))
+            ? { linkedNamespace: ns }
+            : {},
+        );
         const top = r.suggestions[0];
         const summary = top
           ? `Suggested ${plural(r.suggestions.length, "folder")}: top match "${top.path}" (${top.folder.id}, score ${top.score})`

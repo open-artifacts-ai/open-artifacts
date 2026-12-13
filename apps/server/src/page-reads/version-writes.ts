@@ -932,6 +932,29 @@ export async function publishNative(
       input.visibility,
     );
   }
+  // #4591: a new page from a linked project files into that project's folder
+  // when no explicit folder was given (folderId and folderPath win above) and
+  // before autoFile. The namespace is the bus link's PROVEN identity on this
+  // call (agent.identity, set only from a verified link proof), never a field
+  // the request supplied. A trashed, sealed or unwritable folder is "no link":
+  // the page falls through to autoFile or Unfiled. A new version (id given) is
+  // not `create`, so it never moves a page.
+  if (
+    create &&
+    inFolder === null &&
+    !opts.sealedFolderId &&
+    spaceId === user.id &&
+    !attachIntent &&
+    agent?.identity?.namespace
+  ) {
+    const { isProjectLinksEnabled, linkedFolderFor } = await import(
+      "../services/folders.js"
+    );
+    if (await isProjectLinksEnabled(env, callerOf(user), ctx)) {
+      const linked = await linkedFolderFor(env, user, agent.identity.namespace);
+      if (linked) inFolder = linked.id;
+    }
+  }
   // #1499 Slice 2A: opt-in smart auto-filing into the best matching non-sealed
   // folder in `spaceId` when no explicit folder was provided. Never files into
   // sealed folders; gracefully stays at root if no confident match exists.

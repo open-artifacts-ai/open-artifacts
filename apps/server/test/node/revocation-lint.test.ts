@@ -169,6 +169,10 @@ const WIDENS: Readonly<Record<string, string>> = {
   // #1499: member erase deletes a person's sealed folders. A sealed folder
   // takes no share row (the writers refuse it), so the delete closes no one.
   "page-reads/sealed.ts:purgeSealed": "sealed folders hold no share rows",
+  // #4591: the UPDATE itself requires no previous folder and rejects
+  // shared destinations. No inherited grant can be lost.
+  "page-reads/folder-project-links.ts:backfillProjectLink":
+    "unfiled pages only, same personal space, direct shares unchanged",
   // P3 T10: the transfer successor predicate reads restricted_* (no write).
   "services/spaces.ts:SUCCESSOR": "a read: the successor predicate",
   // #1499 PR 4: read-only SQL fragments that inspect user status/restrictions

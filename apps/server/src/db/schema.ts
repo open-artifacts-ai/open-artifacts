@@ -1197,6 +1197,30 @@ export const streamKeyRequests = sqliteTable("stream_key_requests", {
   claimedAt: integer("claimed_at"),
 });
 
+// #4591: a folder linked to an agent project (a verified bus namespace) so new
+// pages from it file automatically (migration 0107). N namespaces to one
+// folder; one folder per namespace per user.
+export const folderProjectLinks = sqliteTable(
+  "folder_project_links",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    namespace: text("namespace").notNull(),
+    folderId: text("folder_id")
+      .notNull()
+      .references(() => folders.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+  },
+  (t) => [
+    uniqueIndex("folder_project_links_user_namespace_unique").on(
+      t.userId,
+      t.namespace,
+    ),
+    index("folder_project_links_folder_idx").on(t.folderId),
+  ],
+);
+
 // #1291 the bus: one row per machine a member approved through the device
 // flow. token_hash is the sha256 of its bus-only `oa_machine_...` token (the
 // token itself is never stored). Revoked rows stay (revoked_at) so the

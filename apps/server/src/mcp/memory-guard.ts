@@ -85,11 +85,11 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
     folderPaths: ["folderPath"],
     spaceField: "spaceId",
   },
-  // Creates a fresh server-owned artifact id; never updates an existing one.
-  // Revisit the create exemption when sealed-folder targets are introduced.
+  // Design creates can name an explicit folder, just like publishing.
   design_create: {
-    exempt:
-      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+    targets: ["folderId"],
+    folderPaths: ["folderPath"],
+    spaceField: "spaceId",
   },
   design_apply: { targets: ["id"] },
   design_undo: { targets: ["id"] },
@@ -199,8 +199,9 @@ export const MEMORY_GUARD_ROUTES: Readonly<Record<string, MemoryGuardEntry>> = {
     spaceField: "body.spaceId",
   },
   "POST /api/v1/design": {
-    exempt:
-      "create mode; allocates a fresh artifact id, never updates an existing artifact",
+    targets: ["body.folderId"],
+    folderPaths: ["body.folderPath"],
+    spaceField: "body.spaceId",
   },
   "POST /api/v1/artifacts/:id/design": { targets: ID },
   "POST /api/v1/artifacts/:id/design/undo": { targets: ID },

@@ -301,6 +301,13 @@ export {
   putFolderShare,
 } from "./folder-shares.js";
 export {
+  backfillProjectLink,
+  deleteProjectLink,
+  linkedFolderFor,
+  listProjectLinks,
+  putProjectLink,
+} from "./folder-project-links.js";
+export {
   AUTO_FILE_MIN_SCORE,
   deriveSuggestedFolderName,
   resolveFolderPath,
@@ -406,3 +413,5 @@ export { docImageExists, getDocImage, uploadDocImage } from "./doc-images.js";
 
 export { ownsRealPage } from "./owner-pages.js";
 export { enqueueXShare, serveXShare, xShareSummary } from "./xshare.js";
+
+export { readDocState } from "./doc-state.js";

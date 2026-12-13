@@ -145,6 +145,12 @@ export const APP_COMMAND_PALETTE_FLAG = "app.command_palette" as const;
 export const REFERRAL_INVITES_FLAG = "billing.referral_invites" as const;
 /** Runtime flag key for swipe left to snooze on Inbox and For you rows (#4554). */
 export const INBOX_SWIPE_SNOOZE_FLAG = "inbox.swipe_snooze" as const;
+/**
+ * Runtime flag key for linking folders to agent projects (bus namespaces) so
+ * new pages file automatically (#4591). Off, filing is unchanged and the
+ * `/api/v1/folder-project-links` routes 404 (fail closed).
+ */
+export const FOLDER_PROJECT_LINKS_FLAG = "folders.project_links" as const;
 
 /** Runtime flag key for HTML Artboards in Design (#4246). Needs `design.enabled` too. */
 export const DESIGN_HTML_ARTBOARDS_FLAG = "design.html_artboards" as const;
@@ -187,6 +193,7 @@ export const RUNTIME_FLAGS = [
   APP_COMMAND_PALETTE_FLAG,
   REFERRAL_INVITES_FLAG,
   INBOX_SWIPE_SNOOZE_FLAG,
+  FOLDER_PROJECT_LINKS_FLAG,
 ] as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[number];
@@ -254,6 +261,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [APP_COMMAND_PALETTE_FLAG]: false,
   [REFERRAL_INVITES_FLAG]: false,
   [INBOX_SWIPE_SNOOZE_FLAG]: false,
+  [FOLDER_PROJECT_LINKS_FLAG]: false,
 };
 
 /**
@@ -300,6 +308,7 @@ export const RuntimeFlagsSchema = z.object({
   [APP_COMMAND_PALETTE_FLAG]: z.boolean().default(false),
   [REFERRAL_INVITES_FLAG]: z.boolean().default(false),
   [INBOX_SWIPE_SNOOZE_FLAG]: z.boolean().default(false),
+  [FOLDER_PROJECT_LINKS_FLAG]: z.boolean().default(false),
 });
 
 /** `key` names a runtime flag. */
@@ -482,6 +491,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [APP_COMMAND_PALETTE_FLAG]: { tier: "internal" },
   [REFERRAL_INVITES_FLAG]: { tier: "internal" },
   [INBOX_SWIPE_SNOOZE_FLAG]: { tier: "internal" },
+  [FOLDER_PROJECT_LINKS_FLAG]: { tier: "internal" },
 };
 
 /** The flag's tier, after graduation: a beta flag compiled on is `ga`. */

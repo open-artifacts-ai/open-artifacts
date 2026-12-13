@@ -35,8 +35,9 @@ public actor APIClient {
     try await get("/api/v1/me")
   }
 
-  public func inbox(cursor: String? = nil) async throws -> InboxResponse {
+  public func inbox(cursor: String? = nil, unreadOnly: Bool = false) async throws -> InboxResponse {
     var queryItems: [URLQueryItem] = []
+    if unreadOnly { queryItems.append(URLQueryItem(name: "unread", value: "1")) }
     if let cursor {
       queryItems.append(URLQueryItem(name: "cursor", value: cursor))
     }
@@ -84,6 +85,19 @@ public actor APIClient {
     return try await get(
       "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/content-url", queryItems: queryItems
     )
+  }
+
+  public func readerSource(artifactId: String) async throws -> ReaderSource {
+    guard let session = try await credentialStore.load(for: workspace.origin)?.webSession,
+          session.isValid(for: workspace) else { throw APIError.unauthorized }
+    // /content-url mints a frame URL. Its origin is the only external frame
+    // we allow. Loading __view as a top-level document redirects to /a/:id.
+    let minted = try await contentURL(artifactId: artifactId)
+    guard let content = URL(string: minted.url), content.scheme == "https",
+          let host = content.host, !host.isEmpty, content.user == nil, content.password == nil,
+          let viewer = URL(string: "\(workspace.origin)/a/\(try Self.pathSegment(artifactId))/full")
+    else { throw APIError.networkError("Invalid content URL") }
+    return .viewer(try ReaderPage(url: viewer, content: content, session: session))
   }
 
   public func folders(cursor: String? = nil) async throws -> FolderListPage {
@@ -155,15 +169,105 @@ public actor APIClient {
 
   /// Register this iPhone for push. 404 means `mobile.apns_push` is off.
   public func registerApnsDevice(_ body: ApnsRegisterBody) async throws -> ApnsRegistrationResult {
+    guard let credential = try await credentialStore.load(for: workspace.origin) else {
+      throw APIError.unauthorized
+    }
+    let result = try await enroll(body, credential: credential)
+    if case .registered = result, let tokenId = credential.tokenId {
+      let optIn = PushOptIn(origin: workspace.origin)
+      optIn.clear()
+      if let userId = try? await me().user.id, !userId.isEmpty,
+         let current = try? await credentialStore.load(for: workspace.origin),
+         current.tokenId == tokenId {
+        optIn.remember(userId)
+      }
+    }
+    return result
+  }
+
+  /// A new PAT has no device binding yet. Confirm the same workspace member
+  /// opted in before sending this phone's token to the workspace again.
+  public func refreshApnsDevice(_ body: ApnsRegisterBody) async throws {
+    guard let credential = try await credentialStore.load(for: workspace.origin),
+          let tokenId = credential.tokenId,
+          credential.webSession?.isValid(for: workspace) == true else { return }
+    if PushRegistration(origin: workspace.origin, tokenId: tokenId).id == nil {
+      let optIn = PushOptIn(origin: workspace.origin)
+      guard optIn.exists else { return }
+      let userId = try await me().user.id
+      guard optIn.matches(userId),
+            try await credentialStore.load(for: workspace.origin)?.tokenId == tokenId else { return }
+    }
+    _ = try await enroll(body, credential: credential)
+  }
+
+  private func enroll(
+    _ body: ApnsRegisterBody, credential: OAuthCredential
+  ) async throws -> ApnsRegistrationResult {
     do {
-      let (data, _) = try await authenticatedRequest(
-        path: "/api/v1/me/push/apns", method: "POST", body: try JSONEncoder().encode(body)
+      let (data, response) = try await sendRequest(
+        path: "/api/v1/me/push/apns", queryItems: [], method: "POST",
+        body: try JSONEncoder().encode(body), token: credential.accessToken
       )
+      try mapStatusError(response.statusCode)
       struct Created: Decodable { let id: String }
-      return .registered(id: try Self.decode(Created.self, data).id)
+      let id = try Self.decode(Created.self, data).id
+      if let tokenId = credential.tokenId {
+        let registration = PushRegistration(origin: workspace.origin, tokenId: tokenId)
+        registration.save(id)
+        // Sign-out could have won the race while the registration was in flight.
+        if try await credentialStore.load(for: workspace.origin)?.tokenId != tokenId {
+          registration.clear()
+          try await unregisterDevice(id, token: credential.accessToken)
+          throw APIError.unauthorized
+        }
+      }
+      return .registered(id: id)
     } catch APIError.notFound {
       return .unavailable
     }
+  }
+
+  public func hasPushRegistration() async -> Bool {
+    await registeredApnsDeviceId() != nil
+  }
+
+  public func hasPushOptIn() async -> Bool {
+    await hasPushRegistration() || PushOptIn(origin: workspace.origin).exists
+  }
+
+  public func registeredApnsDeviceId() async -> String? {
+    guard let tokenId = try? await credentialStore.load(for: workspace.origin)?.tokenId else { return nil }
+    return PushRegistration(origin: workspace.origin, tokenId: tokenId).id
+  }
+
+  private func unregisterDevice(_ id: String, token: String) async throws {
+    let (_, response) = try await sendRequest(
+      path: "/api/v1/me/push/apns/\(try Self.pathSegment(id))", queryItems: [],
+      method: "DELETE", body: nil, token: token
+    )
+    if response.statusCode != 404 { try mapStatusError(response.statusCode) }
+  }
+
+  /// Local sign-out already completed. Never load a later login's credentials.
+  func endRegistration(_ credential: OAuthCredential) async {
+    if let session = credential.webSession, session.isValid(for: workspace) {
+      _ = try? await sendRequest(
+        path: "/auth/logout", queryItems: [], method: "POST",
+        body: nil, token: credential.accessToken, session: session
+      )
+    }
+    guard let tokenId = credential.tokenId, let segment = try? Self.pathSegment(tokenId) else { return }
+    let registration = PushRegistration(origin: workspace.origin, tokenId: tokenId)
+    if let id = registration.id {
+      registration.clear()
+      try? await unregisterDevice(id, token: credential.accessToken)
+    }
+    // A disabled APNs endpoint must not prevent revocation of this install's PAT.
+    _ = try? await sendRequest(
+      path: "/api/v1/tokens/\(segment)", queryItems: [], method: "DELETE",
+      body: nil, token: credential.accessToken
+    )
   }
 
   /// This account's registered iPhones; nil when push for iPhone is off (404).
@@ -233,10 +337,25 @@ public actor APIClient {
       throw APIError.unauthorized
     }
 
+    // APNs enrollment is tied to this installation's personal token. For
+    // everything else keep browser attribution, including comments and picks.
+    let session: WorkspaceSession?
+    if path == "/api/v1/me/push/apns" {
+      session = nil
+    } else {
+      guard let cookie = credential.webSession, cookie.isValid(for: workspace) else {
+        throw APIError.unauthorized
+      }
+      session = cookie
+    }
     let (data, response) = try await sendRequest(
-      path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken
+      path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken, session: session
     )
 
+    if session != nil {
+      try mapStatusError(response.statusCode)
+      return (data, response)
+    }
     if response.statusCode == 401 {
       let refreshed = try await attemptTokenRefresh(credential: credential)
       if let refreshed {
@@ -261,7 +380,7 @@ public actor APIClient {
     queryItems: [URLQueryItem],
     method: String,
     body: Data?,
-    token: String
+    token: String, session: WorkspaceSession? = nil
   ) async throws -> (Data, HTTPURLResponse) {
     guard var components = URLComponents(string: "\(workspace.origin)\(path)") else {
       throw APIError.networkError("Invalid URL: \(workspace.origin)\(path)")
@@ -275,7 +394,12 @@ public actor APIClient {
 
     var request = URLRequest(url: url)
     request.httpMethod = method
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    if let session {
+      request.setValue(session.header, forHTTPHeaderField: "Cookie")
+      if method != "GET" { request.setValue("1", forHTTPHeaderField: "X-OA-Request") }
+    } else {
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if let body {
       request.httpBody = body
