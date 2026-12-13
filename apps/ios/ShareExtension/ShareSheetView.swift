@@ -48,7 +48,9 @@ final class ShareModel {
     }
     await store.load()
     var signedIn: [Workspace] = []
-    for ws in await store.all where (try? await credentials.load(for: ws.address.origin)) != nil {
+    for ws in await store.all {
+      guard let credential = try? await credentials.load(for: ws.address.origin),
+            credential.webSession?.isValid(for: ws.address) == true else { continue }
       signedIn.append(ws)
     }
     workspaces = signedIn

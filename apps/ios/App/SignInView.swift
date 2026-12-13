@@ -8,6 +8,7 @@ struct SignInView: View {
   let workspaceStore: WorkspaceStore
   let onSignIn: () -> Void
 
+  @Environment(\.webAuthenticationSession) private var browser
   @State private var addressText = ""
   @State private var errorMessage: String?
   @State private var isLoading = false
@@ -30,6 +31,7 @@ struct SignInView: View {
           TextField("team.open-artifacts.app", text: $addressText)
             .textFieldStyle(.roundedBorder)
             .keyboardType(.URL)
+            .disabled(isLoading)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .padding(.horizontal)
@@ -59,6 +61,7 @@ struct SignInView: View {
         Spacer()
       }
       .navigationBarTitleDisplayMode(.inline)
+      .interactiveDismissDisabled(isLoading)
     }
   }
 
@@ -70,11 +73,16 @@ struct SignInView: View {
       defer { isLoading = false }
       do {
         let address = try WorkspaceAddress(raw: addressText)
-        let _ = address
-        // In production, this would launch ASWebAuthenticationSession
-        // with DesktopAuthClient to handle the PKCE flow.
-        // For now, this is a placeholder for the full sign-in flow.
-        errorMessage = nil
+        let attempt = WorkspaceSignIn(address: address)
+        let callback = try await browser.authenticate(
+          using: await attempt.authorizationURL, callbackURLScheme: "open-artifacts"
+        )
+        try await attempt.complete(callback: callback, store: workspaceStore)
+        onSignIn()
+      } catch ASWebAuthenticationSessionError.canceledLogin {
+        return
+      } catch is OAuthClientError {
+        errorMessage = "Couldn’t connect. Check that this workspace supports app sign-in and try again."
       } catch {
         errorMessage = error.localizedDescription
       }
