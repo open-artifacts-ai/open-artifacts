@@ -10,7 +10,7 @@ final class LaunchTests: XCTestCase {
 
     let field = app.textFields.firstMatch
     XCTAssertTrue(field.waitForExistence(timeout: 20), "Fresh launch must reach workspace sign-in")
-    let signIn = app.buttons["Sign In"]
+    let signIn = app.buttons["Continue"]
     XCTAssertTrue(signIn.waitForExistence(timeout: 5))
     XCTAssertFalse(signIn.isEnabled)
     let initial = XCTAttachment(screenshot: app.screenshot())
@@ -20,9 +20,8 @@ final class LaunchTests: XCTestCase {
 
     field.tap()
     field.typeText("http://artifacts.example.com")
-    XCTAssertTrue(signIn.isEnabled)
-    signIn.tap()
-    XCTAssertTrue(app.staticTexts["HTTPS is required"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.staticTexts["Workspace address must use HTTPS."].waitForExistence(timeout: 5))
+    XCTAssertFalse(signIn.isEnabled)
     let error = XCTAttachment(screenshot: app.screenshot())
     error.name = "HTTP rejected"
     error.lifetime = .keepAlways

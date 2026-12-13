@@ -99,8 +99,14 @@ public enum Presentation {
     }
   }
 
-  /// "Doc · 12m ago" under a library card.
+  /// "Doc · 12m ago" under a library card. A deck shows its version in
+  /// place of the time ("Slides · v4"): the DoR draws exactly that for its
+  /// one deck and states no rule, so this is the narrowest rule that
+  /// reproduces the drawing.
   public static func artifactMeta(_ a: ArtifactSummary, now: Date = Date()) -> String {
+    if a.format.lowercased() == "slides", a.currentVersion > 0 {
+      return "\(formatLabel(a.format)) · v\(a.currentVersion)"
+    }
     let time = relativeTime(a.updatedAt, now: now)
     return time.isEmpty ? formatLabel(a.format) : "\(formatLabel(a.format)) · \(time)"
   }

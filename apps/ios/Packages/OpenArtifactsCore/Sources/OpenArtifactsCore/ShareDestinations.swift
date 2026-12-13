@@ -10,6 +10,18 @@ public struct ShareDestinations: Sendable {
   public private(set) var target: ArtifactSummary?
   public private(set) var revision = UUID()
   public private(set) var loaded = false
+  public private(set) var foldersFailed = false
+  public private(set) var pagesFailed = false
+
+  public var newArtifact: ShareDestination? {
+    guard loaded else { return nil }
+    return .init(mode: .newArtifact(folderId: folder?.id))
+  }
+
+  public var attachment: ShareDestination? {
+    guard loaded, let target else { return nil }
+    return .init(mode: .attach(toArtifactId: target.id))
+  }
 
   public init() {}
 
@@ -19,10 +31,14 @@ public struct ShareDestinations: Sendable {
     return revision
   }
 
-  public mutating func finish(_ request: UUID, folders: [Folder], pages: [ArtifactSummary]) {
+  /// A failed fetch is distinct from a successful empty list. New pages can
+  /// still be saved unfiled even if the folders request failed.
+  public mutating func finish(_ request: UUID, folders: [Folder]?, pages: [ArtifactSummary]?) {
     guard request == revision, workspace != nil, !loaded else { return }
-    self.folders = folders
-    self.pages = pages
+    foldersFailed = folders == nil
+    pagesFailed = pages == nil
+    self.folders = folders ?? []
+    self.pages = pages ?? []
     loaded = true
   }
 

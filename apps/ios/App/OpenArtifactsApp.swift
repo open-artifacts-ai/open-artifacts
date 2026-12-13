@@ -6,8 +6,16 @@ import UIKit
 
 /// Launch arguments for the simulator walkthrough and screenshots:
 /// `-OADemoMode YES` runs on the DoR's demo workspace (no sign-in), and
-/// `-OADemoScreen inbox|library|folder|reader|sheet|voice|settings|share|share-attach|share-saved`
-/// opens a screen.
+/// `-OADemoScreen <name>` opens one of the DoR's drawn states:
+///
+///     signin | signin-switcher | signin-error
+///     inbox | inbox-swipe | inbox-empty
+///     library | folder | settings
+///     reader | sheet
+///     voice | voice-review | voice-denied
+///     share | share-attach | share-dest-error | share-note-error | share-saved
+///
+/// Demo mode supplies data and state only; every screen is the real view.
 enum LaunchOptions {
   /// Debug builds only: a Release build can never boot into demo data.
   static var demoMode: Bool {
@@ -20,20 +28,41 @@ enum LaunchOptions {
   static var demoScreen: String { UserDefaults.standard.string(forKey: "OADemoScreen") ?? "inbox" }
 }
 
+/// What the app root presents over any screen: the workspace switcher and
+/// the add-workspace sign-in.
+@MainActor
+@Observable
+final class AppRouter {
+  var switcherShown = false
+  var addingWorkspace = false
+  /// Open asks per workspace id, for the switcher's amber pills.
+  var askCounts: [String: Int] = [:]
+}
+
 @main
 struct OpenArtifactsApp: App {
   @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @State private var workspaceStore: WorkspaceStore
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
+  @State private var router: AppRouter
   private let credentialStore: any CredentialStore
 
   init() {
+    let router = AppRouter()
+    _router = State(initialValue: router)
     if LaunchOptions.demoMode {
       let creds = InMemoryCredentialStore()
       credentialStore = creds
-      _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds, persistence: InMemoryWorkspaceListPersistence()))
-      _studio = State(initialValue: Self.demoEnvironment())
+      // The DoR's two signed-in workspaces; the first is active.
+      let workspaces = DemoDataSource.workspaces.compactMap { ws in
+        (try? WorkspaceAddress(raw: ws.host)).map { Workspace(id: ws.host, address: $0, displayName: ws.name) }
+      }
+      _workspaceStore = State(initialValue: WorkspaceStore(credentialStore: creds, workspaces: workspaces))
+      router.askCounts = Dictionary(uniqueKeysWithValues: DemoDataSource.workspaces.map { ($0.host, $0.asks) })
+      router.switcherShown = LaunchOptions.demoScreen == "signin-switcher"
+      _studio = State(initialValue: Self.demoEnvironment(router: router))
+      _checkedSession = State(initialValue: true)
     } else {
       // Shared with the Share Extension through the App Group and Keychain group.
       let creds = AppGroup.credentialStore()
@@ -47,16 +76,14 @@ struct OpenArtifactsApp: App {
   var body: some Scene {
     WindowGroup {
       Group {
-        if let share = Self.demoShare {
+        if let share = demoShare {
           share
+        } else if let signIn = demoSignIn {
+          signIn
         } else if let studio {
-          TabShell(
-            workspaceStore: workspaceStore,
-            initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox",
-            onWorkspaceChange: { Task { await workspaceChanged() } }
-          )
-          .environment(studio)
-          .id(ObjectIdentifier(studio))
+          TabShell(initialScreen: initialScreen)
+            .environment(studio)
+            .id(ObjectIdentifier(studio))
         } else if !checkedSession {
           ProgressView()
         } else {
@@ -65,19 +92,72 @@ struct OpenArtifactsApp: App {
           }
         }
       }
+      // The switcher sits over whatever is on screen: sign-in or the tabs.
+      .oaSheet(isPresented: $router.switcherShown) {
+        WorkspaceSwitcherSheet(
+          workspaceStore: workspaceStore,
+          askCounts: router.askCounts,
+          onChange: { Task { await workspaceChanged() } },
+          onAdd: {
+            router.switcherShown = false
+            router.addingWorkspace = true
+          },
+          onDone: { router.switcherShown = false }
+        )
+      }
+      // "+ Add workspace": the sign-in screen while still signed in.
+      .sheet(isPresented: $router.addingWorkspace) {
+        SignInView(workspaceStore: workspaceStore) {
+          router.addingWorkspace = false
+          Task { await workspaceChanged() }
+        }
+      }
       .tint(OA.accent)
       .task {
-        guard studio == nil else { return }
+        guard !LaunchOptions.demoMode, studio == nil else { return }
         await restoreSession()
+      }
+      .task(id: router.switcherShown) {
+        if router.switcherShown { await loadAskCounts() }
       }
     }
   }
 
-  /// Debug demo only: the share sheet screens (`-OADemoScreen share...`).
-  private static var demoShare: AnyView? {
+  private var initialScreen: String {
     #if DEBUG
-    guard LaunchOptions.demoMode, LaunchOptions.demoScreen.hasPrefix("share") else { return nil }
-    return AnyView(ShareDemoScreen(model: .demo(LaunchOptions.demoScreen)))
+    if LaunchOptions.demoMode { return demoDestination ?? LaunchOptions.demoScreen }
+    #endif
+    return "inbox"
+  }
+
+  /// Debug demo only: the share sheet screens (`-OADemoScreen share...`).
+  #if DEBUG
+  @State private var demoDestination: String?
+  #endif
+  private var demoShare: AnyView? {
+    #if DEBUG
+    guard LaunchOptions.demoMode, demoDestination == nil, LaunchOptions.demoScreen.hasPrefix("share") else { return nil }
+    return AnyView(ShareDemoScreen(model: .demo(
+      LaunchOptions.demoScreen, close: { demoDestination = "library" },
+      openInApp: { _ in demoDestination = "reader" }
+    )))
+    #else
+    return nil
+    #endif
+  }
+
+  /// Debug demo only: the real sign-in screen in one of the DoR's states
+  /// (`-OADemoScreen signin | signin-switcher | signin-error`).
+  private var demoSignIn: AnyView? {
+    #if DEBUG
+    guard LaunchOptions.demoMode, demoDestination == nil, LaunchOptions.demoScreen.hasPrefix("signin") else { return nil }
+    let unreachable = "https://artifacts.internal.local"
+    let initial: SignInView.InitialState = LaunchOptions.demoScreen == "signin-error"
+      ? .init(address: unreachable, failure: .unreachable(url: unreachable))
+      : .init(address: "artifacts.example.com")
+    return AnyView(SignInView(
+      workspaceStore: workspaceStore, initial: initial, onSignIn: { demoDestination = "inbox" }
+    ))
     #else
     return nil
     #endif
@@ -87,7 +167,9 @@ struct OpenArtifactsApp: App {
   /// workspace, or go back to sign-in when none is left.
   @MainActor
   private func workspaceChanged() async {
-    guard !LaunchOptions.demoMode else { return }
+    #if DEBUG
+    if LaunchOptions.demoMode { demoDestination = "inbox"; return }
+    #endif
     await restoreSession(reload: false)
   }
 
@@ -103,116 +185,139 @@ struct OpenArtifactsApp: App {
       return
     }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
-    let creds = credentialStore
     let origin = ws.address.origin
-    studio = StudioEnvironment(
+    let env = StudioEnvironment(
       source: client,
-      workspaceLabel: ws.displayName ?? ws.address.host,
+      // The capsule shows the host even when the workspace has a name.
+      workspaceLabel: ws.address.host,
       workspaceOrigin: origin,
-      thumbnailLoader: ThumbnailLoader(origin: origin) {
-        try? await creds.load(for: origin)?.accessToken
-      }
+      thumbnailLoader: ThumbnailLoader(client: client)
     )
+    env.showWorkspacesAction = { [router] in router.switcherShown = true }
+    studio = env
     await PushRegistrar.shared.refreshEnrollment(client)
   }
 
+  /// The switcher's amber pills: each signed-in workspace's open asks.
   @MainActor
-  static func demoEnvironment() -> StudioEnvironment {
-    let origin = "https://\(DemoDataSource.workspaceLabel)"
-    return StudioEnvironment(
-      source: DemoDataSource(),
-      workspaceLabel: DemoDataSource.workspaceLabel,
-      workspaceOrigin: origin,
-      thumbnailLoader: ThumbnailLoader(origin: origin) { nil }
+  private func loadAskCounts() async {
+    guard !LaunchOptions.demoMode else { return }
+    for ws in await workspaceStore.all {
+      guard (try? await credentialStore.load(for: ws.address.origin)) != nil else { continue }
+      let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
+      if let inbox = try? await client.inbox(cursor: nil) {
+        router.askCounts[ws.id] = inbox.counts.needsYou
+      }
+    }
+  }
+
+  @MainActor
+  static func demoEnvironment(router: AppRouter) -> StudioEnvironment {
+    let screen = LaunchOptions.demoScreen
+    let library = screen == "library" || screen == "settings" || screen.hasPrefix("folder")
+    let host = library ? "acme.open-artifacts.app" : DemoDataSource.workspaceLabel
+    let env = StudioEnvironment(
+      source: DemoDataSource(scenario: .init(demoScreen: screen)),
+      workspaceLabel: host,
+      workspaceOrigin: "https://\(host)",
+      deviceLabel: "this iPhone",
+      thumbnailLoader: ThumbnailLoader(client: nil)
     )
+    env.tab = screen.hasPrefix("inbox") || screen.hasPrefix("signin") ? .inbox : screen == "settings" ? .settings : .library
+    env.showWorkspacesAction = { [router] in router.switcherShown = true }
+    return env
   }
 }
 
-/// The DoR tab bar: Inbox (amber badge), Library, Agents, Settings.
+/// The tabs: Inbox, Library, Agents, Settings. The system tab bar is hidden;
+/// each tab root draws the DoR bar (`StudioTabBar`) as its last row, so a
+/// pushed Reader has none.
 struct TabShell: View {
-  let workspaceStore: WorkspaceStore
-  let onWorkspaceChange: () -> Void
   @Environment(StudioEnvironment.self) private var env
-  @State private var tab: Tab
   @State private var inbox: InboxModel?
   @State private var library: LibraryModel?
   @State private var settings: SettingsModel?
+  private let initialScreen: String
   private let libraryPath: [StudioRoute]
 
-  enum Tab: Hashable { case inbox, library, agents, settings }
-
-  init(workspaceStore: WorkspaceStore, initialScreen: String, onWorkspaceChange: @escaping () -> Void) {
-    self.workspaceStore = workspaceStore
-    self.onWorkspaceChange = onWorkspaceChange
-    _tab = State(initialValue: initialScreen == "inbox" ? .inbox : initialScreen == "settings" ? .settings : .library)
+  init(initialScreen: String) {
+    self.initialScreen = initialScreen
     switch initialScreen {
-    case "folder":
-      libraryPath = [.folder(Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18))]
+    case let screen where screen.hasPrefix("folder") && LaunchOptions.demoMode:
+      let parent = Folder(id: "f-oa", name: "Open Artifacts", createdAt: "", updatedAt: "", itemCount: 18)
+      switch screen {
+      case "folder-leaf", "folder-empty":
+        let leaf = screen == "folder-leaf"
+        let child = Folder(id: leaf ? "f-ios" : "f-desktop", name: leaf ? "iOS" : "Desktop",
+                           parentId: parent.id, createdAt: "", updatedAt: "")
+        libraryPath = [.folder(parent), .folder(child, backTitle: parent.name)]
+      case "folder-long", "folder-error", "folder-folders":
+        let long = screen == "folder-long"
+        let id = long ? "f-long" : screen == "folder-error" ? "f-error" : "f-only"
+        let title = long ? "Acme Platform research and quarterly planning" : parent.name
+        libraryPath = [.folder(Folder(id: id, name: title, createdAt: "", updatedAt: ""))]
+      default:
+        libraryPath = [.folder(parent)]
+      }
     case "reader", "sheet", "voice", "voice-review", "voice-denied":
+      // The voice states anchor the comment to the DoR's highlighted text.
+      let anchored = initialScreen == "voice" || initialScreen == "voice-review"
       libraryPath = [.reader(ReaderTarget(
         artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, backTitle: "Library",
-        openSheet: initialScreen == "sheet", openVoice: initialScreen.hasPrefix("voice")
+        openSheet: initialScreen == "sheet", openVoice: initialScreen.hasPrefix("voice"),
+        voiceAnchor: anchored ? "real-time Docs and collaborative commenting" : nil
       ))]
     default:
       libraryPath = []
     }
-    let item = UITabBarItemAppearance()
-    item.normal.badgeBackgroundColor = UIColor(OA.amberDot)
-    item.normal.badgeTextAttributes = [.foregroundColor: UIColor.white, .font: UIFont.systemFont(ofSize: 10, weight: .bold)]
-    let appearance = UITabBarAppearance()
-    appearance.configureWithDefaultBackground()
-    appearance.stackedLayoutAppearance = item
-    appearance.inlineLayoutAppearance = item
-    appearance.compactInlineLayoutAppearance = item
-    UITabBar.appearance().standardAppearance = appearance
-    UITabBar.appearance().scrollEdgeAppearance = appearance
-    UITabBar.appearance().unselectedItemTintColor = UIColor(OA.muted)
   }
 
   var body: some View {
     @Bindable var env = env
-    TabView(selection: $tab) {
+    TabView(selection: $env.tab) {
       Group {
         if let inbox { InboxView(model: inbox) } else { Color.clear }
       }
-      .tabItem { Label("Inbox", systemImage: "tray").environment(\.symbolVariants, .none) }
-      .badge(inbox?.badgeCount ?? 0)
-      .tag(Tab.inbox)
+      .toolbar(.hidden, for: .tabBar)
+      .tag(OATab.inbox)
 
       Group {
         if let library { LibraryView(model: library, initialPath: libraryPath) } else { Color.clear }
       }
-      .tabItem { Label("Library", systemImage: "square.grid.2x2").environment(\.symbolVariants, .none) }
-      .tag(Tab.library)
+      .toolbar(.hidden, for: .tabBar)
+      .tag(OATab.library)
 
       PlaceholderTab(title: "Agents", message: "Your agents and their status land in a later slice.")
-        .tabItem { Label("Agents", systemImage: "dot.radiowaves.left.and.right").environment(\.symbolVariants, .none) }
-        .tag(Tab.agents)
+        .toolbar(.hidden, for: .tabBar)
+        .tag(OATab.agents)
 
       Group {
         if let settings { SettingsView(model: settings) } else { Color.clear }
       }
-      .tabItem { Label("Settings", systemImage: "gearshape").environment(\.symbolVariants, .none) }
-      .tag(Tab.settings)
+      .toolbar(.hidden, for: .tabBar)
+      .tag(OATab.settings)
     }
     .tint(OA.accent)
-    .sheet(isPresented: $env.workspacesShown) {
-      WorkspaceSwitcherSheet(workspaceStore: workspaceStore, onChange: onWorkspaceChange)
-    }
     .onAppear {
       if inbox == nil { inbox = InboxModel(source: env.source) }
       if library == nil { library = LibraryModel(source: env.source) }
       if settings == nil { settings = SettingsModel(source: env.settingsSource) }
     }
+    .onChange(of: inbox?.badgeCount ?? 0, initial: true) { _, count in
+      env.inboxBadge = count
+    }
     .task {
       guard let inbox else { return }
       // The Inbox badge shows on every tab, so load it even when another tab opens first.
-      if tab != .inbox, inbox.state == .idle { await inbox.load() }
+      if env.tab != .inbox, inbox.state == .idle { await inbox.load() }
       #if DEBUG
-      // Demo screenshots show the DoR's inbox state: the first ask's option picked.
-      if LaunchOptions.demoMode, tab == .inbox {
+      // Demo screenshots: put the real Inbox into the DoR's drawn state.
+      if LaunchOptions.demoMode, env.tab == .inbox {
         if inbox.state != .loaded { await inbox.load() }
-        inbox.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+        // inbox-needs and inbox-swipe draw the first ask with its first option picked.
+        if initialScreen != "inbox-empty" { inbox.pick(itemId: "ask:c-dor-ask", optionId: "ready") }
+        // inbox-swipe draws the mention row with its swipe actions open.
+        if initialScreen == "inbox-swipe" { inbox.revealedItemId = "i-memo-mention" }
       }
       #endif
     }
@@ -234,6 +339,7 @@ struct PlaceholderTab: View {
       ScrollView {
         StateMessage(systemImage: "hammer", title: "Coming soon", message: message, tint: OA.muted, tintSoft: OA.fill)
       }
+      StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
   }

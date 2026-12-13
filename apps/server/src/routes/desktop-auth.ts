@@ -1,3 +1,4 @@
+import { newMachineLabel, newMachineToken } from "@oa/bus-protocol";
 import { AUTH, DESKTOP_APP_FLAG, newId, newPat } from "@oa/shared";
 import type { Context } from "hono";
 import { getCookie } from "hono/cookie";
@@ -21,9 +22,11 @@ import {
   sessionCookieName,
   signSession,
 } from "../auth/session.js";
+import { busConfigRefusal } from "../bus/cap.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
 import { readCapped } from "../http/body.js";
+import { appOrigin } from "../http/errors.js";
 import { type AppEnv, execCtx } from "../http/middleware.js";
 import {
   checkFormCsrf,
@@ -35,7 +38,8 @@ import {
 import { CONSENT_TEMPLATE } from "../mcp/consent-template.js";
 import { fillTemplate } from "../mcp/template.js";
 import { ipKey } from "../runtime/routes.js";
-import { audit, userActor } from "../services/audit.js";
+import { audit, auditText, userActor } from "../services/audit.js";
+import { busOn, MAX_ACTIVE_MACHINES } from "../services/bus.js";
 import { getSettings } from "../services/members.js";
 import { getUser, getUserWithEpoch } from "../services/users.js";
 import { b64urlEncode, sameKey, sha256Hex } from "../util/crypto.js";
@@ -44,6 +48,39 @@ import type { AppType } from "./index.js";
 
 export const DESKTOP_AUTHORIZE_PATH = "/auth/desktop/authorize";
 export const DESKTOP_TOKEN_PATH = "/auth/desktop/token";
+/**
+ * #4270: the token exchange's optional form field. Present (any value): the
+ * Desktop app asks for this machine to be enrolled on the bus, under this
+ * name (cleaned as the device flow cleans `machine_label`).
+ */
+export const DESKTOP_BUS_MACHINE_LABEL_PARAM = "bus_machine_label";
+
+/**
+ * #4270: `bus_machine` of the token exchange's answer. Exactly what the bus
+ * daemon reads from `machine.json` (packages/bus-daemon/src/config.ts
+ * `Config`), so the app writes it as that file: no `oa-bus install`, no
+ * approval page. `machine_token` is shown once, here; only its hash is kept.
+ */
+export interface DesktopBusMachine {
+  readonly hub: string;
+  readonly machine_id: string;
+  readonly label: string;
+  readonly machine_token: string;
+}
+
+/**
+ * #4270: `bus_machine_error` of the token exchange's answer, when a machine
+ * was asked for and none was made. The sign-in itself still succeeded.
+ * - `unsupported_client`: only the Desktop client enrolls a machine.
+ * - `bus_off`: this instance has no bus.
+ * - `plan_capped`: the member's plan allows no new bus configuration (#1299).
+ * - `machine_limit`: the member is at the active machine limit.
+ */
+export type DesktopBusMachineError =
+  | "unsupported_client"
+  | "bus_off"
+  | "plan_capped"
+  | "machine_limit";
 
 type DesktopClient = "desktop" | "ios";
 
@@ -87,6 +124,17 @@ const CODE_RE = /^[A-Za-z0-9_-]{32,128}$/;
 const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters in redirect_uri
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+// #4270: the machine of a desktop sign-in. Only in the batch that made the
+// token (?6, checked unrevoked and the member's own), for an active member
+// under the machine cap: the same floor the device flow's redeem keeps.
+const ENROLL_MACHINE = `insert into bus_machines
+  (id, user_id, label, token_hash, created_at, desktop_token_id)
+  select ?1, ?2, ?3, ?4, ?5, ?6
+  where exists (select 1 from tokens t
+      where t.id = ?6 and t.user_id = ?2 and t.revoked_at is null)
+    and exists (select 1 from users u where u.id = ?2 and u.status = 'active')
+    and (select count(*) from bus_machines m
+      where m.user_id = ?2 and m.revoked_at is null) < ?7`;
 const CONSENT_RL_PREFIX = "desktop:consent:u:";
 const TOKEN_RL_PREFIX = "desktop:token:ip:";
 
@@ -274,6 +322,8 @@ function parseDesktopSessionMeta(
 /**
  * Mounts `/auth/desktop/authorize` (GET/POST) and `/auth/desktop/token` (POST).
  * All routes are gated fail-closed by Quonfig flag `desktop.app` via `ROUTE_POLICY`.
+ * #4270: the exchange also enrolls the machine on the bus when the Desktop app
+ * asks (`bus_machine_label`), answering `bus_machine` or `bus_machine_error`.
  * Reuses `CONSENT_TEMPLATE` verbatim (DoR: `design/screens/oauth-consent.html`, Task D4).
  */
 export function mountDesktopAuth(app: AppType): void {
@@ -539,6 +589,8 @@ export function mountDesktopAuth(app: AppType): void {
     const redirect = validateDesktopRedirectUri(
       params.get("redirect_uri") ?? undefined,
     );
+    // #4270: null when the app did not ask for a bus machine.
+    const busMachineLabel = params.get(DESKTOP_BUS_MACHINE_LABEL_PARAM);
 
     if (
       grantType !== "authorization_code" ||
@@ -588,11 +640,34 @@ export function mountDesktopAuth(app: AppType): void {
       return tokenJson(404, { error: "not_found" });
     }
 
-    const tokenLabel = CLIENTS[clientFromStored(row.client)].label;
+    const client = clientFromStored(row.client);
+    const tokenLabel = CLIENTS[client].label;
     const tokenId = newId();
     const pat = newPat();
     const patHash = await sha256Hex(pat);
-    const [insertRes] = await c.env.DB.batch([
+
+    // #4270 (product ruling of 2026-12-13): signing in to Open Artifacts
+    // Desktop enrolls this machine on the bus. The person just approved this
+    // app in their browser session, and only the app that started that
+    // sign-in holds the PKCE verifier, so the exchange stands in for the
+    // /bus/approve page. The machine is tied to the token minted here:
+    // revoking that token (sign-out) revokes it (routes/tokens.ts).
+    let busMachine: DesktopBusMachine | undefined;
+    let busMachineError: DesktopBusMachineError | undefined;
+    if (busMachineLabel !== null) {
+      if (client !== "desktop") busMachineError = "unsupported_client";
+      else if (!busOn(c.env)) busMachineError = "bus_off";
+      else if (busConfigRefusal(user)) busMachineError = "plan_capped";
+      else
+        busMachine = {
+          hub: appOrigin(c.env),
+          machine_id: newId(),
+          label: newMachineLabel(busMachineLabel),
+          machine_token: newMachineToken(),
+        };
+    }
+
+    const [insertRes, , machineRes] = await c.env.DB.batch([
       c.env.DB.prepare(
         `insert into tokens (id, user_id, label, token_hash, created_at, scope)
          select ?1, ?2, ?3, ?4, ?5, 'full'
@@ -609,6 +684,36 @@ export function mountDesktopAuth(app: AppType): void {
           when: { sql: "changes() > 0", args: [] },
         },
       ),
+      ...(busMachine
+        ? [
+            c.env.DB.prepare(ENROLL_MACHINE).bind(
+              busMachine.machine_id,
+              user.id,
+              busMachine.label,
+              await sha256Hex(busMachine.machine_token),
+              now,
+              tokenId,
+              MAX_ACTIVE_MACHINES,
+            ),
+            // machine.approve, as the device flow's redeem records it: in the
+            // batch that makes the machine and only when it did. Label and
+            // ids only, never the token.
+            audit(
+              c.env,
+              "machine.approve",
+              { type: "bus_machine", id: busMachine.machine_id },
+              userActor(user.id),
+              {
+                detail: {
+                  label: auditText(busMachine.label),
+                  via: "desktop_sign_in",
+                  tokenId,
+                },
+                when: { sql: "changes() > 0", args: [] },
+              },
+            ),
+          ]
+        : []),
     ]);
 
     if (!insertRes || insertRes.meta.changes === 0) {
@@ -620,6 +725,13 @@ export function mountDesktopAuth(app: AppType): void {
         error: "token_limit_reached",
         error_description: `At most ${MAX_ACTIVE_TOKENS} active tokens; revoke one in Settings first.`,
       });
+    }
+
+    // The token was made and the member is active (the same batch), so a
+    // machine insert that made no row was stopped by the cap.
+    if (busMachine && !machineRes?.meta.changes) {
+      busMachine = undefined;
+      busMachineError = "machine_limit";
     }
 
     let webSessionSetCookie: string | undefined;
@@ -659,6 +771,8 @@ export function mountDesktopAuth(app: AppType): void {
         session_token: pat,
         access_token: pat,
         token_id: tokenId,
+        ...(busMachine ? { bus_machine: busMachine } : {}),
+        ...(busMachineError ? { bus_machine_error: busMachineError } : {}),
       },
       webSessionSetCookie,
     );

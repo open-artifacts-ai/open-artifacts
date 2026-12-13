@@ -18,9 +18,16 @@ public actor WorkspaceStore {
   private let credentialStore: any CredentialStore
   private let persistence: (any WorkspaceListPersistence)?
 
-  public init(credentialStore: any CredentialStore, persistence: (any WorkspaceListPersistence)? = nil) {
+  /// `workspaces` seeds the list (the first is active unless `activeId` says
+  /// otherwise), for a store that starts signed in without a `load()`.
+  public init(
+    credentialStore: any CredentialStore, persistence: (any WorkspaceListPersistence)? = nil,
+    workspaces: [Workspace] = [], activeId: String? = nil
+  ) {
     self.credentialStore = credentialStore
     self.persistence = persistence
+    self.workspaces = workspaces
+    self.activeId = activeId
   }
 
   public var active: Workspace? {

@@ -15,9 +15,9 @@ public protocol StudioDataSource: Sendable {
   func snoozeInboxItem(id: String) async throws
   func markInboxDone(ids: [String]) async throws
 
-  func recentArtifacts(query: String?, format: String?) async throws -> ArtifactListPage
+  func recentArtifacts(query: String?, format: String?, cursor: String?) async throws -> ArtifactListPage
   func topFolders() async throws -> FolderListPage
-  func folderChildren(id: String) async throws -> FolderChildren
+  func folderChildren(id: String, cursor: String?) async throws -> FolderChildren
 
   func artifact(id: String) async throws -> ArtifactSummary
   func readerSource(artifactId: String) async throws -> ReaderSource
@@ -41,15 +41,27 @@ extension APIClient: StudioDataSource {
     try await markInboxRead(ids: ids)
   }
 
-  public func recentArtifacts(query: String?, format: String?) async throws -> ArtifactListPage {
-    try await artifacts(cursor: nil, limit: 40, query: query, format: format)
+  public func recentArtifacts(query: String?, format: String?, cursor: String?) async throws -> ArtifactListPage {
+    try await artifacts(cursor: cursor, limit: 40, query: query, format: format)
   }
 
   public func topFolders() async throws -> FolderListPage {
-    try await folders(cursor: nil)
-  }
-
-  public func folderChildren(id: String) async throws -> FolderChildren {
-    try await folderChildren(id: id, cursor: nil)
+    // Search matches folder names locally across the entire top-level strip.
+    var cursor: String?
+    var visited = Set<String>()
+    var seen = Set<String>()
+    var result: [Folder] = []
+    do {
+      repeat {
+        try Task.checkCancellation()
+        let page = try await folders(cursor: cursor)
+        result += page.items.filter { seen.insert($0.id).inserted }
+        cursor = page.nextCursor
+      } while cursor.map({ visited.insert($0).inserted }) == true
+    } catch APIError.notFound where cursor == nil {
+      // The folders flag is off. Recent artifacts remain available.
+      return FolderListPage(items: [], nextCursor: nil)
+    }
+    return FolderListPage(items: result, nextCursor: nil)
   }
 }
