@@ -345,7 +345,20 @@ function setupMock(opts?: {
           },
           { value: "Infra", label: "Infra", id: "fld_infra", count: 2 },
         ],
-        project: [],
+        project: [
+          {
+            value: "open-artifacts",
+            label: "open-artifacts",
+            id: "github.com/open-artifacts-ai/open-artifacts",
+            count: 4,
+          },
+          {
+            value: "billing",
+            label: "billing",
+            id: "github.com/acme/billing",
+            count: 1,
+          },
+        ],
       };
       const filtered = catalog[kind].filter(
         (f) => !q || f.label.toLowerCase().includes(q),
@@ -522,6 +535,53 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
             u.searchParams.get("q") === "Inf",
         ),
       ).toBe(true),
+    );
+  });
+
+  it("project: autocomplete (and its aliases and negation) shows server facets and inserts the token (#4593)", async () => {
+    const { facetCalls } = setupMock({ searchV2: true });
+    const router = mount("/inbox");
+    const input = await screen.findByRole("combobox", {
+      name: "Search inbox query",
+    });
+    fireEvent.focus(input);
+    const listbox = await screen.findByRole("listbox", {
+      name: "Search qualifier suggestions",
+    });
+
+    // Facets and URL navigation debounce independently. A visible suggestion
+    // can still precede the previous input's navigation on a busy runner.
+    async function typePrefix(value: string, suggestion: string) {
+      fireEvent.change(input, { target: { value } });
+      await waitFor(() => {
+        expect(router.state.status).toBe("idle");
+        expect(
+          new URLSearchParams(router.state.location.searchStr).get("q"),
+        ).toBe(value);
+        expect(
+          within(listbox).getByRole("option", { selected: true }),
+        ).toHaveTextContent(suggestion);
+      });
+    }
+
+    await typePrefix("project:open", "project:open-artifacts");
+    expect(within(listbox).getByText("4 items")).toBeInTheDocument();
+    expect(within(listbox).queryByText("project:billing")).toBeNull();
+    expect(
+      facetCalls.some(
+        (u) =>
+          u.searchParams.get("kind") === "project" &&
+          u.searchParams.get("q") === "open",
+      ),
+    ).toBe(true);
+
+    await typePrefix("-repo:bill", "-project:billing");
+    await typePrefix("ns:open", "project:open-artifacts");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(router.state.location.searchStr).toContain(
+        "project%3Aopen-artifacts",
+      ),
     );
   });
 
@@ -1737,4 +1797,34 @@ describe("#4515 compact Inbox header on phones", () => {
       document.querySelector("[data-inbox-shortcuts-trigger]"),
     ).not.toBeNull();
   });
+});
+
+it("keeps snoozed rows out of All while its search is pending", async () => {
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  setupMock({
+    onSearch: async (url) => {
+      const q = url.searchParams.get("q");
+      if (!q) await pending;
+      const items =
+        q === "is:snoozed"
+          ? [{ ...LIVE_ASK_1, snoozed: true }]
+          : [MENTION_ITEM];
+      return HttpResponse.json(makeSearchResponse(url, items));
+    },
+  });
+  mount("/inbox?q=is%3Asnoozed");
+  const row = await screen.findByRole("link", {
+    name: /Approve production deploy/,
+  });
+  const all = screen.getByRole("button", { name: /^All\d*$/ });
+  try {
+    fireEvent.click(all);
+    await waitFor(() => expect(all).toHaveAttribute("aria-pressed", "true"));
+    expect(row).not.toBeInTheDocument();
+  } finally {
+    release();
+  }
 });

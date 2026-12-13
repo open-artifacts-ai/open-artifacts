@@ -27,7 +27,11 @@ export {
 } from "./connectors.ts";
 export {
   DESKTOP_IPC_CHANNELS,
+  type DesktopAuthIssue,
+  type DesktopAuthStatus,
   type DesktopIpcChannel,
+  type DesktopLoadError,
+  type DesktopTabLoadState,
   type IpcSenderFrame,
   IpcValidationError,
   isAllowedIpcChannel,

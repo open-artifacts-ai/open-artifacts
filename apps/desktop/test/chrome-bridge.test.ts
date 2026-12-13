@@ -60,6 +60,10 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     );
     await bridge.tabs.close("tab_1");
     await bridge.tabs.activate("tab_1");
+    await bridge.tabs.retry("tab_1");
+    await bridge.tabs.openExternally("tab_1");
+    await bridge.app.quit();
+    await bridge.auth.retry();
     await bridge.auth.startSignIn("https://artifacts.example.com");
     await bridge.auth.cancelSignIn();
     await bridge.auth.signOut();

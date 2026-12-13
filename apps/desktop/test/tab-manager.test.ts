@@ -63,6 +63,59 @@ class FakeView implements WebContentsViewAdapter {
 }
 
 describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
+  it.each(["server", "local-page"])(
+    "tracks and retries a failed %s tab without accepting a new URL",
+    async (zone) => {
+      const loads: string[] = [];
+      const changes: boolean[] = [];
+      const external: string[] = [];
+      let offline = true;
+      let failed!: () => void;
+      const failure = new Promise<void>((resolve) => {
+        failed = resolve;
+      });
+      const mgr = createTabManager({
+        homeUrl: "https://artifacts.example.com/",
+        allowedInstanceOrigins: ["https://artifacts.example.com"],
+        localPreviewOrigin: "http://127.0.0.1:49152",
+        deferHomeLoad: true,
+        openExternal: (url) => external.push(url),
+        onLoadStateChanged: () => {
+          changes.push(Boolean(mgr.listTabs()[1]?.loadFailed));
+          failed();
+        },
+        createView: (prefs) =>
+          Object.assign(new FakeView(prefs), {
+            loadURL: async (url: string) => {
+              loads.push(url);
+              if (offline) throw new Error("net::ERR_CONNECTION_REFUSED");
+            },
+          }),
+      });
+      const tab =
+        zone === "server"
+          ? mgr.openTab("https://artifacts.example.com/a/one")
+          : mgr.openLocalPreview("http://127.0.0.1:49152/preview.html");
+      await failure;
+      expect(changes).toEqual([true]);
+      expect(mgr.listTabs()[1]?.loadError).toEqual({
+        url: tab.url,
+        code: "ERR_CONNECTION_REFUSED",
+      });
+      expect(mgr.openExternally("unknown")).toBe(false);
+      expect(mgr.openExternally(tab.id)).toBe(zone === "server");
+      expect(external).toEqual(zone === "server" ? [tab.url] : []);
+      expect(await mgr.retryTab("unknown")).toBe(false);
+      offline = false;
+      expect(await mgr.retryTab(tab.id)).toBe(true);
+      expect(changes).toEqual([true, false]);
+      expect(mgr.listTabs()[1]?.loadError).toBeUndefined();
+      expect(mgr.openExternally(tab.id)).toBe(false);
+      expect(loads).toEqual([tab.url, tab.url]);
+      expect(await mgr.retryTab(tab.id)).toBe(false);
+    },
+  );
+
   it("pins non-closable Home tab, enforces two-partition isolation, and wires nav/window-open guards", () => {
     const createdViews: FakeView[] = [];
     const openedExternal: string[] = [];
@@ -305,7 +358,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     ]);
   });
 
-  it("navigates the pinned Home tab to an allowed server URL and rejects disallowed origins", () => {
+  it("navigates the pinned Home tab to an allowed server URL and rejects disallowed origins", async () => {
     const createdViews: FakeView[] = [];
     const allowed = ["https://open-artifacts.app"];
 
@@ -324,13 +377,13 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     expect(mgr.getTabBarSnapshot().activeTabId).toBe(tab.id);
 
     // Reject disallowed origin.
-    expect(() => mgr.navigateHome("https://evil.example.com/")).toThrow(
+    await expect(mgr.navigateHome("https://evil.example.com/")).rejects.toThrow(
       /Disallowed tab URL origin/,
     );
 
     // Once allowed origins include the custom server, navigateHome updates Home view & activates it.
     allowed.push("https://artifacts.example.com");
-    const updated = mgr.navigateHome("https://artifacts.example.com/");
+    const updated = await mgr.navigateHome("https://artifacts.example.com/");
     expect(updated.id).toBe("tab_home");
     expect(updated.url).toBe("https://artifacts.example.com/");
     expect(mgr.getTabBarSnapshot().homeTab.url).toBe(

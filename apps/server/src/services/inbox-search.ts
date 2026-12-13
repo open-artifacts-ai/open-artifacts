@@ -1198,7 +1198,7 @@ async function gatherInboxCandidates(
   env: Env,
   caller: MeCaller,
   scope: InboxSearchScope,
-  opts: SearchOpts,
+  opts: SearchOpts & { includeSnoozed?: boolean },
   nowMs: number,
   foldersEnabled: boolean,
   outsider: boolean,
@@ -1253,7 +1253,9 @@ async function gatherInboxCandidates(
     for (const item of inbox.needsYou) {
       openInboxMap.set(item.id, { item, snoozed: false });
     }
-    for (const item of inbox.later) {
+    // Keep Later out of facets, count probes and pagination in every scope.
+    // The Decisions projection uses the same opt-in for open asks.
+    for (const item of opts.includeSnoozed ? inbox.later : []) {
       const snoozed =
         item.later !== undefined && Date.parse(item.later.until) > nowMs;
       openInboxMap.set(item.id, { item, snoozed });
@@ -1525,13 +1527,22 @@ function matchesFolder(c: CandidateItem, val: string): boolean {
   return c.folderTrail.some((name) => name.toLowerCase().includes(lower));
 }
 
+/** #4593: one normalizer for project matching: lowercase, runs of whitespace, `_` and `-` collapse to `-`. */
+export function normalizeProjectText(s: string): string {
+  return s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "-");
+}
+
 function matchesProject(item: InboxSearchItem, val: string): boolean {
   if (!item.project) return false;
-  const lower = val.toLowerCase();
+  const needle = normalizeProjectText(val);
+  const ns = normalizeProjectText(item.project.namespace);
   return (
-    item.project.namespace.toLowerCase() === lower ||
-    item.project.label.toLowerCase() === lower ||
-    item.project.namespace.toLowerCase().includes(lower)
+    ns === needle ||
+    normalizeProjectText(item.project.label) === needle ||
+    ns.includes(needle)
   );
 }
 
@@ -1952,7 +1963,11 @@ export async function searchInbox(
     env,
     caller,
     query.scope,
-    { ...opts, unreadUpdatesOnly },
+    {
+      ...opts,
+      unreadUpdatesOnly,
+      includeSnoozed: parsed.filters.is.includes("snoozed"),
+    },
     nowMs,
     foldersEnabled,
     outsider,
@@ -2151,12 +2166,6 @@ export async function searchInbox(
       structurallyMatched = structurallyMatched.filter(
         (c) => c.item.readAt === null,
       );
-    }
-
-    // #4433: needs_you hides snoozed items by default; only visible via
-    // is:snoozed qualifier or the Snoozed pill.
-    if (query.scope === "needs_you" && !parsed.filters.is.includes("snoozed")) {
-      structurallyMatched = structurallyMatched.filter((c) => !c.item.snoozed);
     }
 
     let matchedCandidates: CandidateItem[];
@@ -2462,11 +2471,12 @@ export async function inboxFacets(
       );
     });
   } else if (needle && query.kind === "project") {
+    const projectNeedle = normalizeProjectText(needle);
     preFiltered = rawCandidates.filter(
       ({ item }) =>
         item.project !== null &&
-        (item.project.label.toLowerCase().includes(needle) ||
-          item.project.namespace.toLowerCase().includes(needle)),
+        (normalizeProjectText(item.project.label).includes(projectNeedle) ||
+          normalizeProjectText(item.project.namespace).includes(projectNeedle)),
     );
   } else if (needle && query.kind === "from") {
     preFiltered = await filterFromFacetCandidates(
@@ -2597,6 +2607,13 @@ export async function inboxFacets(
   const filtered = [...counts.values()]
     .filter((f) => {
       if (!needle) return true;
+      if (query.kind === "project") {
+        const pn = normalizeProjectText(needle);
+        return (
+          normalizeProjectText(f.label).includes(pn) ||
+          normalizeProjectText(f.id ?? "").includes(pn)
+        );
+      }
       return (
         f.label.toLowerCase().includes(needle) ||
         f.value.toLowerCase().includes(needle) ||

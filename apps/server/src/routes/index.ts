@@ -50,6 +50,7 @@ import { mountTokens } from "./tokens.js";
 import { mountUploads } from "./uploads.js";
 import { mountUsage } from "./usage.js";
 
+import { mountXShare } from "./xshare.js";
 export type AppType = Hono<AppEnv>;
 
 // Route groups (one file per R.* group) are mounted here by later tasks.
@@ -80,6 +81,7 @@ export function mountRoutes(app: AppType): void {
   mountFolders(app);
   mountUploads(app);
   mountShares(app);
+  mountXShare(app);
   mountSearch(app);
   mountRuntime(app);
   mountStreams(app);

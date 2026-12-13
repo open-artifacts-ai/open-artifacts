@@ -50,12 +50,33 @@ export function mountApns(app: AppType): void {
   app.post(R.meApnsDevices, async (c) => {
     const user = apnsUser(c);
     const body = await jsonBody(c, ApnsRegisterBodySchema);
-    return c.json({ id: await addApnsDevice(c.env, user.id, body) }, 201);
+    // A PAT caller ties the device to its token (#4579); a browser stores null.
+    const tokenId = c.get("authMethod") === "pat" ? c.var.tokenId : null;
+    return c.json(
+      {
+        id: await addApnsDevice(
+          c.env,
+          user.id,
+          body,
+          Date.now(),
+          tokenId ?? null,
+        ),
+      },
+      201,
+    );
   });
 
   app.delete("/api/v1/me/push/apns/:id", async (c) => {
     const user = apnsUser(c);
-    if (!(await removeApnsDevice(c.env, user.id, c.req.param("id"))))
+    const tokenId = c.get("authMethod") === "pat" ? c.var.tokenId : null;
+    if (
+      !(await removeApnsDevice(
+        c.env,
+        user.id,
+        c.req.param("id"),
+        tokenId ?? null,
+      ))
+    )
       throw new ApiError("not_found", "Not found");
     return c.body(null, 204);
   });

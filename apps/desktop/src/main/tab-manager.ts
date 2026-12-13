@@ -1,4 +1,5 @@
 import {
+  type DesktopTabLoadState,
   type DesktopZone,
   decideNavigation,
   decideWindowOpen,
@@ -14,7 +15,9 @@ export const DEFAULT_MAX_EXTERNAL_OPENS = 5;
 export const DEFAULT_EXTERNAL_OPEN_WINDOW_MS = 10_000;
 
 export interface WebContentsViewAdapter {
-  loadURL(url: string): void;
+  loadURL(url: string): void | Promise<void>;
+  onLoadFailure?(handler: (code: string) => void): void;
+  onNavigation?(handler: (url: string) => void): void;
   onWillNavigate(
     handler: (event: { preventDefault: () => void }, url: string) => void,
   ): void;
@@ -40,7 +43,7 @@ export type WebContentsViewFactory = (
   webPreferences: HardenedWebPreferences,
 ) => WebContentsViewAdapter;
 
-export interface DesktopTabSummary {
+export interface DesktopTabSummary extends DesktopTabLoadState {
   readonly id: string;
   readonly url: string;
   readonly title: string;
@@ -63,6 +66,9 @@ export type QuitGuardDecision =
 
 export interface TabManagerOptions {
   homeUrl: string;
+  deferHomeLoad?: boolean;
+  onLoadStateChanged?: () => void;
+  onLoginRedirect?: (origin: string) => void;
   allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
@@ -79,7 +85,9 @@ export interface TabManagerOptions {
 export interface TabManager {
   openTab(url: string, title?: string): DesktopTabSummary;
   openLocalPreview(url: string, title?: string): DesktopTabSummary;
-  navigateHome(url: string): DesktopTabSummary;
+  navigateHome(url: string): Promise<DesktopTabSummary>;
+  openExternally(tabId: string): boolean;
+  retryTab(tabId: string): Promise<boolean>;
   activateTab(tabId: string): boolean;
   closeTab(tabId: string): boolean;
   markTabDirty(tabId: string, dirty: boolean): void;
@@ -98,7 +106,9 @@ interface InternalTab {
   readonly zone: Exclude<DesktopZone, "chrome">;
   readonly pinned: boolean;
   dirty: boolean;
-  readonly view: WebContentsViewAdapter;
+  view: WebContentsViewAdapter | null;
+  failureCode?: string;
+  loadId?: number;
 }
 
 function toSummary(t: InternalTab): DesktopTabSummary {
@@ -109,6 +119,15 @@ function toSummary(t: InternalTab): DesktopTabSummary {
     zone: t.zone,
     pinned: t.pinned,
     dirty: t.dirty,
+    ...(t.failureCode
+      ? {
+          loadFailed: true,
+          loadError: {
+            url: t.url.split(/[?#]/, 1)[0] ?? "",
+            code: t.failureCode,
+          },
+        }
+      : {}),
   };
 }
 
@@ -130,7 +149,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
 
   const externalOpenTimestamps: number[] = [];
-  const openExternalRateLimited = (url: string): void => {
+  const openExternalRateLimited = (url: string): boolean => {
     const current = now();
     while (
       externalOpenTimestamps.length > 0 &&
@@ -139,10 +158,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       externalOpenTimestamps.shift();
     }
     if (externalOpenTimestamps.length >= maxExternalOpens) {
-      return;
+      return false;
     }
     externalOpenTimestamps.push(current);
     opts.openExternal(url);
+    return true;
   };
 
   const getNormalizedAllowed = (): string[] => {
@@ -228,10 +248,6 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   };
 
   const homeUrl = assertAllowedServerUrl(opts.homeUrl);
-  const homeView = opts.createView(webPreferencesForZone("server"));
-  wireGuards(homeView, "server");
-  homeView.loadURL(homeUrl);
-
   const homeTab: InternalTab = {
     id: "tab_home",
     url: homeUrl,
@@ -239,7 +255,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     zone: "server",
     pinned: true,
     dirty: false,
-    view: homeView,
+    view: null,
   };
 
   const tabs: InternalTab[] = [homeTab];
@@ -250,12 +266,63 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   const findTab = (id: string): InternalTab | undefined =>
     tabs.find((t) => t.id === id);
 
+  const setFailure = (tab: InternalTab, detail?: string) => {
+    // Never pass a raw exception, credential or redirect URL to chrome.
+    const code =
+      detail === undefined
+        ? undefined
+        : detail === "RENDER_PROCESS_GONE"
+          ? detail
+          : (/^(?:net::)?(ERR_[A-Z0-9_]+)\b/.exec(detail)?.[1] ?? "ERR_FAILED");
+    if (!tabs.includes(tab) || tab.failureCode === code) return;
+    tab.failureCode = code;
+    opts.onLoadStateChanged?.();
+  };
+
+  const loadTab = async (tab: InternalTab): Promise<boolean> => {
+    // Defer Home creation as well as navigation. An empty native child
+    // must not cover Sign In or hold up the first renderer.
+    if (!tab.view) {
+      tab.view = opts.createView(webPreferencesForZone(tab.zone));
+      wireGuards(tab.view, tab.zone);
+      tab.view.onLoadFailure?.((code) => setFailure(tab, code));
+      if (tab.zone === "server") {
+        tab.view.onNavigation?.((raw) => {
+          if (!tabs.includes(tab)) return;
+          const url = URL.parse(raw);
+          if (
+            url &&
+            url.origin === new URL(tab.url).origin &&
+            (url.pathname === "/auth/login" || url.pathname === "/sign-in")
+          ) {
+            opts.onLoginRedirect?.(url.origin);
+          }
+        });
+      }
+    }
+    const id = (tab.loadId ?? 0) + 1;
+    tab.loadId = id;
+    try {
+      await tab.view.loadURL(tab.url);
+    } catch (error) {
+      // A replacement navigation aborts its predecessor.
+      if (
+        id === tab.loadId &&
+        (error as { errno?: number } | null)?.errno !== -3
+      )
+        setFailure(tab, error instanceof Error ? error.message : "ERR_FAILED");
+      return false;
+    }
+    if (id !== tab.loadId || !tabs.includes(tab)) return false;
+    setFailure(tab);
+    return true;
+  };
+
+  if (!opts.deferHomeLoad) void loadTab(homeTab);
+
   return {
     openTab(rawUrl: string, title = "Artifact"): DesktopTabSummary {
       const url = assertAllowedServerUrl(rawUrl);
-      const view = opts.createView(webPreferencesForZone("server"));
-      wireGuards(view, "server");
-      view.loadURL(url);
       const tab: InternalTab = {
         id: `tab_${seq++}`,
         url,
@@ -263,10 +330,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         zone: "server",
         pinned: false,
         dirty: false,
-        view,
+        view: null,
       };
       tabs.push(tab);
       activeTabId = tab.id;
+      void loadTab(tab);
       return toSummary(tab);
     },
 
@@ -285,9 +353,6 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       if (decision.action !== "allow") {
         throw new Error(`Disallowed local preview URL: ${decision.reason}`);
       }
-      const view = opts.createView(webPreferencesForZone("local-page"));
-      wireGuards(view, "local-page");
-      view.loadURL(decision.url);
       const tab: InternalTab = {
         id: `tab_local_${seq++}`,
         url: decision.url,
@@ -295,19 +360,35 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         zone: "local-page",
         pinned: false,
         dirty: false,
-        view,
+        view: null,
       };
       tabs.push(tab);
       activeTabId = tab.id;
+      void loadTab(tab);
       return toSummary(tab);
     },
 
-    navigateHome(rawUrl: string): DesktopTabSummary {
+    async navigateHome(rawUrl: string): Promise<DesktopTabSummary> {
       const url = assertAllowedServerUrl(rawUrl);
       homeTab.url = url;
-      homeTab.view.loadURL(url);
       activeTabId = homeTab.id;
+      await loadTab(homeTab);
       return toSummary(homeTab);
+    },
+
+    openExternally(tabId: string) {
+      const tab = findTab(tabId);
+      if (!tab?.failureCode || tab.zone !== "server") return false;
+      const origin = normalizeInstanceOrigin(tab.url, { allowDevHttp });
+      if (!getNormalizedAllowed().includes(origin)) return false;
+      return openExternalRateLimited(tab.url);
+    },
+
+    async retryTab(tabId: string) {
+      const tab = findTab(tabId);
+      if (!tab?.failureCode) return false;
+      if (tab.zone === "server") assertAllowedServerUrl(tab.url);
+      return loadTab(tab);
     },
 
     activateTab(tabId: string): boolean {
@@ -323,7 +404,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const target = tabs[idx] as InternalTab;
       if (target.pinned) return false;
       tabs.splice(idx, 1);
-      target.view.destroy();
+      target.view?.destroy();
       if (activeTabId === tabId) {
         activeTabId = tabs[Math.max(0, idx - 1)]?.id ?? homeTab.id;
       }

@@ -714,6 +714,10 @@ const CAPPED_ALLOWED: readonly (readonly [string, RegExp])[] = [
  * restricted member stays read-only.
  */
 const PLAN_CAP_SHARING: readonly (readonly [string, RegExp])[] = [
+  ["POST", /^\/api\/v1\/xshare\/home\/confirm$/],
+  ["POST", /^\/api\/v1\/xshare\/inbox\/[^/]+\/(accept|hide|block|open)$/],
+  ["PUT", /^\/api\/v1\/xshare\/inbox\/[^/]+\/network$/],
+  ["DELETE", /^\/api\/v1\/xshare\/network\/[^/]+$/],
   ["PUT", /^\/api\/v1\/artifacts\/[^/]+\/shares$/],
   ["DELETE", /^\/api\/v1\/artifacts\/[^/]+\/shares\/[^/]+$/],
   ["PATCH", /^\/api\/v1\/artifacts\/[^/]+$/],

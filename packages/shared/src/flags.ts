@@ -126,6 +126,7 @@ export const LIBRARY_PINS_FLAG = "library.pins" as const;
 export const ARTIFACT_ATTACHMENTS_FLAG = "artifacts.attachments" as const;
 /** Runtime flag key for redesigned Share panel (#4281). */
 export const SHARE_PANEL_V2_FLAG = "share.panel_v2" as const;
+export const CROSS_INSTANCE_SHARING_FLAG = "sharing.cross_instance" as const;
 /** Runtime flag key for click-to-relink agent on published pages (#4286). */
 export const RELINK_AGENT_FLAG = "artifacts.relink_agent" as const;
 /** Runtime flag key for inline images in Docs (#4400). */
@@ -176,6 +177,7 @@ export const RUNTIME_FLAGS = [
   LIBRARY_PINS_FLAG,
   ARTIFACT_ATTACHMENTS_FLAG,
   SHARE_PANEL_V2_FLAG,
+  CROSS_INSTANCE_SHARING_FLAG,
   RELINK_AGENT_FLAG,
   DOCS_IMAGES_FLAG,
   ONBOARDING_INSPIRATION_FLAG,
@@ -242,6 +244,7 @@ export const DEFAULT_RUNTIME_FLAGS: RuntimeFlags = {
   [LIBRARY_PINS_FLAG]: false,
   [ARTIFACT_ATTACHMENTS_FLAG]: false,
   [SHARE_PANEL_V2_FLAG]: false,
+  [CROSS_INSTANCE_SHARING_FLAG]: false,
   [RELINK_AGENT_FLAG]: false,
   [DOCS_IMAGES_FLAG]: false,
   [ONBOARDING_INSPIRATION_FLAG]: false,
@@ -287,6 +290,7 @@ export const RuntimeFlagsSchema = z.object({
   [LIBRARY_PINS_FLAG]: z.boolean().default(false),
   [ARTIFACT_ATTACHMENTS_FLAG]: z.boolean().default(false),
   [SHARE_PANEL_V2_FLAG]: z.boolean().default(false),
+  [CROSS_INSTANCE_SHARING_FLAG]: z.boolean().default(false),
   [RELINK_AGENT_FLAG]: z.boolean().default(false),
   [DOCS_IMAGES_FLAG]: z.boolean().default(false),
   [ONBOARDING_INSPIRATION_FLAG]: z.boolean().default(false),
@@ -468,6 +472,7 @@ export const RUNTIME_FLAG_CATALOG: {
   [LIBRARY_PINS_FLAG]: { tier: "internal" },
   [ARTIFACT_ATTACHMENTS_FLAG]: { tier: "internal" },
   [SHARE_PANEL_V2_FLAG]: { tier: "internal" },
+  [CROSS_INSTANCE_SHARING_FLAG]: { tier: "internal" },
   [RELINK_AGENT_FLAG]: { tier: "internal" },
   [DOCS_IMAGES_FLAG]: { tier: "internal" },
   [ONBOARDING_INSPIRATION_FLAG]: { tier: "internal" },
