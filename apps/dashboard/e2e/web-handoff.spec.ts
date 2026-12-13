@@ -1,9 +1,11 @@
 import { createHandlers } from "@oa/shared/mocks";
 import { expect, type Page, test } from "@playwright/test";
 import { getResponse } from "msw";
+import { startRoom, stopRoom } from "./room";
 
 const pref = "oa.desktop.autoOpen";
-const viewer = "/a/Cd5fGhJkLm6nPqRs";
+const artifactId = "Cd5fGhJkLm6nPqRs";
+const viewer = `/a/${artifactId}`;
 const flags = "flags=desktop.app,viewer.top_nav_v2,folders.enabled";
 const enabled = `${viewer}?mock=foryou&${flags}&q=a%26b#focus`;
 const ios =
@@ -54,6 +56,29 @@ async function noOverflow(page: Page) {
       () => document.documentElement.scrollWidth - innerWidth,
     ),
   ).toBe(0);
+}
+
+async function checkLegacyHeader(page: Page, folderName: string) {
+  const bar = page.locator(".oa-vt");
+  const rename = bar.locator("[data-rename-title]");
+  const folder = bar.getByRole("button", {
+    name: `Folder: ${folderName}`,
+    exact: true,
+  });
+  await expect(folder).toHaveCSS("width", "38px");
+  await expect(rename).toBeVisible();
+  await expect(openApp(page)).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  expect(
+    await rename.evaluate((el) => el.getBoundingClientRect().width),
+  ).toBeGreaterThanOrEqual(80);
+  const controls = bar.locator(
+    "button:visible, a:visible, [data-for-you-bell] :visible",
+  );
+  const edges = await controls.evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().right),
+  );
+  expect(Math.max(...edges)).toBeLessThanOrEqual(390);
 }
 
 for (const variant of ["flag off", "Desktop", "signed out"]) {
@@ -188,6 +213,78 @@ test.describe("self-hosted Safari", () => {
     expect(await launches(page)).toEqual([link(page)]);
   });
   for (const theme of ["light", "dark"] as const) {
+    for (const doc of [true, false]) {
+      test(`legacy header at 390px with ${doc ? "live Doc" : "long folder and bell"}, ${theme}`, async ({
+        page,
+      }, info) => {
+        await page.emulateMedia({ colorScheme: theme });
+        await capture(page);
+        const folder = doc
+          ? "Q4 Launch"
+          : "International launch planning and finance";
+        if (!doc) {
+          await page.addInitScript(
+            ({ artifactId, folder }) => {
+              const original = window.fetch.bind(window);
+              window.fetch = async (...args) => {
+                const res = await original(...args);
+                const input = args[0];
+                const url = new URL(
+                  input instanceof Request ? input.url : input,
+                  location.href,
+                );
+                if (
+                  url.pathname !== `/api/v1/artifacts/${artifactId}` ||
+                  !res.ok
+                )
+                  return res;
+                const artifact = await res.json();
+                artifact.folder.name = folder;
+                return Response.json(artifact);
+              };
+            },
+            { artifactId, folder },
+          );
+        }
+        const room = doc ? await startRoom(info, page, []) : undefined;
+        try {
+          await page.goto(
+            `${viewer}?mock=${doc ? "doc" : "foryou"}&flags=desktop.app,viewer.top_nav_v2=false,folders.enabled,docs.suggesting_and_ask_bar`,
+          );
+          if (doc) {
+            await expect(page.locator(".ProseMirror")).toBeVisible();
+            const mode = page.getByRole("button", {
+              name: "Document mode: Editing",
+            });
+            await expect(mode).toBeVisible();
+            await expect(
+              page.locator(".oa-vt").getByRole("button", { name: /^Comments/ }),
+            ).toBeVisible();
+            expect(
+              await mode.evaluate((el) => el.getBoundingClientRect().top),
+            ).toBeGreaterThanOrEqual(
+              await openApp(page).evaluate(
+                (el) => el.getBoundingClientRect().bottom,
+              ),
+            );
+          } else
+            await expect(
+              page.locator("[data-for-you-bell]:visible"),
+            ).toBeVisible();
+          await checkLegacyHeader(page, folder);
+          await noOverflow(page);
+          if (process.env.OA_HANDOFF_SHOTS)
+            await page.locator(".oa-vt").screenshot({
+              path: `${process.env.OA_HANDOFF_SHOTS}/${theme}-${doc ? "doc" : "longfolder"}.png`,
+              animations: "disabled",
+            });
+          await page.locator("[data-rename-title]").tap();
+          await expect(page.locator(".oa-vt-input")).toBeFocused();
+        } finally {
+          await stopRoom(room);
+        }
+      });
+    }
     for (const v2 of [true, false]) {
       test(`manual only at 390px, ${theme}, v2 ${v2}`, async ({ page }) => {
         await page.emulateMedia({ colorScheme: theme });
@@ -200,6 +297,7 @@ test.describe("self-hosted Safari", () => {
         await expect(openApp(page)).toBeVisible();
         await expect(openApp(page)).toHaveCSS("height", "30px");
         await expect(page.locator("[data-for-you-bell]:visible")).toBeVisible();
+        if (!v2) await checkLegacyHeader(page, "Q4 Launch");
         expect(await launches(page)).toEqual([]);
         await noOverflow(page);
         await openApp(page).tap();
