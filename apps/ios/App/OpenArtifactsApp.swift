@@ -113,6 +113,7 @@ struct OpenArtifactsApp: App {
         try? await creds.load(for: origin)?.accessToken
       }
     )
+    await PushRegistrar.shared.refreshEnrollment(client)
   }
 
   @MainActor
@@ -211,7 +212,7 @@ struct TabShell: View {
       // Demo screenshots show the DoR's inbox state: the first ask's option picked.
       if LaunchOptions.demoMode, tab == .inbox {
         if inbox.state != .loaded { await inbox.load() }
-        inbox.pick(itemId: "i-dor-ask", optionId: "ready")
+        inbox.pick(itemId: "ask:c-dor-ask", optionId: "ready")
       }
       #endif
     }

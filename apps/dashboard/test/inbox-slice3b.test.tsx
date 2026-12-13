@@ -2363,3 +2363,47 @@ describe("Inbox snooze + withdraw (#4433)", () => {
     });
   });
 });
+
+it("does not restore a cached All row after snoozing it under Live agents", async () => {
+  let snoozed = false;
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { searchCalls } = setupMock({
+    items: [LIVE_1, LIVE_2],
+    bulkResult: () => {
+      snoozed = true;
+      return { updated: 1, skipped: 0, removeIds: [LIVE_1.id] };
+    },
+    delaySearch: (url) =>
+      snoozed && !url.searchParams.get("q") ? pending : undefined,
+  });
+  mount("/inbox");
+  const title = "Approve production deploy for v0.42.1?";
+  await screen.findByText(title);
+  fireEvent.click(screen.getByRole("button", { name: /^Live agents/ }));
+  const snooze = () =>
+    document.querySelector(
+      '[data-inbox-row-snooze="ask:c_live_1"]',
+    ) as HTMLButtonElement;
+  await waitFor(() => {
+    expect(
+      screen.getByRole("button", { name: /^Live agents/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(snooze()).toBeEnabled();
+  });
+  fireEvent.click(snooze());
+  fireEvent.click(screen.getByRole("menuitem", { name: /Tomorrow/i }));
+  await waitFor(() => expect(screen.queryByText(title)).toBeNull());
+  try {
+    searchCalls.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: /^All\d*$/ }));
+    await waitFor(() =>
+      expect(searchCalls.some((url) => !url.searchParams.get("q"))).toBe(true),
+    );
+    expect(screen.queryByText(title)).toBeNull();
+  } finally {
+    release();
+  }
+});

@@ -129,3 +129,46 @@ struct WorkspaceSignInTests {
     #expect(transport.requests.count == 8)
   }
 }
+
+extension WorkspaceSignInTests {
+  @Test("Private pages open in the workspace shell with a host-only cookie and a separate frame origin")
+  func reader() async throws {
+    let address = try WorkspaceAddress(raw: "acme")
+    let store = WorkspaceStore(credentialStore: credentials)
+    transport.enqueue(tokenResponse(cookie))
+    try await authorize(address, store: store)
+    let api = APIClient(workspace: address, credentialStore: credentials, transport: transport)
+    transport.enqueue(.init(json: ["url": "http://content.example/x", "version": 1]))
+    await #expect(throws: APIError.networkError("Invalid content URL")) {
+      try await api.readerSource(artifactId: "a1")
+    }
+    let frame = try #require(URL(string: "https://content.example/s/abc/__view"))
+    transport.enqueue(.init(json: ["url": frame.absoluteString, "version": 1]))
+    guard case .viewer(let page) = try await api.readerSource(artifactId: "a1") else {
+      Issue.record("Expected an authenticated viewer")
+      return
+    }
+    #expect(page.url.absoluteString == "https://acme.open-artifacts.app/a/a1/full")
+    #expect(page.cookie.domain == address.host)
+    #expect(page.cookie.name == "__Host-oa_session")
+    #expect(page.cookie.isHTTPOnly && page.cookie.isSecure)
+    #expect(page.cookie.value == "signed.payload")
+    #expect(page.allows(page.url, mainFrame: true))
+    // A client-side route change only updates WKWebView.url. Apply the same
+    // policy there as for a document navigation, preserving in-page anchors.
+    for path in ["/a/a1", "/a/a2/full", "/for-you", "/settings", "/sign-in"] {
+      let route = try #require(URL(string: address.origin + path))
+      #expect(!page.allows(route, mainFrame: true))
+    }
+    let anchor = try #require(URL(string: page.url.absoluteString + "?v=1#heading"))
+    #expect(page.allows(anchor, mainFrame: true))
+    #expect(page.allows(frame, mainFrame: false))
+    #expect(!page.allows(frame, mainFrame: true))
+    for raw in ["https://content.example:8443/", "https://other.example/", "http://content.example/",
+                "https://acme.open-artifacts.app/settings"] {
+      let target = try #require(URL(string: raw))
+      #expect(!page.allows(target, mainFrame: true))
+      #expect(!page.allows(target, mainFrame: false))
+    }
+  }
+}

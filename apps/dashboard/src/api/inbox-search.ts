@@ -18,19 +18,18 @@ import {
   InboxSearchResponseSchema,
   type InboxSearchScope,
   type InboxSearchSort,
+  parseInboxQuery,
   R,
 } from "@oa/shared";
 import {
-  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { inboxKey } from "../foryou/api";
+import { invalidateAllInbox } from "../foryou/api";
 import { ApiClientError, api } from "./client";
-import { qk } from "./queries";
 
 export type InboxSearchParams = {
   q: string;
@@ -91,7 +90,12 @@ export function useInboxSearch(params: InboxSearchParams, enabled: boolean) {
     queryFn: ({ signal }) =>
       api.get(buildInboxSearchUrl(params), InboxSearchResponseSchema, signal),
     enabled,
-    placeholderData: keepPreviousData,
+    // Preserve page transitions, but never show Snoozed results under All or vice versa.
+    placeholderData: (previous) =>
+      previous?.parsed.filters.is.includes("snoozed") ===
+      parseInboxQuery(params.q).filters.is.includes("snoozed")
+        ? previous
+        : undefined,
     staleTime: 10_000,
     retry: (count, err) =>
       !(err instanceof ApiClientError && err.status < 500) && count < 1,
@@ -281,11 +285,8 @@ export function useInboxBulkTriage() {
   return useMutation<InboxBulkResponse, unknown, InboxBulkBody>({
     mutationFn: (body) =>
       api.send("POST", R.inboxBulk, body, InboxBulkResponseSchema),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.lists() });
-      void qc.invalidateQueries({ queryKey: inboxSearchKeys.allFacets() });
-      void qc.invalidateQueries({ queryKey: inboxKey });
-      void qc.invalidateQueries({ queryKey: qk.me, exact: true });
+    onSuccess: ({ action }) => {
+      invalidateAllInbox(qc, action === "snooze" || action === "unsnooze");
     },
   });
 }

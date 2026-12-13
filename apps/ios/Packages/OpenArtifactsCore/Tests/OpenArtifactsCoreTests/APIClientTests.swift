@@ -116,6 +116,7 @@ struct APIClientTests {
     let (client, _) = try await makeClient(transport: transport)
 
     let inbox = try await client.inbox()
+    #expect(transport.requests.first?.url.query == "unread=1")
     #expect(inbox.needsYou.count == 1)
     #expect(inbox.needsYou[0].id == "inbox-1")
     #expect(inbox.needsYou[0].kind == "ask")

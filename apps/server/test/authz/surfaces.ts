@@ -1780,6 +1780,15 @@ export const SURFACES: readonly Surface[] = [
     [`GET ${ARTS}/doc`],
     read((id) => `${A(id)}/doc`, 400, 426),
   ),
+  // #4270: the doc's live Yjs state over REST (gated by desktop.local_sync):
+  // any signed-in reader. As for the socket, the world's artifacts aren't
+  // docs, so 400 not-a-doc is the allowed answer (a denial is 401 or 404).
+  rest(
+    "rest doc state",
+    "doc.state",
+    [`GET ${ARTS}/doc/state`],
+    read((id) => `${A(id)}/doc/state`, 400),
+  ),
   // MCP
   mcp(
     "design_create",
@@ -2613,6 +2622,28 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/me/inbox/read-all": {
     refuse: { req: async () => ({ path: "" }), allow: ok(200) },
     real: { req: () => ({ path: "" }), allow: ok(200) },
+  },
+  // #1500: no platform capability in this matrix. Session paths are exercised in xshare.1500.test.ts.
+  "POST /api/v1/xshare/home/confirm": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "DELETE /api/v1/xshare/network/:id": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "PUT /api/v1/xshare/inbox/:id/network": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/accept": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/block": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/hide": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
+  },
+  "POST /api/v1/xshare/inbox/:id/open": {
+    real: { req: () => ({ path: "", body: {} }), allow: hostedOnlyAllow },
   },
   // #4145 Slice 2: saved inbox filters and bulk triage (gated behind inbox.search_v2).
   "POST /api/v1/me/inbox/filters": {
@@ -3808,6 +3839,15 @@ const HOSTED_ONLY = { hostedOnly: true } as const;
 const MANAGER = { user: true, space: "manager" } as const;
 const ADMIN = { user: true, space: "admin" } as const;
 const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
+  ["POST /api/v1/xshare/home/confirm", U, [], undefined, HOSTED_ONLY],
+  ["GET /api/v1/xshare/inbox", U, [200], undefined, HOSTED_ONLY],
+  ["GET /api/v1/xshare/network", U, [200], undefined, HOSTED_ONLY],
+  ["DELETE /api/v1/xshare/network/:id", U, [], undefined, HOSTED_ONLY],
+  ["PUT /api/v1/xshare/inbox/:id/network", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/accept", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/block", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/hide", U, [], undefined, HOSTED_ONLY],
+  ["POST /api/v1/xshare/inbox/:id/open", U, [], undefined, HOSTED_ONLY],
   ["GET /api/v1/search/owners", U, [200]],
   ["GET /api/v1/me", U, [200]],
   ["GET /api/v1/me/handle", U, [200]],

@@ -138,6 +138,12 @@ const REGISTRY: Readonly<Record<string, Guard>> = {
  * to close. Each entry says why; a stale entry fails the test below.
  */
 const WIDENS: Readonly<Record<string, string>> = {
+  "auth/xshare.ts:sharingMember":
+    "a read of the active local member's restriction flags",
+  "page-reads/xshare.ts:liveGrant":
+    "a read of restrictions on the existing grant and sender",
+  "services/xshare-in.ts:receiveNote":
+    "remote display role only, no sockets or local permissions. Each file needs a fresh grant from the source",
   // #2520: the invite box's preview reads whether the address belongs to a
   // removed person (status = 'removed' in a select); it writes nothing.
   "services/login.ts:reachFor": "a read: the removed-address preview",

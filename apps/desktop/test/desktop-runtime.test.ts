@@ -364,8 +364,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         "Launch Spec",
       );
       runtime.tabManager.markTabDirty(tab.id, true);
-      const guardDecision = await runtime.handleCloseAttempt();
-      expect(guardDecision.action).toBe("prompt");
+      const guardDecision = await ipcHandlers.get("app:quit")?.(
+        VALID_EVENT,
+        {},
+      );
+      expect(guardDecision).toMatchObject({ action: "prompt" });
       expect(sentEvents.some((e) => e.channel === "app:quit-guard")).toBe(true);
       expect(createdViews.every((v) => !v.visible)).toBe(true);
 
@@ -1785,7 +1788,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       secure: true,
       sameSite: "lax",
     } as const;
-    const makeHarness = () => {
+    const makeHarness = (options?: {
+      loadHome?: (url: string) => Promise<void>;
+      hasWebSession?: () => Promise<boolean>;
+    }) => {
       const dataDir = makeTempDir("oa-desktop-signin-race-");
       const ipcHandlers = new Map<
         string,
@@ -1827,6 +1833,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         createView: (): HostWebContentsViewAdapter => ({
           loadURL: (url) => {
             loadedUrls.push(url);
+            return options?.loadHome?.(url);
           },
           onWillNavigate: () => {},
           onWillRedirect: () => {},
@@ -1868,6 +1875,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
             pendingRunners.push({ origin, resolve });
           }),
         cancelSignIn,
+        hasWebSession: options?.hasWebSession,
         onInstallSessionCookie: async (origin) => {
           installedCookies.push(origin);
           if (holdCookieInstall) {
@@ -2015,6 +2023,72 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expectNothingCommitted(midCookie);
     } finally {
       midCookie.runtime.stop();
+    }
+
+    // A cookie is needed to load Home, but Cancel must undo it even if Home hangs.
+    for (const action of ["cancel", "replace", "sign-out"] as const) {
+      let started!: () => void;
+      const loading = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      let finish!: () => void;
+      const blocked = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const instanceOrigin = "https://open-artifacts.app";
+      const duringHome = makeHarness({
+        hasWebSession: async () => true,
+        loadHome: async () => {
+          if (duringHome.loadedUrls.length === 1) {
+            started();
+            await blocked;
+          }
+        },
+      });
+      try {
+        const attempt = duringHome.invoke("auth:start-sign-in", {
+          instanceOrigin,
+        });
+        const rejected = expect(attempt).rejects.toThrow(
+          /Sign-in failed: cancelled/,
+        );
+        duringHome.pendingRunners[0]?.resolve({
+          sessionToken: "first",
+          instanceOrigin,
+          webSessionCookie: raceCookie,
+        });
+        await loading;
+        expect(duringHome.encryptedStore.size).toBe(0);
+        expect(duringHome.getPersistedOrigin()).toBeNull();
+        if (action === "replace") {
+          const second = duringHome.invoke("auth:start-sign-in", {
+            instanceOrigin,
+          });
+          duringHome.pendingRunners[1]?.resolve({
+            sessionToken: "second",
+            instanceOrigin,
+            webSessionCookie: { ...raceCookie, value: "next" },
+          });
+          await second;
+        } else if (action === "sign-out") {
+          await duringHome.invoke("auth:sign-out", {});
+        } else {
+          await duringHome.invoke("auth:cancel-sign-in", {});
+        }
+        expect(duringHome.clearedCookies).toEqual([instanceOrigin]);
+        finish();
+        await rejected;
+        expect(duringHome.clearedCookies).toEqual([instanceOrigin]);
+        expect([...duringHome.encryptedStore.values()].map(String)).toEqual(
+          action === "replace" ? ["enc:second"] : [],
+        );
+        expect(duringHome.getPersistedOrigin()).toBe(
+          action === "replace" ? instanceOrigin : null,
+        );
+      } finally {
+        finish();
+        duringHome.runtime.stop();
+      }
     }
 
     // Signed out while a sign-in is in flight.
