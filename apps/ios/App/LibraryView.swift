@@ -197,7 +197,7 @@ struct FolderView: View {
 
   private func message<Content: View>(@ViewBuilder content: () -> Content) -> some View {
     VStack(spacing: 10, content: content)
-      .font(.oa(14)).foregroundStyle(OA.text2).multilineTextAlignment(.center)
+      .oaText(14).foregroundStyle(OA.text2).multilineTextAlignment(.center)
       .frame(maxWidth: .infinity).padding(.top, 94).padding(.bottom, 30)
   }
 }
@@ -208,18 +208,20 @@ struct SearchField: View {
   @Binding var text: String
   let prompt: String
   var onSubmit: (() -> Void)? = nil
+  @FocusState private var editing: Bool
 
   var body: some View {
     HStack(spacing: 7) {
       Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium))
-      TextField(prompt, text: $text)
+      TextField(prompt, text: $text, prompt: Text(prompt).foregroundStyle(OA.muted))
+        .focused($editing)
         .font(.oa(14))
         .foregroundStyle(OA.text)
         .submitLabel(.search)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .onSubmit { onSubmit?() }
-      if !text.isEmpty {
+      if !text.isEmpty && (editing || onSubmit != nil) {
         Button {
           text = ""
           onSubmit?()
@@ -309,7 +311,10 @@ struct ArtifactGrid: View {
   var inFolder = false
 
   var body: some View {
-    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+    LazyVGrid(columns: [
+      GridItem(.flexible(), spacing: 10, alignment: .top),
+      GridItem(.flexible(), spacing: 10, alignment: .top),
+    ], spacing: 10) {
       ForEach(items) { item in
         NavigationLink(value: StudioRoute.reader(ReaderTarget(
           artifactId: item.id, title: item.title, version: item.currentVersion, backTitle: backTitle, openSheet: false
@@ -335,7 +340,7 @@ struct ArtifactCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ZStack(alignment: .topTrailing) {
-        ArtifactThumbnail(item: item, loader: env.thumbnailLoader)
+        ArtifactThumbnail(item: item, loader: env.thumbnailLoader, inFolder: inFolder)
           .frame(maxWidth: .infinity)
           .frame(height: 82 - OA.hairline)
           .clipped()
