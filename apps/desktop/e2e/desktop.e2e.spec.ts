@@ -1185,6 +1185,15 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         await expect(reader.locator(".oa-offline-text")).toHaveText(text);
         await expect(offline.locator("[contenteditable=true]")).toHaveCount(0);
         const initialBanner = await banner.boundingBox();
+        if (width === 390) {
+          expect(initialBanner?.height).toBeLessThanOrEqual(52);
+          const labelLines = await back.evaluate((button) => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            return range.getClientRects().length;
+          });
+          expect(labelLines).toBe(1);
+        }
         await reader.press("End");
         await expect
           .poll(() =>

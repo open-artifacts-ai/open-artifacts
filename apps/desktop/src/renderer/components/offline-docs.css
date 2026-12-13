@@ -39,6 +39,11 @@
 }
 .oa-offline-doc .oa-banner {
   flex: none;
+  gap: 6px;
+  letter-spacing: -0.02em;
+}
+.oa-offline-doc .oa-banner .oa-btn {
+  letter-spacing: -0.01em;
 }
 .oa-offline-scroll {
   flex: 1;
