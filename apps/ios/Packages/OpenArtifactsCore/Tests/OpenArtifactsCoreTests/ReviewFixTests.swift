@@ -5,7 +5,7 @@ import Foundation
 /// Demo data whose writes can fail, and whose inbox can be replaced, for the
 /// #4496 review fixes.
 actor FlakySource: StudioDataSource {
-  let demo = DemoDataSource(now: Date(timeIntervalSince1970: 1_800_000_000))
+  let demo = DemoDataSource.withMemoAsk(now: Date(timeIntervalSince1970: 1_800_000_000))
   var failWrites = false
   var inboxOverride: InboxResponse?
   var lastQuery: String?

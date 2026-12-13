@@ -5,34 +5,65 @@ import OpenArtifactsCore
 import UIKit
 
 /// What every Slice 3 screen shares: the data source, the active workspace,
-/// and the thumbnail loader.
+/// the tab bar's state, and the thumbnail loader.
 @MainActor
 @Observable
 final class StudioEnvironment {
   let source: any StudioDataSource
   let settingsSource: any SettingsDataSource
+  /// The workspace capsule's text: always the host, as the DoR draws it.
   let workspaceLabel: String
   let workspaceOrigin: String
+  /// This iPhone's name on the Settings screen ("On for ...").
+  let deviceLabel: String
   let thumbnailLoader: ThumbnailLoader
-  var workspacesShown = false
+  /// The selected tab, shared by the tab roots' `StudioTabBar`.
+  var tab: OATab = .inbox
+  /// The amber count on the Inbox tab (kept current by `TabShell`).
+  var inboxBadge = 0
+  /// Opens the workspace switcher; the app root presents it.
+  var showWorkspacesAction: () -> Void = {}
 
   init(
     source: any StudioDataSource & SettingsDataSource, workspaceLabel: String, workspaceOrigin: String,
-    thumbnailLoader: ThumbnailLoader
+    deviceLabel: String = UIDevice.current.name, thumbnailLoader: ThumbnailLoader
   ) {
     self.source = source
     self.settingsSource = source
     self.workspaceLabel = workspaceLabel
     self.workspaceOrigin = workspaceOrigin
+    self.deviceLabel = deviceLabel
     self.thumbnailLoader = thumbnailLoader
   }
 
-  func showWorkspaces() { workspacesShown = true }
+  func showWorkspaces() { showWorkspacesAction() }
 
   /// The page's web address, for the share sheet.
   func pageURL(artifactId: String) -> URL? {
     guard let encoded = artifactId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else { return nil }
     return URL(string: "\(workspaceOrigin)/a/\(encoded)")
+  }
+}
+
+/// The DoR tab bar as the last row of a tab root (Inbox, Library, Settings,
+/// Agents, and a pushed folder). A pushed Reader has none, as drawn. Like
+/// the system bar, it stays under the keyboard instead of riding above it.
+struct StudioTabBar: View {
+  @Environment(StudioEnvironment.self) private var env
+  @State private var keyboardUp = false
+
+  var body: some View {
+    Group {
+      if !keyboardUp {
+        OATabBar(active: env.tab, inboxBadge: env.inboxBadge) { env.tab = $0 }
+      }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+      keyboardUp = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+      keyboardUp = false
+    }
   }
 }
 
@@ -43,6 +74,8 @@ struct ReaderTarget: Hashable {
   let backTitle: String
   let openSheet: Bool
   var openVoice = false
+  /// The page text a voice comment opened here is anchored to.
+  var voiceAnchor: String? = nil
 }
 
 enum StudioRoute: Hashable {
@@ -56,12 +89,19 @@ enum StudioRoute: Hashable {
       FolderView(model: FolderModel(folder: folder, source: env.source))
     case .reader(let t):
       ReaderView(
-        model: ReaderModel(artifactId: t.artifactId, title: t.title, version: t.version, source: env.source),
+        model: Self.readerModel(t, source: env.source),
         backTitle: t.backTitle,
         openSheet: t.openSheet,
         openVoice: t.openVoice
       )
     }
+  }
+
+  @MainActor
+  private static func readerModel(_ t: ReaderTarget, source: any StudioDataSource) -> ReaderModel {
+    let model = ReaderModel(artifactId: t.artifactId, title: t.title, version: t.version, source: source)
+    model.voiceAnchor = t.voiceAnchor
+    return model
   }
 }
 

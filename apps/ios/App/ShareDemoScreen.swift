@@ -22,7 +22,7 @@ struct ShareDemoScreen: View {
       .padding(16)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(OA.surface)
-      Color.black.opacity(0.4).ignoresSafeArea()
+      OA.scrim.ignoresSafeArea()
       ShareSheetView(model: model)
     }
   }

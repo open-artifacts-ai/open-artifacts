@@ -26,6 +26,7 @@ struct LibraryView: View {
           }
         }
         content
+        StudioTabBar()
       }
       .background(OA.bg.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
@@ -123,6 +124,7 @@ struct FolderView: View {
           .refreshable { await model.load() }
         }
       }
+      StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
     .toolbar(.hidden, for: .navigationBar)

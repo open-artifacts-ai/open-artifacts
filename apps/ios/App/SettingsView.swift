@@ -88,6 +88,7 @@ struct SettingsView: View {
         .padding(.bottom, 18)
       }
       .refreshable { await refresh() }
+      StudioTabBar()
     }
     .background(OA.bg.ignoresSafeArea())
     .task { await refresh() }
@@ -145,7 +146,7 @@ struct SettingsView: View {
 
   private var pushDetail: String {
     switch model.push {
-    case .on: "On for \(UIDevice.current.name)"
+    case .on: "On for \(env.deviceLabel)"
     case .registering: "Turning on\u{2026}"
     case .notDetermined: "Get asks and @-mentions on this iPhone."
     case .systemOff: "Turned off for Open Artifacts in iOS Settings."
@@ -185,7 +186,7 @@ struct SettingsView: View {
   private func turnOn() async {
     if LaunchOptions.demoMode {
       await model.register(
-        token: Data(repeating: 0xAB, count: 32), bundleId: bundleId, label: UIDevice.current.name,
+        token: Data(repeating: 0xAB, count: 32), bundleId: bundleId, label: env.deviceLabel,
         installationId: installationId, isDebug: true
       )
       return
@@ -207,7 +208,7 @@ struct SettingsView: View {
       let debug = false
       #endif
       await model.register(
-        token: token, bundleId: bundleId, label: UIDevice.current.name,
+        token: token, bundleId: bundleId, label: env.deviceLabel,
         installationId: installationId, isDebug: debug
       )
     case .failure:

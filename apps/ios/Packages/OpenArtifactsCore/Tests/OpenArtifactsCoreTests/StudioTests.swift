@@ -204,7 +204,7 @@ struct ModelTests {
 
   @Test("inbox splits segments and loads inline asks")
   func inboxLoad() async {
-    let m = InboxModel(source: DemoDataSource(now: now))
+    let m = InboxModel(source: DemoDataSource.withMemoAsk(now: now))
     await m.load()
     #expect(m.state == .loaded)
     #expect(m.needsYou.count == 3)
@@ -232,7 +232,7 @@ struct ModelTests {
 
   @Test("snooze and done skip open asks but clear mentions")
   func inboxSwipe() async {
-    let m = InboxModel(source: DemoDataSource(now: now))
+    let m = InboxModel(source: DemoDataSource.withMemoAsk(now: now))
     await m.load()
     await m.markDone(m.needsYou[0])
     #expect(m.needsYou.count == 3)
@@ -271,7 +271,7 @@ struct ModelTests {
     #expect(m.commentCount == 3)
     #expect(m.askPillLabel == "1 ask for you")
     #expect(m.openAsks.count == 1)
-    #expect(m.commentThreads.count == 2)
+    #expect(m.commentThreads.map(\.id) == ["t-memo-2"])
     #expect(m.decidedAsks.count == 1)
     if case .html(let html)? = m.source { #expect(html.contains("Q4 Board Memo")) } else { Issue.record("no source") }
   }

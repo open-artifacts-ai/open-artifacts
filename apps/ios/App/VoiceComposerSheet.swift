@@ -13,6 +13,8 @@ struct VoiceComposerSheet: View {
   @State private var posting = false
   @FocusState private var editorFocused: Bool
 
+  /// The sheet's rows, for an `OASheet` (which supplies the grabber, the
+  /// padding and the 11pt gap).
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack {
@@ -24,20 +26,11 @@ struct VoiceComposerSheet: View {
         }
         .buttonStyle(OAButtonStyle())
       }
-      .padding(.top, 14)
-
-      ScrollView {
-        VStack(alignment: .leading, spacing: 11) {
-          if !model.mentionableAgents.isEmpty, dictation.state.phase != .denied {
-            MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
-          }
-          phaseBody
-        }
+      if !model.mentionableAgents.isEmpty, dictation.state.phase != .denied {
+        MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
       }
-      .scrollBounceBehavior(.basedOnSize)
+      phaseBody
     }
-    .padding(.horizontal, 16)
-    .padding(.bottom, 16)
     .task { await dictation.start(base: model.draft) }
     .onDisappear {
       if dictation.state.isListening { dictation.stop() }
@@ -101,7 +94,6 @@ struct VoiceComposerSheet: View {
         Button(posting ? "Posting\u{2026}" : "Post comment") { Task { await post() } }
           .buttonStyle(OAButtonStyle(kind: .accent))
           .disabled(!dictation.state.canPost || posting)
-          .opacity(dictation.state.canPost ? 1 : 0.45)
       }
     }
   }

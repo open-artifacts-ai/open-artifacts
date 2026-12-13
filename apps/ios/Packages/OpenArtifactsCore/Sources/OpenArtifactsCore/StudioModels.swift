@@ -27,6 +27,8 @@ public final class InboxModel {
   public var segment: Segment = .needsYou
   /// A failed answer, snooze or done, shown as a dismissible banner over the list.
   public var actionError: String?
+  /// The row whose swipe actions (Snooze, Done) are open, if any.
+  public var revealedItemId: String?
 
   public struct AskRef: Sendable, Equatable {
     public let artifactId: String
@@ -279,6 +281,8 @@ public final class ReaderModel {
   public private(set) var commentsState: LoadState = .idle
   public var sheetTab: SheetTab = .comments
   public var draft = ""
+  /// The page text a voice comment is anchored to ("Anchored to highlight"), if any.
+  public var voiceAnchor: String?
   public private(set) var sending = false
 
   private let data: any StudioDataSource

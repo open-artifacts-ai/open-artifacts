@@ -508,7 +508,7 @@ struct MentionChipTests {
   func agents() async {
     let m = ReaderModel(artifactId: "a-q4-memo", title: "Q4 Board Memo", version: 4, source: DemoDataSource())
     await m.load()
-    #expect(m.mentionableAgents == ["Product", "Design"])
+    #expect(m.mentionableAgents == ["Product", "Design", "Manager"])
   }
 }
 

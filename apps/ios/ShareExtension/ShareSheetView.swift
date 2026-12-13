@@ -142,29 +142,22 @@ struct ShareSheetView: View {
   @Bindable var model: ShareModel
 
   var body: some View {
-    VStack(spacing: 0) {
-      Spacer(minLength: 0)
-      VStack(alignment: .leading, spacing: 11) {
-        Capsule().fill(OA.muted.opacity(0.45)).frame(width: 36, height: 4.5).frame(maxWidth: .infinity)
-        HStack {
-          HStack(spacing: 7) {
-            OAMark(size: 17)
-            Text("Open Artifacts").font(.oa(15, .bold)).foregroundStyle(OA.text)
+    GeometryReader { geo in
+      VStack(spacing: 0) {
+        Spacer(minLength: 0)
+        // `.ios-sheet`: grabber, padding, 11pt gap, top hairline and shadow.
+        OASheet(maxHeight: geo.size.height * 0.78) {
+          HStack {
+            HStack(spacing: 7) {
+              OAMark(size: 17)
+              Text("Open Artifacts").font(.oa(15, .bold)).foregroundStyle(OA.text)
+            }
+            Spacer()
+            Button("Cancel", action: model.close).buttonStyle(OAButtonStyle())
           }
-          Spacer()
-          Button("Cancel", action: model.close).buttonStyle(OAButtonStyle())
+          content
         }
-        content
       }
-      .padding(EdgeInsets(top: 8, leading: 16, bottom: 16, trailing: 16))
-      // The surface runs under the home indicator; the content stays above it.
-      .background(
-        OA.surface
-          .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
-          .ignoresSafeArea(edges: .bottom)
-      )
-      .overlay(alignment: .top) { Rectangle().fill(OA.sep).frame(height: OA.hairline).padding(.horizontal, 22) }
-      .shadow(color: .black.opacity(0.22), radius: 15, y: -10)
     }
   }
 
@@ -273,9 +266,8 @@ struct ShareSheetView: View {
         Text(model.saveTitle).lineLimit(1).truncationMode(.tail)
       }
     }
-    .buttonStyle(OAButtonStyle(kind: .accent, small: false, fullWidth: true))
+    .buttonStyle(OAButtonStyle(kind: .accent, size: .regular, fullWidth: true))
     .disabled(!model.canSave)
-    .opacity(model.canSave ? 1 : 0.45)
   }
 
   private func saved(_ outcome: ShareOutcome) -> some View {

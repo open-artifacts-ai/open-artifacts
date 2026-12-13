@@ -27,6 +27,7 @@ struct InboxView: View {
           )
         }
         content
+        StudioTabBar()
       }
       .background(OA.bg.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
@@ -217,7 +218,6 @@ struct AskInboxCard: View {
           Button("Send answer", action: onSend)
             .buttonStyle(OAButtonStyle(kind: .accent))
             .disabled(picked == nil)
-            .opacity(picked == nil ? 0.45 : 1)
         }
         .padding(.top, 2)
       } else {
