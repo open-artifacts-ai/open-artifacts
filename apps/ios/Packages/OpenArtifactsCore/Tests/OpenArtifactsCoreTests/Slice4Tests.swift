@@ -560,7 +560,7 @@ struct Slice4ReviewFixTests {
     empty.begin(base: "draft")
     empty.permission(granted: true)
     empty.recognizerEnded(error: true)
-    #expect(empty.phase == .failed("Didn't catch that. Try again, or type instead."))
+    #expect(empty.phase == .failed("No speech was transcribed. Check your connection and try again, or type instead."))
     empty.typeInstead()
     #expect(empty.text == "draft")
 

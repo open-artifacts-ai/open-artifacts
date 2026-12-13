@@ -29,12 +29,14 @@ actor FlakySource: StudioDataSource {
     if failWrites { throw APIError.serverError(500) }
     try await demo.markInboxDone(ids: ids)
   }
-  func recentArtifacts(query: String?, format: String?, cursor: String? = nil) async throws -> ArtifactListPage {
+  func recentArtifacts(query: String?, format: String?, cursor: String? = nil, sort: ArtifactSort = .updated) async throws -> ArtifactListPage {
     lastQuery = query
-    return try await demo.recentArtifacts(query: query, format: format)
+    return try await demo.recentArtifacts(query: query, format: format, sort: sort)
   }
   func topFolders() async throws -> FolderListPage { try await demo.topFolders() }
-  func folderChildren(id: String, cursor: String? = nil) async throws -> FolderChildren { try await demo.folderChildren(id: id) }
+  func folderChildren(id: String, cursor: String? = nil, sort: ArtifactSort = .updated) async throws -> FolderChildren {
+    try await demo.folderChildren(id: id, sort: sort)
+  }
   func artifact(id: String) async throws -> ArtifactSummary { try await demo.artifact(id: id) }
   func readerSource(artifactId: String) async throws -> ReaderSource { try await demo.readerSource(artifactId: artifactId) }
   func comments(artifactId: String) async throws -> CommentList {

@@ -58,7 +58,7 @@ struct LibraryView: View {
           HStack {
             SectionLabel(text: model.query.isEmpty ? "Recent" : "Results")
             Spacer()
-            Text("Updated \u{25BE}").oaText(12).foregroundStyle(OA.muted)
+            SortMenu(order: model.sort, select: model.sort(by:))
           }
           if model.recent.isEmpty {
             Text(model.query.isEmpty ? "No artifacts yet." : "No artifacts match \u{201C}\(model.query)\u{201D}.")
@@ -175,7 +175,11 @@ struct FolderView: View {
       FolderStrip(folders: folders, parent: model.folder.name)
     }
     if !items.isEmpty {
-      SectionLabel(text: model.searchTerm.isEmpty ? "Pages" : "Results")
+      HStack {
+        SectionLabel(text: model.searchTerm.isEmpty ? "Pages" : "Results")
+        Spacer()
+        SortMenu(order: model.sort, select: model.sort(by:))
+      }
       ArtifactGrid(items: items, backTitle: model.folder.name, cursor: model.nextCursor,
                    more: model.loadMore, inFolder: true)
     } else if let cursor = model.nextCursor {
@@ -203,6 +207,29 @@ struct FolderView: View {
 }
 
 // MARK: - Pieces
+
+private struct SortMenu: View {
+  let order: ArtifactSort
+  let select: @MainActor (ArtifactSort) async -> Void
+
+  var body: some View {
+    Menu {
+      Picker("Sort by", selection: Binding(get: { order }, set: { choice in
+        Task { await select(choice) }
+      })) {
+        ForEach(ArtifactSort.allCases, id: \.self) { choice in
+          Text(choice.rawValue.capitalized).tag(choice)
+        }
+      }
+    } label: {
+      Text("\(order.rawValue.capitalized) \u{25BE}").oaText(12).foregroundStyle(OA.muted)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Sort by")
+    .accessibilityValue(order.rawValue.capitalized)
+    .accessibilityIdentifier("artifact-sort")
+  }
+}
 
 struct SearchField: View {
   @Binding var text: String
