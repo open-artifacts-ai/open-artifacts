@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.471.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.3...v0.471.0) (2026-12-13)
+
+
+### Features
+
+* **sharing:** verify hosted grants and render isolated remote pages ([#4594](https://github.com/open-artifacts-ai/open-artifacts/issues/4594)) ([3e073b8](https://github.com/open-artifacts-ai/open-artifacts/commit/3e073b865a3db67a146fdf4423be97d3077f3c22))
+
+
+### Bug Fixes
+
+* **apns:** a late sign-out DELETE from an old token can't remove a newer enrollment ([#4609](https://github.com/open-artifacts-ai/open-artifacts/issues/4609)) ([f14e578](https://github.com/open-artifacts-ai/open-artifacts/commit/f14e57872eda41601d03529dcc9caf7ac6577a8f))
+* **desktop:** bundled oa-bus helper carries the release version (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4605](https://github.com/open-artifacts-ai/open-artifacts/issues/4605)) ([c9055a7](https://github.com/open-artifacts-ai/open-artifacts/commit/c9055a713ea47348ac55b94deb9acd14a3b8f911))
+* **desktop:** write the MCP entry each AI app accepts (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4610](https://github.com/open-artifacts-ai/open-artifacts/issues/4610)) ([d19a72f](https://github.com/open-artifacts-ai/open-artifacts/commit/d19a72f13ef33f58b37286df4ccc9da1f2a7d665))
+* **ios:** complete workspace sign-in and authenticate human actions ([#4583](https://github.com/open-artifacts-ai/open-artifacts/issues/4583)) ([0f3d66e](https://github.com/open-artifacts-ai/open-artifacts/commit/0f3d66e5d4e4ddc7333fa16c997d6b65e7a48ba5))
+* **ios:** read PDF text without requiring async iteration in WebKit ([#4608](https://github.com/open-artifacts-ai/open-artifacts/issues/4608)) ([79bcde7](https://github.com/open-artifacts-ai/open-artifacts/commit/79bcde7a13d3afa5dcc60a373dd981db5c911b0c))
+* **ios:** verify release metadata and privacy manifests in both built bundles ([#4598](https://github.com/open-artifacts-ai/open-artifacts/issues/4598)) ([c792e46](https://github.com/open-artifacts-ai/open-artifacts/commit/c792e46ca3125d168727b7d084a952fdaaaac26c))
+
 ## [0.470.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.2...v0.470.3) (2026-12-13)
 
 
