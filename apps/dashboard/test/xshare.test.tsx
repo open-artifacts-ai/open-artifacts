@@ -144,12 +144,14 @@ it("handles an empty first batch, cursor retry and overlapping pages", async () 
   expect(screen.getByText("Other")).toBeVisible();
 });
 it("retries the first page and shows the shared empty state", async () => {
-  server.use(
-    http.get(path, () => error(), { once: true }),
-    http.get(path, () => list()),
-  );
+  const load = vi
+    .fn()
+    .mockImplementationOnce(() => error())
+    .mockImplementation(() => list());
+  server.use(http.get(path, load));
   mount("/shared");
   await screen.findByText("Couldn’t load shared pages.");
+  expect(load).toHaveBeenCalledTimes(1);
   await click("Retry");
   await screen.findByText("Nothing shared with you yet");
 });
@@ -218,6 +220,7 @@ it("opens only a sandboxed ticket, retries consent and reloads after save", asyn
     }),
   );
   mount("/shared?view=grid");
+  expect(await screen.findAllByText(row.title)).toHaveLength(1);
   await click("Open");
   const el = await screen.findByTitle(row.title);
   expect(el).toHaveAttribute("sandbox", "");
@@ -328,6 +331,7 @@ it("does not confirm on navigation, and returns to signup only after acknowledge
 });
 it.each([
   [false, true],
+  [false, false],
   [true, true],
   [true, false],
 ])(
@@ -351,9 +355,17 @@ it.each([
     await screen.findByText("friend0@example.org");
     if (enabled) {
       await screen.findByText("via example2.org");
+      expect(
+        screen.getByText(
+          "People on other instances can accept in Shared with me.",
+        ),
+      ).toBeVisible();
+      expect(screen.queryByText(/send it yourself|invite emailed/i)).toBeNull();
       expect(screen.getAllByText(/Instance stays hidden/)).toHaveLength(2);
       expect(screen.getByText("Waiting for friend1 to join")).toBeVisible();
     }
+    if (!enabled && !v2)
+      expect(screen.getByText(/send it yourself/)).toBeVisible();
     expect(screen.queryByText(/example0.org|example1.org/)).toBeNull();
     expect(!!screen.queryByText(/via example2/)).toBe(enabled);
   },
@@ -412,6 +424,13 @@ it.each([true, false])(
     if (!artifact) throw Error("Missing fixture");
     mount(`${viewerPath(artifact.id)}?panel=open&tab=share`);
     await screen.findByText(/Sharing outside .* is off/);
+    expect(
+      screen.getByText("Only workspace members can be added."),
+    ).toBeVisible();
+    expect(
+      screen.queryByText(/send it yourself|can accept in Shared with me/),
+    ).toBeNull();
+    expect(screen.getByText("Add people")).toBeVisible();
     expect(screen.queryByText("Sent")).toBeNull();
   },
 );
@@ -427,4 +446,24 @@ it("falls back to the local library when the server gate is closed", async () =>
     expect(screen.queryByLabelText("Loading shares")).toBeNull(),
   );
   expect(screen.queryByText("Couldn’t load shared pages.")).toBeNull();
+});
+
+it("shows the desktop Library count even outside the Shared tab", async () => {
+  server.use(http.get(path, () => list(row, other)));
+  mount("/");
+  const badge = await screen.findByTitle("2 pending cross-instance shares");
+  expect(badge.closest("a")).toHaveTextContent("Library");
+  expect(screen.queryByText(row.title)).toBeNull();
+});
+it("keeps the sidebar and Shared tab in sync after accepting", async () => {
+  const getInbox = vi.fn(() => list(row));
+  server.use(http.get(path, getInbox), http.post(`${target}/accept`, ok));
+  mount("/shared?view=list");
+  await screen.findByText("1 pending");
+  expect(screen.getByTitle("1 pending cross-instance shares")).toBeVisible();
+  expect(getInbox).toHaveBeenCalledTimes(1);
+  await click("Accept");
+  await screen.findByRole("button", { name: "Open" });
+  expect(screen.queryByTitle(/pending cross-instance shares/)).toBeNull();
+  expect(screen.queryByText("1 pending")).toBeNull();
 });

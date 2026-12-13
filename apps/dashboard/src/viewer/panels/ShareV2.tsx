@@ -56,7 +56,7 @@ import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
-import { Delivery, OutsideOff } from "../../sharing/Delivery";
+import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
 import { ReadableLink } from "./ReadableLink";
 import { parseEmail } from "./Share";
 import {
@@ -759,9 +759,7 @@ export function ShareV2({
             )}
             <p className="m-0 text-[11.5px] text-muted-foreground">
               {crossInstance
-                ? outsideOff
-                  ? "Only workspace members can be added."
-                  : "People on other instances can accept in Shared with me."
+                ? sharingGuidance(outsideOff)
                 : typedOutside
                   ? "Outside guests get view-only access until they join your team."
                   : "Teammates get instant access; outside emails join as view-only guests."}

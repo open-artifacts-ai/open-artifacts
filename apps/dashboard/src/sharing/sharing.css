@@ -548,6 +548,11 @@
     flex-direction: column;
     gap: 14px;
   }
+  .viewer-stage > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
   .revoked-stage {
     width: 100%;
     max-width: 460px;
@@ -562,6 +567,21 @@
     flex-direction: column;
     align-items: center;
     gap: 12px;
+  }
+  .revoked-stage h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+  }
+  .revoked-stage p {
+    margin: 0;
+    color: var(--oa-text-muted);
+    font-size: 13px;
+  }
+  .revoked-stage .row-actions {
+    justify-content: center;
+    gap: 8px;
+    margin-top: 6px;
   }
   .revoked-ic {
     width: 44px;
@@ -661,7 +681,6 @@
       .viewer-crumbs > *,
       .vb-left > *,
       .net-left > span,
-      .viewer-stage > *,
       .inst-option strong,
       .s-card-ft span,
       .blocked-widget > *,

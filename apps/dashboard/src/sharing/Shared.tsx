@@ -1,12 +1,10 @@
 import {
   type InfiniteData,
-  useInfiniteQuery,
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
 import { FileText, Globe, Lock } from "lucide-react";
 import { useState } from "react";
-import { ApiClientError } from "../api/client";
 import { relativeTime } from "../library/time";
 import type { LibraryView } from "../library/viewPreference";
 import {
@@ -15,38 +13,14 @@ import {
   host,
   type InboxPage,
   type Incoming,
-  inbox,
   inboxKey,
   networkKey,
   sameSender,
-  uniqueShares,
   update,
 } from "./api";
 import { Loading, Retry, Role } from "./Pieces";
 import { RemoteViewer } from "./RemoteViewer";
-
-export function useIncoming(uid: string | undefined) {
-  const query = useInfiniteQuery({
-    queryKey: inboxKey(uid ?? ""),
-    enabled: !!uid,
-    initialPageParam: null as string | null,
-    queryFn: ({ signal, pageParam }) => inbox(pageParam, signal),
-    getNextPageParam: (last) => last.cursor,
-    retry: false,
-    gcTime: 0,
-  });
-  const disabled =
-    query.error instanceof ApiClientError &&
-    query.error.status === 404 &&
-    !query.data;
-  const rows = uid && !disabled ? uniqueShares(query.data?.pages ?? []) : [];
-  return {
-    query,
-    rows,
-    enabled: !!uid && !disabled,
-    count: rows.filter((r) => r.state === "pending").length,
-  };
-}
+import type { useIncoming } from "./useIncoming";
 
 export function PendingBadge({ count }: { count: number }) {
   return count > 0 ? (
@@ -197,8 +171,9 @@ function ShareItem({ row, grid, open, apply }: RowProps) {
           )}
         </div>
         <div className="art-body">
-          {title}
-          {!revoked && (
+          {revoked ? (
+            title
+          ) : (
             <>
               {meta}
               <div className="row-title-line">

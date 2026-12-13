@@ -1,6 +1,12 @@
 import type { Share } from "@oa/shared";
 import "./sharing.css";
 
+export function sharingGuidance(outsideOff: boolean) {
+  return outsideOff
+    ? "Only workspace members can be added."
+    : "People on other instances can accept in Shared with me.";
+}
+
 export function Delivery({ row }: { row: Share }) {
   const delivery = row.delivery;
   if (!delivery) return null;

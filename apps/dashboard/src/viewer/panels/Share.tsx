@@ -65,7 +65,7 @@ import { toast } from "../../layout/toast";
 import { UserAvatar } from "../../layout/UserAvatar";
 import { AppLink } from "../../library/AppLink";
 import { isOrgAdmin } from "../../settings/spaces/access";
-import { Delivery, OutsideOff } from "../../sharing/Delivery";
+import { Delivery, OutsideOff, sharingGuidance } from "../../sharing/Delivery";
 import { ShareInheritanceNotice } from "../attachments/ShareInheritanceNotice";
 import { ReadableLink } from "./ReadableLink";
 import { ShareV2 } from "./ShareV2";
@@ -770,15 +770,17 @@ function ShareV1({
               {noTickReason}
             </p>
           )}
-          {outsideNote && (
+          {!crossInstance && outsideNote && (
             <p className={`mt-[var(--oa-space-3)] mb-0 ${MUTED}`}>
               {outsideNote}
             </p>
           )}
           <p className={`mt-[var(--oa-space-3)] ${MUTED}`}>
-            {sends
-              ? "We'll email them a link. You can also copy it and send it yourself."
-              : "We won't email them about this share. Copy the link and send it yourself."}
+            {crossInstance
+              ? sharingGuidance(outsideOff)
+              : sends
+                ? "We'll email them a link. You can also copy it and send it yourself."
+                : "We won't email them about this share. Copy the link and send it yourself."}
           </p>
         </section>
       )}

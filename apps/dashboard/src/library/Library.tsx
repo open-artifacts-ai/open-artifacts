@@ -42,7 +42,8 @@ import {
   useCanSetUpAgent,
 } from "../settings/AgentSetupCard";
 import { copyText } from "../settings/ui";
-import { PendingBadge, Shared, useIncoming } from "../sharing/Shared";
+import { PendingBadge, Shared } from "../sharing/Shared";
+import { useIncoming } from "../sharing/useIncoming";
 import { sharedSpaceName } from "../spaces/label";
 import { useUploadSpace } from "../spaces/SpacePicker";
 import { isHostedSolo } from "../spaces/solo";
@@ -317,16 +318,9 @@ export function Library({ scope }: { scope: Scope }) {
   const agents = [...seenAgents.current].sort();
   const authedMe = me.status === "authed" ? me.me : null;
   const meId = authedMe?.user.id;
-  const crossInstance = useFlag("sharing.cross_instance");
   const incoming = useIncoming(
-    crossInstance &&
-      !guest &&
-      !space &&
-      !filtered &&
-      scope === "shared" &&
-      authedMe?.instance.outsideSharing !== false
-      ? meId
-      : undefined,
+    !space && !filtered && scope === "shared" ? authedMe : null,
+    "library",
   );
   const org = authedMe?.instance.name ?? "";
   // #4163: Q2 multi-member workspace check + unified Agent catalog (ONLY when flag is on).
