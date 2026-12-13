@@ -81,7 +81,9 @@ export async function listProjectLinks(
   env: Env,
   user: Member,
 ): Promise<FolderProjectLinks> {
-  requireUncapped(user);
+  // Like the personal folder list, a capped caller has nothing to list.
+  const cap = capOfCaller(callerOf(user));
+  if (cap !== null && cap !== "plan") return { items: [], unfiledCounts: {} };
   // page-read-ok: aggregate the owner's unfiled pages once, including previews for projects not yet linked
   const { results: counts } = await env.DB.prepare(
     `select json_extract(v.agent_identity, '$.namespace') as namespace, count(*) as n

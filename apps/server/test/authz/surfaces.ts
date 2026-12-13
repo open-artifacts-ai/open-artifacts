@@ -2427,6 +2427,8 @@ export type OrgReal = {
   folderId: string;
   /** #1499: a second live folder in the caller's My Artifacts, used as a merge target. */
   mergeTargetFolderId: string;
+  /** #4591: a fresh linked namespace owned by the probe caller. */
+  linkedProject: string;
   /** #1499: a signed merge undo token for the caller's My Artifacts. */
   mergeUndoToken: string;
   /** #1499: a trashed folder in the caller's My Artifacts. */
@@ -3461,8 +3463,9 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(400),
     },
     real: {
-      req: () => ({
-        path: "/api/v1/folder-project-links?namespace=github.com%2Fmatrix%2Fprobe",
+      needs: ["linkedProject"],
+      req: (r) => ({
+        path: `/api/v1/folder-project-links?namespace=${encodeURIComponent(r.linkedProject)}`,
       }),
       allow: ok(204),
     },
@@ -3470,9 +3473,10 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
   "POST /api/v1/folder-project-links/backfill": {
     refuse: invalid(),
     real: {
-      req: () => ({
+      needs: ["linkedProject"],
+      req: (r) => ({
         path: "",
-        body: { namespace: "github.com/matrix/probe" },
+        body: { namespace: r.linkedProject },
       }),
       allow: ok(200),
     },

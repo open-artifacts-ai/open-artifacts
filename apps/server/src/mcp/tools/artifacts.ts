@@ -179,12 +179,27 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
     "design_create",
     toolConfig("design_create", sp),
     (input) =>
-      guard(async () =>
-        ok(
+      guard(async () => {
+        if (
+          (input.folderId !== undefined ||
+            input.folderPath !== undefined ||
+            input.autoFile !== undefined) &&
+          !(await isProjectLinksEnabled(env, t.caller, t.exec))
+        )
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text" as const,
+                text: "Project filing for Designs is not enabled on this instance.",
+              },
+            ],
+          };
+        return ok(
           "Created Design",
           await createDesign(env, t.caller, input, t.agentNow(), t.exec),
-        ),
-      ),
+        );
+      }),
   );
   server.registerTool(
     "design_inspect",

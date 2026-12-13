@@ -20,6 +20,7 @@ import { busHub, busOn } from "../../src/services/bus.js";
 import {
   makeFolder,
   mergeFolder,
+  putProjectLink,
   trashFolder,
 } from "../../src/services/folders.js";
 import { getUser } from "../../src/services/users.js";
@@ -857,6 +858,20 @@ export async function buildWorld(): Promise<World> {
     // make one (no session, or the cap refuses) hold a placeholder: their
     // writes stop at the gate or the folder's 404.
     folderId: (who) => makeOwnFolder(who, false),
+    // DELETE and backfill probe independent links, even under concurrent runs.
+    linkedProject: async (who) => {
+      const namespace = "github.com/matrix/" + newId().toLowerCase();
+      if (!TRAITS[who].session || TRAITS[who].capped) return namespace;
+      const member = await getUser(E, u(who));
+      if (member)
+        await putProjectLink(
+          E,
+          member,
+          namespace,
+          await makeOwnFolder(who, false),
+        );
+      return namespace;
+    },
     mergeTargetFolderId: (who) => makeOwnFolder(who, false),
     mergeUndoToken: async (who) => {
       if (!TRAITS[who].session) return "a.b";

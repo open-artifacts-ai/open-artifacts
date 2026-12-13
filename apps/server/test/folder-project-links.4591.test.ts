@@ -131,6 +131,23 @@ it("uses the verified MCP bus project for publishing and suggestions only while 
       headers: { [LINK_PROOF_HEADER]: proof },
     });
     try {
+      const design = await tool(client, "design_create", {
+        requestId: crypto.randomUUID(),
+        title: "Board",
+        template: "blank",
+        folderId: target,
+      });
+      if (e !== ON) {
+        expect(design.isError).toBe(true);
+        expect(textOf(design)).toContain(
+          "Project filing for Designs is not enabled",
+        );
+      } else {
+        expect(design.isError, textOf(design)).toBeFalsy();
+        expect(await folderOf(design.structuredContent?.id as string)).toBe(
+          target,
+        );
+      }
       const result = await tool(client, "suggest_folder", { title: "xyzzy" });
       if (e === disabled) {
         expect(result.isError).toBe(true);
@@ -319,6 +336,29 @@ describe("filing a new page", () => {
       agentFor(n),
     );
     expect(await folderOf(d.id)).toBe(f);
+    const explicit = await makeFolder(ON, owner.member, {
+      name: "Design overrides",
+    });
+    const input = {
+      requestId: crypto.randomUUID(),
+      title: "Board",
+      template: "blank" as const,
+      folderPath: explicit.name,
+    };
+    const run = (folderPath: string) =>
+      createDesign(
+        ON,
+        requestCallerFor(callerOf(owner.member)),
+        { ...input, folderPath },
+        agentFor(n),
+      );
+    const first = await run(explicit.name);
+    expect(await folderOf(first.id)).toBe(explicit.id);
+    expect((await run(explicit.name)).id).toBe(first.id);
+    await expect(run("Another destination")).rejects.toMatchObject({
+      code: "conflict",
+    });
+    expect(await folderOf(first.id)).toBe(explicit.id);
   });
 });
 
