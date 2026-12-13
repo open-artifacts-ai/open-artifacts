@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.471.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.1...v0.471.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bus:** batch Codex process checks and stop macOS liveness churn ([#4625](https://github.com/open-artifacts-ai/open-artifacts/issues/4625)) ([56f8fa9](https://github.com/open-artifacts-ai/open-artifacts/commit/56f8fa940a9bc05c7602649b9468664d8eed317f))
+
 ## [0.471.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.0...v0.471.1) (2026-12-13)
 
 
