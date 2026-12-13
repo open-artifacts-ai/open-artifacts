@@ -2,6 +2,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
+import { resolveDesktopVersion } from "./desktop-version.mjs";
+
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 // 1. Build Electron main process ESM bundle (`dist/main/electron-main.mjs`).
@@ -11,6 +13,7 @@ await build({
   root: ROOT,
   configFile: false,
   logLevel: "warn",
+  define: { __DESKTOP_VERSION__: JSON.stringify(resolveDesktopVersion()) },
   ssr: {
     noExternal: true,
   },
@@ -30,7 +33,7 @@ await build({
 });
 
 // Keep the workspace bundle independent of all privileged chrome code.
-for (const name of ["entry", "workspace"]) {
+for (const name of ["entry", "workspace", "tray"]) {
   await build({
     root: ROOT,
     configFile: false,

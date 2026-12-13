@@ -50,6 +50,7 @@ function makeBridge() {
     isDesktop: true,
     openTab: vi.fn(async () => {}),
     openAgentsPanel: vi.fn(async () => {}),
+    openDesktopSettings: vi.fn(async () => {}),
     openSyncedFolders: vi.fn(async () => {}),
     pickAndAddFolder: vi.fn(async () => {}),
     getDesktopSidebarState: async () => state,
@@ -89,6 +90,8 @@ it("handles delayed sign-in, every folder state, panel actions and live updates"
   });
   fireEvent.click(await screen.findByRole("button", { name: /Agents 3/ }));
   expect(bridge.openAgentsPanel).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Desktop Settings" }));
+  expect(bridge.openDesktopSettings).toHaveBeenCalledOnce();
   expect(screen.queryByRole("link", { name: "Agents" })).toBeNull();
   expect(screen.getByText("Synced Folders (4)")).toBeVisible();
   for (const chip of ["14", "Paused", "Error", "Offline"])

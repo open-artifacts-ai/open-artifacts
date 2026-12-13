@@ -387,7 +387,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
 
       // Tray open-workspace focuses window; quit-anyway stops bus & quits cleanly.
       await runtime.handleTrayAction("open-workspace");
-      expect(focusWindow).toHaveBeenCalledTimes(1);
+      expect(focusWindow).toHaveBeenCalledTimes(2);
       expect(trayMenuUpdated).toBeGreaterThan(0);
 
       await ipcHandlers.get("app:quit-decision")?.(VALID_EVENT, {
@@ -2194,6 +2194,73 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
         finish();
         duringHome.runtime.stop();
       }
+    }
+
+    // Back during the second Home navigation keeps the previous workspace alive.
+    let ready!: () => void;
+    let resume!: () => void;
+    const loadingNext = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const waiting = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const oldOrigin = "https://open-artifacts.app";
+    const nextOrigin = "https://second.open-artifacts.app";
+    const switcher = makeHarness({
+      hasWebSession: async () => true,
+      loadHome: async (url) => {
+        if (url === `${nextOrigin}/`) {
+          ready();
+          await waiting;
+        }
+      },
+    });
+    try {
+      const login = (origin: string, index: number) => {
+        const attempt = switcher.invoke("auth:start-sign-in", {
+          instanceOrigin: origin,
+        });
+        switcher.pendingRunners[index]?.resolve({
+          instanceOrigin: origin,
+          sessionToken: `token${index}`,
+          tokenId: `id${index}`,
+          webSessionCookie: raceCookie,
+        });
+        return attempt;
+      };
+      await login(oldOrigin, 0);
+      switcher.runtime.tabManager.openTab(`${oldOrigin}/a/keep`);
+      const before = switcher.runtime.tabManager.getTabBarSnapshot();
+      const cancelled = expect(login(nextOrigin, 1)).rejects.toThrow(
+        /cancelled/,
+      );
+      await loadingNext;
+      await switcher.invoke("auth:cancel-sign-in", {});
+      resume();
+      await cancelled;
+      expect(switcher.runtime.tabManager.getTabBarSnapshot()).toEqual(before);
+      expect(switcher.getPersistedOrigin()).toBe(oldOrigin);
+      expect(switcher.clearedCookies).toEqual([nextOrigin]);
+      expect(switcher.revokeSession).toHaveBeenCalledWith(
+        nextOrigin,
+        "id1",
+        "token1",
+      );
+      await login(nextOrigin, 2);
+      expect(switcher.runtime.tabManager.listTabs()).toMatchObject([
+        { url: `${nextOrigin}/` },
+      ]);
+      expect(switcher.getPersistedOrigin()).toBe(nextOrigin);
+      expect(switcher.clearedCookies).toEqual([nextOrigin, oldOrigin]);
+      expect(switcher.revokeSession).toHaveBeenCalledWith(
+        oldOrigin,
+        "id0",
+        "token0",
+      );
+    } finally {
+      resume();
+      switcher.runtime.stop();
     }
 
     // Signed out while a sign-in is in flight.

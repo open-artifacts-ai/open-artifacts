@@ -55,6 +55,7 @@ export const DESKTOP_IPC_CHANNELS = [
   "app:cached-docs",
   "app:read-cached-doc",
   "app:status",
+  "app:settings",
   "app:quit",
   "app:check-updates",
   "app:restart-to-update",
@@ -275,6 +276,10 @@ function schemaForChannel(
     case "window:maximize":
     case "window:close":
       return EmptyPayload;
+    case "app:settings":
+      return z.strictObject({
+        action: z.enum(["read", "login", "logs", "install", "restart"]),
+      });
     case "app:read-cached-doc":
       return z.object({ artifactId: z.string().regex(OPAQUE_ID_RE) }).strict();
     case "tabs:open":

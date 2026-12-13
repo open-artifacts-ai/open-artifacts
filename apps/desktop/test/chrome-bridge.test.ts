@@ -91,6 +91,7 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.folders.resume("fld_1");
     await bridge.folders.retry("fld_1");
     await bridge.app.status();
+    await bridge.app.settings("read");
     await bridge.app.checkUpdates();
     await bridge.app.restartToUpdate();
     await bridge.app.submitQuitDecision("cancel");

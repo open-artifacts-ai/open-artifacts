@@ -1,6 +1,6 @@
 import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
 import { SidebarMenuItem, useSidebar } from "@oa/ui/shadcn";
-import { Folder, Plus, Radio } from "lucide-react";
+import { Folder, Plus, Radio, Settings } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useFlag } from "../api/useFlag";
 import { toast } from "./toast";
@@ -105,6 +105,18 @@ export function DesktopSidebar({ bridge }: { bridge: WorkspaceBridge }) {
             <Plus size={13} /> Sync a folder
           </button>
         </>
+      )}
+      {bridge.openDesktopSettings && (
+        <button
+          type="button"
+          className="desktop-row"
+          onClick={() => {
+            if (bridge.openDesktopSettings) run(bridge.openDesktopSettings());
+          }}
+        >
+          <Settings size={14} />
+          <span>Desktop Settings</span>
+        </button>
       )}
     </SidebarMenuItem>
   );

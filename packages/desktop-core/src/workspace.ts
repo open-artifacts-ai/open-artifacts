@@ -12,6 +12,7 @@ export interface DesktopSidebarState {
 
 export interface WorkspaceBridge {
   readonly isDesktop: true;
+  openDesktopSettings?(): Promise<void>;
   openAgentsPanel(): Promise<void>;
   openSyncedFolders(folderId?: string): Promise<void>;
   pickAndAddFolder(): Promise<void>;

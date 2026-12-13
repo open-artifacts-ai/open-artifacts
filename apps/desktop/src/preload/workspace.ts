@@ -21,6 +21,7 @@ if (
   const listeners = new Set<(state: DesktopSidebarState) => void>();
   const api: WorkspaceBridge = {
     isDesktop: true,
+    openDesktopSettings: () => request("settings"),
     openAgentsPanel: () => request("agents"),
     openSyncedFolders: (folderId) => request("folders", { folderId }),
     pickAndAddFolder: () => request("pick"),

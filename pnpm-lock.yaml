@@ -260,6 +260,9 @@ importers:
       '@oa/local-sync':
         specifier: workspace:*
         version: link:../../packages/local-sync
+      '@oa/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
       '@oa/ui':
         specifier: workspace:*
         version: link:../../packages/ui

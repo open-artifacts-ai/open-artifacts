@@ -35,6 +35,7 @@ import {
   type HostWebContentsViewAdapter,
   type InstanceConfigStore,
 } from "./desktop-runtime.ts";
+import { desktopSettings } from "./desktop-settings.ts";
 import type { EncryptedTokenStore } from "./ipc-router.ts";
 import { macTrafficLights, macTrafficLightsCss } from "./mac-traffic-lights.ts";
 import {
@@ -46,7 +47,9 @@ import {
   type LoopbackOAuthSession,
   startLoopbackOAuthSession,
 } from "./oauth-loopback.ts";
+import { sessionRevocations } from "./session-revocation.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
+import { createTrayWindow, type Rect } from "./tray-window.ts";
 import { createWorkspaceBus } from "./workspace-bus.ts";
 
 const DEFAULT_HOME_URL = "https://open-artifacts.app/";
@@ -101,6 +104,7 @@ export interface ElectronNativeImageLike {
 }
 
 export interface ElectronTrayLike {
+  getBounds?(): Rect;
   setToolTip(tip: string): void;
   setContextMenu(menu: unknown): void;
   destroy(): void;
@@ -108,6 +112,24 @@ export interface ElectronTrayLike {
 }
 
 export interface ElectronModuleLike {
+  screen?: {
+    getDisplayMatching(rect: Rect): { workArea: Rect };
+    getCursorScreenPoint(): { x: number; y: number };
+  };
+  Notification?: {
+    isSupported(): boolean;
+    new (
+      options: Record<string, unknown>,
+    ): {
+      on(
+        event: string,
+        listener: (event: unknown, index: number) => void,
+      ): void;
+      show(): void;
+      close(): void;
+    };
+  };
+
   clipboard?: { writeText(text: string): void };
   app: {
     isPackaged?: boolean;
@@ -118,7 +140,11 @@ export interface ElectronModuleLike {
       args?: string[],
     ): boolean;
     whenReady(): Promise<void>;
-    getPath(name: "userData" | "home"): string;
+    setAppUserModelId?(id: string): void;
+    getVersion?(): string;
+    getLoginItemSettings?(): { openAtLogin: boolean };
+    setLoginItemSettings?(prefs: { openAtLogin: boolean }): void;
+    getPath(name: "userData" | "home" | "logs"): string;
     setPath?(name: "userData" | "home", value: string): void;
     quit(): void;
     exit(code?: number): void;
@@ -140,6 +166,11 @@ export interface ElectronModuleLike {
     opts: Record<string, unknown>,
   ) => {
     loadURL(url: string): Promise<void>;
+    hide?(): void;
+    isVisible?(): boolean;
+    isMinimized?(): boolean;
+    restore?(): void;
+    setBounds?(rect: Rect): void;
     minimize(): void;
     maximize(): void;
     unmaximize(): void;
@@ -154,6 +185,7 @@ export interface ElectronModuleLike {
       removeChildView(view: unknown): void;
     };
     webContents: {
+      readonly mainFrame?: { url: string };
       send(channel: string, payload: unknown): void;
       on?(event: string, listener: (...args: unknown[]) => void): void;
       insertCSS?(css: string): Promise<unknown>;
@@ -223,6 +255,7 @@ export interface ElectronModuleLike {
   };
   shell: {
     openExternal(url: string): Promise<void>;
+    openPath?(path: string): Promise<string>;
     showItemInFolder(fullPath: string): void;
   };
   session?: {
@@ -493,6 +526,8 @@ export async function bootElectronDesktop(
     if (typeof url === "string") routeDeepLink(url);
   });
 
+  if (platform === "win32")
+    app.setAppUserModelId?.("com.openartifacts.desktop");
   await app.whenReady();
 
   if (isPackaged) {
@@ -549,9 +584,14 @@ export async function bootElectronDesktop(
     });
   }
 
-  app.on("second-instance", (_event, argv) => {
+  function restoreWindow() {
+    if (mainWindow.isMinimized?.()) mainWindow.restore?.();
     mainWindow.show();
     mainWindow.focus();
+  }
+  app.on("activate", restoreWindow);
+  app.on("second-instance", (_event, argv) => {
+    restoreWindow();
     if (Array.isArray(argv)) {
       for (const arg of argv) {
         if (
@@ -619,6 +659,58 @@ export async function bootElectronDesktop(
   let tray: ElectronTrayLike | null = null;
   let trayDestroyed = false;
   let trayHost: DesktopTrayHost | undefined;
+  let popover: ReturnType<typeof createTrayWindow> | undefined;
+  function shortcut(event: unknown, input: unknown) {
+    const key = input as {
+      type: string;
+      control: boolean;
+      meta: boolean;
+      shift: boolean;
+      alt: boolean;
+      key: string;
+      isAutoRepeat: boolean;
+    };
+    if (
+      key.type !== "keyDown" ||
+      key.alt ||
+      !(platform === "darwin" ? key.meta : key.control)
+    )
+      return;
+    const name = key.key.toLowerCase();
+    if (
+      key.shift
+        ? name !== "m"
+        : !(
+            name === "," ||
+            name === "w" ||
+            (platform === "darwin" && name === "q")
+          )
+    )
+      return;
+    (event as { preventDefault(): void }).preventDefault();
+    if (key.isAutoRepeat || !runtimeRef) return;
+    if (name === "m") popover?.toggle();
+    else if (name === ",") void runtimeRef.handleTrayAction("settings");
+    else if (name === "q") void runtimeRef.handleCloseAttempt();
+    else {
+      const tabs = runtimeRef.tabManager;
+      const active = tabs.getTabBarSnapshot();
+      // Never discard a dirty view or turn Close Tab into Quit.
+      if (
+        active.activeTabId === active.homeTab.id ||
+        active.dirtyTabIds.includes(active.activeTabId)
+      ) {
+        mainWindow.hide?.();
+        return;
+      }
+      tabs.closeTab(active.activeTabId);
+      mainWindow.webContents.send("app:state-changed", {
+        tabs: tabs.getTabBarSnapshot(),
+      });
+      if (!tabs.getTabBarSnapshot().visibleTabs.length) mainWindow.hide?.();
+    }
+  }
+  mainWindow.webContents.on?.("before-input-event", shortcut);
 
   if (Tray && Menu && nativeImage) {
     const iconName =
@@ -633,9 +725,32 @@ export async function bootElectronDesktop(
     }
     tray = new Tray(image);
     tray.setToolTip("Open Artifacts");
+    popover = createTrayWindow(
+      electron,
+      tray,
+      join(here, "../preload/tray.cjs"),
+      platform === "darwin",
+      setupChromeWindowGuards,
+      async (id) => {
+        await runtimeRef?.handleTrayAction(id);
+      },
+      () => runtimeRef?.pollFeed(),
+    );
     trayHost = {
-      updateMenu: (items) => {
+      updateMenu: (items, state) => {
         if (!tray || trayDestroyed) return;
+        popover?.update({
+          ...state,
+          folders: state.folders.map((folder) => {
+            const path = relative(homeDir, folder.displayName);
+            return path.startsWith("..") || isAbsolute(path)
+              ? folder
+              : { ...folder, displayName: `~/${path.split(sep).join("/")}` };
+          }),
+        });
+        // macOS context menus intercept left clicks. Use the native menu
+        // only as a fallback on Linux tray hosts without click events.
+        if (platform !== "linux" && tray.on) return;
         const template = items.map((item) => {
           if (item.type === "separator") {
             return { type: "separator" as const };
@@ -663,6 +778,13 @@ export async function bootElectronDesktop(
   const startLoopbackSession =
     opts.startLoopbackOAuthSession ?? startLoopbackOAuthSession;
   const fetchImpl = opts.fetchFn ?? fetch;
+  const revocations = sessionRevocations(
+    join(userDataDir, "pending-revocations"),
+    safeStorage,
+    fetchImpl,
+    allowDevHttp,
+  );
+  void revocations.retry().catch(() => {});
   const instanceConfigStore = createFileInstanceConfigStore(
     join(userDataDir, "instance-origin.json"),
     { allowDevHttp },
@@ -770,10 +892,7 @@ export async function bootElectronDesktop(
         else mainWindow.maximize();
       },
       close: () => mainWindow.close(),
-      focus: () => {
-        mainWindow.show();
-        mainWindow.focus();
-      },
+      focus: restoreWindow,
       getContentBounds: () => mainWindow.getContentBounds(),
       sendToChrome: (channel, payload) => {
         mainWindow.webContents.send(channel, payload);
@@ -781,6 +900,7 @@ export async function bootElectronDesktop(
     },
     createView: (prefs): HostWebContentsViewAdapter => {
       const view = new WebContentsView({ webPreferences: prefs });
+      view.webContents.on("before-input-event", shortcut);
       view.setVisible(false);
       mainWindow.contentView.addChildView(view);
       return {
@@ -889,15 +1009,37 @@ export async function bootElectronDesktop(
       },
     },
     trayHost,
-    busSupervisor,
-    revokeSession: async (origin, id, token) => {
-      await fetchImpl(`${origin}/api/v1/tokens/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        redirect: "error",
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(LOGOUT_TIMEOUT_MS),
-      });
+    settings: desktopSettings(
+      electron,
+      platform,
+      homeDir,
+      join(resourcesDir, busEntryRelPath),
+    ),
+    notify: ({ title, body, open, snooze }) => {
+      const Native = electron.Notification;
+      if (!Native?.isSupported()) return;
+      try {
+        const toast = new Native({
+          title,
+          body,
+          actions: [
+            { type: "button", text: "Open tab" },
+            { type: "button", text: "Snooze 1h" },
+          ],
+        });
+        toast.on("click", open);
+        toast.on("action", (_, index) => {
+          if (index === 0) open();
+          else if (index === 1) snooze();
+        });
+        toast.show();
+        return () => toast.close();
+      } catch {
+        return;
+      }
     },
+    busSupervisor,
+    revokeSession: revocations.revoke,
     signInRunner: async (origin) => {
       const runSeq = ++signInRunSeq;
       if (activeSignInSession) {
@@ -1067,7 +1209,8 @@ export async function bootElectronDesktop(
   mainWindow.on("close", (e) => {
     if (quitting) return;
     (e as { preventDefault: () => void }).preventDefault();
-    void runtime.handleCloseAttempt();
+    if (tray) mainWindow.hide?.();
+    else void runtime.handleCloseAttempt();
   });
   app.on("before-quit", (e) => {
     if (quitting) {

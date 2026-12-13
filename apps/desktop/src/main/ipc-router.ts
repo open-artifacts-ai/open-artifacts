@@ -48,6 +48,7 @@ export interface EncryptedTokenStore {
   delete(key: string): void;
 }
 
+export type SettingsAction = "read" | "login" | "logs" | "install" | "restart";
 export interface DesktopIpcHandlers {
   readonly tabs: {
     list(): unknown;
@@ -91,6 +92,7 @@ export interface DesktopIpcHandlers {
     cachedDocs?(): unknown;
     readCachedDoc?(artifactId: string): unknown;
     status(): unknown;
+    settings?(action: SettingsAction): Promise<unknown>;
     quit(): Promise<unknown>;
     checkUpdates(): Promise<unknown>;
     restartToUpdate(): Promise<unknown>;
@@ -267,6 +269,11 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
           opts.app.readCachedDoc?.(
             (validated as { artifactId: string }).artifactId,
           ) ?? null
+        );
+      case "app:settings":
+        if (!opts.app.settings) throw new Error("Settings unavailable");
+        return opts.app.settings(
+          (validated as { action: SettingsAction }).action,
         );
       case "app:status":
         return opts.app.status();
