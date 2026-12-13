@@ -25,7 +25,7 @@ export interface SignInViewProps {
 
 /**
  * First-run Multi-Tenant Workspace Address Sign-In ported from Edge-States
- * Companion DoR #1 (`8JEC9LSv77PPVd8a`): the v4 card body (Hosted Slug, Custom
+ * Companion DoR #1 (`8JEC9LSv77PPVd8a`): the v11 card body (Hosted Slug, Custom
  * Domain, Browser Handoff, Unreachable Error, and Cancelled) inside the v5
  * full-window shell, with no title bar of its own.
  */
@@ -52,7 +52,6 @@ export function SignInView({
   );
   const currentInput =
     workspaceInput !== undefined ? workspaceInput : uncontrolledInput;
-  const browserName = os === "mac" ? "Safari" : "Microsoft Edge";
   const res = resolveWorkspaceAddress(currentInput);
 
   const handleInputChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -108,7 +107,7 @@ export function SignInView({
             }}
           >
             <span className="oa-spinner" aria-hidden="true" />
-            <span>Waiting for sign-in in {browserName}...</span>
+            <span>Waiting for sign-in in your browser...</span>
           </div>
           {targetUrl && (
             <span className="oa-host-chip">
@@ -121,8 +120,8 @@ export function SignInView({
             </span>
           )}
           <p className="oa-solo-p">
-            Finish authenticating in your browser window. Desktop will connect
-            your workspace and return straight to 1-Click Connect.
+            Finish signing in using your browser window. Desktop will connect
+            your workspace and return straight to setup.
           </p>
           <div
             style={{
@@ -160,8 +159,8 @@ export function SignInView({
             </div>
             <h1 className="oa-solo-h">Sign in to Open Artifacts</h1>
             <p className="oa-solo-p">
-              Enter your workspace name or custom domain to continue in{" "}
-              {browserName} with Google, Microsoft, Apple, or email.
+              Enter your workspace name or web address to continue in your
+              browser with Google, Microsoft, Apple, or email.
             </p>
             <form className="oa-signin-form" onSubmit={handleSubmit}>
               <label
@@ -169,7 +168,7 @@ export function SignInView({
                 htmlFor="oa-workspace-address-input"
               >
                 <span>Workspace address</span>
-                <span className="oa-field-hint-tag">Slug or HTTPS domain</span>
+                <span className="oa-field-hint-tag">Name or domain</span>
               </label>
               <input
                 id="oa-workspace-address-input"

@@ -1321,9 +1321,9 @@ summary:focus-visible {
   outline: none;
 }
 
-/* Recovery & Offline (Edge-States Companion DoR v11 #7) */
-/* Edge States v11 §7 uses system type and translucent status fills.
-   Scope these to recovery, including the two standalone windows. */
+/* Edge States v11 §§1, 2 and 7 use system type and translucent status fills
+   on first-run and recovery cards. */
+.oa-solo-shell:is(.signin, .onboard-empty, .onboard-wide),
 .oa-win:has(.oa-solo-body.recovery) {
   --oa-font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
@@ -1333,6 +1333,7 @@ summary:focus-visible {
   font-family: var(--oa-font-sans);
 }
 
+.oa-solo-shell[data-theme="dark"]:is(.signin, .onboard-empty, .onboard-wide),
 .oa-win[data-theme="dark"]:has(.oa-solo-body.recovery) {
   --oa-surface-2: #22262c;
   --oa-sunken: #15181c;
@@ -1347,6 +1348,11 @@ summary:focus-visible {
   --oa-danger-soft: rgba(255, 127, 107, 0.16);
 }
 
+.oa-solo-shell.onboard-wide[data-theme="dark"] {
+  --oa-success-soft: rgba(91, 199, 127, 0.16);
+}
+
+/* Recovery & Offline (Edge-States Companion DoR v11 #7) */
 .oa-win:has(.oa-solo-body.recovery) .oa-tab-home.active {
   border-color: var(--oa-divider);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);

@@ -1,6 +1,15 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ChromeDesktopApi } from "../../src/preload/chrome-bridge.ts";
+import {
+  type ChromeDesktopApi,
+  createChromeBridge,
+} from "../../src/preload/chrome-bridge.ts";
 import { ErrorBoundary } from "../../src/renderer/components/ErrorBoundary.tsx";
 import { DesktopApp } from "../../src/renderer/DesktopApp.tsx";
 import { DesktopShell } from "../../src/renderer/DesktopShell.tsx";
@@ -124,6 +133,66 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     ).not.toBeInTheDocument();
   });
 
+  it.each(["signin", "onboarding"])(
+    "keeps setup through a pre-reply state push and ignores Quick Open on %s",
+    async (shortcutScreen) => {
+      let finishSignIn!: () => void;
+      const reply = new Promise<void>((resolve) => {
+        finishSignIn = resolve;
+      });
+      let pushState!: (payload: unknown) => void;
+      let signedIn = false;
+      const bridge = createChromeBridge(
+        async (channel) => {
+          switch (channel) {
+            case "auth:status":
+              return { signedIn, instanceOrigin: "https://team.example.com" };
+            case "auth:start-sign-in":
+              signedIn = true;
+              pushState({});
+              await reply;
+              return { ok: true };
+            case "connectors:detect":
+              return [{ id: "cursor", displayName: "Cursor", detected: true }];
+            default:
+              return null;
+          }
+        },
+        (channel, listener) => {
+          if (channel === "app:state-changed") pushState = listener;
+          return () => {};
+        },
+      );
+      render(<DesktopApp bridge={bridge} />);
+      await screen.findByDisplayValue("team.example.com");
+      if (shortcutScreen === "signin") {
+        fireEvent.keyDown(window, { key: "k", metaKey: true });
+      }
+      // Flush the push to completion while main still holds the IPC reply.
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Continue in browser" }),
+        );
+      });
+      expect(
+        screen.getByText("Waiting for sign-in in your browser..."),
+      ).toBeVisible();
+      await act(async () => finishSignIn());
+      expect(
+        screen.getByRole("heading", {
+          name: "Connect your AI apps & local folders",
+        }),
+      ).toBeInTheDocument();
+      if (shortcutScreen === "onboarding") {
+        fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      }
+      fireEvent.click(screen.getByRole("button", { name: /Open Workspace/ }));
+      expect(screen.queryByRole("dialog", { name: "Quick Open" })).toBeNull();
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      expect(screen.getByRole("dialog", { name: "Quick Open" })).toBeVisible();
+    },
+  );
+
   it("shows unreachable error banner, clears it when typing, handles timeout/cancel, and ignores stale superseded sign-in promises", async () => {
     let rejectPending!: (err: Error) => void;
     const cancelSignIn = vi.fn().mockResolvedValue({ ok: true });
@@ -194,7 +263,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       screen.getByRole("button", { name: "Continue in browser" }),
     );
     expect(
-      screen.getByText(/Waiting for sign-in in Safari/),
+      screen.getByText(/Waiting for sign-in in your browser/),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(cancelSignIn).toHaveBeenCalledTimes(1);

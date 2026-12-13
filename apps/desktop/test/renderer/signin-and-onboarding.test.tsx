@@ -4,7 +4,7 @@ import { OnboardingConnectView } from "../../src/renderer/components/OnboardingC
 import { SignInView } from "../../src/renderer/components/SignInView.tsx";
 import type { ConnectorItemState } from "../../src/renderer/types.ts";
 
-describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", () => {
+describe("SignInView (Companion DoR v11 #1 — Multi-Tenant Workspace Address)", () => {
   it("resolves hosted slugs and custom domains live, submits on click and Enter, and renders Sign up footer", () => {
     const onStartSignIn = vi.fn();
     const onReopenBrowser = vi.fn();
@@ -22,7 +22,8 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
     );
 
     expect(screen.getByText("Sign in to Open Artifacts")).toBeInTheDocument();
-    expect(screen.getByText(/continue in Safari/)).toBeInTheDocument();
+    expect(screen.getByText("Name or domain")).toBeVisible();
+    expect(screen.getByText(/continue in your browser/)).toBeInTheDocument();
     const input = screen.getByLabelText(/Workspace address/i);
     const submitBtn = screen.getByRole("button", {
       name: "Continue in browser",
@@ -74,7 +75,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
     expect(submitBtn).toBeDisabled();
   });
 
-  it("renders Browser Handoff per OS with host chip, Unreachable Error, Cancelled banner, and Windows caption controls", () => {
+  it("renders neutral Browser Handoff on both platforms with host chip, Unreachable Error, Cancelled banner, and Windows caption controls", () => {
     const onStartSignIn = vi.fn();
     const onReopenBrowser = vi.fn();
     const onCancelSignIn = vi.fn();
@@ -95,7 +96,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
     );
 
     expect(
-      screen.getByText("Waiting for sign-in in Safari..."),
+      screen.getByText("Waiting for sign-in in your browser..."),
     ).toBeInTheDocument();
     expect(
       screen.getByText("https://acme.open-artifacts.app"),
@@ -124,7 +125,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
       />,
     );
     expect(
-      screen.getByText("Waiting for sign-in in Microsoft Edge..."),
+      screen.getByText("Waiting for sign-in in your browser..."),
     ).toBeInTheDocument();
     expect(
       screen.getByText("https://artifacts.example.com"),
@@ -220,7 +221,7 @@ describe("SignInView (Companion DoR v4 #1 — Multi-Tenant Workspace Address)", 
   });
 });
 
-describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps card)", () => {
+describe("OnboardingConnectView (Edge-States Companion DoR v11)", () => {
   const sampleConnectors: ConnectorItemState[] = [
     {
       id: "claude-desktop",
@@ -310,7 +311,12 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
     expect(
       screen.getByText("https://artifacts.example.com/mcp"),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Copy MCP URL" }));
+    expect(
+      screen.getByText(/ChatGPT and Gemini with your connection link/),
+    ).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Copy connection link" }),
+    );
     expect(onCopyMcpUrl).toHaveBeenCalledWith(
       "https://artifacts.example.com/mcp",
     );
@@ -391,7 +397,7 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
     expect(card).not.toHaveClass("wide");
     expect(card?.querySelectorAll(".oa-onboard-box")).toHaveLength(2);
     expect(card?.querySelector(".oa-solo-footer")).toHaveTextContent(
-      "Import existing files or artifacts",
+      "Import files from this computer",
     );
     expect(screen.getByRole("button", { name: /Open Workspace/ })).toHaveClass(
       "accent",
@@ -553,13 +559,11 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
       onUseCustomServer,
       onImportFiles,
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Switch workspace / custom server" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Switch workspace" }));
     expect(onUseCustomServer).toHaveBeenCalledTimes(1);
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Import existing files or artifacts",
+        name: "Import files from this computer",
       }),
     );
     expect(onImportFiles).toHaveBeenCalledTimes(1);
@@ -568,11 +572,11 @@ describe("OnboardingConnectView (Edge-States Companion DoR v7 + v5 zero-apps car
     renderOnboarding(sampleConnectors, { selectedFolderPath: null });
     expect(screen.getByText("No folder selected yet")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Switch workspace / custom server" }),
+      screen.getByRole("button", { name: "Switch workspace" }),
     ).toBeDisabled();
     expect(
       screen.getByRole("button", {
-        name: "Import existing files or artifacts",
+        name: "Import files from this computer",
       }),
     ).toBeDisabled();
   });

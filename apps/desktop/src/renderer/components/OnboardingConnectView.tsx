@@ -100,10 +100,10 @@ function connectionPill(detected: readonly ConnectorItemState[]) {
 
 /**
  * 1-Click Connect onboarding in the real OS window, ported from Edge-States
- * Companion DoR v7 (`8JEC9LSv77PPVd8a`): the 740px two-column card with
+ * Companion DoR v11 (`8JEC9LSv77PPVd8a`): the 740px two-column card with
  * detected apps, optional folder sync, workspace switch and import, in the
  * Detected, Restart and Failed, and All Connected states, plus the zero-apps
- * card from v5.
+ * card.
  */
 export function OnboardingConnectView({
   os,
@@ -147,7 +147,8 @@ export function OnboardingConnectView({
           </h1>
           <p className="oa-solo-p">
             You can still use Open Artifacts Desktop for your workspace and
-            local folder sync, or connect any remote AI tool with your MCP link.
+            local folder sync, or connect web AI tools like ChatGPT and Gemini
+            with your connection link.
           </p>
           <div
             style={{
@@ -178,7 +179,7 @@ export function OnboardingConnectView({
               className="oa-btn sm"
               onClick={() => onCopyMcpUrl(mcpUrl)}
             >
-              Copy MCP URL
+              Copy connection link
             </button>
           </div>
           <div
@@ -239,7 +240,7 @@ export function OnboardingConnectView({
                 Connect your AI apps &amp; local folders
               </h1>
               <div style={{ fontSize: 12.5, color: "var(--oa-text-2)" }}>
-                Zero terminal commands. Model- and tool-independent.
+                Zero terminal commands. Works with any AI tool.
               </div>
             </div>
           </div>
@@ -445,7 +446,7 @@ export function OnboardingConnectView({
                 }}
                 onClick={onUseCustomServer}
               >
-                Switch workspace / custom server
+                Switch workspace
               </button>
             </div>
           </div>
@@ -462,7 +463,7 @@ export function OnboardingConnectView({
           disabled={!onImportFiles}
           onClick={onImportFiles}
         >
-          Import existing files or artifacts
+          Import files from this computer
         </button>
         <button
           type="button"

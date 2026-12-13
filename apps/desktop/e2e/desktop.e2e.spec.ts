@@ -52,10 +52,13 @@ interface MockServerHandle {
   close(): Promise<void>;
 }
 
-async function startMockServer(frames?: {
-  content: string;
-  widget: string;
-}): Promise<MockServerHandle> {
+async function startMockServer({
+  frames,
+  secureCookie = false,
+}: {
+  frames?: { content: string; widget: string };
+  secureCookie?: boolean;
+} = {}): Promise<MockServerHandle> {
   let localSyncEnabled = false;
   const meRequests: Array<{ authHeader: string | undefined }> = [];
   const logoutRequests: Array<{
@@ -111,8 +114,9 @@ async function startMockServer(frames?: {
         }
         res.writeHead(200, {
           "Content-Type": "application/json",
-          "Set-Cookie":
-            "oa_session=e2e_live_web_cookie; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600",
+          "Set-Cookie": secureCookie
+            ? "__Host-oa_session=e2e_live_web_cookie; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600"
+            : "oa_session=e2e_live_web_cookie; HttpOnly; SameSite=Lax; Path=/; Max-Age=3600",
         });
         res.end(JSON.stringify({ session_token: "tok_e2e_live" }));
       });
@@ -510,7 +514,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       res.end("<!doctype html><h1>Rendered artifact</h1>");
     });
     const content = await listen(host);
-    const mock = await startMockServer({ content, widget });
+    const mock = await startMockServer({ frames: { content, widget } });
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-content-"));
     let app: ElectronApplication | null = null;
     try {
@@ -1009,6 +1013,117 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           .cookies.get({ name: "oa_session" });
       });
       expect(cookiesAfterSignOut).toHaveLength(0);
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("skipped filenames stay beside their safety reasons at 390px", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-skip-"));
+    const folder = join(userDataDir, "docs");
+    const names = [".env.local", `.env.${"x".repeat(90)}`];
+    mkdirSync(folder);
+    for (const name of names) writeFileSync(join(folder, name), "");
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+      });
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await app.evaluate(({ BrowserWindow, dialog }, path) => {
+        BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800);
+        dialog.showOpenDialog = async () => ({
+          canceled: false,
+          filePaths: [path],
+        });
+      }, folder);
+      await expect.poll(() => win.evaluate(() => window.innerWidth)).toBe(390);
+      await win.evaluate(() => window.oaDesktop?.folders.pickAndAdd());
+      await win.keyboard.press(
+        process.platform === "darwin" ? "Meta+k" : "Control+k",
+      );
+      await win.getByRole("option", { name: "Synced Folders" }).click();
+      const reasons = win.getByText(
+        "Skipped for safety (contains secrets or system files)",
+        { exact: true },
+      );
+      await expect(reasons).toHaveCount(names.length);
+      for (const name of names) {
+        const bounds = await win
+          .getByText(name, { exact: true })
+          .evaluate((file) => {
+            const reason = file.nextElementSibling as HTMLElement;
+            const left = file.getBoundingClientRect();
+            const right = reason.getBoundingClientRect();
+            return {
+              sameLine: left.top === right.top && left.right < right.left,
+              fits:
+                right.right <= window.innerWidth &&
+                file.scrollWidth <= file.clientWidth &&
+                reason.scrollWidth <= reason.clientWidth,
+            };
+          });
+        expect(bounds, name).toEqual({ sameLine: true, fits: true });
+      }
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("Continue in browser lands on setup before opening the workspace", async () => {
+    const mock = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-first-run-"));
+    const homeDir = join(userDataDir, "home");
+    mkdirSync(join(homeDir, ".cursor"), { recursive: true });
+    writeFileSync(join(homeDir, ".cursor", "mcp.json"), "{}\n");
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+        homeDir,
+      });
+      const win = await getChromeWindow(app);
+      // The form accepts HTTPS domains only. Route the test workspace to our
+      // loopback server without changing the app's address or IPC validation.
+      await app.evaluate(({ shell, session }, origin) => {
+        const request = globalThis.fetch;
+        const local = (url: string) =>
+          url.replace("https://workspace.test", origin);
+        shell.openExternal = async (url: string) => {
+          await request(local(url));
+        };
+        globalThis.fetch = (input, init) =>
+          request(typeof input === "string" ? local(input) : input, init);
+        session
+          .fromPartition("persist:oa-servers")
+          .protocol.handle("https", (req: Request) => request(local(req.url)));
+      }, mock.origin);
+
+      const shortcut = process.platform === "darwin" ? "Meta+k" : "Control+k";
+      await win.getByLabel(/Workspace address/).fill("workspace.test");
+      await win.keyboard.press(shortcut);
+      await win.getByRole("button", { name: "Continue in browser" }).click();
+      await expect(
+        win.getByRole("heading", {
+          name: "Connect your AI apps & local folders",
+        }),
+      ).toBeVisible();
+      await win.getByRole("button", { name: /Open Workspace/ }).click();
+      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+      await expect(win.getByRole("dialog", { name: "Quick Open" })).toHaveCount(
+        0,
+      );
+      // Restoring an existing session should go straight to the workspace.
+      await win.reload();
+      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
     } finally {
       if (app) await app.close();
       await mock.close();

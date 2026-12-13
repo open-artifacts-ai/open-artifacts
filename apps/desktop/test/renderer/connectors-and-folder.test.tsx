@@ -122,7 +122,10 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
     syncedCount: 14,
     status: "synced",
     skippedFiles: [
-      { path: ".env.local", reason: "Sensitive file (denylisted)" },
+      {
+        path: ".env.local",
+        reason: "Skipped for safety (contains secrets or system files)",
+      },
       {
         path: "raw-export.csv (4.8 MB)",
         reason: "Exceeds 2 MB local sync cap",
@@ -158,6 +161,11 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
         "3 files skipped for safety (your other 14 files are synced)",
       ),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Edits merge automatically; other files keep Version History/,
+      ),
+    ).toBeVisible();
     expect(screen.getByText(".env.local")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Reveal in Finder" }));
@@ -231,6 +239,9 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
       />,
     );
     expect(screen.getByText("Sync paused")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Resume anytime and edits merge automatically/),
+    ).toBeVisible();
     expect(screen.getByText("Could not reach server")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Resume sync" }));
     expect(onResume).toHaveBeenCalledWith("f_q4");
