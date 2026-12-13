@@ -198,6 +198,9 @@ export const SURFACES: readonly Surface[] = [
     async run(ctx) {
       const { view, ws, variant } = ctx;
       await open(ctx, "/inbox");
+      // The tabs mount before the first Inbox query finishes. Wait for its
+      // rows before switching queries, just as in the Inbox cell above.
+      await expect(view.getByText(/Showing \d+-\d+ of \d+/)).toBeVisible();
       await view.getByRole("tab", { name: /^Decisions/ }).click();
       await expect(view).toHaveURL(/tab=decisions/);
       const ask = ws.asks[variant.key];
