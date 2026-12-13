@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.483.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.2...v0.483.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **push:** wake delivery for replies and shares and honor repeat snoozes ([#4709](https://github.com/open-artifacts-ai/open-artifacts/issues/4709)) ([38d6184](https://github.com/open-artifacts-ai/open-artifacts/commit/38d6184dca613bab6453d47d45c6ac8d2c0dd99e))
+
 ## [0.483.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.1...v0.483.2) (2026-12-13)
 
 
