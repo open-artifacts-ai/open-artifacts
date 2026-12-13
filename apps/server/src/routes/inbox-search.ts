@@ -144,6 +144,7 @@ export function mountInboxSearch(app: AppType): void {
     const body = await jsonBody(c, InboxBulkBodySchema);
     return c.json(
       await bulkTriageInbox(c.env, who, body, {
+        ctx: execCtx(c),
         excludeMemory: !interactiveSession(c),
       }),
     );

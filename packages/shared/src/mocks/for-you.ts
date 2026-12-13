@@ -371,10 +371,9 @@ export function createForYouMock(d: Deps): {
       http.post("*/api/v1/me/inbox/:id/later", async ({ request, params }) => {
         const p = InboxLaterBodySchema.safeParse(await request.json());
         if (!p.success) return d.err("bad_request", "Invalid body");
-        const it = needsYou.find((x) => x.id === params.id);
+        const it = [...needsYou, ...later].find((x) => x.id === params.id);
         if (!it) return d.err("not_found", "Not found");
-        if (it.later || it.backFromLater)
-          return d.err("later_used", "Already put off once");
+        const { backFromLater: _back, ...rest } = it;
         // "morning": 08:00 the next day (the server uses prefs.timeZone).
         const t = new Date(now());
         if (p.data.until === "hour") t.setTime(now() + 60 * MIN);
@@ -383,11 +382,11 @@ export function createForYouMock(d: Deps): {
           t.setHours(8, 0, 0, 0);
         }
         const moved: InboxItem = {
-          ...it,
+          ...rest,
           later: { until: t.toISOString(), used: true },
         };
         needsYou = needsYou.filter((x) => x !== it);
-        later = [...later, moved];
+        later = [...later.filter((x) => x !== it), moved];
         return HttpResponse.json(moved);
       }),
       // #4554 swipe left to snooze: snooze and unsnooze by id (asks, held
@@ -418,14 +417,12 @@ export function createForYouMock(d: Deps): {
                       return x;
                     })()
                   : new Date(b.until);
-          const moving = needsYou.filter(
-            (x) => ok(x) && !x.later && !x.backFromLater,
-          );
+          const moving = [...needsYou, ...later].filter(ok);
           updated = moving.length;
           needsYou = needsYou.filter((x) => !moving.includes(x));
           later = [
-            ...later,
-            ...moving.map((x) => ({
+            ...later.filter((x) => !ok(x)),
+            ...moving.map(({ backFromLater: _back, ...x }) => ({
               ...x,
               later: { until: t.toISOString(), used: true as const },
             })),

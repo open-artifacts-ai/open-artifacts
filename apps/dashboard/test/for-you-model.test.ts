@@ -91,9 +91,15 @@ describe("Later", () => {
     kind: "mention",
     actor: { kind: "user", name: "Sam Rivera", me: false },
   });
-  it("is offered once, and only on a single-action item", () => {
+  it("is offered again on return, and only on a single-action item", () => {
     expect(canLater(mention)).toBe(true);
-    expect(canLater({ ...mention, backFromLater: true })).toBe(false);
+    expect(
+      canLater({
+        ...mention,
+        backFromLater: true,
+        later: { until: at(-60), used: true },
+      }),
+    ).toBe(true);
     expect(
       canLater({ ...mention, later: { until: at(-60), used: true } }),
     ).toBe(false);

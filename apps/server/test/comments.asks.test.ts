@@ -27,6 +27,7 @@ import { createApp } from "../src/app.js";
 import { callerOf } from "../src/auth/authz.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
+import { mintRequestCaller } from "../src/page-reads/caller.js";
 import {
   askMembers,
   mayExtendAnswer,
@@ -1927,14 +1928,9 @@ describe("ask_answered notice (#1535)", () => {
       .run();
     // 12:00 UTC is 14:00 in Paris in summer: an hour on is "at 15:00", the morning "tomorrow at 8:00".
     const noon = Date.UTC(2026, 5, 18, 12, 0);
-    await deferItem(
-      E,
-      callerOf(viewer.member) as never,
-      `ask:${cid}`,
-      "hour",
-      "Europe/Paris",
-      noon,
-    );
+    const who = mintRequestCaller(callerOf(viewer.member));
+    if (who.kind !== "user") throw new Error("Expected a signed-in viewer");
+    await deferItem(E, who, `ask:${cid}`, "hour", "Europe/Paris", noon);
     const sent = bus.sent.filter((x) => x.notice.kind === "ask_later");
     // The owner's Claude only; the editor's Codex hears nothing.
     expect(sent).toHaveLength(1);
@@ -1958,27 +1954,13 @@ describe("ask_answered notice (#1535)", () => {
     // The next morning, on their clock; with no zone known, UTC says so.
     const b = await askFrom(owner, s.id);
     bus.clear();
-    await deferItem(
-      E,
-      callerOf(viewer.member) as never,
-      `ask:${b.cid}`,
-      "morning",
-      "Europe/Paris",
-      noon,
-    );
+    await deferItem(E, who, `ask:${b.cid}`, "morning", "Europe/Paris", noon);
     expect(bus.sent.at(-1)?.notice.text).toContain(
       "It will be looked at tomorrow at 8:00 (2026-06-19T06:00:00.000Z).",
     );
     const c = await askFrom(owner, s.id);
     bus.clear();
-    await deferItem(
-      E,
-      callerOf(viewer.member) as never,
-      `ask:${c.cid}`,
-      "hour",
-      undefined,
-      noon,
-    );
+    await deferItem(E, who, `ask:${c.cid}`, "hour", undefined, noon);
     expect(bus.sent.at(-1)?.notice.text).toContain(
       "looked at at 13:00 UTC (2026-06-18T13:00:00.000Z).",
     );
@@ -2000,12 +1982,7 @@ describe("ask_answered notice (#1535)", () => {
       },
       { moderator: true },
     );
-    await deferItem(
-      E,
-      callerOf(viewer.member) as never,
-      `ask:${mine.comments[0]?.id}`,
-      "hour",
-    );
+    await deferItem(E, who, `ask:${mine.comments[0]?.id}`, "hour");
     expect(bus.sent.filter((x) => x.notice.kind === "ask_later")).toEqual([]);
   });
 

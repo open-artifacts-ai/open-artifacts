@@ -214,6 +214,16 @@ describe("local-sync path safety, denylist, and containment", () => {
     ).toThrow(LocalSafetyError);
   });
 
+  it("rescans a 2,501-file workspace without applying the per-version file limit", () => {
+    const root = makeTempDir();
+    for (let i = 0; i < 2501; i++)
+      writeFileSync(join(root, `${String(i)}.txt`), String(i));
+    const scan = scanSyncedFolder(root);
+    expect(scan.files).toHaveLength(2501);
+    expect(scan.truncated).toBe(false);
+    expect(scan.skipped).toEqual([]);
+  });
+
   it("scans a synced folder deterministically, skips denied/symlink/hardlink/oversized entries, and bounds depth/entries/skipped", () => {
     const root = makeTempDir();
     const folder = join(root, "Q4 Board");
@@ -262,8 +272,8 @@ describe("local-sync path safety, denylist, and containment", () => {
     expect(skippedByPath.get("~$Summary.docx")).toBe("lockfile");
     expect(skippedByPath.get(".git")).toBe("hidden_dir");
     expect(skippedByPath.get("node_modules")).toBe("hidden_dir");
-    expect(skippedByPath.get("symlink.md")).toBe("symlink");
-    expect(skippedByPath.get("symlink-dir")).toBe("symlink");
+    expect(skippedByPath.get("symlink.md")).toBe("symlink_escape");
+    expect(skippedByPath.get("symlink-dir")).toBe("symlink_escape");
     expect(skippedByPath.get("hardlink.md")).toBe("hardlink");
     expect(skippedByPath.get("huge.md")).toBe("oversized");
     expect(skippedByPath.get("nested/deep/too-deep")).toBe("depth_limit");

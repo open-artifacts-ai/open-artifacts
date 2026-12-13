@@ -1202,6 +1202,7 @@ export const TOOL_POLICY: Readonly<Record<string, Policy>> = {
   },
   list_comments: art("comments.read"),
   get_chat_picture: art("comments.read"),
+  create_comment_picture: art("comments.write"),
   get_comment_picture: art("comments.read"),
   add_comment: art("comments.write"),
   resolve_comment: art("comments.write"),

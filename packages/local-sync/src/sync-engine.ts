@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import * as Y from "yjs";
 import {
   deleteLocalFileSafe,
@@ -7,15 +8,21 @@ import {
   writeLocalFileAtomic,
 } from "./atomic-write.ts";
 import { decideSyncAction, writeConflictCopySafe } from "./conflict-policy.ts";
+import { diskIdentity } from "./path-utils.ts";
 import {
   assertContainedLocalFile,
+  isConflictCopy,
   LocalSafetyError,
   type ScannedFile,
   type SkippedFile,
   type SyncFileKind,
   scanSyncedFolder,
 } from "./safety.ts";
-import type { SyncedFileRecord, SyncStateStore } from "./state-store.ts";
+import type {
+  SyncedFileRecord,
+  SyncPrompt,
+  SyncStateStore,
+} from "./state-store.ts";
 import {
   type FolderWatchHandle,
   type WatcherMode,
@@ -34,6 +41,7 @@ export interface RemoteArtifactEntry {
   /** Real SHA-256 hex if known from listing, or `null` when summary omits digest (`ArtifactSummarySchema`). */
   readonly contentHash: string | null;
   readonly deleted?: boolean;
+  readonly owned?: boolean;
 }
 
 export interface RemoteVersionMeta {
@@ -56,7 +64,21 @@ export interface RemotePublishResult {
   readonly contentHash: string;
 }
 
+interface RemoteAction {
+  instanceOrigin: string;
+  artifactId: string;
+  signal?: AbortSignal;
+}
+
 export interface RemoteSyncClient {
+  /** Adapters without folder provisioning use the local folder id as their namespace. */
+  createRemoteFolder?(opts: {
+    instanceOrigin: string;
+    name: string;
+    signal?: AbortSignal;
+  }): Promise<string>;
+  renameRemoteFile?(opts: RemoteAction & { relPath: string }): Promise<void>;
+  restoreRemoteFile?(opts: RemoteAction): Promise<void>;
   listRemoteFiles(opts: {
     instanceOrigin: string;
     remoteFolderId: string | null;
@@ -170,7 +192,12 @@ export type FolderSyncStatus =
   | "offline"
   | "error";
 
-export interface FolderSyncPassResult {
+interface FolderActions {
+  readonly prompt?: SyncPrompt;
+  readonly trashedFiles?: readonly { artifactId: string; relPath: string }[];
+}
+
+export interface FolderSyncPassResult extends FolderActions {
   readonly folderId: string;
   readonly status: FolderSyncStatus;
   readonly syncedCount: number;
@@ -186,7 +213,7 @@ export interface FolderSyncPassResult {
   readonly errorMessage?: string;
 }
 
-export interface FolderSyncSnapshot {
+export interface FolderSyncSnapshot extends FolderActions {
   readonly folderId: string;
   readonly status: FolderSyncStatus;
   readonly syncedCount: number;
@@ -198,6 +225,8 @@ export interface FolderSyncSnapshot {
 }
 
 export interface SyncFolderOnceOptions {
+  readonly confirmedDeletes?: readonly string[];
+  readonly restorePaths?: ReadonlyMap<string, string>;
   readonly store: SyncStateStore;
   readonly remote: RemoteSyncClient;
   readonly instanceOrigin: string;
@@ -206,6 +235,18 @@ export interface SyncFolderOnceOptions {
   readonly now?: () => number;
   readonly platform?: NodeJS.Platform;
   readonly maxFileBytes?: number;
+}
+
+function groupByHash<T>(files: T[], key: (f: T) => string | null) {
+  const groups = new Map<string, T[]>();
+  for (const file of files) {
+    const hash = key(file);
+    if (!hash) continue;
+    const group = groups.get(hash);
+    if (group) group.push(file);
+    else groups.set(hash, [file]);
+  }
+  return groups;
 }
 
 function sha256Hex(bytes: Uint8Array): string {
@@ -287,27 +328,47 @@ export async function syncFolderOnce(
     throw new Error(`Unknown synced folder: ${opts.folderId}`);
   }
 
-  if (folder.paused) {
-    const tracked = opts.store.listFiles(opts.instanceOrigin, folder.folderId);
-    const syncedCount = tracked.filter((f) => f.syncState === "synced").length;
-    const pendingCount = tracked.filter((f) => f.syncState !== "synced").length;
-    return {
-      folderId: folder.folderId,
-      status: "paused",
-      syncedCount,
-      pendingCount,
-      uploaded: 0,
-      pulled: 0,
-      merged: 0,
-      conflictCopies: 0,
-      deletedLocal: 0,
-      archivedRemote: 0,
-      skippedFiles: [],
-    };
-  }
+  const { store, instanceOrigin, folderId } = opts;
+  const prompt = store.getPrompt(instanceOrigin, folderId);
+  const paused = (action?: SyncPrompt): FolderSyncPassResult => ({
+    folderId,
+    status: "paused",
+    prompt: action,
+    syncedCount: action
+      ? 0
+      : store
+          .listFiles(instanceOrigin, folderId)
+          .filter((f) => f.syncState === "synced").length,
+    pendingCount:
+      action?.kind === "confirm-delete" ? action.artifactIds.length : 0,
+    uploaded: 0,
+    pulled: 0,
+    merged: 0,
+    conflictCopies: 0,
+    deletedLocal: 0,
+    archivedRemote: 0,
+    skippedFiles: [],
+  });
+  if (
+    folder.paused ||
+    prompt?.kind === "attach" ||
+    (prompt && !opts.confirmedDeletes)
+  )
+    return paused(prompt);
 
+  const verifyRoot = () => {
+    const stat = lstatSync(folder.rootPath);
+    if (
+      !stat.isDirectory() ||
+      (folder.rootId && diskIdentity(stat) !== folder.rootId)
+    )
+      throw new Error(
+        "The synced folder has changed. Check that the drive is connected.",
+      );
+  };
   let scan: ReturnType<typeof scanSyncedFolder>;
   try {
+    verifyRoot();
     scan = scanSyncedFolder(folder.rootPath, {
       platform: opts.platform,
       maxFileBytes: opts.maxFileBytes,
@@ -346,43 +407,49 @@ export async function syncFolderOnce(
     }
   }
 
-  // Unmounted external volume / wiped mountpoint safety guard: never bulk-archive
-  // all remote artifacts when every previously synced file vanished simultaneously.
-  if (
-    scan.files.length === 0 &&
-    scan.skipped.length === 0 &&
-    storedFiles.length >= 2
-  ) {
-    return {
-      folderId: folder.folderId,
-      status: "error",
-      syncedCount: storedFiles.filter((f) => f.syncState === "synced").length,
-      pendingCount: storedFiles.filter((f) => f.syncState !== "synced").length,
-      uploaded: 0,
-      pulled: 0,
-      merged: 0,
-      conflictCopies: 0,
-      deletedLocal: 0,
-      archivedRemote: 0,
-      skippedFiles: [],
-      errorMessage:
-        "Synced folder appears empty (possible unmounted volume); skipping bulk remote archive",
-    };
-  }
-
   const localByPath = new Map<string, ScannedFile>();
   for (const file of scan.files) {
     localByPath.set(file.relPath, file);
   }
   const skippedSet = new Set<string>(scan.skipped.map((s) => s.relPath));
 
+  const protectedPath = (path: string) => {
+    if (isConflictCopy(path)) return true;
+    let parent = path;
+    while (parent) {
+      if (skippedSet.has(parent)) return true;
+      const slash = parent.lastIndexOf("/");
+      if (slash < 0) return false;
+      parent = parent.slice(0, slash);
+    }
+    return false;
+  };
+  let remoteFolderId = folder.remoteFolderId;
   let remoteEntries: readonly RemoteArtifactEntry[];
   try {
-    remoteEntries = await opts.remote.listRemoteFiles({
+    if (!remoteFolderId) {
+      remoteFolderId = opts.remote.createRemoteFolder
+        ? await opts.remote.createRemoteFolder({
+            instanceOrigin,
+            name: folder.displayName,
+            signal: opts.signal,
+          })
+        : folderId;
+      throwIfAborted(opts.signal);
+      store.bindFolder(instanceOrigin, folderId, remoteFolderId);
+    }
+    const detached = store.detachedIds(instanceOrigin, folderId);
+    const entries = await opts.remote.listRemoteFiles({
       instanceOrigin: opts.instanceOrigin,
-      remoteFolderId: folder.remoteFolderId,
+      remoteFolderId,
       signal: opts.signal,
     });
+    remoteEntries = entries
+      .filter((entry) => !detached.has(entry.artifactId))
+      .map((entry) => {
+        const path = opts.restorePaths?.get(entry.artifactId);
+        return path ? { ...entry, relPath: path } : entry;
+      });
   } catch (err) {
     if (isAbortError(err)) throw err;
     if (isOfflineSyncError(err)) {
@@ -400,6 +467,7 @@ export async function syncFolderOnce(
             baseVersion: stored?.baseVersion ?? null,
             baseHash: stored?.baseHash ?? null,
             localHash: local.sha256,
+            diskId: local.diskId,
             localMtimeMs: local.mtimeMs,
             yjsState: stored?.yjsState ?? null,
             syncState: "offline",
@@ -413,7 +481,8 @@ export async function syncFolderOnce(
         status: "offline",
         syncedCount: opts.store
           .listFiles(opts.instanceOrigin, folder.folderId)
-          .filter((f) => f.syncState === "synced").length,
+          .filter((f) => f.syncState === "synced" && !protectedPath(f.relPath))
+          .length,
         pendingCount,
         uploaded: 0,
         pulled: 0,
@@ -428,7 +497,9 @@ export async function syncFolderOnce(
     return {
       folderId: folder.folderId,
       status: "error",
-      syncedCount: storedFiles.filter((f) => f.syncState === "synced").length,
+      syncedCount: storedFiles.filter(
+        (f) => f.syncState === "synced" && !protectedPath(f.relPath),
+      ).length,
       pendingCount: storedFiles.filter((f) => f.syncState !== "synced").length,
       uploaded: 0,
       pulled: 0,
@@ -443,29 +514,134 @@ export async function syncFolderOnce(
 
   throwIfAborted(opts.signal);
 
-  const remoteByPath = new Map<
-    string,
-    RemoteArtifactEntry & { readonly relPath: string }
-  >();
-  // Pass 1: Bind all tracked artifacts by artifactId first so web renames (including
-  // extensionless or unsafe titles like "Q3 Plan" where entry.relPath === null) stay bound
-  // to their stored local relPath and NEVER cause a false `remote-deleted` unlink.
+  const remoteById = new Map(
+    remoteEntries.filter((e) => !e.deleted).map((e) => [e.artifactId, e]),
+  );
+  const missing = storedFiles.filter(
+    (f) =>
+      f.artifactId &&
+      f.baseHash &&
+      remoteById.has(f.artifactId) &&
+      !localByPath.has(f.relPath) &&
+      !protectedPath(f.relPath),
+  );
+  const pendingDeletes: string[] = [];
+  if (!scan.truncated) {
+    // Match before handling either end of a move, regardless of path ordering.
+    // Unknown-id rows can be the destination queued during an offline pass.
+    const candidates = scan.files.filter(
+      (f) => !storedByPath.get(f.relPath)?.artifactId,
+    );
+    const byIdentity = new Map(
+      candidates.filter((f) => f.diskId).map((f) => [f.diskId, f]),
+    );
+    const moves = new Map(
+      missing.map((f) => [f, byIdentity.get(f.diskId ?? null)]),
+    );
+    const used = new Set(moves.values());
+    const byHash = groupByHash(
+      candidates.filter((f) => !used.has(f)),
+      (f) => f.sha256,
+    );
+    const oldByHash = groupByHash(
+      missing.filter((f) => !moves.get(f)),
+      (f) => f.localHash,
+    );
+    for (const prior of missing) {
+      const id = prior.artifactId;
+      if (!id) continue;
+      const sameFile = moves.get(prior);
+      const matches = sameFile ? [sameFile] : byHash.get(prior.localHash ?? "");
+      if (!matches?.length) {
+        pendingDeletes.push(id);
+        continue;
+      }
+      if (
+        matches.length !== 1 ||
+        (!sameFile && oldByHash.get(matches[0].sha256)?.length !== 1)
+      ) {
+        return {
+          ...paused(),
+          status: "error",
+          errorMessage:
+            "Several files have the same contents. Rename one at a time to keep their history.",
+        };
+      }
+      const next = matches[0];
+      if (!next || !opts.remote.renameRemoteFile)
+        return {
+          ...paused(),
+          status: "error",
+          errorMessage: "Could not rename this page.",
+        };
+      try {
+        throwIfAborted(opts.signal);
+        await opts.remote.renameRemoteFile({
+          instanceOrigin,
+          artifactId: id,
+          relPath: next.relPath,
+          signal: opts.signal,
+        });
+        throwIfAborted(opts.signal);
+        store.renameFile(instanceOrigin, folderId, prior.relPath, next.relPath);
+        const moved = { ...prior, relPath: next.relPath };
+        storedByPath.delete(prior.relPath);
+        storedByPath.set(next.relPath, moved);
+        storedByArtifactId.set(id, moved);
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        return {
+          ...paused(),
+          status: isOfflineSyncError(err) ? "offline" : "error",
+          errorMessage: err instanceof Error ? err.message : String(err),
+        };
+      }
+    }
+
+    // Confirmation is for the precise batch presented, never a generic resume.
+    const confirmed =
+      prompt?.kind === "confirm-delete" &&
+      opts.confirmedDeletes &&
+      pendingDeletes.length === opts.confirmedDeletes.length &&
+      pendingDeletes.every(
+        (id, i) =>
+          id === opts.confirmedDeletes?.[i] && id === prompt.artifactIds[i],
+      );
+    if (
+      (pendingDeletes.length > 5 || prompt) &&
+      pendingDeletes.length &&
+      !confirmed
+    ) {
+      store.setDeletePrompt(instanceOrigin, folderId, pendingDeletes);
+      return paused({ kind: "confirm-delete", artifactIds: pendingDeletes });
+    }
+    if (prompt) store.setDeletePrompt(instanceOrigin, folderId, null);
+    if (
+      !folder.rootId &&
+      !confirmed &&
+      scan.files.length === 0 &&
+      scan.skipped.length === 0 &&
+      storedFiles.length >= 2
+    ) {
+      return {
+        ...paused(),
+        status: "error",
+        errorMessage:
+          "The folder appears empty. Check that the drive is connected.",
+      };
+    }
+  }
+
+  const remoteByPath = new Map<string, RemoteArtifactEntry>();
+  // A tracked path can be nested or have an extension omitted from its title.
+  // Always bind by id, even when the file is absent on disk.
   const boundArtifactIds = new Set<string>();
   for (const entry of remoteEntries) {
     if (entry.deleted) continue;
-    const existingById = storedByArtifactId.get(entry.artifactId);
-    if (!existingById) continue;
+    const existing = storedByArtifactId.get(entry.artifactId);
+    if (!existing) continue;
     boundArtifactIds.add(entry.artifactId);
-    const effectivePath =
-      entry.relPath === null ||
-      (existingById.relPath !== entry.relPath &&
-        localByPath.has(existingById.relPath))
-        ? existingById.relPath
-        : entry.relPath;
-    remoteByPath.set(effectivePath, {
-      ...entry,
-      relPath: effectivePath,
-    });
+    remoteByPath.set(existing.relPath, entry);
   }
   // Pass 2: Map remaining untracked remote artifacts with valid local relPaths, sorted
   // deterministically by artifactId so duplicate remote titles never silently clobber
@@ -479,7 +655,11 @@ export async function syncFolderOnce(
     )
     .sort((a, b) => a.artifactId.localeCompare(b.artifactId));
   for (const entry of untrackedRemote) {
-    if (remoteByPath.has(entry.relPath)) continue;
+    if (
+      remoteByPath.has(entry.relPath) ||
+      storedByPath.get(entry.relPath)?.artifactId
+    )
+      continue;
     remoteByPath.set(entry.relPath, entry);
   }
 
@@ -495,7 +675,7 @@ export async function syncFolderOnce(
   let merged = 0;
   let conflictCopies = 0;
   let deletedLocal = 0;
-  let archivedRemote = 0;
+  const trashedFiles: { artifactId: string; relPath: string }[] = [];
   let sawOffline = false;
   let sawError = scan.truncated;
   let needsRescan = false;
@@ -548,6 +728,7 @@ export async function syncFolderOnce(
       baseVersion: content.version,
       baseHash: written.sha256,
       localHash: written.sha256,
+      diskId: written.diskId,
       localMtimeMs: written.mtimeMs,
       yjsState: nextYjsState,
       syncState: "synced",
@@ -588,6 +769,7 @@ export async function syncFolderOnce(
         baseVersion: stored?.baseVersion ?? null,
         baseHash: stored?.baseHash ?? null,
         localHash: localSha,
+        diskId: localByPath.get(relPath)?.diskId,
         localMtimeMs: localByPath.get(relPath)?.mtimeMs ?? null,
         yjsState: baseState,
         syncState: "error",
@@ -609,7 +791,7 @@ export async function syncFolderOnce(
     // doc-format refusal) leaves disk and base untouched and retries never duplicate text.
     const published = await opts.remote.publishFile({
       instanceOrigin: opts.instanceOrigin,
-      remoteFolderId: folder.remoteFolderId,
+      remoteFolderId,
       artifactId: remoteContent.artifactId,
       relPath,
       format: "doc",
@@ -640,6 +822,7 @@ export async function syncFolderOnce(
         baseVersion: published.version,
         baseHash: written.sha256,
         localHash: written.sha256,
+        diskId: written.diskId,
         localMtimeMs: written.mtimeMs,
         yjsState: converged.state,
         syncState: "synced",
@@ -663,6 +846,7 @@ export async function syncFolderOnce(
         baseVersion: stored?.baseVersion ?? null,
         baseHash: localSha,
         localHash: localSha,
+        diskId: localByPath.get(relPath)?.diskId,
         localMtimeMs: localByPath.get(relPath)?.mtimeMs ?? null,
         yjsState: localBuilt.state,
         syncState: isConcurrent ? "pending" : "error",
@@ -748,6 +932,7 @@ export async function syncFolderOnce(
       baseVersion: remoteContent.version,
       baseHash: written.sha256,
       localHash: written.sha256,
+      diskId: written.diskId,
       localMtimeMs: written.mtimeMs,
       yjsState: null,
       syncState: "synced",
@@ -784,6 +969,7 @@ export async function syncFolderOnce(
           baseVersion: stored?.baseVersion ?? null,
           baseHash: stored?.baseHash ?? null,
           localHash: actualHash,
+          diskId: local.diskId,
           localMtimeMs: local.mtimeMs,
           yjsState,
           syncState: "error",
@@ -799,7 +985,7 @@ export async function syncFolderOnce(
     try {
       const published = await opts.remote.publishFile({
         instanceOrigin: opts.instanceOrigin,
-        remoteFolderId: folder.remoteFolderId,
+        remoteFolderId,
         artifactId: forceNewArtifact
           ? null
           : (stored?.artifactId ?? remoteEntry?.artifactId ?? null),
@@ -822,6 +1008,7 @@ export async function syncFolderOnce(
         baseVersion: published.version,
         baseHash: published.contentHash,
         localHash: actualHash,
+        diskId: local.diskId,
         localMtimeMs: local.mtimeMs,
         yjsState,
         syncState: "synced",
@@ -862,7 +1049,10 @@ export async function syncFolderOnce(
     throwIfAborted(opts.signal);
 
     // Never delete or archive a file that was skipped locally (symlink, oversized, unreadable, etc.).
-    if (skippedSet.has(relPath)) {
+    if (
+      protectedPath(relPath) ||
+      (scan.truncated && !localByPath.has(relPath))
+    ) {
       continue;
     }
 
@@ -928,6 +1118,7 @@ export async function syncFolderOnce(
           if (local && remoteEntry && effectiveRemoteHash !== null) {
             if (
               stored?.syncState !== "synced" ||
+              stored.diskId !== local.diskId ||
               stored.localHash !== local.sha256 ||
               stored.baseHash !== effectiveRemoteHash ||
               stored.baseVersion !== remoteEntry.version
@@ -940,6 +1131,7 @@ export async function syncFolderOnce(
                 baseVersion: remoteEntry.version,
                 baseHash: effectiveRemoteHash,
                 localHash: local.sha256,
+                diskId: local.diskId,
                 localMtimeMs: local.mtimeMs,
                 yjsState: stored?.yjsState ?? null,
                 syncState: "synced",
@@ -1001,17 +1193,34 @@ export async function syncFolderOnce(
           break;
         }
         case "local-deleted": {
-          // Never archive remote files when local scan was truncated.
-          if (scan.truncated) break;
-          if (stored?.artifactId && opts.remote.archiveRemoteFile) {
-            await opts.remote.archiveRemoteFile({
-              instanceOrigin: opts.instanceOrigin,
-              artifactId: stored.artifactId,
-              signal: opts.signal,
-            });
-            archivedRemote += 1;
+          if (
+            scan.truncated ||
+            !stored?.artifactId ||
+            stored.artifactId !== remoteEntry?.artifactId
+          )
+            break;
+          throwIfAborted(opts.signal);
+          verifyRoot();
+          try {
+            lstatSync(join(folder.rootPath, relPath));
+            needsRescan = true;
+            break;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
           }
-          opts.store.deleteFile(opts.instanceOrigin, folder.folderId, relPath);
+          if (!remoteEntry.owned) {
+            store.detachFile(instanceOrigin, folderId, stored.artifactId);
+            break;
+          }
+          if (!opts.remote.archiveRemoteFile)
+            throw new Error("Cannot move this page to Trash.");
+          await opts.remote.archiveRemoteFile({
+            instanceOrigin,
+            artifactId: stored.artifactId,
+            signal: opts.signal,
+          });
+          trashedFiles.push({ artifactId: stored.artifactId, relPath });
+          store.deleteFile(instanceOrigin, folderId, relPath);
           break;
         }
         case "remote-deleted": {
@@ -1067,6 +1276,7 @@ export async function syncFolderOnce(
             baseVersion: latestStored?.baseVersion ?? null,
             baseHash: latestStored?.baseHash ?? null,
             localHash: local.sha256,
+            diskId: local.diskId,
             localMtimeMs: local.mtimeMs,
             yjsState: latestStored?.yjsState ?? null,
             syncState: "pending",
@@ -1087,6 +1297,7 @@ export async function syncFolderOnce(
             baseVersion: latestStored?.baseVersion ?? null,
             baseHash: latestStored?.baseHash ?? null,
             localHash: local.sha256,
+            diskId: local.diskId,
             localMtimeMs: local.mtimeMs,
             yjsState: latestStored?.yjsState ?? null,
             syncState: "offline",
@@ -1108,6 +1319,7 @@ export async function syncFolderOnce(
             baseVersion: latestStored?.baseVersion ?? null,
             baseHash: latestStored?.baseHash ?? null,
             localHash: local.sha256,
+            diskId: local.diskId,
             localMtimeMs: local.mtimeMs,
             yjsState: latestStored?.yjsState ?? null,
             syncState: "error",
@@ -1124,7 +1336,7 @@ export async function syncFolderOnce(
     folder.folderId,
   );
   const syncedCount = finalTracked.filter(
-    (f) => f.syncState === "synced",
+    (f) => f.syncState === "synced" && !protectedPath(f.relPath),
   ).length;
   const pendingCount = finalTracked.filter(
     (f) => f.syncState !== "synced",
@@ -1146,7 +1358,8 @@ export async function syncFolderOnce(
     merged,
     conflictCopies,
     deletedLocal,
-    archivedRemote,
+    archivedRemote: trashedFiles.length,
+    trashedFiles,
     skippedFiles: scan.skipped,
     needsRescan: needsRescan || undefined,
     errorMessage: firstErrorMessage,
@@ -1175,6 +1388,15 @@ export interface FolderSyncEngineOptions {
 }
 
 export interface FolderSyncEngine {
+  attachFolder(
+    folderId: string,
+    remoteFolderId: string,
+  ): Promise<FolderSyncSnapshot>;
+  confirmDeletes(
+    folderId: string,
+    artifactIds: readonly string[],
+  ): Promise<FolderSyncSnapshot>;
+  undoTrash(folderId: string, artifactId: string): Promise<FolderSyncSnapshot>;
   startFolder(folderId: string): Promise<FolderSyncSnapshot>;
   stopFolder(folderId: string): void;
   syncNow(folderId: string): Promise<FolderSyncSnapshot>;
@@ -1189,6 +1411,8 @@ const DEFAULT_MAX_RETRY_MS = 60_000;
 const DEFAULT_REMOTE_POLL_INTERVAL_MS = 30_000;
 
 interface ManagedFolderState {
+  // Retain undo across watcher reruns. The next batch replaces these paths.
+  recentTrash: Map<string, string>;
   watcher: FolderWatchHandle | null;
   retryTimer: unknown;
   remotePollTimer: unknown;
@@ -1261,6 +1485,7 @@ export function createFolderSyncEngine(
       watcher: null,
       retryTimer: undefined,
       remotePollTimer: undefined,
+      recentTrash: new Map(),
       retryAttempt: 0,
       generation: 0,
       abortController: null,
@@ -1316,6 +1541,7 @@ export function createFolderSyncEngine(
 
   const runSerializedSync = async (
     folderId: string,
+    confirmedDeletes?: readonly string[],
   ): Promise<FolderSyncSnapshot> => {
     const state = ensureState(folderId);
     if (stopped) return state.snapshot;
@@ -1352,6 +1578,8 @@ export function createFolderSyncEngine(
         }
 
         const result = await syncFolderOnce({
+          confirmedDeletes,
+          restorePaths: state.recentTrash,
           store: opts.store,
           remote: opts.remote,
           instanceOrigin: opts.instanceOrigin,
@@ -1366,12 +1594,24 @@ export function createFolderSyncEngine(
           return state.snapshot;
         }
 
+        if (result.trashedFiles?.length) {
+          state.recentTrash = new Map(
+            result.trashedFiles.map((f) => [f.artifactId, f.relPath]),
+          );
+        }
+        if (result.status === "paused") {
+          state.watcher?.close();
+          state.watcher = null;
+          state.rerunRequested = false;
+        }
         const lastSyncedAt =
           result.status === "synced" ? now() : state.snapshot.lastSyncedAt;
 
         state.snapshot = {
           folderId,
           status: result.status,
+          prompt: result.prompt,
+          trashedFiles: result.trashedFiles,
           syncedCount: result.syncedCount,
           pendingCount: result.pendingCount,
           skippedFiles: result.skippedFiles,
@@ -1505,9 +1745,39 @@ export function createFolderSyncEngine(
   };
 
   return {
+    async attachFolder(folderId, remoteFolderId) {
+      if (
+        opts.store.getPrompt(opts.instanceOrigin, folderId)?.kind !== "attach"
+      )
+        throw new Error("This folder does not need attaching");
+      opts.store.bindFolder(opts.instanceOrigin, folderId, remoteFolderId);
+      attachWatcher(folderId, ensureState(folderId));
+      return runSerializedSync(folderId);
+    },
+    async confirmDeletes(folderId, ids) {
+      const state = ensureState(folderId);
+      if (state.snapshot.prompt?.kind !== "confirm-delete")
+        throw new Error("No pending deletions");
+      attachWatcher(folderId, state);
+      return runSerializedSync(folderId, [...ids]);
+    },
+    async undoTrash(folderId, artifactId) {
+      const state = managed.get(folderId);
+      if (!opts.remote.restoreRemoteFile || !state?.recentTrash.has(artifactId))
+        throw new Error("Restore this page from Trash.");
+      await opts.remote.restoreRemoteFile({
+        instanceOrigin: opts.instanceOrigin,
+        artifactId,
+      });
+      if (stopped || managed.get(folderId) !== state) return state.snapshot;
+      const snapshot = await runSerializedSync(folderId);
+      if (snapshot.status === "synced") state.recentTrash.delete(artifactId);
+      return snapshot;
+    },
     async startFolder(folderId: string): Promise<FolderSyncSnapshot> {
       const state = ensureState(folderId);
-      attachWatcher(folderId, state);
+      if (!opts.store.getPrompt(opts.instanceOrigin, folderId))
+        attachWatcher(folderId, state);
       return runSerializedSync(folderId);
     },
 

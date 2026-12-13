@@ -208,6 +208,7 @@ describe("MCP over a PAT", () => {
       ["restore_version", { id: mem, version: 1 }],
       ["undelete_artifact", { id: trashed }],
       ["create_upload", { artifactId: mem, path: "a.txt", size: 1 }],
+      ["create_comment_picture", { id: mem, type: "image/png", bytes: 1 }],
       [
         "add_comment",
         {

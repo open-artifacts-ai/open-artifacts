@@ -849,10 +849,8 @@ export const inboxItems = sqliteTable(
   ],
 );
 
-// #2762 "Later": a needs-you item the person put off once. One row per (user,
-// item id: "ask:<comment id>" or "request:<id>"); it exists once used, so a
-// second put-off is refused. Until `until` the item sits in Later; after it,
-// back on top of Needs you. The daily sweep drops rows for items that are gone.
+// #2762 "Later": one replaceable wake time per user and item. Expired
+// entries mark returned rows until the next snooze or the item is gone.
 export const inboxLater = sqliteTable(
   "inbox_later",
   {

@@ -116,7 +116,7 @@ function InstanceSettings({ owner }: { owner: boolean }) {
   const valid = nameOk && SettingsSchema.partial().safeParse(patch).success;
   const save = () => {
     setSaving(true);
-    // Success or failure, drop the draft: the refetch shows the truth (a rollback on error).
+    // Success or failure, drop the draft: the cache now holds the response or the rollback.
     update.mutate(patch, {
       onSettled: () => {
         setSaving(false);

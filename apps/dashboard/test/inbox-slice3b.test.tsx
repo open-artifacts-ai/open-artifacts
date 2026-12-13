@@ -14,7 +14,10 @@ import { fixtures } from "@oa/shared/mocks";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
-import { installHarness, mount, server } from "./harness";
+import { inboxSearchKeys } from "../src/api/inbox-search";
+import { qk } from "../src/api/queries";
+import { inboxKey } from "../src/foryou/api";
+import { installHarness, lastClient, mount, server } from "./harness";
 
 installHarness();
 
@@ -286,6 +289,7 @@ function setupMock(opts?: {
     details?: unknown;
   };
   failBulk?: boolean;
+  delayBulk?: (body: InboxBulkBody) => Promise<void>;
   bulkResult?: (payload: InboxBulkBody) => {
     updated: number;
     skipped: number;
@@ -317,7 +321,12 @@ function setupMock(opts?: {
       const me = structuredClone(fixtures.me);
       me.flags[INBOX_SEARCH_V2_FLAG] = searchV2;
       me.flags["folders.enabled"] = true;
-      me.inbox = { needsYou: items.length, unreadUpdates: 1 };
+      me.inbox = {
+        needsYou: items.filter((i) => i.level === "needs_you" && !i.snoozed)
+          .length,
+        unreadUpdates: items.filter((i) => i.level === "update" && !i.readAt)
+          .length,
+      };
       return HttpResponse.json(me);
     }),
     http.get(`*${R.meInbox}`, () => HttpResponse.json(LEGACY_INBOX)),
@@ -450,6 +459,7 @@ function setupMock(opts?: {
         csrf: request.headers.get("x-oa-request"),
         body: payload,
       });
+      await opts?.delayBulk?.(payload);
       if (opts?.failBulk) {
         return HttpResponse.json(
           { error: { code: "internal", message: "Bulk triage failed" } },
@@ -1596,8 +1606,12 @@ describe("Searchable Inbox Slice 3B: Saved Filters, Bulk Triage & Shortcuts (#41
       itemIds: ["ask:c_live_1", "ask:c_live_1b", "m_rel"],
     });
 
+    // The optimistic removal unmounts the group. Re-query the refreshed fixture.
+    const refreshed = await screen.findByRole("region", {
+      name: "Release Checklist v0.42",
+    });
     fireEvent.click(
-      within(relGroup).getByRole("button", { name: /Done all/i }),
+      within(refreshed).getByRole("button", { name: /Done all/i }),
     );
     await waitFor(() => expect(bulkRequests).toHaveLength(4));
     expect(bulkRequests[3]?.body).toEqual({
@@ -2406,4 +2420,341 @@ it("does not restore a cached All row after snoozing it under Live agents", asyn
   } finally {
     release();
   }
+});
+
+describe("Safe multi-select and background triage", () => {
+  const rows = () =>
+    Array.from(
+      document.querySelectorAll<HTMLInputElement>("[data-inbox-row-checkbox]"),
+    );
+  const button = (name: string) =>
+    document.querySelector(`[data-inbox-bulk-${name}]`) as HTMLButtonElement;
+  function gate() {
+    let release = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { release, pending };
+  }
+  async function ready() {
+    await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+  }
+  function snooze() {
+    fireEvent.click(button("snooze"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /In 4 hours/ }));
+  }
+  it("only the title navigates, and Shift on padding or checkbox toggles the visible range", async () => {
+    setupMock({ items: [LIVE_1, LIVE_2, MENTION_1, MENTION_2] });
+    const router = mount("/inbox");
+    await ready();
+    const [one, , , four] = rows();
+    if (!one || !four) throw new Error("Missing range endpoints");
+    const row = one.closest("li") as HTMLElement;
+    fireEvent.click(one.closest("label") as HTMLElement);
+    fireEvent.click(row);
+    fireEvent.click(row.querySelector(".oa-ib-row-meta") as HTMLElement);
+    expect(one).toBeChecked();
+    fireEvent.click(four.closest("label") as HTMLElement, { shiftKey: true });
+    expect(rows().map((i) => i.checked)).toEqual([true, true, true, true]);
+    fireEvent.click(one, { shiftKey: true });
+    expect(rows().map((i) => i.checked)).toEqual([false, false, false, false]);
+    expect(router.state.location.pathname).toBe("/inbox");
+    fireEvent.click(within(row).getByRole("link"));
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe("/a/a_rel"),
+    );
+  });
+  it("starts a fresh range on a different query, including keyboard selection", async () => {
+    setupMock({ items: [LIVE_1, LIVE_2, MENTION_1] });
+    mount("/inbox");
+    await ready();
+    fireEvent.keyDown(window, { key: "j" });
+    fireEvent.keyDown(window, { key: "x" });
+    expect(rows()[0]).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /Live agents/ }));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    fireEvent.click(rows()[1] as HTMLInputElement, { shiftKey: true });
+    expect(rows().map((i) => i.checked)).toEqual([false, true]);
+  });
+  it("snoozes returned items and updates badges, legacy and paged lists before POST resolves, then queues Undo", async () => {
+    const hold = gate();
+    const returned = {
+      ...LIVE_1,
+      backFromLater: true as const,
+      later: { used: true as const, until: new Date(0).toISOString() },
+    };
+    const items = [returned, LIVE_2];
+    const { bulkRequests } = setupMock({
+      items,
+      delayBulk: () => hold.pending,
+    });
+    mount("/inbox");
+    await ready();
+    const key = inboxSearchKeys.pages({
+      q: "",
+      scope: "needs_you",
+      group: "page",
+    });
+    const page = makeSearchResponse(new URL("http://test/?group=page"), items);
+    const laterKey = inboxSearchKeys.search({
+      q: "is:snoozed",
+      scope: "needs_you",
+      page: 1,
+      group: "date",
+    });
+    lastClient.setQueryData(
+      laterKey,
+      makeSearchResponse(new URL("http://test/?q=is:snoozed"), []),
+    );
+    lastClient.setQueryData(key, { pageParams: [1], pages: [page] });
+    lastClient.setQueryData(inboxKey, {
+      pageParams: [null],
+      pages: [
+        {
+          ...LEGACY_INBOX,
+          needsYou: items,
+          counts: { needsYou: 2, unreadUpdates: 0 },
+        },
+      ],
+    });
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(rows()[1] as HTMLInputElement);
+      snooze();
+      expect(button("count")).toBeNull();
+      const undo = screen.getByRole("button", { name: "Undo" });
+      await waitFor(() => expect(bulkRequests).toHaveLength(1));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 0 },
+      });
+      expect(lastClient.getQueryData(key)).toMatchObject({
+        pages: [{ items: [], groups: [], total: 0 }],
+      });
+      expect(lastClient.getQueryData(inboxKey)).toMatchObject({
+        pages: [
+          {
+            needsYou: [],
+            later: [{ id: LIVE_1.id }, { id: LIVE_2.id }],
+            counts: { needsYou: 0 },
+          },
+        ],
+      });
+      expect(lastClient.getQueryData(laterKey)).toMatchObject({
+        total: 2,
+        items: items.map((i) => ({
+          id: i.id,
+          snoozed: true,
+          snoozedUntil: expect.any(String),
+        })),
+      });
+      fireEvent.click(undo);
+      expect(bulkRequests).toHaveLength(1);
+    } finally {
+      hold.release();
+    }
+    await waitFor(() =>
+      expect(bulkRequests[1]?.body).toEqual({
+        action: "unsnooze",
+        itemIds: items.map((i) => i.id),
+      }),
+    );
+  });
+  it("reconciles partial snooze immediately and only wakes the IDs the server changed", async () => {
+    const hold = gate();
+    const wake = gate();
+    let changed = false;
+    const calls: InboxBulkBody[] = [];
+    setupMock({
+      items: [LIVE_1, LIVE_2],
+      delaySearch: () => (changed ? hold.pending : undefined),
+    });
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const body = (await request.json()) as InboxBulkBody;
+        calls.push(body);
+        if (body.action === "snooze") {
+          changed = true;
+          return HttpResponse.json({
+            ok: true,
+            action: body.action,
+            updated: 1,
+            skipped: 1,
+            updatedIds: [LIVE_1.id],
+          });
+        }
+        await wake.pending;
+        return HttpResponse.json({
+          ok: true,
+          action: body.action,
+          updated: 1,
+          skipped: 0,
+        });
+      }),
+    );
+    mount("/inbox");
+    await ready();
+    try {
+      fireEvent.click(
+        document.querySelector("[data-inbox-select-all]") as HTMLElement,
+      );
+      snooze();
+      await screen.findByText("Updated 1 item; 1 skipped.");
+      await waitFor(() =>
+        expect(rows().map((r) => r.dataset.inboxRowCheckbox)).toEqual([
+          LIVE_2.id,
+        ]),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+      await waitFor(() =>
+        expect(calls[1]).toEqual({ action: "unsnooze", itemIds: [LIVE_1.id] }),
+      );
+      await waitFor(() => expect(rows()).toHaveLength(2));
+    } finally {
+      hold.release();
+      wake.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+  });
+  it("rolls back only the failed batch without refetching over the other pending write", async () => {
+    const first = gate(),
+      second = gate();
+    const { searchCalls } = setupMock({
+      items: [LIVE_1, MENTION_1, MENTION_2],
+    });
+    const posts: string[] = [];
+    server.use(
+      http.post(`*${R.inboxBulk}`, async ({ request }) => {
+        const body = (await request.json()) as InboxBulkBody;
+        posts.push(body.action);
+        if (body.action === "snooze") {
+          await first.pending;
+          return HttpResponse.json(
+            { error: { code: "internal", message: "Batch refused" } },
+            { status: 500 },
+          );
+        }
+        await second.pending;
+        return HttpResponse.json({
+          ok: true,
+          action: "done",
+          updated: 1,
+          skipped: 0,
+        });
+      }),
+    );
+    mount("/inbox");
+    await ready();
+    try {
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      snooze();
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      fireEvent.click(rows()[0] as HTMLInputElement);
+      fireEvent.click(button("done"));
+      await waitFor(() => expect(posts).toEqual(["snooze", "done"]));
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      const n = searchCalls.length;
+      first.release();
+      await waitFor(() =>
+        expect(rows().map((i) => i.dataset.inboxRowCheckbox)).toEqual([
+          LIVE_1.id,
+          MENTION_2.id,
+        ]),
+      );
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { needsYou: 2 },
+      });
+      expect(searchCalls).toHaveLength(n);
+      expect(await screen.findByText("Batch refused")).toBeVisible();
+    } finally {
+      first.release();
+      second.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+  });
+  it("decrements unread badges and marks cached updates read before the server replies", async () => {
+    const hold = gate();
+    const items: InboxSearchItem[] = [MENTION_1, MENTION_2].map((item) => ({
+      ...item,
+      kind: "reply",
+      scope: "updates",
+      level: "update",
+    }));
+    setupMock({ items, delayBulk: () => hold.pending });
+    mount("/inbox?scope=updates");
+    await ready();
+    lastClient.setQueryData(inboxKey, {
+      pageParams: [null],
+      pages: [
+        {
+          ...LEGACY_INBOX,
+          needsYou: [],
+          updates: items,
+          counts: { needsYou: 0, unreadUpdates: 2 },
+        },
+      ],
+    });
+    try {
+      fireEvent.click(
+        document.querySelector("[data-inbox-select-all]") as HTMLElement,
+      );
+      fireEvent.click(button("read"));
+      await waitFor(() => expect(rows()).toHaveLength(0));
+      expect(lastClient.getQueryData(qk.me)).toMatchObject({
+        inbox: { unreadUpdates: 0 },
+      });
+      expect(lastClient.getQueryData(inboxKey)).toMatchObject({
+        pages: [
+          {
+            counts: { unreadUpdates: 0 },
+            updates: items.map((i) => ({
+              id: i.id,
+              readAt: expect.any(String),
+            })),
+          },
+        ],
+      });
+    } finally {
+      hold.release();
+    }
+    await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+  });
+  it.each(["read", "done", "unsnooze"] as const)(
+    "optimistically applies multi-item %s",
+    async (action) => {
+      const hold = gate();
+      const wake = action === "unsnooze";
+      const items = [MENTION_1, MENTION_2].map((item) => ({
+        ...item,
+        snoozed: wake,
+      }));
+      const { bulkRequests } = setupMock({
+        items,
+        delayBulk: () => hold.pending,
+      });
+      mount(wake ? "/inbox?q=is%3Asnoozed" : "/inbox");
+      await ready();
+      try {
+        if (wake) {
+          // The toolbar has no Wake action. Exercise two concurrent row buttons.
+          for (const b of screen.getAllByRole("button", { name: /^Unsnooze:/ }))
+            fireEvent.click(b);
+        } else {
+          fireEvent.click(rows()[0] as HTMLInputElement);
+          fireEvent.click(rows()[1] as HTMLInputElement);
+          fireEvent.click(button(action));
+        }
+        await waitFor(() => expect(rows()).toHaveLength(0));
+        await waitFor(() =>
+          expect(bulkRequests.flatMap((r) => r.body.itemIds)).toHaveLength(2),
+        );
+        expect(lastClient.getQueryData(qk.me)).toMatchObject({
+          inbox: { needsYou: wake ? 2 : 0 },
+        });
+      } finally {
+        hold.release();
+      }
+      await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+    },
+  );
 });

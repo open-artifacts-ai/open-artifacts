@@ -2157,6 +2157,15 @@ export const SURFACES: readonly Surface[] = [
     ),
   ),
   mcp(
+    "create_comment_picture",
+    "comments.write",
+    tool(
+      "create_comment_picture",
+      (id) => ({ id, type: "text/plain", bytes: 1 }),
+      (o) => o.isError && /^unsupported_format\b/.test(o.text),
+    ),
+  ),
+  mcp(
     "get_comment_picture",
     "comments.read",
     tool(

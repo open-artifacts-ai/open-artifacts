@@ -14,8 +14,6 @@ import {
   type InboxPage,
   type Incoming,
   inboxKey,
-  networkKey,
-  sameSender,
   update,
 } from "./api";
 import { Loading, Retry, Role } from "./Pieces";
@@ -346,14 +344,7 @@ export function Shared({
             row={active}
             back={() => setId(null)}
             hide={() => apply(active, "hide")}
-            saved={async (allow) => {
-              await change((items) =>
-                items.map((item) =>
-                  sameSender(item, active) ? { ...item, network: allow } : item,
-                ),
-              );
-              void client.invalidateQueries({ queryKey: networkKey(uid) });
-            }}
+            uid={uid}
           />
         )}
       </div>

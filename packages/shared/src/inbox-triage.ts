@@ -218,5 +218,7 @@ export const InboxBulkResponseSchema = z.object({
   action: InboxBulkActionSchema,
   updated: z.number().int().min(0),
   skipped: z.number().int().min(0),
+  /** Newly snoozed targets for a partial batch, so Undo leaves skipped rows alone. */
+  updatedIds: z.array(z.string()).max(INBOX_BULK_MAX_ITEMS).optional(),
 });
 export type InboxBulkResponse = z.infer<typeof InboxBulkResponseSchema>;

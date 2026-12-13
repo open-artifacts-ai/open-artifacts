@@ -375,7 +375,7 @@ describe("For you", () => {
     expect(within(updates).queryByText("No updates yet.")).toBeNull();
   });
 
-  it("a returned item is marked, with no Later", async () => {
+  it("a returned item can be put off again (#4664)", async () => {
     forYou("back");
     mount("/");
     const panel = await openPanel();
@@ -383,7 +383,21 @@ describe("For you", () => {
       '[data-for-you-item="itm:mention1"]',
     ) as HTMLElement;
     expect(row).toHaveTextContent("Back from later");
-    expect(within(row).queryByRole("button", { name: "Later" })).toBeNull();
+    fireEvent.pointerDown(within(row).getByRole("button", { name: "Later" }), {
+      button: 0,
+      pointerType: "mouse",
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Tomorrow morning" }),
+    );
+    await waitFor(() =>
+      expect(within(panel).queryByText("Back from later")).toBeNull(),
+    );
+    expect(
+      within(panel)
+        .getByRole("region", { name: "Needs you" })
+        .querySelector('[data-for-you-item="itm:mention1"]'),
+    ).toBeNull();
   });
 });
 

@@ -779,11 +779,10 @@ function useRowSwipe(x: InboxItem, put: boolean | undefined) {
     kindOk &&
     !put &&
     x.level === "needs_you" &&
-    !x.later &&
-    !x.backFromLater;
+    (!x.later || !!x.backFromLater);
   const wakeable = on && kindOk && !!put && !!x.later;
   const snoozeTo = (until: InboxSnoozeUntil, again = false) =>
-    void snooze.mutateAsync({ id: x.id, until, again }).then(
+    void snooze.mutateAsync({ id: x.id, until }).then(
       () =>
         toast({
           tone: "neutral",

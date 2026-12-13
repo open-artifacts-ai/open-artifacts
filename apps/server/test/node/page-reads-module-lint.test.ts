@@ -273,6 +273,7 @@ const API = [
   "recheck",
   "recordChatNoticeOutcome",
   "recordFolderMoveConfirm",
+  "recordInboxLaterKeys",
   "recordMemoryAlwaysOnProposal",
   "refuseMemoryWrite",
   "rejectMemoryAlwaysOnProposal",

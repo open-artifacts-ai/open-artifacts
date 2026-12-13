@@ -182,6 +182,36 @@ describe("#4433: Snoozed items hidden from Needs you, unsnooze, snoozedUntil", (
     expect(mention?.snoozedUntil).toBeTruthy();
   });
 
+  it("re-snoozes a returned ask and mention together and replaces their wake times (#4664)", async () => {
+    const itemIds = [askId, mentionId];
+    await E.DB.prepare("update inbox_later set until = ? where user_id = ?")
+      .bind(Date.now() - 1000, owner.userId)
+      .run();
+    const returned = await search(owner.cookie, "");
+    expect(
+      returned.items
+        .filter((i) => i.backFromLater)
+        .map((i) => i.id)
+        .sort(),
+    ).toEqual([...itemIds].sort());
+    const until = new Date(Date.now() + 3600000).toISOString();
+    const res = await api(
+      app,
+      R.inboxBulk,
+      owner.cookie,
+      { method: "POST", body: { action: "snooze", itemIds, until } },
+      E_ON,
+    );
+    expect(await res.json()).toMatchObject({ updated: 2, skipped: 0 });
+    expect((await search(owner.cookie, "")).total).toBe(0);
+    const later = await search(owner.cookie, "is:snoozed");
+    expect(later.items.map((i) => i.id).sort()).toEqual([...itemIds].sort());
+    for (const item of later.items) {
+      expect(item.snoozedUntil).toBe(until);
+      expect(item.backFromLater).toBeUndefined();
+    }
+  });
+
   it("unsnooze bulk action restores items to needs_you", async () => {
     const unsnoozeRes = await api(
       app,

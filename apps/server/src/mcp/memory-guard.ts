@@ -121,6 +121,8 @@ export const MEMORY_GUARD_TOOLS: Readonly<Record<string, MemoryGuardEntry>> = {
   artifact_data_update: { targets: ["id"] },
   artifact_data_delete: { targets: ["id"] },
   post_chat: { targets: ["id"] },
+  // As for POST /pictures, reserving storage is not a thread-only write.
+  create_comment_picture: { targets: ["id"] },
   // `ask.replaces.artifactId` is a second artifact: the cross-page replace
   // withdraws the card there, which writes to it. Thread write (#4333) on
   // `id` unless that second page is named, or `ask.slot` places the ask in a

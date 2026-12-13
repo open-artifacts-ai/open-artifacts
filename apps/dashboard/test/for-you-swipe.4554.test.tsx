@@ -151,6 +151,7 @@ describe("For you swipe left to snooze (#4554)", () => {
         expect.objectContaining({ action: "snooze", until: "tomorrow" }),
       ),
     );
+    expect(bodies()).toHaveLength(2); // Reschedule directly, with no intermediate wake.
     const updated = await findVisibleToast(/^Updated to tomorrow at 8:00\.$/);
     fireEvent.click(
       within(updated.closest("[data-sonner-toast]") as HTMLElement).getByRole(

@@ -27,12 +27,11 @@ export const countsOf = (i: Pick<Inbox, "needsYou" | "updates">) => ({
     .length,
 });
 
-/** Only an item with one obvious action (a button on its row) may be put off, and only once. */
+/** Only an item with one obvious action (a button on its row) may be put off. */
 export const canLater = (x: InboxItem) =>
   x.level === "needs_you" &&
   x.kind === "mention" &&
-  !x.later &&
-  !x.backFromLater;
+  (!x.later || !!x.backFromLater);
 
 export const unread = (x: InboxItem) =>
   x.level === "update" && x.readAt === null;
