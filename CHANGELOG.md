@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.470.3](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.2...v0.470.3) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** expose recovery details and guarded actions to chrome ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4595](https://github.com/open-artifacts-ai/open-artifacts/issues/4595)) ([d89d8a7](https://github.com/open-artifacts-ai/open-artifacts/commit/d89d8a7e1f461ee4af60ec4c45d7302cf95f66dd))
+
 ## [0.470.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.1...v0.470.2) (2026-12-13)
 
 
