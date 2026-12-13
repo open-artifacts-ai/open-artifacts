@@ -287,7 +287,9 @@ export function Projects({
                 </span>
                 {destinations && (
                   <div className="col-span-full flex items-center justify-between gap-2 text-[12.5px]">
-                    <span className="text-muted-foreground">Files into</span>
+                    <span className="shrink-0 text-muted-foreground">
+                      Files into
+                    </span>
                     {filesInto(n)}
                   </div>
                 )}
