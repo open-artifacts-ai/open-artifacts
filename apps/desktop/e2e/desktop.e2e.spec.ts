@@ -438,7 +438,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         .toEqual({ visible: true, url: `${mock.origin}/` });
 
       // The session cookie still exists when the dashboard sends a
-      // revoked session back to web login. Restore the native sign-in UI.
+      // revoked session back to web login. Show the native Session Expired
+      // card for the saved workspace in place of the hidden page.
       await app.evaluate(async ({ BrowserWindow }, origin) => {
         const child = BrowserWindow.getAllWindows()[0]?.contentView
           .children[0] as unknown as {
@@ -446,7 +447,14 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         };
         await child.webContents.loadURL(`${origin}/sign-in?next=%2F`);
       }, mock.origin);
-      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      await expect(
+        win.getByRole("heading", { name: "Your session expired" }),
+      ).toBeVisible();
+      await expect(win.getByText(mock.origin, { exact: true })).toBeVisible();
+      await expect(
+        win.getByRole("button", { name: "Sign in again" }),
+      ).toBeVisible();
+      await expect(win.locator("#oa-workspace-address-input")).toHaveCount(0);
       expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
         { signedIn: false, instanceOrigin: mock.origin, issue: "expired" },
       );

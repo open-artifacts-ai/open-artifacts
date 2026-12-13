@@ -10,6 +10,8 @@ export interface TitlebarProps {
   snapshot: TabBarSnapshot;
   suppressActiveTab?: boolean;
   offline: boolean;
+  /** The workspace itself cannot be reached (Launch Offline, DoR v11 #7). */
+  unreachable?: boolean;
   liveAgentCount?: number;
   updateState?: UpdateBannerState;
   overflowOpenDefault?: boolean;
@@ -33,6 +35,7 @@ export function Titlebar({
   snapshot,
   suppressActiveTab = false,
   offline,
+  unreachable = false,
   liveAgentCount = 0,
   updateState = { status: "idle" },
   overflowOpenDefault = false,
@@ -109,12 +112,20 @@ export function Titlebar({
                   aria-current={isActive ? "page" : undefined}
                   onClick={() => onActivateTab(tab.id)}
                 >
-                  {tab.dirty && (
+                  {tab.loadFailed ? (
                     <span
-                      className="oa-dot dirty"
+                      className="oa-dot failed"
                       role="img"
-                      aria-label="Unsaved edits"
+                      aria-label="Load failed"
                     />
+                  ) : (
+                    tab.dirty && (
+                      <span
+                        className="oa-dot dirty"
+                        role="img"
+                        aria-label="Unsaved edits"
+                      />
+                    )
                   )}
                   <span className="oa-tab-lbl">{tab.title}</span>
                 </button>
@@ -173,6 +184,11 @@ export function Titlebar({
             Downloading {updateState.version} ·{" "}
             {Math.round(updateState.percent)}%
           </button>
+        ) : unreachable ? (
+          <span className="oa-pill err">
+            <span className="oa-dot" />
+            Offline
+          </span>
         ) : offline ? (
           <span className="oa-pill warn">
             <span className="oa-dot" />
