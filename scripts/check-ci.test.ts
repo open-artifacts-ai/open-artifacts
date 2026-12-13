@@ -2171,6 +2171,17 @@ describe("release cadence", () => {
       others[f] = x.on.pull_request?.paths;
     }
     expect(others).toEqual({
+      "desktop-real.yml": [
+        "tests/desktop-real/**",
+        "apps/desktop/**",
+        "packages/desktop-core/**",
+        "packages/local-sync/**",
+        "apps/dashboard/e2e/real/fixtures.ts",
+        "apps/dashboard/e2e/real/mcp-client.ts",
+        "apps/dashboard/e2e/real/pdf.ts",
+        "apps/dashboard/e2e/real/fixtures/slides-demo/**",
+        ".github/workflows/desktop-real.yml",
+      ],
       "desktop.yml": [
         "apps/desktop/**",
         "packages/desktop-core/**",
