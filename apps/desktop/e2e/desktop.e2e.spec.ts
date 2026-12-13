@@ -258,11 +258,13 @@ async function launchDesktopForTest(opts: {
     env.APPDATA = join(opts.homeDir, "AppData", "Roaming");
   }
 
-  return electron.launch({
-    executablePath: electronBinaryPath,
-    args: [DESKTOP_ROOT, "--use-mock-keychain"],
-    env,
-  });
+  return test.step("Launch isolated Electron", () =>
+    electron.launch({
+      executablePath: electronBinaryPath,
+      args: [DESKTOP_ROOT, "--use-mock-keychain"],
+      env,
+      timeout: 20_000,
+    }));
 }
 
 async function getChromeWindow(app: ElectronApplication): Promise<Page> {
@@ -278,6 +280,22 @@ async function getChromeWindow(app: ElectronApplication): Promise<Page> {
   const page = chromePage as Page;
   await page.waitForLoadState("domcontentloaded");
   return page;
+}
+
+async function signInToMock(
+  app: ElectronApplication,
+  win: Page,
+  origin: string,
+) {
+  await app.evaluate(({ shell }) => {
+    shell.openExternal = async (url: string) => {
+      await fetch(url, { redirect: "follow" });
+    };
+  });
+  await win.evaluate(async (url) => {
+    await window.oaDesktop?.auth.startSignIn(url);
+  }, origin);
+  await expect(win.locator(".oa-tab-home").first()).toBeVisible();
 }
 
 test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () => {
@@ -372,6 +390,74 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 
+  test("a saved token without its web cookie leaves Sign In visible on restart", async () => {
+    const mock = await startMockServer();
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-restore-"));
+    const launch = () =>
+      launchDesktopForTest({ homeOrigin: mock.origin, userDataDir });
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launch();
+      await signInToMock(app, await getChromeWindow(app), mock.origin);
+      await app.evaluate(async ({ session }, origin) => {
+        const jar = session.fromPartition("persist:oa-servers").cookies;
+        await jar.remove(`${origin}/`, "oa_session");
+        await jar.flushStore();
+      }, mock.origin);
+      await app.close();
+      expect(existsSync(join(userDataDir, "tokens", "session_token.bin"))).toBe(
+        true,
+      );
+      app = await launch();
+      const win = await getChromeWindow(app);
+      expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
+        {
+          signedIn: false,
+          instanceOrigin: mock.origin,
+        },
+      );
+      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      const home = (instance: ElectronApplication) =>
+        instance.evaluate(({ BrowserWindow }) => {
+          const child = BrowserWindow.getAllWindows()[0]?.contentView
+            .children[0] as unknown as {
+            getVisible(): boolean;
+            webContents: { getURL(): string };
+          };
+          if (!child) return { visible: false, url: "" };
+          return {
+            visible: child.getVisible(),
+            url: child.webContents.getURL(),
+          };
+        });
+      expect((await home(app)).visible).toBe(false);
+      await signInToMock(app, win, mock.origin);
+      const connected = app;
+      await expect
+        .poll(() => home(connected))
+        .toEqual({ visible: true, url: `${mock.origin}/` });
+
+      // The session cookie still exists when the dashboard sends a
+      // revoked session back to web login. Restore the native sign-in UI.
+      await app.evaluate(async ({ BrowserWindow }, origin) => {
+        const child = BrowserWindow.getAllWindows()[0]?.contentView
+          .children[0] as unknown as {
+          webContents: { loadURL(url: string): Promise<void> };
+        };
+        await child.webContents.loadURL(`${origin}/sign-in?next=%2F`);
+      }, mock.origin);
+      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      expect(await win.evaluate(() => window.oaDesktop?.auth.status())).toEqual(
+        { signedIn: false, instanceOrigin: mock.origin, issue: "expired" },
+      );
+      expect((await home(connected)).visible).toBe(false);
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
   test("2. enforces two-partition isolation (persist:oa-servers vs persist:oa-local-pages), zero preload on views, and blocks off-origin/file:// nav", async () => {
     const mock = await startMockServer();
     const previewServer = createServer((_req, res) => {
@@ -393,6 +479,9 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         userDataDir,
       });
       const win = await getChromeWindow(app);
+
+      // Home is deliberately unloaded until the Chromium session is installed.
+      await signInToMock(app, win, mock.origin);
 
       // Disallowed origin fails closed via IPC validation; allowed origin opens second tab.
       const tabsBefore = await win.evaluate(async () => {
@@ -672,7 +761,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       // (and never leaked into `persist:oa-local-pages`), and verify Chromium accepts
       // our production `buildElectronCookieSetDetails` host-only `__Host-oa_session` payload.
       const hostPrefixDetails = buildElectronCookieSetDetails(
-        "https://artifacts.leourbina.com",
+        "https://artifacts.example.com",
         {
           name: "__Host-oa_session",
           value: "e2e_host_prefix_probe",
@@ -853,20 +942,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       const appHome = await app.evaluate(({ app: a }) => a.getPath("home"));
       expect(realpathSync(appHome)).toBe(homeDir);
 
-      await app.evaluate(({ shell }) => {
-        shell.openExternal = async (url: string) => {
-          await fetch(url, { redirect: "follow" });
-        };
-      });
-      await win.evaluate(async (origin) => {
-        const w = window as unknown as {
-          oaDesktop: {
-            auth: { startSignIn: (o: string) => Promise<unknown> };
-          };
-        };
-        await w.oaDesktop.auth.startSignIn(origin);
-      }, mock.origin);
-      await expect(win.locator(".oa-tab-home").first()).toBeVisible();
+      await signInToMock(app, win, mock.origin);
 
       // Open the onboarding from Quick Open, as a signed-in person would.
       const quickOpen = win.getByRole("combobox").first();
