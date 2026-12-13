@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.482.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.482.0...v0.482.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **inbox:** reserve Needs you for decisions and clear viewed updates ([#4690](https://github.com/open-artifacts-ai/open-artifacts/issues/4690)) ([ac16d81](https://github.com/open-artifacts-ai/open-artifacts/commit/ac16d81052b1c7abe0f41c5a12f441e1dde89fdb))
+
 ## [0.482.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.481.0...v0.482.0) (2026-12-13)
 
 
