@@ -92,7 +92,10 @@ export interface DesktopIpcHandlers {
     submitQuitDecision(
       decision: QuitDecisionAction,
     ): Promise<unknown> | unknown;
-    setViewVisible(visible: boolean): Promise<unknown> | unknown;
+    setViewVisible(
+      visible: boolean,
+      tabBackdrop?: boolean,
+    ): Promise<unknown> | unknown;
   };
   readonly window: {
     minimize(): unknown;
@@ -246,6 +249,7 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       case "app:set-view-visible":
         return opts.app.setViewVisible(
           (validated as { visible: boolean }).visible,
+          (validated as { tabBackdrop?: boolean }).tabBackdrop,
         );
       case "window:minimize":
         return opts.window.minimize();

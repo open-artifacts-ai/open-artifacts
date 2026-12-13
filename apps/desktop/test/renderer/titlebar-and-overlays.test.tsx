@@ -47,6 +47,76 @@ const SNAPSHOT_WITH_OVERFLOW: TabBarSnapshot = {
 };
 
 describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5a, #6)", () => {
+  it.each([
+    [5, 3, 0],
+    [6, 4, 1],
+    [8, 6, 3],
+  ])(
+    "counts hidden tabs at both widths with %i artifact tabs",
+    (total, compact, desktop) => {
+      const snapshot = {
+        ...SNAPSHOT_WITH_OVERFLOW,
+        overflowTabs: SNAPSHOT_WITH_OVERFLOW.overflowTabs.slice(0, total - 5),
+      };
+      for (const activeTabId of [snapshot.homeTab.id, `t${total}`]) {
+        const { container, unmount } = render(
+          <Titlebar
+            os="mac"
+            snapshot={{ ...snapshot, activeTabId }}
+            offline={false}
+            onActivateTab={vi.fn()}
+            onCloseTab={vi.fn()}
+          />,
+        );
+        expect(container.querySelector(".oa-more-compact")).toHaveTextContent(
+          `+${compact} ▾`,
+        );
+        const wide = container.querySelector(".oa-more-desktop");
+        if (desktop) expect(wide).toHaveTextContent(`+${desktop} ▾`);
+        else expect(wide).toBeNull();
+        unmount();
+      }
+    },
+  );
+
+  it("summarizes all folders, prioritizes errors and restores Synced on recovery", () => {
+    const props = {
+      os: "mac",
+      snapshot: SNAPSHOT_WITH_OVERFLOW,
+      offline: false,
+      onActivateTab: vi.fn(),
+      onCloseTab: vi.fn(),
+    } as const;
+    const { rerender } = render(
+      <Titlebar {...props} folderStatuses={["synced", "paused"]} />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("1 synced · 1 paused");
+    expect(screen.queryByText("Synced")).toBeNull();
+    rerender(
+      <Titlebar
+        {...props}
+        folderStatuses={[
+          "synced",
+          "synced",
+          "synced",
+          "synced",
+          "paused",
+          "error",
+        ]}
+      />,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "4 synced · 1 paused · 1 error",
+    );
+    expect(screen.getByRole("status")).toHaveClass("err");
+    rerender(<Titlebar {...props} folderStatuses={["error", "error"]} />);
+    expect(screen.getByRole("status")).toHaveTextContent("2 errors");
+    rerender(<Titlebar {...props} folderStatuses={["error"]} offline />);
+    expect(screen.getByText("Offline")).toBeVisible();
+    rerender(<Titlebar {...props} folderStatuses={["synced"]} />);
+    expect(screen.getByText("Synced")).toBeVisible();
+  });
+
   it("renders pinned Home tab, <=5 visible tabs, +3 overflow popover, offline pill, and update pill", () => {
     const onActivateTab = vi.fn();
     const onCloseTab = vi.fn();
@@ -71,8 +141,12 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
 
     expect(screen.getByRole("button", { name: /Home/ })).toBeInTheDocument();
     expect(screen.getByText("Q4 Board Memo")).toBeInTheDocument();
-    expect(screen.getByText("+3 ▾")).toBeInTheDocument();
-    expect(screen.getByText("+8 ▾")).toBeInTheDocument();
+    expect(
+      screen.getByText("+3 ▾", { selector: ".oa-more-desktop" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("+6 ▾", { selector: ".oa-more-compact" }),
+    ).toBeInTheDocument();
     expect(screen.getByText("Update ready · v1.4.2")).toBeInTheDocument();
 
     // Windows caption controls are disabled when no host callbacks are wired.

@@ -76,6 +76,7 @@ export interface DesktopShellProps {
   selectedFolderPath?: string | null;
   offline?: boolean;
   liveAgentCount?: number;
+  folderStatuses?: readonly SyncedFolderState["status"][];
   tabSnapshot: TabBarSnapshot;
   overflowOpenDefault?: boolean;
   updateState?: UpdateBannerState;
@@ -125,7 +126,10 @@ export interface DesktopShellProps {
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
   onWindowClose?: () => void;
-  onViewVisibleChange?: (visible: boolean) => void;
+  onViewVisibleChange?: (
+    visible: boolean,
+    tabBackdrop: boolean,
+  ) => Promise<string | undefined>;
 }
 
 /**
@@ -154,6 +158,7 @@ export function DesktopShell({
   selectedFolderPath = null,
   offline = false,
   liveAgentCount = 0,
+  folderStatuses,
   tabSnapshot,
   overflowOpenDefault = false,
   updateState = { status: "idle" },
@@ -223,9 +228,20 @@ export function DesktopShell({
     !overflowOpen &&
     !showQuitGuard;
 
+  const [backdrop, setBackdrop] = useState<string>();
+  const showBackdrop = screen === "workspace" && overflowOpen && !showQuitGuard;
   useEffect(() => {
-    onViewVisibleChange?.(webviewVisible);
-  }, [webviewVisible, onViewVisibleChange]);
+    let current = true;
+    setBackdrop(undefined);
+    const result = onViewVisibleChange?.(webviewVisible, showBackdrop);
+    if (showBackdrop)
+      void result?.then((image) => {
+        if (current) setBackdrop(image);
+      });
+    return () => {
+      current = false;
+    };
+  }, [webviewVisible, showBackdrop, onViewVisibleChange]);
 
   useDismissablePopover(
     updatePopoverOpen && updateState.status !== "idle",
@@ -427,6 +443,7 @@ export function DesktopShell({
         offline={offline}
         unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
+        folderStatuses={folderStatuses}
         updateState={updateState}
         overflowOpenDefault={overflowOpenDefault}
         updateTriggerRef={updateTriggerRef}
@@ -585,7 +602,11 @@ export function DesktopShell({
                 border: 0,
                 background: "var(--oa-surface)",
               }}
-            />
+            >
+              {showBackdrop && backdrop && (
+                <img className="oa-tab-backdrop" alt="" src={backdrop} />
+              )}
+            </div>
           </>
         )}
       </main>

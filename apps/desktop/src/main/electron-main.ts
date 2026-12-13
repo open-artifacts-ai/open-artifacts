@@ -75,6 +75,7 @@ export interface ElectronSessionLike {
       }) => void,
     ): void;
   };
+  fetch?(url: string, init: RequestInit): Promise<Response>;
   cookies?: ElectronCookiesLike;
   setPermissionRequestHandler?(
     handler: (
@@ -166,6 +167,13 @@ export interface ElectronModuleLike {
     }): void;
     setVisible(visible: boolean): void;
     webContents: {
+      readonly mainFrame: {
+        url: string;
+        origin: string;
+        send(channel: string): void;
+      };
+      capturePage?(): Promise<{ toDataURL(): string }>;
+      isDestroyed(): boolean;
       loadURL(url: string): Promise<void>;
       on(event: string, listener: (...args: unknown[]) => void): void;
       setWindowOpenHandler(
@@ -678,6 +686,24 @@ export async function bootElectronDesktop(
 
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
+    workspacePreloadPath: join(here, "../preload/workspace.cjs"),
+    readAgentCount: async (origin) => {
+      const response = await electron.session
+        ?.fromPartition(PARTITION_SERVERS)
+        .fetch?.(new URL("/api/v1/bus/agents", origin).href, {
+          credentials: "include",
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        });
+      if (!response?.ok) return 0;
+      const roster = (await response.json()) as {
+        live?: boolean;
+        agents?: { state: string }[];
+      };
+      return roster.live && Array.isArray(roster.agents)
+        ? roster.agents.filter((agent) => agent.state === "live").length
+        : 0;
+    },
     allowedInstanceOrigins: initialAllowedOrigins,
     allowDevHttp,
     localPreviewOrigin,
@@ -708,6 +734,15 @@ export async function bootElectronDesktop(
       view.setVisible(false);
       mainWindow.contentView.addChildView(view);
       return {
+        workspaceContents:
+          prefs.partition === PARTITION_SERVERS ? view.webContents : undefined,
+        captureBackdrop: async () =>
+          (await view.webContents.capturePage?.())?.toDataURL(),
+        onReady: (handler) => view.webContents.on("dom-ready", handler),
+        onTitle: (handler) =>
+          view.webContents.on("page-title-updated", (_event, title) =>
+            handler(String(title)),
+          ),
         loadURL: (url) => view.webContents.loadURL(url),
         onLoadFailure: (handler) => {
           view.webContents.on(

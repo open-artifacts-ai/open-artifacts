@@ -369,11 +369,11 @@ function assertValidPreloadPath(preloadPath: string): string {
 
 /**
  * Builds hardened Electron WebPreferences for a given trust zone.
- * Fails closed if a preload script is passed for `server` or `local-page` zones.
+ * Chrome and workspace preloads are distinct. Local previews never get either.
  */
 export function webPreferencesForZone(
   zone: DesktopZone,
-  opts: { preloadPath?: string } = {},
+  opts: { preloadPath?: string; workspacePreloadPath?: string } = {},
 ): HardenedWebPreferences {
   const base = {
     contextIsolation: true as const,
@@ -387,6 +387,13 @@ export function webPreferencesForZone(
     navigateOnDragDrop: false as const,
   };
 
+  if (
+    opts.workspacePreloadPath !== undefined &&
+    (zone !== "server" ||
+      !/[\\/]workspace\.cjs$/.test(opts.workspacePreloadPath))
+  ) {
+    throw new Error("Invalid workspace preload");
+  }
   if (zone === "chrome") {
     if (!opts.preloadPath) {
       throw new Error("Chrome zone requires an explicit preloadPath");
@@ -405,6 +412,9 @@ export function webPreferencesForZone(
   return {
     ...base,
     partition: zone === "server" ? PARTITION_SERVERS : PARTITION_LOCAL_PAGES,
-    preload: undefined,
+    preload:
+      opts.workspacePreloadPath === undefined
+        ? undefined
+        : assertValidPreloadPath(opts.workspacePreloadPath),
   };
 }

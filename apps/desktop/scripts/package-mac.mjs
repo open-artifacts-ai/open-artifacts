@@ -356,6 +356,7 @@ function ensureBuiltDist(desktopRoot) {
   if (
     existsSync(mainEntry) &&
     existsSync(preloadEntry) &&
+    existsSync(join(desktopRoot, "dist", "preload", "workspace.cjs")) &&
     existsSync(rendererHtml)
   ) {
     return;
@@ -428,6 +429,10 @@ export async function packageMacApp(opts = {}) {
   copyFileSync(
     join(desktopRoot, "dist", "preload", "entry.cjs"),
     join(appDir, "dist", "preload", "entry.cjs"),
+  );
+  copyFileSync(
+    join(desktopRoot, "dist", "preload", "workspace.cjs"),
+    join(appDir, "dist", "preload", "workspace.cjs"),
   );
   cpSync(
     join(desktopRoot, "dist", "renderer"),

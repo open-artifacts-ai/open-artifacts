@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConnectorsPanel } from "../../src/renderer/components/ConnectorsPanel.tsx";
 import { SyncedFolderPanel } from "../../src/renderer/components/SyncedFolderPanel.tsx";
@@ -136,6 +136,38 @@ describe("SyncedFolderPanel (Companion DoR v2 #3)", () => {
       },
     ],
   };
+
+  it("keeps the complete long name and path in the empty panel and Stop syncing dialog", () => {
+    const name = "Finance".repeat(25);
+    const localPath = `C:UsersLeoDocuments\${name}`;
+    const onConfirmUnlink = vi.fn();
+    render(
+      <SyncedFolderPanel
+        os="win"
+        folder={{
+          ...baseFolder,
+          name,
+          localPath,
+          syncedCount: 0,
+          skippedFiles: [],
+        }}
+        onConfirmUnlink={onConfirmUnlink}
+      />,
+    );
+    expect(screen.getByRole("heading", { name })).toBeVisible();
+    expect(screen.getAllByText(localPath)).toHaveLength(2);
+    const trigger = screen.getByRole("button", { name: "Stop syncing..." });
+    trigger.focus();
+    fireEvent.click(trigger);
+    const dialog = within(
+      screen.getByRole("dialog", { name: `Stop syncing "${name}"?` }),
+    );
+    expect(dialog.getByText(localPath)).toBeVisible();
+    expect(dialog.getByRole("button", { name: "Stop syncing" })).toBeEnabled();
+    fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(trigger).toHaveFocus();
+    expect(onConfirmUnlink).not.toHaveBeenCalled();
+  });
 
   it("renders skipped files, empty drop zone, paused + retry banners, and non-destructive unlink confirmation", () => {
     const onReveal = vi.fn();

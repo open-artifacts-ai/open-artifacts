@@ -74,7 +74,10 @@ export interface ChromeDesktopApi {
     readonly submitQuitDecision?: (
       decision: QuitDecisionAction,
     ) => Promise<unknown>;
-    readonly setViewVisible?: (visible: boolean) => Promise<unknown>;
+    readonly setViewVisible?: (
+      visible: boolean,
+      tabBackdrop?: boolean,
+    ) => Promise<unknown>;
   };
   readonly window?: {
     readonly minimize: () => Promise<unknown>;
@@ -190,8 +193,11 @@ export function createChromeBridge(
         invoke("app:quit-decision", {
           decision: clampString(decision, MAX_ID_LEN),
         }),
-      setViewVisible: (visible: boolean) =>
-        invoke("app:set-view-visible", { visible: Boolean(visible) }),
+      setViewVisible: (visible: boolean, tabBackdrop?: boolean) =>
+        invoke("app:set-view-visible", {
+          visible: Boolean(visible),
+          ...(tabBackdrop ? { tabBackdrop: true } : {}),
+        }),
     }),
     window: Object.freeze({
       minimize: () => invoke("window:minimize", {}),
