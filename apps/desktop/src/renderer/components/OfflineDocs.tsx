@@ -1,4 +1,10 @@
-import { type ReactNode, useEffect, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { CachedDoc } from "../../preload/chrome-bridge.ts";
 import "./offline-docs.css";
 
@@ -12,6 +18,14 @@ export function OfflineDocs({
   const [docs, setDocs] = useState<CachedDoc[]>([]);
   const [selected, setSelected] = useState<CachedDoc>();
   const [body, setBody] = useState<string | null>();
+  const reader = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+
+  useLayoutEffect(() => {
+    if (selected) reader.current?.focus();
+    else opener.current?.focus();
+  }, [selected]);
+
   useEffect(() => {
     const bridge = window.oaDesktop;
     if (!bridge?.app.cachedDocs) return;
@@ -50,11 +64,39 @@ export function OfflineDocs({
     };
   }, [selected]);
 
-  if (selected)
-    return (
-      <section className="oa-offline-doc" aria-label="Offline Doc">
-        <div className="oa-offline-col">
-          <div className="oa-banner warn" role="status">
+  const list = docs.length > 0 && (
+    <section aria-label="Synced Docs" className="oa-offline-list">
+      {docs.map((doc) => (
+        <button
+          type="button"
+          className="oa-rec-detail"
+          key={doc.artifactId}
+          onClick={(event) => {
+            opener.current = event.currentTarget;
+            setBody(undefined);
+            setSelected(doc);
+          }}
+        >
+          <span>
+            <strong>{doc.name}</strong>
+            <br />
+            {doc.folder}
+          </span>
+          <span className="oa-pill">Read-only</span>
+        </button>
+      ))}
+    </section>
+  );
+
+  // Keep the recovery chrome, list scroll position and originating button.
+  return (
+    <>
+      <div className="oa-offline-home" hidden={!!selected}>
+        {children(list)}
+      </div>
+      {selected && (
+        <section className="oa-offline-doc" aria-label="Offline Doc">
+          <div className="oa-offline-col oa-banner warn" role="status">
             <span>Offline · Read-only · Last synced copy</span>
             <button
               type="button"
@@ -64,37 +106,25 @@ export function OfflineDocs({
               Back to Home
             </button>
           </div>
-          <h2>{selected.name}</h2>
-          <div className="oa-offline-text">
-            {body === undefined
-              ? "Opening…"
-              : (body ?? "This copy is no longer available.")}
-          </div>
-        </div>
-      </section>
-    );
-  return children(
-    docs.length > 0 && (
-      <section aria-label="Synced Docs" className="oa-offline-list">
-        {docs.map((doc) => (
-          <button
-            type="button"
-            className="oa-rec-detail"
-            key={doc.artifactId}
-            onClick={() => {
-              setBody(undefined);
-              setSelected(doc);
-            }}
+          <article
+            className="oa-offline-scroll"
+            aria-label={selected.name}
+            ref={reader}
+            tabIndex={-1}
           >
-            <span>
-              <strong>{doc.name}</strong>
-              <br />
-              {doc.folder}
-            </span>
-            <span className="oa-pill">Read-only</span>
-          </button>
-        ))}
-      </section>
-    ),
+            <div className="oa-offline-col">
+              <h2>{selected.name}</h2>
+              <div className="oa-offline-text">
+                {body === undefined
+                  ? "Opening…"
+                  : body === ""
+                    ? "This Doc is empty."
+                    : (body ?? "This copy is no longer available.")}
+              </div>
+            </div>
+          </article>
+        </section>
+      )}
+    </>
   );
 }

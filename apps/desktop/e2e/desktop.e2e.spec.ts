@@ -1123,7 +1123,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     mkdirSync(folder);
     const file = join(folder, "Quarterly plan.md");
     const text =
-      "Our next milestone is the desktop release.\n\nThe team will review the launch checklist on Thursday.\n";
+      "This note is only available as a local copy.\n\n".repeat(40) +
+      "End of document.\n";
     writeFileSync(file, text);
     const launch = () =>
       launchDesktopForTest({ homeOrigin: mock.origin, userDataDir });
@@ -1157,13 +1158,56 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       writeFileSync(file, "Unsynced local edits");
       app = await launch();
       const offline = await getChromeWindow(app);
-      await offline.getByRole("button", { name: /Quarterly plan/ }).click();
-      await expect(
-        offline.getByRole("status").filter({ hasText: "Read-only" }),
-      ).toBeVisible();
-      await expect(offline.locator(".oa-offline-text")).toHaveText(text);
-      await expect(offline.locator("[contenteditable=true]")).toHaveCount(0);
-      await offline.getByRole("button", { name: "Back to Home" }).click();
+      const row = offline.getByRole("button", { name: /Quarterly plan/ });
+      const home = offline.getByRole("button", {
+        name: "Workspace",
+        exact: true,
+      });
+      const reader = offline.getByRole("article", {
+        name: "Quarterly plan.md",
+      });
+      const banner = offline
+        .getByRole("status")
+        .filter({ hasText: "Read-only" });
+      const back = offline.getByRole("button", { name: "Back to Home" });
+      for (const width of [1280, 390]) {
+        await app.evaluate(({ BrowserWindow }, width) => {
+          BrowserWindow.getAllWindows()[0]?.setContentSize(width, 800);
+        }, width);
+        await expect
+          .poll(() => offline.evaluate(() => window.innerWidth))
+          .toBe(width);
+        await expect(home).toBeVisible();
+        await row.focus();
+        await row.press("Enter");
+        await expect(reader).toBeFocused();
+        await expect(home).toBeVisible();
+        await expect(reader.locator(".oa-offline-text")).toHaveText(text);
+        await expect(offline.locator("[contenteditable=true]")).toHaveCount(0);
+        const initialBanner = await banner.boundingBox();
+        await reader.press("End");
+        await expect
+          .poll(() =>
+            reader.evaluate(
+              (node) =>
+                node.scrollTop > 0 &&
+                node.scrollHeight - node.clientHeight - node.scrollTop < 1,
+            ),
+          )
+          .toBe(true);
+        expect(
+          await offline.evaluate(
+            () =>
+              document.documentElement.scrollHeight === window.innerHeight &&
+              window.scrollY === 0,
+          ),
+        ).toBe(true);
+        expect(await banner.boundingBox()).toEqual(initialBanner);
+        await expect(home).toBeInViewport();
+        await expect(back).toBeInViewport();
+        await back.click();
+        await expect(row).toBeFocused();
+      }
       await expect(
         offline.getByRole("button", { name: "Try again" }),
       ).toBeVisible();
