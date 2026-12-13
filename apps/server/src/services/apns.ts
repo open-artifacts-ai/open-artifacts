@@ -17,6 +17,14 @@ import { logInfo, logWarn } from "../log.js";
 import { getUsers } from "./users.js";
 import { b64u } from "./web-push.js";
 
+/**
+ * #4579: a device counts only while the token it registered with is active.
+ * Null token_id (pre-migration, or a browser) always counts. Revoked or deleted
+ * token rows drop out here, so no revoke path needs a hook.
+ */
+export const APNS_DEVICE_ACTIVE =
+  "(d.token_id is null or exists (select 1 from tokens t where t.id = d.token_id and t.revoked_at is null))";
+
 const enc = new TextEncoder();
 
 /** Apple rejects a provider token older than 60 minutes; refresh before 50. */
@@ -246,11 +254,21 @@ export async function apnsDeviceUsers(
   const out = new Set<string>();
   if (!apnsConfig(env) || userIds.length === 0) return out;
   try {
+    // #4579: rows whose token was revoked or deleted are dead; remove them.
+    await stmt(
+      env.DB,
+      `delete from apns_devices as d
+       where d.user_id in (select value from json_each(?1))
+       and not ${APNS_DEVICE_ACTIVE}`,
+    )
+      .bind(JSON.stringify([...new Set(userIds)]))
+      .run();
     const { results } = await stmt(
       env.DB,
       `select distinct d.user_id as user_id from apns_devices d
        join users u on u.id = d.user_id and u.status = 'active'
-       where d.user_id in (select value from json_each(?1))`,
+       where d.user_id in (select value from json_each(?1))
+       and ${APNS_DEVICE_ACTIVE}`,
     )
       .bind(JSON.stringify([...new Set(userIds)]))
       .all<{ user_id: string }>();
@@ -321,7 +339,7 @@ export async function apnsTargets(
   if (!(await apnsDeviceUsers(env, [userId])).has(userId)) return [];
   const { results } = await stmt(
     env.DB,
-    "select id, device_token, environment from apns_devices where user_id = ?1 order by created_at, id",
+    `select id, device_token, environment from apns_devices d where d.user_id = ?1 and ${APNS_DEVICE_ACTIVE} order by created_at, id`,
   )
     .bind(userId)
     .all<ApnsTarget>();
