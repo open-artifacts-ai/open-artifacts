@@ -25,6 +25,7 @@ export const seconds = () => Math.floor(Date.now() / 1000);
 export async function sharingEnabled(
   env: Env,
   user?: FlagUser,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ): Promise<boolean> {
   if (
     env.HOSTED !== "1" ||
@@ -36,7 +37,7 @@ export async function sharingEnabled(
   const flags = await runtimeFlags(
     env,
     user ?? flagUserOf({ kind: "anonymous" }),
-    undefined,
+    ctx,
     { allowStale: false },
   );
   if (!flags[CROSS_INSTANCE_SHARING_FLAG]) return false;

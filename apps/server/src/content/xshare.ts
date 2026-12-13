@@ -1,8 +1,7 @@
 import { sharingOrigin as origin } from "@oa/auth-core/sharing";
-import { CROSS_INSTANCE_SHARING_FLAG, isId } from "@oa/shared";
+import { isId } from "@oa/shared";
 import { contentKey } from "../auth/keys.js";
 import type { Env } from "../env.js";
-import { runtimeFlags } from "../flags/index.js";
 import { ApiError, appOrigin, contentOrigin } from "../http/errors.js";
 import { loadFrame, loadFrameFile } from "../services/xshare-frame.js";
 import { hmacSign, hmacVerify } from "../util/crypto.js";
@@ -140,14 +139,7 @@ export async function serveFrame(
     ))
   )
     throw missing();
-  const flags = await runtimeFlags(
-    env,
-    { id: uid, role: "guest", email: "" },
-    ctx,
-    { allowStale: false },
-  );
-  if (!flags[CROSS_INSTANCE_SHARING_FLAG]) throw missing();
-  const frame = await loadFrame(env, uid, id);
+  const frame = await loadFrame(env, uid, id, ctx);
   if (claims(env, uid, id, frame, exp) !== body) throw missing();
 
   const { renderStatic } = await import("./xshare-render.js");
@@ -164,6 +156,7 @@ export async function serveFrame(
       path,
       frame.network,
       frame.epoch,
+      ctx,
     );
   });
   if (now() >= exp) throw missing();

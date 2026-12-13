@@ -80,17 +80,30 @@ describe("remote frame capability", () => {
       "index.html",
       false,
       2,
+      undefined,
     );
   });
 
-  it("fails closed when switched off mid-session, before any access", async () => {
+  it("passes the execution context to both live member checks", async () => {
     const url = await mint();
-    for (const override of [undefined, "sharing.cross_instance=false"])
-      await expect(
-        open(url, { FLAG_OVERRIDES: override }),
-      ).rejects.toMatchObject(missing);
-    expect(loadFrame).toHaveBeenCalledTimes(1);
-    expect(loadFrameFile).not.toHaveBeenCalled();
+    const ctx = { waitUntil: vi.fn() };
+    await serveFrame(
+      env,
+      new Request(url, { headers: { "sec-fetch-dest": "iframe" } }),
+      ctx,
+    );
+    expect(loadFrame).toHaveBeenLastCalledWith(env, uid, id, ctx);
+    expect(loadFrameFile).toHaveBeenLastCalledWith(
+      env,
+      uid,
+      id,
+      3,
+      4,
+      "index.html",
+      false,
+      2,
+      ctx,
+    );
   });
 
   it("refuses other hosts, query strings, document loads, edits and expiry", async () => {

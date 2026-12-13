@@ -23,8 +23,13 @@ const manifest = z
   })
   .strict();
 
-export async function loadFrame(env: Env, uid: string, id: string) {
-  const { row, member, policy } = await ownRow(env, uid, id);
+export async function loadFrame(
+  env: Env,
+  uid: string,
+  id: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+) {
+  const { row, member, policy } = await ownRow(env, uid, id, ctx);
   if (row.state !== "accepted") throw absent();
   const response = await askOrigin(env, row, {
     op: "read",
@@ -59,8 +64,9 @@ export async function loadFrameFile(
   path: string,
   expectedNetwork: boolean,
   expectedEpoch: number,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
 ) {
-  const { row, member, policy } = await ownRow(env, uid, id);
+  const { row, member, policy } = await ownRow(env, uid, id, ctx);
   if (
     row.state !== "accepted" ||
     row.rev !== rev ||

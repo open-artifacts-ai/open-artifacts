@@ -13,9 +13,10 @@ import {
   verifySharing,
 } from "@oa/auth-core/sharing";
 import { newId, R } from "@oa/shared";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { sessionCookieName, signSession } from "../../src/auth/session.js";
 import type { Env } from "../../src/env.js";
+import * as flags from "../../src/flags/index.js";
 import worker from "../../src/index.js";
 import { publish } from "../../src/services/artifacts.js";
 import { getUser } from "../../src/services/users.js";
@@ -191,14 +192,30 @@ it("shows only the invitation until accept and refuses the very next open and fi
   expect(opened.status).toBe(200);
   const { url } = await opened.json<{ url: string }>();
   expect(new URL(url).origin).toBe(`https://${bob.env.CONTENT_HOST}`);
-  const frame = () =>
+  const frame = (viewer = bob) =>
     fetchAndWait(
       worker as never,
       new Request(url, { headers: { "sec-fetch-dest": "iframe" } }),
-      bob.env,
-      props(bob),
+      viewer.env,
+      props(viewer),
     );
+  // A role- or domain-targeted rollout must evaluate the real viewer on
+  // both reads. A synthetic guest would make a valid ticket unusable.
+  const calls = vi.spyOn(flags, "runtimeFlags");
   const rendered = await frame();
+  const checks = calls.mock.calls.filter(
+    ([e]) => e.APP_HOST === bob.env.APP_HOST,
+  );
+  calls.mockRestore();
+  expect(checks.length).toBeGreaterThanOrEqual(2);
+  for (const [, member, ctx] of checks) {
+    expect(member).toMatchObject({
+      id: bob.user.id,
+      email: bob.user.email,
+      role: expect.stringMatching(/^(owner|admin|member)$/),
+    });
+    expect(ctx?.waitUntil).toBeTypeOf("function");
+  }
   expect(rendered.status).toBe(200);
   expect(rendered.headers.get("content-security-policy")).toContain(
     "default-src 'none'",
@@ -223,6 +240,9 @@ it("shows only the invitation until accept and refuses the very next open and fi
   };
   expect((await api(disabled, inbox)).status).toBe(404);
   expect((await api(disabled, `${root}/open`, "POST")).status).toBe(404);
+  const before = ops.length;
+  expect((await frame(disabled)).status).toBe(404);
+  expect(ops).toHaveLength(before);
   withheld = true;
   expect(
     (await api(alice, R.share(page.id, bob.user.email), "DELETE")).status,

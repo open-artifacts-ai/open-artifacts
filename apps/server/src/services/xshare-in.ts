@@ -13,14 +13,23 @@ import {
   sharingEnabled,
 } from "./xshare-transport.js";
 
-export async function activeViewer(env: Env, uid: string) {
+export async function activeViewer(
+  env: Env,
+  uid: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+) {
   const user = await sharingMember(env, { uid });
-  if (!user || !(await sharingEnabled(env, user))) throw absent();
+  if (!user || !(await sharingEnabled(env, user, ctx))) throw absent();
   return user;
 }
 
-export async function ownRow(env: Env, uid: string, id: string) {
-  const member = await activeViewer(env, uid);
+export async function ownRow(
+  env: Env,
+  uid: string,
+  id: string,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+) {
+  const member = await activeViewer(env, uid, ctx);
   if (!isId(id)) throw absent();
   const row = await stmt(
     env.DB,

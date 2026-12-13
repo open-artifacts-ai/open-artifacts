@@ -1,4 +1,5 @@
--- oa:additive-reviewed
+-- oa:non-additive
+-- CREATE only. The classifier flags UPDATE inside the two trigger bodies.
 -- oa:verify On a populated DB all four tables start empty. Only a new
 -- explicit outbound grant can be revised or withdrawn by these triggers.
 CREATE TABLE xshare_out (
