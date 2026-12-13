@@ -113,6 +113,7 @@ struct OpenArtifactsApp: App {
         try? await creds.load(for: origin)?.accessToken
       }
     )
+    await PushRegistrar.shared.refreshEnrollment(client)
   }
 
   @MainActor

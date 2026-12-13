@@ -43,6 +43,34 @@ final class PushRegistrar {
     waiting = nil
   }
 
+  #if DEBUG
+  static let isDebug = true
+  #else
+  static let isDebug = false
+  #endif
+
+  static var bundleId: String { Bundle.main.bundleIdentifier ?? "app.openartifacts.ios" }
+
+  /// A stable id for this install, kept in the App Group.
+  static var installationId: String {
+    let defaults = AppGroup.defaults()
+    if let id = defaults.string(forKey: "oa.installationId") { return id }
+    let id = UUID().uuidString.lowercased()
+    defaults.set(id, forKey: "oa.installationId")
+    return id
+  }
+
+  /// Renew an existing opt-in on launch without prompting or enrolling another workspace.
+  func refreshEnrollment(_ api: APIClient) async {
+    guard await api.hasPushRegistration(), await Self.systemAuthorized() == true,
+          case .success(let token) = await currentToken() else { return }
+    let model = SettingsModel(source: api)
+    await model.register(
+      token: token, bundleId: Self.bundleId, label: UIDevice.current.name,
+      installationId: Self.installationId, isDebug: Self.isDebug
+    )
+  }
+
   static func systemAuthorized() async -> Bool? {
     switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
     case .authorized, .provisional, .ephemeral: true
@@ -185,8 +213,8 @@ struct SettingsView: View {
   private func turnOn() async {
     if LaunchOptions.demoMode {
       await model.register(
-        token: Data(repeating: 0xAB, count: 32), bundleId: bundleId, label: UIDevice.current.name,
-        installationId: installationId, isDebug: true
+        token: Data(repeating: 0xAB, count: 32), bundleId: PushRegistrar.bundleId, label: UIDevice.current.name,
+        installationId: PushRegistrar.installationId, isDebug: true
       )
       return
     }
@@ -201,29 +229,13 @@ struct SettingsView: View {
   private func register(_ result: Result<Data, Error>) async {
     switch result {
     case .success(let token):
-      #if DEBUG
-      let debug = true
-      #else
-      let debug = false
-      #endif
       await model.register(
-        token: token, bundleId: bundleId, label: UIDevice.current.name,
-        installationId: installationId, isDebug: debug
+        token: token, bundleId: PushRegistrar.bundleId, label: UIDevice.current.name,
+        installationId: PushRegistrar.installationId, isDebug: PushRegistrar.isDebug
       )
     case .failure:
       model.registrationFailed("iOS couldn't register for notifications. Try again.")
     }
-  }
-
-  private var bundleId: String { Bundle.main.bundleIdentifier ?? "app.openartifacts.ios" }
-
-  /// A stable id for this install, kept in the App Group.
-  private var installationId: String {
-    let defaults = AppGroup.defaults()
-    if let id = defaults.string(forKey: "oa.installationId") { return id }
-    let id = UUID().uuidString.lowercased()
-    defaults.set(id, forKey: "oa.installationId")
-    return id
   }
 }
 #endif

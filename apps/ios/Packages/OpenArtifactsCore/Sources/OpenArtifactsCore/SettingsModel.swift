@@ -34,6 +34,7 @@ public final class SettingsModel {
   public private(set) var deviceCount = 0
   public private(set) var saving = false
 
+  private var registeredDeviceId: String?
   private let source: any SettingsDataSource
 
   public init(source: any SettingsDataSource) {
@@ -68,8 +69,9 @@ public final class SettingsModel {
         deviceCount = devices.items.count
         if systemAuthorized == false {
           push = .systemOff
-        } else if push != .on {
-          push = systemAuthorized == true && deviceCount > 0 ? .on : .notDetermined
+        } else if push != .registering {
+          let current = devices.items.contains { $0.id == registeredDeviceId }
+          push = systemAuthorized == true && current ? .on : .notDetermined
         }
       } else {
         push = .unavailable
@@ -101,7 +103,8 @@ public final class SettingsModel {
         label: label, installationId: installationId
       )
       switch try await source.registerApnsDevice(body) {
-      case .registered:
+      case .registered(let id):
+        registeredDeviceId = id
         push = .on
         deviceCount = max(deviceCount, 1)
       case .unavailable:

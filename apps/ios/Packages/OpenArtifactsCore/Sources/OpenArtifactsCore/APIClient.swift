@@ -156,14 +156,59 @@ public actor APIClient {
   /// Register this iPhone for push. 404 means `mobile.apns_push` is off.
   public func registerApnsDevice(_ body: ApnsRegisterBody) async throws -> ApnsRegistrationResult {
     do {
-      let (data, _) = try await authenticatedRequest(
-        path: "/api/v1/me/push/apns", method: "POST", body: try JSONEncoder().encode(body)
+      guard let credential = try await credentialStore.load(for: workspace.origin) else {
+        throw APIError.unauthorized
+      }
+      let (data, response) = try await sendRequest(
+        path: "/api/v1/me/push/apns", queryItems: [], method: "POST",
+        body: try JSONEncoder().encode(body), token: credential.accessToken
       )
+      try mapStatusError(response.statusCode)
       struct Created: Decodable { let id: String }
-      return .registered(id: try Self.decode(Created.self, data).id)
+      let id = try Self.decode(Created.self, data).id
+      if let tokenId = credential.tokenId {
+        let registration = PushRegistration(origin: workspace.origin, tokenId: tokenId)
+        registration.save(id)
+        // Sign-out could have won the race while the registration was in flight.
+        if try await credentialStore.load(for: workspace.origin)?.tokenId != tokenId {
+          registration.clear()
+          try await unregisterDevice(id, token: credential.accessToken)
+          throw APIError.unauthorized
+        }
+      }
+      return .registered(id: id)
     } catch APIError.notFound {
       return .unavailable
     }
+  }
+
+  public func hasPushRegistration() async -> Bool {
+    guard let tokenId = try? await credentialStore.load(for: workspace.origin)?.tokenId else { return false }
+    return PushRegistration(origin: workspace.origin, tokenId: tokenId).id != nil
+  }
+
+  private func unregisterDevice(_ id: String, token: String) async throws {
+    let (_, response) = try await sendRequest(
+      path: "/api/v1/me/push/apns/\(try Self.pathSegment(id))", queryItems: [],
+      method: "DELETE", body: nil, token: token
+    )
+    if response.statusCode != 404 { try mapStatusError(response.statusCode) }
+  }
+
+  /// Sign-out has already removed local access. Use only its captured PAT,
+  /// never credentials from a subsequent login at the same origin.
+  func endRegistration(_ credential: OAuthCredential) async {
+    guard let tokenId = credential.tokenId, let segment = try? Self.pathSegment(tokenId) else { return }
+    let registration = PushRegistration(origin: workspace.origin, tokenId: tokenId)
+    if let id = registration.id {
+      registration.clear()
+      try? await unregisterDevice(id, token: credential.accessToken)
+    }
+    // A disabled APNs endpoint must not prevent revocation of this install's PAT.
+    _ = try? await sendRequest(
+      path: "/api/v1/tokens/\(segment)", queryItems: [], method: "DELETE",
+      body: nil, token: credential.accessToken
+    )
   }
 
   /// This account's registered iPhones; nil when push for iPhone is off (404).

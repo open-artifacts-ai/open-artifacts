@@ -64,3 +64,14 @@ public actor UserDefaultsWorkspaceListPersistence: WorkspaceListPersistence {
     defaults.string(forKey: activeKey)
   }
 }
+
+/// The registration id is public device metadata, never a token or a cookie.
+/// Scope it to the login so switching accounts on one server cannot mix rows.
+struct PushRegistration: Sendable {
+  let origin: String
+  let tokenId: String
+  private var key: String { "oa.push.\(origin).\(tokenId)" }
+  var id: String? { UserDefaults.standard.string(forKey: key) }
+  func save(_ id: String) { UserDefaults.standard.set(id, forKey: key) }
+  func clear() { UserDefaults.standard.removeObject(forKey: key) }
+}
