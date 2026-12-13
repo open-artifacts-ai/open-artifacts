@@ -137,7 +137,7 @@ struct DemoFixtures {
     InboxResponse(
       needsYou: [
         InboxItem(
-          id: "i-dor-ask", level: .needsYou, kind: "ask",
+          id: "ask:c-dor-ask", level: .needsYou, kind: "ask",
           artifact: ArtifactRef(id: "a-ios-dor", title: "#4453 Open Artifacts iOS DoR"), actor: Self.design,
           text: "Design asked you a question", href: "/a/a-ios-dor?thread=t-dor", createdAt: ago(2)
         ),
@@ -149,7 +149,7 @@ struct DemoFixtures {
           href: "/a/a-q4-memo?thread=t-memo-2", createdAt: ago(12)
         ),
         InboxItem(
-          id: "i-memo-ask", level: .needsYou, kind: "ask",
+          id: "ask:c-memo-ask", level: .needsYou, kind: "ask",
           artifact: ArtifactRef(id: "a-q4-memo", title: "Q4 Board Memo"), actor: Self.product,
           text: "Product asked you a question", href: "/a/a-q4-memo?thread=t-memo-ask", createdAt: ago(5)
         ),

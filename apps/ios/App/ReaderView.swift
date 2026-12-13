@@ -11,15 +11,17 @@ struct ReaderView: View {
   let backTitle: String
   @State private var sheetOpen: Bool
   @State private var voiceOpen: Bool
+  @State private var replyThreadId: String?
   @FocusState private var composerFocused: Bool
   @Environment(StudioEnvironment.self) private var env
   @Environment(\.dismiss) private var dismiss
 
-  init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool = false) {
+  init(model: ReaderModel, backTitle: String, openSheet: Bool, openVoice: Bool = false, replyThreadId: String? = nil) {
     _model = State(initialValue: model)
     self.backTitle = backTitle
     _sheetOpen = State(initialValue: openSheet)
     _voiceOpen = State(initialValue: openVoice && !openSheet)
+    _replyThreadId = State(initialValue: openVoice && !openSheet ? replyThreadId : nil)
   }
 
   var body: some View {
@@ -67,8 +69,8 @@ struct ReaderView: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(OA.surface)
     }
-    .sheet(isPresented: $voiceOpen) {
-      VoiceComposerSheet(model: model, onClose: { voiceOpen = false })
+    .sheet(isPresented: $voiceOpen, onDismiss: { replyThreadId = nil }) {
+      VoiceComposerSheet(model: model, onClose: { voiceOpen = false }, replyThreadId: replyThreadId)
         .voiceSheetPresentation()
     }
     .animation(.snappy(duration: 0.22), value: sheetOpen)

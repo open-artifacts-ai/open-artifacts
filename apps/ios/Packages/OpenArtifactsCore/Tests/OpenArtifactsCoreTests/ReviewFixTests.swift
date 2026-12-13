@@ -67,14 +67,14 @@ struct ReviewFixTests {
     let source = FlakySource()
     let m = InboxModel(source: source)
     await m.load()
-    m.pick(itemId: "i-dor-ask", optionId: "ready")
-    #expect(await m.sendAnswer(itemId: "i-dor-ask"))
+    m.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+    #expect(await m.sendAnswer(itemId: "ask:c-dor-ask"))
     #expect(m.badgeCount == 2)
 
     // The server now leaves the answered ask out and counts 2.
     let before = try await source.demo.inbox()
     await source.setInbox(InboxResponse(
-      needsYou: before.needsYou.filter { $0.id != "i-dor-ask" }, later: [], updates: before.updates,
+      needsYou: before.needsYou.filter { $0.id != "ask:c-dor-ask" }, later: [], updates: before.updates,
       cursor: nil, counts: InboxCounts(needsYou: 2, unreadUpdates: 2)
     ))
     await m.load()
@@ -86,8 +86,8 @@ struct ReviewFixTests {
   func badgeBeforeServerCatchesUp() async {
     let m = InboxModel(source: FlakySource())
     await m.load()
-    m.pick(itemId: "i-dor-ask", optionId: "ready")
-    await m.sendAnswer(itemId: "i-dor-ask")
+    m.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+    await m.sendAnswer(itemId: "ask:c-dor-ask")
     await m.load()
     #expect(m.badgeCount == 2)
   }
@@ -96,11 +96,11 @@ struct ReviewFixTests {
   func decideGate() async {
     let m = InboxModel(source: FlakySource())
     await m.load()
-    #expect(m.canAnswerInline(itemId: "i-dor-ask"))
-    #expect(!m.canAnswerInline(itemId: "i-memo-ask"))
-    m.pick(itemId: "i-memo-ask", optionId: "lock")
-    #expect(await m.sendAnswer(itemId: "i-memo-ask") == false)
-    #expect(m.answered["i-memo-ask"] == nil)
+    #expect(m.canAnswerInline(itemId: "ask:c-dor-ask"))
+    #expect(!m.canAnswerInline(itemId: "ask:c-memo-ask"))
+    m.pick(itemId: "ask:c-memo-ask", optionId: "lock")
+    #expect(await m.sendAnswer(itemId: "ask:c-memo-ask") == false)
+    #expect(m.answered["ask:c-memo-ask"] == nil)
   }
 
   @Test("a failed answer shows a banner and keeps the list")
@@ -109,8 +109,8 @@ struct ReviewFixTests {
     let m = InboxModel(source: source)
     await m.load()
     await source.setFailWrites(true)
-    m.pick(itemId: "i-dor-ask", optionId: "ready")
-    #expect(await m.sendAnswer(itemId: "i-dor-ask") == false)
+    m.pick(itemId: "ask:c-dor-ask", optionId: "ready")
+    #expect(await m.sendAnswer(itemId: "ask:c-dor-ask") == false)
     #expect(m.state == .loaded)
     #expect(m.actionError?.hasPrefix("Your answer wasn't sent.") == true)
     #expect(m.needsYou.count == 3)
