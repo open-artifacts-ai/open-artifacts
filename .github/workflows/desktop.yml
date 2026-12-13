@@ -190,6 +190,9 @@ jobs:
           OA_DESKTOP_WIN_EXE: ${{ runner.temp }}/Open Artifacts/Open Artifacts.exe
         run: pnpm --filter @oa/desktop run test:e2e
 
+      - name: Install Chromium for the signed-in browser comparison
+        run: pnpm --filter @oa/desktop-real exec playwright install --only-shell chromium
+
       - name: Walk the real workspace in Windows Electron
         run: pnpm --filter @oa/desktop-real run test:e2e:real --trace retain-on-failure
 

@@ -52,6 +52,7 @@ import {
   isWorkspaceDocument,
   registerWorkspaceIpc,
   type WorkspaceContents,
+  workspaceFolder,
 } from "./workspace-ipc.ts";
 
 export const TITLEBAR_HEIGHT_PX = 40;
@@ -1008,14 +1009,8 @@ export function createDesktopRuntime(
     state: () => ({
       liveAgentCount,
       connectedAppCount,
-      folders: listFolderSummaries().map(
-        ({ id, name, status, syncedCount }) => ({
-          id,
-          name,
-          syncedCount,
-          status:
-            folderSnapshots.get(id)?.status === "offline" ? "offline" : status,
-        }),
+      folders: listFolderSummaries().map((folder) =>
+        workspaceFolder(folder, folderSnapshots.get(folder.id)),
       ),
     }),
     showPanel: (screen, folderId) =>

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { IpcMainAdapter } from "../src/main/ipc-router.ts";
-import { registerWorkspaceIpc } from "../src/main/workspace-ipc.ts";
+import {
+  registerWorkspaceIpc,
+  workspaceFolder,
+} from "../src/main/workspace-ipc.ts";
 
 const origin = "https://acme.example";
 function setup() {
@@ -40,6 +43,42 @@ function setup() {
 }
 
 describe("workspace IPC", () => {
+  it("only exposes live synced artifact IDs and never projects chrome paths", () => {
+    const summary = {
+      id: "fld",
+      name: "Board",
+      status: "synced" as const,
+      syncedCount: 1,
+    };
+    const chrome = {
+      ...summary,
+      localPath: "/private/Board",
+      errorMessage: "/private/hidden.md",
+    };
+    const snapshot = {
+      folderId: "fld",
+      status: "synced" as const,
+      syncedCount: 1,
+      pendingCount: 0,
+      skippedFiles: [],
+      lastSyncedAt: 1,
+      watcherMode: null,
+      syncedArtifactIds: ["art_1", "/private/hidden.md", "C:\\home", ""],
+    };
+    expect(workspaceFolder(chrome, snapshot)).toEqual({
+      ...summary,
+      syncedArtifactIds: ["art_1"],
+    });
+    expect(workspaceFolder(chrome)).toEqual(summary);
+    for (const status of ["paused", "error", "offline", "syncing"] as const) {
+      expect(
+        workspaceFolder(chrome, { ...snapshot, status }),
+      ).not.toHaveProperty("syncedArtifactIds");
+      expect(
+        workspaceFolder({ ...chrome, status }, snapshot),
+      ).not.toHaveProperty("syncedArtifactIds");
+    }
+  });
   it.each(["state", "authorize", "agents", "folders", "pick", "tab"])(
     "revalidates every %s sender and top frame",
     async (action) => {

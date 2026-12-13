@@ -148,7 +148,7 @@ function InteractiveArtifactItem({
   return view === "grid" ? (
     <ArtifactCard {...props} showSelectedCue={showSelectedCue} />
   ) : (
-    <ArtifactRow {...props} />
+    <ArtifactRow showSync {...props} />
   );
 }
 
@@ -346,7 +346,7 @@ export function LibraryItems({
           onSuccess: (failed) => {
             if (!selected || failed.some((f) => f.id === a.id)) return;
             setInternalSelected((prev) => {
-              if (!prev || !prev.has(a.id)) return prev;
+              if (!prev?.has(a.id)) return prev;
               const next = new Map(prev);
               next.delete(a.id);
               return next;
@@ -512,7 +512,7 @@ export function LibraryItems({
                           if (!selected || failed.some((f) => f.id === a.id))
                             return;
                           setInternalSelected((prev) => {
-                            if (!prev || !prev.has(a.id)) return prev;
+                            if (!prev?.has(a.id)) return prev;
                             const next = new Map(prev);
                             next.delete(a.id);
                             return next;
@@ -669,7 +669,7 @@ export function LibraryItems({
             }
           />
         ) : (
-          <ArtifactRow key={a.id} {...props} />
+          <ArtifactRow showSync key={a.id} {...props} />
         );
       })}
     </div>

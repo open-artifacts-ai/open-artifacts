@@ -202,6 +202,8 @@ export type FolderSyncStatus =
   | "error";
 
 interface FolderActions {
+  /** Confirmed bindings from this pass, excluding skipped files and conflict copies. */
+  readonly syncedArtifactIds?: readonly string[];
   readonly prompt?: SyncPrompt;
   readonly trashedFiles?: readonly { artifactId: string; relPath: string }[];
 }
@@ -1502,9 +1504,9 @@ export async function syncFolderOnce(
     opts.instanceOrigin,
     folder.folderId,
   );
-  const syncedCount = finalTracked.filter(
+  const synced = finalTracked.filter(
     (f) => f.syncState === "synced" && !protectedPath(f.relPath),
-  ).length;
+  );
   const pendingCount = finalTracked.filter(
     (f) => f.syncState !== "synced",
   ).length;
@@ -1518,7 +1520,10 @@ export async function syncFolderOnce(
   return {
     folderId: folder.folderId,
     status,
-    syncedCount,
+    syncedCount: synced.length,
+    syncedArtifactIds: synced.flatMap((f) =>
+      f.artifactId ? [f.artifactId] : [],
+    ),
     pendingCount,
     uploaded,
     pulled,
@@ -1780,6 +1785,7 @@ export function createFolderSyncEngine(
           prompt: result.prompt,
           trashedFiles: result.trashedFiles,
           syncedCount: result.syncedCount,
+          syncedArtifactIds: result.syncedArtifactIds,
           pendingCount: result.pendingCount,
           skippedFiles: result.skippedFiles,
           lastSyncedAt,

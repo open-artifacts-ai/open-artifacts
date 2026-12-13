@@ -272,10 +272,15 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     const alias = "https://Open-Artifacts.APP/";
     store.setCacheSession(alias, "first");
     writeFileSync(file, "# Plan\r\n");
-    expect((await sync()).status).toBe("offline");
+    const pending = await sync();
+    expect(pending.status).toBe("offline");
+    expect(pending.syncedArtifactIds ?? []).toEqual([]);
     expect(store.cachedDocs(origin, "first")).toEqual([]);
     failRead = false;
-    expect((await sync()).status).toBe("synced");
+    expect(await sync()).toMatchObject({
+      status: "synced",
+      syncedArtifactIds: [id],
+    });
     expect(creates).toBe(1);
     expect(readFileSync(file, "utf8")).toBe("# Plan\r\n");
     writeFileSync(file, "# Plan\n\nStart\n");

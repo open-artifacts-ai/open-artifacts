@@ -4,6 +4,8 @@ export interface DesktopSidebarState {
     id: string;
     name: string;
     syncedCount: number;
+    /** Live, confirmed bindings only. Older Desktop builds omit this field. */
+    syncedArtifactIds?: readonly string[];
     status: "synced" | "syncing" | "paused" | "error" | "offline";
   }[];
   liveAgentCount: number;

@@ -1,5 +1,5 @@
 import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
-import { R } from "@oa/shared";
+import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
@@ -11,7 +11,10 @@ afterEach(() => {
   delete window.oaDesktop;
 });
 
-function setup(app = true, sync = true) {
+const landing = fixtures.artifacts.find((a) => a.title === "Landing page");
+if (!landing) throw new Error("Missing Landing page fixture");
+
+function setup(app = true, sync = true, route = "/", topNavV2 = false) {
   server.use(
     http.get(`*${R.me}`, () =>
       HttpResponse.json({
@@ -20,20 +23,27 @@ function setup(app = true, sync = true) {
         busOn: true,
         flags: {
           ...fixtures.me.flags,
+          "viewer.top_nav_v2": topNavV2,
           "desktop.app": app,
           "desktop.local_sync": sync,
         },
       }),
     ),
   );
-  mount("/");
+  mount(route);
 }
 
 const state: DesktopSidebarState = {
   liveAgentCount: 3,
   connectedAppCount: 1,
   folders: [
-    { id: "a", name: "Board", status: "synced", syncedCount: 14 },
+    {
+      id: "a",
+      name: "Board",
+      status: "synced",
+      syncedCount: 14,
+      syncedArtifactIds: [landing.id],
+    },
     {
       id: "b",
       name: "Finance & Annual Budget Models 2026",
@@ -71,6 +81,8 @@ it.each([true, false])(
       "/agents",
     );
     expect(screen.queryByText("Sync a folder")).toBeNull();
+    await screen.findAllByText("Landing page");
+    expect(screen.queryByText("Synced")).toBeNull();
   },
 );
 it("offers Agents alone with local sync off", async () => {
@@ -78,6 +90,8 @@ it("offers Agents alone with local sync off", async () => {
   setup(true, false);
   await screen.findByRole("button", { name: /Agents 3/ });
   expect(screen.queryByText("Sync a folder")).toBeNull();
+  await screen.findAllByText("Landing page");
+  expect(screen.queryByText("Synced")).toBeNull();
 });
 it("handles delayed sign-in, every folder state, panel actions and live updates", async () => {
   setup();
@@ -101,3 +115,60 @@ it("handles delayed sign-in, every folder state, panel actions and live updates"
   expect(screen.getByText("Synced Folders (0)")).toBeVisible();
   expect(screen.getByRole("button", { name: /Agents 0/ })).toBeVisible();
 });
+
+it("opens only the linked Library item's folder from grid and list and reacts to unlink", async () => {
+  const { bridge, update } = makeBridge();
+  window.oaDesktop = bridge;
+  setup();
+  for (const name of ["Grid view", "List view"]) {
+    fireEvent.click(await screen.findByLabelText(name));
+    const pill = await screen.findByRole("button", {
+      name: "Synced · Open Board in Synced Folders",
+    });
+    expect(pill.closest("[data-artifact-id]")).toHaveTextContent(
+      "Landing page",
+    );
+    expect(screen.getAllByText("Synced")).toHaveLength(1);
+    fireEvent.click(pill);
+    expect(bridge.openSyncedFolders).toHaveBeenLastCalledWith("a");
+  }
+  for (const status of ["paused", "offline", "error", "syncing"] as const) {
+    act(() => update({ ...state, folders: [{ ...state.folders[0], status }] }));
+    expect(screen.queryByText("Synced")).toBeNull();
+  }
+  act(() => update(state));
+  expect(screen.getByText("Synced")).toBeVisible();
+  act(() => update({ ...state, folders: [] }));
+  expect(screen.queryByText("Synced")).toBeNull();
+});
+
+it.each([true, false])(
+  "shows a live Doc link in the active viewer header (Top Nav v2 %s)",
+  async (topNavV2) => {
+    const { bridge, update } = makeBridge();
+    window.oaDesktop = bridge;
+    const id = state.folders[0].syncedArtifactIds?.[0];
+    if (!id) throw new Error("Expected a synced artifact");
+    server.use(
+      http.get(`*/api/v1/artifacts/${id}`, () =>
+        HttpResponse.json({ ...landing, format: "doc" }),
+      ),
+      http.get(`*/api/v1/artifacts/${id}/versions`, () =>
+        HttpResponse.json(
+          (fixtures.versions[id] ?? []).map((v) => ({ ...v, format: "doc" })),
+        ),
+      ),
+    );
+    setup(true, true, viewerPath(id), topNavV2);
+    const pill = await screen.findByRole("button", {
+      name: "Synced to disk · Open Board in Synced Folders",
+    });
+    expect(
+      pill.closest(topNavV2 ? "[data-topnav-bar2]" : ".oa-vt"),
+    ).not.toBeNull();
+    fireEvent.click(pill);
+    expect(bridge.openSyncedFolders).toHaveBeenCalledWith("a");
+    act(() => update({ ...state, folders: [] }));
+    expect(screen.queryByText("Synced to disk")).toBeNull();
+  },
+);

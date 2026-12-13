@@ -78,6 +78,7 @@ export function TopNavV2({
   properties,
   meId = null,
   onRequestSignatures,
+  docSync,
   docMode,
   inlineEdit,
   titleReadOnly = false,
@@ -88,6 +89,7 @@ export function TopNavV2({
   /** #4505: opens the Attachments panel tab; present only when artifacts.attachments is on. */
   onAttachments?: () => void;
   inlineEdit?: { active: boolean; onToggle: () => void; disabled?: boolean };
+  docSync?: ReactNode;
   docMode?: ReactNode;
   onRequestSignatures?: () => void;
   titleReadOnly?: boolean;
@@ -600,6 +602,7 @@ export function TopNavV2({
               </Tooltip>
             </TooltipProvider>
           )}
+          {!phone && !editingTitle && docSync}
           <VisibilityBadge visibility={artifact.visibility} org={org} />
           {publisher && (
             <PublisherLine
@@ -813,6 +816,7 @@ export function TopNavV2({
             </button>
           )}
         </div>
+        {phone && !editingTitle && docSync}
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1">
             {mobilePill && (

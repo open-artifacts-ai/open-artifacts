@@ -1,48 +1,13 @@
-import type { DesktopSidebarState, WorkspaceBridge } from "@oa/desktop-core";
+import type { WorkspaceBridge } from "@oa/desktop-core";
 import { SidebarMenuItem, useSidebar } from "@oa/ui/shadcn";
 import { Folder, Plus, Radio } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { useFlag } from "../api/useFlag";
+import { useDesktopWorkspace } from "./DesktopWorkspace";
 import { toast } from "./toast";
 import "./desktop-sidebar.css";
 
-function subscribeReady(cb: () => void) {
-  window.addEventListener("oa-desktop-ready", cb);
-  return () => window.removeEventListener("oa-desktop-ready", cb);
-}
-
-export function useWorkspaceBridge() {
-  const enabled = useFlag("desktop.app");
-  const bridge = useSyncExternalStore(
-    subscribeReady,
-    () => window.oaDesktop,
-    () => undefined,
-  );
-  return enabled && bridge?.isDesktop ? bridge : undefined;
-}
-
 export function DesktopSidebar({ bridge }: { bridge: WorkspaceBridge }) {
-  const sync = useFlag("desktop.local_sync");
+  const { state, sync } = useDesktopWorkspace();
   const { setOpenMobile } = useSidebar();
-  const [state, setState] = useState<DesktopSidebarState>();
-  useEffect(() => {
-    let pending = true;
-    const unsubscribe = bridge.subscribeDesktopSidebarState((next) => {
-      pending = false;
-      setState(next);
-    });
-    void bridge
-      .getDesktopSidebarState()
-      .then((next) => {
-        if (pending) setState(next);
-      })
-      .catch(() => undefined);
-    return () => {
-      pending = false;
-      unsubscribe();
-    };
-  }, [bridge]);
-
   function run(action: Promise<void>) {
     setOpenMobile(false);
     void action.catch(() =>
