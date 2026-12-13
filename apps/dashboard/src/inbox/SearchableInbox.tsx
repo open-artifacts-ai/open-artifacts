@@ -73,6 +73,7 @@ import {
   waitMs,
   waitText,
 } from "../foryou/model";
+import { shortcutsBlocked, useShortcutsEnabled } from "../layout/shortcuts";
 import { toast } from "../layout/toast";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { AuthorFace, PresenceDot } from "../viewer/comments/AuthorFace";
@@ -870,7 +871,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   const [acOpen, setAcOpen] = useState(false);
   const [acActiveIdx, setAcActiveIdx] = useState(0);
   const [savedOpen, setSavedOpen] = useState(false);
+  const shortcutsEnabled = useShortcutsEnabled();
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  useEffect(() => {
+    if (!shortcutsEnabled) setShortcutsOpen(false);
+  }, [shortcutsEnabled]);
   const [sortOpen, setSortOpen] = useState(false);
   const [awayOpen, setAwayOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
@@ -2236,6 +2241,16 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         return;
       }
 
+      if (e.key !== "Enter") {
+        if (
+          !shortcutsEnabled ||
+          e.isComposing ||
+          !["?", "/", "j", "k", "x", "e", "h"].includes(e.key)
+        )
+          return;
+        if (shortcutsBlocked(e.target)) return;
+      }
+
       // Suppress global Inbox shortcuts (including / and ?) whenever a popover or inline form is open.
       if (
         savedOpen ||
@@ -2368,6 +2383,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     visibleRows,
     navigate,
     snoozeOpen,
+    shortcutsEnabled,
     shortcutsOpen,
     savedOpen,
     acOpen,
@@ -3300,72 +3316,74 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
 
           {isPhone && savedFiltersControl}
 
-          <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
-            <button
-              type="button"
-              className="oa-ib-help-btn"
-              data-inbox-shortcuts-trigger=""
-              aria-expanded={shortcutsOpen}
-              aria-controls={shortcutsOpen ? shortcutsPopoverId : undefined}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              onClick={() => {
-                setAcOpen(false);
-                setSavedOpen(false);
-                setSnoozeTarget(null);
-                setSortOpen(false);
-                setShortcutsOpen((o) => !o);
-              }}
-            >
-              ?
-            </button>
-            {shortcutsOpen && (
-              <div
-                id={shortcutsPopoverId}
-                role="dialog"
+          {shortcutsEnabled && (
+            <div className="oa-ib-help-wrap" ref={shortcutsWrapRef}>
+              <button
+                type="button"
+                className="oa-ib-help-btn"
+                data-inbox-shortcuts-trigger=""
+                aria-expanded={shortcutsOpen}
+                aria-controls={shortcutsOpen ? shortcutsPopoverId : undefined}
                 aria-label="Keyboard shortcuts"
-                data-inbox-shortcuts-popover=""
-                className="oa-ib-popover oa-ib-help-popover"
+                title="Keyboard shortcuts (?)"
+                onClick={() => {
+                  setAcOpen(false);
+                  setSavedOpen(false);
+                  setSnoozeTarget(null);
+                  setSortOpen(false);
+                  setShortcutsOpen((o) => !o);
+                }}
               >
-                <div className="oa-ib-pop-title">Inbox Shortcuts</div>
-                <div className="oa-ib-help-row">
-                  <span>Focus filter</span>
-                  <span className="oa-ib-kbd">/</span>
+                ?
+              </button>
+              {shortcutsOpen && (
+                <div
+                  id={shortcutsPopoverId}
+                  role="dialog"
+                  aria-label="Keyboard shortcuts"
+                  data-inbox-shortcuts-popover=""
+                  className="oa-ib-popover oa-ib-help-popover"
+                >
+                  <div className="oa-ib-pop-title">Inbox Shortcuts</div>
+                  <div className="oa-ib-help-row">
+                    <span>Focus filter</span>
+                    <span className="oa-ib-kbd">/</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Move focus</span>
+                    <span className="oa-ib-help-keys">
+                      <span className="oa-ib-kbd">j</span>
+                      <span className="oa-ib-kbd">k</span>
+                    </span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Select row</span>
+                    <span className="oa-ib-kbd">x</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Mark Done</span>
+                    <span className="oa-ib-kbd">e</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Snooze</span>
+                    <span className="oa-ib-kbd">h</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Open item</span>
+                    <span className="oa-ib-kbd">Enter</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Close / clear</span>
+                    <span className="oa-ib-kbd">Esc</span>
+                  </div>
+                  <div className="oa-ib-help-row">
+                    <span>Shortcuts</span>
+                    <span className="oa-ib-kbd">?</span>
+                  </div>
                 </div>
-                <div className="oa-ib-help-row">
-                  <span>Move focus</span>
-                  <span className="oa-ib-help-keys">
-                    <span className="oa-ib-kbd">j</span>
-                    <span className="oa-ib-kbd">k</span>
-                  </span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Select row</span>
-                  <span className="oa-ib-kbd">x</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Mark Done</span>
-                  <span className="oa-ib-kbd">e</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Snooze</span>
-                  <span className="oa-ib-kbd">h</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Open item</span>
-                  <span className="oa-ib-kbd">Enter</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Close / clear</span>
-                  <span className="oa-ib-kbd">Esc</span>
-                </div>
-                <div className="oa-ib-help-row">
-                  <span>Shortcuts</span>
-                  <span className="oa-ib-kbd">?</span>
-                </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -3549,9 +3567,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
               />
             )}
             {!hasActiveQuery ? (
-              <span className="oa-ib-kbd oa-ib-mob-hide" aria-hidden="true">
-                /
-              </span>
+              shortcutsEnabled && (
+                <span className="oa-ib-kbd oa-ib-mob-hide" aria-hidden="true">
+                  /
+                </span>
+              )
             ) : (
               <>
                 <button
