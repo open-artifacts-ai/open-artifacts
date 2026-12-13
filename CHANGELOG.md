@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.483.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.0...v0.483.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **bus:** follow Codex resumes and protect first calls on busy Macs ([#4698](https://github.com/open-artifacts-ai/open-artifacts/issues/4698)) ([a0ac19f](https://github.com/open-artifacts-ai/open-artifacts/commit/a0ac19fd3bddbdf9b7d682407258e9fa6c882a40))
+
 ## [0.483.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.482.1...v0.483.0) (2026-12-13)
 
 
