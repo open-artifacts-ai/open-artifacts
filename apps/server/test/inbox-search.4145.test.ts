@@ -656,6 +656,61 @@ describe("Inbox search & facets API behind inbox.search_v2 (#4145 Slice 1)", () 
     ]);
   });
 
+  it("removes live asks and approvals from preset counts and the live split until unsnoozed", async () => {
+    const itemIds = [
+      `ask:${liveAgentAskCommentId}`,
+      `ask:${approvalAskCommentId}`,
+    ];
+    const read = async (q: string) =>
+      InboxSearchResponseSchema.parse(
+        await (
+          await searchApi(alice.cookie, { scope: "needs_you", q, limit: "1" })
+        ).json(),
+      );
+    const presets = [
+      "agent:live",
+      "type:ask agent:live",
+      "is:approval is:unread",
+    ];
+    const before = await read("");
+    for (const q of presets) expect((await read(q)).total, q).toBe(1);
+    const snooze = await api(
+      app,
+      R.inboxBulk,
+      alice.cookie,
+      {
+        method: "POST",
+        body: { action: "snooze", itemIds, until: "1h" },
+      },
+      E_ON,
+    );
+    try {
+      expect(await snooze.json()).toMatchObject({ updated: 2 });
+      for (const q of presets) expect((await read(q)).total, q).toBe(0);
+      const after = await read("");
+      expect(after.total).toBe(before.total - 2);
+      expect(after.splitLiveAway?.liveCount).toBe(
+        (before.splitLiveAway?.liveCount ?? 0) - 2,
+      );
+      expect(after.splitLiveAway?.awayCount).toBe(
+        before.splitLiveAway?.awayCount,
+      );
+      expect((await read("is:snoozed agent:live")).total).toBe(1);
+    } finally {
+      await api(
+        app,
+        R.inboxBulk,
+        alice.cookie,
+        {
+          method: "POST",
+          body: { action: "unsnooze", itemIds },
+        },
+        E_ON,
+      );
+    }
+    expect((await read("")).total).toBe(before.total);
+  });
+
   it("supports splitLiveAway on scope=needs_you (live/recent above away/stale >7d)", async () => {
     const res = await searchApi(alice.cookie, {
       scope: "needs_you",

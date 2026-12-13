@@ -1788,3 +1788,33 @@ describe("#4515 compact Inbox header on phones", () => {
     ).not.toBeNull();
   });
 });
+
+it("keeps snoozed rows out of All while its search is pending", async () => {
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  setupMock({
+    onSearch: async (url) => {
+      const q = url.searchParams.get("q");
+      if (!q) await pending;
+      const items =
+        q === "is:snoozed"
+          ? [{ ...LIVE_ASK_1, snoozed: true }]
+          : [MENTION_ITEM];
+      return HttpResponse.json(makeSearchResponse(url, items));
+    },
+  });
+  mount("/inbox?q=is%3Asnoozed");
+  const row = await screen.findByRole("link", {
+    name: /Approve production deploy/,
+  });
+  const all = screen.getByRole("button", { name: /^All\d*$/ });
+  try {
+    fireEvent.click(all);
+    await waitFor(() => expect(all).toHaveAttribute("aria-pressed", "true"));
+    expect(row).not.toBeInTheDocument();
+  } finally {
+    release();
+  }
+});
