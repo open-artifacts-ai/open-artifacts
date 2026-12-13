@@ -62,6 +62,8 @@ describe("chrome preload bridge (strict verb-only contextBridge)", () => {
     await bridge.tabs.activate("tab_1");
     await bridge.tabs.retry("tab_1");
     await bridge.tabs.openExternally("tab_1");
+    await bridge.app.cachedDocs();
+    await bridge.app.readCachedDoc("art_1");
     await bridge.app.quit();
     await bridge.auth.retry();
     await bridge.auth.startSignIn("https://artifacts.example.com");

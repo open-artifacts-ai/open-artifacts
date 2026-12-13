@@ -40,6 +40,7 @@ import {
   stageBusRuntime,
 } from "../scripts/stage-bus.mjs";
 import { buildElectronCookieSetDetails } from "../src/main/electron-main.ts";
+import { mockDocState } from "./mock-doc.ts";
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(E2E_DIR);
@@ -83,6 +84,7 @@ async function startMockServer({
     origin: string | undefined;
   }> = [];
   const syncRequests: MockServerHandle["syncRequests"] = [];
+  let docState: Uint8Array | undefined;
   let folder: { id: string; name: string } | undefined;
   let page:
     | { id: string; title: string; format: string; folderId: string }
@@ -165,6 +167,19 @@ async function startMockServer({
       return;
     }
 
+    if (
+      parsed.pathname === "/api/v1/artifacts/art_e2e_1/doc/state" &&
+      docState &&
+      req.headers.authorization === "Bearer tok_e2e_live"
+    ) {
+      res.writeHead(200, {
+        "Content-Type": "application/octet-stream",
+        "X-OA-Doc-Version": "1",
+      });
+      res.end(docState);
+      return;
+    }
+
     if (parsed.pathname === "/auth/logout" && req.method === "POST") {
       logoutRequests.push({
         cookie: req.headers.cookie,
@@ -241,6 +256,9 @@ async function startMockServer({
           if (!folder || body.folderId !== folder.id) {
             reply(404, { error: "unknown_folder" }, body.folderId);
             return;
+          }
+          if (body.format === "doc") {
+            docState = mockDocState(body.content);
           }
           page = {
             id: "art_e2e_1",
@@ -1409,6 +1427,119 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     } finally {
       if (app) await app.close();
       await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P55 opens the last synced Doc after a cold launch offline", async () => {
+    const mock = await startMockServer();
+    mock.setLocalSyncFlag(true);
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-cache-"));
+    const folder = join(userDataDir, "Product Specs");
+    mkdirSync(folder);
+    const file = join(folder, "Quarterly plan.md");
+    const text =
+      "This note is only available as a local copy.\n\n".repeat(40) +
+      "End of document.\n";
+    writeFileSync(file, text);
+    const launch = () =>
+      launchDesktopForTest({ homeOrigin: mock.origin, userDataDir });
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launch();
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      await app.evaluate(({ dialog }, dir) => {
+        dialog.showOpenDialog = async () => ({
+          canceled: false,
+          filePaths: [dir],
+        });
+      }, folder);
+      await win.evaluate(() => window.oaDesktop?.folders.pickAndAdd());
+      await expect
+        .poll(() => win.evaluate(() => window.oaDesktop?.app.cachedDocs?.()))
+        .toEqual([
+          {
+            artifactId: "art_e2e_1",
+            name: "Quarterly plan.md",
+            folder: "Product Specs",
+          },
+        ]);
+      await app.evaluate(({ session }) =>
+        session.fromPartition("persist:oa-servers").cookies.flushStore(),
+      );
+      await app.close();
+      app = null;
+      await mock.close();
+      writeFileSync(file, "Unsynced local edits");
+      app = await launch();
+      const offline = await getChromeWindow(app);
+      const row = offline.getByRole("button", { name: /Quarterly plan/ });
+      const home = offline.getByRole("button", {
+        name: "Workspace",
+        exact: true,
+      });
+      const reader = offline.getByRole("article", {
+        name: "Quarterly plan.md",
+      });
+      const banner = offline
+        .getByRole("status")
+        .filter({ hasText: "Read-only" });
+      const back = offline.getByRole("button", { name: "Back to Home" });
+      for (const width of [1280, 390]) {
+        await app.evaluate(({ BrowserWindow }, width) => {
+          BrowserWindow.getAllWindows()[0]?.setContentSize(width, 800);
+        }, width);
+        await expect
+          .poll(() => offline.evaluate(() => window.innerWidth))
+          .toBe(width);
+        await expect(home).toBeVisible();
+        await row.focus();
+        await row.press("Enter");
+        await expect(reader).toBeFocused();
+        await expect(home).toBeVisible();
+        await expect(reader.locator(".oa-offline-text")).toHaveText(text);
+        await expect(offline.locator("[contenteditable=true]")).toHaveCount(0);
+        const initialBanner = await banner.boundingBox();
+        if (width === 390) {
+          expect(initialBanner?.height).toBeLessThanOrEqual(52);
+          const labelLines = await back.evaluate((button) => {
+            const range = document.createRange();
+            range.selectNodeContents(button);
+            return range.getClientRects().length;
+          });
+          expect(labelLines).toBe(1);
+        }
+        await reader.press("End");
+        await expect
+          .poll(() =>
+            reader.evaluate(
+              (node) =>
+                node.scrollTop > 0 &&
+                node.scrollHeight - node.clientHeight - node.scrollTop < 1,
+            ),
+          )
+          .toBe(true);
+        expect(
+          await offline.evaluate(
+            () =>
+              document.documentElement.scrollHeight === window.innerHeight &&
+              window.scrollY === 0,
+          ),
+        ).toBe(true);
+        expect(await banner.boundingBox()).toEqual(initialBanner);
+        await expect(home).toBeInViewport();
+        await expect(back).toBeInViewport();
+        await back.click();
+        await expect(row).toBeFocused();
+      }
+      await expect(
+        offline.getByRole("button", { name: "Try again" }),
+      ).toBeVisible();
+      expect(readFileSync(file, "utf8")).toBe("Unsynced local edits");
+    } finally {
+      if (app) await app.close();
+      if (mock.server.listening) await mock.close();
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });

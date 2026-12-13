@@ -1,0 +1,67 @@
+.oa-offline-list {
+  display: grid;
+  gap: 8px;
+  max-height: 24vh;
+  overflow: auto;
+  padding: 0 24px 20px;
+}
+.oa-offline-list button {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.oa-offline-list button:hover {
+  border-color: var(--oa-accent);
+}
+.oa-offline-list button:focus-visible {
+  outline: 2px solid var(--oa-accent);
+  outline-offset: -2px;
+}
+.oa-offline-home:not([hidden]) {
+  display: contents;
+}
+.oa-win:has(.oa-offline-doc) {
+  height: 100vh;
+  overflow: hidden;
+}
+.oa-offline-doc {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 26px;
+  background: var(--oa-surface);
+}
+.oa-offline-col {
+  width: min(560px, 100% - 32px);
+  margin: 0 auto;
+  overflow-wrap: anywhere;
+}
+.oa-offline-doc .oa-banner {
+  flex: none;
+  gap: 6px;
+  letter-spacing: -0.02em;
+}
+.oa-offline-doc .oa-banner .oa-btn {
+  letter-spacing: -0.01em;
+}
+.oa-offline-scroll {
+  flex: 1;
+  overflow: auto;
+  padding-bottom: 84px;
+}
+.oa-offline-scroll:focus-visible {
+  outline: 2px solid var(--oa-focus);
+  outline-offset: -2px;
+}
+.oa-offline-col h2 {
+  margin: 0 0 14px;
+  font: 700 24px / 1.18 var(--oa-font-display, var(--oa-font-sans));
+  letter-spacing: -0.025em;
+}
+.oa-offline-text {
+  white-space: pre-wrap;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--oa-text-2);
+}

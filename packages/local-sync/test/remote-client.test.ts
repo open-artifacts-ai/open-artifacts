@@ -247,10 +247,118 @@ describe("createHttpRemoteSyncClient Open Artifacts REST adapter (real server sc
     await client.publishFile(input);
     expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toMatchObject({
       title: "My plan",
+      format: "doc",
+      content: "# Body",
       folderId: "folder",
       visibility: "private",
     });
   });
+
+  const markdownCreate = {
+    instanceOrigin: "https://example.test",
+    remoteFolderId: "folder",
+    artifactId: null,
+    relPath: "sub/Plan.md",
+    format: "doc",
+    bytes: Buffer.from("# Plan"),
+    expectedVersion: null,
+  } as const;
+
+  it.each(["docs_unavailable", "docs_need_paid"])(
+    "creates static Markdown when Doc creation returns 400 %s",
+    async (code) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code } }, { status: 400 }),
+        )
+        .mockResolvedValueOnce(Response.json({ id: "static", version: 1 }));
+      const client = createHttpRemoteSyncClient({
+        getToken: () => "test",
+        fetchFn,
+      });
+      const result = await client.publishFile(markdownCreate);
+      expect(result.artifactId).toBe("static");
+      expect(result.liveDoc).toBeUndefined();
+      expect(fetchFn).toHaveBeenCalledTimes(2);
+      for (const [index, format] of ["doc", "markdown"].entries()) {
+        const [url, init] = fetchFn.mock.calls[index];
+        expect(String(url)).toBe("https://example.test/api/v1/artifacts");
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(String(init?.body))).toEqual({
+          title: "Plan",
+          visibility: "private",
+          folderId: "folder",
+          format,
+          content: "# Plan",
+        });
+      }
+    },
+  );
+
+  it("uploads the full Markdown file when the empty Doc seed is refused", async () => {
+    const bytes = Buffer.alloc(LIMITS.inlineBytes + 1, "x");
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: "docs_unavailable" } }, { status: 400 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          uploadId: "upload",
+          artifactId: "reserved",
+          url: "https://example.test/api/v1/uploads/upload",
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(Response.json({ id: "reserved", version: 1 }));
+    const client = createHttpRemoteSyncClient({
+      getToken: () => "test",
+      fetchFn,
+    });
+    const result = await client.publishFile({ ...markdownCreate, bytes });
+    expect(result.liveDoc).toBeUndefined();
+    expect(result.contentHash).toBe(
+      createHash("sha256").update(bytes).digest("hex"),
+    );
+    const [seed, reserve, put, create] = fetchFn.mock.calls;
+    expect(JSON.parse(String(seed[1]?.body))).toMatchObject({
+      format: "doc",
+      content: "",
+    });
+    expect(String(reserve[0])).toBe("https://example.test/api/v1/uploads");
+    expect(put[1]?.method).toBe("PUT");
+    expect(Buffer.from(put[1]?.body as Uint8Array).equals(bytes)).toBe(true);
+    expect(String(create[0])).toBe("https://example.test/api/v1/artifacts");
+    expect(JSON.parse(String(create[1]?.body))).toMatchObject({
+      id: "reserved",
+      folderId: "folder",
+      format: "markdown",
+      entry: "Plan.md",
+      files: { "Plan.md": { uploadId: "upload" } },
+    });
+  });
+
+  it.each([
+    [400, "invalid_request"],
+    [403, "docs_need_paid"],
+    [500, "docs_unavailable"],
+  ] as const)(
+    "does not retry a Doc create after %i %s",
+    async (status, code) => {
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json({ error: { code } }, { status }));
+      const client = createHttpRemoteSyncClient({
+        getToken: () => "test",
+        fetchFn,
+      });
+      await expect(client.publishFile(markdownCreate)).rejects.toThrow(
+        `Could not create live Doc (${status})`,
+      );
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("downloads version files using real VersionInfo.entry (never hardcoding index.md) and enforces 25 MB LIMITS.fileBytes cap", async () => {
     const htmlBytes = Buffer.from("<h1>Dashboard</h1>", "utf8");

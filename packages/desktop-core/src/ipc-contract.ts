@@ -52,6 +52,8 @@ export const DESKTOP_IPC_CHANNELS = [
   "folders:pause",
   "folders:resume",
   "folders:retry",
+  "app:cached-docs",
+  "app:read-cached-doc",
   "app:status",
   "app:quit",
   "app:check-updates",
@@ -265,6 +267,7 @@ function schemaForChannel(
     case "folders:pick-and-add":
     case "folders:list":
     case "app:quit":
+    case "app:cached-docs":
     case "app:status":
     case "app:check-updates":
     case "app:restart-to-update":
@@ -272,6 +275,8 @@ function schemaForChannel(
     case "window:maximize":
     case "window:close":
       return EmptyPayload;
+    case "app:read-cached-doc":
+      return z.object({ artifactId: z.string().regex(OPAQUE_ID_RE) }).strict();
     case "tabs:open":
       return safeTabUrlSchema(allowDevHttp, allowedInstanceOrigins);
     case "tabs:close":
