@@ -619,6 +619,7 @@ describe("comment tools over MCP", () => {
     const id = await pub({ visibility: "private" });
     for (const [name, args] of [
       ["list_comments", {}],
+      ["create_comment_picture", { type: "image/png", bytes: 1 }],
       ["get_comment_picture", { pictureId: newId() }],
       ["add_comment", { body: "hi" }],
       ["resolve_comment", { threadId: "AAAAAAAAAAAAAAAA" }],
@@ -634,6 +635,7 @@ describe("comment tools over MCP", () => {
     expect(off.status).toBe(200);
     for (const [name, args] of [
       ["list_comments", {}],
+      ["create_comment_picture", { type: "image/png", bytes: 1 }],
       ["get_comment_picture", { pictureId: newId() }],
       ["add_comment", { body: "hi" }],
     ] as const) {

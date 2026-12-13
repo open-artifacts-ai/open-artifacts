@@ -730,6 +730,18 @@ describe("skill.md drift", () => {
     },
   );
 
+  it("teaches the signed upload before attaching comment and ask pictures", () => {
+    for (const doc of [
+      SKILL_PART_TEMPLATES.files,
+      SKILL_PART_TEMPLATES_NO_SPACES.files,
+      TOOL_DEFS.find((t) => t.name === "add_comment")?.description,
+    ]) {
+      expect(doc).toMatch(
+        /create_comment_picture.*curl .*?-X PUT.*HTTP 200.*pictures: .*picture: \{ pictureId \}/,
+      );
+    }
+  });
+
   it("every tool example passes its input schema", () => {
     for (const t of TOOL_DEFS) {
       const r = t.inputSchema.safeParse(t.example);
