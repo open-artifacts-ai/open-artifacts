@@ -233,10 +233,25 @@ public actor APIClient {
       throw APIError.unauthorized
     }
 
+    // APNs enrollment is tied to this installation's personal token. For
+    // everything else keep browser attribution, including comments and picks.
+    let session: WorkspaceSession?
+    if path == "/api/v1/me/push/apns" {
+      session = nil
+    } else {
+      guard let cookie = credential.webSession, cookie.isValid(for: workspace) else {
+        throw APIError.unauthorized
+      }
+      session = cookie
+    }
     let (data, response) = try await sendRequest(
-      path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken
+      path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken, session: session
     )
 
+    if session != nil {
+      try mapStatusError(response.statusCode)
+      return (data, response)
+    }
     if response.statusCode == 401 {
       let refreshed = try await attemptTokenRefresh(credential: credential)
       if let refreshed {
@@ -261,7 +276,7 @@ public actor APIClient {
     queryItems: [URLQueryItem],
     method: String,
     body: Data?,
-    token: String
+    token: String, session: WorkspaceSession? = nil
   ) async throws -> (Data, HTTPURLResponse) {
     guard var components = URLComponents(string: "\(workspace.origin)\(path)") else {
       throw APIError.networkError("Invalid URL: \(workspace.origin)\(path)")
@@ -275,7 +290,12 @@ public actor APIClient {
 
     var request = URLRequest(url: url)
     request.httpMethod = method
-    request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    if let session {
+      request.setValue(session.header, forHTTPHeaderField: "Cookie")
+      if method != "GET" { request.setValue("1", forHTTPHeaderField: "X-OA-Request") }
+    } else {
+      request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    }
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if let body {
       request.httpBody = body

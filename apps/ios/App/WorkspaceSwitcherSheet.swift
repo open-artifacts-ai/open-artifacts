@@ -5,9 +5,10 @@ import OpenArtifactsCore
 struct WorkspaceSwitcherSheet: View {
   let workspaceStore: WorkspaceStore
   /// Called after a switch or sign-out so the app rebuilds for the new workspace.
-  var onChange: () -> Void = {}
+  let onChange: () -> Void
   @Environment(\.dismiss) private var dismiss
 
+  @State private var adding = false
   @State private var workspaces: [Workspace] = []
   @State private var activeId: String?
 
@@ -45,7 +46,7 @@ struct WorkspaceSwitcherSheet: View {
 
         Section {
           Button("Add Another Workspace") {
-            dismiss()
+            adding = true
           }
           .tint(.accentColor)
         }
@@ -67,6 +68,13 @@ struct WorkspaceSwitcherSheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Done") { dismiss() }
+        }
+      }
+      .sheet(isPresented: $adding) {
+        SignInView(workspaceStore: workspaceStore) {
+          adding = false
+          dismiss()
+          onChange()
         }
       }
       .task {
