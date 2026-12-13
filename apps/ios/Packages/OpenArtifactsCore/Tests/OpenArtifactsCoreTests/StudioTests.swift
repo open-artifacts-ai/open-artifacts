@@ -377,3 +377,57 @@ extension StudioAPITests {
     #expect(body(posts[1])["body"] as? String == "Try again")
   }
 }
+
+@MainActor
+@Suite("Library paging")
+struct LibraryPagingTests {
+  @Test("folder pages continue past an entire response of child folders")
+  func folderPage() async throws {
+    let t = MockHTTPTransport()
+    let client = try await StudioAPITests().client(t)
+    let demo = DemoDataSource()
+    let folder = try #require(try await demo.topFolders().items.first)
+    let page = try #require(try await demo.recentArtifacts(query: nil, format: nil).items.first)
+    let first = FolderChildren(folders: [folder], items: [], nextCursor: "pages")
+    let next = FolderChildren(folders: [], items: [page], nextCursor: nil)
+    t.enqueue(.init(data: try JSONEncoder().encode(first)))
+    t.enqueue(.init(data: try JSONEncoder().encode(next)))
+    let model = FolderModel(folder: folder, source: client)
+    await model.load()
+    #expect(model.subfolders == [folder])
+    #expect(model.items == [page])
+    #expect(t.requests.last?.url.query?.contains("cursor=pages") == true)
+  }
+
+  @Test("a disabled folders flag leaves the Library usable")
+  func noFolders() async throws {
+    let t = MockHTTPTransport()
+    t.enqueue(.init(json: [:], statusCode: 404))
+    let client = try await StudioAPITests().client(t)
+    #expect(try await client.topFolders().items.isEmpty)
+  }
+
+  @Test("paging keeps the submitted query and format, removes duplicates and stops repeated cursors")
+  func more() async throws {
+    let t = MockHTTPTransport()
+    let client = try await StudioAPITests().client(t)
+    let demo = DemoDataSource()
+    let items = try await demo.recentArtifacts(query: nil, format: nil).items
+    for part in [Array(items.prefix(1)), items] {
+      t.enqueue(.init(data: try JSONEncoder().encode(ArtifactListPage(items: part, nextCursor: "same"))))
+    }
+    let model = LibraryModel(source: client)
+    model.query = " memo "
+    model.format = "doc"
+    await model.search()
+    model.query = "unsent"
+    await model.loadMore()
+    await model.loadMore()
+    #expect(model.recent == items)
+    #expect(model.nextCursor == nil)
+    #expect(t.requests.count == 2)
+    #expect(t.requests.last?.url.query?.contains("cursor=same") == true)
+    #expect(t.requests.last?.url.query?.contains("q=memo") == true)
+    #expect(t.requests.last?.url.query?.contains("format=doc") == true)
+  }
+}
