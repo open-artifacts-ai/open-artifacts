@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.469.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.469.0...v0.469.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** use made-up workspace names in copy and tests (Refs [#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4577](https://github.com/open-artifacts-ai/open-artifacts/issues/4577)) ([b37fdef](https://github.com/open-artifacts-ai/open-artifacts/commit/b37fdefc0837927253eb1779e3fd663278e2e5bd))
+
 ## [0.469.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.468.0...v0.469.0) (2026-12-13)
 
 
