@@ -23,43 +23,43 @@ describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
   });
 
   it("resolves hosted workspace slugs and full hosted domains", () => {
-    expect(resolveWorkspaceAddress("hq")).toEqual({
+    expect(resolveWorkspaceAddress("acme")).toEqual({
       status: "valid",
-      url: "https://hq.open-artifacts.app",
-      host: "hq.open-artifacts.app",
+      url: "https://acme.open-artifacts.app",
+      host: "acme.open-artifacts.app",
       kind: "Hosted workspace",
       error: "",
     });
-    expect(resolveWorkspaceAddress("  MIT-AI  ")).toEqual({
+    expect(resolveWorkspaceAddress("  NORTH-WIND  ")).toEqual({
       status: "valid",
-      url: "https://mit-ai.open-artifacts.app",
-      host: "mit-ai.open-artifacts.app",
+      url: "https://north-wind.open-artifacts.app",
+      host: "north-wind.open-artifacts.app",
       kind: "Hosted workspace",
       error: "",
     });
-    expect(resolveWorkspaceAddress("hq.open-artifacts.app")).toEqual({
+    expect(resolveWorkspaceAddress("acme.open-artifacts.app")).toEqual({
       status: "valid",
-      url: "https://hq.open-artifacts.app",
-      host: "hq.open-artifacts.app",
+      url: "https://acme.open-artifacts.app",
+      host: "acme.open-artifacts.app",
       kind: "Hosted workspace",
       error: "",
     });
     expect(
-      resolveWorkspaceAddress("https://hq.open-artifacts.app/a/abc123"),
+      resolveWorkspaceAddress("https://acme.open-artifacts.app/a/abc123"),
     ).toEqual({
       status: "valid",
-      url: "https://hq.open-artifacts.app",
-      host: "hq.open-artifacts.app",
+      url: "https://acme.open-artifacts.app",
+      host: "acme.open-artifacts.app",
       kind: "Hosted workspace",
       error: "",
     });
   });
 
   it("resolves custom HTTPS domains with or without scheme or path", () => {
-    expect(resolveWorkspaceAddress("artifacts.leourbina.com")).toEqual({
+    expect(resolveWorkspaceAddress("artifacts.example.com")).toEqual({
       status: "valid",
-      url: "https://artifacts.leourbina.com",
-      host: "artifacts.leourbina.com",
+      url: "https://artifacts.example.com",
+      host: "artifacts.example.com",
       kind: "Custom domain",
       error: "",
     });
@@ -82,7 +82,7 @@ describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
   });
 
   it("rejects http://, bare open-artifacts.app, malformed slugs, whitespace, control chars, credentials, and ports", () => {
-    expect(resolveWorkspaceAddress("http://artifacts.leourbina.com")).toEqual({
+    expect(resolveWorkspaceAddress("http://artifacts.example.com")).toEqual({
       status: "invalid",
       url: "",
       host: "",
@@ -96,7 +96,7 @@ describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
       host: "",
       kind: "",
       error:
-        "Include your workspace name before .open-artifacts.app (for example: hq).",
+        "Include your workspace name before .open-artifacts.app (for example: acme).",
     });
     expect(resolveWorkspaceAddress("https://open-artifacts.app/")).toEqual({
       status: "invalid",
@@ -104,10 +104,16 @@ describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
       host: "",
       kind: "",
       error:
-        "Include your workspace name before .open-artifacts.app (for example: hq).",
+        "Include your workspace name before .open-artifacts.app (for example: acme).",
     });
 
-    for (const badSlug of ["-hq", "hq-", "bad_slug", "hq!", "a".repeat(64)]) {
+    for (const badSlug of [
+      "-acme",
+      "acme-",
+      "bad_slug",
+      "acme!",
+      "a".repeat(64),
+    ]) {
       expect(resolveWorkspaceAddress(badSlug)).toEqual({
         status: "invalid",
         url: "",
@@ -118,12 +124,12 @@ describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
     }
 
     for (const badAddr of [
-      "hq workspace",
-      "hq\nfoo",
+      "acme workspace",
+      "acme\nfoo",
       "https://",
-      "https://hq",
-      "https://user:pass@artifacts.leourbina.com",
-      "https://artifacts.leourbina.com:8443",
+      "https://acme",
+      "https://user:pass@artifacts.example.com",
+      "https://artifacts.example.com:8443",
       "artifacts.local.1",
       ".open-artifacts.app",
     ]) {
@@ -132,7 +138,7 @@ describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
         url: "",
         host: "",
         kind: "",
-        error: "Enter a workspace slug (like hq) or a valid HTTPS domain.",
+        error: "Enter a workspace slug (like acme) or a valid HTTPS domain.",
       });
     }
   });
@@ -140,11 +146,11 @@ describe("resolveWorkspaceAddress (Edge-State #1 DoR v4)", () => {
 
 describe("formatSavedWorkspaceInput", () => {
   it("formats hosted subdomains as slugs, custom domains as hosts, and rejects bare/non-HTTPS origins", () => {
-    expect(formatSavedWorkspaceInput("https://hq.open-artifacts.app")).toBe(
-      "hq",
+    expect(formatSavedWorkspaceInput("https://acme.open-artifacts.app")).toBe(
+      "acme",
     );
-    expect(formatSavedWorkspaceInput("https://artifacts.leourbina.com")).toBe(
-      "artifacts.leourbina.com",
+    expect(formatSavedWorkspaceInput("https://artifacts.example.com")).toBe(
+      "artifacts.example.com",
     );
     expect(formatSavedWorkspaceInput("https://open-artifacts.app")).toBe("");
     expect(formatSavedWorkspaceInput("http://127.0.0.1:4173")).toBe("");

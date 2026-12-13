@@ -621,7 +621,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           sender: mock.webContentsObj,
           senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
         },
-        { instanceOrigin: "https://artifacts.leourbina.com" },
+        { instanceOrigin: "https://artifacts.example.com" },
       ),
     ).rejects.toThrow(/keychain/i);
     expect(setCookies).toHaveLength(0);
@@ -635,7 +635,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
           sender: mock.webContentsObj,
           senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
         },
-        { instanceOrigin: "https://artifacts.leourbina.com" },
+        { instanceOrigin: "https://artifacts.example.com" },
       ),
     ).rejects.toThrow(/chromium_cookie_store_error/);
     expect(
@@ -656,14 +656,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         sender: mock.webContentsObj,
         senderFrame: { url: "app://desktop/index.html", isMainFrame: true },
       },
-      { instanceOrigin: "https://artifacts.leourbina.com" },
+      { instanceOrigin: "https://artifacts.example.com" },
     );
 
     expect(setCookies).toHaveLength(1);
     expect(setCookies[0]?.partition).toBe("persist:oa-servers");
     expect(setCookies[0]?.details).toEqual(
       expect.objectContaining({
-        url: "https://artifacts.leourbina.com/",
+        url: "https://artifacts.example.com/",
         name: "__Host-oa_session",
         value: "signed.cookie.payload",
         path: "/",
@@ -678,9 +678,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const setIdx = callOrder.indexOf(
       "cookie.set:persist:oa-servers:__Host-oa_session",
     );
-    const loadIdx = callOrder.indexOf(
-      "loadURL:https://artifacts.leourbina.com/",
-    );
+    const loadIdx = callOrder.indexOf("loadURL:https://artifacts.example.com/");
     expect(setIdx).toBeGreaterThanOrEqual(0);
     expect(loadIdx).toBeGreaterThan(setIdx);
 
@@ -711,30 +709,30 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     );
     expect(logoutCalls).toEqual([
       {
-        url: "https://artifacts.leourbina.com/auth/logout",
+        url: "https://artifacts.example.com/auth/logout",
         method: "POST",
         headers: {
           Cookie: "__Host-oa_session=signed.cookie.payload",
-          Origin: "https://artifacts.leourbina.com",
+          Origin: "https://artifacts.example.com",
           "Sec-Fetch-Site": "same-origin",
           "X-OA-Request": "1",
         },
       },
     ]);
     expect(
-      callOrder.indexOf("fetch:https://artifacts.leourbina.com/auth/logout"),
+      callOrder.indexOf("fetch:https://artifacts.example.com/auth/logout"),
     ).toBeLessThan(
       callOrder.indexOf("cookie.remove:persist:oa-servers:__Host-oa_session"),
     );
     expect(removedCookies).toEqual([
       {
         partition: "persist:oa-servers",
-        url: "https://artifacts.leourbina.com/",
+        url: "https://artifacts.example.com/",
         name: "__Host-oa_session",
       },
       {
         partition: "persist:oa-servers",
-        url: "https://artifacts.leourbina.com/",
+        url: "https://artifacts.example.com/",
         name: "oa_session",
       },
     ]);
@@ -748,7 +746,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       ),
     ).toEqual({
       signedIn: false,
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
@@ -828,12 +826,12 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     expect(startSignIn).toBeDefined();
 
     const firstPromise = startSignIn?.(ipcEvent, {
-      instanceOrigin: "https://hq.open-artifacts.app",
+      instanceOrigin: "https://acme.open-artifacts.app",
     });
     await firstAuthUrlOpened;
 
     const secondPromise = startSignIn?.(ipcEvent, {
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
     await secondAuthUrlOpened;
 
@@ -853,12 +851,12 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
 
     await expect(secondPromise).resolves.toEqual({
       ok: true,
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
     expect(exchangeAuthCode).toHaveBeenCalledTimes(1);
     expect(exchangeAuthCode).toHaveBeenCalledWith(
       expect.objectContaining({
-        instanceOrigin: "https://artifacts.leourbina.com",
+        instanceOrigin: "https://artifacts.example.com",
         code: "code_second_ok",
       }),
     );
@@ -872,7 +870,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       });
     });
     const thirdPromise = startSignIn?.(ipcEvent, {
-      instanceOrigin: "https://hq.open-artifacts.app",
+      instanceOrigin: "https://acme.open-artifacts.app",
     });
     await thirdAuthOpened;
     await expect(
@@ -949,7 +947,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       gates.bindStarted = resolve;
     });
     const early = invoke("auth:start-sign-in", {
-      instanceOrigin: "https://hq.open-artifacts.app",
+      instanceOrigin: "https://acme.open-artifacts.app",
     });
     const earlyRejected = expect(early).rejects.toThrow(
       /Sign-in failed: cancelled/,
@@ -973,7 +971,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       gates.exchangeStarted = resolve;
     });
     const late = invoke("auth:start-sign-in", {
-      instanceOrigin: "https://hq.open-artifacts.app",
+      instanceOrigin: "https://acme.open-artifacts.app",
     });
     const lateRejected = expect(late).rejects.toThrow(
       /Sign-in failed: cancelled/,

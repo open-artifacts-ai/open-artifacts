@@ -21,7 +21,7 @@ describe("main-process Desktop IPC router", () => {
           handlers.set(channel, handler);
         },
       },
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       dialog: {
         showOpenDialog: async () => ({
           canceled: false,
@@ -51,7 +51,7 @@ describe("main-process Desktop IPC router", () => {
         startSignIn: async (origin) => ({
           authorizeUrl: `${origin}/auth/desktop/authorize`,
         }),
-        getInstanceOrigin: () => "https://artifacts.leourbina.com",
+        getInstanceOrigin: () => "https://artifacts.example.com",
       },
       connectors: {
         detect: async () => [],
@@ -103,7 +103,7 @@ describe("main-process Desktop IPC router", () => {
       handlers.get("app:status")?.(
         {
           senderFrame: {
-            url: "https://artifacts.leourbina.com/",
+            url: "https://artifacts.example.com/",
             isMainFrame: true,
           },
         },
@@ -113,9 +113,9 @@ describe("main-process Desktop IPC router", () => {
 
     // tabs:open validates allowedInstanceOrigins.
     await handlers.get("tabs:open")?.(validEvent, {
-      url: "https://artifacts.leourbina.com/a/abc",
+      url: "https://artifacts.example.com/a/abc",
     });
-    expect(openedTabUrl).toBe("https://artifacts.leourbina.com/a/abc");
+    expect(openedTabUrl).toBe("https://artifacts.example.com/a/abc");
     await expect(
       handlers.get("tabs:open")?.(validEvent, {
         url: "https://evil.example.com/a/abc",
@@ -142,7 +142,7 @@ describe("main-process Desktop IPC router", () => {
     )) as Record<string, unknown>;
     expect(status).toEqual({
       signedIn: true,
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
     expect(JSON.stringify(status)).not.toContain("super_secret_tok");
 

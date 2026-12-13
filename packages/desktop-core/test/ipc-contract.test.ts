@@ -40,7 +40,7 @@ describe("desktop IPC contract", () => {
       { url: "app://evil/index.html", isMainFrame: true },
       { url: "app://desktop:8080/index.html", isMainFrame: true },
       { url: "app://user@desktop/index.html", isMainFrame: true },
-      { url: "https://artifacts.leourbina.com/", isMainFrame: true },
+      { url: "https://artifacts.example.com/", isMainFrame: true },
       { url: "app://desktop/index.html", isMainFrame: false },
     ]) {
       expect(() =>
@@ -131,17 +131,17 @@ describe("desktop IPC contract", () => {
   });
 
   it("restricts tabs:open to allowedInstanceOrigins and validates auth:start-sign-in", () => {
-    const allowed = ["https://artifacts.leourbina.com"];
+    const allowed = ["https://artifacts.example.com"];
     expect(
       validateIpcRequest(
         "tabs:open",
         {
-          url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
+          url: "https://artifacts.example.com/a/JhfiJFgc8fvNAGmq",
         },
         { sender: VALID_SENDER, allowedInstanceOrigins: allowed },
       ),
     ).toEqual({
-      url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
+      url: "https://artifacts.example.com/a/JhfiJFgc8fvNAGmq",
     });
 
     // Rejects arbitrary HTTPS origins not in allowedInstanceOrigins (prevents loadURL bypass).
@@ -157,7 +157,7 @@ describe("desktop IPC contract", () => {
     expect(() =>
       validateIpcRequest(
         "tabs:open",
-        { url: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq" },
+        { url: "https://artifacts.example.com/a/JhfiJFgc8fvNAGmq" },
         { sender: VALID_SENDER },
       ),
     ).toThrow(IpcValidationError);
@@ -165,8 +165,8 @@ describe("desktop IPC contract", () => {
     for (const badUrl of [
       "file:///etc/passwd",
       "javascript:alert(1)",
-      "https://user:pass@artifacts.leourbina.com/a/1",
-      "http://artifacts.leourbina.com/a/1",
+      "https://user:pass@artifacts.example.com/a/1",
+      "http://artifacts.example.com/a/1",
     ]) {
       expect(() =>
         validateIpcRequest(

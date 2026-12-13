@@ -24,8 +24,8 @@ describe("origins & partition security policy", () => {
   describe("normalizeInstanceOrigin", () => {
     it("normalizes HTTPS instance URLs to their origin", () => {
       expect(
-        normalizeInstanceOrigin("https://artifacts.leourbina.com/a/abc?x=1#h"),
-      ).toBe("https://artifacts.leourbina.com");
+        normalizeInstanceOrigin("https://artifacts.example.com/a/abc?x=1#h"),
+      ).toBe("https://artifacts.example.com");
       expect(normalizeInstanceOrigin("HTTPS://OA.EXAMPLE.COM:8443/path")).toBe(
         "https://oa.example.com:8443",
       );
@@ -52,7 +52,7 @@ describe("origins & partition security policy", () => {
         normalizeInstanceOrigin("http://[::1]:8787", { allowDevHttp: true }),
       ).toBe("http://[::1]:8787");
       expect(() =>
-        normalizeInstanceOrigin("http://artifacts.leourbina.com", {
+        normalizeInstanceOrigin("http://artifacts.example.com", {
           allowDevHttp: true,
         }),
       ).toThrow();
@@ -65,9 +65,9 @@ describe("origins & partition security policy", () => {
         "file:///etc/passwd",
         "javascript:alert(1)",
         "data:text/html,<script>alert(1)</script>",
-        "blob:https://artifacts.leourbina.com/123",
-        "https://user:pass@artifacts.leourbina.com",
-        "https://user@artifacts.leourbina.com",
+        "blob:https://artifacts.example.com/123",
+        "https://user:pass@artifacts.example.com",
+        "https://user@artifacts.example.com",
       ]) {
         expect(() => normalizeInstanceOrigin(bad)).toThrow();
       }
@@ -75,7 +75,7 @@ describe("origins & partition security policy", () => {
   });
 
   describe("decideNavigation", () => {
-    const allowed = ["https://artifacts.leourbina.com"];
+    const allowed = ["https://artifacts.example.com"];
 
     it("blocks dangerous schemes, invalid URLs, and credentials across all zones", () => {
       const dangerous = [
@@ -83,11 +83,11 @@ describe("origins & partition security policy", () => {
         "file:///C:/Windows/win.ini",
         "JaVaScRiPt:alert(1)",
         "data:text/html,<h1>hi</h1>",
-        "blob:https://artifacts.leourbina.com/uuid",
+        "blob:https://artifacts.example.com/uuid",
         "vbscript:msgbox(1)",
         "chrome://settings",
         "devtools://devtools/bundled/inspector.html",
-        "https://user:pass@artifacts.leourbina.com/a/123",
+        "https://user:pass@artifacts.example.com/a/123",
         "not a valid url",
       ];
       for (const zone of ["chrome", "server", "local-page"] as const) {
@@ -149,7 +149,7 @@ describe("origins & partition security policy", () => {
       expect(
         decideNavigation({
           sourceZone: "server",
-          targetUrl: "https://artifacts.leourbina.com/a/JhfiJFgc8fvNAGmq",
+          targetUrl: "https://artifacts.example.com/a/JhfiJFgc8fvNAGmq",
           allowedInstanceOrigins: allowed,
           isMainFrame: true,
         }).action,
@@ -159,7 +159,7 @@ describe("origins & partition security policy", () => {
       expect(
         decideNavigation({
           sourceZone: "server",
-          targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
+          targetUrl: "https://artifacts.example.com.evil.com/a/123",
           allowedInstanceOrigins: allowed,
           isMainFrame: true,
         }).action,
@@ -169,7 +169,7 @@ describe("origins & partition security policy", () => {
       expect(
         decideNavigation({
           sourceZone: "server",
-          targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
+          targetUrl: "https://artifacts.example.com.evil.com/a/123",
           allowedInstanceOrigins: allowed,
           isMainFrame: false,
         }).action,
@@ -177,7 +177,7 @@ describe("origins & partition security policy", () => {
       expect(
         decideNavigation({
           sourceZone: "server",
-          targetUrl: "https://artifacts.leourbina.com.evil.com/a/123",
+          targetUrl: "https://artifacts.example.com.evil.com/a/123",
           allowedInstanceOrigins: allowed,
         } as unknown as Parameters<typeof decideNavigation>[0]).action,
       ).toBe("block");
@@ -251,9 +251,9 @@ describe("origins & partition security policy", () => {
       expect(
         decideNavigation({
           sourceZone: "local-page",
-          targetUrl: "https://artifacts.leourbina.com/settings",
+          targetUrl: "https://artifacts.example.com/settings",
           allowedInstanceOrigins: allowed,
-          localPreviewOrigin: "https://artifacts.leourbina.com",
+          localPreviewOrigin: "https://artifacts.example.com",
           isMainFrame: true,
         }).action,
       ).toBe("block");
