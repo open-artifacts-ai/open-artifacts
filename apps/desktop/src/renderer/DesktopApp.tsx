@@ -809,6 +809,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       selectedFolderPath={folders[0]?.localPath ?? null}
       offline={offline}
       liveAgentCount={liveAgentCount}
+      folderStatuses={folders.map((folder) => folder.status)}
       tabSnapshot={tabSnapshot}
       updateState={updateState}
       quickOpenItems={quickOpenItems}

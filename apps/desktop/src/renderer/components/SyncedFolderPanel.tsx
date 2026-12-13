@@ -45,7 +45,7 @@ export function SyncedFolderPanel({
 
   return (
     <section
-      className="oa-panel-body"
+      className="oa-panel-body oa-folder-panel"
       aria-label={`${folder.name} local folder sync`}
     >
       <div
@@ -73,7 +73,7 @@ export function SyncedFolderPanel({
             files keep Version History
           </div>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
           <button
             type="button"
             className="oa-btn sm"
@@ -212,7 +212,15 @@ export function SyncedFolderPanel({
             image file into <code>{folder.localPath}</code> to publish and keep
             it synced with Open Artifacts.
           </div>
-          <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              gap: 8,
+              marginTop: 4,
+            }}
+          >
             <button
               type="button"
               className="oa-btn accent"
@@ -242,13 +250,15 @@ export function SyncedFolderPanel({
             aria-modal="true"
             aria-labelledby="oa-unlink-title"
           >
-            <h2 id="oa-unlink-title">Stop syncing "{folder.name}"?</h2>
-            <p>
-              Your local files in <code>{folder.localPath}</code> and your
-              artifacts in Open Artifacts will{" "}
-              <strong>both stay untouched</strong>. Future changes will simply
-              stop syncing.
-            </p>
+            <div className="oa-unlink-copy">
+              <h2 id="oa-unlink-title">Stop syncing "{folder.name}"?</h2>
+              <p>
+                Your local files in <code>{folder.localPath}</code> and your
+                artifacts in Open Artifacts will{" "}
+                <strong>both stay untouched</strong>. Future changes will simply
+                stop syncing.
+              </p>
+            </div>
             <div className="oa-dialog-actions">
               <button
                 type="button"

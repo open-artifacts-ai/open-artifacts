@@ -610,7 +610,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           (window as unknown as { oaDesktop?: WorkspaceBridge }).oaDesktop
             ?.isDesktop,
       );
-      for (const name of ["Board", "Finance"]) {
+      const longName = "Finance".repeat(15);
+      for (const name of ["Board", longName]) {
         const path = join(userDataDir, name);
         mkdirSync(path);
         await app.evaluate(({ dialog }, folder) => {
@@ -656,15 +657,58 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           ),
         )
         .toBe(1);
-      await home.evaluate(async () => {
+      const id = await home.evaluate(async () => {
         const api = (window as unknown as { oaDesktop: WorkspaceBridge })
           .oaDesktop;
         const { folders } = await api.getDesktopSidebarState();
-        await api.openSyncedFolders(folders[1].id);
+        return folders[1].id;
       });
+      await chrome.evaluate((id) => window.oaDesktop?.folders.pause?.(id), id);
+      await expect(chrome.locator(".oa-titlebar")).toContainText("1 paused");
+      await home.evaluate((id) => {
+        const api = (window as unknown as { oaDesktop: WorkspaceBridge })
+          .oaDesktop;
+        return api.openSyncedFolders(id);
+      }, id);
       await expect(
-        chrome.getByRole("heading", { name: "Finance" }),
+        chrome.getByRole("heading", { name: longName }),
       ).toBeVisible();
+      await expect(
+        chrome.getByText("This synced folder is empty"),
+      ).toBeVisible();
+      for (const width of [390, 1280]) {
+        await app.evaluate(
+          ({ BrowserWindow }, width) =>
+            BrowserWindow.getAllWindows()[0]?.setContentSize(width, 540),
+          width,
+        );
+        await expect
+          .poll(() => chrome.evaluate(() => window.innerWidth))
+          .toBe(width);
+        await chrome.getByRole("button", { name: "Stop syncing..." }).click();
+        const dialog = chrome.getByRole("dialog", {
+          name: `Stop syncing "${longName}"?`,
+        });
+        await expect(dialog).toBeVisible();
+        for (const selector of [
+          ".oa-folder-panel",
+          ".oa-empty-drop",
+          ".oa-native-dialog",
+          "#oa-unlink-title",
+          ".oa-unlink-copy p",
+        ]) {
+          expect(
+            await chrome
+              .locator(selector)
+              .evaluate((el) => el.scrollWidth <= el.clientWidth),
+            selector,
+          ).toBe(true);
+        }
+        await expect(
+          dialog.getByRole("button", { name: "Stop syncing" }),
+        ).toBeInViewport({ ratio: 1 });
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+      }
       await chrome.getByRole("button", { name: "Back to workspace" }).click();
       await expect(chrome.locator("[data-oa-webview-slot]")).toBeAttached();
     } finally {
@@ -741,6 +785,12 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
           })
           .toBe(`OA Mock Server /a/${n}`);
       }
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]?.setContentSize(390, 800),
+      );
+      await expect(chrome.locator(".oa-tab:visible")).toHaveCount(2);
+      await expect(chrome.locator(".oa-more-compact")).toBeVisible();
+      await expect(chrome.locator(".oa-more-compact")).toHaveText("+4 ▾");
       await chrome.locator(".oa-tab-more").click();
       const menu = chrome.getByRole("dialog", { name: "Open Tabs (6)" });
       await expect(chrome.locator(".oa-tab-backdrop")).toBeVisible();

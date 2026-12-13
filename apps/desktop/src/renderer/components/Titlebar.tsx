@@ -1,9 +1,32 @@
 import { type RefObject, useCallback, useRef, useState } from "react";
 import type { TabBarSnapshot } from "../../main/tab-manager.ts";
 import { useDismissablePopover } from "../hooks/useDialogFocusTrap.ts";
-import type { DesktopOs, UpdateBannerState } from "../types.ts";
+import type {
+  DesktopOs,
+  SyncedFolderState,
+  UpdateBannerState,
+} from "../types.ts";
 import { OaMark } from "./Icons.tsx";
 import { TabOverflowPopover } from "./TabOverflowPopover.tsx";
+
+function folderStatus(statuses: readonly SyncedFolderState["status"][] = []) {
+  const counts = { synced: 0, syncing: 0, paused: 0, error: 0 };
+  for (const status of statuses) counts[status]++;
+  if (!counts.paused && !counts.error) return null;
+
+  const parts = [
+    counts.synced && `${counts.synced} synced`,
+    counts.syncing && `${counts.syncing} syncing`,
+    counts.paused && `${counts.paused} paused`,
+    counts.error && `${counts.error} error${counts.error === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  return {
+    tone: counts.error ? "err" : "warn",
+    label: parts.join(" · "),
+    detail: parts.slice(0, -1).join(" · "),
+    primary: parts.at(-1),
+  };
+}
 
 export interface TitlebarProps {
   os: DesktopOs;
@@ -13,6 +36,7 @@ export interface TitlebarProps {
   /** The workspace itself cannot be reached (Launch Offline, DoR v11 #7). */
   unreachable?: boolean;
   liveAgentCount?: number;
+  folderStatuses?: readonly SyncedFolderState["status"][];
   updateState?: UpdateBannerState;
   overflowOpenDefault?: boolean;
   updateTriggerRef?: RefObject<HTMLButtonElement | null>;
@@ -37,6 +61,7 @@ export function Titlebar({
   offline,
   unreachable = false,
   liveAgentCount = 0,
+  folderStatuses,
   updateState = { status: "idle" },
   overflowOpenDefault = false,
   updateTriggerRef,
@@ -84,7 +109,8 @@ export function Titlebar({
     ? totalArtifactTabs - 1
     : suppressActiveTab
       ? totalArtifactTabs
-      : hiddenCount || totalArtifactTabs - 2;
+      : Math.max(0, totalArtifactTabs - 2);
+  const sync = folderStatus(folderStatuses);
   const homeActive =
     !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
@@ -235,7 +261,20 @@ export function Titlebar({
             Offline
             <span className="oa-pill-detail"> · auto-syncs on reconnect</span>
           </span>
-        ) : failedTab ? null : (
+        ) : failedTab ? null : sync ? (
+          <span
+            className={`oa-pill ${sync.tone}`}
+            role="status"
+            aria-label={sync.label}
+            title={sync.label}
+          >
+            <span className="oa-dot" />
+            {sync.detail && (
+              <span className="oa-folder-detail">{sync.detail} · </span>
+            )}
+            {sync.primary}
+          </span>
+        ) : (
           <span className="oa-pill ok">
             <span className="oa-dot" />
             {liveAgentCount > 0 ? (

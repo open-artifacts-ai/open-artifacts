@@ -1204,6 +1204,25 @@ summary:focus-visible {
   margin-top: 6px;
 }
 
+/* Local names and paths can be a single unbroken string. */
+.oa-folder-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oa-folder-panel .oa-native-dialog {
+  min-width: 0;
+  max-height: 100%;
+}
+/* Keep both actions in view even when the path spans many lines. */
+.oa-unlink-copy {
+  display: grid;
+  gap: 12px;
+  overflow-y: auto;
+}
+.oa-folder-panel .oa-dialog-actions {
+  flex: none;
+}
+
 .oa-popover {
   -webkit-app-region: no-drag;
   position: absolute;
@@ -1567,6 +1586,8 @@ summary:focus-visible {
 
 /* Compact <= 640px / 390px Adaptation (Primary DoR v6 #5 + Companion DoR v2) */
 @media (max-width: 640px) {
+  .oa-titlebar[data-multi-tab] .oa-folder-detail,
+  .oa-titlebar[data-os="win"] .oa-folder-detail,
   .oa-tb-right .oa-pill-agents,
   .oa-tb-right .oa-pill-detail {
     display: none;

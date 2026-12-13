@@ -76,6 +76,7 @@ export interface DesktopShellProps {
   selectedFolderPath?: string | null;
   offline?: boolean;
   liveAgentCount?: number;
+  folderStatuses?: readonly SyncedFolderState["status"][];
   tabSnapshot: TabBarSnapshot;
   overflowOpenDefault?: boolean;
   updateState?: UpdateBannerState;
@@ -157,6 +158,7 @@ export function DesktopShell({
   selectedFolderPath = null,
   offline = false,
   liveAgentCount = 0,
+  folderStatuses,
   tabSnapshot,
   overflowOpenDefault = false,
   updateState = { status: "idle" },
@@ -441,6 +443,7 @@ export function DesktopShell({
         offline={offline}
         unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
+        folderStatuses={folderStatuses}
         updateState={updateState}
         overflowOpenDefault={overflowOpenDefault}
         updateTriggerRef={updateTriggerRef}
