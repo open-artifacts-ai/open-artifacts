@@ -327,6 +327,7 @@ function Viewer({
   viewState,
   slot,
   newer = false,
+  onLatest,
   gone = null,
   onFrame,
   onReady,
@@ -372,6 +373,7 @@ function Viewer({
   /** The live-version chip (title bar) or pill (/full); only on the shown layer. */
   slot?: ReactNode;
   newer?: boolean;
+  onLatest?: () => void;
   gone?: Gone | null;
   /** Registers this frame's state (hello, touched) for the safe-swap rule. */
   onFrame?: (s: FrameState) => void;
@@ -526,8 +528,13 @@ function Viewer({
       ? fullPath(artifact.id)
       : viewerPath(artifact.id, explicitVersion ? version : undefined),
   );
+  const [shareOpen, setShareOpen] = useState(false);
+  const shareLink =
+    topNavV2 && search.panel === "open" && requestedTab === "share";
   const panelOpen =
-    search.panel === "open" && !(native && requestedTab === "properties");
+    !shareLink &&
+    search.panel === "open" &&
+    !(native && requestedTab === "properties");
   const [selection, setSelection] = designSelection;
   const locateElement = (element: string) => {
     if (!native) return;
@@ -847,7 +854,8 @@ function Viewer({
   ]);
   // Comments (#682). The list lives in a column beside the page, a tab of the
   // side panel, or a dialog (phones, full screen).
-  const surface = useSurface(chromeless);
+  const legacySurface = useSurface(chromeless);
+  const surface = topNavV2 && !chromeless ? "panel" : legacySurface;
   const [colOpen, setColOpen] = colState;
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogOpener, setDialogOpener] = useState<HTMLElement | null>(null);
@@ -1388,13 +1396,17 @@ function Viewer({
   const commentsTab = effectiveCommentsOn && surface !== "dialog";
   // Not state: a drag would re-render the whole viewer on every pointermove.
   const rootRef = viewerElement;
-  useCommentsWidthVar(rootRef);
+  useCommentsWidthVar(rootRef, topNavV2);
   const tab: PanelTab = !authed
     ? "comments"
-    : (requestedTab === "comments" && !commentsTab) ||
-        (requestedTab === "properties" && (!design || native))
-      ? "versions"
-      : requestedTab;
+    : topNavV2 &&
+        ((requestedTab === "attachments" && !attachmentsEnabled) ||
+          (requestedTab === "comments" && !commentsTab))
+      ? "details"
+      : (requestedTab === "comments" && !commentsTab) ||
+          (requestedTab === "properties" && (!design || native))
+        ? "versions"
+        : requestedTab;
   const propertiesToggle =
     design && authed && gone === null
       ? {
@@ -2643,7 +2655,7 @@ function Viewer({
           authed &&
           role !== "guest" &&
           (can.share || can.setVisibility)
-            ? () => setPanel(true, "share")
+            ? () => (topNavV2 ? setShareOpen(true) : setPanel(true, "share"))
             : undefined
         }
         onVersions={
@@ -2701,19 +2713,26 @@ function Viewer({
                           }
                         : undefined
                     }
-                    onShare={() => setPanel(true, "share")}
+                    viewer={viewer}
+                    shareOpen={shown && (shareOpen || shareLink)}
+                    onShare={(open) => {
+                      setShareOpen(open);
+                      if (!open && shareLink) setPanel(false);
+                    }}
+                    usedCaps={usedCaps}
+                    onInfo={() => setPanel(true, "details")}
+                    filesOpen={panelOpen && tab === "attachments"}
+                    onLatest={onLatest}
                     versionsOpen={panelOpen && tab === "versions"}
                     onVersions={() =>
                       setPanel(!(panelOpen && tab === "versions"), "versions")
                     }
                     properties={native ? undefined : propertiesToggle}
                     live={
-                      <>
-                        {slot}
-                        {isDoc && (docStatus || versionNote) && (
-                          <DocState label={docStatus} note={versionNote} />
-                        )}
-                      </>
+                      isDoc &&
+                      (docStatus || versionNote) && (
+                        <DocState label={docStatus} note={versionNote} />
+                      )
                     }
                     newer={newer && effectiveVersion < newest}
                     gone={gone !== null}
@@ -2761,7 +2780,11 @@ function Viewer({
                     asks={asksButton}
                     onAttachments={
                       attachmentsEnabled && authed
-                        ? () => setPanel(true, "attachments")
+                        ? () =>
+                            setPanel(
+                              !(panelOpen && tab === "attachments"),
+                              "attachments",
+                            )
                         : undefined
                     }
                     titleReadOnly={docTitleReadOnly}
@@ -2936,6 +2959,7 @@ function Viewer({
                 <GuestOffer hosted={hosted} onDismiss={offer.dismiss} />
               )}
               {explicitVersion &&
+                (!topNavV2 || chromeless) &&
                 gone === null &&
                 version < Math.max(artifact.currentVersion, newest) && (
                   <OlderBanner
@@ -3589,7 +3613,7 @@ function Viewer({
               columnShown &&
               !panelOpen) ||
               (panelOpen && (authed || commentsTab) && !chromeless)) && (
-              <CommentsResizer />
+              <CommentsResizer flat={topNavV2} />
             )}
             {effectiveCommentsOn &&
               surface === "column" &&
@@ -3602,6 +3626,8 @@ function Viewer({
               )}
             {panelOpen && (authed || commentsTab) && !chromeless && (
               <SidePanel
+                flat={topNavV2}
+                onLatest={!explicitVersion ? onLatest : undefined}
                 artifact={artifact}
                 version={version}
                 authed={authed}
@@ -3609,6 +3635,7 @@ function Viewer({
                   commentsTab ? (
                     <CompactComments value={surface === "panel"}>
                       <CommentsBody
+                        flat={topNavV2}
                         textFormat={textFormat}
                         onDisplayedThreads={handleDisplayedThreads}
                       />
@@ -3744,7 +3771,9 @@ function ArtifactShell({
     },
     [],
   );
+  const topNavV2 = useFlag("viewer.top_nav_v2");
   const live = useLiveVersions({
+    manual: topNavV2 && !chromeless,
     id,
     data,
     explicit: v,
@@ -3912,6 +3941,7 @@ function ArtifactShell({
               shown={shown}
               slot={shown ? slot : undefined}
               newer={shown && newer}
+              onLatest={live.held ? live.view : live.jumpToLatest}
               gone={live.gone}
               onFrame={(s) => frames.current.set(n, s)}
               onReady={() => live.ready(n)}

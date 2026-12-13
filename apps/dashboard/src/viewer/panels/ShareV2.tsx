@@ -409,7 +409,9 @@ function InteractivePermissions({
 export function ShareV2({
   artifact,
   usedCaps,
+  compact = false,
 }: {
+  compact?: boolean;
   artifact: ArtifactSummary;
   usedCaps?: ReadonlySet<keyof Capabilities>;
 }) {
@@ -700,12 +702,12 @@ export function ShareV2({
         {/* Add People */}
         {people && (
           <section className="flex flex-col gap-[8px]">
-            <span className={LABEL}>Add people</span>
+            {!compact && <span className={LABEL}>Add people</span>}
             <div className="flex items-center gap-[6px]">
               <Input
                 type="email"
                 aria-label="Email"
-                placeholder="name@company.com"
+                placeholder={compact ? "Invite by email…" : "name@company.com"}
                 value={email}
                 aria-invalid={invalid}
                 className={`min-w-0 flex-1 ${CONTROL}`}
@@ -720,11 +722,13 @@ export function ShareV2({
                   }
                 }}
               />
-              <CompactRoleSelect
-                label="Invite role"
-                value={pick}
-                onChange={setRole}
-              />
+              {(!compact || email) && (
+                <CompactRoleSelect
+                  label="Invite role"
+                  value={pick}
+                  onChange={setRole}
+                />
+              )}
               <Button
                 type="button"
                 size="sm"
@@ -733,7 +737,7 @@ export function ShareV2({
                 aria-busy={put.isPending || undefined}
                 onClick={invite}
               >
-                Add
+                {compact ? "Invite" : "Add"}
               </Button>
             </div>
             {invalid && (
@@ -752,7 +756,10 @@ export function ShareV2({
                 />
               </div>
             )}
-            <p className="m-0 text-[11.5px] text-muted-foreground">
+            <p
+              hidden={compact && !email}
+              className="m-0 text-[11.5px] text-muted-foreground"
+            >
               {crossInstance
                 ? sharingGuidance(outsideOff)
                 : typedOutside
@@ -819,47 +826,102 @@ export function ShareV2({
           </Notice>
         ) : null}
 
-        {/* People with access */}
-        <section className="flex flex-col gap-[8px]">
-          <div className="flex items-center justify-between gap-[8px]">
-            <span className={LABEL}>People with access</span>
-            <span className="text-[11.5px] text-muted-foreground">
-              {shareCount} {shareCount === 1 ? "person" : "people"}
-            </span>
-          </div>
-          <div className="flex flex-col gap-[10px]">
-            {/* Owner */}
-            <PersonRow
-              avatar={
-                <UserAvatar
-                  name={artifact.owner.name}
-                  email={artifact.owner.email}
-                  size={32}
-                />
-              }
-              name={artifact.owner.name ?? personName(artifact.owner)}
-              handle={artifact.owner.handle ?? null}
-              email={artifact.owner.email ?? ""}
-              line2={artifact.owner.email}
-              isYou={me?.user.id === artifact.owner.id}
-              right={<span>Owner</span>}
-            />
+        <div className={compact ? "hidden" : "contents"}>
+          {/* People with access */}
+          <section className="flex flex-col gap-[8px]">
+            <div className="flex items-center justify-between gap-[8px]">
+              <span className={LABEL}>People with access</span>
+              <span className="text-[11.5px] text-muted-foreground">
+                {shareCount} {shareCount === 1 ? "person" : "people"}
+              </span>
+            </div>
+            <div className="flex flex-col gap-[10px]">
+              {/* Owner */}
+              <PersonRow
+                avatar={
+                  <UserAvatar
+                    name={artifact.owner.name}
+                    email={artifact.owner.email}
+                    size={32}
+                  />
+                }
+                name={artifact.owner.name ?? personName(artifact.owner)}
+                handle={artifact.owner.handle ?? null}
+                email={artifact.owner.email ?? ""}
+                line2={artifact.owner.email}
+                isYou={me?.user.id === artifact.owner.id}
+                right={<span>Owner</span>}
+              />
 
-            {/* Direct shares */}
-            {(people ? (shares.data ?? []) : []).map((s) => {
-              const isGuest = s.guest === true;
-              const storedEditor = s.role === "editor";
-              const guestLine = isGuest
-                ? storedEditor
-                  ? "Guest · views until they join"
-                  : "Guest · view-only"
-                : s.name
-                  ? s.email
-                  : null;
+              {/* Direct shares */}
+              {(people ? (shares.data ?? []) : []).map((s) => {
+                const isGuest = s.guest === true;
+                const storedEditor = s.role === "editor";
+                const guestLine = isGuest
+                  ? storedEditor
+                    ? "Guest · views until they join"
+                    : "Guest · view-only"
+                  : s.name
+                    ? s.email
+                    : null;
 
-              return (
+                return (
+                  <PersonRow
+                    key={s.email}
+                    avatar={
+                      <UserAvatar
+                        name={s.name ?? null}
+                        email={s.email}
+                        size={32}
+                      />
+                    }
+                    name={s.name ?? null}
+                    handle={s.handle ?? null}
+                    email={s.email}
+                    line2={guestLine}
+                    delivery={
+                      crossInstance && !outsideOff && s.delivery ? (
+                        <Delivery row={s} />
+                      ) : undefined
+                    }
+                    showGuestTooltip={isGuest && storedEditor}
+                    right={
+                      people ? (
+                        <CompactRoleSelect
+                          label={`Role for ${s.name ?? s.email}`}
+                          value={s.role}
+                          onChange={(r) =>
+                            void roleChange
+                              .mutateAsync({ email: s.email, role: r })
+                              .catch((x) =>
+                                failShare(x, "Couldn't change role"),
+                              )
+                          }
+                          onRemove={() =>
+                            removeOnce((done) =>
+                              del.mutate(s.email, {
+                                onSettled: done,
+                                onSuccess: () =>
+                                  setShared((x) =>
+                                    x?.email === s.email ? null : x,
+                                  ),
+                                onError: (x) => fail(x, "Couldn't remove"),
+                              }),
+                            )
+                          }
+                        />
+                      ) : (
+                        <span>{shareRoleLabel(s.role)}</span>
+                      )
+                    }
+                  />
+                );
+              })}
+
+              {/* Inherited folder shares */}
+              {inheritedRows.map((s) => (
                 <PersonRow
-                  key={s.email}
+                  key={`inh:${s.email}:${s.from?.id ?? "hidden"}:${s.role}:${s.createdAt}`}
                   avatar={
                     <UserAvatar
                       name={s.name ?? null}
@@ -870,185 +932,140 @@ export function ShareV2({
                   name={s.name ?? null}
                   handle={s.handle ?? null}
                   email={s.email}
-                  line2={guestLine}
-                  delivery={
-                    crossInstance && !outsideOff && s.delivery ? (
-                      <Delivery row={s} />
-                    ) : undefined
-                  }
-                  showGuestTooltip={isGuest && storedEditor}
+                  line2={s.from ? `via ${s.from.name}` : "Inherited access"}
                   right={
-                    people ? (
-                      <CompactRoleSelect
-                        label={`Role for ${s.name ?? s.email}`}
-                        value={s.role}
-                        onChange={(r) =>
-                          void roleChange
-                            .mutateAsync({ email: s.email, role: r })
-                            .catch((x) => failShare(x, "Couldn't change role"))
-                        }
-                        onRemove={() =>
-                          removeOnce((done) =>
-                            del.mutate(s.email, {
-                              onSettled: done,
-                              onSuccess: () =>
-                                setShared((x) =>
-                                  x?.email === s.email ? null : x,
-                                ),
-                              onError: (x) => fail(x, "Couldn't remove"),
-                            }),
-                          )
-                        }
-                      />
-                    ) : (
+                    <span
+                      className="inline-flex items-center gap-[4px]"
+                      title={
+                        s.from
+                          ? `Inherited from ${s.from.name} folder`
+                          : "Inherited access"
+                      }
+                    >
+                      <Lock className="size-3.5" aria-hidden="true" />
                       <span>{shareRoleLabel(s.role)}</span>
-                    )
+                    </span>
                   }
                 />
-              );
-            })}
-
-            {/* Inherited folder shares */}
-            {inheritedRows.map((s) => (
-              <PersonRow
-                key={`inh:${s.email}:${s.from?.id ?? "hidden"}:${s.role}:${s.createdAt}`}
-                avatar={
-                  <UserAvatar name={s.name ?? null} email={s.email} size={32} />
-                }
-                name={s.name ?? null}
-                handle={s.handle ?? null}
-                email={s.email}
-                line2={s.from ? `via ${s.from.name}` : "Inherited access"}
-                right={
-                  <span
-                    className="inline-flex items-center gap-[4px]"
-                    title={
-                      s.from
-                        ? `Inherited from ${s.from.name} folder`
-                        : "Inherited access"
-                    }
-                  >
-                    <Lock className="size-3.5" aria-hidden="true" />
-                    <span>{shareRoleLabel(s.role)}</span>
-                  </span>
-                }
-              />
-            ))}
-          </div>
-
-          {foldersEnabled && people && inheritedShares.hasNextPage && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="justify-self-start"
-              disabled={inheritedShares.isFetchingNextPage}
-              onClick={() => void inheritedShares.fetchNextPage()}
-            >
-              {inheritedShares.isFetchingNextPage
-                ? "Loading…"
-                : "Load more folder access"}
-            </Button>
-          )}
-          {shares.isError && (
-            <LoadError
-              title="Couldn't load who it's shared with."
-              error={shares.error}
-              onRetry={() => void shares.refetch()}
-            />
-          )}
-          {!people && (
-            <p className="text-[11.5px] text-muted-foreground">
-              Only people who can share this artifact see who else has access.
-            </p>
-          )}
-        </section>
-
-        <div className="h-px flex-none bg-[var(--oa-divider)]" />
-
-        {/* General access + Who can comment */}
-        <section className="flex flex-col gap-[8px]">
-          <span className={LABEL}>General access</span>
-          {vis ? (
-            <div className="relative">
-              <select
-                className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12.5px] font-medium outline-none"
-                aria-label="General access"
-                value={artifact.visibility}
-                onChange={(e) => commitVisibility(e.target.value as Visibility)}
-              >
-                <option value="private" disabled={false}>
-                  Restricted (only people added)
-                </option>
-                <option value="team">Team (anyone in {install})</option>
-                <option value="public" disabled={publicOff}>
-                  Anyone with the link (Public)
-                </option>
-              </select>
-              <ChevronDown
-                className="pointer-events-none absolute right-[8px] top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
+              ))}
             </div>
-          ) : (
-            <p className="m-0 text-[12.5px]">
-              {artifact.visibility === "private"
-                ? "Restricted"
-                : artifact.visibility === "team"
-                  ? `Team (anyone in ${install})`
-                  : "Anyone with the link"}
-            </p>
-          )}
-          {conflict && <ConflictNote />}
-          {space?.publicLinks === false && (
-            <p className="m-0 text-[11.5px] text-muted-foreground">
-              Sharing by link is off for {space.name}. A space manager can turn
-              it on.
-            </p>
-          )}
 
-          {/* Who can comment (compact dropdown) */}
-          {artifact.comments !== undefined && (
-            <>
-              <span className={`${LABEL} mt-[6px]`}>Who can comment</span>
+            {foldersEnabled && people && inheritedShares.hasNextPage && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="justify-self-start"
+                disabled={inheritedShares.isFetchingNextPage}
+                onClick={() => void inheritedShares.fetchNextPage()}
+              >
+                {inheritedShares.isFetchingNextPage
+                  ? "Loading…"
+                  : "Load more folder access"}
+              </Button>
+            )}
+            {shares.isError && (
+              <LoadError
+                title="Couldn't load who it's shared with."
+                error={shares.error}
+                onRetry={() => void shares.refetch()}
+              />
+            )}
+            {!people && (
+              <p className="text-[11.5px] text-muted-foreground">
+                Only people who can share this artifact see who else has access.
+              </p>
+            )}
+          </section>
+
+          <div className="h-px flex-none bg-[var(--oa-divider)]" />
+
+          {/* General access + Who can comment */}
+          <section className="flex flex-col gap-[8px]">
+            <span className={LABEL}>General access</span>
+            {vis ? (
               <div className="relative">
                 <select
                   className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12.5px] font-medium outline-none"
-                  aria-label="Who can comment"
-                  value={commentCurrent}
-                  disabled={!vis}
-                  onChange={(e) => {
-                    const opt = commentOptions.find(
-                      (o) => o.value === e.target.value,
-                    );
-                    if (opt) save(opt.patch);
-                  }}
+                  aria-label="General access"
+                  value={artifact.visibility}
+                  onChange={(e) =>
+                    commitVisibility(e.target.value as Visibility)
+                  }
                 >
-                  {commentOptions.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
+                  <option value="private" disabled={false}>
+                    Restricted (only people added)
+                  </option>
+                  <option value="team">Team (anyone in {install})</option>
+                  <option value="public" disabled={publicOff}>
+                    Anyone with the link (Public)
+                  </option>
                 </select>
                 <ChevronDown
                   className="pointer-events-none absolute right-[8px] top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
                   aria-hidden="true"
                 />
               </div>
-            </>
-          )}
-        </section>
+            ) : (
+              <p className="m-0 text-[12.5px]">
+                {artifact.visibility === "private"
+                  ? "Restricted"
+                  : artifact.visibility === "team"
+                    ? `Team (anyone in ${install})`
+                    : "Anyone with the link"}
+              </p>
+            )}
+            {conflict && <ConflictNote />}
+            {space?.publicLinks === false && (
+              <p className="m-0 text-[11.5px] text-muted-foreground">
+                Sharing by link is off for {space.name}. A space manager can
+                turn it on.
+              </p>
+            )}
 
-        {/* Readable Link (#4296) */}
-        {slugEnabled && <ReadableLink artifact={artifact} />}
+            {/* Who can comment (compact dropdown) */}
+            {artifact.comments !== undefined && (
+              <>
+                <span className={`${LABEL} mt-[6px]`}>Who can comment</span>
+                <div className="relative">
+                  <select
+                    className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12.5px] font-medium outline-none"
+                    aria-label="Who can comment"
+                    value={commentCurrent}
+                    disabled={!vis}
+                    onChange={(e) => {
+                      const opt = commentOptions.find(
+                        (o) => o.value === e.target.value,
+                      );
+                      if (opt) save(opt.patch);
+                    }}
+                  >
+                    {commentOptions.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    className="pointer-events-none absolute right-[8px] top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                </div>
+              </>
+            )}
+          </section>
 
-        {/* Interactive Page Permissions (HTML only) */}
-        <InteractivePermissions
-          artifact={artifact}
-          usedCaps={usedCaps}
-          disabled={!vis}
-          onSave={save}
-        />
+          {/* Readable Link (#4296) */}
+          {slugEnabled && <ReadableLink artifact={artifact} />}
+
+          {/* Interactive Page Permissions (HTML only) */}
+          <InteractivePermissions
+            artifact={artifact}
+            usedCaps={usedCaps}
+            disabled={!vis}
+            onSave={save}
+          />
+        </div>
       </div>
 
       {/* Sticky bottom footer */}

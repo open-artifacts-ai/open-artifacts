@@ -26,7 +26,7 @@ import {
 } from "@oa/ui/shadcn";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { Lock } from "lucide-react";
+import { Link, Lock } from "lucide-react";
 import { useId, useState } from "react";
 import { useAddListens } from "../../api/agentAsks";
 import { useAuthProviders } from "../../api/auth";
@@ -78,16 +78,6 @@ import {
   WORKSPACE_ONLY_ADMIN,
   workspaceOnlyNote,
 } from "./shareRoles";
-
-function ShareV2Wrapper({
-  artifact,
-  usedCaps,
-}: {
-  artifact: ArtifactSummary;
-  usedCaps?: ReadonlySet<keyof Capabilities>;
-}) {
-  return <ShareV2 artifact={artifact} usedCaps={usedCaps} />;
-}
 
 const VIS: Visibility[] = ["private", "team", "public"];
 /**
@@ -268,7 +258,9 @@ function RoleSelect({
 export function Share({
   artifact,
   usedCaps,
+  compact = false,
 }: {
+  compact?: boolean;
   artifact: ArtifactSummary;
   /** #3037: the live data boxes this page's code has used (the frame's calls). */
   usedCaps?: ReadonlySet<keyof Capabilities>;
@@ -276,9 +268,9 @@ export function Share({
   const panelV2 = useFlag("share.panel_v2");
   const attachmentsOn = useFlag("artifacts.attachments");
   const inner = panelV2 ? (
-    <ShareV2Wrapper artifact={artifact} usedCaps={usedCaps} />
+    <ShareV2 compact={compact} artifact={artifact} usedCaps={usedCaps} />
   ) : (
-    <ShareV1 artifact={artifact} usedCaps={usedCaps} />
+    <ShareV1 compact={compact} artifact={artifact} usedCaps={usedCaps} />
   );
   return (
     <>
@@ -291,7 +283,9 @@ export function Share({
 function ShareV1({
   artifact,
   usedCaps,
+  compact = false,
 }: {
+  compact?: boolean;
   artifact: ArtifactSummary;
   usedCaps?: ReadonlySet<keyof Capabilities>;
 }) {
@@ -594,7 +588,7 @@ function ShareV1({
     <div className="oa-share flex flex-col gap-[var(--oa-space-4)]">
       {/* #189/#193: toggle, helper text 8px below, then the action row 16px
           after it. The accent marks the chosen visibility. */}
-      <section>
+      <section hidden={compact}>
         <h3 id="oa-share-vis" className={H3}>
           General access
         </h3>
@@ -693,7 +687,7 @@ function ShareV1({
         )}
       </section>
 
-      {slugEnabled && (
+      {!compact && slugEnabled && (
         <section>
           <ReadableLink artifact={artifact} />
         </section>
@@ -704,7 +698,7 @@ function ShareV1({
       )}
       {people && (
         <section>
-          <h3 className={H3}>Add people</h3>
+          {!compact && <h3 className={H3}>Add people</h3>}
           <form
             className="flex flex-wrap items-center gap-[var(--oa-space-2)]"
             noValidate
@@ -716,25 +710,27 @@ function ShareV1({
             <Input
               type="email"
               aria-label="Email"
-              placeholder="name@example.com"
+              placeholder={compact ? "Invite by email…" : "name@example.com"}
               value={email}
               aria-invalid={invalid}
-              className={`basis-full ${CONTROL} md:${TEXT}`}
+              className={`${compact && !email ? "min-w-0 flex-1" : "basis-full"} ${CONTROL} md:${TEXT}`}
               onChange={(e) => {
                 setEmail(e.target.value);
                 setInvalid(false);
               }}
             />
-            <RoleSelect label="Invite role" value={pick} onChange={setRole} />
+            {(!compact || email) && (
+              <RoleSelect label="Invite role" value={pick} onChange={setRole} />
+            )}
             <Button
               type="submit"
-              variant="outline"
+              variant={compact ? "default" : "outline"}
               size="sm"
               className={CONTROL}
               disabled={put.isPending}
               aria-busy={put.isPending || undefined}
             >
-              Add
+              {compact ? "Invite" : "Add"}
             </Button>
           </form>
           {invalid && (
@@ -777,7 +773,10 @@ function ShareV1({
               {outsideNote}
             </p>
           )}
-          <p className={`mt-[var(--oa-space-3)] ${MUTED}`}>
+          <p
+            hidden={compact && !email}
+            className={`mt-[var(--oa-space-3)] ${MUTED}`}
+          >
             {crossInstance
               ? sharingGuidance(outsideOff)
               : sends
@@ -787,7 +786,7 @@ function ShareV1({
         </section>
       )}
 
-      <section>
+      <section hidden={compact && !shared}>
         {shared && cantSignIn === "workspace_only" ? (
           // #2590: a note, not a warning: the share is saved and works if
           // the address is a Google account; the link is worth sending.
@@ -863,6 +862,8 @@ function ShareV1({
             </div>
           )
         )}
+      </section>
+      <section hidden={compact}>
         <h3 className={H3}>People</h3>
         <ul className="flex flex-col gap-[var(--oa-space-2)] p-0">
           <li className={PERSON}>
@@ -1035,13 +1036,13 @@ function ShareV1({
       </section>
 
       {/* Absent: a server without comments (older than #1496). */}
-      {artifact.comments !== undefined && (
+      {!compact && artifact.comments !== undefined && (
         <section>
           <CommentsChoice artifact={artifact} disabled={!vis} onSave={save} />
         </section>
       )}
 
-      <section>
+      <section hidden={compact}>
         <h3 className={H3}>Live data</h3>
         {/* #3037: usage marks only where a page's own code runs. */}
         {CAPS.map(([k, label, hint]) => {
@@ -1126,10 +1127,10 @@ function ShareV1({
       <Button
         variant="outline"
         size="sm"
-        className={`w-full ${CONTROL}`}
+        className={compact ? "self-start h-7 text-xs" : `w-full ${CONTROL}`}
         onClick={copy}
       >
-        Copy link
+        {compact && <Link size={13} />}Copy link
       </Button>
     </div>
   );

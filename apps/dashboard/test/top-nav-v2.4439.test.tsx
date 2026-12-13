@@ -142,15 +142,15 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     const bar1 = await waitForSelector("[data-topnav-bar1]");
     const bar2 = await waitForSelector("[data-topnav-bar2]");
 
-    // Bar 1: nested folder breadcrumbs left (no duplicate title), Version + Full screen furthest right.
+    // Bar 1: nested folder breadcrumbs left (no duplicate title), navigation only.
     expect(within(bar1).getByText("Open Artifacts")).toBeInTheDocument();
     expect(within(bar1).getByText("Library")).toBeInTheDocument();
     expect(within(bar1).getByText("Engineering")).toBeInTheDocument();
     expect(within(bar1).getByText("Q4 Specs")).toBeInTheDocument();
     expect(within(bar1).queryByText(TITLE)).toBeNull();
-    expect(bar1.querySelector("[data-versions-chip]")).not.toBeNull();
+    expect(bar1.querySelector("[data-versions-chip]")).toBeNull();
     expect(
-      within(bar1).getByRole("link", { name: "Open full screen" }),
+      within(bar2).getByRole("link", { name: "Open full screen" }),
     ).toBeInTheDocument();
 
     // Bar 2: title + Share + Comments + More right, no duplicate Version or Full screen.
@@ -166,14 +166,14 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     expect(bar2.querySelector("[data-versions-chip]")).toBeNull();
   });
 
-  it("dynamic handoff (#4066) in TopNavV2: single ask pill moves between Comments column and Bar 2 with zero duplication", async () => {
+  it("dynamic handoff (#4066) in TopNavV2: single ask pill moves between Comments shelf and Bar 2 with zero duplication", async () => {
     mockFlags(true);
     mockAskThread();
     mount(viewerPath(OWNED));
 
     const bar2 = await waitForSelector("[data-topnav-bar2]");
 
-    // Initially Comments column is closed -> single pill appears in Bar 2.
+    // Initially Comments shelf is closed -> single pill appears in Bar 2.
     const barPill = await within(bar2).findByRole(
       "button",
       { name: "1 ask for you" },
@@ -181,10 +181,16 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
     );
     expect(document.querySelectorAll("[data-asks-for-you]")).toHaveLength(1);
 
-    // Click Bar 2 pill -> opens Comments column and hands pill off to column header (still 1 pill).
+    // Click Bar 2 pill -> opens Comments shelf and hands pill off to column header (still 1 pill).
     fireEvent.click(barPill);
-    const col = await screen.findByRole("complementary", { name: "Comments" });
-    await within(col).findByRole("button", { name: "1 ask for you" });
+    const col = await screen.findByRole("complementary", {
+      name: "Side panel",
+    });
+    const filter = await within(col).findByRole("button", { name: "Asks (1)" });
+    expect(within(col).getAllByRole("tablist")).toHaveLength(1);
+    expect(within(col).queryByRole("tab", { name: "Decisions" })).toBeNull();
+    fireEvent.click(filter);
+    expect(filter).toHaveAttribute("aria-pressed", "true");
     await waitFor(() => {
       expect(
         within(bar2).queryByRole("button", { name: "1 ask for you" }),
@@ -192,7 +198,7 @@ describe("Viewer 2-Bar Top Nav (#4439) and Single-Placement Ask Pill (#4066)", (
       expect(document.querySelectorAll("[data-asks-for-you]")).toHaveLength(1);
     });
 
-    // Close Comments column -> pill hands back to Bar 2 (still exactly 1 pill).
+    // Close Comments shelf -> pill hands back to Bar 2 (still exactly 1 pill).
     fireEvent.click(within(bar2).getByRole("button", { name: /^Comments/ }));
     await within(bar2).findByRole("button", { name: "1 ask for you" });
     expect(document.querySelectorAll("[data-asks-for-you]")).toHaveLength(1);

@@ -2890,6 +2890,7 @@ function AsksForYou({
 
 /** The list, header and composers: one body for the column, panel tab and sheet. */
 export function CommentsBody({
+  flat = false,
   textFormat = true,
   /** Grow to fill the surface. Off in the phone sheet's short height, where the
       action row's outlet follows the list as a sibling (#1711). */
@@ -2901,6 +2902,7 @@ export function CommentsBody({
   /** Reports the exact comment threads currently displayed in the rail. */
   onDisplayedThreads,
 }: {
+  flat?: boolean;
   heading?: boolean;
   textFormat?: boolean;
   grow?: boolean;
@@ -2929,6 +2931,13 @@ export function CommentsBody({
   }, [api.threads, docSuggestions, suggestions, resolvedSuggestions]);
   // Standalone comments exclude only threads actually paired onto a suggestion card.
   const isStandalone = (t: CommentThread) => !pairedThreadIds.has(t.id);
+  const [asksOnly, setAsksOnly] = useState(false);
+  const askIds = useMemo(
+    () => new Set(asksForMe([...api.ordered, ...api.orphans])),
+    [api.ordered, api.orphans],
+  );
+  const filter =
+    flat && api.showResolved ? "resolved" : asksOnly ? "asks" : "all";
   const lastRailRevealTick = useRef(api.revealed.tick);
   useEffect(() => {
     if (api.revealed.tick === lastRailRevealTick.current) return;
@@ -2938,6 +2947,11 @@ export function CommentsBody({
     }
     if (!api.threads.some((t) => t.id === api.revealed.id)) return;
     lastRailRevealTick.current = api.revealed.tick;
+    if (flat) {
+      const target = api.threads.find((t) => t.id === api.revealed.id);
+      if (!askIds.has(api.revealed.id)) setAsksOnly(false);
+      api.setShowResolved(target?.status === "resolved");
+    }
     const isPaired = pairedThreadIds.has(api.revealed.id);
     if (
       (railFilter === "suggestions" && !isPaired) ||
@@ -2946,6 +2960,9 @@ export function CommentsBody({
       setRailFilter("all");
     }
   }, [
+    flat,
+    askIds,
+    api.setShowResolved,
     api.revealed.id,
     api.revealed.tick,
     api.threads,
@@ -2954,6 +2971,7 @@ export function CommentsBody({
   ]);
   const showSuggestions =
     docSuggestions !== null &&
+    filter !== "asks" &&
     (railFilter === "all" || railFilter === "suggestions");
   const showComments =
     docSuggestions === null ||
@@ -2967,20 +2985,34 @@ export function CommentsBody({
     : 0;
   const resolvedCount =
     (showComments ? resolvedStandaloneCount : 0) +
-    (showSuggestions ? resolvedSuggestionsCount : 0);
-  const visible = (ts: readonly CommentThread[]) =>
-    ts.filter(
-      (t) => isStandalone(t) && (api.showResolved || t.status === "open"),
-    );
-  const ordered = visible(api.ordered);
-  const orphans = visible(api.orphans);
+    (flat || showSuggestions ? resolvedSuggestionsCount : 0);
+  // Render and mark read the same filtered set, including orphaned threads.
+  const [ordered, orphans] = useMemo(() => {
+    const visible = (t: CommentThread) =>
+      !pairedThreadIds.has(t.id) &&
+      (filter === "asks"
+        ? askIds.has(t.id)
+        : filter === "resolved"
+          ? t.status === "resolved"
+          : api.showResolved || t.status === "open");
+    return [api.ordered.filter(visible), api.orphans.filter(visible)] as const;
+  }, [
+    api.ordered,
+    api.orphans,
+    api.showResolved,
+    filter,
+    askIds,
+    pairedThreadIds,
+  ]);
   const suggestionCards = useMemo(() => {
     const items: {
       suggestion: (typeof suggestions)[number];
       resolvedOutcome?: "accepted" | "rejected";
       resolvedThreadIds?: readonly string[];
     }[] = [
-      ...suggestions.map((suggestion) => ({ suggestion })),
+      ...(filter === "resolved"
+        ? []
+        : suggestions.map((suggestion) => ({ suggestion }))),
       ...(api.showResolved
         ? resolvedSuggestions.map((r) => ({
             suggestion: r.suggestion,
@@ -2991,7 +3023,7 @@ export function CommentsBody({
     ];
     items.sort((a, b) => a.suggestion.from - b.suggestion.from);
     return items;
-  }, [suggestions, resolvedSuggestions, api.showResolved]);
+  }, [suggestions, resolvedSuggestions, api.showResolved, filter]);
   const openStandaloneCount = api.threads.filter(
     (t) => t.status === "open" && isStandalone(t),
   ).length;
@@ -3027,22 +3059,8 @@ export function CommentsBody({
       }
     }
     if (showComments) {
-      for (const t of api.ordered) {
-        if (
-          !pairedThreadIds.has(t.id) &&
-          (api.showResolved || t.status === "open")
-        ) {
-          add(t);
-        }
-      }
-      for (const t of api.orphans) {
-        if (
-          !pairedThreadIds.has(t.id) &&
-          (api.showResolved || t.status === "open")
-        ) {
-          add(t);
-        }
-      }
+      for (const t of ordered) add(t);
+      for (const t of orphans) add(t);
     }
     return out;
   }, [
@@ -3052,15 +3070,13 @@ export function CommentsBody({
     api.view,
     api.openDecision,
     api.decisions,
-    api.ordered,
-    api.orphans,
-    api.showResolved,
+    ordered,
+    orphans,
     none,
     showSuggestions,
     showComments,
     suggestionCards,
     pairedThreadsByCardKey,
-    pairedThreadIds,
   ]);
   const body = useRef<HTMLDivElement>(null);
   const keep = useKeepScroll(body, api.live.arrived);
@@ -3097,7 +3113,7 @@ export function CommentsBody({
     return () => observer.disconnect();
   }, [box, onDisplayedThreads, displayedThreads]);
   useEffect(() => () => onDisplayedThreads?.([]), [onDisplayedThreads]);
-  const forMe = asksForMe([...api.ordered, ...api.orphans]);
+  const forMe = [...askIds];
   const stickyRow =
     compact && !decisions && (forMe.length > 0 || resolvedCount > 0);
   // #2118: one composer at a time: a quote open hides the whole-page box
@@ -3136,7 +3152,36 @@ export function CommentsBody({
         {api.live.announce.n % 2 ? "\u200b" : ""}
       </p>
       {tabsHeader}
-      {!decisions && docSuggestions !== null && (
+      {flat && (
+        <fieldset
+          aria-label="Filter comments"
+          data-comments-header=""
+          className="filter-pills sticky top-0 z-20 bg-[var(--oa-surface)]"
+        >
+          {(
+            [
+              ["all", "All", openStandaloneCount + suggestions.length],
+              ["asks", "Asks", askIds.size],
+              ["resolved", "Resolved", resolvedCount],
+            ] as const
+          ).map(([key, label, count]) => (
+            <button
+              key={key}
+              type="button"
+              className={key === "asks" ? "fpill warn" : "fpill"}
+              data-asks-for-you={key === "asks" && count > 0 ? "" : undefined}
+              aria-pressed={filter === key}
+              onClick={() => {
+                setAsksOnly(key === "asks");
+                api.setShowResolved(key === "resolved");
+              }}
+            >
+              {label} ({count})
+            </button>
+          ))}
+        </fieldset>
+      )}
+      {!flat && !decisions && docSuggestions !== null && (
         <SuggestionRailTabs
           filter={railFilter}
           onFilter={setRailFilter}
@@ -3144,7 +3189,7 @@ export function CommentsBody({
           commentsCount={openStandaloneCount}
         />
       )}
-      {!decisions && (forMe.length > 0 || resolvedCount > 0) && (
+      {!flat && !decisions && (forMe.length > 0 || resolvedCount > 0) && (
         // #2486: with no band in the compact panel this row sticks, so the
         // asks pill stays in reach; it is the header the scroll code steps under.
         <div
@@ -3191,7 +3236,13 @@ export function CommentsBody({
           to survive a pin tap, and dragging the sheet up brings the box back. */}
       <div
         hidden={draftOpen || decisions}
-        className={short || draftOpen || decisions ? "hidden" : "contents"}
+        className={
+          short || draftOpen || decisions
+            ? "hidden"
+            : flat
+              ? "order-last mt-auto border-t border-[var(--oa-divider)] pt-2"
+              : "contents"
+        }
       >
         {api.canComment ? (
           <NoteComposer api={api} />
@@ -3200,9 +3251,11 @@ export function CommentsBody({
         )}
       </div>
       <div
-        role="tabpanel"
-        id={`oa-panel-${api.view}`}
-        aria-labelledby={`oa-tab-${api.view}`}
+        {...(!flat && {
+          role: "tabpanel",
+          id: `oa-panel-${api.view}`,
+          "aria-labelledby": `oa-tab-${api.view}`,
+        })}
         className="contents"
       >
         {api.error != null && !api.threads.length ? (
@@ -3226,6 +3279,14 @@ export function CommentsBody({
             api={api}
             renderThread={(t) => <ThreadCard key={t.id} t={t} api={api} />}
           />
+        ) : flat &&
+          filter !== "all" &&
+          !ordered.length &&
+          !orphans.length &&
+          !(showSuggestions && suggestionCards.length) ? (
+          <p className={`${TXT} ${MUTED}`}>
+            {filter === "asks" ? "No asks for you." : "No resolved comments."}
+          </p>
         ) : none ? (
           <p className={`${TXT} ${MUTED}`}>
             {api.pinFormat === "image" && api.canComment
