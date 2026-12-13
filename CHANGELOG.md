@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.478.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.0...v0.478.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** use official Open Artifacts Dock, taskbar and tray icons ([#4646](https://github.com/open-artifacts-ai/open-artifacts/issues/4646)) ([44d91b1](https://github.com/open-artifacts-ai/open-artifacts/commit/44d91b113e1f1f5764a32f8a718c014aa6c75d5b))
+
 ## [0.478.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.477.0...v0.478.0) (2026-12-13)
 
 
