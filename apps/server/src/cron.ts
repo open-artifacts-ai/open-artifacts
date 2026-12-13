@@ -1,5 +1,5 @@
 import { planOf } from "@oa/shared";
-import { withBrokerProps } from "./auth/broker-transport.js";
+import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
 import { usageTick } from "./billing/creators.js";
@@ -214,7 +214,7 @@ async function run(
       // Hosted: the membership index (cloud #849 Slice 3): the outbox, then
       // the daily full sync. Inert without the LOGIN gate and its keys; never throws.
       ctx.waitUntil(memberIndexTick(env));
-      ctx.waitUntil(drainSharing(env));
+      if (sharingGate()) ctx.waitUntil(drainSharing(env));
       const fed = await feedSync(env);
       if (fed === "fed" || fed === "mint_failed")
         logInfo("system_job", { job: "directory-sync", state: fed });
