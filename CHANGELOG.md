@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.483.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.482.1...v0.483.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** supervise the bundled bus and connect AI apps safely (Wave 2 A3) ([#4691](https://github.com/open-artifacts-ai/open-artifacts/issues/4691)) ([338202f](https://github.com/open-artifacts-ai/open-artifacts/commit/338202fcce52d2d6752fcfb4b98d9243f23f3650))
+
 ## [0.482.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.482.0...v0.482.1) (2026-12-13)
 
 
