@@ -134,9 +134,9 @@ export const RESUME_CRON = "oa:resume";
  * system job instead (above); an unknown one is refused (rejects, runs
  * nothing).
  * Self-host (O1): Workers Free allows 5 cron triggers per account, so an
- * install has one, RECOVERY_CRON (every 2 min): each tick runs the lost
- * index and thumbnail sweep, and a tick in the daily slot (03:17 up to 03:30
- * UTC) runs the daily work once that UTC day. DAILY_CRON on self-host claims
+ * install has one, RECOVERY_CRON (every 2 min). One tick in the daily slot
+ * (03:17 up to 03:30 UTC) runs the daily work once that UTC day, replacing
+ * recovery on that tick on Free. DAILY_CRON on self-host claims
  * the same day (claimDaily), so an install still on DAILY_CRON alone runs it
  * daily and one with both triggers runs it once, whichever fires first.
  * Hosted DAILY_CRON (the scheduler's nightly call) runs it every call. Any
@@ -268,7 +268,13 @@ async function run(
   }
   if (event.cron === RECOVERY_CRON) {
     const at = event.scheduledTime ?? Date.now();
-    // Every tick: the bounded, windowed lost index and thumbnail sweep (two
+    if (inDailySlot(at) && (await claimDaily(env, at))) {
+      daily(env, ctx, Date.now(), false, "slot");
+      // Daily work can use 49 of Free's 50 D1 queries. Even idle recovery
+      // needs at least three, so leave it to the next tick on Free.
+      if (planOf(env.PLAN) === "free") return;
+    }
+    // The bounded, windowed lost index and thumbnail sweep (two
     // indexed reads when there is nothing to recover).
     ctx.waitUntil(
       sweepLostIndexJobs(env, at, "tick").catch((e) =>
@@ -287,8 +293,6 @@ async function run(
         .catch((e) => logError("cron_task_failed", e))
         .then(() => firstCommentTick(env)),
     );
-    if (!inDailySlot(at) || !(await claimDaily(env, at))) return;
-    daily(env, ctx, Date.now(), false, "slot");
     return;
   }
   if (env.HOSTED === "1") {
