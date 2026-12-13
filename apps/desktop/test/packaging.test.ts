@@ -637,6 +637,8 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
       const host = process.arch === "x64" ? "x86_64" : "arm64";
       expect(readMacBinaryArchs(process.execPath)).toContain(host);
     },
+    // The first lipo invocation on a cold macOS runner can take over 5s.
+    20_000,
   );
 
   it("imports every Node built-in the packaged macOS smoke test calls", async () => {
