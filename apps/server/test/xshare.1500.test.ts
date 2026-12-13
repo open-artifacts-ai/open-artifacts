@@ -7,7 +7,7 @@ import {
   sharingNonce,
   signSharing,
 } from "@oa/auth-core/sharing";
-import { newId } from "@oa/shared";
+import { MeSchema, newId, R } from "@oa/shared";
 import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { withBrokerProps } from "../src/auth/broker-transport.js";
@@ -26,6 +26,7 @@ import {
   login,
 } from "./helpers.js";
 
+const homeUrl = "https://signup.open-artifacts-staging.app/sharing";
 const origin = "https://bob.example.net";
 const issuer = "https://alice.example.com";
 const app = createApp();
@@ -57,7 +58,8 @@ async function fixture() {
   let home = true;
   const requests: string[] = [];
   const notes: ShareNote[] = [];
-  const props = {
+  const props: Record<string, unknown> = {
+    SHARING_HOME_URL: homeUrl,
     SHARING: {
       fetch: async (req: Request) => {
         const path = new URL(req.url).pathname;
@@ -101,6 +103,16 @@ async function fixture() {
   };
   const deliver = (n: ShareNote, verified = true) =>
     withBrokerProps({ props }, () => receiveNote(e, n, verified));
+  const me = async () => {
+    const response = await app.fetch(
+      new Request(origin + R.me, { headers: { cookie } }),
+      e,
+      createTrackedExecutionContext(props),
+    );
+    await drainPendingWaitUntil();
+    expect(response.status).toBe(200);
+    return MeSchema.parse(await response.json()).instance;
+  };
   const api = async (
     path: string,
     method = "GET",
@@ -152,6 +164,7 @@ async function fixture() {
     requests,
     deliver,
     api,
+    me,
     items,
     move: () => {
       home = false;
@@ -160,6 +173,42 @@ async function fixture() {
 }
 
 describe("#1500 hosted tenant", () => {
+  it("requires a live home capability in addition to the sharing relay (#4680)", async () => {
+    const { api, props, me, items, e } = await fixture();
+    const confirm = async () =>
+      (
+        await api("home/confirm", "POST", {
+          installId: "i123456789ab",
+          generation: 1,
+        })
+      ).status;
+    for (const url of [
+      undefined,
+      true,
+      "https://signup.open-artifacts.app.evil.test/sharing",
+      "javascript:alert(1)",
+    ]) {
+      props.SHARING_HOME_URL = url;
+      expect((await me()).sharingHomeUrl).toBeUndefined();
+      expect(await confirm()).toBe(404);
+    }
+    expect(await items()).toEqual([]);
+    props.SHARING_HOME_URL = homeUrl;
+    expect((await me()).sharingHomeUrl).toBe(homeUrl);
+    expect(await confirm()).toBe(204);
+    const relay = props.SHARING;
+    delete props.SHARING;
+    expect((await me()).sharingHomeUrl).toBeUndefined();
+    expect(await confirm()).toBe(404);
+    props.SHARING = relay;
+    e.FLAG_OVERRIDES = "sharing.cross_instance=false";
+    expect((await me()).sharingHomeUrl).toBeUndefined();
+    expect(await confirm()).toBe(404);
+    e.FLAG_OVERRIDES = "sharing.cross_instance=true";
+    e.HOSTED = "0";
+    expect((await me()).sharingHomeUrl).toBeUndefined();
+    expect(await confirm()).toBe(404);
+  });
   it("hides disabled routes even from sessions and rejects cross-origin mutations", async () => {
     const { e, api, note, deliver, items } = await fixture();
     e.FLAG_OVERRIDES = "sharing.cross_instance=false";

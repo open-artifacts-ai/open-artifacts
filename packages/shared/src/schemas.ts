@@ -1811,6 +1811,8 @@ export const MeSchema = z.object({
     hosted: z.boolean().optional(),
     /** Stored outside-sharing policy during the cross-instance rollout. */
     outsideSharing: z.boolean().optional(),
+    /** Present only when the hosted sharing home can be managed by this user. */
+    sharingHomeUrl: z.url({ protocol: /^https$/ }).optional(),
     /** Hosted billing tier; null when self-hosted. */
     tier: TierSchema.nullable().optional(),
     /** Sign-in mode and enabled providers (same data as GET AUTH.providers, ids only). */

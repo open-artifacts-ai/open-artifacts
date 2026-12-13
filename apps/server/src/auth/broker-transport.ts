@@ -51,6 +51,7 @@ type Gates = Partial<
 > & {
   loginEditable?: boolean;
   sharingProof?: unknown;
+  sharingHomeUrl?: string;
   /** The raw mcpGateway prop, unparsed: only mcp/gateway-entry.ts reads it, and parses it strictly. */
   mcpGateway?: unknown;
   /** True when a LOGIN prop of any shape is present (the gateway never sends one). */
@@ -82,7 +83,17 @@ function gatesOf(ctx: { props?: unknown } | null | undefined): Gates {
   const l = (props as Record<string, unknown>)[LOGIN_PROPS];
   if (isGate(l)) out.login = l;
   const sharing = (props as Record<string, unknown>).SHARING;
-  if (isGate(sharing)) out.sharing = sharing;
+  if (isGate(sharing)) {
+    out.sharing = sharing;
+    // Dispatch supplies this only while the signup site's /sharing route is
+    // active for this install. The relay alone can exist before that rollout.
+    const url = (props as Record<string, unknown>).SHARING_HOME_URL;
+    if (
+      url === "https://signup.open-artifacts-staging.app/sharing" ||
+      url === "https://signup.open-artifacts.app/sharing"
+    )
+      out.sharingHomeUrl = url;
+  }
   out.sharingProof = (props as Record<string, unknown>).SHARING_PROOF;
   const gw = (props as Record<string, unknown>)[MCP_GATEWAY_PROPS];
   if (gw !== undefined) out.mcpGateway = gw;
@@ -142,6 +153,7 @@ export const loginEditableProp = (): boolean =>
 /** Install-scoped dispatch capability and binding-only delivery evidence. */
 export const sharingGate = (): BrokerGate | null =>
   invocation.getStore()?.sharing ?? null;
+export const sharingHomeUrlProp = () => invocation.getStore()?.sharingHomeUrl;
 export const sharingProof = (): unknown => invocation.getStore()?.sharingProof;
 
 const bindingOf = (env: Env, which: BrokerName): Fetcher | undefined =>
