@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.479.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.479.0...v0.479.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **sharing:** hide Manage sharing home until the hosted endpoint is active ([#4681](https://github.com/open-artifacts-ai/open-artifacts/issues/4681)) ([06da92b](https://github.com/open-artifacts-ai/open-artifacts/commit/06da92baacbefa0d6a8f862cea57d1eb3f37660a))
+
 ## [0.479.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.7...v0.479.0) (2026-12-13)
 
 
