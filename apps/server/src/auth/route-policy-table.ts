@@ -174,6 +174,42 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   // #3087 slice 7: the caller's own sign-in methods; DELETE browser sessions only (handler).
   "GET /api/v1/me/sign-in-methods": { user: "the caller" },
   "DELETE /api/v1/me/sign-in-methods/:provider": { user: "the caller" },
+  "POST /api/v1/xshare/home/confirm": {
+    user: "fresh interactive session on old home",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "GET /api/v1/xshare/inbox": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "GET /api/v1/xshare/network": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "DELETE /api/v1/xshare/network/:id": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "PUT /api/v1/xshare/inbox/:id/network": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/accept": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/block": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/hide": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
+  "POST /api/v1/xshare/inbox/:id/open": {
+    user: "interactive session, own remote grants only",
+    runtimeFlag: "sharing.cross_instance",
+  },
   // #2512: the caller's own For you inbox (their open asks).
   "GET /api/v1/me/inbox": { user: "the caller" },
   // #4145: ACL-scoped GitHub-style inbox search & facets (gated behind inbox.search_v2).
