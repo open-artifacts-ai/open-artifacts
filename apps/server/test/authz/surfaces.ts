@@ -3903,6 +3903,7 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   ["DELETE /api/v1/me/inbox/filters/:id", U],
   ["POST /api/v1/me/inbox/bulk", U],
   ["GET /api/v1/me/decisions", U, [200, 404]],
+  ["GET /api/v1/desktop/feed", U, [200]],
   ["POST /api/v1/me/inbox/read", U],
   ["POST /api/v1/me/inbox/:id/later", U],
   ["POST /api/v1/me/inbox/read-all", U, [200]],

@@ -248,6 +248,7 @@ const API = [
   "putProjectLink",
   "readableParentsOf",
   "readActorMovePreviews",
+  "readAgentInboxItems",
   "readCommentThreads",
   "readDocState",
   "readInboxAskForSnoozeNotice",

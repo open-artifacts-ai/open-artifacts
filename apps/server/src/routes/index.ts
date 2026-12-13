@@ -24,6 +24,7 @@ import { mountCommentPictures } from "./comment-pictures.js";
 import { mountCommentUnsub } from "./comment-unsub.js";
 import { mountComments } from "./comments.js";
 import { mountDesktopAuth } from "./desktop-auth.js";
+import { mountDesktopFeed } from "./desktop-feed.js";
 import { mountDirectory } from "./directory.js";
 import { mountDocImages } from "./doc-images.js";
 import { mountFolders } from "./folders.js";
@@ -63,6 +64,7 @@ export function mountRoutes(app: AppType): void {
   mountShareOptout(app);
   mountMe(app);
   mountInboxSearch(app);
+  mountDesktopFeed(app);
   mountPush(app);
   mountMembers(app);
   mountSettings(app);

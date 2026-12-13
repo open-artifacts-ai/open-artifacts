@@ -50,7 +50,9 @@ import { z } from "zod";
  * stored workspace opt-ins are ignored (fail closed).
  * `app.command_palette`: the global command palette, Cmd+K / Ctrl+K, and its
  * SearchBox hint (#4513). Off, no hint and no shortcut listener mount.
- * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270).
+ * `desktop.app`: Desktop app OAuth/PKCE sign-in endpoints (`/auth/desktop/*`, #4270)
+ * and the app's feed of open asks and agent replies (`GET /api/v1/desktop/feed`).
+ * Off, both 404 (fail closed).
  * `desktop.local_sync`: Local folder sync & offline Yjs Doc persistence (#4270).
  * `library.pins`: per-user pinned artifacts at the top of each folder and the
  * Library root, plus the `?pinned=true` list (#3929). Off, the pin routes and
@@ -114,7 +116,7 @@ export const SLIDES_MANUAL_EDIT_FLAG = "slides.manual_edit" as const;
 export const ANALYTICS_MCP_TRACKING_FLAG = "analytics.mcp_tracking" as const;
 /** Runtime flag key for workspace Early Access self-enrollment (#4308). */
 export const LABS_EARLY_ACCESS_FLAG = "labs.early_access" as const;
-/** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*, #4270). */
+/** Runtime flag key for Desktop app OAuth/PKCE sign-in endpoints (/auth/desktop/*) and the app's feed (GET /api/v1/desktop/feed), #4270. */
 export const DESKTOP_APP_FLAG = "desktop.app" as const;
 /** Runtime flag key for Local folder sync & offline Yjs Doc persistence (#4270). */
 export const DESKTOP_LOCAL_SYNC_FLAG = "desktop.local_sync" as const;
