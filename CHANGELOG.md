@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.475.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.474.0...v0.475.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** enroll a bus machine at sign-in and revoke it on sign-out ([#4618](https://github.com/open-artifacts-ai/open-artifacts/issues/4618)) ([cae1c91](https://github.com/open-artifacts-ai/open-artifacts/commit/cae1c915662467bcc1ecbedc980611bca5a7507a))
+
 ## [0.474.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.473.0...v0.474.0) (2026-12-13)
 
 
