@@ -45,6 +45,7 @@ import { useCan } from "../auth/permissions";
 import { useLoginRedirect } from "../auth/redirect";
 import { useMe } from "../auth/useMe";
 import { isEmbed } from "../embed";
+import { CheckingSession } from "../handoff/Handoff";
 import { useCpuSignals } from "../layout/cpu";
 import { useDocumentTitle } from "../layout/useDocumentTitle";
 import { isMember } from "../library/MemberGetStarted";
@@ -3825,6 +3826,7 @@ function ArtifactShell({
   if (toLogin) return null;
   if (status === 404 && authed && !lost) return <NotFound />;
   if (q.error && !data) return <ErrorPanel onRetry={() => void q.refetch()} />;
+  if (!chromeless && me.status === "loading") return <CheckingSession />;
   if (!data || me.status === "loading")
     return <div className="oa-viewer" aria-busy="true" />;
   // A doc has no frame to hold on an old version: it follows the latest, so

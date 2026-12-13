@@ -30,6 +30,7 @@ import { useCanUseBus, useMachinesAccess } from "./bus/access";
 import { Machines } from "./bus/Machines";
 import { FolderView } from "./folders/FolderView";
 import { MemoryOnboarding } from "./folders/MemoryOnboarding";
+import { Preferences } from "./handoff/Handoff";
 import { InboxPage, type InboxTab } from "./inbox/InboxPage";
 import {
   type InboxUrlSearch,
@@ -234,29 +235,30 @@ function MemoryRoute() {
 }
 const memory = route("/memory", MemoryRoute);
 
-const folder = createRoute({
-  getParentRoute: () => root,
-  path: "/f/$folderId",
-  validateSearch: (s: Record<string, unknown>) => {
-    const format = FormatSchema.safeParse(s.format);
-    const view = parseLibraryView(s.view);
-    const sort =
-      s.sort === "updated" || s.sort === "created" || s.sort === "title"
-        ? s.sort
-        : undefined;
-    const audience = AudienceFilterSchema.safeParse(s.audience);
-    return {
-      ...(format.success && { format: format.data }),
-      ...(str(s.agent) && { agent: str(s.agent) }),
-      ...(audience.success && { audience: audience.data }),
-      ...(sort && { sort }),
-      ...(view && { view }),
-      // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
-      ...(s.asks === "for_me" && { asks: "for_me" as const }),
-    };
-  },
-  component: FolderRoute,
-});
+const folder = (path: string) =>
+  createRoute({
+    getParentRoute: () => root,
+    path,
+    validateSearch: (s: Record<string, unknown>) => {
+      const format = FormatSchema.safeParse(s.format);
+      const view = parseLibraryView(s.view);
+      const sort =
+        s.sort === "updated" || s.sort === "created" || s.sort === "title"
+          ? s.sort
+          : undefined;
+      const audience = AudienceFilterSchema.safeParse(s.audience);
+      return {
+        ...(format.success && { format: format.data }),
+        ...(str(s.agent) && { agent: str(s.agent) }),
+        ...(audience.success && { audience: audience.data }),
+        ...(sort && { sort }),
+        ...(view && { view }),
+        // #4339 / #4382: "Needs my answer" and full Library filters at every folder depth.
+        ...(s.asks === "for_me" && { asks: "for_me" as const }),
+      };
+    },
+    component: FolderRoute,
+  });
 
 const INBOX_TABS = new Set<InboxTab>(["needs-you", "updates", "decisions"]);
 const inbox = createRoute({
@@ -671,10 +673,12 @@ const routeTree = root.addChildren([
   // #3997, #4296: readable links. The `@` prefix keeps it off every other
   // two-segment path; the server has already gated it on artifacts.slug_urls.
   route("/@{$handle}/$slug", SlugRoute),
-  folder,
+  folder("/f/$folderId"),
+  folder("/folders/$folderId"),
   memory,
   settings.addChildren([
     gated("/settings/profile", [...ADMINS, "member"], "/", Profile),
+    gated("/settings/preferences", [...ADMINS, "member"], "/", Preferences),
     gated("/settings/notifications", [...ADMINS, "member"], "/", Notifications),
     // #2864: no passkey UI, so Security is gone; old links land on Profile.
     createRoute({

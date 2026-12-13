@@ -39,7 +39,7 @@ import { sharedSpaceName } from "../spaces/label";
 import { type DropTargetInfo, useFolderDnd } from "./FolderDndContext";
 import "./folderTree.css";
 
-const FOLDER_ROUTE_RE = /^\/f\/([^/]+)\/?$/;
+const FOLDER_ROUTE_RE = /^\/(?:f|folders)\/([^/]+)\/?$/i;
 
 /** Extracts the active folder id from the current pathname, if on `/f/:id`. */
 export function folderIdFromPath(path: string): string | undefined {

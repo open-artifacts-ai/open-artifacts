@@ -35,6 +35,7 @@ import { useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
+import { OpenInApp, useHasHandoff } from "../handoff/Handoff";
 import { toast } from "../layout/toast";
 import { AppLink } from "../library/AppLink";
 import { canMoveArtifactToFolder } from "../library/LibraryItems";
@@ -117,6 +118,7 @@ export function TopNavV2({
   gone?: boolean;
 }) {
   const phone = usePhone();
+  const handoff = useHasHandoff() && authed;
   const navigate = useNavigate();
   const router = useRouter();
   const del = useDeleteArtifact(artifact.id);
@@ -529,6 +531,7 @@ export function TopNavV2({
             className="mx-[3px] h-[15px] w-px shrink-0 bg-[var(--oa-divider)]"
             aria-hidden="true"
           />
+          {handoff && !phone && <OpenInApp title={artifact.title} />}
           {authed && <ForYouBell className="size-[26px]" />}
           {gone ? (
             <ShButton
@@ -763,7 +766,9 @@ export function TopNavV2({
         className="flex flex-col gap-1.5 border-0 border-b border-border bg-card px-3 py-2 min-[601px]:hidden"
         data-topnav-mobile=""
       >
-        <div className="flex min-w-0 items-center gap-[7px]">
+        <div
+          className={`flex min-w-0 items-center ${handoff ? "gap-[5px]" : "gap-[7px]"}`}
+        >
           {!outsider && (
             <ShButton
               variant="ghost"
@@ -775,7 +780,7 @@ export function TopNavV2({
               <ArrowLeft aria-hidden="true" className="size-4" />
             </ShButton>
           )}
-          {iconFormat && <FormatIcon format={iconFormat} />}
+          {iconFormat && !handoff && <FormatIcon format={iconFormat} />}
           {/* #4589: one EditableTitle at a time, in whichever bar shows (both are mounted; CSS hides one). */}
           {canRename && phone ? (
             <EditableTitle
@@ -790,6 +795,13 @@ export function TopNavV2({
             <h1 className="min-w-0 flex-1 truncate text-[length:14.5px] font-semibold leading-tight">
               {artifact.title}
             </h1>
+          )}
+          {handoff && (
+            <VisibilityBadge
+              visibility={artifact.visibility}
+              org={org}
+              iconOnly
+            />
           )}
           {publisher && (
             <button
@@ -811,6 +823,12 @@ export function TopNavV2({
             >
               {(publisher.person.name ?? "?")[0].toUpperCase()}
             </button>
+          )}
+          {phone && handoff && !editingTitle && (
+            <>
+              <OpenInApp title={artifact.title} />
+              <ForYouBell className="size-[26px]" />
+            </>
           )}
         </div>
         <div className="flex items-center justify-between gap-1.5">
@@ -925,7 +943,9 @@ export function TopNavV2({
                 )}
               </DropdownMenuContent>
             </DropdownMenu>
-            {authed && <ForYouBell className="size-[26px]" />}
+            {authed && !(phone && handoff) && (
+              <ForYouBell className="size-[26px]" />
+            )}
             {!authed && (
               <ShButton
                 asChild

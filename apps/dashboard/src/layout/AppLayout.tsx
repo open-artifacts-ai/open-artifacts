@@ -78,6 +78,7 @@ import {
 import { useMemoryPendingCount } from "./useMemoryPendingCount";
 import "../folders/folderTree.css";
 import { ForYouBell, NotificationOpen } from "../foryou/ForYou";
+import { Handoff, OpenInApp } from "../handoff/Handoff";
 import { LibraryContextMenuProvider } from "../library/ContextMenu";
 import {
   CreateArtifactMenu,
@@ -151,7 +152,9 @@ const publicRoute = (raw: string) => {
 export function AppLayout() {
   return (
     <>
-      <Layout />
+      <Handoff>
+        <Layout />
+      </Handoff>
       <Toaster />
       {/* #4513: Cmd+K / Ctrl+K, only while app.command_palette is on. */}
       <PaletteHost />
@@ -1044,6 +1047,7 @@ function TopBar({ me }: { me: Me | null }) {
         }}
       >
         <PlanChip me={me} />
+        <OpenInApp />
         <ForYouBell />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

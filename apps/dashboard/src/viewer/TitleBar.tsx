@@ -53,6 +53,7 @@ import { ownAccessLabel, useCan, useHosted } from "../auth/permissions";
 import { FolderMoveDialog } from "../folders/FolderMoveDialog";
 import { ForYouBell } from "../foryou/ForYou";
 import { useMuteToggle } from "../foryou/muteToggle";
+import { OpenInApp, useHasHandoff } from "../handoff/Handoff";
 import { toast } from "../layout/toast";
 import { canMoveArtifactToFolder } from "../library/LibraryItems";
 import { ConfirmDialog } from "../settings/ConfirmDialog";
@@ -486,6 +487,7 @@ export function TitleBar({
 }) {
   const narrow = useNarrow();
   const phone = usePhone();
+  const handoff = useHasHandoff() && authed;
   const navigate = useNavigate();
   const router = useRouter();
   // #2503: the one-row bar gives way in steps before the title drops below ~10 characters.
@@ -604,6 +606,7 @@ export function TitleBar({
       !!docMode,
       !!inlineEdit,
       titleEditing,
+      handoff,
       authed,
     ].join("|"),
   );
@@ -630,6 +633,7 @@ export function TitleBar({
       !!docMode,
       !!inlineEdit,
       editingTitle,
+      handoff,
       authed,
     ].join("|"),
   );
@@ -855,7 +859,7 @@ export function TitleBar({
             <ArrowLeft aria-hidden="true" className="size-4" />
           </ShButton>
         )}
-        {iconFormat && (
+        {iconFormat && !(phone && handoff) && (
           <FormatIcon
             format={iconFormat}
             decorative={iconFormat === "slides"}
@@ -1019,6 +1023,12 @@ export function TitleBar({
               if (!versionsOpen) onVersions();
             }}
           />
+        )}
+        {phone && handoff && !titleEditing && (
+          <>
+            <OpenInApp title={artifact.title} />
+            <ForYouBell className="size-8" />
+          </>
         )}
         {!hideCompactPills && phone && docMode && (
           <div className="ml-auto flex flex-none items-center">{docMode}</div>
@@ -1288,7 +1298,8 @@ export function TitleBar({
           </ShButton>
         )}
         {/* #2512: the bell on every screen, last in the bar, at the bar's height. */}
-        {authed && <ForYouBell className="size-8" />}
+        {handoff && !phone && <OpenInApp title={artifact.title} />}
+        {authed && !(phone && handoff) && <ForYouBell className="size-8" />}
       </div>
       <ConfirmDialog
         open={confirm}
