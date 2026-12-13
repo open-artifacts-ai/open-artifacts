@@ -13,6 +13,7 @@ import {
 import { stmt } from "../db/stmt.js";
 import type { Env } from "../env.js";
 import { runtimeFlags } from "../flags/index.js";
+import { appOrigin } from "../http/errors.js";
 import { logInfo, logWarn } from "../log.js";
 import { getUsers } from "./users.js";
 import { b64u } from "./web-push.js";
@@ -143,16 +144,29 @@ export const apnsHost = (environment: string): string =>
     ? "api.sandbox.push.apple.com"
     : "api.push.apple.com";
 
-/** The APNs body for a notification: the same text and link as Web Push. */
-export function apnsBody(payload: PushPayload): string {
+export type ApnsPayload = PushPayload & {
+  approval?: { commentId: string; optionId: string; question: string };
+};
+
+/** Only the server origin and public enrollment id bind a relative link.
+ * No APNs device token, PAT, or cookie travels in the notification. */
+export function apnsBody(
+  payload: ApnsPayload,
+  workspace: string,
+  deviceId: string,
+): string {
   return JSON.stringify({
     aps: {
       alert: { title: payload.title, body: payload.body },
       sound: "default",
-      "thread-id": payload.tag,
+      "thread-id": `${deviceId}:${payload.tag}`,
+      ...(payload.approval ? { category: "OA_ASK_APPROVAL" } : {}),
       "mutable-content": 0,
     },
+    workspace,
+    deviceId,
     url: payload.href,
+    ...(payload.approval ? { approval: payload.approval } : {}),
   });
 }
 
@@ -187,7 +201,7 @@ export function apnsTokenGone(status: number, reason: string | null): boolean {
 export async function sendApns(
   env: Env,
   device: ApnsTarget,
-  payload: PushPayload,
+  payload: ApnsPayload,
   now = Date.now(),
 ): Promise<ApnsResult> {
   const cfg = apnsConfig(env);
@@ -211,10 +225,10 @@ export async function sendApns(
           "apns-push-type": "alert",
           "apns-priority": "10",
           "apns-expiration": String(Math.floor(now / 1000) + TTL_SECONDS),
-          "apns-collapse-id": payload.tag.slice(0, 64),
+          "apns-collapse-id": `${device.id}:${payload.tag}`.slice(0, 64),
           "content-type": "application/json",
         },
-        body: apnsBody(payload),
+        body: apnsBody(payload, appOrigin(env), device.id),
       },
     );
     if (r.ok) return { status: r.status, reason: null };
@@ -296,7 +310,7 @@ export async function apnsDeviceUsers(
 export async function sendApnsRecorded(
   env: Env,
   device: ApnsTarget,
-  payload: PushPayload,
+  payload: ApnsPayload,
   now = Date.now(),
 ): Promise<{ sent: boolean; removed: boolean }> {
   const r = await sendApns(env, device, payload, now);

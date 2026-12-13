@@ -223,6 +223,27 @@ export type StoredReactionRow = {
   createdAt: string;
 };
 
+// A static "Approve" button must never guess from order, recommendation
+// or option id. Rich, multi-party and server-action cards need the page.
+export function notificationOption(ask: StoredAsk): string | undefined {
+  if (
+    ask.answer ||
+    ask.closed ||
+    ask.confirm ||
+    ask.withdrawn ||
+    ask.replacedBy ||
+    ask.shape ||
+    ask.memoryProposal ||
+    ask.options.length !== 2 ||
+    ask.options.some((o) => o.action || o.picture || o.detail)
+  )
+    return;
+  const approve = ask.options.filter(
+    (o) => o.label.toLowerCase() === "approve",
+  );
+  return approve.length === 1 ? approve[0]?.id : undefined;
+}
+
 export type StoredComment = {
   id: string;
   body: string;

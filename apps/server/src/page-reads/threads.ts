@@ -1,5 +1,6 @@
 import { type CommentReactionEmoji, stripNameControls } from "@oa/shared";
 import { and, eq, isNull } from "drizzle-orm";
+import { callerOf } from "../auth/authz.js";
 import { artifactAsks, artifacts, shares, spaces } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
@@ -10,8 +11,10 @@ import type {
   StoredList,
   StoredThread,
 } from "../runtime/comments-store.js";
+import { notificationOption } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import type { CommentStatus } from "../services/comment-rules.js";
+import { getUser } from "../services/users.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
@@ -213,6 +216,35 @@ export async function releaseAskAnswerLock(
   await runtimeStub(env, artifactId)
     .commentsAnswerRelease({ commentId, lockId })
     .catch(() => {});
+}
+
+/** After push eligibility checks, release only the explicit option id.
+ * An edited or abbreviated question cannot authorize a one-tap answer. */
+export async function apnsApprovalOption(
+  env: Env,
+  userId: string,
+  artifactId: string,
+  threadId: string,
+  commentId: string,
+  question: string,
+): Promise<string | undefined> {
+  const thread = await storeCall(() =>
+    runtimeStub(env, artifactId).commentsGet(threadId),
+  );
+  const c = thread.comments.find((c) => c.id === commentId);
+  if (
+    thread.status !== "open" ||
+    !c?.ask ||
+    c.deleted ||
+    c.editedAt ||
+    (c.ask.decider ?? c.author.ref) !== userId ||
+    c.ask.question !== question
+  )
+    return;
+  const user = await getUser(env, userId);
+  if (!user) return;
+  await recheck(env, artifactId, callerOf(user), "comments.enabled");
+  return notificationOption(c.ask);
 }
 
 /**

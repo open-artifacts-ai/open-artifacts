@@ -132,11 +132,50 @@ public actor APIClient {
   public func answerAsk(
     artifactId: String, threadId: String, commentId: String, optionId: String
   ) async throws {
-    let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments/"
-      + "\(try Self.pathSegment(threadId))/comments/\(try Self.pathSegment(commentId))/answer"
+    let path = try Self.answerPath(artifactId, threadId, commentId)
     _ = try await authenticatedRequest(
       path: path, method: "POST", body: try Self.json(["optionId": optionId])
     )
+  }
+
+  private static func answerPath(_ artifactId: String, _ threadId: String, _ commentId: String) throws -> String {
+    "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/comments/"
+      + "\(try Self.pathSegment(threadId))/comments/\(try Self.pathSegment(commentId))/answer"
+  }
+
+  /// A default tap only opens a readable page. The separate Approve action
+  /// requires a live enrollment and an unchanged interactive session and Ask.
+  public func handlePush(_ push: PushNotification) async throws -> ArtifactSummary? {
+    guard push.origin == workspace.origin,
+          let credential = try await credentialStore.load(for: workspace.origin),
+          let tokenId = credential.tokenId,
+          let session = credential.webSession, session.isValid(for: workspace) else { throw APIError.unauthorized }
+    let enrollment = PushRegistration(origin: workspace.origin, tokenId: tokenId)
+    guard enrollment.id == push.deviceId,
+          try await apnsDevices()?.items.contains(where: { $0.id == push.deviceId }) == true,
+          try await credentialStore.load(for: workspace.origin) == credential else { throw APIError.unauthorized }
+
+    guard let approval = push.approval, let thread = push.threadId else {
+      let page = try await artifact(id: push.artifactId)
+      guard page.id == push.artifactId, page.deletedAt == nil, enrollment.id == push.deviceId,
+            try await credentialStore.load(for: workspace.origin) == credential else { throw APIError.unauthorized }
+      return page
+    }
+    let (data, _) = try await authenticatedRequest(
+      path: "/api/v1/artifacts/\(try Self.pathSegment(push.artifactId))/comments", method: "GET"
+    )
+    guard try approval.matches(data, threadId: thread),
+          try await credentialStore.load(for: workspace.origin) == credential,
+          session.isValid(for: workspace), enrollment.id == push.deviceId else { throw APIError.unauthorized }
+    // Pin the original session across the read/write boundary. The server
+    // repeats eligibility checks atomically with the answer.
+    let (_, response) = try await sendRequest(
+      path: Self.answerPath(push.artifactId, thread, approval.comment), queryItems: [],
+      method: "POST", body: Self.json(["optionId": approval.option]),
+      token: credential.accessToken, session: session, notificationApproval: true
+    )
+    try mapStatusError(response.statusCode)
+    return nil
   }
 
   /// Reply in an existing thread.
@@ -388,7 +427,7 @@ public actor APIClient {
     queryItems: [URLQueryItem],
     method: String,
     body: Data?,
-    token: String, session: WorkspaceSession? = nil
+    token: String, session: WorkspaceSession? = nil, notificationApproval: Bool = false
   ) async throws -> (Data, HTTPURLResponse) {
     guard var components = URLComponents(string: "\(workspace.origin)\(path)") else {
       throw APIError.networkError("Invalid URL: \(workspace.origin)\(path)")
@@ -404,6 +443,7 @@ public actor APIClient {
     request.httpMethod = method
     if let session {
       request.setValue(session.header, forHTTPHeaderField: "Cookie")
+      if notificationApproval { request.setValue("approve", forHTTPHeaderField: "X-OA-Push-Action") }
       if method != "GET" { request.setValue("1", forHTTPHeaderField: "X-OA-Request") }
     } else {
       request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

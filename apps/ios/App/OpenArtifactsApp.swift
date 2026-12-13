@@ -46,6 +46,7 @@ struct OpenArtifactsApp: App {
   @State private var studio: StudioEnvironment?
   @State private var checkedSession = false
   @State private var router: AppRouter
+  @State private var notificationPage: ReaderTarget?
   private let credentialStore: any CredentialStore
 
   init() {
@@ -81,7 +82,7 @@ struct OpenArtifactsApp: App {
         } else if let signIn = demoSignIn {
           signIn
         } else if let studio {
-          TabShell(initialScreen: initialScreen)
+          TabShell(initialScreen: initialScreen, notificationPage: notificationPage)
             .environment(studio)
             .id(ObjectIdentifier(studio))
         } else if !checkedSession {
@@ -113,6 +114,16 @@ struct OpenArtifactsApp: App {
         }
       }
       .tint(OA.accent)
+      .task(id: checkedSession ? PushRouter.shared.destination?.id : nil) {
+        guard checkedSession, let tap = PushRouter.shared.destination,
+              let ws = await workspaceStore.all.first(where: { $0 == tap.workspace }) else { return }
+        let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
+        guard await client.registeredApnsDeviceId() == tap.deviceId, !Task.isCancelled else { return }
+        await workspaceStore.switchTo(id: ws.id)
+        guard !Task.isCancelled else { return }
+        await restoreSession(reload: false, tap: tap)
+        if PushRouter.shared.destination?.id == tap.id { PushRouter.shared.destination = nil }
+      }
       .task {
         guard !LaunchOptions.demoMode, studio == nil else { return }
         await restoreSession()
@@ -175,7 +186,7 @@ struct OpenArtifactsApp: App {
 
   /// Open the active workspace if it has a stored credential.
   @MainActor
-  private func restoreSession(reload: Bool = true) async {
+  private func restoreSession(reload: Bool = true, tap: PushRouter.Destination? = nil) async {
     if reload { await workspaceStore.load() }
     defer { checkedSession = true }
     guard let ws = await workspaceStore.active,
@@ -185,6 +196,12 @@ struct OpenArtifactsApp: App {
       return
     }
     let client = APIClient(workspace: ws.address, credentialStore: credentialStore)
+    notificationPage = nil
+    if let tap {
+      guard ws == tap.workspace, await client.registeredApnsDeviceId() == tap.deviceId,
+            !Task.isCancelled else { return }
+      notificationPage = tap.target
+    }
     let origin = ws.address.origin
     let env = StudioEnvironment(
       source: client,
@@ -194,6 +211,11 @@ struct OpenArtifactsApp: App {
       thumbnailLoader: ThumbnailLoader(client: client)
     )
     env.showWorkspacesAction = { [router] in router.switcherShown = true }
+    if notificationPage != nil {
+      router.switcherShown = false
+      router.addingWorkspace = false
+      env.tab = .library
+    }
     studio = env
     await PushRegistrar.shared.refreshEnrollment(client)
   }
@@ -240,7 +262,7 @@ struct TabShell: View {
   private let initialScreen: String
   private let libraryPath: [StudioRoute]
 
-  init(initialScreen: String) {
+  init(initialScreen: String, notificationPage: ReaderTarget?) {
     self.initialScreen = initialScreen
     switch initialScreen {
     case let screen where screen.hasPrefix("folder") && LaunchOptions.demoMode:
@@ -268,7 +290,7 @@ struct TabShell: View {
         voiceAnchor: anchored ? "real-time Docs and collaborative commenting" : nil
       ))]
     default:
-      libraryPath = []
+      libraryPath = notificationPage.map { [.reader($0)] } ?? []
     }
   }
 

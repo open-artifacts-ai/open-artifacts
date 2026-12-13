@@ -10,6 +10,7 @@ import { createApp } from "../src/app.js";
 import { createPat } from "../src/auth/pat.js";
 import type { Env } from "../src/env.js";
 import { resetFlagsMemoryCache } from "../src/flags/index.js";
+import { appOrigin } from "../src/http/errors.js";
 import {
   APNS_JWT_REFRESH_MS,
   apnsConfig,
@@ -19,6 +20,7 @@ import {
 } from "../src/services/apns.js";
 import { MAX_APNS_DEVICES } from "../src/services/apns-devices.js";
 import { publish } from "../src/services/artifacts.js";
+import { addThread } from "../src/services/comments.js";
 import { DEFAULT_PREFS, putPrefs } from "../src/services/notification-prefs.js";
 import {
   BUNDLE_MS,
@@ -532,7 +534,7 @@ describe("the sender", () => {
     expect(s.headers.get("apns-topic")).toBe(BUNDLE);
     expect(s.headers.get("apns-push-type")).toBe("alert");
     expect(s.headers.get("apns-priority")).toBe("10");
-    expect(s.headers.get("apns-collapse-id")).toBe("needs-you");
+    expect(s.headers.get("apns-collapse-id")).toBe("d1:needs-you");
     expect(Number(s.headers.get("apns-expiration"))).toBeGreaterThan(T0 / 1000);
     expect(s.headers.get("authorization")).toMatch(
       /^bearer [\w-]+\.[\w-]+\.[\w-]+$/,
@@ -541,10 +543,12 @@ describe("the sender", () => {
       aps: {
         alert: { title: "Open Artifacts", body: "hi" },
         sound: "default",
-        "thread-id": "needs-you",
+        "thread-id": "d1:needs-you",
         "mutable-content": 0,
       },
       url: "/a/x",
+      workspace: appOrigin(ON()),
+      deviceId: "d1",
     });
     await sendApns(ON(), dev("sandbox"), payload, T0);
     expect((sent[1] as Sent).url).toMatch(
@@ -599,6 +603,8 @@ describe("delivery to an iPhone", () => {
     const apns = toApns(sent);
     expect(apns).toHaveLength(1);
     expect(apns[0]?.url).toContain(b.deviceToken);
+    expect(apns[0]?.body).not.toHaveProperty("approval");
+    expect(apns[0]?.body.aps).not.toHaveProperty("category");
     // Default lock screen: no asker, no question.
     expect(apns[0]?.body.aps.alert).toEqual({
       title: expect.any(String),
@@ -613,11 +619,105 @@ describe("delivery to an iPhone", () => {
     });
   });
 
+  it("binds a single actionable Ask to its workspace, phone and explicit Approve choice", async () => {
+    const { u, id, b } = await phoneOnly({ lockScreenDetail: true });
+    const page = await publish(
+      ON(),
+      (await getUser(ON(), u.userId)) as never,
+      { title: "Plan", format: "markdown", content: "x" } as never,
+      null,
+      undefined,
+      "create",
+    );
+    const thread = await addThread(
+      ON(),
+      { id: page.id, format: "markdown", currentVersion: 1 } as never,
+      { kind: "user", id: u.userId, typed: true },
+      { userId: u.userId, short: null, moderator: true },
+      {
+        anchor: { kind: "note" },
+        body: "Ship the draft?",
+        ask: {
+          question: "Ship the draft?",
+          options: [
+            { id: "hold", label: "Hold" },
+            { id: "ship", label: "Approve" },
+          ],
+          to: [{ key: u.userId }],
+        },
+      },
+      { moderator: true },
+    );
+    const cid = thread.comments[0]?.id;
+    if (!cid) throw new Error("Missing ask");
+    const sent = fakeApple();
+    await queue(
+      ON(),
+      u.userId,
+      item(`ask:${cid}`, { artifactId: page.id, threadId: thread.id }),
+      T0,
+    );
+    await drain(ON(), u.userId, T0);
+    const msg = toApns(sent)[0]?.body;
+    expect(msg).toMatchObject({
+      workspace: appOrigin(ON()),
+      deviceId: id,
+      url: `/a/${page.id}?thread=${thread.id}`,
+      aps: { category: "OA_ASK_APPROVAL" },
+      approval: {
+        question: "Ship the draft?",
+        commentId: cid,
+        optionId: "ship",
+      },
+    });
+    expect(JSON.stringify(msg)).not.toContain(b.deviceToken);
+    const live = await call(u.cookie, R.comments(page.id));
+    expect(await live.json()).toMatchObject({
+      threads: [
+        {
+          id: thread.id,
+          status: "open",
+          comments: [
+            {
+              id: cid,
+              ask: {
+                closed: false,
+                role: "decide",
+                question: "Ship the draft?",
+                options: [
+                  { id: "hold", label: "Hold" },
+                  { id: "ship", label: "Approve" },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const answer = (optionId: string, e = ON()) =>
+      api(
+        app,
+        R.commentAnswer(page.id, thread.id, cid),
+        u.cookie,
+        {
+          method: "POST",
+          headers: { "X-OA-Push-Action": "approve" },
+          body: { optionId },
+        },
+        e,
+      );
+    expect((await answer("ship", OFF())).status).toBe(404);
+    expect((await answer("hold")).status).toBe(409);
+    expect((await answer("ship")).status).toBe(200);
+    expect((await answer("ship")).status).toBe(409);
+  });
+
   it("lockScreenDetail shows the asker and the question, as Web Push does", async () => {
     const { u } = await phoneOnly({ lockScreenDetail: true });
     const sent = fakeApple();
     await queue(ON(), u.userId, item("ask:p2"), T0);
     await drain(ON(), u.userId, T0);
+    expect(toApns(sent)[0]?.body.aps).not.toHaveProperty("category");
     expect(toApns(sent)[0]?.body.aps.alert.body).toBe(
       "Scout asks: Ship the draft?",
     );
@@ -785,12 +885,12 @@ describe("delivery to an iPhone", () => {
   });
 
   it("Send a test reaches the iPhones too", async () => {
-    const { u } = await phoneOnly();
+    const { u, id } = await phoneOnly();
     const sent = fakeApple();
     const r = await call(u.cookie, R.mePushTest, { method: "POST" });
     expect(r.status).toBe(200);
     expect(await r.json()).toEqual({ sent: 1, devices: 1 });
-    expect(toApns(sent)[0]?.body.aps["thread-id"]).toBe("push-test");
+    expect(toApns(sent)[0]?.body.aps["thread-id"]).toBe(`${id}:push-test`);
     // Flag off: the iPhone is not counted and not sent to.
     const sent2 = fakeApple();
     const off = await call(u.cookie, R.mePushTest, { method: "POST" }, OFF());
