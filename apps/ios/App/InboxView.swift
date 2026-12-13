@@ -51,8 +51,16 @@ struct InboxView: View {
       }
     default:
       if model.visibleItems.isEmpty {
-        ScrollView { emptyState }
-          .refreshable { await model.load() }
+        Group {
+          // The DoR centres "All caught up" in the body; the two empty
+          // states it does not draw keep their place under the header.
+          if model.segment == .needsYou {
+            OACenteredBody { emptyState }
+          } else {
+            ScrollView { emptyState }
+          }
+        }
+        .refreshable { await model.load() }
       } else {
         list
       }
@@ -66,22 +74,6 @@ struct InboxView: View {
           .listRowInsets(EdgeInsets(top: index == 0 ? 4 : 5.5, leading: 16, bottom: 5.5, trailing: 16))
           .listRowSeparator(.hidden)
           .listRowBackground(Color.clear)
-          .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if Presentation.allowsSwipeActions(item) {
-              Button {
-                Task { await model.markDone(item) }
-              } label: {
-                Label("Done", systemImage: "checkmark")
-              }
-              .tint(OA.swipeDone)
-              Button {
-                Task { await model.snooze(item) }
-              } label: {
-                Label("Snooze 1 hour", systemImage: "moon.zzz")
-              }
-              .tint(OA.swipeSnooze)
-            }
-          }
       }
     }
     .listStyle(.plain)
@@ -117,6 +109,35 @@ struct InboxView: View {
         },
         onInspect: { open(item, sheet: false) }
       )
+    } else if Presentation.allowsSwipeActions(item) {
+      // `.swipe-wrap`: drawn from `model.revealedItemId`, so one row is open
+      // at a time and a state (or a drag) can open it. The system
+      // `.swipeActions` cannot be opened from state, nor drawn as the DoR's.
+      OASwipeRow(
+        isOpen: Binding(
+          get: { model.revealedItemId == item.id },
+          set: { model.revealedItemId = $0 ? item.id : (model.revealedItemId == item.id ? nil : model.revealedItemId) }
+        ),
+        actions: [
+          OASwipeAction(id: "snooze", title: "Snooze", subtitle: "1 hour", color: OA.swipeSnooze, label: "Snooze 1 hour") {
+            Task { await model.snooze(item) }
+          },
+          OASwipeAction(id: "done", title: "Done", subtitle: "Clear", color: OA.swipeDone, label: "Done") {
+            Task { await model.markDone(item) }
+          },
+        ]
+      ) { revealed in
+        if revealed {
+          SwipeFrontRow(item: item)
+        } else {
+          UpdateInboxCard(
+            item: item,
+            onRead: { open(item, sheet: false) },
+            onReply: { open(item, sheet: false, voice: true) },
+            chrome: false
+          )
+        }
+      }
     } else {
       UpdateInboxCard(
         item: item,
@@ -138,8 +159,9 @@ struct InboxView: View {
     switch model.segment {
     case .needsYou:
       StateMessage(
-        systemImage: "checkmark", title: "All caught up",
-        message: "No agents are waiting on you right now. You will get an instant alert when a new decision lands."
+        glyph: "\u{2713}", title: "All caught up",
+        message: "No agents are waiting on you right now. You will get an instant APNs alert when a new decision lands.",
+        topPadding: 0
       )
     case .updates:
       StateMessage(
@@ -273,9 +295,11 @@ struct UpdateInboxCard: View {
   let item: InboxItem
   let onRead: () -> Void
   let onReply: () -> Void
+  /// `false` inside an `OASwipeRow`, which draws the card's chrome.
+  var chrome = true
 
   var body: some View {
-    OACard {
+    OACard(chrome: chrome) {
       CardTopRow(pill: Presentation.inboxPill(for: item), time: Presentation.relativeTime(item.createdAt))
       Text(item.artifact?.title ?? item.text)
         .font(.oa(14.5, .semibold))
@@ -297,6 +321,40 @@ struct UpdateInboxCard: View {
         .padding(.top, 2)
       }
     }
+  }
+}
+
+/// `.swipe-front`: the compact row the DoR draws beside the open swipe
+/// actions. Padding 12/14, gap 5; pill and 12px time, 650 14 title, 12.5
+/// body, no buttons.
+struct SwipeFrontRow: View {
+  let item: InboxItem
+
+  var body: some View {
+    let pill = Presentation.inboxPill(for: item)
+    VStack(alignment: .leading, spacing: 5) {
+      HStack(alignment: .top, spacing: 0) {
+        OAPill(text: pill.text, tone: pill.tone)
+        Spacer(minLength: 6)
+        Text(Presentation.relativeTime(item.createdAt))
+          .oaText(12)
+          .foregroundStyle(OA.muted)
+          .lineLimit(1)
+          .fixedSize()
+      }
+      Text(item.artifact?.title ?? item.text)
+        .oaText(14, 650)
+        .foregroundStyle(OA.text)
+        .fixedSize(horizontal: false, vertical: true)
+      if item.artifact != nil {
+        Text(Presentation.inboxBody(for: item, ask: nil))
+          .oaText(12.5)
+          .foregroundStyle(OA.text2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
   }
 }
 

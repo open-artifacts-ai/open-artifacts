@@ -28,6 +28,14 @@ final class ShareModel {
   var target: ArtifactSummary?
   var mode: Mode = .newArtifact
   var note = ""
+  /// The app the item was shared from ("Mail"), when it is really known.
+  /// iOS has no public way for a share extension to learn its host app, so
+  /// the extension leaves this nil and the row shows two segments.
+  var sourceApp: String?
+  /// Opens the saved page in the app. The saved state draws "Open in app"
+  /// only when this is set; the extension does not set it yet (launching
+  /// the app from a share extension has no supported API).
+  var openInApp: ((ShareOutcome) -> Void)?
 
   let close: () -> Void
   private let credentials = AppGroup.credentialStore()
@@ -114,6 +122,9 @@ final class ShareModel {
     m.workspaces = [ws]
     m.workspace = ws
     m.item = .file(data: Data(count: 1_468_006), filename: "Q4-Vendor-Contract.pdf", contentType: "application/pdf")
+    // The DoR's row reads "... · From Mail" and its saved state has "Open in app".
+    m.sourceApp = "Mail"
+    m.openInApp = { _ in }
     let board = Folder(id: "f-q4", name: "Q4 Board", createdAt: "", updatedAt: "", itemCount: 6)
     m.folders = [board]
     m.folder = board
@@ -195,7 +206,7 @@ struct ShareSheetView: View {
   }
 
   @ViewBuilder private var form: some View {
-    if let item = model.item { ItemRow(item: item) }
+    if let item = model.item { ItemRow(item: item, source: model.sourceApp) }
     OASegmented(
       items: [.init(tag: ShareModel.Mode.newArtifact, title: "New artifact"), .init(tag: .attach, title: "Attach to page")],
       selection: $model.mode
@@ -282,9 +293,15 @@ struct ShareSheetView: View {
         .font(.oa(13))
         .foregroundStyle(OA.text2)
         .multilineTextAlignment(.center)
-      Button("Done", action: model.close)
-        .buttonStyle(OAButtonStyle(fullWidth: true))
-        .padding(.top, 6)
+      // `grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px`.
+      HStack(spacing: 8) {
+        Button("Done", action: model.close).buttonStyle(OAButtonStyle(fullWidth: true))
+        if let openInApp = model.openInApp {
+          Button("Open in app") { openInApp(outcome) }
+            .buttonStyle(OAButtonStyle(kind: .accent, fullWidth: true))
+        }
+      }
+      .padding(.top, 6)
     }
     .frame(maxWidth: .infinity)
     .padding(EdgeInsets(top: 26, leading: 8, bottom: 18, trailing: 8))
@@ -315,6 +332,7 @@ struct ShareSheetView: View {
 
 private struct ItemRow: View {
   let item: SharedItem
+  var source: String? = nil
 
   var body: some View {
     HStack(spacing: 10) {
@@ -325,7 +343,7 @@ private struct ItemRow: View {
         .background(OA.accentSoft, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
       VStack(alignment: .leading, spacing: 1) {
         Text(item.displayName).font(.oa(13.5, .semibold)).foregroundStyle(OA.text).lineLimit(1).truncationMode(.middle)
-        Text(item.detail).font(.oa(11.5)).foregroundStyle(OA.muted).lineLimit(1)
+        Text(item.detail(source: source)).font(.oa(11.5)).foregroundStyle(OA.muted).lineLimit(1)
       }
       Spacer(minLength: 0)
     }

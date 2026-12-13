@@ -35,7 +35,9 @@ struct ReaderView: View {
           OA.surface.ignoresSafeArea(edges: .bottom)
           page(for: model.source)
         }
-        // The voice states fade the page to 45% behind the composer.
+        // The voice states fade the page to 45% behind the composer: one
+        // group over `--ios-bg`, not each layer on its own.
+        .compositingGroup()
         .opacity(voiceOpen ? 0.45 : 1)
         if !sheetOpen && !voiceOpen {
           ReaderDock(

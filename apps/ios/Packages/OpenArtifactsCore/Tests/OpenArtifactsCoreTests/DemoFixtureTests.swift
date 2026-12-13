@@ -57,13 +57,13 @@ struct DemoFixtureTests {
     #expect(m.revealedItemId == "i-memo-mention")
   }
 
-  @Test("inbox-empty: nothing waiting")
+  @Test("inbox-empty: no cards, and the count the DoR still draws")
   func caughtUp() async {
     let m = InboxModel(source: DemoDataSource(now: now, scenario: .caughtUp))
     await m.load()
     #expect(m.state == .loaded)
     #expect(m.needsYou.isEmpty)
-    #expect(m.badgeCount == 0)
+    #expect(m.badgeCount == 3)
     #expect(m.updates.count == 2)
   }
 

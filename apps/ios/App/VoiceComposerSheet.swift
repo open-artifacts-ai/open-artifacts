@@ -26,6 +26,15 @@ struct VoiceComposerSheet: View {
         }
         .buttonStyle(OAButtonStyle())
       }
+      // "Highlight Anchor Preserved": the passage the comment pins to. The
+      // denied state draws neither this line nor the chips.
+      if let anchor = model.voiceAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty,
+         dictation.state.phase != .denied {
+        (Text("Anchored to highlight: ") + Text("\u{201C}\(anchor)\u{201D}").italic())
+          .oaText(11.5)
+          .foregroundStyle(OA.muted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       if !model.mentionableAgents.isEmpty, dictation.state.phase != .denied {
         MentionChips(names: model.mentionableAgents) { dictation.state.mention($0) }
       }

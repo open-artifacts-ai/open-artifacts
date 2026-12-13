@@ -109,7 +109,7 @@ struct SettingsView: View {
       if let prefs = model.prefs {
         Text("Notify me about").font(.oa(13, .semibold)).foregroundStyle(OA.text)
         VStack(spacing: 6) {
-          ForEach(NotifyLevel.allCases, id: \.self) { level in
+          ForEach(NotifyLevel.displayOrder, id: \.self) { level in
             let on = prefs.level == level
             Button {
               Task { await model.setLevel(level) }

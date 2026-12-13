@@ -2,27 +2,37 @@
 import SwiftUI
 import OpenArtifactsCore
 
-/// Debug only: the share sheet over a Mail attachment, as the DoR draws it.
+/// Debug only: the share sheet over a Mail attachment, as the DoR draws it
+/// (`.safari-bg` under `.ios-scrim`). The backdrop stands in for the host
+/// app; only `ShareSheetView` is product UI.
 struct ShareDemoScreen: View {
   let model: ShareModel
 
   var body: some View {
     ZStack(alignment: .bottom) {
+      // `.ios-body`: the status strip stays `--ios-bg`, undimmed.
+      OA.bg.ignoresSafeArea()
+      // `.safari-bg`: surface, padding 14 16, gap 10, the whole group at 48%.
       VStack(alignment: .leading, spacing: 10) {
-        Text("Mail · Attachment Preview").font(.oa(11.5)).foregroundStyle(OA.muted)
-        Text("Q4 Vendor Contract Draft").font(.oa(18, .bold)).foregroundStyle(OA.text)
+        Text("Mail \u{00B7} Attachment Preview").oaText(12).foregroundStyle(OA.muted)
+        Text("Q4 Vendor Contract Draft").oaText(17, 700).foregroundStyle(OA.text)
         Text("Section 1. Scope of Services and Annual Licensing Terms...")
-          .font(.oa(12)).foregroundStyle(OA.muted)
-          .padding(14)
-          .frame(maxWidth: .infinity, maxHeight: 280, alignment: .topLeading)
-          .background(OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-          .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(OA.sep, lineWidth: 1))
-        Spacer()
+          .oaText(12)
+          .foregroundStyle(OA.muted)
+          // `padding: 14px` inside a full 1px border, 260 high in all.
+          .padding(14 + 1)
+          .frame(maxWidth: .infinity, alignment: .topLeading)
+          .frame(height: 260, alignment: .top)
+          .background(OA.surface2, in: RoundedRectangle(cornerRadius: 10, style: .circular))
+          .overlay(RoundedRectangle(cornerRadius: 10, style: .circular).strokeBorder(OA.sep, lineWidth: 1))
       }
-      .padding(16)
+      .padding(.vertical, 14)
+      .padding(.horizontal, 16)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(OA.surface)
-      OA.scrim.ignoresSafeArea()
+      .background(OA.surface.ignoresSafeArea(edges: .bottom))
+      .compositingGroup()
+      .opacity(0.48)
+      OA.scrim.ignoresSafeArea(edges: .bottom)
       ShareSheetView(model: model)
     }
   }

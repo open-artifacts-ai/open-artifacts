@@ -40,19 +40,128 @@ struct OACard<Content: View>: View {
   var background: Color = OA.surface
   /// CSS `min-height` (border-box).
   var minHeight: CGFloat? = nil
+  /// `false` draws the padded column only, for a card whose surface, border
+  /// and radius come from its container (`OASwipeRow`).
+  var chrome = true
   @ViewBuilder var content: Content
 
   var body: some View {
-    VStack(alignment: .leading, spacing: spacing) { content }
+    let column = VStack(alignment: .leading, spacing: spacing) { content }
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(padding)
+    if chrome {
+      column
+        .padding(OA.hairline)
+        .frame(minHeight: minHeight, alignment: .top)
+        .background(background, in: RoundedRectangle(cornerRadius: 14, style: .circular))
+        .overlay(
+          RoundedRectangle(cornerRadius: 14, style: .circular)
+            .strokeBorder(border, lineWidth: OA.hairline)
+        )
+    } else {
+      column
+    }
+  }
+}
+
+// MARK: - Swipe row (.swipe-wrap, .swipe-actions, .swipe-front)
+
+/// One trailing action of an `OASwipeRow` (`.sw-btn`): a white 600 11.5/1.15
+/// title over a 10px line at 85%, on a fixed colour.
+struct OASwipeAction: Identifiable {
+  let id: String
+  let title: String
+  let subtitle: String
+  let color: Color
+  /// VoiceOver's name for the action ("Snooze 1 hour").
+  let label: String
+  let action: () -> Void
+}
+
+/// `.swipe-wrap`: a card (radius 14, hairline border, surface) whose content
+/// slides left to uncover its trailing actions, 73pt each (146pt for the
+/// DoR's two). `isOpen` is state, so a row can be opened from a model as
+/// well as by dragging. `front(revealed)` draws the content without card
+/// chrome: the full card when closed, the DoR's compact `.swipe-front` row
+/// once the actions are open.
+struct OASwipeRow<Front: View>: View {
+  @Binding var isOpen: Bool
+  let actions: [OASwipeAction]
+  @ViewBuilder var front: (_ revealed: Bool) -> Front
+
+  /// Horizontal travel of the drag in progress.
+  @GestureState(resetTransaction: Transaction(animation: .snappy(duration: 0.22))) private var drag: CGFloat = 0
+
+  private var width: CGFloat { CGFloat(actions.count) * 73 }
+
+  private var offset: CGFloat {
+    min(0, max(-width, (isOpen ? -width : 0) + drag))
+  }
+
+  var body: some View {
+    let inner = RoundedRectangle(cornerRadius: 14 - OA.hairline, style: .circular)
+    let outer = RoundedRectangle(cornerRadius: 14, style: .circular)
+    front(isOpen)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .overlay {
+        // An open row closes on a tap anywhere on its content.
+        if isOpen {
+          Color.clear.contentShape(Rectangle()).onTapGesture { isOpen = false }
+        }
+      }
+      .background { Rectangle().fill(OA.surface) }
+      .offset(x: offset)
+      .background(alignment: .trailing) {
+        HStack(spacing: 0) {
+          ForEach(actions) { action in
+            Button {
+              isOpen = false
+              action.action()
+            } label: {
+              VStack(spacing: 4) {
+                Text(action.title).oaText(11.5, 600, lineHeight: 1.15)
+                Text(action.subtitle).oaText(10, 600, lineHeight: 1.15).opacity(0.85)
+              }
+              .lineLimit(1)
+              .foregroundStyle(.white)
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(OAPressStyle())
+            // An explicit rectangle: inside a list row a bare colour
+            // background is drawn with the row's rounded container shape.
+            .background { Rectangle().fill(action.color) }
+            .accessibilityLabel(action.label)
+          }
+        }
+        .frame(width: width)
+        .accessibilityHidden(offset == 0)
+      }
+      // `overflow: hidden` clips at the padding box, inside the border.
+      .clipShape(inner)
       .padding(OA.hairline)
-      .frame(minHeight: minHeight, alignment: .top)
-      .background(background, in: RoundedRectangle(cornerRadius: 14, style: .circular))
-      .overlay(
-        RoundedRectangle(cornerRadius: 14, style: .circular)
-          .strokeBorder(border, lineWidth: OA.hairline)
+      .background(OA.surface, in: outer)
+      .overlay(outer.strokeBorder(OA.sep, lineWidth: OA.hairline))
+      .contentShape(outer)
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 14)
+          .updating($drag) { value, state, _ in
+            // Leave vertical drags to the list.
+            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+            state = value.translation.width
+          }
+          .onEnded { value in
+            guard abs(value.translation.width) > abs(value.translation.height) else { return }
+            let end = (isOpen ? -width : 0) + value.predictedEndTranslation.width
+            isOpen = end < -width / 2
+          }
       )
+      .animation(.snappy(duration: 0.22), value: isOpen)
+      .accessibilityActions {
+        ForEach(actions) { action in
+          Button(action.label, action: action.action)
+        }
+      }
   }
 }
 
@@ -865,9 +974,10 @@ struct ReaderStyleNav<Trailing: View>: View {
     }
     .padding(.horizontal, 12)
     .frame(height: 44)
-    // Flat chrome: nothing scrolls under the bar. The status strip above it
-    // stays `--ios-bg`, as drawn.
-    .background(OA.chrome)
+    // Flat chrome on the 44pt bar only: nothing scrolls under it, and the
+    // status strip above it stays `--ios-bg`, as drawn. (A colour background
+    // would otherwise run up under the status bar.)
+    .background(OA.chrome, ignoresSafeAreaEdges: [])
     .background(OA.bg.ignoresSafeArea(edges: .top))
     .overlay(alignment: .bottom) { OAHairline() }
   }

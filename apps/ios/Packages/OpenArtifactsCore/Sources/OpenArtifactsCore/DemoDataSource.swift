@@ -28,7 +28,7 @@ public actor DemoDataSource: StudioDataSource {
     case standard
     /// The second Needs you item is the DoR's swipe row (inbox-swipe).
     case swipe
-    /// Nothing waiting (inbox-empty).
+    /// No Needs you items (inbox-empty). The count stays 3, as drawn.
     case caughtUp
     /// The Reader page as the voice states draw it behind the composer.
     case voice
@@ -229,8 +229,11 @@ struct DemoFixtures {
         ),
       ],
       cursor: nil,
-      // The DoR counts 3 while it draws two cards (the third ask sits on the memo).
-      counts: InboxCounts(needsYou: scenario == .caughtUp ? 0 : 3, unreadUpdates: 2)
+      // The DoR counts 3 in every Inbox state: beside two cards (the third
+      // ask sits on the memo), and beside "All caught up" too, where the
+      // mock's count is hardcoded. The fixture reproduces the drawing; a
+      // real server sends 0 with an empty list.
+      counts: InboxCounts(needsYou: 3, unreadUpdates: 2)
     )
   }
 

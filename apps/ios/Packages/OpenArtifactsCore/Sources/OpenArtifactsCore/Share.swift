@@ -18,6 +18,15 @@ public enum SharedItem: Sendable, Equatable {
     }
   }
 
+  /// `detail` with the app the item came from, when it is known:
+  /// "PDF Document · 1.4 MB · From Mail". iOS does not tell a share
+  /// extension its host app, so today only a caller that really knows the
+  /// source passes one.
+  public func detail(source: String?) -> String {
+    guard let source = source?.nonEmpty else { return detail }
+    return "\(detail) · From \(source)"
+  }
+
   /// "PDF Document · 1.4 MB", "Link · openartifacts.com", "Text · 42 words".
   public var detail: String {
     switch self {
