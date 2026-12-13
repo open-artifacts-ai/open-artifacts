@@ -1079,6 +1079,8 @@ export const apnsDevices = sqliteTable(
     bundleId: text("bundle_id").notNull(),
     label: text("label"),
     installationId: text("installation_id"),
+    // #4579: the personal token the app registered with; null for a browser.
+    tokenId: text("token_id"),
     createdAt: integer("created_at").notNull(),
     lastSentAt: integer("last_sent_at"),
     lastProviderStatus: integer("last_provider_status"),
@@ -2393,6 +2395,7 @@ export const desktopAuthCodes = sqliteTable(
     createdAt: integer("created_at").notNull(),
     expiresAt: integer("expires_at").notNull(),
     sessionMeta: text("session_meta"),
+    client: text("client"),
   },
   (t) => [
     index("desktop_auth_codes_expires").on(t.expiresAt),

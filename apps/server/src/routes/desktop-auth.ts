@@ -45,8 +45,34 @@ import type { AppType } from "./index.js";
 export const DESKTOP_AUTHORIZE_PATH = "/auth/desktop/authorize";
 export const DESKTOP_TOKEN_PATH = "/auth/desktop/token";
 
-const CLIENT_NAME = "Open Artifacts Desktop";
-const TOKEN_LABEL = "Open Artifacts Desktop";
+type DesktopClient = "desktop" | "ios";
+
+interface ClientCopy {
+  readonly name: string;
+  readonly label: string;
+  readonly app: string;
+}
+
+const CLIENTS: Record<DesktopClient, ClientCopy> = {
+  desktop: {
+    name: "Open Artifacts Desktop",
+    label: "Open Artifacts Desktop",
+    app: "Open Artifacts Desktop",
+  },
+  ios: {
+    name: "Open Artifacts for iPhone",
+    label: "Open Artifacts for iPhone",
+    app: "the Open Artifacts app",
+  },
+};
+
+function clientFromStored(raw: string | null | undefined): DesktopClient {
+  return raw === "ios" ? "ios" : "desktop";
+}
+
+function restart(copy: ClientCopy): string {
+  return `Start signing in again from ${copy.app}.`;
+}
 const CONSENT_SCOPE = "desktop-oauth";
 const CONSENT_TTL_MS = 5 * 60 * 1000;
 const CODE_TTL_MS = 2 * 60 * 1000;
@@ -176,6 +202,7 @@ interface DesktopAuthRow {
   code_challenge: string;
   state: string;
   session_meta?: string | null;
+  client?: string | null;
 }
 
 interface DesktopSessionMeta {
@@ -256,8 +283,16 @@ export function mountDesktopAuth(app: AppType): void {
     const codeChallenge = c.req.query("code_challenge") ?? "";
     const state = c.req.query("state") ?? "";
     const redirect = validateDesktopRedirectUri(c.req.query("redirect_uri"));
+    const clientParam = c.req.query("client");
+    const clientValid =
+      clientParam === undefined ||
+      clientParam === "desktop" ||
+      clientParam === "ios";
+    const client: DesktopClient = clientParam === "ios" ? "ios" : "desktop";
+    const copy = CLIENTS[client];
 
     if (
+      !clientValid ||
       responseType !== "code" ||
       codeChallengeMethod !== "S256" ||
       !CODE_CHALLENGE_RE.test(codeChallenge) ||
@@ -265,8 +300,8 @@ export function mountDesktopAuth(app: AppType): void {
       !redirect
     ) {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
-        "Invalid sign-in parameters. Start signing in again from Open Artifacts Desktop.",
+        `Can't connect ${copy.name}`,
+        `Invalid sign-in parameters. ${restart(copy)}`,
         400,
       );
     }
@@ -281,7 +316,7 @@ export function mountDesktopAuth(app: AppType): void {
 
     if (!canAuthorizeDesktop(user)) {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
+        `Can't connect ${copy.name}`,
         "Ask an admin of this workspace for member access, then try connecting again.",
         403,
       );
@@ -294,7 +329,7 @@ export function mountDesktopAuth(app: AppType): void {
     ) {
       return messagePage(
         "Too many requests",
-        "Wait a minute, then start signing in again from Open Artifacts Desktop.",
+        `Wait a minute, then start signing in again from ${copy.app}.`,
         429,
       );
     }
@@ -309,8 +344,8 @@ export function mountDesktopAuth(app: AppType): void {
       ).bind(now),
       c.env.DB.prepare(
         `insert into desktop_auth_codes
-          (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at)
-         values (?1, 'consent', ?2, ?3, ?4, ?5, ?6, ?7)`,
+          (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, client)
+         values (?1, 'consent', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
       ).bind(
         handleHash,
         user.id,
@@ -319,6 +354,7 @@ export function mountDesktopAuth(app: AppType): void {
         state,
         now,
         now + CONSENT_TTL_MS,
+        client,
       ),
     ]);
 
@@ -329,7 +365,7 @@ export function mountDesktopAuth(app: AppType): void {
 
     // Verbatim reuse of CONSENT_TEMPLATE (DoR: design/screens/oauth-consent.html, Task D4).
     const page = fillTemplate(CONSENT_TEMPLATE, {
-      client_name: CLIENT_NAME,
+      client_name: copy.name,
       redirect_host: redirect.redirectHost,
       user_email: user.email,
       instance_name: settings.name,
@@ -345,7 +381,7 @@ export function mountDesktopAuth(app: AppType): void {
   app.post(DESKTOP_AUTHORIZE_PATH, async (c: Context<AppEnv>) => {
     if (c.req.header("sec-fetch-site") === "cross-site") {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
+        `Can't connect ${CLIENTS.desktop.name}`,
         "Cross-site request.",
         403,
       );
@@ -364,7 +400,11 @@ export function mountDesktopAuth(app: AppType): void {
     try {
       rawBody = await readCapped(c, MAX_FORM_BYTES);
     } catch {
-      return messagePage(`Can't connect ${CLIENT_NAME}`, "Invalid form.", 400);
+      return messagePage(
+        `Can't connect ${CLIENTS.desktop.name}`,
+        "Invalid form.",
+        400,
+      );
     }
 
     const params = new URLSearchParams(utf8Decoder.decode(rawBody));
@@ -388,7 +428,7 @@ export function mountDesktopAuth(app: AppType): void {
     const pending = await c.env.DB.prepare(
       `delete from desktop_auth_codes
        where token_hash = ?1 and kind = 'consent' and user_id = ?2 and expires_at > ?3
-       returning user_id, redirect_uri, code_challenge, state`,
+       returning user_id, redirect_uri, code_challenge, state, client`,
     )
       .bind(handleHash, user.id, now)
       .first<DesktopAuthRow>();
@@ -401,6 +441,8 @@ export function mountDesktopAuth(app: AppType): void {
       );
     }
 
+    const copy = CLIENTS[clientFromStored(pending.client)];
+
     if (decision !== "approve") {
       return redirectNoStore(
         `${pending.redirect_uri}?error=access_denied&state=${encodeURIComponent(pending.state)}`,
@@ -411,13 +453,13 @@ export function mountDesktopAuth(app: AppType): void {
     if (!freshUser) {
       return messagePage(
         "Logged out",
-        "Your session ended. Start signing in again from Open Artifacts Desktop.",
+        `Your session ended. ${restart(copy)}`,
         401,
       );
     }
     if (!canAuthorizeDesktop(freshUser)) {
       return messagePage(
-        `Can't connect ${CLIENT_NAME}`,
+        `Can't connect ${copy.name}`,
         "Ask an admin of this workspace for member access, then try connecting again.",
         403,
       );
@@ -455,8 +497,8 @@ export function mountDesktopAuth(app: AppType): void {
     const codeHash = await sha256Hex(code);
     await c.env.DB.prepare(
       `insert into desktop_auth_codes
-        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, session_meta)
-       values (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+        (token_hash, kind, user_id, redirect_uri, code_challenge, state, created_at, expires_at, session_meta, client)
+       values (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
     )
       .bind(
         codeHash,
@@ -467,6 +509,7 @@ export function mountDesktopAuth(app: AppType): void {
         now,
         now + CODE_TTL_MS,
         sessionMetaJson,
+        pending.client ?? null,
       )
       .run();
 
@@ -514,7 +557,7 @@ export function mountDesktopAuth(app: AppType): void {
     const row = await c.env.DB.prepare(
       `delete from desktop_auth_codes
        where token_hash = ?1 and kind = 'code' and expires_at > ?2
-       returning user_id, redirect_uri, code_challenge, state, session_meta`,
+       returning user_id, redirect_uri, code_challenge, state, session_meta, client`,
     )
       .bind(codeHash, now)
       .first<DesktopAuthRow>();
@@ -545,6 +588,7 @@ export function mountDesktopAuth(app: AppType): void {
       return tokenJson(404, { error: "not_found" });
     }
 
+    const tokenLabel = CLIENTS[clientFromStored(row.client)].label;
     const tokenId = newId();
     const pat = newPat();
     const patHash = await sha256Hex(pat);
@@ -554,14 +598,14 @@ export function mountDesktopAuth(app: AppType): void {
          select ?1, ?2, ?3, ?4, ?5, 'full'
          where (select count(*) from tokens where user_id = ?2 and revoked_at is null) < ?6
            and exists (select 1 from users where id = ?2 and status = 'active')`,
-      ).bind(tokenId, user.id, TOKEN_LABEL, patHash, now, MAX_ACTIVE_TOKENS),
+      ).bind(tokenId, user.id, tokenLabel, patHash, now, MAX_ACTIVE_TOKENS),
       audit(
         c.env,
         "token.create",
         { type: "token", id: tokenId },
         userActor(user.id),
         {
-          detail: { label: TOKEN_LABEL, scope: "full" },
+          detail: { label: tokenLabel, scope: "full" },
           when: { sql: "changes() > 0", args: [] },
         },
       ),

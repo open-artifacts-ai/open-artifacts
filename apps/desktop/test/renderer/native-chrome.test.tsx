@@ -13,7 +13,7 @@ const BROWSER_UA =
 const TABS: TabBarSnapshot = {
   homeTab: {
     id: "tab_home",
-    url: "https://hq.open-artifacts.app/",
+    url: "https://acme.open-artifacts.app/",
     title: "Home",
     zone: "server",
     pinned: true,

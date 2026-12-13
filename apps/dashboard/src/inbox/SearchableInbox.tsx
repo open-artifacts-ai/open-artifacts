@@ -762,7 +762,7 @@ function InboxRow({
 }
 
 function facetOption(
-  kind: "from" | "page" | "folder",
+  kind: "from" | "page" | "folder" | "project",
   facet: InboxFacetItem,
   negated: boolean,
   column: "left" | "right",
@@ -1172,6 +1172,15 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     acOpen && foldersEnabled && activeFacetKind === "folder",
   );
 
+  const projectFacets = useInboxFacets(
+    {
+      kind: "project",
+      q: activeFacetKind === "project" ? debouncedFacetNeedle : "",
+      scope: state.scope,
+    },
+    acOpen && activeFacetKind === "project",
+  );
+
   const { leftOptions, rightOptions, allOptions, facetsLoading } =
     useMemo(() => {
       const staticOpts = getStaticSuggestions(acCtx, foldersEnabled);
@@ -1233,6 +1242,20 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
           facetsLoading: pending,
         };
       }
+      if (activeFacetKind === "project") {
+        const pending = isFacetDebouncing || projectFacets.isFetching;
+        const dyn = pending
+          ? []
+          : (projectFacets.data?.facets ?? []).map((f) =>
+              facetOption("project", f, acCtx.negated, "right"),
+            );
+        return {
+          leftOptions: staticOpts,
+          rightOptions: dyn,
+          allOptions: [...staticOpts, ...dyn],
+          facetsLoading: pending,
+        };
+      }
       return {
         leftOptions: staticOpts,
         rightOptions: [] as AutocompleteOption[],
@@ -1250,6 +1273,8 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
       pageFacets.isFetching,
       folderFacets.data,
       folderFacets.isFetching,
+      projectFacets.data,
+      projectFacets.isFetching,
     ]);
 
   const autoHighlightFirst =
@@ -3531,9 +3556,11 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
                     ? "Live People & Agents"
                     : activeFacetKind === "folder"
                       ? "Live Folders"
-                      : foldersEnabled
-                        ? "Live Facets (Agents · Pages · Folders)"
-                        : "Live Facets (Agents · Pages)"}
+                      : activeFacetKind === "project"
+                        ? "Live Projects"
+                        : foldersEnabled
+                          ? "Live Facets (Agents · Pages · Folders)"
+                          : "Live Facets (Agents · Pages)"}
                 </div>
                 {facetsLoading && rightOptions.length === 0 ? (
                   <div className="oa-ib-ac-empty">Loading facets…</div>

@@ -1664,7 +1664,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     >();
     const encryptedStore = new Map<string, Buffer>();
     const loadedUrlsByView: string[][] = [];
-    let persistedOrigin: string | null = "https://artifacts.leourbina.com";
+    let persistedOrigin: string | null = "https://artifacts.example.com";
 
     const runtime = createDesktopRuntime({
       homeUrl: "https://open-artifacts.app/",
@@ -1743,22 +1743,22 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
 
     try {
       // Persisted custom origin overrides default homeUrl on cold start.
-      expect(loadedUrlsByView[0]).toEqual(["https://artifacts.leourbina.com/"]);
+      expect(loadedUrlsByView[0]).toEqual(["https://artifacts.example.com/"]);
       expect(runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
-        "https://artifacts.leourbina.com/",
+        "https://artifacts.example.com/",
       );
 
       // Signing in to another custom server immediately navigates the Home view there.
       await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
       });
-      expect(persistedOrigin).toBe("https://hq.open-artifacts.app");
+      expect(persistedOrigin).toBe("https://acme.open-artifacts.app");
       expect(loadedUrlsByView[0]).toEqual([
-        "https://artifacts.leourbina.com/",
-        "https://hq.open-artifacts.app/",
+        "https://artifacts.example.com/",
+        "https://acme.open-artifacts.app/",
       ]);
       expect(runtime.tabManager.getTabBarSnapshot().homeTab.url).toBe(
-        "https://hq.open-artifacts.app/",
+        "https://acme.open-artifacts.app/",
       );
     } finally {
       runtime.stop();
@@ -1929,7 +1929,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     const cancelled = makeHarness();
     try {
       const attempt = cancelled.invoke("auth:start-sign-in", {
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
       });
       const rejected = expect(attempt).rejects.toThrow(
         /Sign-in failed: cancelled/,
@@ -1940,7 +1940,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       expect(cancelled.cancelSignIn).toHaveBeenCalledTimes(1);
       cancelled.pendingRunners[0]?.resolve({
         sessionToken: "tok_cancelled",
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
         webSessionCookie: raceCookie,
       });
       await rejected;
@@ -1954,31 +1954,31 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     const superseded = makeHarness();
     try {
       const first = superseded.invoke("auth:start-sign-in", {
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
       });
       const firstRejected = expect(first).rejects.toThrow(
         /Sign-in failed: cancelled/,
       );
       const second = superseded.invoke("auth:start-sign-in", {
-        instanceOrigin: "https://artifacts.leourbina.com",
+        instanceOrigin: "https://artifacts.example.com",
       });
       superseded.pendingRunners[0]?.resolve({
         sessionToken: "tok_first",
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
       });
       await firstRejected;
       expectNothingCommitted(superseded);
 
       superseded.pendingRunners[1]?.resolve({
         sessionToken: "tok_second",
-        instanceOrigin: "https://artifacts.leourbina.com",
+        instanceOrigin: "https://artifacts.example.com",
       });
       await expect(second).resolves.toEqual({
         ok: true,
-        instanceOrigin: "https://artifacts.leourbina.com",
+        instanceOrigin: "https://artifacts.example.com",
       });
       expect(superseded.getPersistedOrigin()).toBe(
-        "https://artifacts.leourbina.com",
+        "https://artifacts.example.com",
       );
       expect(
         [...superseded.encryptedStore.values()].map((b) => b.toString("utf8")),
@@ -1992,14 +1992,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     try {
       const installStarted = midCookie.holdNextCookieInstall();
       const attempt = midCookie.invoke("auth:start-sign-in", {
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
       });
       const rejected = expect(attempt).rejects.toThrow(
         /Sign-in failed: cancelled/,
       );
       midCookie.pendingRunners[0]?.resolve({
         sessionToken: "tok_mid_cookie",
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
         webSessionCookie: raceCookie,
       });
       await installStarted;
@@ -2007,10 +2007,10 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       midCookie.releaseCookieInstall();
       await rejected;
       expect(midCookie.installedCookies).toEqual([
-        "https://hq.open-artifacts.app",
+        "https://acme.open-artifacts.app",
       ]);
       expect(midCookie.clearedCookies).toEqual([
-        "https://hq.open-artifacts.app",
+        "https://acme.open-artifacts.app",
       ]);
       expectNothingCommitted(midCookie);
     } finally {
@@ -2021,7 +2021,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     const signedOut = makeHarness();
     try {
       const attempt = signedOut.invoke("auth:start-sign-in", {
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
       });
       const rejected = expect(attempt).rejects.toThrow(
         /Sign-in failed: cancelled/,
@@ -2029,7 +2029,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       await signedOut.invoke("auth:sign-out", {});
       signedOut.pendingRunners[0]?.resolve({
         sessionToken: "tok_after_sign_out",
-        instanceOrigin: "https://hq.open-artifacts.app",
+        instanceOrigin: "https://acme.open-artifacts.app",
       });
       await rejected;
       expect(signedOut.encryptedStore.size).toBe(0);
