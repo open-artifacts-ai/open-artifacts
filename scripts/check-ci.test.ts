@@ -3002,3 +3002,62 @@ describe("workflow supply chain (#472)", () => {
     expect(bad).toEqual([]);
   });
 });
+
+describe("desktop.yml Intel macOS build (#4270)", () => {
+  type Step = {
+    name?: string;
+    run?: string;
+    uses?: string;
+    with?: Record<string, unknown>;
+  };
+  type Job = { "runs-on"?: string; steps?: Step[] };
+  const jobs = wf("desktop.yml").jobs as Record<string, Job>;
+  const job: Job = jobs["desktop-macos-x64"] ?? {};
+  const steps = job.steps ?? [];
+  const at = (re: RegExp) => steps.findIndex((s) => re.test(s.run ?? ""));
+  const upload = steps.findIndex((s) =>
+    s.uses?.startsWith("actions/upload-artifact@"),
+  );
+
+  it("runs on an Intel runner and stops when the runner is not Intel", () => {
+    // GitHub's Intel macOS labels end in -intel or -large. A bare macos-latest
+    // or macos-15 is Apple Silicon, where an x64 app only runs translated.
+    expect(job["runs-on"]).toMatch(/^macos-[\w.]+-(intel|large)$/);
+    const guard = at(/uname -m/);
+    expect(guard).toBeGreaterThan(-1);
+    expect(steps[guard]?.run).toContain("x86_64");
+    expect(guard).toBeLessThan(at(/package-mac\.mjs/));
+  });
+
+  it("packages for x64, checks the chip, smoke-tests the app, then uploads", () => {
+    const pack = at(/package-mac\.mjs\b.*--arch x64/);
+    const lipo = at(/lipo -archs/);
+    const smoke = at(/verify-packaged-mac\.mjs\b.*--arch x64/);
+    expect(pack).toBeGreaterThan(-1);
+    expect(lipo).toBeGreaterThan(pack);
+    expect(smoke).toBeGreaterThan(lipo);
+    expect(upload).toBeGreaterThan(smoke);
+    // The lipo step reads the packaged x64 app and fails on anything else.
+    expect(steps[lipo]?.run).toContain("release/mac-x64/Open Artifacts.app");
+    expect(steps[lipo]?.run).toMatch(/= "?x86_64"?/);
+  });
+
+  it("uploads the x64 .dmg and its checksum, and fails when there is none", () => {
+    const w = steps[upload]?.with ?? {};
+    expect(w.name).toBe("open-artifacts-desktop-macos-x64");
+    const paths = String(w.path).trim().split(/\s+/);
+    expect(paths).toContain("apps/desktop/release/mac-x64/*.dmg");
+    expect(paths).toContain("apps/desktop/release/mac-x64/*.dmg.sha256");
+    expect(w["if-no-files-found"]).toBe("error");
+  });
+
+  it("keeps the Apple Silicon build", () => {
+    const arm = (jobs["desktop-macos"]?.steps ?? []).find((s) =>
+      s.uses?.startsWith("actions/upload-artifact@"),
+    );
+    expect(arm?.with?.name).toBe("open-artifacts-desktop-macos-arm64");
+    expect(String(arm?.with?.path)).toContain(
+      "apps/desktop/release/mac-arm64/*.dmg",
+    );
+  });
+});
