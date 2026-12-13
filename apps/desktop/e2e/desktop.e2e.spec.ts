@@ -1607,6 +1607,8 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     const homeDir = join(userDataDir, "home");
     mkdirSync(join(homeDir, ".cursor"), { recursive: true });
     writeFileSync(join(homeDir, ".cursor", "mcp.json"), "{}\n");
+    const broken = join(homeDir, ".claude.json");
+    writeFileSync(broken, "{broken");
     let app: ElectronApplication | null = null;
     try {
       app = await launchDesktopForTest({
@@ -1636,9 +1638,23 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       await win.keyboard.press(shortcut);
       await win.getByRole("button", { name: "Continue in browser" }).click();
       await expect(
-        win.getByRole("heading", {
-          name: "Connect your AI apps & local folders",
-        }),
+        win.getByRole("heading", { name: "Connect your AI apps", exact: true }),
+      ).toBeVisible();
+      await expect(win.locator(".oa-onboard-box")).toHaveCount(1);
+      await expect(win.getByRole("button", { name: /Choose/ })).toHaveCount(0);
+      await expect(
+        win.getByRole("button", { name: "Switch workspace" }),
+      ).toBeVisible();
+      const repair = win.getByRole("alert");
+      await expect(repair).toContainText(".claude.json");
+      expect(readFileSync(broken, "utf8")).toBe("{broken");
+      writeFileSync(broken, "{}");
+      await repair.getByRole("button", { name: "Re-detect apps" }).click();
+      await expect(repair).toHaveCount(0);
+      await expect(
+        win
+          .locator(".oa-ob-row", { hasText: "Claude Code" })
+          .getByRole("button", { name: "Connect" }),
       ).toBeVisible();
       await win.getByRole("button", { name: /Open Workspace/ }).click();
       await expect(win.locator(".oa-tab-home").first()).toBeVisible();
@@ -1739,10 +1755,42 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         sibling,
       );
       await expect.poll(count).toBe(0);
-      await win
-        .locator(".oa-agents")
-        .getByRole("button", { name: /Back to workspace/ })
-        .click();
+      const back = win.getByRole("button", { name: "Back to workspace" });
+      await expect(back).toHaveCount(1);
+      await panel.getByText(/Not detected/).click();
+      for (const width of [1280, 390]) {
+        await app.evaluate(
+          ({ BrowserWindow }, w) =>
+            BrowserWindow.getAllWindows()[0]?.setContentSize(w, 500),
+          width,
+        );
+        await expect.poll(() => win.evaluate(() => innerWidth)).toBe(width);
+        await panel
+          .getByRole("button", { name: "Copy MCP config" })
+          .scrollIntoViewIfNeeded();
+        await expect
+          .poll(() =>
+            panel.evaluate((list) => ({
+              scrolled: list.scrollTop > 0,
+              windowTop: window.scrollY,
+              titlebarTop: document
+                .querySelector(".oa-titlebar")
+                ?.getBoundingClientRect().top,
+              windowOverflow:
+                document.documentElement.scrollHeight - innerHeight,
+              listOverflow: list.scrollWidth - list.clientWidth,
+            })),
+          )
+          .toEqual({
+            scrolled: true,
+            windowTop: 0,
+            titlebarTop: 0,
+            windowOverflow: 0,
+            listOverflow: 0,
+          });
+        await expect(back).toBeInViewport();
+      }
+      await back.click();
       await expect(win.locator(".oa-agents")).toHaveCount(0);
       await win.evaluate(() => window.oaDesktop?.auth.signOut());
       expect((await bus()).state).toBe("stopped");
@@ -1767,6 +1815,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
 
   test("5. runs 1-Click Connect onboarding in the real window: connects an app, shows a failed one, and opens the workspace", async () => {
     const mock = await startMockServer();
+    mock.setLocalSyncFlag(true);
     const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-onboard-"));
     // Every AI app config this test touches lives in this throwaway home.
     const homeDir = realpathSync(mkdtempSync(join(tmpdir(), "oa-e2e-home-")));

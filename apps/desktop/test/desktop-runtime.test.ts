@@ -787,6 +787,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     });
     await Promise.resolve();
     await Promise.resolve();
+    expect(
+      await off.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+    ).toMatchObject({ localSyncEnabled: false });
     expect(off.getListCalls()).toBe(0);
     expect(off.published).toHaveLength(0);
     off.runtime.stop();
@@ -806,6 +809,11 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       auth: "Bearer tok_live_d2b1",
     });
 
+    await vi.waitFor(async () => {
+      expect(
+        await on.ipcHandlers.get("app:status")?.(VALID_EVENT, {}),
+      ).toMatchObject({ localSyncEnabled: true });
+    });
     const onPicked = (await on.ipcHandlers.get("folders:pick-and-add")?.(
       VALID_EVENT,
       {},

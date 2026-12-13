@@ -12,6 +12,7 @@ export interface OnboardingConnectViewProps {
   workspaceHost: string;
   mcpUrl: string;
   selectedFolderPath: string | null;
+  localSyncEnabled: boolean;
   connectors: readonly ConnectorItemState[];
   onConnect: (id: ConnectorId) => void;
   onPickFolder: () => void;
@@ -61,6 +62,7 @@ function connectionPill(detected: readonly ConnectorItemState[]) {
   const connected = count("connected");
   const restart = count("restart_needed");
   const failed = count("failed");
+  const invalid = count("config_error");
   const apps = total === 1 ? "AI app" : "AI apps";
 
   if (restart > 0 && failed > 0) {
@@ -75,6 +77,13 @@ function connectionPill(detected: readonly ConnectorItemState[]) {
   }
   if (failed > 0) {
     return <span className="oa-pill err">{failed} setup failed</span>;
+  }
+  if (invalid > 0) {
+    return (
+      <span className="oa-pill acc">
+        {invalid === 1 ? "1 app needs" : `${invalid} apps need`} attention
+      </span>
+    );
   }
   if (connected === total) {
     return (
@@ -111,6 +120,7 @@ export function OnboardingConnectView({
   workspaceHost,
   mcpUrl,
   selectedFolderPath,
+  localSyncEnabled,
   connectors,
   onConnect,
   onPickFolder,
@@ -146,9 +156,9 @@ export function OnboardingConnectView({
             No desktop AI apps found on this computer
           </h1>
           <p className="oa-solo-p">
-            You can still use Open Artifacts Desktop for your workspace and
-            local folder sync, or connect web AI tools like ChatGPT and Gemini
-            with your connection link.
+            You can still use Open Artifacts Desktop for your workspace
+            {localSyncEnabled && " and local folder sync"}, or connect web AI
+            tools like ChatGPT and Gemini with your connection link.
           </p>
           <div
             style={{
@@ -208,13 +218,39 @@ export function OnboardingConnectView({
     );
   }
 
+  const workspace = (
+    <div className="oa-onboard-workspace">
+      <span>Workspace:</span>
+      <strong style={{ color: "var(--oa-text)" }}>{workspaceHost}</strong>
+      <span>·</span>
+      <button
+        type="button"
+        className="oa-btn ghost sm"
+        disabled={!onUseCustomServer}
+        style={{
+          height: "auto",
+          padding: 0,
+          fontSize: 11.5,
+          color: "var(--oa-accent-fg)",
+        }}
+        onClick={onUseCustomServer}
+      >
+        Switch workspace
+      </button>
+    </div>
+  );
   return (
     <SoloShell
       os={os}
       theme={theme}
-      label="Connect your AI apps and local folders"
+      label={
+        localSyncEnabled
+          ? "Connect your AI apps and local folders"
+          : "Connect your AI apps"
+      }
       className="onboard-wide"
-      full
+      full={localSyncEnabled}
+      wide={!localSyncEnabled}
       onWindowMinimize={onWindowMinimize}
       onWindowMaximize={onWindowMaximize}
       onWindowClose={onWindowClose}
@@ -237,7 +273,7 @@ export function OnboardingConnectView({
             </div>
             <div style={{ minWidth: 0 }}>
               <h1 className="oa-solo-h" style={{ fontSize: 19 }}>
-                Connect your AI apps &amp; local folders
+                Connect your AI apps{localSyncEnabled && " & local folders"}
               </h1>
               <div style={{ fontSize: 12.5, color: "var(--oa-text-2)" }}>
                 Zero terminal commands. Works with any AI tool.
@@ -250,7 +286,8 @@ export function OnboardingConnectView({
         <div className="oa-onboard-cols">
           <div className="oa-onboard-box">
             <div className="oa-onboard-box-h">
-              1. Detected AI apps &amp; editors (1-click connect)
+              {localSyncEnabled && "1. "}Detected AI apps &amp; editors (1-click
+              connect)
             </div>
             <div className="oa-ob-rows">
               {detected.map((item) => {
@@ -271,9 +308,7 @@ export function OnboardingConnectView({
                         )}
                       </span>
                       {item.status === "config_error" ? (
-                        <span className="oa-pill err">
-                          Config parse error · Check file and re-detect
-                        </span>
+                        <span className="oa-pill err">Check config</span>
                       ) : item.status === "connecting" ? (
                         <span className="oa-pill acc">Connecting…</span>
                       ) : item.status === "connected" ? (
@@ -326,6 +361,26 @@ export function OnboardingConnectView({
                         </button>
                       )}
                     </div>
+                    {item.status === "config_error" && (
+                      <div className="oa-ob-note err" role="alert">
+                        <span>
+                          Check the syntax and permissions of{" "}
+                          {item.configPath ? (
+                            <code>{displayConfigPath(item.configPath)}</code>
+                          ) : (
+                            "the app’s config file"
+                          )}
+                          , then re-detect apps.
+                        </span>
+                        <button
+                          type="button"
+                          className="oa-btn sm"
+                          onClick={onRedetect}
+                        >
+                          Re-detect apps
+                        </button>
+                      </div>
+                    )}
                     {item.status === "restart_needed" && (
                       <div className="oa-ob-note warn" role="status">
                         {item.restartFailed ? (
@@ -367,98 +422,81 @@ export function OnboardingConnectView({
             </div>
           </div>
 
-          <div
-            className="oa-onboard-box"
-            style={{
-              padding: 14,
-              gap: 12,
-              justifyContent: "space-between",
-            }}
-          >
-            <div className="oa-onboard-folder">
-              <strong style={{ fontSize: 12.5 }}>
-                2. Sync a local folder (optional)
-              </strong>
-              <div
-                style={{
-                  fontSize: 12,
-                  color: "var(--oa-text-2)",
-                  lineHeight: 1.45,
-                }}
-              >
-                Files created by any AI tool or saved locally appear
-                automatically as editable, shareable artifacts.
-              </div>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "8px 10px",
-                  borderRadius: 8,
-                  background: "var(--oa-surface)",
-                  border: "1px solid var(--oa-divider)",
-                  fontSize: 12,
-                }}
-              >
-                <span
+          {localSyncEnabled && (
+            <div
+              className="oa-onboard-box"
+              style={{
+                padding: 14,
+                gap: 12,
+                justifyContent: "space-between",
+              }}
+            >
+              <div className="oa-onboard-folder">
+                <strong style={{ fontSize: 12.5 }}>
+                  2. Sync a local folder (optional)
+                </strong>
+                <div
                   style={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                    fontWeight: 600,
-                    minWidth: 0,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
+                    fontSize: 12,
+                    color: "var(--oa-text-2)",
+                    lineHeight: 1.45,
                   }}
                 >
-                  <UiIcon name="folder" size={14} />
-                  {selectedFolderPath ? (
-                    <FolderPath path={selectedFolderPath} />
-                  ) : (
-                    <span className="oa-onboard-path">
-                      <span className="oa-onboard-path-tail">
-                        No folder selected yet
-                      </span>
-                    </span>
-                  )}
-                </span>
-                <button
-                  type="button"
-                  className="oa-btn sm"
-                  style={{ flex: "none" }}
-                  onClick={onPickFolder}
+                  Files created by any AI tool or saved locally appear
+                  automatically as editable, shareable artifacts.
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    background: "var(--oa-surface)",
+                    border: "1px solid var(--oa-divider)",
+                    fontSize: 12,
+                  }}
                 >
-                  Choose...
-                </button>
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                      fontWeight: 600,
+                      minWidth: 0,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    <UiIcon name="folder" size={14} />
+                    {selectedFolderPath ? (
+                      <FolderPath path={selectedFolderPath} />
+                    ) : (
+                      <span className="oa-onboard-path">
+                        <span className="oa-onboard-path-tail">
+                          No folder selected yet
+                        </span>
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="oa-btn sm"
+                    style={{ flex: "none" }}
+                    onClick={onPickFolder}
+                  >
+                    Choose...
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div className="oa-onboard-workspace">
-              <span>Workspace:</span>
-              <strong style={{ color: "var(--oa-text)" }}>
-                {workspaceHost}
-              </strong>
-              <span>·</span>
-              <button
-                type="button"
-                className="oa-btn ghost sm"
-                disabled={!onUseCustomServer}
-                style={{
-                  height: "auto",
-                  padding: 0,
-                  fontSize: 11.5,
-                  color: "var(--oa-accent-fg)",
-                }}
-                onClick={onUseCustomServer}
-              >
-                Switch workspace
-              </button>
+              {workspace}
             </div>
-          </div>
+          )}
         </div>
+        {!localSyncEnabled && workspace}
       </div>
 
       <div

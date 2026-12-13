@@ -594,6 +594,8 @@ export function createDesktopRuntime(
           notifyStateChanged();
         },
       });
+      // A first-run workspace has no folder snapshot to announce the flag.
+      notifyStateChanged();
     }
 
     const activeEngine = liveSyncEngine;
@@ -1409,6 +1411,10 @@ export function createDesktopRuntime(
       status: () => ({
         offline,
         liveAgentCount,
+        localSyncEnabled:
+          signedIn &&
+          liveSyncEngine !== null &&
+          liveSyncActiveOrigin === currentInstanceOrigin,
         busStatus: opts.busSupervisor?.getStatus() ?? null,
       }),
       checkUpdates: async () =>

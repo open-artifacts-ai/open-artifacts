@@ -348,6 +348,7 @@ function readBusStatus(raw: unknown): BusState | undefined {
 }
 
 function parseAppStatus(raw: unknown): {
+  localSyncEnabled?: boolean;
   busState?: BusState;
   offline?: boolean;
   liveAgentCount?: number;
@@ -356,6 +357,7 @@ function parseAppStatus(raw: unknown): {
   if (!raw || typeof raw !== "object") return {};
   const obj = raw as Record<string, unknown>;
   return {
+    localSyncEnabled: obj.localSyncEnabled === true,
     busState: readBusStatus(obj.busStatus),
     offline: typeof obj.offline === "boolean" ? obj.offline : undefined,
     liveAgentCount:
@@ -402,6 +404,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const tabRetryInFlightRef = useRef(new Set<string>());
   const hasEditedWorkspaceInputRef = useRef(false);
   const signInAttemptRef = useRef<symbol | null>(null);
+  const [localSyncEnabled, setLocalSyncEnabled] = useState(false);
   const [busState, setBusState] = useState<BusState>();
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
@@ -470,9 +473,21 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         // An unreachable workspace keeps its session: stay in the shell,
         // where the Home tab shows Launch Offline, and off Sign In.
         if (!auth.signedIn && auth.issue !== "unreachable") {
+          setLocalSyncEnabled(false);
           setScreen("signin");
           return;
         }
+
+        // The sync flag can resolve while the initial connector scan is still
+        // pending. Apply it in IPC reply order, even during interactive sign-in.
+        const appStatusPromise = bridge.app
+          .status()
+          .catch(() => null)
+          .then((raw) => {
+            const status = parseAppStatus(raw);
+            setLocalSyncEnabled(status.localSyncEnabled === true);
+            return status;
+          });
 
         // Main pushes signed-in state before startSignIn replies. Let the
         // interactive attempt load setup once, without flashing the workspace.
@@ -480,12 +495,13 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         if (signInAttemptRef.current && targetAfterSignIn === "workspace")
           return;
 
-        const [tabsRaw, connectorsRaw, foldersRaw, appRaw] = await Promise.all([
-          bridge.tabs.list().catch(() => null),
-          bridge.connectors.detect().catch(() => null),
-          bridge.folders.list().catch(() => null),
-          bridge.app.status().catch(() => null),
-        ]);
+        const [tabsRaw, connectorsRaw, foldersRaw, appStatus] =
+          await Promise.all([
+            bridge.tabs.list().catch(() => null),
+            bridge.connectors.detect().catch(() => null),
+            bridge.folders.list().catch(() => null),
+            appStatusPromise,
+          ]);
 
         const parsedTabs = parseTabBarSnapshot(tabsRaw);
         if (parsedTabs) {
@@ -502,7 +518,6 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setConnectors(parseConnectors(connectorsRaw));
         setFolders(parseFolders(foldersRaw));
 
-        const appStatus = parseAppStatus(appRaw);
         setBusState(appStatus.busState);
         if (appStatus.offline !== undefined) setOffline(appStatus.offline);
         if (appStatus.liveAgentCount !== undefined) {
@@ -832,6 +847,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       }
       selectedFolderPath={folders[0]?.localPath ?? null}
       offline={offline}
+      localSyncEnabled={localSyncEnabled}
       busState={busState}
       liveAgentCount={liveAgentCount}
       folderStatuses={folders.map((folder) => folder.status)}

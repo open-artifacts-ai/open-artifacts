@@ -142,6 +142,11 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       });
       let pushState!: (payload: unknown) => void;
       let signedIn = false;
+      let localSyncEnabled = false;
+      let finishScan!: () => void;
+      const scan = new Promise<void>((resolve) => {
+        finishScan = resolve;
+      });
       const bridge = createChromeBridge(
         async (channel) => {
           switch (channel) {
@@ -152,7 +157,10 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
               pushState({});
               await reply;
               return { ok: true };
+            case "app:status":
+              return { localSyncEnabled };
             case "connectors:detect":
+              await scan;
               return [{ id: "cursor", displayName: "Cursor", detected: true }];
             default:
               return null;
@@ -178,6 +186,10 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         screen.getByText("Waiting for sign-in in your browser..."),
       ).toBeVisible();
       await act(async () => finishSignIn());
+      // The flag resolves after app:status but before the first connector scan.
+      localSyncEnabled = true;
+      await act(async () => pushState({}));
+      await act(async () => finishScan());
       expect(
         screen.getByRole("heading", {
           name: "Connect your AI apps & local folders",

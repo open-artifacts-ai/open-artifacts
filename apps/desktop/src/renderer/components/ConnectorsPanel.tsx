@@ -10,7 +10,7 @@ export interface ConnectorsPanelProps {
   connectors: readonly ConnectorItemState[];
   busState?: BusState;
   mcpUrl?: string;
-  onBack?: () => void;
+  busOfflineInTitlebar?: boolean;
   onConnect: (id: ConnectorId) => void;
   onDisconnect?: (id: ConnectorId) => void;
   onRedetect: () => void;
@@ -40,9 +40,9 @@ const busLabels = {
   running: "Bus connected",
   starting: "Bus starting…",
   restarting: "Bus restarting…",
-  offline: "Bus offline · Reconnecting to your workspace…",
+  offline: "Reconnecting to your workspace…",
   stopped: "Bus stopped",
-  error: "Bus offline · Check this computer’s enrollment and sign in again.",
+  error: "Check this computer’s enrollment and sign in again.",
 };
 
 export function ConnectorsPanel({
@@ -50,7 +50,7 @@ export function ConnectorsPanel({
   connectors,
   busState,
   mcpUrl,
-  onBack,
+  busOfflineInTitlebar,
   onConnect,
   onDisconnect,
   onRedetect,
@@ -62,6 +62,7 @@ export function ConnectorsPanel({
   onCopy,
 }: ConnectorsPanelProps) {
   const [notice, setNotice] = useState("");
+  const busOffline = busState === "offline" || busState === "error";
   const local = connectors.filter((c) => c.status !== "remote_only");
   const detected = local.filter((c) => c.detected);
   const missing = local.filter((c) => !c.detected);
@@ -231,30 +232,22 @@ export function ConnectorsPanel({
       aria-label="Agents and Connections"
     >
       <div className="oa-agent-toolbar">
-        <button type="button" className="oa-btn ghost sm" onClick={onBack}>
-          ← Back to workspace
-        </button>
-        {busState && (
-          <span
-            role="status"
-            className={
-              "oa-pill " +
-              (busState === "running"
-                ? "ok"
-                : busState === "error"
-                  ? "err"
-                  : "warn")
-            }
-          >
-            <span className="oa-dot" />
-            {busLabels[busState]}
-          </span>
-        )}
-      </div>
-      <div className="oa-agent-toolbar">
         <div>
           <h1>Connect your AI apps</h1>1-click setup for AI tools on this
           computer and web apps
+          {busState && (
+            <div className="oa-agent-bus" role="status">
+              {!busOfflineInTitlebar && (
+                <span
+                  className={`oa-pill ${busState === "running" ? "ok" : busState === "error" ? "err" : "warn"}`}
+                >
+                  <span className="oa-dot" />
+                  {busOffline ? "Bus offline" : busLabels[busState]}
+                </span>
+              )}
+              {busOffline && busLabels[busState]}
+            </div>
+          )}
         </div>
         <div className="oa-agent-actions">
           <button type="button" className="oa-btn sm" onClick={onRedetect}>
@@ -282,9 +275,9 @@ export function ConnectorsPanel({
         </>
       ) : (
         <div className="oa-agent-row">
-          <strong>No desktop AI apps found on this computer</strong>Install an
-          app and choose Re-detect, or use a web app or manual MCP setup below.
-          {missingList}
+          <strong>No desktop AI apps found on this computer</strong>
+          Try a web app or use manual setup below. After installing an app,
+          choose Re-detect.
         </div>
       )}
       {remote.length > 0 && (
@@ -293,11 +286,12 @@ export function ConnectorsPanel({
           <div className="oa-agent-list">{remote.map(row)}</div>
         </>
       )}
-      {detected.length > 0 && missing.length > 0 && (
+      {missing.length > 0 && (
         <details className="oa-details-box">
           <summary>
-            Not detected ({missing.length}) ·{" "}
-            {missing.map((item) => item.displayName).join(", ")}
+            Not detected ({missing.length})
+            {detected.length > 0 &&
+              ` · ${missing.map((item) => item.displayName).join(", ")}`}
           </summary>
           <div className="oa-details-inner">{missingList}</div>
         </details>

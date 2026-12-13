@@ -54,13 +54,11 @@ describe("ConnectorsPanel (Edge States v11)", () => {
     const copyConnector = vi.fn().mockResolvedValue(undefined);
     const mcpUrl = "https://team.example/mcp";
     const onDisconnect = vi.fn(),
-      onConnect = vi.fn(),
-      onBack = vi.fn();
+      onConnect = vi.fn();
     const props = {
       theme: "dark" as const,
       mcpUrl,
       onCopy: copyConnector,
-      onBack,
       onConnect,
       onDisconnect,
       onRedetect: vi.fn(),
@@ -144,8 +142,9 @@ describe("ConnectorsPanel (Edge States v11)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy MCP config" }));
     expect(copyConnector).toHaveBeenLastCalledWith(undefined);
     expect(await screen.findByText("Copied to clipboard")).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: /Back to workspace/ }));
-    expect(onBack).toHaveBeenCalledOnce();
+    expect(
+      screen.queryByRole("button", { name: /Back to workspace/ }),
+    ).toBeNull();
     view.rerender(
       <ConnectorsPanel
         {...props}
@@ -165,7 +164,12 @@ describe("ConnectorsPanel (Edge States v11)", () => {
       <ConnectorsPanel
         {...props}
         busState="error"
-        connectors={items.map((c) => ({
+        connectors={[
+          ...items,
+          ...connectors.filter(
+            (c) => c.id === "antigravity" || c.id === "claude-desktop",
+          ),
+        ].map((c) => ({
           ...c,
           detected: false,
           status: c.status === "remote_only" ? "remote_only" : "not_installed",
@@ -174,6 +178,12 @@ describe("ConnectorsPanel (Edge States v11)", () => {
     );
     expect(screen.getByText(/Bus offline/)).toBeVisible();
     expect(screen.getByText(/No desktop AI apps/)).toBeVisible();
+    const summary = screen.getByText("Not detected (6)");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    expect(screen.getByText("Download Cursor")).not.toBeVisible();
+    expect(screen.getByText("Web & Remote MCP")).toBeVisible();
+    expect(screen.getByText(/Manual MCP/)).toBeVisible();
+    fireEvent.click(summary);
     expect(screen.getByText("Download Cursor")).toBeVisible();
   });
 

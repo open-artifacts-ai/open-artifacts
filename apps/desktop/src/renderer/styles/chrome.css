@@ -1745,6 +1745,21 @@ summary:focus-visible {
   }
 }
 
+/* Bound the native panel so only its list scrolls beneath the titlebar. */
+.oa-win:has(.oa-agents) {
+  height: 100vh;
+  overflow: hidden;
+}
+.oa-agent-bus {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+}
+.oa-agent-bus .oa-pill {
+  margin-top: 6px;
+}
 .oa-agents {
   overflow-y: auto;
   min-width: 0;

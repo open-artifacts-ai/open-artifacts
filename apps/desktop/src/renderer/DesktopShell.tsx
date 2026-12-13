@@ -75,6 +75,7 @@ export interface DesktopShellProps {
   retryFailedTabId?: string | null;
   mcpUrl?: string;
   selectedFolderPath?: string | null;
+  localSyncEnabled?: boolean;
   offline?: boolean;
   busState?: BusState;
   onDisconnectConnector?: (id: ConnectorId) => void;
@@ -161,6 +162,7 @@ export function DesktopShell({
   retryFailedTabId = null,
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
+  localSyncEnabled = false,
   offline = false,
   busState,
   onDisconnectConnector,
@@ -382,6 +384,7 @@ export function DesktopShell({
           workspaceHost={workspaceHost}
           mcpUrl={mcpUrl}
           selectedFolderPath={selectedFolderPath}
+          localSyncEnabled={localSyncEnabled}
           connectors={connectors}
           onConnect={(id) => onConnectConnector?.(id)}
           onPickFolder={() => onPickFolder?.()}
@@ -435,6 +438,17 @@ export function DesktopShell({
       : [...tabSnapshot.visibleTabs, ...tabSnapshot.overflowTabs].find(
           (tab) => tab.id === tabSnapshot.activeTabId,
         );
+  // Native panels suppress the active tab. Updates, workspace connectivity
+  // and folder trouble still take priority over the bus in the titlebar.
+  const busOfflineInTitlebar =
+    (busState === "error" || busState === "offline") &&
+    updateState.status !== "ready" &&
+    updateState.status !== "downloading" &&
+    !homeUnreachable &&
+    !offline &&
+    !folderStatuses?.some(
+      (status) => status === "paused" || status === "error",
+    );
   const showLaunchOffline = activeTab === homeTab && homeUnreachable;
   const failedTab =
     activeTab && activeTab !== homeTab && activeTab.loadFailed
@@ -448,7 +462,7 @@ export function DesktopShell({
         snapshot={tabSnapshot}
         suppressActiveTab={screen !== "workspace"}
         offline={offline}
-        busOffline={busState === "error" || busState === "offline"}
+        busOffline={busOfflineInTitlebar}
         unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
         folderStatuses={folderStatuses}
@@ -515,7 +529,7 @@ export function DesktopShell({
                 : undefined)
             }
             onRestartApp={onRestartApp}
-            onBack={() => onActivateTab?.(tabSnapshot.homeTab.id)}
+            busOfflineInTitlebar={busOfflineInTitlebar}
             onDisconnect={onDisconnectConnector}
             onCopy={onCopyConnector}
             onDownload={onDownloadConnector}
