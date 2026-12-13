@@ -5,6 +5,7 @@ name: Desktop Real Workspace
 on:
   pull_request:
     paths:
+      - "tests/desktop-real/**"
       - "apps/desktop/**"
       - "packages/desktop-core/**"
       - "packages/local-sync/**"
@@ -57,12 +58,12 @@ jobs:
 
       # Global setup builds the server and the dashboard, then boots them.
       - name: Walk the real workspace in the app (surface matrix)
-        run: pnpm --filter @oa/desktop exec playwright test --config playwright.real.config.ts
+        run: pnpm --filter @oa/desktop-real run test:e2e:real
 
       - name: Matrix in the job summary
         if: always()
         run: |
-          matrix=apps/desktop/test-results/real-matrix/matrix.md
+          matrix=tests/desktop-real/test-results/real-matrix/matrix.md
           if [ -f "$matrix" ]; then
             cat "$matrix" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -74,5 +75,5 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-real-matrix
-          path: apps/desktop/test-results/real-matrix
+          path: tests/desktop-real/test-results/real-matrix
           if-no-files-found: warn

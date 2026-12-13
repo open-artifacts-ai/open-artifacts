@@ -10,8 +10,8 @@ import { expect } from "@playwright/test";
 import {
   type Agent,
   mcpWithToken,
-} from "../../../dashboard/e2e/real/mcp-client.ts";
-import { minimalPdf } from "../../../dashboard/e2e/real/pdf.ts";
+} from "../../../../apps/dashboard/e2e/real/mcp-client.ts";
+import { minimalPdf } from "../../../../apps/dashboard/e2e/real/pdf.ts";
 import { VARIANTS } from "./matrix.ts";
 import { addLocalTeammate, type BrowserLeg, uniq } from "./session.ts";
 import type { Target } from "./target.ts";
@@ -22,7 +22,10 @@ const UPLOADS = "/api/v1/uploads";
 
 /** The dashboard real suite's deck: a complete Slides bundle. */
 const DECK_DIR = fileURLToPath(
-  new URL("../../../dashboard/e2e/real/fixtures/slides-demo/", import.meta.url),
+  new URL(
+    "../../../../apps/dashboard/e2e/real/fixtures/slides-demo/",
+    import.meta.url,
+  ),
 );
 const DECK_ENTRY = "public-fixture.html";
 const DECK_SKIP = new Set(["README.md", "FONT-LICENSE", "cover.webp"]);

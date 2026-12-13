@@ -1,5 +1,8 @@
 /// <reference types="node" />
-import { PORT, portBusy } from "../../../dashboard/e2e/real/fixtures.ts";
+import {
+  PORT,
+  portBusy,
+} from "../../../../apps/dashboard/e2e/real/fixtures.ts";
 import { startRealServer } from "./server.ts";
 import { resolveTarget } from "./target.ts";
 

@@ -6,7 +6,7 @@
 //   OA_DESKTOP_REAL_ORIGIN=https://t-acme.open-artifacts-staging.app \
 //   OA_DESKTOP_REAL_EMAIL=walker@acme.example \
 //   OA_DESKTOP_REAL_SESSION_FILE=/path/to/session-cookie \
-//   node apps/desktop/e2e/real/staging-walk.mjs
+//   node tests/desktop-real/e2e/real/staging-walk.mjs
 //
 // OA_DESKTOP_REAL_ORIGIN         the install: a bare https origin, and only a
 //                                staging test install (t-<name>) is accepted.
@@ -18,7 +18,7 @@
 //                                test-hook key: the walk asks /__test/session
 //                                for a session itself.
 // OA_DESKTOP_REAL_OUT            where the matrix and shots go (default
-//                                apps/desktop/test-results/real-matrix).
+//                                tests/desktop-real/test-results/real-matrix).
 //
 // Before running: `pnpm --filter "@oa/desktop..." run build` and
 // `pnpm --filter @oa/desktop run ensure:electron`. The install needs the

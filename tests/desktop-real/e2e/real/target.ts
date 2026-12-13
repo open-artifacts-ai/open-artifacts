@@ -8,7 +8,10 @@
 //         hosts under a staging suffix are accepted, so the walk can never be
 //         pointed at a production workspace by mistake.
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
-import { APP, CONTENT_HOST } from "../../../dashboard/e2e/real/fixtures.ts";
+import {
+  APP,
+  CONTENT_HOST,
+} from "../../../../apps/dashboard/e2e/real/fixtures.ts";
 
 /** Hosts the staging walk may touch. Test installs are named t-*. */
 const STAGING_HOST = /^t-[a-z0-9-]+\.open-artifacts-staging\.app$/;

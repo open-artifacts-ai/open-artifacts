@@ -30,10 +30,10 @@ import { type BrowserLeg, openBrowserLeg } from "./session.ts";
 import { type Ctx, SURFACES, type Surface } from "./surfaces.ts";
 import { resolveTarget, type Target } from "./target.ts";
 
-const DESKTOP_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const SUITE_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 const OUT =
   process.env.OA_DESKTOP_REAL_OUT ??
-  join(DESKTOP_ROOT, "test-results", "real-matrix");
+  join(SUITE_ROOT, "test-results", "real-matrix");
 
 /** Dashboard page backgrounds (--oa-bg in packages/ui, and apps/dashboard/index.html). */
 const PAGE_BG = { light: "rgb(238, 240, 243)", dark: "rgb(19, 21, 24)" };

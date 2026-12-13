@@ -9,7 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   type ElectronApplication,
@@ -17,12 +17,14 @@ import {
   expect,
   type Page,
 } from "@playwright/test";
-import { ensureElectronBinary } from "../../scripts/ensure-electron.mjs";
+import { ensureElectronBinary } from "../../../../apps/desktop/scripts/ensure-electron.mjs";
 import type { Variant } from "./matrix.ts";
 import { approveDesktopSignIn, type BrowserLeg } from "./session.ts";
 import type { Target } from "./target.ts";
 
-const DESKTOP_ROOT = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+const DESKTOP_ROOT = fileURLToPath(
+  new URL("../../../../apps/desktop/", import.meta.url),
+);
 
 export interface Desktop {
   readonly app: ElectronApplication;

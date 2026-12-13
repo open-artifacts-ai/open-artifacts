@@ -21,7 +21,7 @@ import {
   inUse,
   PORT,
   portBusy,
-} from "../../../dashboard/e2e/real/fixtures.ts";
+} from "../../../../apps/dashboard/e2e/real/fixtures.ts";
 
 const ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const SERVER = join(ROOT, "apps/server");
