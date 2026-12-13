@@ -71,7 +71,7 @@ export async function packageWinApp(opts = {}) {
   const version = opts.version ?? resolveDesktopVersion(desktopRoot);
 
   ensureBuiltDist(desktopRoot);
-  stageBusRuntime({ resourcesDir: join(desktopRoot, "resources") });
+  stageBusRuntime({ resourcesDir: join(desktopRoot, "resources"), version });
   const electron = await ensureElectronBinary({ target: "win32-x64" });
   if (electron.skipped) {
     throw new Error(

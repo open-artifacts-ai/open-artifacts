@@ -29,10 +29,14 @@ import {
   MAC_PROTOCOL_SCHEME,
   parseMacArchArg,
   readMacBinaryArchs,
+  resolveDesktopVersion,
   resolveMacArch,
   signMacAppBundle,
 } from "../scripts/package-mac.mjs";
-import { stageBusRuntime } from "../scripts/stage-bus.mjs";
+import {
+  assertBundledBusVersion,
+  stageBusRuntime,
+} from "../scripts/stage-bus.mjs";
 
 const DESKTOP_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -192,6 +196,122 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     if (process.platform !== "win32") {
       expect(statSync(res.entryPath).mode & 0o111).toBeGreaterThan(0);
     }
+  });
+
+  /**
+   * A stand-in for @open-artifacts/bus: its bundle script stamps
+   * OA_BUS_CLI_VERSION the way the real scripts/bundle.mjs does, and counts
+   * its runs. `built` leaves a dist already built with that version.
+   */
+  function makeFakeBusPackage(opts: {
+    built?: string;
+    ignoresVersion?: boolean;
+  }): { dir: string; builds: () => number } {
+    const dir = join(makeTempDir("oa-stage-bus-version-"), "bus-pkg");
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    const stamped = opts.ignoresVersion
+      ? '"0.0.0"'
+      : 'process.env.OA_BUS_CLI_VERSION || "0.0.0"';
+    writeFileSync(
+      join(dir, "scripts", "bundle.mjs"),
+      [
+        'import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";',
+        'import { join } from "node:path";',
+        'const root = join(import.meta.dirname, "..");',
+        `const version = ${stamped};`,
+        'mkdirSync(join(root, "dist"), { recursive: true });',
+        'appendFileSync(join(root, "builds.log"), "build\\n");',
+        'writeFileSync(join(root, "dist", "index.js"),',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the fake bundle script's own template.
+        "  `console.log(${JSON.stringify(`oa-bus ${version}`)});\\n`);",
+        "",
+      ].join("\n"),
+    );
+    if (opts.built !== undefined) {
+      mkdirSync(join(dir, "dist"), { recursive: true });
+      writeFileSync(
+        join(dir, "dist", "index.js"),
+        `console.log(${JSON.stringify(`oa-bus ${opts.built}`)});\n`,
+      );
+    }
+    return {
+      dir,
+      builds: () =>
+        existsSync(join(dir, "builds.log"))
+          ? readFileSync(join(dir, "builds.log"), "utf8").trim().split("\n")
+              .length
+          : 0,
+    };
+  }
+
+  function runStaged(entryPath: string): string {
+    return execFileSync(process.execPath, [entryPath, "--version"], {
+      encoding: "utf8",
+    }).trim();
+  }
+
+  it("stamps the staged oa-bus with the packager's version, rebuilding a dist that reports 0.0.0", () => {
+    const bus = makeFakeBusPackage({ built: "0.0.0" });
+    const res = stageBusRuntime({
+      busPkgDir: bus.dir,
+      resourcesDir: join(dirname(bus.dir), "resources"),
+      version: "1.2.3",
+    });
+    expect(bus.builds()).toBe(1);
+    expect(res.version).toBe("1.2.3");
+    expect(runStaged(res.entryPath)).toBe("oa-bus 1.2.3");
+  });
+
+  it("stamps the version the packager resolves when none is passed", () => {
+    const bus = makeFakeBusPackage({});
+    const res = stageBusRuntime({
+      busPkgDir: bus.dir,
+      resourcesDir: join(dirname(bus.dir), "resources"),
+    });
+    expect(resolveDesktopVersion()).not.toBe("0.0.0");
+    expect(res.version).toBe(resolveDesktopVersion());
+    expect(runStaged(res.entryPath)).toBe(`oa-bus ${resolveDesktopVersion()}`);
+  });
+
+  it("does not rebuild a dist that already carries the version", () => {
+    const bus = makeFakeBusPackage({ built: "1.2.3" });
+    const res = stageBusRuntime({
+      busPkgDir: bus.dir,
+      resourcesDir: join(dirname(bus.dir), "resources"),
+      version: "1.2.3",
+    });
+    expect(bus.builds()).toBe(0);
+    expect(runStaged(res.entryPath)).toBe("oa-bus 1.2.3");
+  });
+
+  it("refuses to stage a helper that still reports 0.0.0 after the build", () => {
+    const bus = makeFakeBusPackage({ ignoresVersion: true });
+    expect(() =>
+      stageBusRuntime({
+        busPkgDir: bus.dir,
+        resourcesDir: join(dirname(bus.dir), "resources"),
+        version: "1.2.3",
+      }),
+    ).toThrow(/0\.0\.0/);
+    expect(bus.builds()).toBe(1);
+  });
+
+  it("the packaged check fails on 0.0.0, on another version and on unreadable output", () => {
+    expect(assertBundledBusVersion("oa-bus 1.2.3\n", "1.2.3")).toBe("1.2.3");
+    expect(() => assertBundledBusVersion("oa-bus 0.0.0", "1.2.3")).toThrow(
+      /0\.0\.0/,
+    );
+    // Even a packager that somehow resolved 0.0.0 does not make it a release.
+    expect(() => assertBundledBusVersion("oa-bus 0.0.0", "0.0.0")).toThrow(
+      /0\.0\.0/,
+    );
+    expect(() => assertBundledBusVersion("oa-bus 1.2.2", "1.2.3")).toThrow(
+      /1\.2\.2.*1\.2\.3/,
+    );
+    expect(() => assertBundledBusVersion("", "1.2.3")).toThrow(/--version/);
+    expect(() => assertBundledBusVersion("1.2.3", "1.2.3")).toThrow(
+      /--version/,
+    );
   });
 
   it("ships minimal macOS entitlements, Windows 11 NSIS packaging config, and valid static icons", () => {

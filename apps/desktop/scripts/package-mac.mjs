@@ -14,8 +14,11 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolveDesktopVersion } from "./desktop-version.mjs";
 import { ensureElectronBinary } from "./ensure-electron.mjs";
 import { stageBusRuntime } from "./stage-bus.mjs";
+
+export { resolveDesktopVersion };
 
 const SCRIPTS_DIR = dirname(fileURLToPath(import.meta.url));
 const DESKTOP_ROOT = dirname(SCRIPTS_DIR);
@@ -145,29 +148,6 @@ export function assertMacDmgArch(dmgPath, arch, mountRoot) {
       });
     }
   }
-}
-
-export function resolveDesktopVersion(desktopRoot = DESKTOP_ROOT) {
-  const candidates = [
-    join(desktopRoot, "package.json"),
-    join(dirname(dirname(desktopRoot)), "package.json"),
-  ];
-  for (const p of candidates) {
-    if (!existsSync(p)) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(p, "utf8"));
-      if (
-        typeof parsed.version === "string" &&
-        parsed.version.trim() &&
-        parsed.version !== "0.0.0"
-      ) {
-        return parsed.version.trim();
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return "0.1.0";
 }
 
 export function buildPackagedAppPackageJson(version) {
@@ -356,7 +336,7 @@ export async function packageMacApp(opts = {}) {
   const version = opts.version ?? resolveDesktopVersion(desktopRoot);
 
   ensureBuiltDist(desktopRoot);
-  stageBusRuntime({ resourcesDir: join(desktopRoot, "resources") });
+  stageBusRuntime({ resourcesDir: join(desktopRoot, "resources"), version });
   const electron = await ensureElectronBinary({ target });
   if (electron.skipped) {
     throw new Error(

@@ -41,6 +41,7 @@ const KEY_OWNERS = {
   "oa:upload": "content",
   // #3996: capability-scoped PDF export links (2-hour TTL).
   "oa:pdf-export": "content",
+  "oa:xshare-frame": "content",
   // From DIRECTORY_TOKEN_KEY instead (directoryKey below): the AES-GCM key
   // sealing the directory refresh token at rest.
   "oa:directory-token": "directory",
