@@ -34,6 +34,11 @@ export interface IpcRendererLike {
 
 export type QuitDecisionAction = "cancel" | "quit-anyway" | "wait-and-save";
 
+export interface CachedDoc {
+  artifactId: string;
+  name: string;
+  folder: string;
+}
 export interface ChromeDesktopApi {
   readonly tabs: {
     readonly list: () => Promise<unknown>;
@@ -67,6 +72,8 @@ export interface ChromeDesktopApi {
     readonly retry?: (folderId: string) => Promise<unknown>;
   };
   readonly app: {
+    readonly cachedDocs?: () => Promise<CachedDoc[]>;
+    readonly readCachedDoc?: (artifactId: string) => Promise<string | null>;
     readonly quit?: () => Promise<unknown>;
     readonly status: () => Promise<unknown>;
     readonly checkUpdates: () => Promise<unknown>;
@@ -185,6 +192,11 @@ export function createChromeBridge(
         }),
     }),
     app: Object.freeze({
+      cachedDocs: () => invoke("app:cached-docs", {}) as Promise<CachedDoc[]>,
+      readCachedDoc: (artifactId: string) =>
+        invoke("app:read-cached-doc", {
+          artifactId: clampString(artifactId, MAX_ID_LEN),
+        }) as Promise<string | null>,
       status: () => invoke("app:status", {}),
       quit: () => invoke("app:quit", {}),
       checkUpdates: () => invoke("app:check-updates", {}),

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { DesktopOs, DesktopTheme } from "../types.ts";
 import { resolveWorkspaceAddress } from "../workspace-address.ts";
 import { OaMark, UiIcon } from "./Icons.tsx";
+import { OfflineDocs } from "./OfflineDocs.tsx";
 import { SoloShell } from "./SoloShell.tsx";
 
 /**
@@ -98,47 +99,52 @@ export function LaunchOfflineCard({
   onSwitchWorkspace,
 }: LaunchOfflineCardProps) {
   return (
-    <RecoveryStage label="Couldn't reach your workspace">
-      <div className="oa-solo-body recovery">
-        <div className="oa-rec-top-row">
-          <div className="oa-rec-icon muted">
-            <UiIcon name="cloud-off" size={21} />
-          </div>
-          <span className="oa-pill">
-            <span className="oa-dot failed" />
-            {workspaceHost}
-          </span>
-        </div>
-        <div>
-          <h2 className="oa-rec-h">Couldn't reach your workspace</h2>
-          <p className="oa-rec-p">
-            Check your internet connection or VPN, then try again. Your
-            signed-in session and local synced folders are preserved.
-          </p>
-        </div>
-        <LoadErrorDetail url={url} code={code} />
-        {retryFailed && <StillUnreachableBanner host={workspaceHost} />}
-        {(onRetry || onSwitchWorkspace) && (
-          <div className="oa-rec-actions">
-            {onRetry && <TryAgainButton onRetry={onRetry} />}
-            {onSwitchWorkspace && (
-              <button
-                type="button"
-                className="oa-btn"
-                onClick={onSwitchWorkspace}
-              >
-                Switch workspace
-              </button>
+    <OfflineDocs>
+      {(list) => (
+        <RecoveryStage label="Couldn't reach your workspace">
+          <div className="oa-solo-body recovery">
+            <div className="oa-rec-top-row">
+              <div className="oa-rec-icon muted">
+                <UiIcon name="cloud-off" size={21} />
+              </div>
+              <span className="oa-pill">
+                <span className="oa-dot failed" />
+                {workspaceHost}
+              </span>
+            </div>
+            <div>
+              <h2 className="oa-rec-h">Couldn't reach your workspace</h2>
+              <p className="oa-rec-p">
+                Check your internet connection or VPN, then try again. Your
+                signed-in session and local synced folders are preserved.
+              </p>
+            </div>
+            <LoadErrorDetail url={url} code={code} />
+            {retryFailed && <StillUnreachableBanner host={workspaceHost} />}
+            {(onRetry || onSwitchWorkspace) && (
+              <div className="oa-rec-actions">
+                {onRetry && <TryAgainButton onRetry={onRetry} />}
+                {onSwitchWorkspace && (
+                  <button
+                    type="button"
+                    className="oa-btn"
+                    onClick={onSwitchWorkspace}
+                  >
+                    Switch workspace
+                  </button>
+                )}
+              </div>
             )}
           </div>
-        )}
-      </div>
-      <div className="oa-solo-footer">
-        <span>
-          Your signed-in session stays saved locally until you sign out.
-        </span>
-      </div>
-    </RecoveryStage>
+          {list}
+          <div className="oa-solo-footer">
+            <span>
+              Your signed-in session stays saved locally until you sign out.
+            </span>
+          </div>
+        </RecoveryStage>
+      )}
+    </OfflineDocs>
   );
 }
 

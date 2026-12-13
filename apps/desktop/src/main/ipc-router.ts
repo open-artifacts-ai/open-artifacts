@@ -85,6 +85,8 @@ export interface DesktopIpcHandlers {
     retry(folderId: string): Promise<unknown> | unknown;
   };
   readonly app: {
+    cachedDocs?(): unknown;
+    readCachedDoc?(artifactId: string): unknown;
     status(): unknown;
     quit(): Promise<unknown>;
     checkUpdates(): Promise<unknown>;
@@ -236,6 +238,14 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         return opts.folders.retry((validated as { folderId: string }).folderId);
       case "app:quit":
         return opts.app.quit();
+      case "app:cached-docs":
+        return opts.app.cachedDocs?.() ?? [];
+      case "app:read-cached-doc":
+        return (
+          opts.app.readCachedDoc?.(
+            (validated as { artifactId: string }).artifactId,
+          ) ?? null
+        );
       case "app:status":
         return opts.app.status();
       case "app:check-updates":

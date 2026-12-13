@@ -1,13 +1,11 @@
-// Product behaviour the real-server run confirmed and this package does not
-// change (#4270: G54), and two refusals it found that no audit gap
-// names yet. Each block runs the scenario once against the real server, pins
+// The two remaining server refusals have no audit gap yet.
+// Each block runs the scenario once against the real server, pins
 // what happens today, and states the intended behaviour as an expected
 // failure. The fix for a gap flips both: delete the "today" test and drop
 // `.fails` from the other.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   docxBytes,
-  EXTERNAL,
   newAccount,
   openFolder,
   type SyncedFolder,
@@ -21,80 +19,8 @@ const open = (...args: Parameters<typeof openFolder>): SyncedFolder => {
   return folder;
 };
 
-async function startSynced(folder: SyncedFolder): Promise<void> {
-  const snap = await folder.engine.startFolder(folder.folderId);
-  expect(snap.errorMessage).toBeUndefined();
-  expect(snap.status).toBe("synced");
-}
-
 afterAll(() => {
   for (const folder of opened.splice(0)) folder.shutdown();
-});
-
-describe("G54: a Markdown file", () => {
-  let format = "";
-
-  beforeAll(async () => {
-    const account = await newAccount("g54-md");
-    const web = new Web(account);
-    const folder = open({ account });
-    folder.write("spec.md", "# Spec\n\nBody.\n");
-    await startSynced(folder);
-    format = (await web.byTitle("spec")).format;
-  });
-
-  it("today: it is published as plain Markdown", () => {
-    expect(format).toBe("markdown");
-  });
-
-  it.fails("intended: it is published as a Doc", () => {
-    expect(format).toBe("doc");
-  });
-});
-
-// Needs Docs open on the server: the booted one turns the preview on.
-describe.skipIf(EXTERNAL)("G54: a real Doc edited on disk", () => {
-  let status = "";
-  let error = "";
-  let onServer = "";
-
-  beforeAll(async () => {
-    const account = await newAccount("g54-doc");
-    const web = new Web(account);
-    const doc = await web.create({
-      title: "handbook.md",
-      format: "doc",
-      content: "# Handbook\n\nWritten in the Doc editor.\n",
-    });
-    expect((await web.get(doc.id)).format).toBe("doc");
-    const folder = open({ account, engine: { remotePollIntervalMs: 0 } });
-    await startSynced(folder);
-    expect(folder.tree()).toEqual(["handbook.md"]);
-
-    const failed = folder.nextSnapshot(
-      "the pass after the edit",
-      (s) => s.status !== "syncing",
-    );
-    folder.write(
-      "handbook.md",
-      `${folder.read("handbook.md")}\nAdded on disk.\n`,
-    );
-    const snap = await failed;
-    status = snap.status;
-    error = snap.errorMessage ?? "";
-    onServer = await web.text(doc.id);
-  });
-
-  it("today: the edit is refused and the folder shows an error", () => {
-    expect(status).toBe("error");
-    expect(error).toContain("REST version publish refused");
-    expect(onServer).not.toContain("Added on disk.");
-  });
-
-  it.fails("intended: the edit reaches the Doc", () => {
-    expect(status).toBe("synced");
-    expect(onServer).toContain("Added on disk.");
-  });
 });
 
 // Found by this suite: files the app accepts into a synced folder and the

@@ -108,6 +108,38 @@ function renderShell(props: Partial<DesktopShellProps> = {}) {
 }
 
 describe("Launch Offline card", () => {
+  it.each([
+    ["", "This Doc is empty."],
+    [null, "This copy is no longer available."],
+  ] as const)(
+    "distinguishes a cached body of %j from loading and restores row focus",
+    async (body, message) => {
+      vi.stubGlobal("oaDesktop", {
+        app: {
+          cachedDocs: async () => [
+            { artifactId: "first", name: "Budget.md", folder: "Finance" },
+            { artifactId: "second", name: "Notes.md", folder: "Work" },
+          ],
+          readCachedDoc: async () => body,
+        },
+      });
+      try {
+        renderShell({ workspaceUnreachable: true, tabSnapshot: HOME_FAILED });
+        const row = await screen.findByRole("button", { name: /Notes.md/ });
+        fireEvent.click(row);
+        const reader = screen.getByRole("article", { name: "Notes.md" });
+        expect(reader).toHaveFocus();
+        expect(reader).toHaveTextContent("Opening…");
+        expect(await within(reader).findByText(message)).toBeVisible();
+        expect(reader).not.toHaveTextContent("Opening…");
+        fireEvent.click(screen.getByRole("button", { name: "Back to Home" }));
+        expect(row).toHaveFocus();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("shows the card in the Home tab with every value given, and the Offline pill in the title bar", () => {
     const onRetryAuth = vi.fn();
     const onSwitchWorkspace = vi.fn();
