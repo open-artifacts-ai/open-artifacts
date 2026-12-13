@@ -1,3 +1,4 @@
+import type { WorkspaceBridge } from "@oa/desktop-core";
 // #4513: the Desktop app (#4270) plugs its open tabs into the palette through
 // an optional provider list on `window.oaDesktop`. Absent on the web.
 
@@ -21,7 +22,10 @@ export type PaletteProvider = {
 
 declare global {
   interface Window {
-    oaDesktop?: { paletteProviders?: PaletteProvider[] };
+    oaDesktop?: { paletteProviders?: PaletteProvider[] } & (
+      | WorkspaceBridge
+      | { isDesktop?: false }
+    );
   }
 }
 

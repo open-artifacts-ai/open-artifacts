@@ -137,6 +137,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
       },
       WebContentsView: class MockWebContentsView {
         webContents = {
+          mainFrame: { url: "", origin: "", send: vi.fn() },
+          isDestroyed: () => false,
           loadURL: vi.fn(async () => {}),
           on: vi.fn(),
           setWindowOpenHandler: vi.fn(),

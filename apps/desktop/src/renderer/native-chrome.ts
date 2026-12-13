@@ -11,6 +11,11 @@ export type NativeChrome = "mac" | null;
  * ones stay.
  */
 export function detectNativeChrome(os: DesktopOs): NativeChrome {
-  if (os !== "mac" || typeof navigator === "undefined") return null;
+  if (
+    os !== "mac" ||
+    typeof navigator === "undefined" ||
+    !/Macintosh/i.test(navigator.userAgent)
+  )
+    return null;
   return /\bElectron\//.test(navigator.userAgent ?? "") ? "mac" : null;
 }

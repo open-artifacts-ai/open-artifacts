@@ -404,6 +404,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
     },
     [],
   );
+  const [selectedFolderId, setSelectedFolderId] = useState<string>();
   const [folders, setFolders] = useState<SyncedFolderState[]>([]);
   const [updateState, setUpdateState] = useState<UpdateBannerState>({
     status: "idle",
@@ -512,7 +513,32 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         setQuitGuardDirtyTabs(parsed);
       }
     });
-    const unsubState = bridge.events.onStateChanged(() => {
+    const unsubState = bridge.events.onStateChanged((payload) => {
+      if (payload && typeof payload === "object") {
+        if ("tabs" in payload) {
+          const tabs = parseTabBarSnapshot(payload.tabs);
+          if (tabs) setTabSnapshot(tabs);
+          return;
+        }
+        if (
+          "liveAgentCount" in payload &&
+          typeof payload.liveAgentCount === "number"
+        ) {
+          setLiveAgentCount(payload.liveAgentCount);
+          return;
+        }
+        if (
+          "screen" in payload &&
+          (payload.screen === "connectors" || payload.screen === "folder")
+        ) {
+          setSelectedFolderId(
+            "folderId" in payload && typeof payload.folderId === "string"
+              ? payload.folderId
+              : undefined,
+          );
+          setScreen(payload.screen);
+        }
+      }
       void refreshState();
     });
     return () => {
@@ -689,6 +715,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         return;
       }
       if (id === "nav:folder") {
+        setSelectedFolderId(undefined);
         setScreen("folder");
         return;
       }
@@ -740,9 +767,19 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
         : null;
 
   const handleViewVisibleChange = useCallback(
-    (visible: boolean) => {
+    async (visible: boolean, tabBackdrop: boolean) => {
       if (!bridge?.app.setViewVisible) return;
-      void bridge.app.setViewVisible(visible).catch(() => undefined);
+      const result = await (tabBackdrop
+        ? bridge.app.setViewVisible(false, true)
+        : bridge.app.setViewVisible(visible)
+      ).catch(() => undefined);
+      if (
+        result &&
+        typeof result === "object" &&
+        "backdrop" in result &&
+        typeof result.backdrop === "string"
+      )
+        return result.backdrop;
     },
     [bridge],
   );
@@ -777,7 +814,11 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       quickOpenItems={quickOpenItems}
       quitGuardDirtyTabs={quitGuardDirtyTabs}
       connectors={shownConnectors}
-      activeFolder={folders[0]}
+      activeFolder={
+        selectedFolderId
+          ? folders.find((f) => f.id === selectedFolderId)
+          : folders[0]
+      }
       onStartSignIn={handleStartSignIn}
       onReopenBrowser={handleStartSignIn}
       onCancelSignIn={() => {

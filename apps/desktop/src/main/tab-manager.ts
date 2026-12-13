@@ -23,6 +23,7 @@ export interface FrameNavigation {
 
 export interface WebContentsViewAdapter {
   loadURL(url: string): void | Promise<void>;
+  onTitle?(handler: (title: string) => void): void;
   onLoadFailure?(handler: (code: string) => void): void;
   /** Empty CSP for a new document without a policy, null for same-document changes. */
   onNavigation?(handler: (url: string, csp: string | null) => void): void;
@@ -67,6 +68,9 @@ export type QuitGuardDecision =
 export interface TabManagerOptions {
   homeUrl: string;
   deferHomeLoad?: boolean;
+  workspacePreloadPath?: string;
+  onTabsChanged?: () => void;
+  openWorkspaceTab?: (url: string, documentOrigin: string) => boolean;
   onLoadStateChanged?: () => void;
   onLoginRedirect?: (origin: string) => void;
   allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
@@ -102,7 +106,7 @@ export interface TabManager {
 interface InternalTab {
   readonly id: string;
   url: string;
-  readonly title: string;
+  title: string;
   readonly zone: Exclude<DesktopZone, "chrome">;
   readonly pinned: boolean;
   dirty: boolean;
@@ -189,6 +193,12 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     let documentOrigin: string | undefined;
     let contentOrigins: string[] = [];
     if (zone === "server") {
+      view.onTitle?.((raw) => {
+        const title = raw.trim().slice(0, 256);
+        if (!tabs.includes(tab) || !title || title === tab.title) return;
+        tab.title = title;
+        opts.onTabsChanged?.();
+      });
       view.onNavigation?.((raw, csp) => {
         if (!tabs.includes(tab)) return;
         const url = URL.parse(raw);
@@ -211,6 +221,18 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
           (url.pathname === "/auth/login" || url.pathname === "/sign-in")
         ) {
           opts.onLoginRedirect?.(url.origin);
+          return;
+        }
+        if (
+          url &&
+          url.origin === documentOrigin &&
+          getNormalizedAllowed().includes(url.origin) &&
+          !url.username &&
+          !url.password &&
+          url.href !== tab.url
+        ) {
+          tab.url = url.href;
+          opts.onTabsChanged?.();
         }
       });
     }
@@ -251,6 +273,12 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
         disposition: details.disposition,
       });
       if (decision.action === "open-external") {
+        if (
+          documentOrigin &&
+          new URL(decision.url).origin === documentOrigin &&
+          opts.openWorkspaceTab?.(decision.url, documentOrigin)
+        )
+          return { action: "deny" };
         openExternalRateLimited(decision.url);
       }
       // Never spawn secondary Electron popups.
@@ -303,7 +331,12 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     // Defer Home creation as well as navigation. An empty native child
     // must not cover Sign In or hold up the first renderer.
     if (!tab.view) {
-      tab.view = opts.createView(webPreferencesForZone(tab.zone));
+      tab.view = opts.createView(
+        webPreferencesForZone(tab.zone, {
+          workspacePreloadPath:
+            tab.zone === "server" ? opts.workspacePreloadPath : undefined,
+        }),
+      );
       wireGuards(tab.view, tab);
       tab.view.onLoadFailure?.((code) => setFailure(tab, code));
     }

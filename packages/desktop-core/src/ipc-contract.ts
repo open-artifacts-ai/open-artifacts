@@ -97,7 +97,9 @@ const ConnectorDocsPayload = z
 const QuitDecisionPayload = z
   .object({ decision: z.enum(["cancel", "quit-anyway", "wait-and-save"]) })
   .strict();
-const ViewVisiblePayload = z.object({ visible: z.boolean() }).strict();
+const ViewVisiblePayload = z
+  .object({ visible: z.boolean(), tabBackdrop: z.literal(true).optional() })
+  .strict();
 
 export interface IpcSenderFrame {
   url: string;

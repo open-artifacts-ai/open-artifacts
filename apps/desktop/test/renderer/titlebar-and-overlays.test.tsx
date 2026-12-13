@@ -71,8 +71,9 @@ describe("Titlebar, Overflow Popover & Auto-Update (DoR v6 + Companion DoR v2 #5
 
     expect(screen.getByRole("button", { name: /Home/ })).toBeInTheDocument();
     expect(screen.getByText("Q4 Board Memo")).toBeInTheDocument();
-    expect(screen.getByText("+3 ▾")).toBeInTheDocument();
-    expect(screen.getByText("+8 ▾")).toBeInTheDocument();
+    // Edge v11 §5 keeps the same overflow count in both strips.
+    for (const selector of [".oa-more-desktop", ".oa-more-compact"])
+      expect(screen.getByText("+3 ▾", { selector })).toBeInTheDocument();
     expect(screen.getByText("Update ready · v1.4.2")).toBeInTheDocument();
 
     // Windows caption controls are disabled when no host callbacks are wired.

@@ -176,6 +176,33 @@ export const SURFACES: readonly Surface[] = [
     },
   },
   {
+    id: "desktop-sidebar",
+    label: "Desktop sidebar and Agents panel",
+    async run(ctx) {
+      const { view, desktop, variant } = ctx;
+      await open(ctx, "/");
+      if (variant.viewport === "390")
+        await view.getByRole("button", { name: /^Toggle navigation/ }).click();
+      const nav = view.getByRole("navigation", { name: "Primary" });
+      await expect(
+        nav.getByRole("button", { name: /^Synced Folders/ }),
+      ).toBeVisible();
+      await expect(
+        nav.getByRole("button", { name: "Sync a folder" }),
+      ).toBeVisible();
+      await nav.getByRole("button", { name: /^Agents/ }).click();
+      await expect(
+        desktop.chrome.getByRole("heading", { name: "Agents & Connections" }),
+      ).toBeVisible();
+      await desktop.chrome
+        .getByRole("button", { name: "Back to workspace" })
+        .click();
+      await expect(
+        desktop.chrome.locator("[data-oa-webview-slot]"),
+      ).toBeAttached();
+    },
+  },
+  {
     id: "inbox",
     label: "Inbox",
     async run(ctx) {

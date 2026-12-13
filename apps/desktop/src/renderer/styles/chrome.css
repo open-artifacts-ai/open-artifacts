@@ -1675,3 +1675,51 @@ summary:focus-visible {
 [data-native-chrome="mac"] .oa-win .oa-titlebar {
   padding-left: 14px;
 }
+
+.oa-tab-home {
+  max-width: 180px;
+}
+.oa-home-desktop {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tabs-pop .oa-pop-list {
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
+}
+.oa-tab-backdrop {
+  position: absolute;
+  inset: 40px 0 0;
+  width: 100%;
+  height: calc(100vh - 40px);
+  pointer-events: none;
+}
+@media (max-width: 560px) {
+  /* Edge states v11 §5 keeps two short titles beside pinned Home. */
+  .oa-titlebar[data-multi-tab]:not([data-failed-tab]) {
+    .oa-tb-right .oa-pill.ok {
+      display: none;
+    }
+    .oa-tab:nth-child(3),
+    .oa-tab:nth-child(4),
+    .oa-tab.active {
+      display: inline-flex;
+      padding: 0 6px;
+      gap: 2px;
+    }
+    .oa-tab:nth-child(4):has(~ .oa-tab.active) {
+      display: none;
+    }
+    .oa-tab:not(:hover, :focus-within) .oa-tab-close {
+      opacity: 0;
+      position: absolute;
+      pointer-events: none;
+    }
+  }
+  .oa-popover.tabs-pop {
+    left: auto;
+    right: 14px;
+    width: 274px;
+  }
+}

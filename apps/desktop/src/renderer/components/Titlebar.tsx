@@ -63,22 +63,28 @@ export function Titlebar({
     [setOverflowState],
   );
 
-  // A failed page can be active even when the main process put it in
-  // overflow. Keep its title and failure indicator next to Home.
-  const failedTab = suppressActiveTab
+  // An active page must stay reachable even when it was opened in overflow.
+  const activeTab = suppressActiveTab
     ? undefined
     : [...snapshot.visibleTabs, ...snapshot.overflowTabs].find(
-        (tab) => tab.id === snapshot.activeTabId && tab.loadFailed,
+        (tab) => tab.id === snapshot.activeTabId,
       );
-  const stripTabs = failedTab
-    ? [
-        failedTab,
-        ...snapshot.visibleTabs.filter((tab) => tab !== failedTab),
-      ].slice(0, Math.max(1, snapshot.visibleTabs.length))
-    : snapshot.visibleTabs;
+  const failedTab = activeTab?.loadFailed ? activeTab : undefined;
+  const stripTabs =
+    activeTab && (failedTab || snapshot.overflowTabs.includes(activeTab))
+      ? [
+          activeTab,
+          ...snapshot.visibleTabs.filter((tab) => tab !== activeTab),
+        ].slice(0, Math.max(1, snapshot.visibleTabs.length))
+      : snapshot.visibleTabs;
   const totalArtifactTabs =
     snapshot.visibleTabs.length + snapshot.overflowTabs.length;
   const hiddenCount = totalArtifactTabs - stripTabs.length;
+  const compactHidden = failedTab
+    ? totalArtifactTabs - 1
+    : suppressActiveTab
+      ? totalArtifactTabs
+      : hiddenCount || totalArtifactTabs - 2;
   const homeActive =
     !suppressActiveTab && snapshot.activeTabId === snapshot.homeTab.id;
 
@@ -93,6 +99,9 @@ export function Titlebar({
     <header
       className="oa-titlebar"
       data-os={os}
+      data-multi-tab={
+        totalArtifactTabs > 0 && !suppressActiveTab ? "" : undefined
+      }
       data-failed-tab={failedTab ? "" : undefined}
     >
       <div className="oa-tb-left">
@@ -106,12 +115,28 @@ export function Titlebar({
           <button
             type="button"
             className={`oa-tab-home${homeActive ? " active" : ""}`}
+            title={
+              suppressActiveTab ? "Back to workspace" : snapshot.homeTab.title
+            }
+            aria-label={suppressActiveTab ? "Back to workspace" : undefined}
             aria-current={homeActive ? "page" : undefined}
             onClick={() => onActivateTab(snapshot.homeTab.id)}
           >
             <OaMark size={14} />
-            <span className="oa-home-desktop">{snapshot.homeTab.title}</span>
-            <span className="oa-home-compact">Open Artifacts</span>
+            <span className="oa-home-desktop">
+              {suppressActiveTab
+                ? "← Workspace"
+                : totalArtifactTabs
+                  ? "Home"
+                  : snapshot.homeTab.title}
+            </span>
+            <span className="oa-home-compact">
+              {suppressActiveTab
+                ? "← Workspace"
+                : totalArtifactTabs
+                  ? "Home"
+                  : "Open Artifacts"}
+            </span>
           </button>
 
           {stripTabs.length > 0 && <span className="oa-tab-sep" />}
@@ -127,6 +152,7 @@ export function Titlebar({
                 <button
                   type="button"
                   className="oa-tab-btn"
+                  title={tab.title}
                   aria-current={isActive ? "page" : undefined}
                   onClick={() => onActivateTab(tab.id)}
                 >
@@ -159,7 +185,7 @@ export function Titlebar({
             );
           })}
 
-          {totalArtifactTabs > (failedTab ? 1 : 0) && (
+          {compactHidden > 0 && (
             <button
               ref={overflowTriggerRef}
               type="button"
@@ -171,9 +197,7 @@ export function Titlebar({
               {hiddenCount > 0 && (
                 <span className="oa-more-desktop">+{hiddenCount} &#9662;</span>
               )}
-              <span className="oa-more-compact">
-                +{failedTab ? totalArtifactTabs - 1 : totalArtifactTabs} &#9662;
-              </span>
+              <span className="oa-more-compact">+{compactHidden} &#9662;</span>
             </button>
           )}
         </nav>
