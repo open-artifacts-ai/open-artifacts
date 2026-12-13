@@ -2,7 +2,6 @@ import { INBOX_SEARCH_V2_FLAG } from "@oa/shared";
 import { Button, Skeleton } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
 import { type MouseEvent, useMemo, useState } from "react";
-import { useMarkRead } from "../api/inbox-read";
 import { useFlag, useFlagState } from "../api/useFlag";
 import { RoleCard } from "../bus/RoleCard";
 import { DecisionsPage } from "../decisions/DecisionsPage";
@@ -111,7 +110,6 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
   const navigate = useNavigate();
   const openHref = useOpenHref();
   const list = useInbox(true);
-  const markRead = useMarkRead();
   const readAll = useReadAll();
   const [showLater, setShowLater] = useState(false);
 
@@ -344,10 +342,7 @@ function LegacyInboxPage({ tab = "needs-you" }: { tab?: InboxTab }) {
                     <div className="min-w-0">
                       <a
                         href={href}
-                        onClick={(e) => {
-                          if (isUnread) markRead.mutate([x.id]);
-                          openHref(e, x.href);
-                        }}
+                        onClick={(e) => openHref(e, x.href)}
                         className="block leading-[1.35] text-[var(--oa-text)] no-underline outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-[var(--oa-focus)] focus-visible:after:ring-inset"
                       >
                         <span className={isUnread ? "font-medium" : undefined}>

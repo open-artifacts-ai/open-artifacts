@@ -22,7 +22,7 @@ import { useMarkArtifactUpdatesRead } from "../src/api/inbox-read";
 import { inboxSearchKeys } from "../src/api/inbox-search";
 import { qk } from "../src/api/queries";
 import { inboxKey } from "../src/foryou/api";
-import { applyOnlyLiveQuery } from "../src/inbox/searchModel";
+import { applyOnlyLiveQuery, scopeForQuery } from "../src/inbox/searchModel";
 import { installHarness, lastClient, mount, server, wrapper } from "./harness";
 
 installHarness();
@@ -1179,6 +1179,46 @@ describe("Searchable Inbox UI (#4145 Slice 3A)", () => {
     expect(
       presetStrip.querySelector('[data-inbox-preset-count="live-agents"]'),
     ).toHaveTextContent("2");
+  });
+
+  it.each(["mention", "reply"])(
+    "routes typed type:%s from Needs you to Updates with the other search terms intact",
+    async (kind) => {
+      const { searchCalls } = setupMock();
+      const router = mount("/inbox");
+      const input = await screen.findByRole("combobox", {
+        name: "Search inbox query",
+      });
+      const q = `from:Sam stage type:${kind}`;
+      fireEvent.change(input, { target: { value: q } });
+      if (kind === "reply") fireEvent.keyDown(input, { key: "Enter" });
+      const result =
+        kind === "mention" ? MENTION_ITEM.text : "Design published v2 mockups";
+      expect(await screen.findByText(result)).toBeVisible();
+      expect(screen.getByRole("tab", { name: /Updates/ })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(router.state.location.searchStr).toContain("scope=updates");
+      const queries = searchCalls.filter((u) =>
+        u.searchParams.get("q")?.includes("stage"),
+      );
+      expect(queries.length).toBeGreaterThan(0);
+      for (const url of queries) {
+        expect(url.searchParams.get("scope")).toBe("updates");
+        expect(
+          parseInboxQuery(url.searchParams.get("q") ?? "").filters,
+        ).toEqual(parseInboxQuery(q).filters);
+      }
+    },
+  );
+
+  it("keeps the active scope for excluded or quoted qualifiers and cross-inbox searches", () => {
+    expect(scopeForQuery("needs_you", "-type:mention -type:reply")).toBe(
+      "needs_you",
+    );
+    expect(scopeForQuery("needs_you", '"type:mention"')).toBe("needs_you");
+    expect(scopeForQuery("all", "type:reply")).toBe("all");
   });
 
   it("offers Mentions only in Updates and filters without changing the gold count", async () => {

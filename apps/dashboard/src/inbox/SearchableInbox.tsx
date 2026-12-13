@@ -48,7 +48,6 @@ import {
 } from "react";
 import { ApiClientError } from "../api/client";
 import { useWithdrawAsk } from "../api/comments";
-import { useMarkRead } from "../api/inbox-read";
 import {
   inboxSearchKeys,
   useCreateInboxFilter,
@@ -104,6 +103,7 @@ import {
   readPinnedSavedFilterIds,
   resolveInboxSearchState,
   SNOOZE_PRESET_OPTIONS,
+  scopeForQuery,
   splitInboxQuery,
   toInboxUrlSearch,
   writePinnedSavedFilterIds,
@@ -445,7 +445,6 @@ function InboxRow({
   onSwipeSnooze,
   onSwipeWake,
   onOpenHref,
-  onMarkRead,
   onClickProject,
   rowRef,
 }: {
@@ -468,7 +467,6 @@ function InboxRow({
   onSwipeSnooze?: (id: string, until: InboxSnoozeUntil) => void;
   onSwipeWake?: (item: InboxSearchItem) => void;
   onOpenHref: (e: MouseEvent, href: string) => void;
-  onMarkRead: (id: string) => void;
   onClickProject?: (label: string) => void;
   rowRef?: (el: HTMLLIElement | null) => void;
 }) {
@@ -586,10 +584,7 @@ function InboxRow({
               href={href}
               className="oa-ib-row-link"
               title={item.kind === "machine_update" ? item.text : undefined}
-              onClick={(e) => {
-                if (isUnread) onMarkRead(item.id);
-                onOpenHref(e, href);
-              }}
+              onClick={(e) => onOpenHref(e, href)}
             >
               <span>{titleText}</span>
               {isUnread && <span className="oa-sr">, unread</span>}
@@ -617,12 +612,12 @@ function InboxRow({
               <span className="oa-ib-row-page">{item.artifact.title}</span>
             )}
             {actorName && (
-              <>
+              <span className="inline-flex min-w-0 items-baseline gap-1">
                 {((!groupedChild && item.artifact) ||
                   item.kind === "machine_update") && (
                   <span aria-hidden="true">·</span>
                 )}
-                <span className="inline-flex items-center gap-1">
+                <span className="inline-flex min-w-0 items-center gap-1 [overflow-wrap:anywhere]">
                   {harnessLabel && (
                     <AppMark
                       product={harnessLabel}
@@ -636,7 +631,7 @@ function InboxRow({
                     {harnessLabel ? ` (${harnessLabel})` : ""}
                   </span>
                 </span>
-              </>
+              </span>
             )}
             {ms !== undefined && !isAway && (
               <span className="oa-ib-pill oa-ib-pill-warn">{waitText(ms)}</span>
@@ -697,10 +692,7 @@ function InboxRow({
           <a
             href={href}
             className="oa-ib-btn oa-ib-btn-xs"
-            onClick={(e) => {
-              if (isUnread) onMarkRead(item.id);
-              onOpenHref(e, href);
-            }}
+            onClick={(e) => onOpenHref(e, href)}
           >
             {item.kind === "machine_update" ? "Agents" : "Open"}
           </a>
@@ -859,7 +851,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
   useDocumentTitle("Inbox");
   const navigate = useNavigate();
   const openHref = useOpenHref();
-  const markRead = useMarkRead();
   const foldersEnabled = useFlag("folders.enabled");
   const meState = useMe();
   const me = meState.status === "authed" ? meState.me : null;
@@ -997,7 +988,7 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     (next: Partial<InboxSearchState>, opts?: { replace?: boolean }) => {
       const merged: InboxSearchState = {
         q: next.q !== undefined ? next.q : state.q,
-        scope: next.scope !== undefined ? next.scope : state.scope,
+        scope: next.scope ?? scopeForQuery(state.scope, next.q ?? state.q),
         group: next.group !== undefined ? next.group : state.group,
         sort: next.sort !== undefined ? next.sort : state.sort,
         page: next.page !== undefined ? next.page : state.page,
@@ -2368,13 +2359,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         if (!row) return;
         e.preventDefault();
         const to = resolveItemHref(row);
-        if (
-          row.scope === "updates" &&
-          row.readAt === null &&
-          row.kind !== "away"
-        ) {
-          markRead.mutate([row.id]);
-        }
         void navigate({ href: to });
       }
     };
@@ -2382,7 +2366,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     visibleRows,
-    markRead,
     navigate,
     snoozeOpen,
     shortcutsOpen,
@@ -2651,7 +2634,6 @@ function SearchableInboxList({ urlSearch }: { urlSearch: InboxUrlSearch }) {
         onSwipeSnooze={swipeSnooze}
         onSwipeWake={swipeWake}
         onOpenHref={openHref}
-        onMarkRead={(id) => markRead.mutate([id])}
         onClickProject={(label) => {
           const tok = formatQualifierToken("project", label);
           const nextChips = [...queryChips];

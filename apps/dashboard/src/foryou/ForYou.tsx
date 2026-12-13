@@ -922,10 +922,6 @@ function Row({
       )}
     </>
   );
-  const follow = (e: MouseEvent) => {
-    if (isUnread) markRead.mutate([x.id]);
-    go(e, x.href);
-  };
   const urgency = needs && waitMs(x) !== undefined;
   const acts = !put && needs && (urgency || canLater(x) || !!swipe.picks);
   return (
@@ -978,7 +974,7 @@ function Row({
                 href={href}
                 data-row-target=""
                 className={stretch}
-                onClick={follow}
+                onClick={(e) => go(e, x.href)}
               >
                 {title}
               </a>

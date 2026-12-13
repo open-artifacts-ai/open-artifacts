@@ -177,14 +177,19 @@ const AWAY_2: InboxSearchItem = {
   },
 };
 
+const LONG_AUTHOR =
+  "International editorial planning assistant for the North American region";
 const UPDATE_1: InboxSearchItem = {
   id: "u_1",
   level: "update",
   kind: "comment",
-  artifact: { id: "a_docs", title: "Docs Upgrades: Bottom Bar & Suggesting" },
+  artifact: {
+    id: "a_docs",
+    title: "International rollout and distribution schedule for next quarter",
+  },
   actor: {
     kind: "agent",
-    name: "Design",
+    name: LONG_AUTHOR,
     me: false,
     linked: true,
     animal: { id: "rabbit", color: 3 },
@@ -197,7 +202,7 @@ const UPDATE_1: InboxSearchItem = {
   folder: { id: "fld_oa", name: "Open Artifacts" },
   snoozed: false,
   agentState: "live",
-  agentHarness: "antigravity",
+  agentHarness: null,
   project: null,
 };
 
@@ -251,7 +256,7 @@ const LEGACY_INBOX: Inbox = {
     },
   ],
   later: [],
-  updates: [],
+  updates: [UPDATE_1],
   cursor: null,
   counts: { needsYou: 5, unreadUpdates: 2 },
 };
@@ -881,4 +886,78 @@ test("Snoozed to All hides the old results before the new page arrives", async (
   await expect(
     page.locator('[data-inbox-row-snooze="ask:c_live_2"]'),
   ).toHaveCount(1);
+});
+
+// #4676: opening a destination is not proof that its thread was visible.
+for (const source of ["Open", "title", "keyboard", "legacy", "bell"] as const) {
+  test(`opening an unread update via ${source} waits for the Viewer`, async ({
+    page,
+  }) => {
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === R.meInboxRead
+      )
+        reads.push(request.postData() ?? "");
+    });
+    // Keep the new tab outside the Viewer until the source page is checked.
+    await page
+      .context()
+      .route("**/a/a_docs?*", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Loading" }),
+      );
+    await mockInboxEnv(page, { searchV2: source !== "legacy" });
+    await page.goto(
+      source === "legacy"
+        ? "/inbox?mock=off&tab=updates"
+        : "/inbox?mock=off&scope=updates",
+    );
+    if (source === "bell") await page.locator("[data-for-you-bell]").click();
+    const row = page.locator(
+      source === "bell"
+        ? '[data-for-you-item="u_1"]'
+        : source === "legacy"
+          ? '[data-inbox-item="u_1"]'
+          : '[data-inbox-search-row="u_1"]',
+    );
+    await expect(row.locator("[data-unread-dot]")).toBeVisible();
+    if (source === "keyboard") {
+      await page.keyboard.press("j");
+      await expect(row).toHaveAttribute("data-focused", "true");
+      await page.keyboard.press("Enter");
+    } else {
+      const link = row.getByRole("link", {
+        name: source === "Open" ? "Open" : /Published v2/,
+      });
+      const opened = page.context().waitForEvent("page");
+      await link.click({ modifiers: ["ControlOrMeta"] });
+      await (await opened).close();
+      expect(reads).toEqual([]);
+      await expect(row.locator("[data-unread-dot]")).toBeVisible();
+      await link.click();
+    }
+    // a_docs has no Viewer fixture. The route changes, but the thread never loads.
+    await expect(page).toHaveURL(/\/a\/a_docs\?thread=t_docs/);
+    expect(reads).toEqual([]);
+  });
+}
+
+test("390px keeps the separator on the first line of a wrapping author", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockInboxEnv(page, { searchV2: true });
+  await page.goto("/inbox?mock=off&scope=updates");
+  const meta = page.locator('[data-inbox-search-row="u_1"] .oa-ib-row-meta');
+  const author = meta.getByText(LONG_AUTHOR, { exact: true });
+  await expect(author).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const dot = await meta.getByText("·", { exact: true }).boundingBox();
+  const name = await author.boundingBox();
+  if (!dot || !name) throw new Error("Missing separator or author");
+  expect(name.height).toBeGreaterThan(dot.height * 1.5);
+  expect(Math.abs(name.y - dot.y)).toBeLessThan(2);
+  expect(dot.x).toBeLessThan(name.x);
+  await checkNoOverflow(page, 390);
 });
