@@ -52,7 +52,10 @@ interface MockServerHandle {
   close(): Promise<void>;
 }
 
-async function startMockServer(): Promise<MockServerHandle> {
+async function startMockServer(frames?: {
+  content: string;
+  widget: string;
+}): Promise<MockServerHandle> {
   let localSyncEnabled = false;
   const meRequests: Array<{ authHeader: string | undefined }> = [];
   const logoutRequests: Array<{
@@ -172,6 +175,20 @@ async function startMockServer(): Promise<MockServerHandle> {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ items: [], nextCursor: null }));
       notifyWaiters(syncWaiters, syncRequests.length);
+      return;
+    }
+
+    if (frames && parsed.pathname === "/") {
+      // As in shellCsp, the widget is frameable by Chromium but is not
+      // the artifact host. Desktop itself must stop it before any request.
+      res.writeHead(200, {
+        "Content-Type": "text/html",
+        "Content-Security-Policy": `connect-src 'self' ${frames.content}; frame-src 'self' ${frames.content} ${frames.widget}`,
+      });
+      res.end(`<!doctype html>
+        <iframe sandbox="allow-scripts" src="${frames.content}/start#oa=test"></iframe>
+        <iframe src="${frames.widget}/direct"></iframe>
+        <iframe src="${frames.content}/escape"></iframe>`);
       return;
     }
 
@@ -462,6 +479,80 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     } finally {
       if (app) await app.close();
       await mock.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("P10 renders only the declared content frame and guards subframe redirects", async () => {
+    const listen = async (server: Server) => {
+      await new Promise<void>((resolve) =>
+        server.listen(0, "127.0.0.1", resolve),
+      );
+      return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    };
+    const thirdRequests: string[] = [];
+    const third = createServer((req, res) => {
+      thirdRequests.push(req.url ?? "");
+      res.end("Unexpected frame");
+    });
+    const widget = await listen(third);
+    const contentRequests: string[] = [];
+    const host = createServer((req, res) => {
+      contentRequests.push(req.url ?? "");
+      if (req.url === "/start" || req.url === "/escape") {
+        res.writeHead(302, {
+          Location: req.url === "/start" ? "/artifact" : `${widget}/redirect`,
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end("<!doctype html><h1>Rendered artifact</h1>");
+    });
+    const content = await listen(host);
+    const mock = await startMockServer({ content, widget });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-e2e-content-"));
+    let app: ElectronApplication | null = null;
+    try {
+      app = await launchDesktopForTest({
+        homeOrigin: mock.origin,
+        userDataDir,
+      });
+      await signInToMock(app, await getChromeWindow(app), mock.origin);
+      // Sign-in awaits Home's loadURL, including the child frame loads.
+      const rendered = await app.evaluate(async ({ BrowserWindow }, origin) => {
+        const child = BrowserWindow.getAllWindows()[0]?.contentView
+          .children[0] as {
+          webContents: {
+            mainFrame: {
+              frames: Array<{
+                url: string;
+                executeJavaScript(code: string): Promise<unknown>;
+              }>;
+            };
+          };
+        };
+        const frame = child.webContents.mainFrame.frames.find((f) =>
+          f.url.startsWith(`${origin}/artifact`),
+        );
+        return frame?.executeJavaScript("document.body.innerText");
+      }, content);
+      expect(contentRequests.sort()).toEqual([
+        "/artifact",
+        "/escape",
+        "/start",
+      ]);
+      expect(rendered).toBe("Rendered artifact");
+      expect(thirdRequests).toEqual([]);
+    } finally {
+      if (app) await app.close();
+      await mock.close();
+      await Promise.all(
+        [host, third].map(
+          (server) =>
+            new Promise<void>((resolve) => server.close(() => resolve())),
+        ),
+      );
       rmSync(userDataDir, { recursive: true, force: true });
     }
   });

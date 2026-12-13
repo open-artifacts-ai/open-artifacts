@@ -39,6 +39,7 @@ import {
   type LoopbackOAuthSession,
   startLoopbackOAuthSession,
 } from "./oauth-loopback.ts";
+import type { FrameNavigation } from "./tab-manager.ts";
 
 const DEFAULT_HOME_URL = "https://open-artifacts.app/";
 
@@ -63,6 +64,17 @@ export interface ElectronCookiesLike {
 }
 
 export interface ElectronSessionLike {
+  webRequest?: {
+    onResponseStarted(
+      listener: (details: {
+        webContents?: object;
+        url: string;
+        resourceType: string;
+        statusCode: number;
+        responseHeaders?: Record<string, string[]>;
+      }) => void,
+    ): void;
+  };
   cookies?: ElectronCookiesLike;
   setPermissionRequestHandler?(
     handler: (
@@ -637,6 +649,28 @@ export async function bootElectronDesktop(
   // browser, and one cancelled during the token exchange never returns a token.
   let signInRunSeq = 0;
 
+  // Electron has one listener per session event. Keep only the pending
+  // main document for each view and grant nothing until it commits.
+  const pendingPolicies = new WeakMap<object, { url: string; csp: string }>();
+  electron.session
+    ?.fromPartition(PARTITION_SERVERS)
+    .webRequest?.onResponseStarted(
+      ({ webContents, resourceType, statusCode, url, responseHeaders }) => {
+        if (!webContents || resourceType !== "mainFrame") return;
+        pendingPolicies.delete(webContents);
+        if (statusCode < 200 || statusCode >= 300) return;
+        const policies = Object.entries(responseHeaders ?? {})
+          .filter(([name]) => name.toLowerCase() === "content-security-policy")
+          .flatMap(([, values]) => values);
+        if (policies.length === 1) {
+          pendingPolicies.set(webContents, {
+            url: url.split("#")[0],
+            csp: policies[0],
+          });
+        }
+      },
+    );
+
   const runtime = createDesktopRuntime({
     homeUrl: resolvedHomeUrl,
     allowedInstanceOrigins: initialAllowedOrigins,
@@ -682,13 +716,19 @@ export async function bootElectronDesktop(
           );
         },
         onNavigation: (handler) => {
-          view.webContents.on("did-navigate", (_event, url) =>
-            handler(String(url)),
-          );
+          view.webContents.on("did-navigate", (_event, url) => {
+            const pending = pendingPolicies.get(view.webContents);
+            pendingPolicies.delete(view.webContents);
+            const committed = String(url);
+            handler(
+              committed,
+              pending?.url === committed.split("#")[0] ? pending.csp : "",
+            );
+          });
           view.webContents.on(
             "did-navigate-in-page",
             (_event, url, mainFrame) => {
-              if (mainFrame) handler(String(url));
+              if (mainFrame) handler(String(url), null);
             },
           );
         },
@@ -698,19 +738,13 @@ export async function bootElectronDesktop(
           );
         },
         onWillRedirect: (handler) => {
-          view.webContents.on("will-redirect", (e, url) =>
-            handler(e as { preventDefault: () => void }, String(url)),
+          view.webContents.on("will-redirect", (details) =>
+            handler(details as FrameNavigation),
           );
         },
         onWillFrameNavigate: (handler) => {
           view.webContents.on("will-frame-navigate", (details) =>
-            handler(
-              details as {
-                preventDefault: () => void;
-                url: string;
-                isMainFrame: boolean;
-              },
-            ),
+            handler(details as FrameNavigation),
           );
         },
         setWindowOpenHandler: (handler) => {

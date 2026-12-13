@@ -1,4 +1,5 @@
 import {
+  contentOriginsFromCsp,
   type DesktopTabLoadState,
   type DesktopZone,
   decideNavigation,
@@ -14,23 +15,22 @@ export const DEFAULT_MAX_VISIBLE_TABS = 5;
 export const DEFAULT_MAX_EXTERNAL_OPENS = 5;
 export const DEFAULT_EXTERNAL_OPEN_WINDOW_MS = 10_000;
 
+export interface FrameNavigation {
+  preventDefault(): void;
+  url: string;
+  isMainFrame: boolean;
+}
+
 export interface WebContentsViewAdapter {
   loadURL(url: string): void | Promise<void>;
   onLoadFailure?(handler: (code: string) => void): void;
-  onNavigation?(handler: (url: string) => void): void;
+  /** Empty CSP for a new document without a policy, null for same-document changes. */
+  onNavigation?(handler: (url: string, csp: string | null) => void): void;
   onWillNavigate(
     handler: (event: { preventDefault: () => void }, url: string) => void,
   ): void;
-  onWillRedirect(
-    handler: (event: { preventDefault: () => void }, url: string) => void,
-  ): void;
-  onWillFrameNavigate(
-    handler: (details: {
-      preventDefault: () => void;
-      url: string;
-      isMainFrame: boolean;
-    }) => void,
-  ): void;
+  onWillRedirect(handler: (details: FrameNavigation) => void): void;
+  onWillFrameNavigate(handler: (details: FrameNavigation) => void): void;
   setWindowOpenHandler(
     handler: (details: { url: string; disposition: WindowOpenDisposition }) => {
       action: "deny";
@@ -184,46 +184,66 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   // Validate initial origins eagerly at construction time.
   getNormalizedAllowed();
 
-  const wireGuards = (
-    view: WebContentsViewAdapter,
-    zone: Exclude<DesktopZone, "chrome">,
-  ): void => {
-    const applyNav = (
-      preventDefault: () => void,
-      targetUrl: string,
-      isMainFrame: boolean,
-      isRedirect: boolean,
-    ): void => {
+  const wireGuards = (view: WebContentsViewAdapter, tab: InternalTab): void => {
+    const { zone } = tab;
+    let documentOrigin: string | undefined;
+    let contentOrigins: string[] = [];
+    if (zone === "server") {
+      view.onNavigation?.((raw, csp) => {
+        if (!tabs.includes(tab)) return;
+        const url = URL.parse(raw);
+        if (csp !== null) {
+          documentOrigin =
+            url &&
+            (url.protocol === "https:" || url.protocol === "http:") &&
+            !url.username &&
+            !url.password
+              ? url.origin
+              : undefined;
+          contentOrigins =
+            documentOrigin && getNormalizedAllowed().includes(documentOrigin)
+              ? contentOriginsFromCsp(csp, { allowDevHttp })
+              : [];
+        }
+        if (
+          url &&
+          url.origin === new URL(tab.url).origin &&
+          (url.pathname === "/auth/login" || url.pathname === "/sign-in")
+        ) {
+          opts.onLoginRedirect?.(url.origin);
+        }
+      });
+    }
+    const applyNav = (details: FrameNavigation, isRedirect: boolean): void => {
+      const allowedInstanceOrigins = getNormalizedAllowed();
       const decision = decideNavigation({
         sourceZone: zone,
-        targetUrl,
-        allowedInstanceOrigins: getNormalizedAllowed(),
+        targetUrl: details.url,
+        allowedInstanceOrigins,
+        allowedContentOrigins:
+          documentOrigin && allowedInstanceOrigins.includes(documentOrigin)
+            ? contentOrigins
+            : [],
         allowDevHttp,
         localPreviewOrigin: opts.localPreviewOrigin,
-        isMainFrame,
+        isMainFrame: details.isMainFrame,
         isRedirect,
       });
       if (decision.action === "allow") return;
-      preventDefault();
+      details.preventDefault();
       if (decision.action === "open-external") {
         openExternalRateLimited(decision.url);
       }
     };
 
     view.onWillNavigate((e, url) => {
-      applyNav(() => e.preventDefault(), url, true, false);
-    });
-    view.onWillRedirect((e, url) => {
-      applyNav(() => e.preventDefault(), url, true, true);
-    });
-    view.onWillFrameNavigate((details) => {
       applyNav(
-        () => details.preventDefault(),
-        details.url,
-        details.isMainFrame,
+        { preventDefault: () => e.preventDefault(), url, isMainFrame: true },
         false,
       );
     });
+    view.onWillRedirect((details) => applyNav(details, true));
+    view.onWillFrameNavigate((details) => applyNav(details, false));
     view.setWindowOpenHandler((details) => {
       const decision = decideWindowOpen({
         targetUrl: details.url,
@@ -284,21 +304,8 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
     // must not cover Sign In or hold up the first renderer.
     if (!tab.view) {
       tab.view = opts.createView(webPreferencesForZone(tab.zone));
-      wireGuards(tab.view, tab.zone);
+      wireGuards(tab.view, tab);
       tab.view.onLoadFailure?.((code) => setFailure(tab, code));
-      if (tab.zone === "server") {
-        tab.view.onNavigation?.((raw) => {
-          if (!tabs.includes(tab)) return;
-          const url = URL.parse(raw);
-          if (
-            url &&
-            url.origin === new URL(tab.url).origin &&
-            (url.pathname === "/auth/login" || url.pathname === "/sign-in")
-          ) {
-            opts.onLoginRedirect?.(url.origin);
-          }
-        });
-      }
     }
     const id = (tab.loadId ?? 0) + 1;
     tab.loadId = id;

@@ -4,9 +4,10 @@ import {
   PARTITION_SERVERS,
   type WindowOpenDisposition,
 } from "@oa/desktop-core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createTabManager,
+  type FrameNavigation,
   QUIT_FLUSH_TIMEOUT_MS,
   type WebContentsViewAdapter,
 } from "../src/main/tab-manager.ts";
@@ -15,12 +16,9 @@ class FakeView implements WebContentsViewAdapter {
   loadedUrls: string[] = [];
   destroyed = false;
   willNavigate?: (e: { preventDefault: () => void }, url: string) => void;
-  willRedirect?: (e: { preventDefault: () => void }, url: string) => void;
-  willFrameNavigate?: (details: {
-    preventDefault: () => void;
-    url: string;
-    isMainFrame: boolean;
-  }) => void;
+  navigation?: (url: string, csp: string | null) => void;
+  willRedirect?: (details: FrameNavigation) => void;
+  willFrameNavigate?: (details: FrameNavigation) => void;
   windowOpenHandler?: (details: {
     url: string;
     disposition: WindowOpenDisposition;
@@ -36,18 +34,13 @@ class FakeView implements WebContentsViewAdapter {
   ): void {
     this.willNavigate = handler;
   }
-  onWillRedirect(
-    handler: (e: { preventDefault: () => void }, url: string) => void,
-  ): void {
+  onNavigation(handler: (url: string, csp: string | null) => void): void {
+    this.navigation = handler;
+  }
+  onWillRedirect(handler: (details: FrameNavigation) => void): void {
     this.willRedirect = handler;
   }
-  onWillFrameNavigate(
-    handler: (details: {
-      preventDefault: () => void;
-      url: string;
-      isMainFrame: boolean;
-    }) => void,
-  ): void {
+  onWillFrameNavigate(handler: (details: FrameNavigation) => void): void {
     this.willFrameNavigate = handler;
   }
   setWindowOpenHandler(
@@ -116,6 +109,57 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     },
   );
 
+  it("scopes frame grants to the declaring view, document and still-allowed instance", () => {
+    const views: FakeView[] = [];
+    const instance = "https://workspace.test";
+    const content = "https://content.test";
+    const third = "https://third.test";
+    const policy = `frame-src 'self' ${content}`;
+    const openExternal = vi.fn();
+    let allowed = [instance];
+    const manager = createTabManager({
+      homeUrl: instance,
+      allowedInstanceOrigins: () => allowed,
+      openExternal,
+      createView: (prefs) => {
+        const view = new FakeView(prefs);
+        views.push(view);
+        return view;
+      },
+    });
+    manager.openTab(`${instance}/a/example`);
+    const [home, tab] = views;
+    const preventDefault = vi.fn();
+    const frame = {
+      preventDefault,
+      url: `${content}/view`,
+      isMainFrame: false,
+    };
+    home.navigation?.(instance, policy);
+    home.willFrameNavigate?.(frame);
+    home.navigation?.(`${instance}/a/example`, null);
+    home.willRedirect?.(frame);
+    expect(preventDefault).not.toHaveBeenCalled();
+
+    tab.willFrameNavigate?.(frame);
+    home.willRedirect?.({ ...frame, url: third });
+    home.willRedirect?.({ ...frame, isMainFrame: true });
+    expect(preventDefault).toHaveBeenCalledTimes(3);
+    expect(openExternal).not.toHaveBeenCalled();
+    home.willFrameNavigate?.({ ...frame, isMainFrame: true });
+    expect(openExternal).toHaveBeenCalledWith(frame.url);
+
+    preventDefault.mockClear();
+    allowed = [];
+    home.willFrameNavigate?.(frame);
+    allowed = [instance];
+    home.navigation?.(instance, "");
+    home.willFrameNavigate?.(frame);
+    home.navigation?.(third, policy);
+    home.willFrameNavigate?.(frame);
+    expect(preventDefault).toHaveBeenCalledTimes(3);
+  });
+
   it("pins non-closable Home tab, enforces two-partition isolation, and wires nav/window-open guards", () => {
     const createdViews: FakeView[] = [];
     const openedExternal: string[] = [];
@@ -143,14 +187,13 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     // Server view blocks off-instance redirect and subframe nav; opens main-frame external links.
     const homeView = createdViews[0] as FakeView;
     let prevented = false;
-    homeView.willRedirect?.(
-      {
-        preventDefault: () => {
-          prevented = true;
-        },
+    homeView.willRedirect?.({
+      preventDefault: () => {
+        prevented = true;
       },
-      "https://evil.example.com/phish",
-    );
+      url: "https://evil.example.com/phish",
+      isMainFrame: true,
+    });
     expect(prevented).toBe(true);
     expect(openedExternal).toEqual([]);
 

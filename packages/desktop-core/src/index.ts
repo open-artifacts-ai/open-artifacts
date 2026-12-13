@@ -41,6 +41,7 @@ export {
 export {
   APP_SCHEME,
   CHROME_ORIGIN_HOST,
+  contentOriginsFromCsp,
   DEEP_LINK_SCHEME,
   type DesktopZone,
   decideNavigation,
