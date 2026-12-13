@@ -305,7 +305,7 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     ]);
   });
 
-  it("navigates the pinned Home tab to an allowed server URL and rejects disallowed origins", () => {
+  it("navigates the pinned Home tab to an allowed server URL and rejects disallowed origins", async () => {
     const createdViews: FakeView[] = [];
     const allowed = ["https://open-artifacts.app"];
 
@@ -324,13 +324,13 @@ describe("multi-tab WebContentsView manager, overflow & 3s quit guard", () => {
     expect(mgr.getTabBarSnapshot().activeTabId).toBe(tab.id);
 
     // Reject disallowed origin.
-    expect(() => mgr.navigateHome("https://evil.example.com/")).toThrow(
+    await expect(mgr.navigateHome("https://evil.example.com/")).rejects.toThrow(
       /Disallowed tab URL origin/,
     );
 
     // Once allowed origins include the custom server, navigateHome updates Home view & activates it.
     allowed.push("https://artifacts.example.com");
-    const updated = mgr.navigateHome("https://artifacts.example.com/");
+    const updated = await mgr.navigateHome("https://artifacts.example.com/");
     expect(updated.id).toBe("tab_home");
     expect(updated.url).toBe("https://artifacts.example.com/");
     expect(mgr.getTabBarSnapshot().homeTab.url).toBe(

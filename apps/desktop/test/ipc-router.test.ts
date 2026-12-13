@@ -28,11 +28,6 @@ describe("main-process Desktop IPC router", () => {
           filePaths: ["/Users/leo/Documents/Q4 Board"],
         }),
       },
-      safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
-        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
-      },
       tokenStore: {
         get: (k) => encryptedStore.get(k) ?? null,
         set: (k, v) => encryptedStore.set(k, v),
@@ -51,6 +46,7 @@ describe("main-process Desktop IPC router", () => {
         startSignIn: async (origin) => ({
           authorizeUrl: `${origin}/auth/desktop/authorize`,
         }),
+        isSignedIn: () => encryptedStore.has("session_token"),
         getInstanceOrigin: () => "https://artifacts.example.com",
       },
       connectors: {
@@ -169,11 +165,6 @@ describe("main-process Desktop IPC router", () => {
       dialog: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
       },
-      safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (s) => Buffer.from(s),
-        decryptString: (b) => b.toString(),
-      },
       tokenStore: { get: () => null, set: () => {}, delete: () => {} },
       tabs: {
         list: () => [],
@@ -183,6 +174,7 @@ describe("main-process Desktop IPC router", () => {
       },
       auth: {
         startSignIn: async () => ({ ok: true }),
+        isSignedIn: () => false,
         getInstanceOrigin: () =>
           allowedOrigins[allowedOrigins.length - 1] ?? null,
       },

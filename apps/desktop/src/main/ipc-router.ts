@@ -34,9 +34,9 @@ export interface OpenDialogAdapter {
 }
 
 export interface SafeStorageAdapter {
-  isEncryptionAvailable(): boolean;
-  encryptString(plainText: string): Buffer;
-  decryptString(encrypted: Buffer): string;
+  isEncryptionAvailable(): boolean | Promise<boolean>;
+  encryptString(plainText: string): Buffer | Promise<Buffer>;
+  decryptString(encrypted: Buffer): string | Promise<string>;
 }
 
 export interface EncryptedTokenStore {
@@ -55,6 +55,7 @@ export interface DesktopIpcHandlers {
   readonly auth: {
     startSignIn(instanceOrigin: string): Promise<unknown>;
     cancelSignIn?(): Promise<void> | void;
+    isSignedIn(): Promise<boolean> | boolean;
     getInstanceOrigin(): string | null;
     getSavedInstanceOrigin?(): string | null;
     onSignOut?(): Promise<void> | void;
@@ -97,7 +98,6 @@ export interface RegisterDesktopIpcOptions extends DesktopIpcHandlers {
   allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
   allowDevHttp?: boolean;
   dialog: OpenDialogAdapter;
-  safeStorage: SafeStorageAdapter;
   tokenStore: EncryptedTokenStore;
   tokenKey?: string;
 }
@@ -138,15 +138,7 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         await opts.auth.onSignOut?.();
         return { ok: true };
       case "auth:status": {
-        const encrypted = opts.tokenStore.get(tokenKey);
-        let signedIn = false;
-        if (encrypted && opts.safeStorage.isEncryptionAvailable()) {
-          try {
-            signedIn = opts.safeStorage.decryptString(encrypted).length > 0;
-          } catch {
-            signedIn = false;
-          }
-        }
+        const signedIn = await opts.auth.isSignedIn();
         return {
           signedIn,
           instanceOrigin: signedIn

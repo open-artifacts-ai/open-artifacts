@@ -186,9 +186,11 @@ export interface ElectronModuleLike {
     }): Promise<{ canceled: boolean; filePaths: readonly string[] }>;
   };
   safeStorage: {
-    isEncryptionAvailable(): boolean;
-    encryptString(plainText: string): Buffer;
-    decryptString(encrypted: Buffer): string;
+    isAsyncEncryptionAvailable(): Promise<boolean>;
+    encryptStringAsync(plainText: string): Promise<Buffer>;
+    decryptStringAsync(
+      encrypted: Buffer,
+    ): Promise<{ result: string; shouldReEncrypt: boolean }>;
   };
   shell: {
     openExternal(url: string): Promise<void>;
@@ -663,11 +665,10 @@ export async function bootElectronDesktop(
     },
     createView: (prefs): HostWebContentsViewAdapter => {
       const view = new WebContentsView({ webPreferences: prefs });
+      view.setVisible(false);
       mainWindow.contentView.addChildView(view);
       return {
-        loadURL: (url) => {
-          void view.webContents.loadURL(url).catch(() => {});
-        },
+        loadURL: (url) => view.webContents.loadURL(url),
         onWillNavigate: (handler) => {
           view.webContents.on("will-navigate", (e, url) =>
             handler(e as { preventDefault: () => void }, String(url)),
@@ -714,7 +715,14 @@ export async function bootElectronDesktop(
       };
     },
     dialog,
-    safeStorage,
+    // Use Electron 45's asynchronous provider throughout. Synchronous
+    // OSCrypt can block the main thread on a separate Keychain request.
+    safeStorage: {
+      isEncryptionAvailable: () => safeStorage.isAsyncEncryptionAvailable(),
+      encryptString: (plain) => safeStorage.encryptStringAsync(plain),
+      decryptString: async (cipher) =>
+        (await safeStorage.decryptStringAsync(cipher)).result,
+    },
     tokenStore: createFileTokenStore(join(userDataDir, "tokens")),
     shell: {
       openExternal: (url) => {
@@ -803,10 +811,21 @@ export async function bootElectronDesktop(
         await pending.cancel().catch(() => {});
       }
     },
+    hasWebSession: async (origin) => {
+      const cookies =
+        electron.session?.fromPartition(PARTITION_SERVERS).cookies;
+      const name = origin.startsWith("https:")
+        ? "__Host-oa_session"
+        : "oa_session";
+      const stored = await cookies?.get?.({ url: `${origin}/`, name });
+      return (
+        stored?.some((c) => c.name === name && c.value.length > 0) ?? false
+      );
+    },
     onInstallSessionCookie: async (origin, cookie) => {
       const cookies =
         electron.session?.fromPartition(PARTITION_SERVERS)?.cookies;
-      if (!cookies) return;
+      if (!cookies) throw new Error("Workspace cookie storage is unavailable");
       await installWebSessionCookie(cookies, origin, cookie);
     },
     onClearSessionCookies: async (origin) => {

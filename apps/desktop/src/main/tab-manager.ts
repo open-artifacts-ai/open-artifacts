@@ -14,7 +14,7 @@ export const DEFAULT_MAX_EXTERNAL_OPENS = 5;
 export const DEFAULT_EXTERNAL_OPEN_WINDOW_MS = 10_000;
 
 export interface WebContentsViewAdapter {
-  loadURL(url: string): void;
+  loadURL(url: string): void | Promise<void>;
   onWillNavigate(
     handler: (event: { preventDefault: () => void }, url: string) => void,
   ): void;
@@ -63,6 +63,7 @@ export type QuitGuardDecision =
 
 export interface TabManagerOptions {
   homeUrl: string;
+  deferHomeLoad?: boolean;
   allowedInstanceOrigins: readonly string[] | (() => readonly string[]);
   allowDevHttp?: boolean;
   localPreviewOrigin?: string;
@@ -79,7 +80,7 @@ export interface TabManagerOptions {
 export interface TabManager {
   openTab(url: string, title?: string): DesktopTabSummary;
   openLocalPreview(url: string, title?: string): DesktopTabSummary;
-  navigateHome(url: string): DesktopTabSummary;
+  navigateHome(url: string): Promise<DesktopTabSummary>;
   activateTab(tabId: string): boolean;
   closeTab(tabId: string): boolean;
   markTabDirty(tabId: string, dirty: boolean): void;
@@ -230,7 +231,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
   const homeUrl = assertAllowedServerUrl(opts.homeUrl);
   const homeView = opts.createView(webPreferencesForZone("server"));
   wireGuards(homeView, "server");
-  homeView.loadURL(homeUrl);
+  if (!opts.deferHomeLoad) void homeView.loadURL(homeUrl)?.catch(() => {});
 
   const homeTab: InternalTab = {
     id: "tab_home",
@@ -255,7 +256,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       const url = assertAllowedServerUrl(rawUrl);
       const view = opts.createView(webPreferencesForZone("server"));
       wireGuards(view, "server");
-      view.loadURL(url);
+      void view.loadURL(url)?.catch(() => {});
       const tab: InternalTab = {
         id: `tab_${seq++}`,
         url,
@@ -287,7 +288,7 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       }
       const view = opts.createView(webPreferencesForZone("local-page"));
       wireGuards(view, "local-page");
-      view.loadURL(decision.url);
+      void view.loadURL(decision.url)?.catch(() => {});
       const tab: InternalTab = {
         id: `tab_local_${seq++}`,
         url: decision.url,
@@ -302,11 +303,11 @@ export function createTabManager(opts: TabManagerOptions): TabManager {
       return toSummary(tab);
     },
 
-    navigateHome(rawUrl: string): DesktopTabSummary {
+    async navigateHome(rawUrl: string): Promise<DesktopTabSummary> {
       const url = assertAllowedServerUrl(rawUrl);
       homeTab.url = url;
-      homeTab.view.loadURL(url);
       activeTabId = homeTab.id;
+      await homeTab.view.loadURL(url);
       return toSummary(homeTab);
     },
 
