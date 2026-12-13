@@ -5,9 +5,8 @@ import OpenArtifactsCore
 import UIKit
 import WebKit
 
-/// The sandboxed artifact body. Loads a signed content-origin URL (or inline
-/// demo HTML) in a non-persistent store; only the workspace and the content
-/// URL's own origin may load in the frame.
+/// The workspace viewer embeds the artifact under its normal sandbox and CSP.
+/// Each reader has a separate, non-persistent cookie store.
 struct ArtifactWebView: UIViewRepresentable {
   let source: ReaderSource
   let workspaceOrigin: String
@@ -39,18 +38,22 @@ struct ArtifactWebView: UIViewRepresentable {
     guard context.coordinator.loaded != source else { return }
     context.coordinator.loaded = source
     switch source {
-    case .url(let url):
-      context.coordinator.contentOrigin = Coordinator.origin(of: url)
-      webView.load(URLRequest(url: url))
+    case .viewer(let page):
+      guard Coordinator.origin(of: page.url) == context.coordinator.workspaceOrigin else { return }
+      let coordinator = context.coordinator
+      let cookies = webView.configuration.websiteDataStore.httpCookieStore
+      Task { @MainActor [weak webView, weak coordinator] in
+        await cookies.setCookie(page.cookie)
+        guard coordinator?.loaded == .viewer(page) else { return }
+        webView?.load(URLRequest(url: page.url))
+      }
     case .html(let html):
-      context.coordinator.contentOrigin = nil
       webView.loadHTMLString(html, baseURL: nil)
     }
   }
 
   final class Coordinator: NSObject, WKNavigationDelegate {
     let workspaceOrigin: String
-    var contentOrigin: String?
     var loaded: ReaderSource?
 
     init(workspaceOrigin: String) {
@@ -82,7 +85,8 @@ struct ArtifactWebView: UIViewRepresentable {
         return
       }
 
-      if let target = Self.origin(of: url), target == workspaceOrigin || target == contentOrigin {
+      if case .viewer(let page) = loaded, let frame = navigationAction.targetFrame,
+         page.allows(url, mainFrame: frame.isMainFrame) {
         decisionHandler(.allow)
         return
       }
