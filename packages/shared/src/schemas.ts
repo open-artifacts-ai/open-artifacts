@@ -1268,6 +1268,8 @@ export type FolderProjectBackfillInput = z.infer<
 
 /** One link: a namespace files into a folder (#4591). `unfiledCount`: the owner's unfiled pages from that namespace. */
 export const FolderProjectLinkSchema = z.object({
+  /** GET includes ancestor names, root first, so equal leaf names stay distinct. */
+  folderParents: z.array(z.string()).optional(),
   namespace: z.string(),
   folderId: z.string(),
   folderName: z.string(),

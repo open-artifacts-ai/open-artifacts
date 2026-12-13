@@ -63,11 +63,13 @@ type LinkRow = {
   namespace: string;
   folderId: string;
   folderName: string;
+  parents?: string;
   deletedAt: number | null;
   createdAt: number;
 };
 
 const toLink = (r: LinkRow, unfiled: number): FolderProjectLink => ({
+  ...(r.parents ? { folderParents: JSON.parse(r.parents) as string[] } : {}),
   namespace: r.namespace,
   folderId: r.folderId,
   folderName: r.folderName,
@@ -98,7 +100,13 @@ export async function listProjectLinks(
   );
   const { results } = await env.DB.prepare(
     `select l.namespace as namespace, l.folder_id as folderId, f.name as folderName,
-            f.deleted_at as deletedAt, l.created_at as createdAt
+            f.deleted_at as deletedAt, l.created_at as createdAt,
+            (select json_group_array(name) from (
+               select parent.name as name from folder_paths fp
+               join folders parent on parent.id = fp.ancestor_id
+               where fp.folder_id = f.id and fp.distance > 0 and parent.space_id = ?2
+               order by fp.distance desc
+            )) as parents
      from folder_project_links l join folders f on f.id = l.folder_id
      where l.user_id = ?1 and f.kind = 'normal' and f.space_id = ?2
      order by l.created_at desc, l.namespace`,
