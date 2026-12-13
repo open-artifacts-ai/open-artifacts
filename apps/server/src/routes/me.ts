@@ -473,7 +473,7 @@ export function mountMe(app: AppType): void {
   app.post("/api/v1/me/inbox/:id/later", async (c) => {
     const user = requireUser(c);
     if (!interactiveSession(c)) throw new ApiError("not_found", "Not found");
-    const who = caller(c);
+    const who = requestCaller(c);
     if (who.kind !== "user")
       throw new ApiError("unauthorized", "Login required");
     const { until, timeZone } = await jsonBody(c, InboxLaterBodySchema);

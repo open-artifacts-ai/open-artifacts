@@ -25,6 +25,8 @@ import {
 } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logWarn } from "../log.js";
+import { pushOn } from "../services/web-push.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
@@ -861,6 +863,47 @@ export async function readInboxBulkTargetsByArtifact(
   }
 
   return { readable: true, items };
+}
+
+/** One atomic D1 batch (at most INBOX_BULK_MAX_ITEMS), one wake-up alarm. */
+export async function recordInboxLaterKeys(
+  env: Env,
+  who: UserCaller,
+  keys: readonly string[],
+  until: number,
+  now: number,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<Set<string>> {
+  requestCallerOf(who);
+  const userId = who.user.id;
+  if (!keys.length) return new Set();
+  const insert = env.DB.prepare(
+    `insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)
+     on conflict(user_id, item_id) do update set until = excluded.until, created_at = excluded.created_at`,
+  );
+  const results = await env.DB.batch(
+    keys.map((key) => insert.bind(userId, key, until, now)),
+  );
+  const changed = new Set(
+    keys.filter((_, i) => (results[i]?.meta.changes ?? 0) > 0),
+  );
+  if (changed.size && pushOn(env)) {
+    // A failed alarm must not report a committed write as a refusal.
+    const schedule = async () => {
+      try {
+        await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
+          userId,
+          undefined,
+          until,
+        );
+      } catch (error) {
+        logWarn("inbox_later_push_failed", error);
+      }
+    };
+    if (ctx) ctx.waitUntil(schedule());
+    else await schedule();
+  }
+  return changed;
 }
 
 /**

@@ -1350,7 +1350,7 @@
   justify-content: center;
   /* Cover the row padding without moving the avatar or the title. */
   margin: -10px -11px;
-  padding-top: 13px;
+  padding-top: 13.5px;
   width: 40px;
   user-select: none;
   cursor: pointer;
@@ -1926,7 +1926,7 @@
   }
   .oa-ib-chk-wrap {
     margin-inline: -8px;
-    padding-top: 14px;
+    padding-top: 14.5px;
   }
   .oa-ib-list-toolbar {
     padding: 8px 10px;

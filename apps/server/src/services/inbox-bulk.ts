@@ -1,6 +1,6 @@
 // #4145 Slice 2: Bulk inbox triage ("done" | "read" | "snooze" | "mute_source")
 // targeting bounded itemIds (1..50) or an ACL-checked artifactId (capped at 50).
-// Reuses existing inbox-items (markRead), inbox-later (recordLaterBatch / laterUntil),
+// Reuses existing inbox-items (markRead), inbox-later (laterUntil),
 // inbox (tellAsker), inbox-mutes (addMute / mutedSet), and page-reads ACL queries.
 import {
   INBOX_BULK_MAX_ITEMS,
@@ -19,6 +19,7 @@ import {
   readInboxAskForSnoozeNotice,
   readInboxBulkTargetsByArtifact,
   readInboxBulkTargetsByIds,
+  recordInboxLaterKeys,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { receiverCanOpen } from "./agent-requests.js";
@@ -26,7 +27,7 @@ import { notifyAskLater } from "./comment-agents.js";
 import { askingAddress } from "./comments.js";
 import { awayItem } from "./inbox-away.js";
 import { markRead } from "./inbox-items.js";
-import { laterUntil, laterWhen, recordLaterBatch } from "./inbox-later.js";
+import { laterUntil, laterWhen } from "./inbox-later.js";
 import { addMute, mutedSet } from "./inbox-mutes.js";
 import { instantAt, wall } from "./zone-time.js";
 
@@ -386,9 +387,9 @@ async function applySnooze(
     }),
   );
   const eligible = candidates.filter((c) => c !== null);
-  const written = await recordLaterBatch(
+  const written = await recordInboxLaterKeys(
     env,
-    who.user.id,
+    who,
     eligible.map((c) => c.key),
     at.untilMs,
     at.nowMs,

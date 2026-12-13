@@ -17,6 +17,7 @@ import {
   type RequestCaller,
   readInboxUnreadUpdatesPage,
   readPromotedInboxItems,
+  recordInboxLaterKeys,
 } from "../page-reads/index.js";
 import type { StoredActor } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
@@ -39,12 +40,7 @@ import {
   unsealed,
   updatesPage,
 } from "./inbox-items.js";
-import {
-  laterRows,
-  laterUntil,
-  laterWhen,
-  recordLater,
-} from "./inbox-later.js";
+import { laterRows, laterUntil, laterWhen } from "./inbox-later.js";
 import { getPrefs } from "./notification-prefs.js";
 
 /** The most items the Needs-you list holds (the contract's cap). */
@@ -671,7 +667,7 @@ export async function inboxOf(
  */
 export async function deferItem(
   env: Env,
-  caller: Me,
+  caller: Extract<RequestCaller, { kind: "user" }>,
   id: string,
   which: "hour" | "morning",
   /** The person's IANA zone (the browser's); absent: UTC until their saved zone is stored. */
@@ -696,7 +692,7 @@ export async function deferItem(
   const key = laterKey(item);
   const zone = timeZone ?? "UTC";
   const until = laterUntil(which, now, zone);
-  await recordLater(env, caller.user.id, key, until, now);
+  await recordInboxLaterKeys(env, caller, [key], until, now);
   if (item.kind === "ask")
     await tellAsker(env, caller, id, {
       until,

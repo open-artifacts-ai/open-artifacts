@@ -856,7 +856,6 @@ export const ALLOW: Readonly<Record<string, AllowEntry>> = {
     tag: "not yet moved",
     units: {
       laterRows: 2,
-      recordLater: 3,
       sweepInboxLater: 2,
     },
   },
