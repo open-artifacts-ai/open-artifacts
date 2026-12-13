@@ -34,6 +34,13 @@ export function isWorkspaceDocument(
 
 type WorkspaceFolder = DesktopSidebarState["folders"][number];
 
+const explanations = {
+  synced: "Changes sync automatically.",
+  paused: "Resume sync to upload edits.",
+  error: "Check the folder in Desktop to resolve the sync error.",
+  offline: "Sync will retry when the workspace is reachable.",
+};
+
 // Project explicitly. Chrome summaries contain absolute paths, and sync
 // snapshots include filenames, skipped files and filesystem errors.
 export function workspaceFolder(
@@ -44,13 +51,29 @@ export function workspaceFolder(
     id,
     name,
     syncedCount,
-    status: snapshot?.status === "offline" ? "offline" : status,
+    status:
+      status === "error" &&
+      snapshot?.folderId === id &&
+      snapshot.status === "offline"
+        ? "offline"
+        : status,
   };
-  if (status === "synced" && snapshot?.status === "synced") {
+  if (
+    snapshot?.folderId === id &&
+    snapshot.status === folder.status &&
+    snapshot.status !== "syncing" &&
+    snapshot.prompt?.kind !== "attach"
+  ) {
     const ids = snapshot.syncedArtifactIds?.filter((id) =>
       /^[A-Za-z0-9_-]{1,64}$/.test(id),
     );
-    if (ids?.length) folder.syncedArtifactIds = ids;
+    if (ids?.length) {
+      folder.syncedArtifactIds = ids;
+      folder.syncExplanation =
+        snapshot.prompt?.kind === "confirm-delete"
+          ? "Review pending deletions in Desktop."
+          : explanations[snapshot.status];
+    }
   }
   return folder;
 }

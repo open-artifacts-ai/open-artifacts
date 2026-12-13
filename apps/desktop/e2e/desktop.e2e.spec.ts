@@ -1456,6 +1456,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             status: "synced",
             syncedCount: 1,
             syncedArtifactIds: ["art_e2e_1"],
+            syncExplanation: "Changes sync automatically.",
           },
         ]);
       await app.evaluate(({ session }) =>

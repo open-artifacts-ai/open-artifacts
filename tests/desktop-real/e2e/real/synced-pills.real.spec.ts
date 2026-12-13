@@ -22,7 +22,7 @@ interface WorkspaceWindow {
   };
 }
 
-test("P56 · only active Desktop bindings mark Library items and live Docs", async ({
+test("P56 · verified bindings show folder status in Library and live Docs", async ({
   browser,
 }, info) => {
   const target = resolveTarget();
@@ -33,15 +33,34 @@ test("P56 · only active Desktop bindings mark Library items and live Docs", asy
   const out = process.env.OA_DESKTOP_REAL_OUT ?? info.outputDir;
   try {
     mkdirSync(out, { recursive: true });
-    const folder = join(root, "Q4 Board");
+    const name =
+      "Q4 Board and Annual Operating Plan for International Markets 2026";
+    const folder = join(root, name);
     mkdirSync(folder);
     writeFileSync(
       join(folder, "Q4 Board Memo.md"),
       "## Quarterly review\n\nRevenue grew 18% this quarter.\n\n## Next steps\n\nReview the operating plan with the board.\n",
     );
+    // Inject only listing failures into the sync client. The workspace and
+    // Doc stay online, and main still computes and publishes each status.
+    await desktop.app.evaluate((_, origin) => {
+      const fetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        const fault = process.env.OA_E2E_LIST_FAILURE;
+        if (
+          fault &&
+          typeof input === "string" &&
+          input.startsWith(`${origin}/api/v1/artifacts?`) &&
+          new URL(input).searchParams.has("folderId")
+        ) {
+          return new Response(null, { status: Number(fault) });
+        }
+        return fetch(input, init);
+      };
+    }, target.origin);
     await signIn(desktop, target, leg);
     const view = await workspaceView(desktop, target);
-    // Stub only the native directory chooser. Use the actual engine, server and preload.
+    // Use a real local folder behind the native chooser.
     await desktop.app.evaluate(({ dialog }, dir) => {
       dialog.showOpenDialog = async () => ({
         canceled: false,
@@ -64,7 +83,7 @@ test("P56 · only active Desktop bindings mark Library items and live Docs", asy
       .poll(async () => (await read()).folders)
       .toMatchObject([
         {
-          name: "Q4 Board",
+          name,
           status: "synced",
           syncedArtifactIds: [expect.any(String)],
         },
@@ -75,63 +94,117 @@ test("P56 · only active Desktop bindings mark Library items and live Docs", asy
     await view.goto(`${target.origin}/`);
     const link = view
       .getByRole("navigation", { name: "My Artifacts" })
-      .getByRole("link", { name: "Q4 Board", exact: true });
+      .getByRole("link", { name, exact: true });
     await link.click();
     await expect(view).toHaveURL(/\/f\//);
     const library = view.url();
     const doc = `${target.origin}/a/${id}`;
     const article = `[data-artifact-id="${id}"]`;
     const item = view.locator(article);
-    const header = view.getByText("Synced to disk", { exact: true });
-
-    await expect(item).toContainText("Q4 Board Memo");
-    for (const mode of ["Grid", "List"]) {
-      await view.getByLabel(`${mode} view`, { exact: true }).click();
-      const pill = item.getByText("Synced", { exact: true });
-      for (const variant of VARIANTS) {
-        const width = variant.viewport === "desktop" ? 1280 : 390;
-        await applyVariant(desktop, view, { ...variant, width });
-        await expect(pill).toBeInViewport();
-        await view.screenshot({
-          animations: "disabled",
-          path: join(out, `${mode}-${width}-${variant.theme}.png`),
-        });
+    const pill = view.locator(".oa-synced-link");
+    const folderAction = (action: "pause" | "resume" | "remove") =>
+      desktop.chrome.evaluate(
+        ({ action, id }) => {
+          const chrome = window as unknown as {
+            oaDesktop: {
+              folders: Record<typeof action, (id: string) => Promise<unknown>>;
+            };
+          };
+          return chrome.oaDesktop.folders[action](id);
+        },
+        { action, id: binding.id },
+      );
+    const checkPanel = async () => {
+      await pill.click();
+      await expect(
+        desktop.chrome.getByLabel(`${name} local folder sync`),
+      ).toBeVisible();
+      await desktop.chrome
+        .getByRole("button", { name: "Back to workspace" })
+        .click();
+    };
+    const variants = VARIANTS.flatMap((v) =>
+      v.viewport === "desktop" ? [{ ...v, width: 1280 }, v] : [v],
+    );
+    const states = ["Synced", "Paused", "Error", "Offline"] as const;
+    const setState = async (status: (typeof states)[number]) => {
+      if (status === "Paused") {
+        await folderAction("pause");
+      } else {
+        await desktop.app.evaluate(
+          (_, code) => {
+            if (code) process.env.OA_E2E_LIST_FAILURE = code;
+            else delete process.env.OA_E2E_LIST_FAILURE;
+          },
+          status === "Error" ? "500" : status === "Offline" ? "503" : "",
+        );
+        await folderAction("resume");
       }
+      await expect
+        .poll(async () => (await read()).folders)
+        .toMatchObject([
+          { status: status.toLowerCase(), syncedArtifactIds: [id] },
+        ]);
+    };
+    for (const status of states) {
+      if (status !== "Synced") await setState(status);
+      const prefix = status === "Synced" ? "" : `${status}-`;
+      await expect(item).toContainText("Q4 Board Memo");
+      for (const mode of ["Grid", "List"]) {
+        await view.getByLabel(`${mode} view`, { exact: true }).click();
+        const badge = item.locator(".oa-synced-pill");
+        for (const variant of variants) {
+          const { width, theme } = variant;
+          await applyVariant(desktop, view, variant);
+          await expect(badge).toHaveText(status);
+          await expect(badge).toBeInViewport({ ratio: 1 });
+          await view.screenshot({
+            animations: "disabled",
+            path: join(out, `${prefix}${mode}-${width}-${theme}.png`),
+          });
+        }
+      }
+      await checkPanel();
     }
-    await item.getByText("Synced", { exact: true }).click();
-    await expect(
-      desktop.chrome.getByLabel("Q4 Board local folder sync"),
-    ).toBeVisible();
-    await desktop.chrome
-      .getByRole("button", { name: "Back to workspace" })
-      .click();
+    await setState("Synced");
     await item.getByRole("link", { name: "Q4 Board Memo" }).click();
     await expect(
       view.getByText("Quarterly review", { exact: true }),
     ).toBeVisible();
-    for (const variant of VARIANTS) {
-      const width = variant.viewport === "desktop" ? 1280 : 390;
-      await applyVariant(desktop, view, { ...variant, width });
-      await expect(header).toBeInViewport({ ratio: 1 });
-      await expect(view.locator(".oa-synced-link")).toBeInViewport({
-        ratio: 1,
-      });
-      await expect
-        .poll(() => view.evaluate(() => document.documentElement.scrollWidth))
-        .toBe(width);
-      await expect(view.locator(".oa-synced-link")).toContainText("Q4 Board");
-      await view.screenshot({
-        animations: "disabled",
-        path: join(out, `Doc-${width}-${variant.theme}.png`),
-      });
+
+    // Keep the live room open through each state transition.
+    for (const status of states) {
+      if (status !== "Synced") await setState(status);
+      const prefix = status === "Synced" ? "" : `${status}-`;
+      for (const variant of variants) {
+        const { width, theme } = variant;
+        await applyVariant(desktop, view, variant);
+        await expect(pill.locator(".oa-synced-pill")).toHaveText(
+          status === "Synced" ? "Synced to disk" : status,
+        );
+        await expect(pill).toContainText(name);
+        await expect(pill).toBeInViewport({ ratio: 1 });
+        await expect
+          .poll(() => pill.evaluate((el) => el.getBoundingClientRect().right))
+          .toBeLessThanOrEqual(width);
+        const title = view
+          .locator("h1:visible")
+          .filter({ hasText: "Q4 Board Memo" });
+        await expect
+          .poll(() => title.evaluate((el) => el.getBoundingClientRect().width))
+          .toBeGreaterThanOrEqual(80);
+        await expect
+          .poll(() => view.evaluate(() => document.documentElement.scrollWidth))
+          .toBe(width);
+        await view.screenshot({
+          animations: "disabled",
+          path: join(out, `${prefix}Doc-${width}-${theme}.png`),
+        });
+      }
+      await checkPanel();
     }
-    await header.click();
-    await expect(
-      desktop.chrome.getByLabel("Q4 Board local folder sync"),
-    ).toBeVisible();
-    await desktop.chrome
-      .getByRole("button", { name: "Back to workspace" })
-      .click();
+    await setState("Synced");
+    await expect(pill).toContainText("Synced to disk");
     const web = await browser.newPage({
       storageState: await leg.request.storageState(),
     });
@@ -152,13 +225,8 @@ test("P56 · only active Desktop bindings mark Library items and live Docs", asy
       path: join(out, "browser.png"),
     });
     await web.close();
-    await desktop.chrome.evaluate((folderId) => {
-      const chrome = window as unknown as {
-        oaDesktop: { folders: { remove(id: string): Promise<unknown> } };
-      };
-      return chrome.oaDesktop.folders.remove(folderId);
-    }, binding.id);
-    await expect(header).toHaveCount(0);
+    await folderAction("remove");
+    await expect(pill).toHaveCount(0);
     await expect(
       view.getByText("Quarterly review", { exact: true }),
     ).toBeVisible();

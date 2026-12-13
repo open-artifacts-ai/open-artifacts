@@ -567,7 +567,8 @@ export function createDesktopRuntime(
     const activeEngine = liveSyncEngine;
     const justStarted = new Set<string>();
     for (const rec of syncStore.listFolders(origin)) {
-      if (!rec.paused && !activeEngine.getSnapshot(rec.folderId)) {
+      // Paused folders restore their bindings without attaching a watcher or contacting the server.
+      if (!activeEngine.getSnapshot(rec.folderId)) {
         justStarted.add(rec.folderId);
         void activeEngine.startFolder(rec.folderId);
       }

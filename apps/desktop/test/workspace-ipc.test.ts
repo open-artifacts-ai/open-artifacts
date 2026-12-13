@@ -43,7 +43,7 @@ function setup() {
 }
 
 describe("workspace IPC", () => {
-  it("only exposes live synced artifact IDs and never projects chrome paths", () => {
+  it("projects verified bindings and safe explanations without chrome paths", () => {
     const summary = {
       id: "fld",
       name: "Board",
@@ -68,8 +68,41 @@ describe("workspace IPC", () => {
     expect(workspaceFolder(chrome, snapshot)).toEqual({
       ...summary,
       syncedArtifactIds: ["art_1"],
+      syncExplanation: "Changes sync automatically.",
     });
+    for (const [status, syncExplanation] of [
+      ["paused", "Resume sync to upload edits."],
+      ["error", "Check the folder in Desktop to resolve the sync error."],
+      ["offline", "Sync will retry when the workspace is reachable."],
+    ] as const) {
+      expect(
+        workspaceFolder(
+          { ...chrome, status: status === "offline" ? "error" : status },
+          { ...snapshot, status, errorMessage: "/private/device" },
+        ),
+      ).toEqual({
+        ...summary,
+        status,
+        syncedArtifactIds: ["art_1"],
+        syncExplanation,
+      });
+    }
     expect(workspaceFolder(chrome)).toEqual(summary);
+    expect(
+      workspaceFolder(chrome, { ...snapshot, folderId: "another" }),
+    ).toEqual(summary);
+    expect(
+      workspaceFolder(
+        { ...chrome, status: "syncing" },
+        { ...snapshot, status: "syncing" },
+      ),
+    ).not.toHaveProperty("syncedArtifactIds");
+    expect(
+      workspaceFolder(
+        { ...chrome, status: "paused" },
+        { ...snapshot, status: "paused", prompt: { kind: "attach" } },
+      ),
+    ).not.toHaveProperty("syncedArtifactIds");
     for (const status of ["paused", "error", "offline", "syncing"] as const) {
       expect(
         workspaceFolder(chrome, { ...snapshot, status }),

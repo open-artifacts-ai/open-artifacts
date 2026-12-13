@@ -116,30 +116,54 @@ it("handles delayed sign-in, every folder state, panel actions and live updates"
   expect(screen.getByRole("button", { name: /Agents 0/ })).toBeVisible();
 });
 
-it("opens only the linked Library item's folder from grid and list and reacts to unlink", async () => {
+const statuses = [
+  ["synced", "Synced"],
+  ["paused", "Paused"],
+  ["error", "Error"],
+  ["offline", "Offline"],
+] as const;
+
+it("shows only verified items in grid and list and opens the folder in every state", async () => {
   const { bridge, update } = makeBridge();
   window.oaDesktop = bridge;
   setup();
+  await screen.findByText("Synced");
   for (const name of ["Grid view", "List view"]) {
     fireEvent.click(await screen.findByLabelText(name));
-    const pill = await screen.findByRole("button", {
-      name: "Synced · Open Board in Synced Folders",
-    });
-    expect(pill.closest("[data-artifact-id]")).toHaveTextContent(
-      "Landing page",
-    );
-    expect(screen.getAllByText("Synced")).toHaveLength(1);
-    fireEvent.click(pill);
-    expect(bridge.openSyncedFolders).toHaveBeenLastCalledWith("a");
+    for (const [status, label] of statuses) {
+      const folder = {
+        ...state.folders[0],
+        status,
+        syncExplanation: "Safe status details",
+      };
+      act(() => update({ ...state, folders: [folder] }));
+      const pill = screen.getByRole("button", {
+        name: `${label} · Open Board in Synced Folders`,
+      });
+      expect(pill.closest("[data-artifact-id]")).toHaveTextContent(
+        "Landing page",
+      );
+      expect(pill).toHaveAttribute("title", "Board · Safe status details");
+      expect(document.querySelectorAll(".oa-synced-pill")).toHaveLength(1);
+      fireEvent.click(pill);
+      expect(bridge.openSyncedFolders).toHaveBeenLastCalledWith("a");
+    }
   }
-  for (const status of ["paused", "offline", "error", "syncing"] as const) {
-    act(() => update({ ...state, folders: [{ ...state.folders[0], status }] }));
-    expect(screen.queryByText("Synced")).toBeNull();
+  for (const folders of [
+    [{ ...state.folders[0], status: "syncing" as const }],
+    [{ ...state.folders[0], syncedArtifactIds: undefined }],
+    [
+      {
+        ...state.folders[0],
+        name: "Landing page",
+        syncedArtifactIds: ["other"],
+      },
+    ],
+    [],
+  ]) {
+    act(() => update({ ...state, folders }));
+    expect(document.querySelector(".oa-synced-pill")).toBeNull();
   }
-  act(() => update(state));
-  expect(screen.getByText("Synced")).toBeVisible();
-  act(() => update({ ...state, folders: [] }));
-  expect(screen.queryByText("Synced")).toBeNull();
 });
 
 it.each([true, false])(
@@ -166,9 +190,17 @@ it.each([true, false])(
     expect(
       pill.closest(topNavV2 ? "[data-topnav-bar2]" : ".oa-vt"),
     ).not.toBeNull();
-    fireEvent.click(pill);
-    expect(bridge.openSyncedFolders).toHaveBeenCalledWith("a");
+    for (const [status, label] of statuses) {
+      act(() =>
+        update({ ...state, folders: [{ ...state.folders[0], status }] }),
+      );
+      expect(pill).toHaveTextContent(
+        status === "synced" ? "Synced to disk" : label,
+      );
+      fireEvent.click(pill);
+      expect(bridge.openSyncedFolders).toHaveBeenLastCalledWith("a");
+    }
     act(() => update({ ...state, folders: [] }));
-    expect(screen.queryByText("Synced to disk")).toBeNull();
+    expect(pill).not.toBeInTheDocument();
   },
 );

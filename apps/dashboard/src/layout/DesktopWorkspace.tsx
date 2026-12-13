@@ -13,6 +13,12 @@ import { toast } from "./toast";
 import "./synced-pill.css";
 
 type Folder = DesktopSidebarState["folders"][number];
+const labels = {
+  synced: "Synced",
+  paused: "Paused",
+  error: "Error",
+  offline: "Offline",
+} as const;
 interface Workspace {
   bridge?: WorkspaceBridge;
   state?: DesktopSidebarState;
@@ -78,7 +84,7 @@ export function DesktopWorkspaceProvider({
     const byArtifact = new Map<string, Folder>();
     if (sync && state) {
       for (const folder of state.folders) {
-        if (folder.status !== "synced") continue;
+        if (!Object.hasOwn(labels, folder.status)) continue;
         for (const id of folder.syncedArtifactIds ?? [])
           byArtifact.set(id, folder);
       }
@@ -103,14 +109,18 @@ export function SyncedPill({
 }) {
   const { bridge, byArtifact } = useDesktopWorkspace();
   const folder = byArtifact?.get(artifactId);
-  if (!bridge || !folder) return null;
-  const label = doc ? "Synced to disk" : "Synced";
+  if (!bridge || !folder || folder.status === "syncing") return null;
+  const label =
+    doc && folder.status === "synced"
+      ? "Synced to disk"
+      : labels[folder.status];
   return (
     <button
       type="button"
       className="oa-synced-link"
       aria-label={`${label} · Open ${folder.name} in Synced Folders`}
-      title={folder.name}
+      aria-description={folder.syncExplanation}
+      title={[folder.name, folder.syncExplanation].filter(Boolean).join(" · ")}
       data-same-folder-name={
         workspaceFolderName === folder.name ? "" : undefined
       }
@@ -123,7 +133,9 @@ export function SyncedPill({
           );
       }}
     >
-      <span className="oa-synced-pill">{label}</span>
+      <span className="oa-synced-pill" data-state={folder.status}>
+        {label}
+      </span>
       {doc && <span className="truncate">{folder.name}</span>}
     </button>
   );

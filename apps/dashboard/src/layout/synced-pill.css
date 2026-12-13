@@ -3,7 +3,8 @@
   align-items: center;
   align-self: center;
   gap: 8px;
-  min-width: min-content;
+  min-width: 0;
+  flex: 0 0 auto;
   max-width: 240px;
   padding: 0;
   background: none;
@@ -12,6 +13,10 @@
   font: 400 11.5px / 1.2 var(--oa-font-sans);
   color: var(--oa-text-muted);
   cursor: pointer;
+}
+
+.oa-synced-link .truncate {
+  min-width: 0;
 }
 
 .oa-synced-link:focus-visible {
@@ -31,6 +36,22 @@
   font: 600 11px / 1.2 var(--oa-font-sans);
   color: var(--oa-success);
   background: light-dark(#e3f4e9, rgb(91 199 127 / 16%));
+}
+
+.oa-synced-pill[data-state="paused"] {
+  color: light-dark(#8a5a00, #f0be4a);
+  background: light-dark(#fbf0d9, rgb(234 179 8 / 16%));
+}
+
+.oa-synced-pill[data-state="error"] {
+  color: light-dark(#be2f1c, #ff7f6b);
+  background: light-dark(#fbe7e3, rgb(255 127 107 / 16%));
+}
+
+.oa-synced-pill[data-state="offline"] {
+  color: light-dark(#464e59, #b8c0ce);
+  background: light-dark(#f6f7fa, #222731);
+  border-color: light-dark(#e0e4ea, #2a303b);
 }
 
 .oa-synced-pill::before {
