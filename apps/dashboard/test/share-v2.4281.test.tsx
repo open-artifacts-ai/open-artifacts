@@ -1,10 +1,10 @@
 import { R, viewerPath } from "@oa/shared";
 import { fixtures } from "@oa/shared/mocks";
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { installClock } from "./clock";
-import { installHarness, mount, server } from "./harness";
+import { installHarness, lastClient, mount, server } from "./harness";
 
 vi.mock("../src/viewer/bridge", () => ({
   createBridge: () => ({
@@ -21,7 +21,9 @@ installClock();
 Element.prototype.hasPointerCapture ??= () => false;
 Element.prototype.scrollIntoView ??= () => {};
 
-const OWNED = fixtures.artifacts.find((a) => a.title === "Landing page")!.id;
+const landing = fixtures.artifacts.find((a) => a.title === "Landing page");
+if (!landing) throw new Error("Missing Landing page fixture");
+const OWNED = landing.id;
 const panel = (aid: string) => `${viewerPath(aid)}?panel=open&tab=share`;
 
 const withFlags = (flags: Record<string, boolean>) => {
@@ -84,9 +86,7 @@ describe("share panel flag gate (#4281)", () => {
       "share.panel_v2": true,
       "artifacts.slug_urls": true,
     });
-    const art = structuredClone(
-      fixtures.artifacts.find((a) => a.id === OWNED)!,
-    );
+    const art = structuredClone(landing);
     art.owner = {
       id: "owner-alice",
       email: "alice@acme.com",
@@ -111,9 +111,7 @@ describe("share panel flag gate (#4281)", () => {
       "share.panel_v2": true,
       "artifacts.slug_urls": false,
     });
-    const art = structuredClone(
-      fixtures.artifacts.find((a) => a.id === OWNED)!,
-    );
+    const art = structuredClone(landing);
     art.slug = "q4-plan";
     server.use(
       http.get(`*${R.me}`, () => HttpResponse.json(me)),
@@ -123,4 +121,55 @@ describe("share panel flag gate (#4281)", () => {
     await screen.findByText("People with access");
     expect(screen.queryByText(/\/@alice\/q4-plan/)).toBeNull();
   });
+});
+
+it("keeps General access, comments and live data responsive while the first PATCH is in flight", async () => {
+  withFlags({ "share.panel_v2": true });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reads = 0;
+  let writes = 0;
+  const art = {
+    ...landing,
+    visibility: "private",
+    comments: true,
+    capabilities: { db: true, storage: false, viewer: false },
+  };
+  server.use(
+    http.get(`*${R.artifact(OWNED)}`, () => {
+      reads++;
+      return HttpResponse.json(art);
+    }),
+    http.patch(`*${R.artifact(OWNED)}`, async ({ request }) => {
+      writes++;
+      await gate;
+      Object.assign(art, await request.json());
+      return HttpResponse.json(art);
+    }),
+  );
+  mount(panel(OWNED));
+  const visibility = await screen.findByRole("combobox", {
+    name: "General access",
+  });
+  const comments = screen.getByRole("combobox", { name: "Who can comment" });
+  const data = screen.getByRole("switch", { name: "Shared page data" });
+  const before = reads;
+  fireEvent.change(visibility, { target: { value: "team" } });
+  await waitFor(() => expect(visibility).toHaveValue("team"));
+  expect(visibility).toBeEnabled();
+  expect(comments).toBeEnabled();
+  fireEvent.change(comments, { target: { value: "nobody" } });
+  fireEvent.click(data);
+  await waitFor(() => expect(data).not.toBeChecked());
+  expect(comments).toHaveValue("nobody");
+  expect(writes).toBe(1);
+  release();
+  await waitFor(() => expect(lastClient.isMutating()).toBe(0));
+  expect(writes).toBe(3);
+  expect(reads).toBe(before);
+  expect(visibility).toHaveValue("team");
+  expect(comments).toHaveValue("nobody");
+  expect(data).not.toBeChecked();
 });
