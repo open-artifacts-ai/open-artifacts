@@ -242,6 +242,28 @@ describe("Tab Failed card", () => {
     expect(onCloseTab).toHaveBeenCalledWith("t1");
   });
 
+  it("keeps the active failed tab beside Home even when it came from overflow", () => {
+    const failed = tab("late", "Late page", "/a/late", { loadFailed: true });
+    renderShell({
+      tabSnapshot: snapshot({
+        visibleTabs: [tab("other", "Other page", "/a/other")],
+        overflowTabs: [failed],
+        activeTabId: failed.id,
+      }),
+    });
+    const strip = screen.getByRole("navigation", { name: "Open tabs" });
+    expect(
+      within(strip)
+        .getByRole("img", { name: "Load failed" })
+        .closest(".oa-tab.active"),
+    ).toHaveTextContent("Late page");
+    expect(screen.queryByText("Synced")).not.toBeInTheDocument();
+    fireEvent.click(
+      within(strip).getByText(/\+1/, { selector: ".oa-more-desktop" }),
+    );
+    expect(screen.getByText("Other page")).toBeInTheDocument();
+  });
+
   it("shows the still-unreachable banner only for the tab whose retry failed", () => {
     const { rerender } = renderShell({
       tabSnapshot: TAB_FAILED,

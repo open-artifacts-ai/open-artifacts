@@ -1322,6 +1322,44 @@ summary:focus-visible {
 }
 
 /* Recovery & Offline (Edge-States Companion DoR v11 #7) */
+/* Edge States v11 §7 uses system type and translucent status fills.
+   Scope these to recovery, including the two standalone windows. */
+.oa-win:has(.oa-solo-body.recovery) {
+  --oa-font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
+    "Segoe UI", Inter, sans-serif;
+  --oa-font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--oa-font-sans);
+}
+
+.oa-win[data-theme="dark"]:has(.oa-solo-body.recovery) {
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-warning-soft: rgba(231, 180, 79, 0.16);
+  --oa-danger-soft: rgba(255, 127, 107, 0.16);
+}
+
+.oa-win:has(.oa-solo-body.recovery) .oa-tab-home.active {
+  border-color: var(--oa-divider);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab-strip,
+.oa-win:has(.oa-solo-body.recovery) .oa-tb-right {
+  gap: 10px;
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab {
+  padding: 0 10px;
+  max-width: 158px;
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab:not(:hover, :focus-within) .oa-tab-close {
+  opacity: 0;
+  position: absolute;
+  pointer-events: none;
+}
+
 .oa-recovery-stage {
   flex: 1;
   min-height: 590px;
@@ -1541,6 +1579,33 @@ summary:focus-visible {
   }
   .oa-tab-more.oa-more-compact-only {
     display: inline-flex;
+  }
+  .oa-win:has(.oa-solo-body.recovery) :is(.oa-titlebar, .oa-tb-left) {
+    gap: 10px;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-titlebar {
+    padding: 0 14px;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-home-compact {
+    display: none;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-home-desktop {
+    display: inline;
+  }
+  .oa-titlebar[data-failed-tab] .oa-tab-sep {
+    display: block;
+  }
+  .oa-titlebar[data-failed-tab] .oa-tab.active {
+    display: inline-flex;
+  }
+  /* Leave the strip's full width for the failed page at rest. The
+     existing tab picker stays reachable by pointer and keyboard. */
+  .oa-titlebar[data-failed-tab]
+    .oa-tab-strip:not(:hover, :focus-within)
+    .oa-tab-more {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
   }
   .oa-solo-body {
     padding: 24px 18px 22px;
