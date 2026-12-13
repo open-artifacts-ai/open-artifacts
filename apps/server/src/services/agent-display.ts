@@ -369,6 +369,7 @@ export type StoredVersionIdentity = {
   kind: string;
   name: string | null;
   namespace?: string;
+  machine?: string;
 };
 
 /**
@@ -385,6 +386,7 @@ export function parseVersionIdentity(
       kind?: unknown;
       name?: unknown;
       namespace?: unknown;
+      machine?: unknown;
     };
     if (typeof i.identityId !== "string" || typeof i.kind !== "string")
       return null;
@@ -393,6 +395,9 @@ export function parseVersionIdentity(
       kind: i.kind,
       name: typeof i.name === "string" ? i.name : null,
       ...(typeof i.namespace === "string" ? { namespace: i.namespace } : {}),
+      ...(typeof i.machine === "string" && i.machine
+        ? { machine: i.machine }
+        : {}),
     };
   } catch {
     return null;

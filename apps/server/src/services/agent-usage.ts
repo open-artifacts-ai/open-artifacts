@@ -22,7 +22,13 @@ export type AgentIdentity = {
   namespace: string;
   name: string;
   kind: string;
+  /** Short machine name at proof time. Never infer it from a later session. */
+  machine?: string;
 };
+
+/** The short machine name: a host label loses its domain ("laptop.tail.ts.net" is "laptop"). */
+export const shortMachine = (label: string): string | null =>
+  label.split(".")[0]?.trim() || null;
 
 /** #1889: most identity ids one names lookup reads on a member's hub. */
 export const NAMES_OF_MAX = 100;

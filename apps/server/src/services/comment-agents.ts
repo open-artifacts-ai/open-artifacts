@@ -26,6 +26,7 @@ import { logInfo } from "../log.js";
 import type { StoredAgent, StoredIdentity } from "../runtime/comments-store.js";
 import { runtimeStub } from "../runtime/do.js";
 import { appKindOf, productOf, shownName } from "./agent-display.js";
+import { shortMachine } from "./agent-usage.js";
 import { busView } from "./bus.js";
 import { deliverNotice, newDeliveryScope } from "./bus-delivery.js";
 import {
@@ -147,9 +148,7 @@ function sessionsOf(agents: readonly BusAgent[]): Map<string, BusAgent> {
   return m;
 }
 
-/** The short machine name: a host label loses its domain ("laptop.tail.ts.net" is "laptop"). */
-export const shortMachine = (label: string): string | null =>
-  label.split(".")[0]?.trim() || null;
+export { shortMachine };
 
 /** The short project folder or repo name from a bus namespace (#3143). */
 export const shortFolder = (namespace: string): string | null => {

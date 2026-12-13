@@ -310,6 +310,7 @@ describe("legacy BusHub challenge RPCs (#3108)", () => {
     const [first, second] = await rows();
     expect(JSON.parse(first?.[0] ?? "null")).toMatchObject({
       kind: "codex",
+      machine: "Laptop",
       identityId: expect.any(String),
     });
     expect(second).toEqual([null]);
