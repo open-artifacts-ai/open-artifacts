@@ -374,6 +374,7 @@ export function allocateVersion(
               namespace: a.agent.identity.namespace,
               name: a.agent.identity.name,
               kind: a.agent.identity.kind,
+              machine: a.agent.identity.machine,
             })
           : a.agent?.[lateVersion]
             ? JSON.stringify({
