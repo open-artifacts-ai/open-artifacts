@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.481.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.480.0...v0.481.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** sync Markdown with live Yjs Docs and read cached copies offline ([#4685](https://github.com/open-artifacts-ai/open-artifacts/issues/4685)) ([280e085](https://github.com/open-artifacts-ai/open-artifacts/commit/280e08536d2fc00537b045a8a5357254c4b77828))
+
 ## [0.480.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.479.1...v0.480.0) (2026-12-13)
 
 
