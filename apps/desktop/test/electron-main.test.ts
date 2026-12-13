@@ -476,6 +476,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     const prevEnv = {
       OA_DESKTOP_ALLOW_DEV_HTTP: process.env.OA_DESKTOP_ALLOW_DEV_HTTP,
       OA_DESKTOP_USER_DATA_DIR: process.env.OA_DESKTOP_USER_DATA_DIR,
+      OA_DESKTOP_HOME_DIR: process.env.OA_DESKTOP_HOME_DIR,
       OA_DESKTOP_HOME_URL: process.env.OA_DESKTOP_HOME_URL,
       OA_DESKTOP_DISABLE_SINGLE_INSTANCE:
         process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE,
@@ -486,11 +487,14 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     try {
       process.env.OA_DESKTOP_ALLOW_DEV_HTTP = "1";
       process.env.OA_DESKTOP_USER_DATA_DIR = "/tmp/should-be-ignored";
+      process.env.OA_DESKTOP_HOME_DIR = "/tmp/should-be-ignored";
       process.env.OA_DESKTOP_HOME_URL = "https://attacker.example.com/";
       process.env.OA_DESKTOP_DISABLE_SINGLE_INSTANCE = "1";
       process.env.OA_DESKTOP_LOCAL_PREVIEW_ORIGIN = "http://127.0.0.1:4199";
 
-      const booted = await bootElectronDesktop(mock.electron);
+      const booted = await bootElectronDesktop(mock.electron, {
+        platform: "win32",
+      });
       expect(booted).not.toBeNull();
       if (!booted) return;
 
