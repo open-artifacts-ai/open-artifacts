@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.472.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.2...v0.472.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** read live Doc state for folder sync ([#4621](https://github.com/open-artifacts-ai/open-artifacts/issues/4621)) ([5f5c08b](https://github.com/open-artifacts-ai/open-artifacts/commit/5f5c08b7c85c59981203d9e51fd625ef0134c6fd))
+
+
+### Bug Fixes
+
+* **desktop:** verify the architecture of packaged macOS apps and disk images ([#4615](https://github.com/open-artifacts-ai/open-artifacts/issues/4615)) ([5272e92](https://github.com/open-artifacts-ai/open-artifacts/commit/5272e92f9bba3cfaf049989ca27503285e171666))
+* **ios:** keep Share destinations scoped to the current workspace selection ([#4602](https://github.com/open-artifacts-ai/open-artifacts/issues/4602)) ([35f8c32](https://github.com/open-artifacts-ai/open-artifacts/commit/35f8c32f96f78fdc5c7ad74f5dd7a4377094ea75))
+* **ios:** open private pages in an isolated authenticated reader ([#4585](https://github.com/open-artifacts-ai/open-artifacts/issues/4585)) ([a039db0](https://github.com/open-artifacts-ai/open-artifacts/commit/a039db03227e4bafba64a900a55439a27f8840ac))
+* **ios:** refresh this phone’s registration and retire it on sign-out ([#4592](https://github.com/open-artifacts-ai/open-artifacts/issues/4592)) ([7512037](https://github.com/open-artifacts-ai/open-artifacts/commit/7512037ff3529416706ccf7982a0fb4ff4b1f826))
+* **ios:** send Inbox answers and voice replies to their original threads ([#4587](https://github.com/open-artifacts-ai/open-artifacts/issues/4587)) ([6df2ac2](https://github.com/open-artifacts-ai/open-artifacts/commit/6df2ac20b729f6804dfbb758ddf7d1a034218787))
+
 ## [0.471.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.471.1...v0.471.2) (2026-12-13)
 
 
