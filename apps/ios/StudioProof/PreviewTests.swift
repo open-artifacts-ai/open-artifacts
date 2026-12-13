@@ -44,7 +44,7 @@ final class PreviewTests: XCTestCase {
     app.launch()
     let row = app.staticTexts["Q4 Board Memo"]
     XCTAssertTrue(row.waitForExistence(timeout: 15))
-    let snooze = app.buttons["Snooze 1 hour"]
+    let snooze = app.buttons["swipe-snooze"]
     XCTAssertFalse(snooze.exists)
     let body = app.staticTexts.matching(
       NSPredicate(format: "label CONTAINS %@", "updated the cohort table")
@@ -52,7 +52,8 @@ final class PreviewTests: XCTestCase {
     XCTAssertTrue(body.waitForExistence(timeout: 5))
     body.swipeLeft()
     XCTAssertTrue(snooze.waitForExistence(timeout: 10))
-    XCTAssertTrue(app.buttons["Done"].exists)
+    XCTAssertEqual(snooze.label, "Snooze 1 hour")
+    XCTAssertTrue(app.buttons["swipe-done"].exists)
     let shot = XCTAttachment(screenshot: app.screenshot())
     shot.name = "Gesture-revealed-actions"
     shot.lifetime = .keepAlways

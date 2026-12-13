@@ -112,31 +112,37 @@ struct OASwipeRow<Front: View>: View {
       .background { Rectangle().fill(OA.surface) }
       .offset(x: offset)
       .background(alignment: .trailing) {
-        HStack(spacing: 0) {
-          ForEach(actions) { action in
-            Button {
-              isOpen = false
-              action.action()
-            } label: {
-              VStack(spacing: 4) {
-                Text(action.title).oaText(11.5, 600, lineHeight: 1.15)
-                Text(action.subtitle).oaText(10, 600, lineHeight: 1.15).opacity(0.85)
+        // A closed row offers the VoiceOver actions below, without duplicate
+        // controls behind the card. Draw the buttons as the drag reveals them.
+        if isOpen || drag < 0 {
+          HStack(spacing: 0) {
+            ForEach(actions) { action in
+              Button {
+                isOpen = false
+                action.action()
+              } label: {
+                VStack(spacing: 4) {
+                  Text(action.title).oaText(11.5, 600, lineHeight: 1.15)
+                  Text(action.subtitle).oaText(10, 600, lineHeight: 1.15).opacity(0.85)
+                }
+                .lineLimit(1)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
               }
-              .lineLimit(1)
-              .foregroundStyle(.white)
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-              .contentShape(Rectangle())
+              .buttonStyle(OAPressStyle())
+              // An explicit rectangle: inside a list row a bare colour
+              // background is drawn with the row's rounded container shape.
+              .background { Rectangle().fill(action.color) }
+              .accessibilityLabel(action.label)
+              .accessibilityIdentifier("swipe-" + action.id)
             }
-            .buttonStyle(OAPressStyle())
-            // An explicit rectangle: inside a list row a bare colour
-            // background is drawn with the row's rounded container shape.
-            .background { Rectangle().fill(action.color) }
-            .accessibilityLabel(action.label)
           }
+          .frame(width: width)
+          .allowsHitTesting(isOpen)
+          .accessibilityHidden(!isOpen)
+          .transition(.identity)
         }
-        .frame(width: width)
-        .allowsHitTesting(isOpen)
-        .accessibilityHidden(!isOpen)
       }
       // `overflow: hidden` clips at the padding box, inside the border.
       .clipShape(inner)
