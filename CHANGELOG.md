@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.478.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.1...v0.478.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** load declared artifact content in workspace subframes (P10/G01) ([#4645](https://github.com/open-artifacts-ai/open-artifacts/issues/4645)) ([83b99f3](https://github.com/open-artifacts-ai/open-artifacts/commit/83b99f38dada20107eb349385dbc0ead2850bde5))
+
 ## [0.478.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.478.0...v0.478.1) (2026-12-13)
 
 
