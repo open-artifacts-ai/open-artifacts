@@ -178,8 +178,8 @@ describe("zero-diff-UI sync policy (Q5 yjs_plus_versions_no_diff_ui)", () => {
     ).toBe("edit-delete-conflict");
   });
 
-  it("formats model-agnostic UTC conflict copy names preserving directories and clamping <= 255 UTF-8 bytes even with long extensions", () => {
-    const at = new Date("2026-12-10T18:30:00.000Z");
+  it("formats local-time conflict copy names preserving directories and clamping <= 255 UTF-8 bytes even with long extensions", () => {
+    const at = new Date(2026, 11, 10, 18, 30);
     expect(buildConflictCopyName("finance/2027 Budget.pdf", at)).toBe(
       "finance/2027 Budget (conflict 2026-12-10 18-30).pdf",
     );
@@ -215,7 +215,7 @@ describe("zero-diff-UI sync policy (Q5 yjs_plus_versions_no_diff_ui)", () => {
     mkdirSync(join(folder, "finance"), { recursive: true });
     mkdirSync(outside, { recursive: true });
 
-    const at = new Date("2026-12-10T18:30:00.000Z");
+    const at = new Date(2026, 11, 10, 18, 30);
     const first = writeConflictCopySafe(
       folder,
       "finance/Budget.pdf",

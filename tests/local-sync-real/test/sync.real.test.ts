@@ -2,7 +2,7 @@
 // store, watcher and HTTP client on a temp folder, and apps/server under
 // `wrangler dev`. Every check of what the server holds goes through its REST
 // API as a second client, never through the engine's own bookkeeping.
-import { unlinkSync } from "node:fs";
+import { renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { type RemoteSyncClient, VersionConflictError } from "@oa/local-sync";
 import { LIMITS } from "@oa/shared";
@@ -120,11 +120,13 @@ describe("first sync of a folder", () => {
     ]);
 
     const remote = await web.list();
+    const titleOf = (path: string) =>
+      path.split("/").at(-1)?.replace(/\.md$/, "");
     expect(remote.map((a) => a.title).sort()).toEqual(
-      Object.keys(files).sort(),
+      Object.keys(files).map(titleOf).sort(),
     );
     for (const [relPath, content] of Object.entries(files)) {
-      const artifact = remote.find((a) => a.title === relPath);
+      const artifact = remote.find((a) => a.title === titleOf(relPath));
       if (!artifact) throw new Error(`no artifact for ${relPath}`);
       expect(artifact.currentVersion, relPath).toBe(1);
       expect(artifact.deletedAt, relPath).toBeNull();
@@ -145,7 +147,7 @@ describe("first sync of a folder", () => {
       "report.pdf": "pdf",
       "data.json": "code",
       "logo.svg": "image",
-      "notes.md": "markdown",
+      notes: "markdown",
     });
   });
 
@@ -185,7 +187,9 @@ describe("first sync of a folder", () => {
     expect(again.syncedCount).toBe(names.length);
     expect(folder.tree()).toEqual(names);
     const remote = await web.list();
-    expect(remote.map((a) => a.title).sort()).toEqual(names);
+    expect(remote.map((a) => a.title).sort()).toEqual(
+      names.map((name) => name.slice(6)),
+    );
     expect(remote.every((a) => a.currentVersion === 1)).toBe(true);
   });
 
@@ -219,11 +223,114 @@ describe("first sync of a folder", () => {
     const listed = await inFolder.list();
     expect(listed.map((a) => a.title).sort()).toEqual([
       "from-web.html",
-      "inside.md",
+      "inside",
     ]);
     expect(listed.some((a) => a.id === made.id)).toBe(true);
     expect(listed.some((a) => a.id === outside.id)).toBe(false);
   });
+});
+
+it.skipIf(EXTERNAL)(
+  "G53: even roots with identical names get distinct private folders",
+  async () => {
+    const account = { ...(await newAccount("g53")), remoteFolderId: null };
+    const a = open({ account });
+    const b = open({ account });
+    const empty = open({ account });
+    a.write("board-deck.md", "# Board deck");
+    b.write("recipes.md", "# Recipes");
+    for (const folder of [a, b, empty]) await startSynced(folder);
+    const ids = new Set<string>();
+    for (const folder of [a, b, empty]) {
+      expect((await folder.engine.syncNow(folder.folderId)).status).toBe(
+        "synced",
+      );
+      const id = folder.store.getFolder(
+        folder.origin,
+        folder.folderId,
+      )?.remoteFolderId;
+      if (!id) throw new Error("Missing binding");
+      ids.add(id);
+      const pages = await new Web({ ...account, remoteFolderId: id }).list();
+      expect(pages.map((p) => `${p.title}.md`)).toEqual(folder.tree());
+      expect(pages.every((p) => p.visibility === "private")).toBe(true);
+    }
+    expect(ids.size).toBe(3);
+    expect(a.tree()).toEqual(["board-deck.md"]);
+    expect(b.tree()).toEqual(["recipes.md"]);
+    expect(empty.tree()).toEqual([]);
+  },
+);
+
+it("G62: moving a file keeps the original page, versions and comment", async () => {
+  const account = await newAccount("g62-rename");
+  const web = new Web(account);
+  const folder = open({ account, engine: { remotePollIntervalMs: 0 } });
+  folder.write("plan.md", "# Plan");
+  await startSynced(folder);
+  const original = await web.byTitle("plan");
+  const comment = await web.comment(original.id, "Keep the timeline.");
+  folder.engine.pauseFolder(folder.folderId);
+  folder.write("plan.md", "# Revised");
+  await folder.engine.resumeFolder(folder.folderId);
+  // Indexing is asynchronous. Compare the immutable history, independent of textIndexed.
+  const historyOf = async () =>
+    (await web.versions(original.id)).map(
+      ({ version, createdAt, contentHash }) => ({
+        version,
+        createdAt,
+        contentHash,
+      }),
+    );
+  const history = await historyOf();
+  expect(history).toHaveLength(2);
+  renameSync(join(folder.root, "plan.md"), join(folder.root, "roadmap.md"));
+  await folder.until(
+    "same id at new path",
+    () => folder.file("roadmap.md")?.artifactId === original.id,
+  );
+  expect((await web.byTitle("roadmap")).id).toBe(original.id);
+  expect(await historyOf()).toEqual(history);
+  expect(await web.text(original.id, 1)).toBe("# Plan");
+  expect(await web.text(original.id, 2)).toBe("# Revised");
+  expect((await web.comments(original.id)).threads).toContainEqual(
+    expect.objectContaining({
+      id: comment.id,
+      comments: [expect.objectContaining({ body: "Keep the timeline." })],
+    }),
+  );
+  expect(await web.trashedIds()).not.toContain(original.id);
+});
+
+it("G62: a conflict copy stays on disk after the next scan", async () => {
+  const account = await newAccount("g62-copy");
+  const web = new Web(account);
+  const folder = open({ account });
+  folder.write("data.json", '{"v":"base"}');
+  await startSynced(folder);
+  const data = await web.byTitle("data.json");
+  folder.engine.pauseFolder(folder.folderId);
+  folder.write("data.json", '{"v":"local"}');
+  await web.publishVersion(data.id, {
+    title: "data.json",
+    format: "code",
+    content: '{"v":"web"}',
+  });
+  await folder.engine.resumeFolder(folder.folderId);
+  await folder.engine.syncNow(folder.folderId);
+  expect(folder.tree()).toContainEqual(
+    expect.stringMatching(/^data \(conflict .*\)\.json$/),
+  );
+  expect((await web.list()).map((a) => a.title)).toEqual(["data.json"]);
+});
+
+it("titles a deeply nested page by its filename within the title limit", async () => {
+  const account = await newAccount("deep");
+  const folder = open({ account });
+  const name = "c".repeat(70);
+  folder.write(`${"a".repeat(70)}/${"b".repeat(70)}/${name}.md`, "# Deep");
+  await startSynced(folder);
+  expect((await new Web(account).byTitle(name)).currentVersion).toBe(1);
 });
 
 describe("an edit on disk", () => {
@@ -237,7 +344,7 @@ describe("an edit on disk", () => {
     folder.write("notes.md", "# Notes\n\nFirst draft.\n");
     folder.write("report.pdf", pdfV1);
     await startSynced(folder);
-    const notes = await web.byTitle("notes.md");
+    const notes = await web.byTitle("notes");
     const report = await web.byTitle("report.pdf");
 
     folder.write("notes.md", "# Notes\n\nSecond draft, typed on disk.\n");
@@ -296,7 +403,7 @@ describe("an edit on the web", () => {
     folder.write("notes.md", "# Notes\n\nFrom disk.\n");
     await startSynced(folder);
     const page = await web.byTitle("page.html");
-    const notes = await web.byTitle("notes.md");
+    const notes = await web.byTitle("notes");
 
     await web.publishVersion(page.id, {
       title: "page.html",
@@ -364,7 +471,7 @@ describe("a server that is temporarily unavailable", () => {
     const folder = open({ account, origin: proxy.origin });
     folder.write("notes.md", "# Notes\n\nBefore the outage.\n");
     await startSynced(folder);
-    const notes = await web.byTitle("notes.md");
+    const notes = await web.byTitle("notes");
     expect(proxy.forwarded).toBeGreaterThan(0);
 
     const offline = folder.nextSnapshot(
@@ -408,7 +515,7 @@ describe.skipIf(EXTERNAL)("a server that goes away", () => {
     const folder = open({ account });
     folder.write("notes.md", "# Notes\n\nBefore the server stopped.\n");
     await startSynced(folder);
-    const notes = await web.byTitle("notes.md");
+    const notes = await web.byTitle("notes");
 
     const offline = folder.nextSnapshot(
       "an offline snapshot",
@@ -537,7 +644,7 @@ describe("a file changed on both sides", () => {
       "# Notes\n\nFirst paragraph.\n\nLast paragraph.\n",
     );
     await startSynced(folder);
-    const notes = await web.byTitle("notes.md");
+    const notes = await web.byTitle("notes");
 
     folder.engine.pauseFolder(folder.folderId);
     folder.write(
@@ -573,7 +680,7 @@ describe("pause and resume", () => {
     const folder = open({ account });
     folder.write("notes.md", "# Notes\n\nBefore the pause.\n");
     await startSynced(folder);
-    const notes = await web.byTitle("notes.md");
+    const notes = await web.byTitle("notes");
 
     expect(folder.engine.pauseFolder(folder.folderId).status).toBe("paused");
     // Paused: no watcher on the folder and no timer left to wake the engine.
@@ -601,7 +708,7 @@ describe("pause and resume", () => {
     const first = open({ account });
     first.write("notes.md", "# Notes\n");
     await startSynced(first);
-    const notes = await web.byTitle("notes.md");
+    const notes = await web.byTitle("notes");
     first.engine.pauseFolder(first.folderId);
     close(first);
 
@@ -645,10 +752,10 @@ describe("a restart of the engine", () => {
     await startSynced(second);
 
     expect(second.file("notes.md")).toMatchObject({
-      artifactId: idOf("notes.md"),
+      artifactId: idOf("notes"),
       baseVersion: 2,
     });
-    expect(await web.text(idOf("notes.md"), 2)).toBe(
+    expect(await web.text(idOf("notes"), 2)).toBe(
       "# Notes\n\nTyped while the app was closed.\n",
     );
     expect(second.read("page.html")).toBe(
@@ -657,7 +764,7 @@ describe("a restart of the engine", () => {
     const after = await web.list();
     expect(after.map((a) => a.title).sort()).toEqual([
       "added.txt",
-      "notes.md",
+      "notes",
       "page.html",
       "report.pdf",
     ]);
@@ -667,13 +774,11 @@ describe("a restart of the engine", () => {
       expect(after.find((a) => a.id === artifact.id)?.title).toBe(
         artifact.title,
       );
-    note("restart", account, "notes.md", idOf("notes.md"));
+    note("restart", account, "notes.md", idOf("notes"));
   });
 });
 
-// What sync does with a delete today. The rule itself is an open decision
-// (#4270 G62: ask first, or never delete); this pins the wire, not the rule.
-describe("a delete, as sync treats it today", () => {
+describe("deleting an owned file", () => {
   it("moves the artifact to Trash when its file is deleted on disk", async () => {
     const account = await newAccount("delete-local");
     const web = new Web(account);
@@ -681,7 +786,7 @@ describe("a delete, as sync treats it today", () => {
     folder.write("keep.md", "# Keep\n");
     folder.write("drop.md", "# Drop\n");
     await startSynced(folder);
-    const drop = await web.byTitle("drop.md");
+    const drop = await web.byTitle("drop");
 
     unlinkSync(join(folder.root, "drop.md"));
     await folder.until(
@@ -689,8 +794,13 @@ describe("a delete, as sync treats it today", () => {
       () => folder.file("drop.md") === null,
     );
 
-    expect((await web.list()).map((a) => a.title)).toEqual(["keep.md"]);
+    expect((await web.list()).map((a) => a.title)).toEqual(["keep"]);
     expect(await web.trashedIds()).toContain(drop.id);
+    await folder.engine.syncNow(folder.folderId);
+    await folder.engine.undoTrash(folder.folderId, drop.id);
+    expect(folder.file("drop.md")?.artifactId).toBe(drop.id);
+    expect(folder.read("drop.md")).toBe("# Drop\n");
+    expect(await web.trashedIds()).not.toContain(drop.id);
   });
 
   it("removes the file when its artifact is trashed on the web", async () => {
@@ -701,7 +811,7 @@ describe("a delete, as sync treats it today", () => {
     folder.write("drop.md", "# Drop\n");
     await startSynced(folder);
 
-    await web.remove((await web.byTitle("drop.md")).id);
+    await web.remove((await web.byTitle("drop")).id);
     await folder.until(
       "drop.md gone from disk",
       () => !folder.exists("drop.md"),
@@ -709,7 +819,7 @@ describe("a delete, as sync treats it today", () => {
 
     expect(folder.tree()).toEqual(["keep.md"]);
     expect(folder.file("drop.md")).toBeNull();
-    expect((await web.list()).map((a) => a.title)).toEqual(["keep.md"]);
+    expect((await web.list()).map((a) => a.title)).toEqual(["keep"]);
   });
 });
 
@@ -738,7 +848,7 @@ describe("stop syncing", () => {
 
     expect(folder.tree()).toEqual(["notes.md"]);
     const after = await web.list();
-    expect(after.map((a) => a.title).sort()).toEqual(["notes.md", "page.html"]);
+    expect(after.map((a) => a.title).sort()).toEqual(["notes", "page.html"]);
     for (const artifact of after) {
       expect(artifact.deletedAt).toBeNull();
       expect(artifact.currentVersion).toBe(1);

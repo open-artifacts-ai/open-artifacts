@@ -27,6 +27,7 @@ export {
   DEFAULT_MAX_SCAN_DEPTH,
   DEFAULT_MAX_SCAN_ENTRIES,
   DEFAULT_MAX_SKIPPED,
+  describeSkip,
   type FolderScanResult,
   isWindowsReservedName,
   LocalSafetyError,
@@ -45,6 +46,7 @@ export {
   type SyncedFileRecord,
   type SyncedFileState,
   type SyncedFolderRecord,
+  type SyncPrompt,
   type SyncStateStore,
 } from "./state-store.ts";
 export {

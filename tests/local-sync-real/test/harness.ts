@@ -68,14 +68,13 @@ const uniq = () => randomBytes(6).toString("hex");
 export interface Account {
   readonly origin: string;
   readonly token: string;
-  /** The server folder this scenario is bound to, or null for the app's own unbound sync. */
+  /** The server folder this scenario is bound to, or null to test auto-creation. */
   readonly remoteFolderId: string | null;
 }
 
 /**
  * A place to sync into. On the booted server: a fresh user (AUTH.devLogin)
- * with a token of their own, unbound, which is how the desktop app adds a
- * folder today. On an external install: the given token, and a fresh server
+ * with a token and a dedicated folder to seed from the web. On an external install: the given token, and a fresh server
  * folder so the run never reads or touches the account's other pages.
  */
 export async function newAccount(
@@ -111,7 +110,8 @@ export async function newAccount(
   if (!res.ok)
     throw new Error(`harness: token ${res.status} ${await res.text()}`);
   const { token } = (await res.json()) as TokenCreated;
-  return { origin, token, remoteFolderId: null };
+  const web = new Web({ origin, token, remoteFolderId: null });
+  return { origin, token, remoteFolderId: (await web.createFolder(label)).id };
 }
 
 /** The web side: plain REST calls as the same account, apart from the engine's client. */
@@ -236,6 +236,21 @@ export class Web {
       await this.call(`${R.trash}?limit=100`)
     ).json()) as Page<{ id: string }>;
     return page.items.map((item) => item.id);
+  }
+
+  async comment(id: string, body: string) {
+    return (await (
+      await this.call(R.comments(id), {
+        method: "POST",
+        body: { anchor: { kind: "note" }, body },
+      })
+    ).json()) as { id: string };
+  }
+
+  async comments(id: string) {
+    return (await (await this.call(R.comments(id))).json()) as {
+      threads: { id: string; comments: { body: string }[] }[];
+    };
   }
 
   async createFolder(name: string): Promise<{ id: string; name: string }> {
