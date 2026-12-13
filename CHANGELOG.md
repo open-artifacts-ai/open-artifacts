@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.483.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.1...v0.483.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **server:** run self-hosted recall every two minutes ([#4703](https://github.com/open-artifacts-ai/open-artifacts/issues/4703)) ([babe6b1](https://github.com/open-artifacts-ai/open-artifacts/commit/babe6b1c6e33192741a84ced9748842ca5d7d3e7))
+
 ## [0.483.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.483.0...v0.483.1) (2026-12-13)
 
 
