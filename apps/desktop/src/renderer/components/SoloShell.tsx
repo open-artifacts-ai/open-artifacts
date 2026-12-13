@@ -13,6 +13,13 @@ export interface SoloShellProps {
   wide?: boolean;
   /** 740px card: the two-column onboarding. */
   full?: boolean;
+  /** Extra class on the card, for a screen's own card width. */
+  cardClassName?: string;
+  /**
+   * Draws the regular title bar with this name in it, on both systems, in
+   * place of the seamless bar (the full-window recovery cards, DoR v11 #7).
+   */
+  barTitle?: string;
   children: ReactNode;
   onWindowMinimize?: () => void;
   onWindowMaximize?: () => void;
@@ -36,6 +43,8 @@ export function SoloShell({
   className,
   wide = false,
   full = false,
+  cardClassName,
+  barTitle,
   children,
   onWindowMinimize,
   onWindowMaximize,
@@ -48,18 +57,22 @@ export function SoloShell({
       data-theme={theme}
       aria-label={label}
     >
-      <header className="oa-titlebar seamless">
+      <header className={`oa-titlebar ${barTitle ? "titled" : "seamless"}`}>
         <div className="oa-tb-left">
           <div className="oa-mac-lights" aria-hidden="true">
             <span className="oa-ml r" />
             <span className="oa-ml y" />
             <span className="oa-ml g" />
           </div>
-          {os === "win" && (
-            <span className="oa-solo-brand">
-              <OaMark size={14} />
-              <span>Open Artifacts</span>
-            </span>
+          {barTitle ? (
+            <span className="oa-solo-title">{barTitle}</span>
+          ) : (
+            os === "win" && (
+              <span className="oa-solo-brand">
+                <OaMark size={14} />
+                <span>Open Artifacts</span>
+              </span>
+            )
           )}
         </div>
         <div className="oa-win-ctl">
@@ -91,7 +104,7 @@ export function SoloShell({
       </header>
       <div className="oa-solo-stage">
         <div
-          className={`oa-solo-card${full ? " onboard-full" : wide ? " wide" : ""}`}
+          className={`oa-solo-card${full ? " onboard-full" : wide ? " wide" : ""}${cardClassName ? ` ${cardClassName}` : ""}`}
         >
           {children}
         </div>

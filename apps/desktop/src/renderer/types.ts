@@ -1,7 +1,16 @@
-import type { ConnectorId } from "@oa/desktop-core";
+import type { ConnectorId, DesktopAuthIssue } from "@oa/desktop-core";
 
 export type DesktopOs = "mac" | "win";
 export type DesktopTheme = "light" | "dark";
+
+/**
+ * A recovery card that takes the whole window (Recovery & Offline, Edge-States
+ * Companion DoR v11 #7). The other two recovery cards sit inside the shell.
+ */
+export type SoloRecovery = Extract<
+  DesktopAuthIssue,
+  "expired" | "keychain_unavailable"
+>;
 
 export type ConnectorUiStatus =
   | "connected"

@@ -412,6 +412,10 @@ summary:focus-visible {
   color: var(--oa-warning);
 }
 
+.oa-dot.failed {
+  color: var(--oa-danger);
+}
+
 .oa-btn {
   height: 32px;
   padding: 0 13px;
@@ -590,6 +594,13 @@ summary:focus-visible {
   gap: 6px;
   font-weight: 600;
   font-size: 12.5px;
+  color: var(--oa-text-2);
+}
+
+/* The name in a full-window card's regular title bar (DoR v11 #7). */
+.oa-solo-title {
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--oa-text-2);
 }
 
@@ -1310,6 +1321,244 @@ summary:focus-visible {
   outline: none;
 }
 
+/* Recovery & Offline (Edge-States Companion DoR v11 #7) */
+/* Edge States v11 §7 uses system type and translucent status fills.
+   Scope these to recovery, including the two standalone windows. */
+.oa-win:has(.oa-solo-body.recovery) {
+  --oa-font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable",
+    "Segoe UI", Inter, sans-serif;
+  --oa-font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-family: var(--oa-font-sans);
+}
+
+.oa-win[data-theme="dark"]:has(.oa-solo-body.recovery) {
+  --oa-surface-2: #22262c;
+  --oa-sunken: #15181c;
+  --oa-divider: #2b3038;
+  --oa-border: #383e48;
+  --oa-text: #eef0f4;
+  --oa-text-2: #b8bfc9;
+  --oa-text-muted: #8a929e;
+  --oa-accent-text: #0e1320;
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-warning-soft: rgba(231, 180, 79, 0.16);
+  --oa-danger-soft: rgba(255, 127, 107, 0.16);
+}
+
+.oa-win:has(.oa-solo-body.recovery) .oa-tab-home.active {
+  border-color: var(--oa-divider);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab-strip,
+.oa-win:has(.oa-solo-body.recovery) .oa-tb-right {
+  gap: 10px;
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab {
+  padding: 0 10px;
+  max-width: 158px;
+}
+
+.oa-titlebar[data-failed-tab] .oa-tab:not(:hover, :focus-within) .oa-tab-close {
+  opacity: 0;
+  position: absolute;
+  pointer-events: none;
+}
+
+.oa-recovery-stage {
+  flex: 1;
+  min-height: 590px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 20px 36px;
+  background: var(--oa-chrome);
+}
+
+.oa-solo-card.recovery {
+  max-width: 448px;
+}
+
+.oa-solo-card.rec-expired {
+  max-width: 444px;
+}
+
+.oa-solo-card.rec-keychain {
+  max-width: 468px;
+}
+
+.oa-solo-body.recovery {
+  padding: 30px 32px 24px;
+}
+
+.oa-solo-card .oa-solo-body.recovery {
+  gap: 15px;
+}
+
+.oa-solo-card .oa-solo-body.recovery.keychain {
+  gap: 14px;
+}
+
+.oa-rec-top-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.oa-rec-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border: 1px solid var(--oa-divider);
+}
+
+.oa-rec-icon.muted {
+  background: var(--oa-surface-2);
+  color: var(--oa-text-2);
+}
+
+.oa-rec-icon.err {
+  background: var(--oa-danger-soft);
+  color: var(--oa-danger);
+  border-color: color-mix(in srgb, var(--oa-danger) 24%, transparent);
+}
+
+.oa-rec-h {
+  margin: 0;
+  font-size: 18.5px;
+  letter-spacing: -0.02em;
+}
+
+.oa-rec-h.expired {
+  font-size: 19px;
+}
+
+.oa-rec-p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--oa-text-2);
+}
+
+.oa-rec-detail {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font-size: 12px;
+  color: var(--oa-text-2);
+}
+
+.oa-rec-url {
+  font: 500 11.5px / 1.35 var(--oa-font-mono);
+  color: var(--oa-text-2);
+  word-break: break-all;
+  min-width: 0;
+}
+
+.oa-rec-code {
+  font: 600 11px / 1.2 var(--oa-font-mono);
+  color: var(--oa-text-muted);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--oa-sunken);
+  border: 1px solid var(--oa-divider);
+  flex: none;
+}
+
+.oa-rec-steps {
+  width: 100%;
+  text-align: left;
+  margin: 0;
+  padding: 10px 13px 10px 26px;
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-divider);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--oa-text-2);
+  display: grid;
+  gap: 5px;
+}
+
+.oa-rec-steps strong {
+  color: var(--oa-text);
+  font-weight: 600;
+}
+
+.oa-rec-note {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--oa-surface-2);
+  border: 1px solid var(--oa-border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--oa-text-2);
+}
+
+.oa-rec-note svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--oa-text-muted);
+}
+
+.oa-banner.rec-retry {
+  width: 100%;
+  padding: 8px 11px;
+  font-size: 12px;
+}
+
+.oa-rec-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.oa-rec-actions.fill {
+  width: 100%;
+}
+
+.oa-rec-actions.fill .oa-btn {
+  flex: 1;
+  height: 36px;
+  font-size: 13.5px;
+}
+
+.oa-rec-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  font: 500 12px / 1.3 var(--oa-font-sans);
+  color: var(--oa-accent-fg);
+}
+
+.oa-rec-link:hover {
+  text-decoration: underline;
+}
+
 /* Compact <= 640px / 390px Adaptation (Primary DoR v6 #5 + Companion DoR v2) */
 @media (max-width: 640px) {
   .oa-tb-right .oa-pill-agents,
@@ -1339,24 +1588,54 @@ summary:focus-visible {
   .oa-tab-more.oa-more-compact-only {
     display: inline-flex;
   }
+  .oa-win:has(.oa-solo-body.recovery) :is(.oa-titlebar, .oa-tb-left) {
+    gap: 10px;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-titlebar {
+    padding: 0 14px;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-home-compact {
+    display: none;
+  }
+  .oa-win:has(.oa-solo-body.recovery) .oa-home-desktop {
+    display: inline;
+  }
+  .oa-titlebar[data-failed-tab] .oa-tab-sep {
+    display: block;
+  }
+  .oa-titlebar[data-failed-tab] .oa-tab.active {
+    display: inline-flex;
+  }
+  /* Leave the strip's full width for the failed page at rest. The
+     existing tab picker stays reachable by pointer and keyboard. */
+  .oa-titlebar[data-failed-tab]
+    .oa-tab-strip:not(:hover, :focus-within)
+    .oa-tab-more {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
   .oa-solo-body {
     padding: 24px 18px 22px;
   }
   .oa-solo-body.left {
     padding: 20px 16px;
   }
-  .oa-titlebar.seamless {
+  .oa-titlebar.seamless,
+  .oa-titlebar.titled {
     padding: 0 14px;
     gap: 10px;
   }
-  .oa-titlebar.seamless .oa-tb-left {
+  .oa-titlebar.seamless .oa-tb-left,
+  .oa-titlebar.titled .oa-tb-left {
     gap: 10px;
   }
   .oa-solo-stage {
     min-height: 520px;
     padding: 8px 14px 28px;
   }
-  .oa-solo-body.signin {
+  .oa-solo-body.signin,
+  .oa-solo-body.recovery {
     padding: 24px 20px 20px;
   }
   .oa-panel-body {

@@ -1,4 +1,4 @@
-import type { ConnectorId } from "@oa/desktop-core";
+import type { ConnectorId, DesktopLoadError } from "@oa/desktop-core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DesktopTabSummary, TabBarSnapshot } from "../main/tab-manager.ts";
 import type { TrayMenuState } from "../main/tray-menu.ts";
@@ -6,6 +6,12 @@ import { ConnectorsPanel } from "./components/ConnectorsPanel.tsx";
 import { OnboardingConnectView } from "./components/OnboardingConnectView.tsx";
 import { QuickOpenModal } from "./components/QuickOpenModal.tsx";
 import { QuitGuardDialog } from "./components/QuitGuardDialog.tsx";
+import {
+  KeychainUnavailableView,
+  LaunchOfflineCard,
+  SessionExpiredView,
+  TabFailedCard,
+} from "./components/RecoveryViews.tsx";
 import { SignInView } from "./components/SignInView.tsx";
 import { SyncedFolderPanel } from "./components/SyncedFolderPanel.tsx";
 import { Titlebar } from "./components/Titlebar.tsx";
@@ -19,9 +25,18 @@ import type {
   DesktopTheme,
   QuickOpenItem,
   SignInMode,
+  SoloRecovery,
   SyncedFolderState,
   UpdateBannerState,
 } from "./types.ts";
+
+function hostOfUrl(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
 
 export type DesktopChromeScreen =
   | "signin"
@@ -42,6 +57,21 @@ export interface DesktopShellProps {
   signInWorkspaceInput?: string;
   signInWaitingOrigin?: string | null;
   workspaceHost?: string;
+  /** The saved workspace as an origin; Session Expired signs in to it again. */
+  workspaceOrigin?: string;
+  /**
+   * A recovery card that takes the place of Sign In (DoR v11 #7). Needs
+   * `screen="signin"`; Session Expired also needs `workspaceOrigin`.
+   */
+  soloRecovery?: SoloRecovery | null;
+  /** The signed-in workspace cannot be reached; Home shows Launch Offline. */
+  workspaceUnreachable?: boolean;
+  /** What failed when the workspace could not be reached (Launch Offline). */
+  workspaceLoadError?: DesktopLoadError;
+  /** The last workspace or keychain "Try again" failed. */
+  authRetryFailed?: boolean;
+  /** The tab whose last "Try again" failed. */
+  retryFailedTabId?: string | null;
   mcpUrl?: string;
   selectedFolderPath?: string | null;
   offline?: boolean;
@@ -79,6 +109,13 @@ export interface DesktopShellProps {
   onConfirmUnlink?: (folderId: string) => void;
   onActivateTab?: (tabId: string) => void;
   onCloseTab?: (tabId: string) => void;
+  /** "Try again" on Launch Offline and Keychain Unavailable. */
+  onRetryAuth?: () => void;
+  /** "Try again" on Tab Failed. */
+  onRetryTab?: (tabId: string) => void;
+  onSignInAgain?: () => void;
+  /** "Switch workspace": signs out and opens Sign In. */
+  onSwitchWorkspace?: () => void;
   onSelectQuickOpen?: (id: string) => void;
   onRestartToUpdate?: () => void;
   onCancelQuitGuard?: () => void;
@@ -107,6 +144,12 @@ export function DesktopShell({
   signInWorkspaceInput,
   signInWaitingOrigin = null,
   workspaceHost = "open-artifacts.app",
+  workspaceOrigin = "",
+  soloRecovery = null,
+  workspaceUnreachable = false,
+  workspaceLoadError,
+  authRetryFailed = false,
+  retryFailedTabId = null,
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
   offline = false,
@@ -144,6 +187,10 @@ export function DesktopShell({
   onConfirmUnlink,
   onActivateTab,
   onCloseTab,
+  onRetryAuth,
+  onRetryTab,
+  onSignInAgain,
+  onSwitchWorkspace,
   onSelectQuickOpen,
   onRestartToUpdate,
   onCancelQuitGuard,
@@ -224,6 +271,39 @@ export function DesktopShell({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showQuitGuard]);
+
+  if (screen === "signin" && soloRecovery === "keychain_unavailable") {
+    return (
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
+        <KeychainUnavailableView
+          os={os}
+          theme={theme}
+          retryFailed={authRetryFailed}
+          onRetry={onRetryAuth}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
+      </main>
+    );
+  }
+
+  if (screen === "signin" && soloRecovery === "expired" && workspaceOrigin) {
+    return (
+      <main className="oa-solo-main" data-os={os} data-theme={theme}>
+        <SessionExpiredView
+          os={os}
+          theme={theme}
+          workspaceOrigin={workspaceOrigin}
+          onSignInAgain={onSignInAgain}
+          onSwitchWorkspace={onSwitchWorkspace}
+          onWindowMinimize={onWindowMinimize}
+          onWindowMaximize={onWindowMaximize}
+          onWindowClose={onWindowClose}
+        />
+      </main>
+    );
+  }
 
   if (screen === "signin") {
     return (
@@ -318,6 +398,22 @@ export function DesktopShell({
     );
   }
 
+  // Recovery & Offline (DoR v11 #7): the main process hides the page of a
+  // tab that failed to load, and one of these cards shows in its place.
+  const homeTab = tabSnapshot.homeTab;
+  const homeUnreachable = workspaceUnreachable || homeTab.loadFailed === true;
+  const activeTab =
+    tabSnapshot.activeTabId === homeTab.id
+      ? homeTab
+      : [...tabSnapshot.visibleTabs, ...tabSnapshot.overflowTabs].find(
+          (tab) => tab.id === tabSnapshot.activeTabId,
+        );
+  const showLaunchOffline = activeTab === homeTab && homeUnreachable;
+  const failedTab =
+    activeTab && activeTab !== homeTab && activeTab.loadFailed
+      ? activeTab
+      : null;
+
   return (
     <div className="oa-win" data-os={os} data-theme={theme}>
       <Titlebar
@@ -325,6 +421,7 @@ export function DesktopShell({
         snapshot={tabSnapshot}
         suppressActiveTab={screen !== "workspace"}
         offline={offline}
+        unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
         updateState={updateState}
         overflowOpenDefault={overflowOpenDefault}
@@ -440,7 +537,37 @@ export function DesktopShell({
             </section>
           ))}
 
-        {screen === "workspace" && (
+        {screen === "workspace" && showLaunchOffline && (
+          <>
+            <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
+            <LaunchOfflineCard
+              workspaceHost={workspaceHost || hostOfUrl(homeTab.url)}
+              url={(workspaceLoadError ?? homeTab.loadError)?.url}
+              code={(workspaceLoadError ?? homeTab.loadError)?.code}
+              retryFailed={authRetryFailed}
+              onRetry={onRetryAuth}
+              onSwitchWorkspace={onSwitchWorkspace}
+            />
+          </>
+        )}
+
+        {screen === "workspace" && failedTab && (
+          <>
+            <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
+            <TabFailedCard
+              tabUrl={failedTab.url}
+              url={failedTab.loadError?.url}
+              code={failedTab.loadError?.code}
+              retryFailed={retryFailedTabId === failedTab.id}
+              onRetry={onRetryTab ? () => onRetryTab(failedTab.id) : undefined}
+              onCloseTab={
+                onCloseTab ? () => onCloseTab(failedTab.id) : undefined
+              }
+            />
+          </>
+        )}
+
+        {screen === "workspace" && !showLaunchOffline && !failedTab && (
           <>
             <h1 className="oa-sr-only">Open Artifacts Workspace</h1>
             <div
