@@ -2199,6 +2199,69 @@ type TestAlert = {
   body: string;
   emit(event: string, eventObject: object): unknown;
 };
+async function openTray(app: ElectronApplication, win: Page) {
+  const main = await app.browserWindow(win);
+  await main.evaluate((w) =>
+    w.webContents.sendInputEvent({
+      type: "keyDown",
+      keyCode: "M",
+      modifiers: [process.platform === "darwin" ? "meta" : "control", "shift"],
+    }),
+  );
+  await expect
+    .poll(() => app.windows().some((w) => w.url().endsWith("#tray")))
+    .toBe(true);
+  const tray = app.windows().find((w) => w.url().endsWith("#tray"));
+  if (!tray) throw new Error("Missing tray");
+  const popup = await app.browserWindow(tray);
+  await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(true);
+  await tray.evaluate(() => document.fonts.ready.then(() => undefined));
+  if (process.platform === "darwin") {
+    expect(await popup.evaluate((w) => w.isFocused())).toBe(true);
+  }
+  return tray;
+}
+
+test("A4 first tray open from Settings runs Quick Open, then outside focus dismisses the tray", async () => {
+  const mock = await startMockServer();
+  const userDataDir = mkdtempSync(join(tmpdir(), "oa-first-tray-"));
+  const app = await launchDesktopForTest({
+    homeOrigin: mock.origin,
+    userDataDir,
+  });
+  try {
+    await app.evaluate(({ Notification }) => {
+      Notification.isSupported = () => false;
+    });
+    const win = await getChromeWindow(app);
+    await signInToMock(app, win, mock.origin);
+    await win.getByRole("button", { name: "Desktop Settings" }).click();
+    await expect(
+      win.getByRole("heading", { name: "Desktop Settings" }),
+    ).toBeVisible();
+    const tray = await openTray(app, win);
+    await tray.getByText("Quick Open").click();
+    const quick = win.getByRole("dialog", { name: "Quick Open" });
+    await expect(quick).toBeVisible();
+    await win.keyboard.press("Escape");
+    await expect(quick).toBeHidden();
+
+    await openTray(app, win);
+    const popup = await app.browserWindow(tray);
+    const main = await app.browserWindow(win);
+    await main.evaluate((w) => w.focus());
+    await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(false);
+    await expect(
+      tray.evaluate(() => window.oaTray?.request("quick-open")),
+    ).rejects.toThrow("Invalid tray action");
+    await expect(quick).toBeHidden();
+  } finally {
+    await app.close();
+    await mock.close();
+    rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
 test("A4 live tray stays alive on close, opens decisions and Docs, routes a native reply and restores", async () => {
   const mock = await startMockServer();
   mock.setLocalSyncFlag(true);
@@ -2229,26 +2292,7 @@ test("A4 live tray stays alive on close, opens decisions and Docs, routes a nati
     await expect.poll(() => mock.feedRequests.length).toBe(1);
     const main = await app.browserWindow(win);
     const visible = () => main.evaluate((w) => w.isVisible());
-    const open = async () => {
-      await main.evaluate((w) =>
-        w.webContents.sendInputEvent({
-          type: "keyDown",
-          keyCode: "M",
-          modifiers: [
-            process.platform === "darwin" ? "meta" : "control",
-            "shift",
-          ],
-        }),
-      );
-      await expect
-        .poll(() => app.windows().some((w) => w.url().endsWith("#tray")))
-        .toBe(true);
-      const tray = app.windows().find((w) => w.url().endsWith("#tray"));
-      if (!tray) throw new Error("Missing tray");
-      const popup = await app.browserWindow(tray);
-      await expect.poll(() => popup.evaluate((w) => w.isVisible())).toBe(true);
-      return tray;
-    };
+    const open = () => openTray(app, win);
     const path = () =>
       win.evaluate(async () => {
         const tabs = (await window.oaDesktop?.tabs.list()) as TabBarSnapshot;
@@ -2323,67 +2367,79 @@ test("A4 live tray stays alive on close, opens decisions and Docs, routes a nati
   }
 });
 
-test("A4 switches through the sidebar and drops all old views, cookies and tabs", async () => {
-  const mock = await startMockServer();
-  const next = await startMockServer({ secureCookie: true });
-  const userDataDir = mkdtempSync(join(tmpdir(), "oa-switch-"));
-  const app = await launchDesktopForTest({
-    homeOrigin: mock.origin,
-    userDataDir,
-  });
-  try {
-    const win = await getChromeWindow(app);
-    await signInToMock(app, win, mock.origin);
-    const home = app
-      .context()
-      .pages()
-      .find((p) => p.url() === `${mock.origin}/`);
-    if (!home) throw new Error("Missing Home");
-    await home.waitForFunction(
-      () =>
-        (window as unknown as { oaDesktop?: WorkspaceBridge }).oaDesktop
-          ?.isDesktop,
-    );
-    await win.evaluate(
-      (url) => window.oaDesktop?.tabs.open(url),
-      `${mock.origin}/a/first`,
-    );
-    await home.evaluate(() =>
-      (
-        window as unknown as { oaDesktop: WorkspaceBridge }
-      ).oaDesktop.openDesktopSettings?.(),
-    );
-    await routeTestWorkspace(app, next.origin);
-    await win.getByText("Switch workspace...").click();
-    await win.getByLabel("Workspace address").fill("workspace.test");
-    await win.getByRole("button", { name: "Continue in browser" }).click();
-    await expect(
-      win.getByText("https://workspace.test/mcp", { exact: true }),
-    ).toBeVisible();
-    await expect.poll(() => home.isClosed()).toBe(true);
-    expect(
-      await win.evaluate(() => window.oaDesktop?.tabs.list()),
-    ).toMatchObject({
-      homeTab: { url: "https://workspace.test/" },
-      visibleTabs: [],
-      overflowTabs: [],
+for (const withCursor of [false, true]) {
+  test(`A4 switches workspace and drops old views, cookies and tabs (${withCursor ? "Cursor detected" : "default home"})`, async () => {
+    const mock = await startMockServer();
+    const next = await startMockServer({ secureCookie: true });
+    const userDataDir = mkdtempSync(join(tmpdir(), "oa-switch-"));
+    if (withCursor) {
+      const dir = join(userDataDir, "home", ".cursor");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "mcp.json"), "{}");
+    }
+    const app = await launchDesktopForTest({
+      homeOrigin: mock.origin,
+      userDataDir,
     });
-    expect(
-      await app.evaluate(
-        ({ session }, url) =>
-          session
-            .fromPartition("persist:oa-servers")
-            .cookies.get({ url, name: "oa_session" }),
-        mock.origin,
-      ),
-    ).toEqual([]);
-    expect(mock.revoked).toEqual([`/api/v1/tokens/${"C".repeat(16)}`]);
-    expect(next.revoked).toEqual([]);
-    await expect.poll(() => next.feedRequests.length).toBeGreaterThan(0);
-  } finally {
-    await app.close();
-    await mock.close();
-    await next.close();
-    rmSync(userDataDir, { recursive: true, force: true });
-  }
-});
+    try {
+      const win = await getChromeWindow(app);
+      await signInToMock(app, win, mock.origin);
+      const home = app
+        .context()
+        .pages()
+        .find((p) => p.url() === `${mock.origin}/`);
+      if (!home) throw new Error("Missing Home");
+      await home.waitForFunction(
+        () =>
+          (window as unknown as { oaDesktop?: WorkspaceBridge }).oaDesktop
+            ?.isDesktop,
+      );
+      await win.evaluate(
+        (url) => window.oaDesktop?.tabs.open(url),
+        `${mock.origin}/a/first`,
+      );
+      await home.evaluate(() =>
+        (
+          window as unknown as { oaDesktop: WorkspaceBridge }
+        ).oaDesktop.openDesktopSettings?.(),
+      );
+      await routeTestWorkspace(app, next.origin);
+      await win.getByText("Switch workspace...").click();
+      await win.getByLabel("Workspace address").fill("workspace.test");
+      await win.getByRole("button", { name: "Continue in browser" }).click();
+      // Installed apps can be detected even with an empty test home on macOS.
+      const host = win
+        .locator(".oa-onboard-workspace")
+        .getByText("workspace.test", { exact: true });
+      const manual = win
+        .locator("code")
+        .filter({ hasText: /^https:\/\/workspace\.test\/mcp$/ });
+      await expect(withCursor ? host : host.or(manual)).toBeVisible();
+      await expect.poll(() => home.isClosed()).toBe(true);
+      expect(
+        await win.evaluate(() => window.oaDesktop?.tabs.list()),
+      ).toMatchObject({
+        homeTab: { url: "https://workspace.test/" },
+        visibleTabs: [],
+        overflowTabs: [],
+      });
+      expect(
+        await app.evaluate(
+          ({ session }, url) =>
+            session
+              .fromPartition("persist:oa-servers")
+              .cookies.get({ url, name: "oa_session" }),
+          mock.origin,
+        ),
+      ).toEqual([]);
+      expect(mock.revoked).toEqual([`/api/v1/tokens/${"C".repeat(16)}`]);
+      expect(next.revoked).toEqual([]);
+      await expect.poll(() => next.feedRequests.length).toBeGreaterThan(0);
+    } finally {
+      await app.close();
+      await mock.close();
+      await next.close();
+      rmSync(userDataDir, { recursive: true, force: true });
+    }
+  });
+}

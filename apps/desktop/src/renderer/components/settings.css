@@ -1,8 +1,31 @@
 .oa-win.oa-settings {
+  --oa-shadow-2: 0 20px 52px rgba(15, 18, 26, 0.18), 0 0 0 1px var(--oa-border);
   height: 100vh;
   background: var(--oa-surface);
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+/* Companion v3 uses a separate palette from the workspace chrome. */
+.oa-win.oa-settings[data-theme="dark"] {
+  --oa-chrome: #16191f;
+  --oa-surface: #1b1f27;
+  --oa-surface-2: #222731;
+  --oa-sunken: #14171c;
+  --oa-divider: #2a303b;
+  --oa-border: #363e4c;
+  --oa-border-strong: #5c6678;
+  --oa-text: #eef1f6;
+  --oa-text-2: #b8c0ce;
+  --oa-text-muted: #8993a3;
+  --oa-accent-fg: #a4b9ff;
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-accent-text: #10131a;
+  --oa-success-soft: rgba(91, 199, 127, 0.16);
+  --oa-warning: #f0be4a;
+  --oa-warning-soft: rgba(234, 179, 8, 0.16);
+  --oa-danger-soft: rgba(255, 127, 107, 0.16);
+  --oa-tb-bg: linear-gradient(180deg, #242933 0%, #1b1f27 100%);
+  --oa-shadow-2: 0 24px 60px rgba(0, 0, 0, 0.62), 0 0 0 1px var(--oa-border);
 }
 .oa-settings .oa-tb-left {
   gap: 10px;
@@ -109,7 +132,7 @@
   border-radius: 13px;
   background: var(--oa-surface);
   border: 1px solid var(--oa-border);
-  box-shadow: 0 20px 52px #0f121a2e;
+  box-shadow: var(--oa-shadow-2);
   overflow: hidden;
   flex: none;
 }
@@ -160,6 +183,9 @@
 .switch-body .oa-banner {
   padding: 8px 10px;
   font-size: 12px;
+}
+.switch-body .oa-banner.info {
+  border-color: var(--oa-divider);
 }
 .switch-foot {
   padding: 12px 18px;

@@ -1845,6 +1845,14 @@ html.oa-tray-root,
   box-shadow: none;
   overflow-wrap: anywhere;
 }
+/* Edge States v11. The nested Open pill layers its fill over the row. */
+[data-theme="dark"] .tray-pop {
+  --oa-accent-fg: #a3b8ff;
+  --oa-accent-soft: rgba(127, 156, 255, 0.16);
+  --oa-success-soft: rgba(91, 199, 127, 0.16);
+  --oa-warning-soft: rgba(231, 180, 79, 0.16);
+  --oa-danger-soft: rgba(255, 127, 107, 0.16);
+}
 .tray-pop header {
   padding: 12px 14px;
   border-bottom: 1px solid var(--oa-divider);
@@ -1884,7 +1892,7 @@ html.oa-tray-root,
   font-size: 11.5px;
 }
 .oa-tray-decisions button + button:before {
-  content: "· ";
+  content: "·\00a0";
 }
 .oa-tray-folder {
   padding: 4px 10px 2px;

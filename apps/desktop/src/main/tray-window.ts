@@ -49,12 +49,13 @@ export function createTrayWindow(
 ) {
   let popup: InstanceType<ElectronModuleLike["BrowserWindow"]> | undefined;
   let state: TrayMenuState | undefined;
-  let desired = 320;
-  let ready = false;
+  let desired: number | undefined;
+  let painted = false;
+  let requested = false;
   const url = "app://desktop/#tray";
   function position() {
     const screen = e.screen;
-    if (!popup || !screen) return;
+    if (!popup || !screen || desired === undefined) return;
     const icon = tray.getBounds?.();
     const anchor = icon?.width
       ? icon
@@ -69,22 +70,29 @@ export function createTrayWindow(
     );
   }
   function hide() {
+    requested = false;
     popup?.hide?.();
   }
+  // The renderer can report its size before the native window is ready.
+  // Show once per request, after both signals, never on a later resize.
+  function showWhenReady() {
+    if (!popup || !requested || !painted || desired === undefined) return;
+    requested = false;
+    position();
+    popup.show();
+    popup.focus();
+  }
   function toggle() {
-    if (popup?.isVisible?.()) return hide();
+    if (requested || popup?.isVisible?.()) return hide();
+    requested = true;
     poll();
-    if (popup) {
-      if (ready) {
-        position();
-        popup.show();
-        popup.focus();
-      }
-      return;
-    }
+    if (popup) return showWhenReady();
     const win = new e.BrowserWindow({
       width: 298,
       height: 320,
+      // A nonactivating macOS panel can take keyboard focus without
+      // activating the app and bringing its main window back to the front.
+      ...(mac ? { type: "panel" } : {}),
       frame: false,
       resizable: false,
       show: false,
@@ -96,10 +104,16 @@ export function createTrayWindow(
     });
     popup = win;
     guard(win.webContents);
+    win.on("ready-to-show", () => {
+      painted = true;
+      showWhenReady();
+    });
     win.on("blur", hide);
     win.on("closed", () => {
       popup = undefined;
-      ready = false;
+      desired = undefined;
+      painted = false;
+      requested = false;
     });
     void win.loadURL(url).catch(() => win.close());
   }
@@ -118,15 +132,17 @@ export function createTrayWindow(
     if (data === "dismiss") return hide();
     if (typeof data === "number" && Number.isFinite(data) && data >= 80) {
       desired = data;
-      position();
-      if (!ready) {
-        ready = true;
-        popup.show();
-        popup.focus();
-      }
+      if (popup.isVisible?.()) position();
+      else showWhenReady();
       return;
     }
-    if (typeof data !== "string" || !state || !ready || !popup.isVisible?.())
+    if (
+      typeof data !== "string" ||
+      !state ||
+      !painted ||
+      desired === undefined ||
+      !popup.isVisible?.()
+    )
       throw new Error("Invalid tray action");
     const valid =
       [
