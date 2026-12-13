@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.469.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.469.1...v0.469.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **auth:** desktop auth takes client=ios, so iPhone sign-in is named and labelled ([#4581](https://github.com/open-artifacts-ai/open-artifacts/issues/4581)) ([#4584](https://github.com/open-artifacts-ai/open-artifacts/issues/4584)) ([8efaadd](https://github.com/open-artifacts-ai/open-artifacts/commit/8efaadd06311555d78d16e7bcd1f4161313bc4ab))
+
 ## [0.469.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.469.0...v0.469.1) (2026-12-13)
 
 
