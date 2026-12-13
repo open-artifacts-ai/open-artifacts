@@ -248,6 +248,12 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@oa/bus-adapter-claude-code':
+        specifier: workspace:*
+        version: link:../../packages/bus-adapter-claude-code
+      '@oa/bus-ipc':
+        specifier: workspace:*
+        version: link:../../packages/bus-ipc
       '@oa/desktop-core':
         specifier: workspace:*
         version: link:../../packages/desktop-core
@@ -270,9 +276,6 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
-      '@oa/bus-ipc':
-        specifier: workspace:*
-        version: link:../../packages/bus-ipc
       '@open-artifacts/bus':
         specifier: workspace:*
         version: link:../../packages/bus-cli

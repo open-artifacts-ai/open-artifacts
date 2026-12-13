@@ -4791,6 +4791,7 @@ export async function runDaemon(deps: DaemonDeps = {}): Promise<Daemon> {
         pid: process.pid,
         version,
         label: cfg.label,
+        machine_id: cfg.machine_id,
         ...(config_files.length > 0 ? { config_files } : {}),
         ...(lanes.multi
           ? {

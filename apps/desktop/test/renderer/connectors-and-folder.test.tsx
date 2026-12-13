@@ -7,7 +7,7 @@ import type {
   SyncedFolderState,
 } from "../../src/renderer/types.ts";
 
-describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () => {
+describe("ConnectorsPanel (Edge States v11)", () => {
   const connectors: ConnectorItemState[] = [
     {
       id: "claude-desktop",
@@ -35,26 +35,162 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
       status: "update_available",
     },
     {
-      id: "pi",
-      displayName: "pi",
+      id: "codex",
+      displayName: "codex",
       configPath: null,
       detected: false,
       status: "not_installed",
     },
     {
-      id: "opencode",
-      displayName: "OpenCode",
+      id: "antigravity",
+      displayName: "Antigravity",
       configPath: null,
       detected: false,
       status: "not_installed",
     },
   ];
 
+  it("separates real local states from remote tools and copies JSON or a link", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    const mcpUrl = "https://team.example/mcp";
+    const onDisconnect = vi.fn(),
+      onConnect = vi.fn(),
+      onBack = vi.fn();
+    const props = {
+      theme: "dark" as const,
+      mcpUrl,
+      onBack,
+      onConnect,
+      onDisconnect,
+      onRedetect: vi.fn(),
+    };
+    const items: [
+      ConnectorItemState,
+      ConnectorItemState,
+      ...ConnectorItemState[],
+    ] = [
+      {
+        id: "cursor",
+        displayName: "Cursor",
+        detected: true,
+        status: "installed",
+        configPath: "/home/alice/.cursor/mcp.json",
+      },
+      {
+        id: "codex",
+        displayName: "Codex",
+        detected: true,
+        status: "connected",
+        configPath: "~/.codex/config.toml",
+      },
+      {
+        id: "vscode",
+        displayName: "VS Code",
+        detected: true,
+        status: "needs_reconnect",
+        configPath: null,
+      },
+      {
+        id: "claude-code",
+        displayName: "Claude Code",
+        detected: true,
+        status: "config_error",
+        configPath: null,
+      },
+      {
+        id: "chatgpt",
+        displayName: "ChatGPT",
+        detected: false,
+        status: "remote_only",
+        configPath: null,
+      },
+      {
+        id: "gemini",
+        displayName: "Gemini",
+        detected: false,
+        status: "remote_only",
+        configPath: null,
+      },
+    ];
+    const view = render(
+      <ConnectorsPanel {...props} connectors={items} busState="restarting" />,
+    );
+    for (const text of [
+      "Bus restarting…",
+      "Connected",
+      "Not connected",
+      "~/.cursor/mcp.json",
+      "Config parse error",
+      "Needs reconnect",
+      "Web & Remote MCP",
+    ])
+      expect(screen.getByText(text)).toBeVisible();
+    expect(screen.queryByText(/Not detected|skills|Add project/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(onConnect.mock.calls).toEqual([["cursor"], ["vscode"]]);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Disconnect" })[0] as HTMLElement,
+    );
+    expect(onDisconnect).toHaveBeenCalledWith("codex");
+    fireEvent.click(
+      screen.getAllByRole("button", {
+        name: "Copy connection link",
+      })[1] as HTMLElement,
+    );
+    expect(writeText).toHaveBeenCalledWith(mcpUrl);
+    fireEvent.click(screen.getByText(/Manual MCP/));
+    fireEvent.click(screen.getByRole("button", { name: "Copy MCP config" }));
+    expect(JSON.parse(writeText.mock.calls[1]?.[0])).toEqual({
+      mcpServers: { "open-artifacts": { url: mcpUrl } },
+    });
+    expect(await screen.findByText("Copied to clipboard")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Back to workspace/ }));
+    expect(onBack).toHaveBeenCalledOnce();
+    view.rerender(
+      <ConnectorsPanel
+        {...props}
+        busState="starting"
+        connectors={[
+          { ...items[0], status: "connecting" },
+          { ...items[1], status: "disconnecting" },
+        ]}
+      />,
+    );
+    expect(screen.getByText("Bus starting…")).toBeVisible();
+    expect(screen.getAllByText(/^(Disco|Co)nnecting…$/)).toHaveLength(4);
+    expect(
+      screen.queryByRole("button", { name: /^(Disco|Co)nnect$/ }),
+    ).toBeNull();
+    view.rerender(
+      <ConnectorsPanel
+        {...props}
+        busState="error"
+        connectors={items.map((c) => ({
+          ...c,
+          detected: false,
+          status: c.status === "remote_only" ? "remote_only" : "not_installed",
+        }))}
+      />,
+    );
+    expect(screen.getByText(/Bus offline/)).toBeVisible();
+    expect(screen.getByText(/No desktop AI apps/)).toBeVisible();
+    expect(screen.getByText("Download Cursor")).toBeVisible();
+  });
+
   it("renders restart-needed & setup-failed ResultNotes, manual snippet copy, retry failed, and Not detected accordion", () => {
     const onConnect = vi.fn();
     const onRedetect = vi.fn();
     const onRetryAllFailed = vi.fn();
-    const onCopySnippet = vi.fn();
+    const onCopySnippet = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: onCopySnippet },
+      configurable: true,
+    });
     const onRestartApp = vi.fn();
     const onOpenDocs = vi.fn();
 
@@ -65,15 +201,12 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
         onConnect={onConnect}
         onRedetect={onRedetect}
         onRetryAllFailed={onRetryAllFailed}
-        onCopyManualSnippet={onCopySnippet}
         onRestartApp={onRestartApp}
-        onAddProjectFolder={vi.fn()}
-        onCopyMcpConfig={vi.fn()}
         onOpenDocs={onOpenDocs}
       />,
     );
 
-    expect(screen.getByText("Agents & Connections")).toBeInTheDocument();
+    expect(screen.getByText("Connect your AI apps")).toBeInTheDocument();
     expect(screen.getByText("Restart needed")).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -84,33 +217,26 @@ describe("ConnectorsPanel (Primary DoR v6 Screen 6 + Companion DoR v2 #2a)", () 
     const errorCode = screen.getByRole("alert").querySelector("code");
     expect(errorCode?.textContent).toBe("~/.cursor/mcp.json");
     expect(
-      screen.getByText(/Not detected \(2\) · pi, OpenCode/),
+      screen.getByText(/Not detected \(2\) · codex, Antigravity/),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Restart Claude" }));
     expect(onRestartApp).toHaveBeenCalledWith("claude-desktop");
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Copy config manually" }),
+      within(screen.getByRole("alert")).getByRole("button", {
+        name: "Copy MCP config",
+      }),
     );
     expect(onCopySnippet).toHaveBeenCalledWith(
-      "cursor",
       '{"mcpServers":{"open-artifacts":{}}}',
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Retry failed (1)" }));
     expect(onRetryAllFailed).toHaveBeenCalledTimes(1);
 
-    // Overflow `···` opens a real role="menu" with connector actions and closes on Escape.
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "More options for Claude Desktop & Code",
-      }),
-    );
-    expect(screen.getByRole("menu")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("menuitem", { name: "View setup docs" }));
-    expect(onOpenDocs).toHaveBeenCalledWith("claude-desktop");
-    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Re-detect" }));
+    expect(onRedetect).toHaveBeenCalledOnce();
   });
 });
 

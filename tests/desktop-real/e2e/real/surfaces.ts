@@ -192,10 +192,13 @@ export const SURFACES: readonly Surface[] = [
       ).toBeVisible();
       await nav.getByRole("button", { name: /^Agents/ }).click();
       await expect(
-        desktop.chrome.getByRole("heading", { name: "Agents & Connections" }),
+        desktop.chrome.getByRole("heading", {
+          name: "Connect your AI apps",
+          exact: true,
+        }),
       ).toBeVisible();
       await desktop.chrome
-        .getByRole("button", { name: "Back to workspace" })
+        .getByRole("button", { name: "Back to workspace", exact: true })
         .click();
       await expect(
         desktop.chrome.locator("[data-oa-webview-slot]"),

@@ -270,7 +270,13 @@ export function OnboardingConnectView({
                           <span className="oa-pill acc">Update available</span>
                         )}
                       </span>
-                      {item.status === "connected" ? (
+                      {item.status === "config_error" ? (
+                        <span className="oa-pill err">
+                          Config parse error · Check file and re-detect
+                        </span>
+                      ) : item.status === "connecting" ? (
+                        <span className="oa-pill acc">Connecting…</span>
+                      ) : item.status === "connected" ? (
                         <span className="oa-pill ok">&#10003; Connected</span>
                       ) : item.status === "restart_needed" ? (
                         <button
@@ -314,7 +320,9 @@ export function OnboardingConnectView({
                             if (!inert) onConnect(item.id as ConnectorId);
                           }}
                         >
-                          Connect
+                          {item.status === "needs_reconnect"
+                            ? "Reconnect"
+                            : "Connect"}
                         </button>
                       )}
                     </div>

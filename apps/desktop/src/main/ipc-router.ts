@@ -70,6 +70,8 @@ export interface DesktopIpcHandlers {
   };
   readonly connectors: {
     detect(): Promise<unknown>;
+    download?(connectorId: ConnectorId): unknown;
+    disconnect?(connectorId: ConnectorId): Promise<unknown>;
     connect(connectorId: ConnectorId): Promise<unknown>;
     updateAll(): Promise<unknown>;
     openDocs(connectorId: ConnectorDocsId): Promise<unknown> | unknown;
@@ -160,8 +162,12 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
         await opts.auth.cancelSignIn?.();
         return { ok: true };
       case "auth:sign-out":
-        opts.tokenStore.delete(tokenKey);
-        await opts.auth.onSignOut?.();
+        // Let the host capture the encrypted session before deleting it.
+        {
+          const cleanup = opts.auth.onSignOut?.();
+          opts.tokenStore.delete(tokenKey);
+          await cleanup;
+        }
         return { ok: true };
       case "auth:status": {
         const signedIn = await opts.auth.isSignedIn();
@@ -179,6 +185,16 @@ export function registerDesktopIpc(opts: RegisterDesktopIpcOptions): void {
       }
       case "connectors:detect":
         return opts.connectors.detect();
+      case "connectors:download":
+        return opts.connectors.download?.(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
+      case "connectors:disconnect":
+        if (!opts.connectors.disconnect)
+          throw new Error("Disconnect unavailable");
+        return opts.connectors.disconnect(
+          (validated as { connectorId: ConnectorId }).connectorId,
+        );
       case "connectors:connect":
         return opts.connectors.connect(
           (validated as { connectorId: ConnectorId }).connectorId,

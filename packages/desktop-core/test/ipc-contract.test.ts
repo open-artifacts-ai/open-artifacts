@@ -284,11 +284,17 @@ describe("desktop IPC contract", () => {
       },
       {},
     ]) {
-      expect(() =>
-        validateIpcRequest("connectors:restart-app", bad, {
-          sender: VALID_SENDER,
-        }),
-      ).toThrow(IpcValidationError);
+      for (const channel of [
+        "connectors:restart-app",
+        "connectors:download",
+        "connectors:connect",
+        "connectors:disconnect",
+      ] as const)
+        expect(() =>
+          validateIpcRequest(channel, bad, {
+            sender: VALID_SENDER,
+          }),
+        ).toThrow(IpcValidationError);
     }
 
     for (const decision of [

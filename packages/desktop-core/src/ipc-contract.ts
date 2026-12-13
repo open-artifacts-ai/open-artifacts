@@ -39,6 +39,8 @@ export const DESKTOP_IPC_CHANNELS = [
   "auth:retry",
   "connectors:detect",
   "connectors:connect",
+  "connectors:disconnect",
+  "connectors:download",
   "connectors:update-all",
   "connectors:open-docs",
   "connectors:restart-app",
@@ -89,10 +91,10 @@ const FolderIdPayload = z
   .object({ folderId: z.string().regex(OPAQUE_ID_RE) })
   .strict();
 const ConnectorConnectPayload = z
-  .object({ connectorId: z.enum(CONNECTOR_IDS) })
+  .object({ connectorId: z.enum(CONNECTOR_IDS).exclude(["chatgpt", "gemini"]) })
   .strict();
 const ConnectorDocsPayload = z
-  .object({ connectorId: z.enum([...CONNECTOR_IDS, "gemini"] as const) })
+  .object({ connectorId: z.enum(CONNECTOR_IDS) })
   .strict();
 const QuitDecisionPayload = z
   .object({ decision: z.enum(["cancel", "quit-anyway", "wait-and-save"]) })
@@ -279,6 +281,8 @@ function schemaForChannel(
     case "auth:start-sign-in":
       return authStartPayloadSchema(allowDevHttp);
     case "connectors:connect":
+    case "connectors:disconnect":
+    case "connectors:download":
     case "connectors:restart-app":
       return ConnectorConnectPayload;
     case "connectors:open-docs":

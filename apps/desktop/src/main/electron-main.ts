@@ -2,10 +2,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   APP_SCHEME,
@@ -15,11 +16,16 @@ import {
   type HardenedWebPreferences,
   normalizeInstanceOrigin,
   PARTITION_SERVERS,
+  verifyContainedPath,
   webPreferencesForZone,
 } from "@oa/desktop-core";
 import { createAppProtocolHandler } from "./app-protocol.ts";
 import { createBusSupervisor } from "./bus-supervisor.ts";
-import { connectConnector, detectConnectors } from "./connector-executor.ts";
+import {
+  connectConnector,
+  detectConnectors,
+  disconnectConnector,
+} from "./connector-executor.ts";
 import { restartConnectorApp } from "./connector-restart.ts";
 import {
   createDesktopRuntime,
@@ -40,6 +46,7 @@ import {
   startLoopbackOAuthSession,
 } from "./oauth-loopback.ts";
 import type { FrameNavigation } from "./tab-manager.ts";
+import { createWorkspaceBus } from "./workspace-bus.ts";
 
 const DEFAULT_HOME_URL = "https://open-artifacts.app/";
 
@@ -569,18 +576,21 @@ export async function bootElectronDesktop(
         : (processResourcesPath ?? devResourcesDir));
 
   const busEntryRelPath = "runtime/oa-bus.mjs";
-  const busEntry = resourcesDir ? join(resourcesDir, busEntryRelPath) : "";
+
   const buildBusSupervisor = opts.createBusSupervisorFn ?? createBusSupervisor;
-  const busSupervisor =
-    !skipBus && busEntry && existsSync(busEntry)
-      ? buildBusSupervisor({
+  const busHome = join(homeDir, ".oa-bus");
+  const busSupervisor = !skipBus
+    ? createWorkspaceBus(
+        busHome,
+        buildBusSupervisor({
           execPath: process.execPath,
           resourcesDir,
           entryRelPath: busEntryRelPath,
-          busHome: join(userDataDir, "oa-bus"),
+          busHome,
           args: ["daemon"],
-        })
-      : undefined;
+        }),
+      )
+    : undefined;
 
   let resolvedHomeUrl = DEFAULT_HOME_URL;
   const rawHomeOverride = !isPackaged
@@ -655,6 +665,44 @@ export async function bootElectronDesktop(
     join(userDataDir, "instance-origin.json"),
     { allowDevHttp },
   );
+  function forChrome<T extends { configPath: string | null }>(item: T) {
+    if (!item.configPath) return item;
+    const path = relative(homeDir, item.configPath);
+    return {
+      ...item,
+      configPath:
+        path.startsWith("..") || isAbsolute(path)
+          ? basename(item.configPath)
+          : `~/${path.split(sep).join("/")}`,
+    };
+  }
+  function claudeDesktopProxy(origin: string) {
+    const bus = busSupervisor?.getStatus();
+    if (bus?.state !== "running" || !bus.hubConnected) return;
+    try {
+      const entry = verifyContainedPath(resourcesDir, busEntryRelPath, {
+        platform,
+        realpath: realpathSync.native,
+      });
+      return {
+        command: process.execPath,
+        args: [entry, "mcp", "open-artifacts", "--instance", origin],
+        env: { ELECTRON_RUN_AS_NODE: "1", OA_BUS_HOME: busHome },
+      };
+    } catch {
+      return;
+    }
+  }
+  function connectorOptions() {
+    const origin = instanceConfigStore.getInstanceOrigin();
+    if (!origin) throw new Error("Sign in to configure your apps");
+    return {
+      platform,
+      env: { homeDir, appData: process.env.APPDATA },
+      mcpUrl: `${origin}/mcp`,
+      desktopEntry: claudeDesktopProxy(origin),
+    };
+  }
   let quitting = false;
   let activeSignInSession: LoopbackOAuthSession | null = null;
   // Bumped by every sign-in start, cancel and quit, so an attempt that was
@@ -840,6 +888,14 @@ export async function bootElectronDesktop(
     },
     trayHost,
     busSupervisor,
+    revokeSession: async (origin, id, token) => {
+      await fetchImpl(`${origin}/api/v1/tokens/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        redirect: "error",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(LOGOUT_TIMEOUT_MS),
+      });
+    },
     signInRunner: async (origin) => {
       const runSeq = ++signInRunSeq;
       if (activeSignInSession) {
@@ -880,17 +936,16 @@ export async function bootElectronDesktop(
         if (!outcome.ok) {
           throw new Error(`Sign-in failed: ${outcome.reason}`);
         }
-        const exchanged = await exchangeAuthCode({
+        // Return even a late exchange to the runtime. Its generation check
+        // revokes credentials issued while the user was cancelling.
+        return await exchangeAuthCode({
           instanceOrigin: origin,
           allowDevHttp,
+          enrollMachine: busSupervisor?.shouldEnroll?.(),
           code: outcome.code,
           codeVerifier: outcome.codeVerifier,
           redirectUri: session.redirectUri,
         });
-        if (runSeq !== signInRunSeq) {
-          throw new Error("Sign-in failed: cancelled");
-        }
-        return exchanged;
       } finally {
         if (activeSignInSession === session) {
           activeSignInSession = null;
@@ -970,24 +1025,25 @@ export async function bootElectronDesktop(
       }
     },
     detectConnectorsFn: async () =>
-      detectConnectors({
-        env: {
-          homeDir,
-          appData: process.env.APPDATA,
-        },
-      }),
+      detectConnectors(connectorOptions()).map(forChrome),
+    disconnectConnectorFn: async (id) =>
+      forChrome(await disconnectConnector(id, connectorOptions())),
     connectConnectorFn: async (id) => {
-      const origin =
-        instanceConfigStore.getInstanceOrigin() ??
-        DEFAULT_HOME_URL.replace(/\/$/, "");
-      return connectConnector(id, {
-        env: {
-          homeDir,
-          appData: process.env.APPDATA,
-        },
-        entry: { url: `${origin}/mcp` },
-        verifyHandshake: async () => ({ ok: true }),
-      });
+      const options = connectorOptions();
+      const entry =
+        id === "claude-desktop"
+          ? options.desktopEntry
+          : { url: options.mcpUrl };
+      if (!entry)
+        return {
+          ok: false,
+          id,
+          status: "failed",
+          configPath: null,
+          error: "Bus unavailable",
+          manualSnippet: "",
+        };
+      return forChrome(await connectConnector(id, { ...options, entry }));
     },
     restartConnectorAppFn: (id) =>
       (opts.restartConnectorApp ?? restartConnectorApp)(id),

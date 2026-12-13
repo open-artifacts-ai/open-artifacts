@@ -20,6 +20,7 @@ import { UpdatePopover } from "./components/UpdatePopover.tsx";
 import { useDismissablePopover } from "./hooks/useDialogFocusTrap.ts";
 import type { NativeChrome } from "./native-chrome.ts";
 import type {
+  BusState,
   ConnectorItemState,
   DesktopOs,
   DesktopTheme,
@@ -75,6 +76,9 @@ export interface DesktopShellProps {
   mcpUrl?: string;
   selectedFolderPath?: string | null;
   offline?: boolean;
+  busState?: BusState;
+  onDisconnectConnector?: (id: ConnectorId) => void;
+  onDownloadConnector?: (id: ConnectorId) => void;
   liveAgentCount?: number;
   folderStatuses?: readonly SyncedFolderState["status"][];
   tabSnapshot: TabBarSnapshot;
@@ -157,6 +161,9 @@ export function DesktopShell({
   mcpUrl = "https://open-artifacts.app/mcp",
   selectedFolderPath = null,
   offline = false,
+  busState,
+  onDisconnectConnector,
+  onDownloadConnector,
   liveAgentCount = 0,
   folderStatuses,
   tabSnapshot,
@@ -441,6 +448,7 @@ export function DesktopShell({
         snapshot={tabSnapshot}
         suppressActiveTab={screen !== "workspace"}
         offline={offline}
+        busOffline={busState === "error" || busState === "offline"}
         unreachable={homeUnreachable}
         liveAgentCount={liveAgentCount}
         folderStatuses={folderStatuses}
@@ -507,13 +515,11 @@ export function DesktopShell({
                 : undefined)
             }
             onRestartApp={onRestartApp}
-            onCopyManualSnippet={(_id, snippet) => {
-              void navigator.clipboard?.writeText(snippet);
-            }}
-            onAddProjectFolder={onPickFolder}
-            onCopyMcpConfig={() => {
-              void navigator.clipboard?.writeText(mcpUrl);
-            }}
+            onBack={() => onActivateTab?.(tabSnapshot.homeTab.id)}
+            onDisconnect={onDisconnectConnector}
+            onDownload={onDownloadConnector}
+            busState={busState}
+            mcpUrl={mcpUrl}
             onOpenDocs={onOpenDocs}
           />
         )}

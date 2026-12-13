@@ -28,6 +28,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@oa/bus-adapter-claude-code": "workspace:*",
+    "@oa/bus-ipc": "workspace:*",
     "@oa/desktop-core": "workspace:*",
     "@oa/local-sync": "workspace:*",
     "@oa/ui": "workspace:*",
@@ -37,7 +39,6 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@oa/bus-ipc": "workspace:*",
     "@open-artifacts/bus": "workspace:*",
     "@playwright/test": "1.64.1",
     "@testing-library/jest-dom": "^7.0.1",

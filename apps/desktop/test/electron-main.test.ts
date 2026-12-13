@@ -528,7 +528,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     }
   });
 
-  it("spawns bundled runtime/oa-bus.mjs with foreground daemon subcommand when staged", async () => {
+  it("prepares the bundled foreground daemon but waits for sign-in", async () => {
     const mock = makeMockElectron({ singleInstanceLock: true });
     const resourcesDir = mkdtempSync(join(tmpdir(), "oa-em-bus-"));
     tempDirs.push(resourcesDir);
@@ -576,7 +576,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
         args: ["daemon"],
       },
     ]);
-    expect(fakeSupervisor.start).toHaveBeenCalledTimes(1);
+    expect(fakeSupervisor.start).not.toHaveBeenCalled();
 
     for (const fn of mock.appListeners.get("will-quit") ?? []) {
       fn();

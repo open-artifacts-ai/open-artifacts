@@ -33,6 +33,7 @@ export interface TitlebarProps {
   snapshot: TabBarSnapshot;
   suppressActiveTab?: boolean;
   offline: boolean;
+  busOffline?: boolean;
   /** The workspace itself cannot be reached (Launch Offline, DoR v11 #7). */
   unreachable?: boolean;
   liveAgentCount?: number;
@@ -59,6 +60,7 @@ export function Titlebar({
   snapshot,
   suppressActiveTab = false,
   offline,
+  busOffline,
   unreachable = false,
   liveAgentCount = 0,
   folderStatuses,
@@ -274,13 +276,19 @@ export function Titlebar({
             )}
             {sync.primary}
           </span>
+        ) : busOffline ? (
+          <span className="oa-pill warn">
+            <span className="oa-dot" />
+            Bus offline
+          </span>
         ) : (
           <span className="oa-pill ok">
             <span className="oa-dot" />
             {liveAgentCount > 0 ? (
               <>
                 <span className="oa-pill-agents">
-                  {liveAgentCount} agents live ·{" "}
+                  {liveAgentCount} {liveAgentCount === 1 ? "agent" : "agents"}{" "}
+                  live ·{" "}
                 </span>
                 Synced
               </>
