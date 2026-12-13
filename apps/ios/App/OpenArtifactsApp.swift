@@ -13,7 +13,7 @@ import UIKit
 ///     library | folder | settings
 ///     reader | sheet
 ///     voice | voice-review | voice-denied
-///     share | share-attach | share-saved
+///     share | share-attach | share-dest-error | share-note-error | share-saved
 ///
 /// Demo mode supplies data and state only; every screen is the real view.
 enum LaunchOptions {
@@ -76,12 +76,12 @@ struct OpenArtifactsApp: App {
   var body: some Scene {
     WindowGroup {
       Group {
-        if let share = Self.demoShare {
+        if let share = demoShare {
           share
         } else if let signIn = demoSignIn {
           signIn
         } else if let studio {
-          TabShell(initialScreen: LaunchOptions.demoMode ? LaunchOptions.demoScreen : "inbox")
+          TabShell(initialScreen: initialScreen)
             .environment(studio)
             .id(ObjectIdentifier(studio))
         } else if !checkedSession {
@@ -109,7 +109,7 @@ struct OpenArtifactsApp: App {
       .sheet(isPresented: $router.addingWorkspace) {
         SignInView(workspaceStore: workspaceStore) {
           router.addingWorkspace = false
-          Task { await restoreSession() }
+          Task { await workspaceChanged() }
         }
       }
       .tint(OA.accent)
@@ -123,11 +123,24 @@ struct OpenArtifactsApp: App {
     }
   }
 
-  /// Debug demo only: the share sheet screens (`-OADemoScreen share...`).
-  private static var demoShare: AnyView? {
+  private var initialScreen: String {
     #if DEBUG
-    guard LaunchOptions.demoMode, LaunchOptions.demoScreen.hasPrefix("share") else { return nil }
-    return AnyView(ShareDemoScreen(model: .demo(LaunchOptions.demoScreen)))
+    if LaunchOptions.demoMode { return demoDestination ?? LaunchOptions.demoScreen }
+    #endif
+    return "inbox"
+  }
+
+  /// Debug demo only: the share sheet screens (`-OADemoScreen share...`).
+  #if DEBUG
+  @State private var demoDestination: String?
+  #endif
+  private var demoShare: AnyView? {
+    #if DEBUG
+    guard LaunchOptions.demoMode, demoDestination == nil, LaunchOptions.demoScreen.hasPrefix("share") else { return nil }
+    return AnyView(ShareDemoScreen(model: .demo(
+      LaunchOptions.demoScreen, close: { demoDestination = "library" },
+      openInApp: { _ in demoDestination = "reader" }
+    )))
     #else
     return nil
     #endif
@@ -137,13 +150,13 @@ struct OpenArtifactsApp: App {
   /// (`-OADemoScreen signin | signin-switcher | signin-error`).
   private var demoSignIn: AnyView? {
     #if DEBUG
-    guard LaunchOptions.demoMode, LaunchOptions.demoScreen.hasPrefix("signin") else { return nil }
+    guard LaunchOptions.demoMode, demoDestination == nil, LaunchOptions.demoScreen.hasPrefix("signin") else { return nil }
     let unreachable = "https://artifacts.internal.local"
     let initial: SignInView.InitialState = LaunchOptions.demoScreen == "signin-error"
       ? .init(address: unreachable, failure: .unreachable(url: unreachable))
-      : .init(address: DemoDataSource.workspaceLabel)
+      : .init(address: "artifacts.example.com")
     return AnyView(SignInView(
-      workspaceStore: workspaceStore, initial: initial, onSignIn: {}
+      workspaceStore: workspaceStore, initial: initial, onSignIn: { demoDestination = "inbox" }
     ))
     #else
     return nil
@@ -154,7 +167,9 @@ struct OpenArtifactsApp: App {
   /// workspace, or go back to sign-in when none is left.
   @MainActor
   private func workspaceChanged() async {
-    guard !LaunchOptions.demoMode else { return }
+    #if DEBUG
+    if LaunchOptions.demoMode { demoDestination = "inbox"; return }
+    #endif
     await restoreSession(reload: false)
   }
 
@@ -210,7 +225,7 @@ struct OpenArtifactsApp: App {
       deviceLabel: DemoDataSource.deviceLabel,
       thumbnailLoader: ThumbnailLoader(origin: origin) { nil }
     )
-    env.tab = screen.hasPrefix("inbox") ? .inbox : screen == "settings" ? .settings : .library
+    env.tab = screen.hasPrefix("inbox") || screen.hasPrefix("signin") ? .inbox : screen == "settings" ? .settings : .library
     env.showWorkspacesAction = { [router] in router.switcherShown = true }
     return env
   }

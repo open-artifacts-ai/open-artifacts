@@ -6,7 +6,7 @@ import OpenArtifactsCore
 /// (`.safari-bg` under `.ios-scrim`). The backdrop stands in for the host
 /// app; only `ShareSheetView` is product UI.
 struct ShareDemoScreen: View {
-  let model: ShareModel
+  @State var model: ShareModel
 
   var body: some View {
     ZStack(alignment: .bottom) {
@@ -14,7 +14,7 @@ struct ShareDemoScreen: View {
       OA.bg.ignoresSafeArea()
       // `.safari-bg`: surface, padding 14 16, gap 10, the whole group at 48%.
       VStack(alignment: .leading, spacing: 10) {
-        Text("Mail \u{00B7} Attachment Preview").oaText(12).foregroundStyle(OA.muted)
+        Text("Attachment Preview").oaText(12).foregroundStyle(OA.muted)
         Text("Q4 Vendor Contract Draft").oaText(17, 700).foregroundStyle(OA.text)
         Text("Section 1. Scope of Services and Annual Licensing Terms...")
           .oaText(12)

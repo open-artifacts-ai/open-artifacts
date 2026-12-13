@@ -61,13 +61,18 @@ public struct ShareOutcome: Sendable, Equatable {
   public let artifactId: String
   public let title: String
   public let url: String
-  public fileprivate(set) var pendingNote: PendingNote?
+  public let pendingNote: PendingNote?
 
   /// The published file is final. Retain only the text and original comment
   /// target for recovery, including when that target is the parent page.
   public struct PendingNote: Sendable, Equatable {
     public let targetId: String
     public let text: String
+
+    public init(targetId: String, text: String) {
+      self.targetId = targetId
+      self.text = text
+    }
   }
 
   public func retryNote(using api: any ShareUploading) async throws -> ShareOutcome {
@@ -76,7 +81,8 @@ public struct ShareOutcome: Sendable, Equatable {
     return ShareOutcome(artifactId: artifactId, title: title, url: url)
   }
 
-  public init(artifactId: String, title: String, url: String) {
+  public init(artifactId: String, title: String, url: String, pendingNote: PendingNote? = nil) {
+    self.pendingNote = pendingNote
     self.artifactId = artifactId
     self.title = title
     self.url = url
@@ -319,7 +325,7 @@ public enum ShareService {
       if attachTo != nil { request.folderId = nil }
       result = try await api.publish(request)
     }
-    var outcome = ShareOutcome(artifactId: result.id, title: result.title ?? item.displayName, url: result.url)
+    var pendingNote: ShareOutcome.PendingNote?
     if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       // On an attachment the note goes on the page people read, not the child.
       let noteTarget: String
@@ -330,10 +336,12 @@ public enum ShareService {
       do {
         try await api.addNote(artifactId: noteTarget, body: note)
       } catch {
-        outcome.pendingNote = .init(targetId: noteTarget, text: note)
+        pendingNote = .init(targetId: noteTarget, text: note)
       }
     }
-    return outcome
+    return ShareOutcome(
+      artifactId: result.id, title: result.title ?? item.displayName, url: result.url, pendingNote: pendingNote
+    )
   }
 }
 

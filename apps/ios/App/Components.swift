@@ -231,11 +231,13 @@ struct OAButtonStyle: ButtonStyle {
     case small
     /// `.ios-btn.sm` in the top bar: 28 high, 12px.
     case nav
+    case retry
 
     var height: CGFloat {
       switch self {
       case .regular: 44
       case .small: 34
+      case .retry: 26
       case .nav: 28
       }
     }
@@ -244,6 +246,7 @@ struct OAButtonStyle: ButtonStyle {
       switch self {
       case .regular: 15
       case .small: 13
+      case .retry: 11.5
       case .nav: 12
       }
     }

@@ -10,10 +10,10 @@ struct WorkspaceSwitcherSheet: View {
   /// Open asks per workspace id: "3 asks" in amber, or "Signed in".
   var askCounts: [String: Int] = [:]
   /// Called after a switch or sign-out so the app rebuilds for the new workspace.
-  var onChange: () -> Void = {}
+  var onChange: () -> Void
   /// "+ Add workspace": the root shows the sign-in screen.
-  var onAdd: () -> Void = {}
-  var onDone: () -> Void = {}
+  var onAdd: () -> Void
+  var onDone: () -> Void
 
   @State private var workspaces: [Workspace] = []
   @State private var activeId: String?
