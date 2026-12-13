@@ -21,17 +21,12 @@ describe("main-process Desktop IPC router", () => {
           handlers.set(channel, handler);
         },
       },
-      allowedInstanceOrigins: ["https://artifacts.leourbina.com"],
+      allowedInstanceOrigins: ["https://artifacts.example.com"],
       dialog: {
         showOpenDialog: async () => ({
           canceled: false,
           filePaths: ["/Users/leo/Documents/Q4 Board"],
         }),
-      },
-      safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (plain) => Buffer.from(`enc:${plain}`, "utf8"),
-        decryptString: (buf) => buf.toString("utf8").replace(/^enc:/, ""),
       },
       tokenStore: {
         get: (k) => encryptedStore.get(k) ?? null,
@@ -46,12 +41,15 @@ describe("main-process Desktop IPC router", () => {
         },
         close: () => true,
         activate: () => true,
+        retry: async () => false,
       },
       auth: {
+        retry: async () => false,
         startSignIn: async (origin) => ({
           authorizeUrl: `${origin}/auth/desktop/authorize`,
         }),
-        getInstanceOrigin: () => "https://artifacts.leourbina.com",
+        isSignedIn: () => encryptedStore.has("session_token"),
+        getInstanceOrigin: () => "https://artifacts.example.com",
       },
       connectors: {
         detect: async () => [],
@@ -103,7 +101,7 @@ describe("main-process Desktop IPC router", () => {
       handlers.get("app:status")?.(
         {
           senderFrame: {
-            url: "https://artifacts.leourbina.com/",
+            url: "https://artifacts.example.com/",
             isMainFrame: true,
           },
         },
@@ -113,9 +111,9 @@ describe("main-process Desktop IPC router", () => {
 
     // tabs:open validates allowedInstanceOrigins.
     await handlers.get("tabs:open")?.(validEvent, {
-      url: "https://artifacts.leourbina.com/a/abc",
+      url: "https://artifacts.example.com/a/abc",
     });
-    expect(openedTabUrl).toBe("https://artifacts.leourbina.com/a/abc");
+    expect(openedTabUrl).toBe("https://artifacts.example.com/a/abc");
     await expect(
       handlers.get("tabs:open")?.(validEvent, {
         url: "https://evil.example.com/a/abc",
@@ -142,7 +140,7 @@ describe("main-process Desktop IPC router", () => {
     )) as Record<string, unknown>;
     expect(status).toEqual({
       signedIn: true,
-      instanceOrigin: "https://artifacts.leourbina.com",
+      instanceOrigin: "https://artifacts.example.com",
     });
     expect(JSON.stringify(status)).not.toContain("super_secret_tok");
 
@@ -169,20 +167,18 @@ describe("main-process Desktop IPC router", () => {
       dialog: {
         showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
       },
-      safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (s) => Buffer.from(s),
-        decryptString: (b) => b.toString(),
-      },
       tokenStore: { get: () => null, set: () => {}, delete: () => {} },
       tabs: {
         list: () => [],
         open: (url) => ({ id: "t1", url }),
         close: () => true,
         activate: () => true,
+        retry: async () => false,
       },
       auth: {
+        retry: async () => false,
         startSignIn: async () => ({ ok: true }),
+        isSignedIn: () => false,
         getInstanceOrigin: () =>
           allowedOrigins[allowedOrigins.length - 1] ?? null,
       },

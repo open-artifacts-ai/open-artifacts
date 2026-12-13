@@ -89,8 +89,8 @@ describe("SoloShell (Companion DoR v5: one card in the real OS window)", () => {
       <OnboardingConnectView
         os="mac"
         theme="light"
-        workspaceHost="artifacts.leourbina.com"
-        mcpUrl="https://artifacts.leourbina.com/mcp"
+        workspaceHost="artifacts.example.com"
+        mcpUrl="https://artifacts.example.com/mcp"
         selectedFolderPath={null}
         connectors={[]}
         onConnect={vi.fn()}

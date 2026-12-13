@@ -178,15 +178,15 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       screen.getByRole("button", { name: "Try again in browser" }),
     ).toBeEnabled();
 
-    // Typing a hosted slug clears the error banner immediately and resolves to https://hq.open-artifacts.app.
+    // Typing a hosted slug clears the error banner immediately and resolves to https://acme.open-artifacts.app.
     fireEvent.change(screen.getByLabelText(/Workspace address/i), {
-      target: { value: "hq" },
+      target: { value: "acme" },
     });
     expect(
       screen.queryByText(/Could not reach an Open Artifacts workspace at/),
     ).not.toBeInTheDocument();
     expect(
-      screen.getByText("https://hq.open-artifacts.app"),
+      screen.getByText("https://acme.open-artifacts.app"),
     ).toBeInTheDocument();
 
     // Click Continue -> enters waiting -> click Cancel -> enters cancelled and ignores stale rejection.
@@ -217,7 +217,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
       screen.getByRole("button", { name: "Continue in browser" }),
     );
     expect(startSignIn).toHaveBeenLastCalledWith(
-      "https://hq.open-artifacts.app",
+      "https://acme.open-artifacts.app",
     );
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent(
@@ -495,13 +495,13 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
     fireEvent.change(screen.getByLabelText(/Workspace address/i), {
-      target: { value: "hq" },
+      target: { value: "acme" },
     });
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
     expect(bridge.auth.startSignIn).toHaveBeenCalledWith(
-      "https://hq.open-artifacts.app",
+      "https://acme.open-artifacts.app",
     );
     await waitFor(() => {
       expect(
@@ -601,7 +601,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     const { container, unmount } = render(<DesktopApp bridge={bridge} />);
     await waitFor(() => expect(bridge.auth.status).toHaveBeenCalled());
     fireEvent.change(screen.getByLabelText(/Workspace address/i), {
-      target: { value: "hq" },
+      target: { value: "acme" },
     });
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
@@ -803,7 +803,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         signOut: vi.fn(),
         status: vi.fn().mockResolvedValue({
           signedIn: false,
-          instanceOrigin: "https://artifacts.leourbina.com",
+          instanceOrigin: "https://artifacts.example.com",
         }),
       },
       connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
@@ -818,17 +818,17 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
       expect(screen.getByLabelText(/Workspace address/i)).toHaveValue(
-        "artifacts.leourbina.com",
+        "artifacts.example.com",
       );
     });
     expect(
-      screen.getByText("https://artifacts.leourbina.com"),
+      screen.getByText("https://artifacts.example.com"),
     ).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Continue in browser" }),
     );
-    expect(startSignIn).toHaveBeenCalledWith("https://artifacts.leourbina.com");
+    expect(startSignIn).toHaveBeenCalledWith("https://artifacts.example.com");
   });
 
   it("pre-fills hosted slug from saved *.open-artifacts.app origin when signed out", async () => {
@@ -840,7 +840,7 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
         signOut: vi.fn(),
         status: vi.fn().mockResolvedValue({
           signedIn: false,
-          instanceOrigin: "https://hq.open-artifacts.app",
+          instanceOrigin: "https://acme.open-artifacts.app",
         }),
       },
       connectors: { detect: vi.fn(), connect: vi.fn(), updateAll: vi.fn() },
@@ -854,10 +854,10 @@ describe("DesktopApp production entry & DesktopShell keyboard shortcuts", () => 
 
     render(<DesktopApp bridge={bridge} />);
     await waitFor(() => {
-      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue("hq");
+      expect(screen.getByLabelText(/Workspace address/i)).toHaveValue("acme");
     });
     expect(
-      screen.getByText("https://hq.open-artifacts.app"),
+      screen.getByText("https://acme.open-artifacts.app"),
     ).toBeInTheDocument();
     expect(screen.getByText("Hosted workspace")).toBeInTheDocument();
   });

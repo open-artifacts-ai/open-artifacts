@@ -34,9 +34,9 @@ const MAX_DOMAIN_LENGTH = 253;
  * matching Edge-State #1 Multi-Tenant Sign-In DoR v4 (`8JEC9LSv77PPVd8a`).
  *
  * Accepts either:
- * - A hosted workspace slug (`hq` -> `https://hq.open-artifacts.app`)
- * - A hosted workspace domain (`hq.open-artifacts.app` or `https://hq.open-artifacts.app`)
- * - A custom HTTPS domain (`artifacts.leourbina.com` or `https://artifacts.leourbina.com`)
+ * - A hosted workspace slug (`acme` -> `https://acme.open-artifacts.app`)
+ * - A hosted workspace domain (`acme.open-artifacts.app` or `https://acme.open-artifacts.app`)
+ * - A custom HTTPS domain (`artifacts.example.com` or `https://artifacts.example.com`)
  */
 export function resolveWorkspaceAddress(
   raw: string,
@@ -60,7 +60,7 @@ export function resolveWorkspaceAddress(
       url: "",
       host: "",
       kind: "",
-      error: "Enter a workspace slug (like hq) or a valid HTTPS domain.",
+      error: "Enter a workspace slug (like acme) or a valid HTTPS domain.",
     };
   }
 
@@ -76,7 +76,7 @@ export function resolveWorkspaceAddress(
       url: "",
       host: "",
       kind: "",
-      error: "Enter a workspace slug (like hq) or a valid HTTPS domain.",
+      error: "Enter a workspace slug (like acme) or a valid HTTPS domain.",
     };
   }
 
@@ -107,7 +107,7 @@ export function resolveWorkspaceAddress(
       host: "",
       kind: "",
       error:
-        "Include your workspace name before .open-artifacts.app (for example: hq).",
+        "Include your workspace name before .open-artifacts.app (for example: acme).",
     };
   }
 
@@ -129,14 +129,14 @@ export function resolveWorkspaceAddress(
     url: "",
     host: "",
     kind: "",
-    error: "Enter a workspace slug (like hq) or a valid HTTPS domain.",
+    error: "Enter a workspace slug (like acme) or a valid HTTPS domain.",
   };
 }
 
 /**
  * Formats a previously saved workspace origin for pre-filling the Workspace Address input.
- * - `https://hq.open-artifacts.app` -> `"hq"`
- * - `https://artifacts.leourbina.com` -> `"artifacts.leourbina.com"`
+ * - `https://acme.open-artifacts.app` -> `"acme"`
+ * - `https://artifacts.example.com` -> `"artifacts.example.com"`
  * - Bare `https://open-artifacts.app` or non-HTTPS / localhost origins -> `""`
  */
 export function formatSavedWorkspaceInput(
