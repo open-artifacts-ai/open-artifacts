@@ -516,6 +516,7 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
     "wrong",
     "denied",
     "unreachable",
+    "transient",
     "expired",
     "valid",
   ] as const)(
@@ -563,6 +564,8 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
               },
             ],
       );
+      if (state === "transient")
+        get.mockRejectedValueOnce(new Error("jar busy"));
       mock.electron.session = {
         fromPartition: (partition) => {
           expect(partition).toBe("persist:oa-servers");
@@ -592,6 +595,17 @@ describe("Electron main-process bootstrap security, single-instance lock & deep 
             },
             {},
           );
+        if (state === "transient") {
+          // Startup or the first status call sees the temporary cookie-store error.
+          await status();
+          await expect(status()).resolves.toEqual({
+            signedIn: true,
+            instanceOrigin,
+          });
+          expect(get).toHaveBeenCalledTimes(2);
+          expect(decrypt).toHaveBeenCalledTimes(1);
+          return;
+        }
         const results = await Promise.all([status(), status()]);
         for (const result of results)
           expect(result).toEqual({
