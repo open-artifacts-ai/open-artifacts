@@ -755,7 +755,10 @@ export type DocVersionResult = z.infer<typeof DocVersionResultSchema>;
 export const VersionInfoSchema = z.object({
   version: z.number().int(),
   message: z.string().nullable(),
-  agent: AgentRefSchema.nullable(),
+  agent: AgentRefSchema.extend({
+    /** Publisher's own short machine name, captured at publish time (#4647). */
+    machine: z.string().optional(),
+  }).nullable(),
   createdBy: UserRefSchema,
   createdAt: z.string(),
   entry: z.string(),

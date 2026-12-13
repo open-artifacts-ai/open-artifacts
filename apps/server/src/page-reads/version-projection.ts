@@ -219,24 +219,28 @@ export async function pageVersions(
     const face = identity
       ? faces.get(ownerScopedKey(v.created_by, identity.identityId))
       : undefined;
+    const agent = versionAgentRef(
+      {
+        agentName: v.agent_name,
+        agentVersion: v.agent_version,
+        agentVia: v.agent_via,
+        agentIdentity: v.agent_identity,
+        createdAt: v.created_at,
+      },
+      publisherOf(v.created_by, v),
+      viewerId,
+      outsider,
+      { face, markUnlinked: true },
+    );
     return {
       version: v.version,
       message: v.message,
       ...docSaveField(saves.get(v.version), people, caller, viewerId),
       // #2610 / #3527: outsiders get null; linked versions resolve their bus/role name + face; unlinked fall back to agentFor.
-      agent: versionAgentRef(
-        {
-          agentName: v.agent_name,
-          agentVersion: v.agent_version,
-          agentVia: v.agent_via,
-          agentIdentity: v.agent_identity,
-          createdAt: v.created_at,
-        },
-        publisherOf(v.created_by, v),
-        viewerId,
-        outsider,
-        { face, markUnlinked: true },
-      ),
+      agent:
+        agent && identity?.machine && v.created_by === viewerId
+          ? { ...agent, machine: identity.machine }
+          : agent,
       createdBy: redact(
         {
           id: v.created_by,

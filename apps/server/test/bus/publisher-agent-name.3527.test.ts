@@ -210,6 +210,7 @@ describe("linked publisher agent name (#3527)", () => {
       name: kerberos,
       namespace: space,
       kind: "claude-code",
+      machineLabel: "Studio.private.example",
       patLabel: "private-pat-never-show",
     });
     expect(s.identityId).toBeTruthy();
@@ -267,6 +268,12 @@ describe("linked publisher agent name (#3527)", () => {
           animal,
         });
         expect(versions[0]?.agent?.masked).toBeUndefined();
+        // Only the real proof recorded a machine. The older linked row must
+        // not borrow it, even with an exact session match.
+        expect(versions[0]?.agent?.machine).toBe(
+          label === "owner" && pid === patPageId ? "Studio" : undefined,
+        );
+        expect(JSON.stringify(versions)).not.toContain("private.example");
         expect(JSON.stringify(versions)).not.toContain(RAW_OAUTH_CLIENT);
         expect(JSON.stringify(versions)).not.toContain(
           "private-pat-never-show",
@@ -563,6 +570,9 @@ describe("linked publisher agent name (#3527)", () => {
       await api(app, R.versions(pageId), owner.cookie)
     ).json()) as VersionInfo[];
     // v2 (published while holding the role) still resolves to roleName via role_moves.
+    expect(afterMove.find((v) => v.version === 2)?.agent?.machine).toBe(
+      "Laptop",
+    );
     expect(afterMove.find((v) => v.version === 2)?.agent?.name).toBe(roleName);
     expect(afterMove.find((v) => v.version === 2)?.agent?.animal).toEqual(
       faceOf(first.identityId),

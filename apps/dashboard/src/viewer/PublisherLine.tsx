@@ -14,9 +14,11 @@ import {
   PopoverContent,
   Button as ShButton,
 } from "@oa/ui/shadcn";
-import { ArrowLeft, Link2Off, Loader2 } from "lucide-react";
+import { ArrowLeft, CircleQuestionMark, Link2Off, Loader2 } from "lucide-react";
 import {
   type RefObject,
+  useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -25,7 +27,10 @@ import {
 } from "react";
 import { useArtifactAgents } from "../api/comments";
 import { useRelinkAgent } from "../api/queries";
+import { AppMark, tidyToken } from "../bus/AgentApp";
+import { shortDate } from "../bus/format";
 import { personName } from "../layout/person";
+import { relativeTime } from "../library/time";
 import { AuthorFace } from "./comments/AuthorFace";
 import { ACCESS } from "./panels/Share";
 import {
@@ -188,17 +193,131 @@ function StatusDot({ state }: { state?: string }) {
   );
 }
 
-function StatusPill({ online }: { online: boolean }) {
-  return online ? (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--oa-success-soft)] px-1.5 py-px text-[10.5px] font-semibold text-[var(--oa-success)]">
-      <StatusDot state="online" />
-      Online
-    </span>
-  ) : (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--oa-warning-soft)] px-1.5 py-px text-[10.5px] font-semibold text-[var(--oa-warning)]">
-      <StatusDot state="offline" />
-      Offline
-    </span>
+const KICKER =
+  "flex flex-wrap items-center text-[10.5px] font-semibold tracking-[0.04em] text-[var(--oa-text-muted)] uppercase";
+const SECTION = "flex flex-col gap-2 px-[13px] py-3";
+const SUB = "text-[11.5px] leading-[1.4] text-[var(--oa-text-muted)]";
+const PILL =
+  "rounded-full px-1.5 py-px text-[10.5px] font-semibold whitespace-nowrap";
+const HELP =
+  "The linked agent receives new comments, feedback and Ask Agent requests on this page. Changing it leaves the publisher of each version unchanged.";
+
+function LinkedHeading() {
+  const id = useId();
+  const button = useRef<HTMLButtonElement>(null);
+  const [shown, setShown] = useState<"hover" | "focus" | "pinned" | null>(null);
+  useEffect(() => {
+    if (!shown) return;
+    const dismiss = (e: PointerEvent) => {
+      if (!button.current?.contains(e.target as Node)) setShown(null);
+    };
+    // Escape dismisses the explanation before Radix closes the whole popover.
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setShown(null);
+      }
+    };
+    window.addEventListener("keydown", onEscape, true);
+    document.addEventListener("pointerdown", dismiss, true);
+    return () => {
+      window.removeEventListener("keydown", onEscape, true);
+      document.removeEventListener("pointerdown", dismiss, true);
+    };
+  }, [shown]);
+  return (
+    <div className={KICKER}>
+      <span className="inline-flex items-center gap-px">
+        Linked agent
+        <button
+          ref={button}
+          type="button"
+          className="-my-[5px] grid size-7 cursor-pointer place-items-center rounded-full border-0 bg-transparent p-0 text-[var(--oa-text-muted)] hover:bg-[var(--oa-sunken)] hover:text-[var(--oa-text)] focus-visible:outline-2 focus-visible:outline-[var(--oa-focus)] aria-expanded:bg-[var(--oa-sunken)] aria-expanded:text-[var(--oa-text)]"
+          aria-label="What does linked agent mean?"
+          aria-expanded={!!shown}
+          aria-controls={id}
+          aria-describedby={id}
+          onPointerEnter={(e) => {
+            if (e.pointerType === "mouse") setShown((v) => v ?? "hover");
+          }}
+          onPointerLeave={() => setShown((v) => (v === "hover" ? null : v))}
+          onFocus={() => setShown((v) => (v === "pinned" ? v : "focus"))}
+          onBlur={() => setShown(null)}
+          onClick={() => setShown((v) => (v === "pinned" ? null : "pinned"))}
+        >
+          <CircleQuestionMark size={14} aria-hidden="true" />
+        </button>
+      </span>
+      <span
+        id={id}
+        role="tooltip"
+        hidden={!shown}
+        className="relative z-[5] mt-2 flex-[1_0_100%] rounded-[7px] bg-[var(--oa-text)] px-3 py-2.5 text-[12px] leading-[1.5] font-normal tracking-normal text-[var(--oa-surface)] normal-case shadow-[0_4px_12px_#0002]"
+      >
+        {HELP}
+      </span>
+    </div>
+  );
+}
+
+function AgentIdentity({
+  agent,
+  machine,
+  detail,
+  online,
+  published,
+}: {
+  agent: NonNullable<Publisher["agent"]> | PageAgent;
+  machine?: string | null;
+  detail: string;
+  online?: boolean;
+  published?: boolean;
+}) {
+  const harness = agent.product || tidyToken(agent.appKind ?? "");
+  const host = machine?.trim();
+  return (
+    <div className="flex min-w-0 flex-1 items-start gap-[9px]">
+      <span className="relative grid size-7 shrink-0 place-items-center [&>[data-avatar]]:size-7 [&>[data-avatar]]:rounded-lg [&_svg]:size-[17px]">
+        <AgentFace agent={agent} small={false} />
+        {online && (
+          <span
+            aria-hidden="true"
+            className="absolute -right-px -bottom-px size-2.5 rounded-full border-2 border-[var(--oa-surface)] bg-[var(--oa-success)]"
+          />
+        )}
+      </span>
+      <div className="grid min-w-0 gap-[3px] [overflow-wrap:anywhere]">
+        <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-[var(--oa-text)]">
+          <span data-published-by={published ? "" : undefined}>
+            {agent.name}
+          </span>
+          {online !== undefined && (
+            <span
+              className={`${PILL} ${online ? "bg-[var(--oa-success-soft)] text-[var(--oa-success)]" : "bg-[var(--oa-warning-soft)] text-[var(--oa-warning)]"}`}
+            >
+              {online ? "Online" : "Offline"}
+            </span>
+          )}
+        </div>
+        {harness && (
+          <div className="flex items-start gap-1 text-[12px] leading-4 text-[var(--oa-text-muted)]">
+            <span aria-hidden="true" className="mt-0.5 flex shrink-0">
+              <AppMark
+                product={agent.product}
+                kind={agent.appKind}
+                name={harness}
+                className="size-3"
+              />
+            </span>
+            <span>
+              {harness}
+              {host ? ` · ${host}` : ""}
+            </span>
+          </div>
+        )}
+        <div className={SUB}>{detail}</div>
+      </div>
+    </div>
   );
 }
 
@@ -236,11 +355,13 @@ function RelinkPopoverContent({
   pageAgent,
   onClose,
   publishedSection,
+  accessHeader,
 }: {
   artifact: ArtifactSummary;
   pageAgent: PageAgent | null;
   onClose: () => void;
-  publishedSection?: React.ReactNode;
+  publishedSection: React.ReactNode;
+  accessHeader: React.ReactNode;
 }) {
   const [view, setView] = useState<"info" | "picker">("info");
   const [search, setSearch] = useState("");
@@ -377,40 +498,46 @@ function RelinkPopoverContent({
   const isOnline = liveMatch
     ? liveMatch.state === "online" || liveMatch.online === true
     : false;
+  const lastSeen =
+    !isOnline && liveMatch?.lastActiveAt
+      ? relativeTime(liveMatch.lastActiveAt)
+      : null;
   return (
-    <div className="flex flex-col">
-      <div className="flex flex-col gap-2 p-3">
-        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Linked agent
-        </span>
+    <div className="flex flex-col text-[13.5px] leading-[1.45] text-[var(--oa-text)]">
+      {accessHeader}
+      <div className={SECTION}>
+        <LinkedHeading />
         {pageAgent ? (
           <div className="flex items-start justify-between gap-2.5">
-            <div className="flex min-w-0 flex-1 items-start gap-2.5">
-              <AgentFace agent={pageAgent} small={false} />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[13px] font-semibold text-foreground">
-                  {pageAgent.name}
-                  <StatusPill online={isOnline} />
-                </div>
-                <div className="text-[11.5px] leading-snug text-muted-foreground">
-                  {pageAgent.me ? "Your agent" : `${pageAgent.for}'s agent`}
-                </div>
-              </div>
-            </div>
+            <AgentIdentity
+              agent={
+                liveMatch?.product || liveMatch?.appKind
+                  ? {
+                      ...pageAgent,
+                      product: liveMatch.product,
+                      appKind: liveMatch.appKind,
+                    }
+                  : pageAgent
+              }
+              machine={liveMatch?.machine}
+              online={isOnline}
+              detail={`${pageAgent.me ? "Your agent" : `${pageAgent.for}’s agent`}${lastSeen ? ` · Last seen ${lastSeen}` : ""}`}
+            />
             <ShButton
               variant={isOnline ? "outline" : "default"}
               size="sm"
-              className="h-7 shrink-0 px-2.5 text-[12px]"
+              className={`h-7 shrink-0 rounded-[6px] px-2.5 text-[12px] leading-none shadow-none ${isOnline ? "border-[var(--oa-border)] bg-[var(--oa-surface)] text-[var(--oa-text)] hover:border-[var(--oa-border-strong)] hover:bg-[var(--oa-surface-2)] dark:bg-[var(--oa-surface)] dark:hover:bg-[var(--oa-surface-2)]" : "font-semibold"}`}
               onClick={() => setView("picker")}
             >
               {isOnline ? "Change" : "Relink"}
             </ShButton>
           </div>
         ) : (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[12.5px] text-muted-foreground">
-              No agent linked
-            </span>
+          <div className="flex items-start justify-between gap-2.5">
+            <div>
+              <b>No agent linked</b>
+              <div className={SUB}>Choose a live agent for this page.</div>
+            </div>
             <ShButton
               variant="default"
               size="sm"
@@ -422,9 +549,9 @@ function RelinkPopoverContent({
           </div>
         )}
       </div>
-      {publishedSection && (
-        <div className="border-t border-border p-3">{publishedSection}</div>
-      )}
+      <div className={`${SECTION} border-t border-[var(--oa-divider)]`}>
+        {publishedSection}
+      </div>
     </div>
   );
 }
@@ -485,6 +612,10 @@ export function PublisherLine({
         : { ...p, agent: null }
       : p;
   const label = fullLine(triggerP);
+  // Radix normally aligns to the title chip. On phones the relink sheet
+  // has equal gutters, with a minimum 8px inset on narrow screens.
+  const gutter =
+    phone && canRelink && open ? Math.max(8, (window.innerWidth - 332) / 2) : 8;
   if (!signedIn)
     return (
       <span
@@ -504,6 +635,10 @@ export function PublisherLine({
   const [title, sub] = sheetLines(p);
   const card = cardLines(p, first);
   const [access, who] = ACCESS(artifact.visibility, org, artifact.space);
+  const versions = () => {
+    onOpenChange(false);
+    onVersions();
+  };
   const publishedDetails = (
     <>
       {phone ? (
@@ -527,11 +662,7 @@ export function PublisherLine({
         </>
       ) : (
         <>
-          {canRelink && (
-            <span className="mb-1.5 block text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Published by
-            </span>
-          )}
+          {canRelink && <div className={KICKER}>Published by</div>}
           <div className="flex items-start gap-2.5">
             <Face p={p} card />
             <div className="min-w-0">
@@ -565,10 +696,7 @@ export function PublisherLine({
           variant="link"
           size="sm"
           className="mt-2 h-auto p-0"
-          onClick={() => {
-            onOpenChange(false);
-            onVersions();
-          }}
+          onClick={versions}
         >
           See all versions
         </ShButton>
@@ -613,26 +741,93 @@ export function PublisherLine({
       </PopoverAnchor>
       <PopoverContent
         align="start"
-        collisionPadding={8}
+        collisionPadding={{ top: 8, bottom: 8, left: gutter, right: gutter }}
         aria-label={
           canRelink
             ? `Linked agent for ${artifact.title}`
             : `About ${artifact.title}`
         }
+        onOpenAutoFocus={
+          canRelink
+            ? (e) => {
+                // Don't open the first control's help just by opening the sheet.
+                e.preventDefault();
+                (e.target as HTMLElement).focus({ preventScroll: true });
+              }
+            : undefined
+        }
         data-publisher-sheet=""
         data-publisher-mode={phone ? "phone" : "desktop"}
         className={
           canRelink
-            ? "z-[120] w-[332px] max-w-[calc(100vw-16px)] overflow-hidden p-0"
+            ? "z-[120] max-h-[var(--radix-popover-content-available-height)] w-[332px] max-w-[calc(100vw-16px)] overflow-x-hidden overflow-y-auto rounded-[11px] border-0 bg-[var(--oa-surface)] p-0 shadow-[0_14px_38px_rgb(15_18_24/0.16),0_2px_8px_rgb(15_18_24/0.06),0_0_0_1px_var(--oa-border)] dark:shadow-[0_18px_46px_rgb(0_0_0/0.62),0_0_0_1px_var(--oa-border-strong)]"
             : "z-[120] w-[300px] max-w-[calc(100vw-16px)] p-3"
         }
       >
         {canRelink ? (
           <RelinkPopoverContent
             artifact={artifact}
-            pageAgent={artifact.pageAgent ?? null}
+            pageAgent={
+              artifact.linkedAgent === undefined
+                ? (artifact.pageAgent ?? null)
+                : artifact.linkedAgent
+            }
             onClose={() => onOpenChange(false)}
-            publishedSection={publishedDetails}
+            accessHeader={
+              phone &&
+              p.agent && (
+                <div className="flex items-center gap-1.5 border-b border-[var(--oa-divider)] bg-[var(--oa-surface-2)] px-[13px] py-[9px] text-[11.5px] text-[var(--oa-text-2)]">
+                  <span className={`${PILL} bg-[var(--oa-sunken)]`}>
+                    {artifact.visibility === "private" ? "Private" : access}
+                  </span>
+                  {artifact.visibility === "private" &&
+                  artifact.space?.kind !== "shared"
+                    ? "Only you and invited people"
+                    : who}
+                </div>
+              )
+            }
+            publishedSection={
+              p.agent ? (
+                <>
+                  <div className={KICKER}>Published by</div>
+                  <AgentIdentity
+                    published
+                    agent={p.agent}
+                    machine={p.agent.machine}
+                    detail={[
+                      p.agent.masked
+                        ? null
+                        : p.mine
+                          ? "Your agent"
+                          : `${personName(p.person)}’s agent`,
+                      `v${p.version}`,
+                      relativeTime(p.createdAt),
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  />
+                  <div className="grid gap-[5px] border-t border-[var(--oa-divider)] pt-[9px] text-[11.5px] text-[var(--oa-text-muted)]">
+                    {first && (
+                      <span data-first-published="">
+                        First published {shortDate(first.createdAt)}
+                      </span>
+                    )}
+                    {canSeeVersions && (
+                      <button
+                        type="button"
+                        className="cursor-pointer justify-self-start border-0 bg-transparent p-0 text-[12px] font-medium text-[var(--oa-accent-fg)] hover:underline"
+                        onClick={versions}
+                      >
+                        See all versions
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                publishedDetails
+              )
+            }
           />
         ) : (
           publishedDetails

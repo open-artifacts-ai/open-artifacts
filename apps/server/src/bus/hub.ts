@@ -88,7 +88,11 @@ import { ApiError, appOrigin } from "../http/errors.js";
 import { logError, logInfo, logWarn } from "../log.js";
 import { runtimeStub } from "../runtime/do.js";
 import { INDEX_REPORT_MS, socketIndexStub } from "../runtime/presence.js";
-import { type AgentIdentity, NAMES_OF_MAX } from "../services/agent-usage.js";
+import {
+  type AgentIdentity,
+  NAMES_OF_MAX,
+  shortMachine,
+} from "../services/agent-usage.js";
 import { noteMemberFirst } from "../services/analytics.js";
 import {
   type BusCloseKind,
@@ -4763,6 +4767,21 @@ function noticeFrame(
   };
 }
 
+type SessionIdentityRow = AgentIdentity & { label: string | null };
+
+// Only the short label travels with the verified session. Never send a
+// machine id, domain or internal row id to the version writer.
+function sessionIdentity({
+  identityId,
+  namespace,
+  name,
+  kind,
+  label,
+}: SessionIdentityRow): AgentIdentity {
+  const machine = label && shortMachine(label);
+  return { identityId, namespace, name, kind, ...(machine ? { machine } : {}) };
+}
+
 /** #1752: tries (and the base wait, ms) to settle a comment target after an ack. */
 const NOTICE_SETTLE_TRIES = 3;
 const NOTICE_SETTLE_RETRY_MS = 200;
@@ -5961,9 +5980,10 @@ export class BusHub extends DurableObject<Env> {
    */
   async agentByProof(hash: string): Promise<AgentIdentity | null> {
     if (!LinkProofHashSchema.safeParse(hash).success) return null;
-    const found = one<AgentIdentity>(
+    const found = one<SessionIdentityRow>(
       this.ctx.storage.sql,
-      `select a.identity_id as identityId, a.namespace, a.name, a.kind
+      `select a.identity_id as identityId, a.namespace, a.name, a.kind,
+              (select label from machines where id = a.machine_id) as label
         from agent_proofs p join agents a on a.id = p.agent_id
        where p.hash = ? and a.org_id = ? and a.identity_id is not null
          and (a.live = 1 or (a.away_since is not null and a.away_since > ?))
@@ -5993,7 +6013,7 @@ export class BusHub extends DurableObject<Env> {
             where agent_id = (select agent_id from agent_proofs where hash = ?1))`,
         hash,
       );
-    return found ?? asGuest;
+    return found ? sessionIdentity(found) : asGuest;
   }
 
   #nativeWaiters = new Map<string, Set<(reason: "up" | "gone") => void>>();
@@ -6024,9 +6044,15 @@ export class BusHub extends DurableObject<Env> {
     why?: "unbound" | "closed" | "revoked" | "ambiguous" | "away" | "other";
   } {
     const sql = this.ctx.storage.sql;
-    const rows = all<AgentIdentity & { id: string; identityId: string | null }>(
+    const rows = all<
+      Omit<SessionIdentityRow, "identityId"> & {
+        id: string;
+        identityId: string | null;
+      }
+    >(
       sql,
-      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind
+      `select a.id, a.identity_id as identityId, a.namespace, a.name, a.kind,
+              (select label from machines where id = a.machine_id) as label
          from agents a
         where a.org_id = ? and a.kind = ? and a.native_ref = ? and a.live = 1
           and not exists (select 1 from machines m where m.id = a.machine_id and m.revoked_at is not null)
@@ -6054,12 +6080,7 @@ export class BusHub extends DurableObject<Env> {
           )?.identityId ?? minted;
       }
       return {
-        identity: {
-          identityId,
-          namespace: hit.namespace,
-          name: hit.name,
-          kind: hit.kind,
-        },
+        identity: sessionIdentity({ ...hit, identityId }),
       };
     }
     // #3593: no live row. A row closed into away less than PROOF_AWAY_GRACE_MS
@@ -6675,9 +6696,10 @@ export class BusHub extends DurableObject<Env> {
       OWNER_ORG_ID,
       graceAfter,
     );
-    const id = one<AgentIdentity>(
+    const id = one<SessionIdentityRow>(
       this.ctx.storage.sql,
-      `select a.identity_id as identityId, a.namespace, a.name, a.kind
+      `select a.identity_id as identityId, a.namespace, a.name, a.kind,
+              (select label from machines where id = a.machine_id) as label
            from agents a
           where a.machine_id = ? and a.native_ref = ? and a.kind = 'codex'
             and (a.live = 1 or (a.away_since is not null and a.away_since > ?))
@@ -6690,7 +6712,10 @@ export class BusHub extends DurableObject<Env> {
       OWNER_ORG_ID,
     );
     if (!id) logInfo("bus_codex_check_none", { reason: "no_agent" });
-    return { identity: id, reason: id ? "attested" : "no_agent" };
+    return {
+      identity: id ? sessionIdentity(id) : null,
+      reason: id ? "attested" : "no_agent",
+    };
   }
 
   /**
