@@ -7,4 +7,5 @@ export default defineConfig({
   retries: 0,
   timeout: 60_000,
   reporter: "list",
+  use: { trace: "retain-on-failure", screenshot: "only-on-failure" },
 });

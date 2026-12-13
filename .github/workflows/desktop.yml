@@ -141,7 +141,7 @@ jobs:
           if-no-files-found: error
 
   desktop-windows:
-    name: Desktop Windows (x64 package)
+    name: Desktop Windows (x64 E2E + portable .exe)
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -176,6 +176,26 @@ jobs:
 
       - name: Package Windows x64 portable archive
         run: pnpm --filter @oa/desktop run package:win
+
+      - name: Extract the portable archive outside the checkout
+        shell: pwsh
+        run: |
+          $archive = Get-Item 'apps/desktop/release/win-x64/*.zip'
+          tar -xf $archive.FullName -C $env:RUNNER_TEMP
+
+      - name: Run live Electron E2E and packaged Windows named-pipe smoke
+        env:
+          OA_DESKTOP_WIN_EXE: ${{ runner.temp }}/Open Artifacts/Open Artifacts.exe
+        run: pnpm --filter @oa/desktop run test:e2e
+
+      - name: Upload Windows E2E traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-windows-e2e-failure
+          path: apps/desktop/test-results/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

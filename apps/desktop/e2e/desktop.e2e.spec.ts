@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -19,14 +20,24 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  daemonStatus,
+  readPipeSecret,
+  verifyPipeStatusProof,
+  windowsDaemonPipePath,
+} from "@oa/bus-ipc";
+import {
   type ElectronApplication,
   _electron as electron,
   expect,
   type Page,
   test,
 } from "@playwright/test";
+import { resolveDesktopVersion } from "../scripts/desktop-version.mjs";
 import { ensureElectronBinary } from "../scripts/ensure-electron.mjs";
-import { stageBusRuntime } from "../scripts/stage-bus.mjs";
+import {
+  assertBundledBusVersion,
+  stageBusRuntime,
+} from "../scripts/stage-bus.mjs";
 import { buildElectronCookieSetDetails } from "../src/main/electron-main.ts";
 
 const E2E_DIR = dirname(fileURLToPath(import.meta.url));
@@ -278,7 +289,10 @@ async function launchDesktopForTest(opts: {
   return test.step("Launch isolated Electron", () =>
     electron.launch({
       executablePath: electronBinaryPath,
-      args: [DESKTOP_ROOT, "--use-mock-keychain"],
+      args:
+        process.platform === "darwin"
+          ? [DESKTOP_ROOT, "--use-mock-keychain"]
+          : [DESKTOP_ROOT],
       env,
       timeout: 20_000,
     }));
@@ -327,6 +341,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
       });
       const win = await getChromeWindow(app);
 
+      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
       expect(win.url()).toMatch(/^app:\/\/desktop\//);
 
       // Window chrome: the title bar drags the frameless window while its
@@ -362,7 +377,7 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
         });
         expect(buttons?.x).toBe(14);
         expect([13, 14]).toContain(buttons?.y);
-      } else {
+      } else if (process.platform === "win32") {
         expect(chromeRegions.nativeChrome).toBeNull();
       }
 
@@ -779,12 +794,14 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
             ELECTRON_RUN_AS_NODE: "1",
             OA_BUS_HOME: tmpBusHome,
             HOME: tmpBusHome,
+            USERPROFILE: tmpBusHome,
+            SystemRoot: process.env.SystemRoot,
             PATH: "",
           },
           encoding: "utf8",
         },
       );
-      expect(stdout.trim().length).toBeGreaterThan(0);
+      assertBundledBusVersion(stdout, resolveDesktopVersion());
     } finally {
       rmSync(tmpBusHome, { recursive: true, force: true });
     }
@@ -1134,3 +1151,108 @@ test.describe("Open Artifacts Desktop live Electron E2E (#4270 Slice 2b-3)", () 
     }
   });
 });
+
+// CI passes the executable extracted from the ZIP, outside the checkout.
+const packagedExe = process.env.OA_DESKTOP_WIN_EXE;
+if (packagedExe) {
+  test("Windows portable .exe launches, serves bundled oa-bus on a named pipe without Node and quits cleanly", async () => {
+    const profile = realpathSync(mkdtempSync(join(tmpdir(), "oa-win-")));
+    const busHome = join(profile, "oa-bus");
+    let app: ElectronApplication | undefined;
+    let busPid: number | undefined;
+    try {
+      // The daemon needs a machine record even to serve local IPC. Use only a
+      // dummy identity and a loopback endpoint, with no external hub.
+      mkdirSync(busHome);
+      writeFileSync(
+        join(busHome, "machine.json"),
+        JSON.stringify({
+          hub: "ws://127.0.0.1:1",
+          machine_id: "A".repeat(16),
+          machine_token: `oa_machine_${"B".repeat(32)}`,
+        }),
+        { mode: 0o600 },
+      );
+
+      // Remove every spelling of Path before passing the environment to cmd.exe.
+      const env: Record<string, string> = {};
+      for (const [key, value] of Object.entries(process.env)) {
+        if (value !== undefined && !/^(path|electron_run_as_node)$/i.test(key))
+          env[key] = value;
+      }
+      app = await electron.launch({
+        executablePath: realpathSync(packagedExe),
+        args: [`--user-data-dir=${profile}`],
+        env: { ...env, PATH: "", USERPROFILE: profile, HOME: profile },
+        timeout: 20_000,
+      });
+      const runtime = await app.evaluate(({ app }) => ({
+        packaged: app.isPackaged,
+        arch: process.arch,
+        profile: app.getPath("userData"),
+        path: process.env.PATH ?? "",
+        version: app.getVersion(),
+      }));
+      expect(realpathSync(runtime.profile)).toBe(profile);
+      expect(runtime).toMatchObject({
+        packaged: true,
+        arch: "x64",
+        path: "",
+        version: resolveDesktopVersion(),
+      });
+      const win = await getChromeWindow(app);
+      await expect(win.locator("#oa-workspace-address-input")).toBeVisible();
+      const status = (await win.evaluate(() =>
+        window.oaDesktop?.app.status(),
+      )) as { busStatus: { pid: number; state: string; restarts: number } };
+      expect(status.busStatus).toMatchObject({
+        state: "running",
+        restarts: 0,
+        pid: expect.any(Number),
+      });
+      busPid = status.busStatus.pid;
+
+      // A file alone doesn't prove the packaged child is listening. Challenge
+      // the pipe and match the responder to Desktop's own supervisor.
+      await expect(async () => {
+        const secret = readPipeSecret(busHome);
+        if (!secret) throw new Error("Waiting for the bundled named pipe");
+        const nonce = randomBytes(16).toString("hex");
+        const reply = await daemonStatus({
+          path: windowsDaemonPipePath(busHome, secret),
+          nonce,
+        });
+        expect(verifyPipeStatusProof(secret, nonce, reply.proof)).toBe(true);
+        expect(reply.pid).toBe(busPid);
+        expect(reply.version).toBe(runtime.version);
+      }).toPass({ timeout: 15_000 });
+    } finally {
+      try {
+        if (app) {
+          await app.close();
+          expect(app.process().exitCode).toBe(0);
+        }
+        if (busPid) {
+          const pid = busPid;
+          await expect
+            .poll(
+              () => {
+                try {
+                  process.kill(pid, 0);
+                  return false;
+                } catch (error) {
+                  if ((error as NodeJS.ErrnoException).code !== "ESRCH")
+                    throw error;
+                  return true;
+                }
+              },
+              { message: `Bundled daemon ${pid} should exit with Desktop` },
+            )
+            .toBe(true);
+        }
+      } finally {
+        rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  });
+}
