@@ -1,5 +1,5 @@
 import { planOf } from "@oa/shared";
-import { withBrokerProps } from "./auth/broker-transport.js";
+import { sharingGate, withBrokerProps } from "./auth/broker-transport.js";
 import { sweepLoginCodes } from "./auth/codes.js";
 import { sweepRevokedSessions } from "./auth/session.js";
 import { usageTick } from "./billing/creators.js";
@@ -53,6 +53,7 @@ import { directoryMode } from "./services/spaces.js";
 import { clearSuspended, markSuspended } from "./services/suspend.js";
 import { sweepUploads } from "./services/uploads.js";
 import { embedUserWords } from "./services/user-word-recall.js";
+import { drainSharing } from "./services/xshare-out.js";
 
 /** Recorded words and Memory notes not yet embedded (bounded; nothing without the bindings). */
 async function embedRecall(env: Env): Promise<void> {
@@ -213,6 +214,7 @@ async function run(
       // Hosted: the membership index (cloud #849 Slice 3): the outbox, then
       // the daily full sync. Inert without the LOGIN gate and its keys; never throws.
       ctx.waitUntil(memberIndexTick(env));
+      if (sharingGate()) ctx.waitUntil(drainSharing(env));
       const fed = await feedSync(env);
       if (fed === "fed" || fed === "mint_failed")
         logInfo("system_job", { job: "directory-sync", state: fed });

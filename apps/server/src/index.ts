@@ -48,6 +48,7 @@ import { busOn, hubNoticeDelivery, reportLink } from "./services/bus.js";
 import { installDelivery } from "./services/bus-delivery.js";
 import { emailEventsConsumer } from "./services/email-events.js";
 import { getUserWithEpoch } from "./services/users.js";
+import { receiveSharing } from "./services/xshare-receiver.js";
 import { siteApp } from "./site/app.js";
 import { PREVIOUS_RELEASE, VERSION } from "./version.gen.js";
 
@@ -465,6 +466,7 @@ async function serve(
   // auth, OAuth, the route policy or D1. Plain body, no other headers.
   if (isForeignHost(env, url.hostname))
     return new Response("Not found", { status: 404 });
+  if (url.pathname.startsWith("/xshare/")) return receiveSharing(req, env, ctx);
   observeRunningRelease(env, ctx);
   // #1217, #3947: /memory/mcp is gated behind Quonfig memory.enabled (default
   // false in production). Fail closed with 404 before auth when disabled.

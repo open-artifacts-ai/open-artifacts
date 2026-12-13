@@ -859,6 +859,7 @@ export function createDesktopRuntime(
     tokenKey,
     tabs: {
       list: () => wrappedTabManager.getTabBarSnapshot(),
+      openExternally: (id) => signedIn && wrappedTabManager.openExternally(id),
       retry: async (id) => signedIn && wrappedTabManager.retryTab(id),
       open: (url) => {
         const opened = wrappedTabManager.openTab(url);
@@ -877,6 +878,7 @@ export function createDesktopRuntime(
       },
     },
     auth: {
+      getLoadError: () => tabManager.getTabBarSnapshot().homeTab.loadError,
       getIssue: () =>
         authIssue ??
         (signedIn && tabManager.getTabBarSnapshot().homeTab.loadFailed
@@ -1137,6 +1139,7 @@ export function createDesktopRuntime(
       },
     },
     app: {
+      quit: handleCloseAttempt,
       status: () => ({
         offline,
         liveAgentCount: 0,

@@ -1,0 +1,15 @@
+{
+  "numStartups": 12,
+  "theme": "dark",
+  "mcpServers": {
+    "github": {
+      "type": "http",
+      "url": "https://mcp.example.com/github"
+    }
+  },
+  "projects": {
+    "/Users/sam/code/acme": {
+      "allowedTools": []
+    }
+  }
+}

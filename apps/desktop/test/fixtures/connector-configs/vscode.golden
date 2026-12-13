@@ -1,0 +1,14 @@
+{
+  // Servers added by hand
+  "servers": {
+    "docs": {
+      "type": "http",
+      "url": "https://docs.example.com/mcp",
+    },
+    "open-artifacts": {
+      "type": "http",
+      "url": "https://artifacts.example.com/mcp"
+    },
+  },
+  "inputs": []
+}

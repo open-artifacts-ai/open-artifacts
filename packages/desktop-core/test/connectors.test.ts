@@ -96,7 +96,7 @@ describe("model- and harness-independent Connector Registry", () => {
       resolveConnectorConfigPath("antigravity", "darwin", {
         homeDir: "/Users/leo",
       }),
-    ).toBe("/Users/leo/.gemini/antigravity/mcp_config.json");
+    ).toBe("/Users/leo/.gemini/config/mcp_config.json");
 
     expect(
       resolveConnectorConfigPath("chatgpt", "darwin", {
