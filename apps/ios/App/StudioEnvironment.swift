@@ -108,40 +108,23 @@ enum StudioRoute: Hashable {
 
 // MARK: - Thumbnails
 
-/// Loads server thumbnails with the workspace token (same origin only) and
-/// caches them in memory.
+/// Each signed-in workspace owns a separate in-memory cache and transport.
 @MainActor
 final class ThumbnailLoader {
-  private let cache = NSCache<NSURL, UIImage>()
-  private let origin: String
-  private let token: @Sendable () async -> String?
+  private let cache = NSCache<NSString, UIImage>()
+  private let client: APIClient?
 
-  init(origin: String, token: @escaping @Sendable () async -> String?) {
-    self.origin = origin.lowercased()
-    self.token = token
+  init(client: APIClient?) {
+    self.client = client
   }
 
-  func resolve(_ raw: String) -> URL? {
-    // "//host/x" is protocol-relative (another host), never a path here.
-    if raw.hasPrefix("//") { return nil }
-    if raw.hasPrefix("/") { return URL(string: origin + raw) }
-    guard let url = URL(string: raw), url.scheme == "https" else { return nil }
-    return url
-  }
-
-  func image(for raw: String) async -> UIImage? {
-    guard let url = resolve(raw) else { return nil }
-    if let hit = cache.object(forKey: url as NSURL) { return hit }
-    var request = URLRequest(url: url)
-    // The token goes only to the workspace's own origin (scheme, host and port).
-    let sameOrigin = ArtifactWebView.Coordinator.origin(of: url) == origin
-    if sameOrigin, let bearer = await token() {
-      request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
-    }
-    guard let (data, response) = try? await URLSession.shared.data(for: request),
-          (response as? HTTPURLResponse)?.statusCode == 200,
-          let image = UIImage(data: data) else { return nil }
-    cache.setObject(image, forKey: url as NSURL)
+  func image(for item: ArtifactSummary) async -> UIImage? {
+    guard let client, let url = item.thumbnailUrl else { return nil }
+    let key = "\(item.id):\(url)" as NSString
+    if let hit = cache.object(forKey: key) { return hit }
+    guard let data = try? await client.thumbnail(artifactId: item.id),
+          let image = UIImage(data: data), !Task.isCancelled else { return nil }
+    cache.setObject(image, forKey: key)
     return image
   }
 }
@@ -155,15 +138,16 @@ struct ArtifactThumbnail: View {
     Group {
       if let image {
         Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
-      } else if let raw = item.thumbnailUrl, raw.hasPrefix("demo-thumb://") {
+      } else if LaunchOptions.demoMode, let raw = item.thumbnailUrl, raw.hasPrefix("demo-thumb://") {
         DemoThumbnail(kind: String(raw.dropFirst("demo-thumb://".count)), item: item)
       } else {
         PlaceholderThumbnail(item: item)
       }
     }
     .task(id: item.thumbnailUrl) {
-      guard let raw = item.thumbnailUrl, !raw.hasPrefix("demo-thumb://") else { return }
-      image = await loader.image(for: raw)
+      image = nil
+      let loaded = await loader.image(for: item)
+      if !Task.isCancelled { image = loaded }
     }
   }
 }

@@ -164,6 +164,9 @@ struct WorkspaceAddressTests {
 
   @Test("sign-in field: unsafe input never resolves")
   func resolveUnsafe() {
+    for invalid in ["-team", "team-", "https://internal", "hq/?next=wrong", "team/#fragment"] {
+      #expect(WorkspaceAddress.resolve(invalid) == .invalid(WorkspaceAddress.enterAddressMessage))
+    }
     #expect(WorkspaceAddress.resolve("javascript:alert(1)") == .invalid("Enter a hosted slug (hq) or custom HTTPS domain."))
     #expect(WorkspaceAddress.resolve("https://user:pw@artifacts.example.com")
       == .invalid("Enter a hosted slug (hq) or custom HTTPS domain."))

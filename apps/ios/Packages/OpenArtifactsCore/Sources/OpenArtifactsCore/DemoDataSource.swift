@@ -95,7 +95,7 @@ public actor DemoDataSource: StudioDataSource {
     )
   }
 
-  public func recentArtifacts(query: String?, format: String?) async throws -> ArtifactListPage {
+  public func recentArtifacts(query: String?, format: String?, cursor: String? = nil) async throws -> ArtifactListPage {
     var items = artifacts
     if let format { items = items.filter { $0.format == format } }
     if let q = query, !q.isEmpty { items = items.filter { $0.title.localizedCaseInsensitiveContains(q) } }
@@ -106,7 +106,7 @@ public actor DemoDataSource: StudioDataSource {
     FolderListPage(items: folders, nextCursor: nil)
   }
 
-  public func folderChildren(id: String) async throws -> FolderChildren {
+  public func folderChildren(id: String, cursor: String? = nil) async throws -> FolderChildren {
     guard let children = folderContents[id] else { throw APIError.notFound }
     return children
   }

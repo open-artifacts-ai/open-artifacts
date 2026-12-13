@@ -66,7 +66,7 @@ struct LibraryView: View {
               .foregroundStyle(OA.text2)
               .padding(.top, 8)
           } else {
-            ArtifactGrid(items: model.recent, backTitle: "Library")
+            ArtifactGrid(items: model.recent, backTitle: "Library", cursor: model.nextCursor, more: model.loadMore)
           }
         }
         .padding(.horizontal, 16)
@@ -108,7 +108,7 @@ struct FolderView: View {
               }
               if !model.items.isEmpty {
                 SectionLabel(text: "Pages")
-                ArtifactGrid(items: model.items, backTitle: model.folder.name)
+                ArtifactGrid(items: model.items, backTitle: model.folder.name, cursor: model.nextCursor, more: model.loadMore)
               }
               if model.subfolders.isEmpty && model.items.isEmpty {
                 StateMessage(
@@ -231,6 +231,8 @@ struct FolderStrip: View {
 struct ArtifactGrid: View {
   let items: [ArtifactSummary]
   let backTitle: String
+  let cursor: String?
+  let more: @MainActor () async -> Void
 
   var body: some View {
     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -241,6 +243,9 @@ struct ArtifactGrid: View {
           ArtifactCard(item: item)
         }
         .buttonStyle(.plain)
+        .task(id: item.id == items.last?.id ? cursor : nil) {
+          if cursor != nil, item.id == items.last?.id { await more() }
+        }
       }
     }
   }

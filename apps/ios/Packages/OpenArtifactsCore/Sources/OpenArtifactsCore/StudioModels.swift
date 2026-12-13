@@ -219,6 +219,12 @@ public final class LibraryModel {
   public static let formatFilters: [String?] = [nil, "html", "doc", "slides", "pdf"]
 
   private let source: any StudioDataSource
+  private var resultRevision = UUID()
+  private var folderRevision = UUID()
+  private var searchQuery: String?
+  private var searchFormat: String?
+  private var visited = Set<String>()
+  public private(set) var nextCursor: String?
 
   public init(source: any StudioDataSource) {
     self.source = source
@@ -226,26 +232,52 @@ public final class LibraryModel {
 
   public func load() async {
     if state == .idle { state = .loading }
+    let revision = UUID()
+    folderRevision = revision
+    async let fetch = source.topFolders()
+    await search()
     do {
-      async let f = source.topFolders()
-      let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-      async let r = source.recentArtifacts(query: q.isEmpty ? nil : q, format: format)
-      let (fp, rp) = try await (f, r)
-      folders = fp.items
-      recent = rp.items
-      state = .loaded
+      let page = try await fetch
+      if revision == folderRevision { folders = page.items }
     } catch {
-      state = .failed(InboxModel.message(for: error))
+      if revision == folderRevision, recent.isEmpty, !Task.isCancelled {
+        state = .failed(InboxModel.message(for: error))
+      }
     }
   }
 
   public func search() async {
+    let revision = UUID()
+    resultRevision = revision
+    nextCursor = nil
+    visited.removeAll()
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    searchQuery = q.isEmpty ? nil : q
+    searchFormat = format
     do {
-      recent = try await source.recentArtifacts(query: q.isEmpty ? nil : q, format: format).items
+      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: nil)
+      guard revision == resultRevision else { return }
+      recent = page.items
+      nextCursor = page.nextCursor
       state = .loaded
     } catch {
+      guard revision == resultRevision else { return }
       state = .failed(InboxModel.message(for: error))
+    }
+  }
+
+  public func loadMore() async {
+    let revision = resultRevision
+    guard let cursor = nextCursor, visited.insert(cursor).inserted else { return }
+    do {
+      let page = try await source.recentArtifacts(query: searchQuery, format: searchFormat, cursor: cursor)
+      guard revision == resultRevision else { return }
+      var seen = Set(recent.map(\.id))
+      recent += page.items.filter { seen.insert($0.id).inserted }
+      nextCursor = page.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
+    } catch {
+      guard revision == resultRevision else { return }
+      visited.remove(cursor)
     }
   }
 
@@ -272,15 +304,41 @@ public final class FolderModel {
     self.source = source
   }
 
+  private var revision = UUID()
+  private var visited = Set<String>()
+  public private(set) var nextCursor: String?
+
   public func load() async {
     if state == .idle { state = .loading }
+    revision = UUID()
+    visited.removeAll()
+    nextCursor = nil
+    await fetch(cursor: nil)
+  }
+
+  public func loadMore() async {
+    guard let cursor = nextCursor, visited.insert(cursor).inserted else { return }
+    await fetch(cursor: cursor)
+  }
+
+  private func fetch(cursor: String?) async {
+    let request = revision
     do {
-      let children = try await source.folderChildren(id: folder.id)
-      subfolders = children.folders
-      items = children.items
+      let children = try await source.folderChildren(id: folder.id, cursor: cursor)
+      guard request == revision else { return }
+      if cursor == nil { subfolders = []; items = [] }
+      var foldersSeen = Set(subfolders.map(\.id))
+      var pagesSeen = Set(items.map(\.id))
+      subfolders += children.folders.filter { foldersSeen.insert($0.id).inserted }
+      items += children.items.filter { pagesSeen.insert($0.id).inserted }
+      nextCursor = children.nextCursor.flatMap { visited.contains($0) ? nil : $0 }
       state = .loaded
+      // A folder page can fill the limit exactly, leaving all pages behind a cursor.
+      if items.isEmpty, nextCursor != nil { await loadMore() }
     } catch {
-      state = .failed(InboxModel.message(for: error))
+      guard request == revision else { return }
+      if let cursor { visited.remove(cursor) }
+      else { state = .failed(InboxModel.message(for: error)) }
     }
   }
 }

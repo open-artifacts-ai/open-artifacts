@@ -78,6 +78,14 @@ public actor APIClient {
     try await get("/api/v1/artifacts/\(try Self.pathSegment(id))")
   }
 
+  /// Use the canonical workspace route, never a URL supplied by a card.
+  /// The server serves the current thumbnail; its version is a cache key.
+  public func thumbnail(artifactId: String) async throws -> Data {
+    let path = "/api/v1/artifacts/\(try Self.pathSegment(artifactId))/thumbnail"
+    let (data, _) = try await authenticatedRequest(path: path, method: "GET")
+    return data
+  }
+
   /// A short-lived URL on the content origin for the artifact's rendered page.
   public func contentURL(artifactId: String, version: Int? = nil) async throws -> ContentURL {
     var queryItems: [URLQueryItem] = []
