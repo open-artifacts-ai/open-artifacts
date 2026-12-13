@@ -379,7 +379,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   const authRetryInFlightRef = useRef(false);
   const tabRetryInFlightRef = useRef(new Set<string>());
   const hasEditedWorkspaceInputRef = useRef(false);
-  const signInAttemptRef = useRef(0);
+  const signInAttemptRef = useRef<symbol | null>(null);
   const [offline, setOffline] = useState(false);
   const [liveAgentCount, setLiveAgentCount] = useState(0);
   const [tabSnapshot, setTabSnapshot] =
@@ -449,6 +449,12 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setScreen("signin");
           return;
         }
+
+        // Main pushes signed-in state before startSignIn replies. Let the
+        // interactive attempt load setup once, without flashing the workspace.
+        // Auth errors above (including a locked keychain) still reach the UI.
+        if (signInAttemptRef.current && targetAfterSignIn === "workspace")
+          return;
 
         const [tabsRaw, connectorsRaw, foldersRaw, appRaw] = await Promise.all([
           bridge.tabs.list().catch(() => null),
@@ -525,7 +531,8 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
   })();
 
   const handleStartSignIn = (origin: string) => {
-    const attemptId = ++signInAttemptRef.current;
+    const attemptId = Symbol();
+    signInAttemptRef.current = attemptId;
     setSignInError(null);
     setSignInWaitingOrigin(origin);
     setSignInMode("waiting");
@@ -549,6 +556,10 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
           setSignInMode("error");
           setSignInError(null);
         }
+      })
+      .finally(() => {
+        if (signInAttemptRef.current === attemptId)
+          signInAttemptRef.current = null;
       });
   };
 
@@ -770,7 +781,7 @@ export function DesktopApp({ bridge }: DesktopAppProps) {
       onStartSignIn={handleStartSignIn}
       onReopenBrowser={handleStartSignIn}
       onCancelSignIn={() => {
-        signInAttemptRef.current += 1;
+        signInAttemptRef.current = null;
         setSignInError(null);
         setSignInMode("cancelled");
         void bridge?.auth.cancelSignIn?.().catch(() => undefined);

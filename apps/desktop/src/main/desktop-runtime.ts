@@ -241,7 +241,7 @@ async function fetchDesktopLocalSyncFlag(
 function skipReasonLabel(reason: SkipReason): string {
   switch (reason) {
     case "sensitive_file":
-      return "Sensitive file (denylisted)";
+      return "Skipped for safety (contains secrets or system files)";
     case "oversized":
       return "Exceeds local sync size cap";
     case "symlink":
@@ -999,6 +999,8 @@ export function createDesktopRuntime(
         }
         signedIn = true;
         ensureFlagPollTimer();
+        // This push precedes the IPC reply. DesktopApp keeps interactive
+        // sign-in on the waiting card until that reply starts setup.
         notifyStateChanged();
         void startOrRefreshLiveSync(result.sessionToken);
         return { ok: true, instanceOrigin: currentInstanceOrigin };
