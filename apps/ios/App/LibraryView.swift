@@ -100,7 +100,7 @@ struct FolderView: View {
           switch model.state {
           case .idle, .loading:
             message {
-              ProgressView()
+              FolderLoadingRing()
               Text("Loading folder")
             }
           case .failed:
@@ -303,6 +303,24 @@ struct FolderStrip: View {
   }
 }
 
+private struct FolderLoadingRing: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    TimelineView(.animation(paused: reduceMotion)) { tick in
+      let turn = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+      Circle().strokeBorder(OA.sep, lineWidth: 3)
+        .overlay {
+          Circle().inset(by: 1.5).trim(from: 0, to: 0.25)
+            .stroke(OA.muted, lineWidth: 3)
+            .rotationEffect(.degrees(-135 + (reduceMotion ? 0 : turn * 360)))
+        }
+    }
+    .frame(width: 22, height: 22)
+    .accessibilityHidden(true)
+  }
+}
+
 struct ArtifactGrid: View {
   let items: [ArtifactSummary]
   let backTitle: String
@@ -311,21 +329,26 @@ struct ArtifactGrid: View {
   var inFolder = false
 
   var body: some View {
-    LazyVGrid(columns: [
-      GridItem(.flexible(), spacing: 10, alignment: .top),
-      GridItem(.flexible(), spacing: 10, alignment: .top),
-    ], spacing: 10) {
-      ForEach(items) { item in
-        NavigationLink(value: StudioRoute.reader(ReaderTarget(
-          artifactId: item.id, title: item.title, version: item.currentVersion, backTitle: backTitle, openSheet: false
-        ))) {
-          ArtifactCard(item: item, inFolder: inFolder)
+    LazyVStack(spacing: 10) {
+      ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { start in
+        // Size each row to its tallest title, leaving metadata directly under each title.
+        HStack(spacing: 10) {
+          ForEach(items[start..<min(start + 2, items.count)]) { item in
+            NavigationLink(value: StudioRoute.reader(ReaderTarget(
+              artifactId: item.id, title: item.title, version: item.currentVersion, backTitle: backTitle, openSheet: false
+            ))) {
+              ArtifactCard(item: item, inFolder: inFolder)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("artifact-\(item.id)")
+            .contextMenu { Text(item.title) }
+            .task(id: item.id == items.last?.id ? cursor : nil) {
+              if cursor != nil, item.id == items.last?.id { await more() }
+            }
+          }
+          if start + 1 == items.count { Color.clear.frame(maxWidth: .infinity) }
         }
-        .buttonStyle(.plain)
-        .contextMenu { Text(item.title) }
-        .task(id: item.id == items.last?.id ? cursor : nil) {
-          if cursor != nil, item.id == items.last?.id { await more() }
-        }
+        .fixedSize(horizontal: false, vertical: true)
       }
     }
   }
@@ -362,6 +385,7 @@ struct ArtifactCard: View {
       .padding(.vertical, 8)
       .frame(maxWidth: .infinity, alignment: .leading)
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     .padding(OA.hairline)
     .background(OA.surface)
     .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))

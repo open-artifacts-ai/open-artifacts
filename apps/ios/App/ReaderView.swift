@@ -163,9 +163,12 @@ struct ReaderDock: View {
     .padding(.horizontal, 10)
     .padding(.vertical, 7)
     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .background(OA.chrome, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    .background {
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(OA.chrome)
+        .shadow(color: OA.dockShadow.color, radius: OA.dockShadow.radius, y: OA.dockShadow.y)
+    }
     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(OA.sep, lineWidth: OA.hairline))
-    .shadow(color: .black.opacity(0.16), radius: 12, y: 8)
   }
 }
 

@@ -36,6 +36,13 @@ final class PreviewTests: XCTestCase {
       shot.lifetime = .keepAlways
       add(shot)
       XCTAssertTrue(ready, screen + " expected " + signal)
+      if screen == "folder-long" {
+        let long = app.buttons["artifact-a-q3-poll"]
+        let short = app.buttons["artifact-a-roi"]
+        XCTAssertTrue(long.exists && short.exists)
+        XCTAssertEqual(long.frame.maxY, short.frame.maxY, accuracy: 0.5)
+        XCTAssertEqual(long.frame.width, short.frame.width, accuracy: 0.5)
+      }
       if screen == "folder-error" || screen == "folder-none" {
         app.buttons[signal].tap()
         let restored = app.descendants(matching: .any)
