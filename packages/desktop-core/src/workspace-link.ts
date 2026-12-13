@@ -36,6 +36,7 @@ function workspacePath(path: string): boolean {
     case "agents":
       return true;
     case "a":
+    case "f":
     case "folders":
       return parts.length >= 2;
     default:

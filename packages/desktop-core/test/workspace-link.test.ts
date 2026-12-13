@@ -11,6 +11,7 @@ describe("Desktop workspace URL handoff", () => {
     "/a/abc/v/2?x=a%2Bb&next=%2Ffoo#note",
     "/inbox",
     "/inbox/threads/123",
+    "/f/FldQ4Launch00001",
     "/folders/sales%20team",
     "/@leo/board",
     "/settings/billing",
@@ -40,6 +41,8 @@ describe("Desktop workspace URL handoff", () => {
   });
   it.each([
     "/a",
+    "/f",
+    "/f/",
     "/folders/",
     "/@leo",
     "/@/id",
