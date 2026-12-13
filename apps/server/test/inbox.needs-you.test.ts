@@ -730,20 +730,21 @@ describe("Later (#2762)", () => {
     expect(await meBadge()).toBe(1);
   });
 
-  it("a second put-off is 409 later_used", async () => {
+  it("can replace an active wake time without duplicating the item", async () => {
     const u = await mk("l-twice");
     const id = await mkArtifact([u]);
     const t = await ask(id, [u]);
     const itemId = `ask:${t.comments[0]?.id}`;
     expect((await later(u, itemId)).status).toBe(200);
     const again = await later(u, itemId, { until: "morning" });
-    expect(again.status).toBe(409);
-    expect(
-      ((await again.json()) as { error: { code: string } }).error.code,
-    ).toBe("later_used");
+    expect(again.status).toBe(200);
+    const changed = (await again.json()) as { later: { until: string } };
+    expect((await inbox(u)).later).toMatchObject([
+      { id: itemId, later: changed.later },
+    ]);
   });
 
-  it("after its time the item returns on top, marked backFromLater, and cannot be put off again", async () => {
+  it("after its time the item returns on top, marked backFromLater, and can be put off again", async () => {
     const u = await mk("l-back");
     const id = await mkArtifact([u]);
     const first = await ask(id, [u], "first question");
@@ -763,7 +764,12 @@ describe("Later (#2762)", () => {
     });
     expect(inb.counts.needsYou).toBe(2);
     expect(await meBadge(u)).toBe(2);
-    expect((await later(u, firstId)).status).toBe(409);
+    expect((await later(u, firstId)).status).toBe(200);
+    const moved = await inbox(u);
+    expect(moved.later.map((i) => i.id)).toEqual([firstId]);
+    expect(moved.later[0]?.backFromLater).toBeUndefined();
+    expect(moved.needsYou.map((i) => i.id)).not.toContain(firstId);
+    expect(await meBadge(u)).toBe(1);
   });
 
   it("only a Needs-you item of mine: an update, someone else's and an unknown id are 404", async () => {

@@ -25,6 +25,8 @@ import {
 } from "../db/schema.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { logWarn } from "../log.js";
+import { pushOn } from "../services/web-push.js";
 import { listFilterSql } from "./authz-sql.js";
 import { type RequestCaller, requestCallerOf } from "./caller.js";
 import { pageDb } from "./db.js";
@@ -735,7 +737,7 @@ export async function readInboxBulkTargetsByArtifact(
               isNotNull(artifactAsks.asker),
               isNotNull(artifactAsks.askedAt),
               opts.action === "snooze"
-                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId})`
+                ? sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'ask:' || ${artifactAsks.commentId} and l.until > ${nowMs})`
                 : undefined,
               isMuteAgent
                 ? sql`json_valid(${artifactAsks.asker}) and json_type(${artifactAsks.asker}, '$.agent.identity.identityId') = 'text' and length(json_extract(${artifactAsks.asker}, '$.agent.identity.identityId')) > 0 and not exists (select 1 from inbox_mutes m where m.user_id = ${who.user.id} and m.kind = 'agent' and m.target_id = json_extract(${artifactAsks.asker}, '$.agent.identity.identityId'))`
@@ -765,7 +767,7 @@ export async function readInboxBulkTargetsByArtifact(
               eq(heldRequests.receiverId, who.user.id),
               sql`(${heldRequests.quietUntil} is null or ${heldRequests.quietUntil} <= ${nowMs})`,
               sql`exists (select 1 from held_request_items hri where hri.request_id = ${heldRequests.id} and hri.state = 'held' and hri.expires_at > ${nowMs})`,
-              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id})`,
+              sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'request:' || ${heldRequests.id} and l.until > ${nowMs})`,
             ),
           )
           .orderBy(heldRequests.lastAt)
@@ -790,7 +792,7 @@ export async function readInboxBulkTargetsByArtifact(
               ? [
                   eq(inboxItems.level, "needs_you"),
                   isNull(inboxItems.readAt),
-                  sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id})`,
+                  sql`not exists (select 1 from inbox_later l where l.user_id = ${who.user.id} and l.item_id = 'mention:' || ${inboxItems.id} and l.until > ${nowMs})`,
                 ]
               : [sql`0`]
             : [
@@ -861,6 +863,47 @@ export async function readInboxBulkTargetsByArtifact(
   }
 
   return { readable: true, items };
+}
+
+/** One atomic D1 batch (at most INBOX_BULK_MAX_ITEMS), one wake-up alarm. */
+export async function recordInboxLaterKeys(
+  env: Env,
+  who: UserCaller,
+  keys: readonly string[],
+  until: number,
+  now: number,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<Set<string>> {
+  requestCallerOf(who);
+  const userId = who.user.id;
+  if (!keys.length) return new Set();
+  const insert = env.DB.prepare(
+    `insert into inbox_later (user_id, item_id, until, used, created_at) values (?, ?, ?, 1, ?)
+     on conflict(user_id, item_id) do update set until = excluded.until, created_at = excluded.created_at`,
+  );
+  const results = await env.DB.batch(
+    keys.map((key) => insert.bind(userId, key, until, now)),
+  );
+  const changed = new Set(
+    keys.filter((_, i) => (results[i]?.meta.changes ?? 0) > 0),
+  );
+  if (changed.size && pushOn(env)) {
+    // A failed alarm must not report a committed write as a refusal.
+    const schedule = async () => {
+      try {
+        await env.ARTIFACT_RUNTIME.getByName(`push:${userId}`).pushEvent(
+          userId,
+          undefined,
+          until,
+        );
+      } catch (error) {
+        logWarn("inbox_later_push_failed", error);
+      }
+    };
+    if (ctx) ctx.waitUntil(schedule());
+    else await schedule();
+  }
+  return changed;
 }
 
 /**
