@@ -37,6 +37,7 @@ import { ApiClientError } from "../api/client";
 import { isSending } from "../api/comments";
 import { useEsigningFlag } from "../api/esigning";
 import { firstName } from "../api/myOnboarding";
+import { useConfirmedData } from "../api/optimistic";
 import { qk, useArtifact, useVersionInfo } from "../api/queries";
 import { useFlag } from "../api/useFlag";
 import { useCan } from "../auth/permissions";
@@ -1444,8 +1445,11 @@ function Viewer({
   formatRef.current = vformat;
   const slidesOnRef = useRef(slidesOn);
   slidesOnRef.current = slidesOn;
-  const latest = useRef({ artifact, viewer, theme });
-  latest.current = { artifact, viewer, theme };
+  // A pending Share edit must never grant the frame new capabilities.
+  const confirmed =
+    useConfirmedData<ArtifactSummary>(qk.artifact(artifact.id)) ?? artifact;
+  const latest = useRef({ artifact: confirmed, viewer, theme });
+  latest.current = { artifact: confirmed, viewer, theme };
   // #2287: the Welcome page may ask how far the checklist is; the bridge
   // answers only the owner, and (#2632) a member, on their own Welcome.
   const member = isMember(role);
@@ -2241,10 +2245,9 @@ function Viewer({
 
   useEffect(() => bridge.current?.setTheme(theme), [theme]);
   // Access settings changed under an open frame (Share): the bridge follows.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: these fields are the trigger
   useEffect(() => {
-    bridge.current?.setArtifact(artifact);
-  }, [artifact.capabilities, artifact.dataWriters, artifact.visibility]);
+    bridge.current?.setArtifact(confirmed);
+  }, [confirmed]);
 
   const asks = useMemo(() => {
     const all = [...cmt.ordered, ...cmt.orphans];

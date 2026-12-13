@@ -1,7 +1,7 @@
 import type { ArtifactSummary } from "@oa/shared";
 import { Button, Input, Textarea } from "@oa/ui/shadcn";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ApiClientError } from "../../api/client";
 import {
   useDeleteArtifact,
@@ -54,22 +54,14 @@ export function Details({
   const saveOnce = useSingleFlight();
   const removeOnce = useSingleFlight();
   const navigate = useNavigate();
-  const [title, setTitle] = useState(artifact.title);
-  const [desc, setDesc] = useState(artifact.description ?? "");
+  const [titleDraft, setTitle] = useState<string | null>(null);
+  const [descDraft, setDesc] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   // A 409: the artifact changed under the edit. The edits stay; Save is the retry.
   const [conflict, setConflict] = useState(false);
-  // Follow the server while a field is untouched (a rename elsewhere, a refetch).
-  const synced = useRef({
-    title: artifact.title,
-    desc: artifact.description ?? "",
-  });
-  useEffect(() => {
-    const next = artifact.description ?? "";
-    setTitle((d) => (d === synced.current.title ? artifact.title : d));
-    setDesc((d) => (d === synced.current.desc ? next : d));
-    synced.current = { title: artifact.title, desc: next };
-  }, [artifact.title, artifact.description]);
+  // Keep typed drafts independent of optimistic cache writes and 409 rollbacks.
+  const title = titleDraft ?? artifact.title;
+  const desc = descDraft ?? artifact.description ?? "";
   const t = title.trim();
   const valid = t.length >= 1 && t.length <= 200 && desc.length <= 2000;
   const dirty = t !== artifact.title || desc !== (artifact.description ?? "");
@@ -82,11 +74,15 @@ export function Details({
           ...(desc !== (artifact.description ?? "") && { description: desc }),
         },
         {
-          onSuccess: () => setConflict(false),
+          onSuccess: () => {
+            setConflict(false);
+            setTitle((current) => (current === title ? null : current));
+            setDesc((current) => (current === desc ? null : current));
+          },
           onError: (e) => {
             if (isConflict(e)) return setConflict(true);
-            setTitle(artifact.title);
-            setDesc(artifact.description ?? "");
+            setTitle(null);
+            setDesc(null);
             fail(e, "Couldn't save");
           },
           onSettled: done,

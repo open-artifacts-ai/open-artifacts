@@ -436,6 +436,7 @@ export function ShareV2({
   const qc = useQueryClient();
   const patch = usePatchArtifact(id);
   const put = usePutShare(id);
+  const roleChange = usePutShare(id);
   const del = useDeleteShare(id);
   const [conflict, setConflict] = useState(false);
   const [email, setEmail] = useState("");
@@ -515,24 +516,18 @@ export function ShareV2({
   const tickWho = matchedMember?.name ? firstName(matchedMember.name) : typed;
 
   const save = (p: ArtifactPatch) =>
-    patch.mutate(p, { onError: (e) => fail(e, "Couldn't save") });
-  const visOnce = useSingleFlight();
+    void patch.mutateAsync(p).catch((e) => fail(e, "Couldn't save"));
   const inviteOnce = useSingleFlight();
   const removeOnce = useSingleFlight();
-  const commitVisibility = (v: Visibility) =>
-    visOnce((done) =>
-      patch.mutate(
-        { visibility: v },
-        {
-          onSettled: done,
-          onSuccess: () => setConflict(false),
-          onError: (e) => {
-            if (isConflict(e)) return setConflict(true);
-            failVisibility(e);
-          },
-        },
-      ),
+  const commitVisibility = (visibility: Visibility) => {
+    void patch.mutateAsync({ visibility }).then(
+      () => setConflict(false),
+      (e) => {
+        if (isConflict(e)) return setConflict(true);
+        failVisibility(e);
+      },
     );
+  };
 
   const invite = () => {
     const e = parseEmail(email);
@@ -888,13 +883,9 @@ export function ShareV2({
                         label={`Role for ${s.name ?? s.email}`}
                         value={s.role}
                         onChange={(r) =>
-                          put.mutate(
-                            { email: s.email, role: r },
-                            {
-                              onError: (x) =>
-                                failShare(x, "Couldn't change role"),
-                            },
-                          )
+                          void roleChange
+                            .mutateAsync({ email: s.email, role: r })
+                            .catch((x) => failShare(x, "Couldn't change role"))
                         }
                         onRemove={() =>
                           removeOnce((done) =>
@@ -982,8 +973,8 @@ export function ShareV2({
             <div className="relative">
               <select
                 className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12.5px] font-medium outline-none"
+                aria-label="General access"
                 value={artifact.visibility}
-                disabled={patch.isPending}
                 onChange={(e) => commitVisibility(e.target.value as Visibility)}
               >
                 <option value="private" disabled={false}>
@@ -1023,8 +1014,9 @@ export function ShareV2({
               <div className="relative">
                 <select
                   className="h-[32px] w-full cursor-pointer appearance-none rounded-[var(--oa-radius-md)] border border-[var(--oa-border)] bg-[var(--oa-surface)] pl-[9px] pr-[26px] text-[12.5px] font-medium outline-none"
+                  aria-label="Who can comment"
                   value={commentCurrent}
-                  disabled={!vis || patch.isPending}
+                  disabled={!vis}
                   onChange={(e) => {
                     const opt = commentOptions.find(
                       (o) => o.value === e.target.value,
@@ -1054,7 +1046,7 @@ export function ShareV2({
         <InteractivePermissions
           artifact={artifact}
           usedCaps={usedCaps}
-          disabled={!vis || patch.isPending}
+          disabled={!vis}
           onSave={save}
         />
       </div>
