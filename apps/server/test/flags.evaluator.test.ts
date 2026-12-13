@@ -96,6 +96,7 @@ describe("evaluateSnapshot (#3947)", () => {
       "billing.referral_invites": false,
       "inbox.swipe_snooze": false,
       "folders.project_links": false,
+      "settings.theme_picker": false,
     });
   });
 

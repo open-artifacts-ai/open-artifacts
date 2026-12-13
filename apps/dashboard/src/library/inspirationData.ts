@@ -443,7 +443,8 @@ export function buildExampleHtml(ex: ExampleDef): string {
 <title>${title}</title>
 <style>
   :root{color-scheme:light dark;--bg:#f8f9fb;--fg:#111318;--muted:#5b6472;--card:#fff;--border:#e2e6ee;--accent:#2563eb;}
-  @media(prefers-color-scheme:dark){:root{--bg:#0f1117;--fg:#f1f3f7;--muted:#9aa3b2;--card:#171a22;--border:#262b36;--accent:#60a5fa;}}
+  @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0f1117;--fg:#f1f3f7;--muted:#9aa3b2;--card:#171a22;--border:#262b36;--accent:#60a5fa;}}
+  :root[data-theme="dark"]{--bg:#0f1117;--fg:#f1f3f7;--muted:#9aa3b2;--card:#171a22;--border:#262b36;--accent:#60a5fa;}
   body{margin:0;padding:32px 20px;font:15px/1.6 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);}
   main{max-width:720px;margin:0 auto;}
   .badge{display:inline-block;font-size:12px;font-weight:600;padding:2px 10px;border-radius:999px;border:1px solid var(--border);color:var(--muted);margin-bottom:8px;}

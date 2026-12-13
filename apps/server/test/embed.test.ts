@@ -201,7 +201,7 @@ describe("EMBED_ORIGINS headers", () => {
         };
         const frame = separate ? " http://content.localhost" : "";
         const widget = enabled ? " https://challenges.cloudflare.com" : "";
-        const policy = `default-src 'self'; script-src 'self'${widget}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws://app.localhost${frame}; frame-src 'self'${frame}${widget}; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com`;
+        const policy = `default-src 'self'; script-src 'self' 'sha256-N5rJxW9xbLcq843LZruRRHVSDG/j/0J0eGtbnbTKAFo='${widget}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws://app.localhost${frame}; frame-src 'self'${frame}${widget}; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self' https://github.com`;
         for (const path of ["/", "/sign-in", viewerPath(id)]) {
           const res = await app(path, extra);
           expect(res.status, path).toBe(200);
@@ -259,7 +259,7 @@ describe("EMBED_ORIGINS headers", () => {
     expect(directives).toContain("connect-src 'self'");
     expect(directives).toContain("frame-src 'self'");
     expect(directives?.filter((d) => d.startsWith("script-src "))).toEqual([
-      "script-src 'self'",
+      "script-src 'self' 'sha256-N5rJxW9xbLcq843LZruRRHVSDG/j/0J0eGtbnbTKAFo='",
     ]);
     expect(response.headers.has("x-injected")).toBe(false);
   });
