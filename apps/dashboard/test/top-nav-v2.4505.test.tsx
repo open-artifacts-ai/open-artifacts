@@ -147,7 +147,7 @@ describe("TopNavV2 at 390px (#4505)", () => {
     await within(bar).findByRole("button", { name: /^Comments/ });
     expect(bar.querySelector("[data-asks-for-you]")).toBeNull();
     expect(within(bar).getByRole("button", { name: "Share" })).toBeTruthy();
-    expect(within(bar).getByRole("button", { name: /^v\d/ })).toBeTruthy();
+    expect(within(bar).queryByRole("button", { name: /^v\d/ })).toBeNull();
   });
 
   it("N asks: the ask pill and Comments both stay in the bar", async () => {
@@ -171,6 +171,9 @@ describe("TopNavV2 at 390px (#4505)", () => {
     const bar = await mobileBar();
     await within(bar).findByRole("button", { name: /^Comments/ });
     const menu = await openMenu(bar);
+    expect(
+      within(menu).getByRole("menuitem", { name: "Version history" }),
+    ).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: "Edit" })).toBeTruthy();
     expect(
       within(menu).getByRole("menuitem", { name: "Full screen" }),
@@ -195,21 +198,29 @@ describe("TopNavV2 at 390px (#4505)", () => {
     ).toBeTruthy();
   });
 
-  it("Attachments on: the menu opens the Attachments tab", async () => {
+  it("Attachments on: Files opens its tab directly and Share keeps the shelf", async () => {
     mockFlags(true);
     mount(viewerPath(LANDING.id));
     const bar = await mobileBar();
     await within(bar).findByRole("button", { name: /^Comments/ });
-    const menu = await openMenu(bar);
-    fireEvent.click(
-      within(menu).getByRole("menuitem", { name: "Attachments" }),
-    );
+    fireEvent.click(within(bar).getByRole("button", { name: /^Files/ }));
     const panel = await screen.findByRole("complementary", {
       name: "Side panel",
     });
+    expect(within(panel).getByRole("tab", { name: /Files/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    fireEvent.click(within(bar).getByRole("button", { name: "Share" }));
+    const share = await screen.findByRole("dialog", { name: "Share artifact" });
+    expect(within(share).queryByRole("tablist")).toBeNull();
     expect(
-      within(panel).getByRole("tab", { name: /Attachments/ }),
-    ).toBeTruthy();
+      within(share).getByRole("button", { name: "Copy link" }),
+    ).toBeInTheDocument();
+    expect(within(panel).getByRole("tab", { name: /Files/ })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
   });
 
   // viewer.top_nav_v2 fails closed for signed-out viewers in the app (useFlag),
