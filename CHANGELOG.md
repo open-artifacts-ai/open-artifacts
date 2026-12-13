@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.470.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.470.0...v0.470.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **apns:** a revoked iOS token stops push to its iPhone ([#4579](https://github.com/open-artifacts-ai/open-artifacts/issues/4579)) ([#4586](https://github.com/open-artifacts-ai/open-artifacts/issues/4586)) ([bfda69e](https://github.com/open-artifacts-ai/open-artifacts/commit/bfda69ec5ae622440def4e5430a37df19923dcc4))
+* **desktop:** gate Home on a web session and use async Keychain access ([#4270](https://github.com/open-artifacts-ai/open-artifacts/issues/4270)) ([#4582](https://github.com/open-artifacts-ai/open-artifacts/issues/4582)) ([0e0fed2](https://github.com/open-artifacts-ai/open-artifacts/commit/0e0fed265f09da9ded1d0f335c5460fd80273e5c))
+* **inbox:** project: filter suggests and matches projects ([#4593](https://github.com/open-artifacts-ai/open-artifacts/issues/4593)) ([#4599](https://github.com/open-artifacts-ai/open-artifacts/issues/4599)) ([375bc45](https://github.com/open-artifacts-ai/open-artifacts/commit/375bc45dce35928e802e1062a0773086dfe105f5))
+* **ios:** build and test fresh iPhone launch in CI ([#4588](https://github.com/open-artifacts-ai/open-artifacts/issues/4588)) ([b4b1c62](https://github.com/open-artifacts-ai/open-artifacts/commit/b4b1c620be55ab41b77c32066a9afd6f3b11db2f))
+* **nav:** tap the phone bar's title to rename it under top nav v2 ([#4589](https://github.com/open-artifacts-ai/open-artifacts/issues/4589)) ([#4596](https://github.com/open-artifacts-ai/open-artifacts/issues/4596)) ([6fbc211](https://github.com/open-artifacts-ai/open-artifacts/commit/6fbc211625ca2e7cd1c6d2465cf33d82a2e456fa))
+
+## [0.470.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.469.2...v0.470.0) (2026-12-13)
+
+
+### Features
+
+* **auth-core:** sign and verify cross-instance sharing envelopes ([#4590](https://github.com/open-artifacts-ai/open-artifacts/issues/4590)) ([68bca1e](https://github.com/open-artifacts-ai/open-artifacts/commit/68bca1edd52fd4000ed6e455aca6f025fe4e48a6))
+
+## [0.469.2](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.469.1...v0.469.2) (2026-12-13)
+
+
+### Bug Fixes
+
+* **auth:** desktop auth takes client=ios, so iPhone sign-in is named and labelled ([#4581](https://github.com/open-artifacts-ai/open-artifacts/issues/4581)) ([#4584](https://github.com/open-artifacts-ai/open-artifacts/issues/4584)) ([8efaadd](https://github.com/open-artifacts-ai/open-artifacts/commit/8efaadd06311555d78d16e7bcd1f4161313bc4ab))
+
 ## [0.469.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.469.0...v0.469.1) (2026-12-13)
 
 
