@@ -10,6 +10,7 @@ import { isSealedKind } from "../auth/sealed.js";
 import { featuresOf } from "../billing/features.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { linkedFolderFor } from "./folder-project-links.js";
 import {
   type FolderLifecycleRow,
   folderTarget,
@@ -170,6 +171,12 @@ export async function suggestFolders(
   env: Env,
   caller: Caller,
   input: SuggestFolderInput,
+  /**
+   * #4591: the caller's server-verified bus namespace, passed only while
+   * `folders.project_links` is on. Its linked folder and that folder's
+   * subfolders rank first. Never a request field.
+   */
+  opts: { linkedNamespace?: string } = {},
 ): Promise<SuggestFolderResult> {
   if (caller.kind !== "user") {
     throw new ApiError("unauthorized", "Login required");
@@ -187,23 +194,36 @@ export async function suggestFolders(
     }
   }
 
+  // Reserve candidates for the linked tree and its ancestors *before* the
+  // cap. Otherwise a deep link disappears in spaces with 200 top folders.
+  const root =
+    opts.linkedNamespace !== undefined && spaceId === caller.user.id
+      ? await linkedFolderFor(env, caller.user, opts.linkedNamespace)
+      : null;
+  const priority = root
+    ? "case when id in (select ancestor_id from folder_paths where folder_id = ?) or id in (select folder_id from folder_paths where ancestor_id = ?) then 0 else 1 end,"
+    : "";
   // page-read-ok: system reads live non-sealed folders in a space the caller already passed checkListSpace for; strictly excludes sealed folders
   const { results: rawFolders } = await env.DB.prepare(
     `select id, parent_id as parentId, name, kind, depth
      from folders
      where space_id = ? and deleted_at is null and kind = 'normal'
-     order by depth asc, name collate nocase
+     order by ${priority} depth asc, name collate nocase
      limit ?`,
   )
-    .bind(spaceId, MAX_CANDIDATE_FOLDERS)
+    .bind(spaceId, ...(root ? [root.id, root.id] : []), MAX_CANDIDATE_FOLDERS)
     .all<CandidateRow>();
 
   // Defense-in-depth: keep only non-sealed folders whose entire ancestor chain is non-sealed & live.
+  const linked = new Set<string>();
+  const inTree = (id: string) => linked.has(id);
   const byId = new Map<string, CandidateRow>();
   for (const f of rawFolders) {
     if (isSealedKind(f.kind)) continue;
     if (f.parentId !== null && !byId.has(f.parentId)) continue;
     byId.set(f.id, f);
+    if (root && (f.id === root.id || (f.parentId && inTree(f.parentId))))
+      linked.add(f.id);
   }
 
   const existingTopNames = new Set<string>();
@@ -228,7 +248,7 @@ export async function suggestFolders(
     ...tokenize(input.description ?? ""),
   ]);
 
-  if (queryTokens.size === 0 && !titleLower.trim()) {
+  if (queryTokens.size === 0 && !titleLower.trim() && !root) {
     return { suggestions: [], suggestedNewName };
   }
 
@@ -324,6 +344,16 @@ export async function suggestFolders(
       }
     }
 
+    if (root && inTree(f.id)) {
+      if (f.id === root.id) {
+        score = 1;
+        reason = "Linked to this project";
+      } else {
+        score = Math.max(score, 0.4);
+        if (!reason) reason = "In this project's folder";
+      }
+    }
+
     if (score > 0) {
       scored.push({
         folder: { id: f.id, name: f.name, parentId: f.parentId },
@@ -337,6 +367,8 @@ export async function suggestFolders(
 
   scored.sort(
     (a, b) =>
+      Number(inTree(b.folder.id)) - Number(inTree(a.folder.id)) ||
+      Number(b.folder.id === root?.id) - Number(a.folder.id === root?.id) ||
       b.score - a.score ||
       a.depth - b.depth ||
       a.path.localeCompare(b.path, undefined, { sensitivity: "base" }),
