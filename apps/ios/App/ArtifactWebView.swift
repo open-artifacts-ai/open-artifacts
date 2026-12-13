@@ -10,9 +10,10 @@ import WebKit
 struct ArtifactWebView: UIViewRepresentable {
   let source: ReaderSource
   let workspaceOrigin: String
+  @Environment(\.dismiss) private var dismiss
 
   func makeCoordinator() -> Coordinator {
-    Coordinator(workspaceOrigin: workspaceOrigin)
+    Coordinator(workspaceOrigin: workspaceOrigin, dismiss: dismiss)
   }
 
   func makeUIView(context: Context) -> WKWebView {
@@ -23,6 +24,7 @@ struct ArtifactWebView: UIViewRepresentable {
 
     let webView = WKWebView(frame: .zero, configuration: config)
     webView.navigationDelegate = context.coordinator
+    context.coordinator.observeLocation(of: webView)
     webView.isInspectable = false
     webView.isOpaque = false
     webView.backgroundColor = .clear
@@ -52,12 +54,40 @@ struct ArtifactWebView: UIViewRepresentable {
     }
   }
 
+  @MainActor
   final class Coordinator: NSObject, WKNavigationDelegate {
     let workspaceOrigin: String
     var loaded: ReaderSource?
 
-    init(workspaceOrigin: String) {
+    private let dismiss: DismissAction
+    private var location: NSKeyValueObservation?
+
+    init(workspaceOrigin: String, dismiss: DismissAction) {
       self.workspaceOrigin = workspaceOrigin.lowercased()
+      self.dismiss = dismiss
+    }
+
+    /// The dashboard router can leave /full using history.pushState without
+    /// consulting WKNavigationDelegate. Treat that as exiting the native reader.
+    func observeLocation(of webView: WKWebView) {
+      location = webView.observe(\.url, options: [.new]) { [weak self] view, change in
+        guard let url = change.newValue ?? nil else { return }
+        // WKWebView delivers URL changes on its UI thread. Hide the web view
+        // synchronously, before the next dashboard route paints.
+        MainActor.assumeIsolated {
+          guard let self, case .viewer(let page) = self.loaded,
+                !page.allows(url, mainFrame: true) else { return }
+          self.exit(view)
+        }
+      }
+    }
+
+    private func exit(_ webView: WKWebView) {
+      guard location != nil else { return }
+      location = nil
+      webView.isHidden = true
+      webView.stopLoading()
+      dismiss()
     }
 
     static func origin(of url: URL) -> String? {
@@ -81,13 +111,24 @@ struct ArtifactWebView: UIViewRepresentable {
       }
 
       if url.scheme == "about" {
-        decisionHandler(.allow)
+        if case .viewer = loaded, navigationAction.targetFrame?.isMainFrame != false {
+          decisionHandler(.cancel)
+        } else {
+          decisionHandler(.allow)
+        }
         return
       }
 
       if case .viewer(let page) = loaded, let frame = navigationAction.targetFrame,
          page.allows(url, mainFrame: frame.isMainFrame) {
         decisionHandler(.allow)
+        return
+      }
+
+      if case .viewer = loaded, navigationAction.targetFrame?.isMainFrame == true,
+         Self.origin(of: url) == workspaceOrigin {
+        decisionHandler(.cancel)
+        exit(webView)
         return
       }
 

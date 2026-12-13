@@ -154,6 +154,14 @@ extension WorkspaceSignInTests {
     #expect(page.cookie.isHTTPOnly && page.cookie.isSecure)
     #expect(page.cookie.value == "signed.payload")
     #expect(page.allows(page.url, mainFrame: true))
+    // A client-side route change only updates WKWebView.url. Apply the same
+    // policy there as for a document navigation, preserving in-page anchors.
+    for path in ["/a/a1", "/a/a2/full", "/for-you", "/settings", "/sign-in"] {
+      let route = try #require(URL(string: address.origin + path))
+      #expect(!page.allows(route, mainFrame: true))
+    }
+    let anchor = try #require(URL(string: page.url.absoluteString + "?v=1#heading"))
+    #expect(page.allows(anchor, mainFrame: true))
     #expect(page.allows(frame, mainFrame: false))
     #expect(!page.allows(frame, mainFrame: true))
     for raw in ["https://content.example:8443/", "https://other.example/", "http://content.example/",
