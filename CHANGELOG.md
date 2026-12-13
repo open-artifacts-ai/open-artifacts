@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.480.0](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.479.1...v0.480.0) (2026-12-13)
+
+
+### Features
+
+* **desktop:** add Agents and synced folders to the sidebar and open live workspace tabs (Wave 2 A2) ([#4677](https://github.com/open-artifacts-ai/open-artifacts/issues/4677)) ([c0ec37e](https://github.com/open-artifacts-ai/open-artifacts/commit/c0ec37e71d8d5b6e639137c20369051fb204306b))
+
 ## [0.479.1](https://github.com/open-artifacts-ai/open-artifacts/compare/v0.479.0...v0.479.1) (2026-12-13)
 
 
