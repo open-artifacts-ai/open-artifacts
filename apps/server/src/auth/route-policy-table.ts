@@ -1035,7 +1035,10 @@ export const CONTENT_POLICY: Readonly<Record<string, Policy>> = {
   "GET /robots.txt": { public: "robots" },
   "ALL /robots.txt": { public: "405" },
   "GET /_oa/*": { public: "render bundles" },
-  "GET /*": { signed: "/c/ signed token or /p/ public visibility" },
+  "GET /*": {
+    signed:
+      "/c/ signed token, /xv1/ signed remote frame or /p/ public visibility",
+  },
 };
 
 /**
