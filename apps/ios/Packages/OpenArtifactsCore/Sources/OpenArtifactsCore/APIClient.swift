@@ -280,8 +280,15 @@ public actor APIClient {
 
     // APNs enrollment is tied to this installation's personal token. For
     // everything else keep browser attribution, including comments and picks.
-    let session = path.hasPrefix("/api/v1/me/push/apns") ? nil : credential.webSession
-    if let session, !session.isValid(for: workspace) { throw APIError.unauthorized }
+    let session: WorkspaceSession?
+    if path == "/api/v1/me/push/apns" {
+      session = nil
+    } else {
+      guard let cookie = credential.webSession, cookie.isValid(for: workspace) else {
+        throw APIError.unauthorized
+      }
+      session = cookie
+    }
     let (data, response) = try await sendRequest(
       path: path, queryItems: queryItems, method: method, body: body, token: credential.accessToken, session: session
     )
