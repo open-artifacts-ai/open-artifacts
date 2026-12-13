@@ -269,7 +269,8 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
         instanceOrigin: origin,
         folderId: "fld_main",
       });
-    store.setCacheSession(origin, "first");
+    const alias = "https://Open-Artifacts.APP/";
+    store.setCacheSession(alias, "first");
     writeFileSync(file, "# Plan\r\n");
     expect((await sync()).status).toBe("offline");
     expect(store.cachedDocs(origin, "first")).toEqual([]);
@@ -298,14 +299,17 @@ describe("two-way Local Folder Sync engine (Yjs Docs + Version History)", () => 
     const conflict = readdirSync(root).find((n) => n.includes("(conflict "));
     expect(readFileSync(join(root, conflict ?? ""), "utf8")).toBe(edit);
     expect(readFileSync(file, "utf8")).toBe(exportYDocToMarkdown(room));
-    expect(store.readCachedDoc(origin, "first", id)).toBe(
+    expect(store.cachedDocs(alias, "first")).toEqual([
+      { artifactId: id, name: "plan.md", folder: "Work" },
+    ]);
+    expect(store.readCachedDoc(alias, "first", id)).toBe(
       exportYDocToMarkdown(room),
     );
     expect(store.readCachedDoc(origin, "other", id)).toBeNull();
     expect(
       store.readCachedDoc("https://other.example", "first", id),
     ).toBeNull();
-    store.setCacheSession(origin, null);
+    store.setCacheSession(alias, null);
     expect(store.readCachedDoc(origin, "first", id)).toBeNull();
     room.destroy();
   });

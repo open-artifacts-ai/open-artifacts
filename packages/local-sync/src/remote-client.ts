@@ -676,19 +676,30 @@ export function createHttpRemoteSyncClient(
           format: "doc",
           content: seed,
         });
-        if (!res.ok)
+        if (res.ok) {
+          const { id, version } = (await res.json()) as {
+            id: string;
+            version: number;
+          };
+          if (!id) throw new Error("Missing live Doc id");
+          return {
+            artifactId: id,
+            version,
+            contentHash: sha256Hex(Buffer.from(seed)),
+            liveDoc: true,
+          };
+        }
+        // Only explicit creation restrictions permit a static Markdown retry.
+        // An ambiguous failure could otherwise create a duplicate artifact.
+        const refusal =
+          res.status === 400
+            ? ((await res.json().catch(() => null)) as {
+                error?: { code?: unknown };
+              } | null)
+            : null;
+        const code = refusal?.error?.code;
+        if (code !== "docs_unavailable" && code !== "docs_need_paid")
           throw new Error(`Could not create live Doc (${res.status})`);
-        const { id, version } = (await res.json()) as {
-          id: string;
-          version: number;
-        };
-        if (!id) throw new Error("Missing live Doc id");
-        return {
-          artifactId: id,
-          version,
-          contentHash: sha256Hex(Buffer.from(seed)),
-          liveDoc: true,
-        };
       }
       const useUpload =
         isBinaryKind(format) ||

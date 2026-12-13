@@ -899,7 +899,9 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
     on.runtime.stop();
   });
 
-  it("stops live sync synchronously before storing a new PAT on origin switch and never leaks PAT across origins", async () => {
+  function createWorkspaceRuntime() {
+    const onNavigation =
+      vi.fn<NonNullable<HostWebContentsViewAdapter["onNavigation"]>>();
     const dataDir = makeTempDir("oa-desktop-switch-");
     const folderA = join(dataDir, "workspace-a");
     mkdirSync(folderA, { recursive: true });
@@ -988,6 +990,7 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       },
       createView: (): HostWebContentsViewAdapter => ({
         loadURL: vi.fn(),
+        onNavigation,
         onWillNavigate: () => {},
         onWillRedirect: () => {},
         onWillFrameNavigate: () => {},
@@ -1043,8 +1046,60 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       },
     });
 
+    const setCacheSession = vi.spyOn(runtime.syncStore, "setCacheSession");
+    runtime.start();
+    return {
+      runtime,
+      ipcHandlers,
+      setCacheSession,
+      onNavigation,
+      watcherClosers,
+      fetchLog,
+      aListSignals,
+      releaseAList: () => releaseAList?.(),
+      releaseBFlag: () => releaseBFlag?.(),
+      hasPendingList: () => releaseAList !== null,
+      hasSeenBFlag: () => bFlagSeen,
+    };
+  }
+
+  it("revokes cached Docs when the active workspace redirects to login", async () => {
+    const { runtime, ipcHandlers, setCacheSession, onNavigation } =
+      createWorkspaceRuntime();
     try {
-      runtime.start();
+      const instanceOrigin = "https://a.example.com";
+      await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
+        instanceOrigin,
+      });
+      await vi.waitFor(() =>
+        expect(setCacheSession).toHaveBeenCalledWith(
+          instanceOrigin,
+          expect.any(String),
+        ),
+      );
+      expect(setCacheSession).not.toHaveBeenCalledWith(instanceOrigin, null);
+      const [navigate] = onNavigation.mock.calls[0];
+      navigate(`${instanceOrigin}/auth/login`, "");
+      expect(setCacheSession).toHaveBeenLastCalledWith(instanceOrigin, null);
+    } finally {
+      runtime.stop();
+    }
+  });
+
+  it("stops live sync synchronously before storing a new PAT on origin switch and never leaks PAT across origins", async () => {
+    const {
+      runtime,
+      ipcHandlers,
+      setCacheSession,
+      watcherClosers,
+      fetchLog,
+      aListSignals,
+      releaseAList,
+      releaseBFlag,
+      hasPendingList,
+      hasSeenBFlag,
+    } = createWorkspaceRuntime();
+    try {
       await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
         instanceOrigin: "https://a.example.com",
       });
@@ -1057,10 +1112,14 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       await ipcHandlers.get("folders:pick-and-add")?.(VALID_EVENT, {});
       // Wait until Origin A's real HTTP client has an in-flight /api/v1/artifacts request.
       await vi.waitFor(() => {
-        expect(releaseAList).not.toBeNull();
+        expect(hasPendingList()).toBe(true);
       });
       expect(watcherClosers.length).toBe(1);
 
+      expect(setCacheSession).not.toHaveBeenCalledWith(
+        "https://a.example.com",
+        null,
+      );
       // Switch to Origin B while Origin A's request is in flight and B's flag check stays pending.
       await ipcHandlers.get("auth:start-sign-in")?.(VALID_EVENT, {
         instanceOrigin: "https://b.example.com",
@@ -1070,14 +1129,18 @@ describe("Electron main-process DesktopRuntime orchestrator", () => {
       // Origin A's watcher MUST already be closed and its in-flight signal aborted.
       expect(watcherClosers[0]?.mock.calls.length).toBeGreaterThanOrEqual(1);
       expect(aListSignals[0]?.aborted).toBe(true);
+      expect(setCacheSession).toHaveBeenLastCalledWith(
+        "https://a.example.com",
+        null,
+      );
 
       // Even when Origin A's in-flight HTTP response resolves AFTER tok_B is stored,
       // Origin A must NEVER send any follow-up request with tok_B.
-      (releaseAList as (() => void) | null)?.();
+      releaseAList();
       await vi.waitFor(() => {
-        expect(bFlagSeen).toBe(true);
+        expect(hasSeenBFlag()).toBe(true);
       });
-      (releaseBFlag as (() => void) | null)?.();
+      releaseBFlag();
       await vi.waitFor(() => {
         expect(
           fetchLog.some(

@@ -557,7 +557,8 @@ export function openSyncStateStore(
       ).run(folderId, artifactId, hash, update);
       return update;
     },
-    setCacheSession(origin, session) {
+    setCacheSession(instanceOrigin, session) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
       if (session) sessions.set(origin, session);
       else {
         sessions.delete(origin);
@@ -566,7 +567,8 @@ export function openSyncStateStore(
         ).run(origin);
       }
     },
-    cachedDocs(origin, session) {
+    cachedDocs(instanceOrigin, session) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
       return db
         .prepare(
           `SELECT s.artifact_id,s.rel_path,f.display_name ${cachedFrom} ORDER BY f.display_name,s.rel_path`,
@@ -578,7 +580,8 @@ export function openSyncStateStore(
           folder: String(row.display_name),
         }));
     },
-    readCachedDoc(origin, session, id) {
+    readCachedDoc(instanceOrigin, session, id) {
+      const origin = normalizeInstanceOrigin(instanceOrigin);
       const row = db
         .prepare(`SELECT s.yjs_state ${cachedFrom} AND c.artifact_id=?`)
         .get(origin, session, id);

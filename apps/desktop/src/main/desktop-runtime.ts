@@ -590,6 +590,7 @@ export function createDesktopRuntime(
         return;
       authIssue = "expired";
       signedIn = false;
+      syncStore.setCacheSession(origin, null);
       clearFlagPollTimer();
       stopLiveSync();
       syncBoundsAndVisibility();
@@ -975,6 +976,7 @@ export function createDesktopRuntime(
             );
             if (pendingHome !== pending || stopped)
               throw new Error(SIGN_IN_CANCELLED);
+            syncStore.setCacheSession(previousOrigin, null);
           }
           if (authIssue) throw new Error("Workspace session expired");
           opts.tokenStore.set(tokenKey, encrypted);
