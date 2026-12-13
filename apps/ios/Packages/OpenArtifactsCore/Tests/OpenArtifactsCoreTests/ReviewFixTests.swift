@@ -116,6 +116,32 @@ struct ReviewFixTests {
     #expect(m.needsYou.count == 3)
   }
 
+  @Test("Done persists on refresh and cold launch even if the server returns read history")
+  func doneAfterRelaunch() async throws {
+    let source = FlakySource()
+    let model = InboxModel(source: source)
+    await model.load()
+    let original = try await source.inbox()
+    let reply = try #require(model.updates.first)
+    let decision = try #require(model.decisions.first)
+    await model.markDone(reply)
+    await model.markDone(decision)
+    let history = original.updates.map { item -> InboxItem in
+      guard item.id == reply.id || item.id == decision.id else { return item }
+      return InboxItem(id: item.id, level: item.level, kind: item.kind, artifact: item.artifact,
+                       actor: item.actor, text: item.text, href: item.href, createdAt: item.createdAt,
+                       readAt: "2026-12-13T01:00:00Z")
+    }
+    await source.setInbox(InboxResponse(needsYou: original.needsYou, later: [], updates: history,
+                                        cursor: nil, counts: InboxCounts(needsYou: 3, unreadUpdates: 1)))
+    for inbox in [model, InboxModel(source: source)] {
+      await inbox.load()
+      #expect(inbox.updates.map(\.kind) == ["share"])
+      #expect(inbox.decisions.isEmpty)
+      #expect(inbox.badgeCount == 3)
+    }
+  }
+
   @Test("failed snooze and done put the item back where it was")
   func rollback() async {
     let source = FlakySource()

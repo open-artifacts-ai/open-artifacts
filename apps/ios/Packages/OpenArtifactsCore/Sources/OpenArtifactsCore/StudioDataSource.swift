@@ -29,7 +29,8 @@ public protocol StudioDataSource: Sendable {
 
 extension APIClient: StudioDataSource {
   public func inbox() async throws -> InboxResponse {
-    try await inbox(cursor: nil)
+    // Filter before pagination so completed rows cannot crowd out unread ones.
+    try await inbox(cursor: nil, unreadOnly: true)
   }
 
   public func snoozeInboxItem(id: String) async throws {

@@ -63,8 +63,10 @@ public final class InboxModel {
     do {
       let inbox = try await source.inbox()
       needsYou = inbox.needsYou
-      updates = inbox.updates.filter { $0.kind != "decision" }
-      decisions = inbox.updates.filter { $0.kind == "decision" }
+      // Older workspaces may still include read history after Done.
+      let unread = inbox.updates.filter { $0.readAt == nil }
+      updates = unread.filter { $0.kind != "decision" }
+      decisions = unread.filter { $0.kind == "decision" }
       needsYouCount = inbox.counts.needsYou
       // Forget answers and picks for items the server no longer lists.
       let live = Set(needsYou.map(\.id))
