@@ -3440,6 +3440,43 @@ export const ORG_WRITES: Readonly<Record<string, OrgWrite>> = {
       allow: ok(201),
     },
   },
+  // #4591: the refusal sends an invalid body (400 after the gate); the real
+  // leg links the matrix's own folder to a throwaway namespace.
+  "PUT /api/v1/folder-project-links": {
+    refuse: invalid(),
+    real: {
+      needs: ["folderId"],
+      req: (r) => ({
+        path: "",
+        body: { namespace: "github.com/matrix/probe", folderId: r.folderId },
+      }),
+      allow: ok(200),
+    },
+  },
+  "DELETE /api/v1/folder-project-links": {
+    refuse: {
+      req: async () => ({
+        path: "/api/v1/folder-project-links?namespace=",
+      }),
+      allow: ok(400),
+    },
+    real: {
+      req: () => ({
+        path: "/api/v1/folder-project-links?namespace=github.com%2Fmatrix%2Fprobe",
+      }),
+      allow: ok(204),
+    },
+  },
+  "POST /api/v1/folder-project-links/backfill": {
+    refuse: invalid(),
+    real: {
+      req: () => ({
+        path: "",
+        body: { namespace: "github.com/matrix/probe" },
+      }),
+      allow: ok(200),
+    },
+  },
   "POST /api/v1/folders/suggest": {
     refuse: invalid(),
     real: {
@@ -3873,6 +3910,11 @@ const ORG: [string, OrgRule, number[]?, "data"?, { hostedOnly: true }?][] = [
   // with the folder level. A read of a folder nobody holds is 404 for every
   // caller past the gate, so 404 is the allowed answer there (a caller with
   // no session is refused 401).
+  // #4591: owner-scoped project links (flag on in the fixture).
+  ["GET /api/v1/folder-project-links", U, [200]],
+  ["PUT /api/v1/folder-project-links", U],
+  ["POST /api/v1/folder-project-links/backfill", U],
+  ["DELETE /api/v1/folder-project-links", U],
   ["GET /api/v1/folders", U, [200]],
   ["POST /api/v1/folders", U],
   ["POST /api/v1/folders/suggest", U],

@@ -85,6 +85,13 @@ export const R = {
   restoreDeleted: (id: string) => `${A}/${seg(id)}/undelete`,
   /** GET (?spaceId=&cursor=&limit=) -> Page of Folder: the top-level folders of My Artifacts (default) or a shared space; POST MakeFolderInput -> 201 Folder (#1499). No plan gate in My Artifacts; shared spaces keep the spaces feature. 404 for a folder or space the caller cannot open; 403 folder_add_owner_only / space_forbidden for someone who can open it but may not make. */
   folders: "/api/v1/folders",
+  /**
+   * #4591, behind `folders.project_links` (404 off; fail closed). Owner-scoped, cookie session only for writes.
+   * GET -> { items: FolderProjectLink[] }; PUT FolderProjectLinkInput -> FolderProjectLink (link or relink a namespace; N namespaces may share one folder); DELETE ?namespace= -> 204 (unlink).
+   */
+  folderProjectLinks: "/api/v1/folder-project-links",
+  /** POST FolderProjectBackfillInput -> { moved, remaining }: files only the owner's UNFILED pages from that namespace into its linked folder; never moves a filed page (#4591). */
+  folderProjectBackfill: "/api/v1/folder-project-links/backfill",
   /** POST SuggestFolderInput -> SuggestFolderResult: smart non-sealed folder suggestions and contextual new-folder name (#1499 Slice 2A). */
   suggestFolder: "/api/v1/folders/suggest",
   /** POST UndoMergeFolderInput -> UndoMergeFolderResult: undo a recent folder merge using its bounded signed undoToken (#1499 Slice 2A). */

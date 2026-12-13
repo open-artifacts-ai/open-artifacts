@@ -56,6 +56,7 @@ import {
 } from "../../services/folder-read.js";
 import {
   isFoldersEnabled,
+  isProjectLinksEnabled,
   makeFolder,
   renameFolder,
   restoreFolder,
@@ -828,7 +829,17 @@ export function registerArtifactTools(server: McpServer, t: ToolEnv): void {
       guard(async () => {
         if (!(await isFoldersEnabled(t.env, t.caller, t.exec)))
           return foldersOffResult();
-        const r = await suggestFolders(env, caller, input);
+        // #4591: rank the linked project folder first, by the VERIFIED bus namespace.
+        const ns = t.agentNow()?.identity?.namespace;
+        const r = await suggestFolders(
+          env,
+          caller,
+          input,
+          ns !== undefined &&
+            (await isProjectLinksEnabled(t.env, t.caller, t.exec))
+            ? { linkedNamespace: ns }
+            : {},
+        );
         const top = r.suggestions[0];
         const summary = top
           ? `Suggested ${plural(r.suggestions.length, "folder")}: top match "${top.path}" (${top.folder.id}, score ${top.score})`

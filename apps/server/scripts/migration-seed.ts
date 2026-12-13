@@ -81,6 +81,7 @@ export const SHAPE = {
   data_writes_total: 1, // the install-wide write counter: one row
   tokens: 30_000,
   stream_key_requests: 500, // #3998 Slice 3b: short-lived, swept after an hour
+  folder_project_links: 1_000, // #4591: a linked project namespace on some depth-1 folders
   stream_keys: 500, // #3998: write-only stream keys, a few members at most
   passkeys: 2_000, // #2263
   pick_assertions: 1_000,
@@ -962,6 +963,25 @@ export const RULES: Record<string, Rule> = {
       return {
         user_id: u.id,
         key: `github.com/seed/project-${i}`,
+        folder_id: `fld-${f}`,
+        created_at: c.time(),
+      };
+    },
+  },
+  // #4591: a namespace linked to a depth-1 normal folder of the same user.
+  folder_project_links: {
+    rows: (c) =>
+      Math.min(
+        c.count("folder_project_links"),
+        Math.floor(c.count("folders") / 4),
+      ),
+    row(i, c) {
+      const f = i * 4;
+      const u = c.users[Math.floor(f / 4) % c.users.length];
+      if (!u || f >= c.count("folders")) return null;
+      return {
+        user_id: u.id,
+        namespace: `github.com/seed/link-${i}`,
         folder_id: `fld-${f}`,
         created_at: c.time(),
       };

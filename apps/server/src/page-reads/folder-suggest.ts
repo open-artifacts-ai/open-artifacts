@@ -10,6 +10,7 @@ import { isSealedKind } from "../auth/sealed.js";
 import { featuresOf } from "../billing/features.js";
 import type { Env } from "../env.js";
 import { ApiError } from "../http/errors.js";
+import { linkedFolderTree } from "./folder-project-links.js";
 import {
   type FolderLifecycleRow,
   folderTarget,
@@ -170,6 +171,12 @@ export async function suggestFolders(
   env: Env,
   caller: Caller,
   input: SuggestFolderInput,
+  /**
+   * #4591: the caller's server-verified bus namespace, passed only while
+   * `folders.project_links` is on. Its linked folder and that folder's
+   * subfolders rank first. Never a request field.
+   */
+  opts: { linkedNamespace?: string } = {},
 ): Promise<SuggestFolderResult> {
   if (caller.kind !== "user") {
     throw new ApiError("unauthorized", "Login required");
@@ -221,6 +228,13 @@ export async function suggestFolders(
     return { suggestions: [], suggestedNewName };
   }
 
+  // #4591: the linked project folder (and its subfolders) of the caller's own space.
+  const tree =
+    opts.linkedNamespace !== undefined && spaceId === caller.user.id
+      ? await linkedFolderTree(env, caller.user, opts.linkedNamespace)
+      : null;
+  const inTree = (id: string): boolean => tree?.ids.has(id) === true;
+
   const titleLower = (input.title ?? "").toLowerCase();
   const descLower = (input.description ?? "").toLowerCase();
   const queryTokens = new Set([
@@ -228,7 +242,7 @@ export async function suggestFolders(
     ...tokenize(input.description ?? ""),
   ]);
 
-  if (queryTokens.size === 0 && !titleLower.trim()) {
+  if (queryTokens.size === 0 && !titleLower.trim() && !tree) {
     return { suggestions: [], suggestedNewName };
   }
 
@@ -324,6 +338,16 @@ export async function suggestFolders(
       }
     }
 
+    if (tree && inTree(f.id)) {
+      if (f.id === tree.rootId) {
+        score = 1;
+        reason = "Linked to this project";
+      } else {
+        score = Math.max(score, 0.4);
+        if (!reason) reason = "In this project's folder";
+      }
+    }
+
     if (score > 0) {
       scored.push({
         folder: { id: f.id, name: f.name, parentId: f.parentId },
@@ -337,6 +361,9 @@ export async function suggestFolders(
 
   scored.sort(
     (a, b) =>
+      Number(inTree(b.folder.id)) - Number(inTree(a.folder.id)) ||
+      Number(b.folder.id === tree?.rootId) -
+        Number(a.folder.id === tree?.rootId) ||
       b.score - a.score ||
       a.depth - b.depth ||
       a.path.localeCompare(b.path, undefined, { sensitivity: "base" }),

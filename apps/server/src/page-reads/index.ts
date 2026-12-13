@@ -300,6 +300,14 @@ export {
   putFolderShare,
 } from "./folder-shares.js";
 export {
+  backfillProjectLink,
+  deleteProjectLink,
+  linkedFolderFor,
+  linkedFolderTree,
+  listProjectLinks,
+  putProjectLink,
+} from "./folder-project-links.js";
+export {
   AUTO_FILE_MIN_SCORE,
   deriveSuggestedFolderName,
   resolveFolderPath,

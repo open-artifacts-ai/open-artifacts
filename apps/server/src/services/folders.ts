@@ -1,3 +1,4 @@
+import { FOLDER_PROJECT_LINKS_FLAG } from "@oa/shared";
 import type { Caller } from "../auth/authz.js";
 import type { Env } from "../env.js";
 import { flagUserOf, runtimeFlags } from "../flags/index.js";
@@ -15,19 +16,38 @@ export const isFoldersEnabled = async (
 ): Promise<boolean> =>
   (await runtimeFlags(env, flagUserOf(caller), ctx))["folders.enabled"];
 
+/**
+ * #4591: folders linked to agent projects run only while `folders.project_links`
+ * (default off) AND `folders.enabled` are on. Off, filing is unchanged and the
+ * link routes 404.
+ */
+export const isProjectLinksEnabled = async (
+  env: Env,
+  caller: Caller,
+  ctx?: Pick<ExecutionContext, "waitUntil">,
+): Promise<boolean> => {
+  const flags = await runtimeFlags(env, flagUserOf(caller), ctx);
+  return flags["folders.enabled"] && flags[FOLDER_PROJECT_LINKS_FLAG];
+};
+
 export {
   AUTO_FILE_MIN_SCORE,
+  backfillProjectLink,
   CONFIRM_TOKEN_TTL_MS,
   createSealedFolder,
   createSealedPage,
   deleteFolderShare,
+  deleteProjectLink,
   deriveSuggestedFolderName,
   type FolderLifecycleRow as FolderRow,
   folderName,
   folderTarget,
   isWideningShareChange,
+  linkedFolderFor,
+  linkedFolderTree,
   listFolderInheritedShares,
   listFolderShares,
+  listProjectLinks,
   MAX_FOLDER_DEPTH,
   MAX_FOLDER_NAME,
   type MakeFolderInput,
@@ -43,6 +63,7 @@ export {
   PURGE_QUERIES,
   purgeFolders,
   putFolderShare,
+  putProjectLink,
   RESTORE_ENQUEUE_MAX,
   renameFolder,
   resolveFolderPath,

@@ -3,6 +3,7 @@ import {
   DESKTOP_APP_FLAG,
   DOCS_IMAGES_FLAG,
   type ENV_FEATURE_FLAGS,
+  FOLDER_PROJECT_LINKS_FLAG,
   INLINE_EDIT_FLAG,
   LABS_EARLY_ACCESS_FLAG,
   LIBRARY_PINS_FLAG,
@@ -275,6 +276,24 @@ export const ROUTE_POLICY: Readonly<Record<string, Policy>> = {
   "GET /api/v1/folders": { user: "top folders of a space the caller can open" },
   "POST /api/v1/folders": {
     user: "owner of My Artifacts, or Editor or Manager of the space (the service)",
+  },
+  // #4591: owner-scoped (the caller's own links and folders; the service),
+  // 404 while folders.project_links is off; writes need a browser session.
+  "GET /api/v1/folder-project-links": {
+    user: "the caller's own project links",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "PUT /api/v1/folder-project-links": {
+    user: "owner of the folder (the service); browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "DELETE /api/v1/folder-project-links": {
+    user: "the caller's own link; browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
+  },
+  "POST /api/v1/folder-project-links/backfill": {
+    user: "owner of the folder and pages (the service); browser session (the handler)",
+    runtimeFlag: FOLDER_PROJECT_LINKS_FLAG,
   },
   [`POST ${FOLDERS_ROOT}/suggest`]: {
     user: "smart non-sealed folder suggestions (the service)",

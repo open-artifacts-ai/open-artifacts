@@ -1232,6 +1232,57 @@ export const SuggestFolderResultSchema = z.object({
 });
 export type SuggestFolderResult = z.infer<typeof SuggestFolderResultSchema>;
 
+/** A bus namespace as a folder link key (#4591): 1 to 200 characters, no control characters. */
+export const ProjectNamespaceSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: rejects control characters on purpose
+  .regex(/^[^\u0000-\u001f\u007f]+$/, "No control characters");
+
+/** PUT R.folderProjectLinks: link or relink a namespace to one of the caller's folders (#4591). */
+export const FolderProjectLinkInputSchema = z.strictObject({
+  namespace: ProjectNamespaceSchema,
+  folderId: z.string(),
+});
+export type FolderProjectLinkInput = z.infer<
+  typeof FolderProjectLinkInputSchema
+>;
+
+/** POST R.folderProjectBackfill (#4591). */
+export const FolderProjectBackfillInputSchema = z.strictObject({
+  namespace: ProjectNamespaceSchema,
+});
+export type FolderProjectBackfillInput = z.infer<
+  typeof FolderProjectBackfillInputSchema
+>;
+
+/** One link: a namespace files into a folder (#4591). `unfiledCount`: the owner's unfiled pages from that namespace. */
+export const FolderProjectLinkSchema = z.object({
+  namespace: z.string(),
+  folderId: z.string(),
+  folderName: z.string(),
+  /** True while the folder is in the trash: new pages then fall back to Unfiled. */
+  folderTrashed: z.boolean(),
+  createdAt: z.string(),
+  unfiledCount: z.number().int().min(0),
+});
+export type FolderProjectLink = z.infer<typeof FolderProjectLinkSchema>;
+
+export const FolderProjectLinksSchema = z.object({
+  items: z.array(FolderProjectLinkSchema),
+});
+export type FolderProjectLinks = z.infer<typeof FolderProjectLinksSchema>;
+
+export const FolderProjectBackfillResultSchema = z.object({
+  moved: z.number().int().min(0),
+  /** Unfiled pages from the namespace still left (the move is bounded per call). */
+  remaining: z.number().int().min(0),
+});
+export type FolderProjectBackfillResult = z.infer<
+  typeof FolderProjectBackfillResultSchema
+>;
+
 /** POST R.mergeFolder(id): merge source folder into target folder in the same space (#1499 Slice 2A). */
 export const MergeFolderInputSchema = z.strictObject({
   /** Destination normal folder in the same space. */
