@@ -1334,6 +1334,14 @@ summary:focus-visible {
 }
 
 .oa-win[data-theme="dark"]:has(.oa-solo-body.recovery) {
+  --oa-surface-2: #22262c;
+  --oa-sunken: #15181c;
+  --oa-divider: #2b3038;
+  --oa-border: #383e48;
+  --oa-text: #eef0f4;
+  --oa-text-2: #b8bfc9;
+  --oa-text-muted: #8a929e;
+  --oa-accent-text: #0e1320;
   --oa-accent-soft: rgba(127, 156, 255, 0.16);
   --oa-warning-soft: rgba(231, 180, 79, 0.16);
   --oa-danger-soft: rgba(255, 127, 107, 0.16);
