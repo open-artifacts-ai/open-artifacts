@@ -13,7 +13,7 @@ import { UpdatePopover } from "../../src/renderer/components/UpdatePopover.tsx";
 function makeTab(id: string, title: string, dirty = false): DesktopTabSummary {
   return {
     id,
-    url: `https://artifacts.leourbina.com/a/${id}`,
+    url: `https://artifacts.example.com/a/${id}`,
     title,
     zone: "server",
     pinned: false,
@@ -24,7 +24,7 @@ function makeTab(id: string, title: string, dirty = false): DesktopTabSummary {
 const SNAPSHOT_WITH_OVERFLOW: TabBarSnapshot = {
   homeTab: {
     id: "tab_home",
-    url: "https://artifacts.leourbina.com/",
+    url: "https://artifacts.example.com/",
     title: "Home",
     zone: "server",
     pinned: true,

@@ -8,6 +8,7 @@
   },
   "exports": {
     ".": "./src/index.ts",
+    "./sharing": "./src/sharing.ts",
     "./domains": {
       "types": "./src/domains.ts",
       "workerd": "./src/domains.ts",
