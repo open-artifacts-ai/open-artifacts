@@ -406,6 +406,8 @@ const inDo = <T>(
     },
   );
 let clock = Date.parse("2026-10-19T12:00:00Z");
+/** Design preview tests pin Date.now to midday UTC so a run near midnight cannot roll the daily counters. */
+const PREVIEW_NOON = Date.parse("2026-10-20T12:00:00Z");
 /** Each capture gets its own launch slot unless a test says otherwise. */
 const next = () => {
   clock += THUMB.launchGapMs;
@@ -536,7 +538,7 @@ describe("Design preview admission", () => {
     ).rejects.toMatchObject({ code: "too_large" });
     expect(browser.launched).toBe(0);
     const clock = vi.spyOn(Date, "now");
-    const start = Date.now();
+    const start = PREVIEW_NOON;
     try {
       for (let i = 0; i < 5; i++) {
         clock.mockReturnValue(start + i * THUMB.launchGapMs);
@@ -604,7 +606,7 @@ describe("Design preview admission", () => {
   it("caps instance-wide preview attempts separately from background thumbnail counters", async () => {
     const { id, boardId } = await makeDesign();
     const browser = fake({ geometry });
-    const now = Date.now();
+    const now = PREVIEW_NOON;
     const day = new Date(now).toISOString().slice(0, 10);
     await env.DB.batch([
       env.DB.prepare(
@@ -664,7 +666,7 @@ describe("Design preview admission", () => {
     const second = await pub();
     const background = fake();
     const preview = fake({ geometry });
-    const now = Date.now();
+    const now = PREVIEW_NOON;
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {
       expect(await captureThumbnail(on(background), first, 1, { now })).toBe(
