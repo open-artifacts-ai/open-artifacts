@@ -453,6 +453,49 @@ describe("Desktop Electron packaging, manifest integrity, bus staging & entitlem
     },
   );
 
+  it("imports every Node built-in the packaged macOS smoke test calls", async () => {
+    // Only a macOS runner ever runs this script, and lint does not catch a
+    // name that is called but not imported: a merge that drops one from an
+    // import line would otherwise first show up as a red packaging job.
+    const source = readFileSync(
+      join(DESKTOP_ROOT, "scripts", "verify-packaged-mac.mjs"),
+      "utf8",
+    ).replace(/^\s*\/\/.*$/gm, "");
+    expect(source).not.toMatch(/^(<{7}|={7}|>{7})/m);
+
+    const imported = new Map<string, Set<string>>();
+    for (const [, names, from] of source.matchAll(
+      /^import\s*\{([^}]*)\}\s*from\s*"(node:[^"]+)";/gm,
+    )) {
+      const set = imported.get(from) ?? new Set<string>();
+      for (const name of names.split(",")) {
+        if (name.trim()) set.add(name.trim());
+      }
+      imported.set(from, set);
+    }
+    expect([...imported.keys()]).toContain("node:fs");
+
+    // A bare call (not a method call) of a name one of those modules exports
+    // and that is not also a global, like URL.
+    const called = new Set(
+      [...source.matchAll(/(?<![.\w$])([A-Za-z_$][\w$]*)\(/g)].map((m) => m[1]),
+    );
+    const missing: string[] = [];
+    for (const [from, names] of imported) {
+      const exported = Object.keys(await import(from));
+      for (const name of called) {
+        if (
+          exported.includes(name) &&
+          !names.has(name) &&
+          !(name in globalThis)
+        ) {
+          missing.push(`${name} from ${from}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
   it("produces a self-contained dist/main/electron-main.mjs with zero non-node bare imports when built", () => {
     const builtMain = join(DESKTOP_ROOT, "dist", "main", "electron-main.mjs");
     if (!existsSync(builtMain)) return;
